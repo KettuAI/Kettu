@@ -17,6 +17,7 @@ const HIDDEN_SUMMARY_FLUSH_MS = 100
 export const MIN_VISIBLE_FLUSH_GAP_MS = 16
 
 let frameId = 0
+let pendingHiddenFrame = false
 /** Extra minimum interval between visible flushes (e.g. power-saving); 0 uses the 60 Hz ceiling. */
 let flushGap = 0
 let flushedAt = 0
@@ -58,15 +59,25 @@ function ensureVisibilityFlush(): void {
   subscribePageVisibility((hidden) => {
     if (!hidden) {
       if (
+        pendingHiddenFrame ||
         frameId !== 0 ||
         gapTimer !== null ||
         hiddenSummaryTimer !== null ||
         pendingSummaries.size > 0 ||
         pendingTurnEnded.size > 0
       ) {
+        pendingHiddenFrame = false
         flushFrame('all')
       }
       return
+    }
+    if (frameId !== 0) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frameId)
+      frameId = 0
+      pendingHiddenFrame = true
+    }
+    if (clearGapTimer()) {
+      pendingHiddenFrame = true
     }
     if (pendingSummaries.size > 0 || pendingTurnEnded.size > 0) {
       scheduleHiddenSummaryFlush()
@@ -108,13 +119,14 @@ function clearGapTimer(): boolean {
 /** Schedules a unified animation-frame flush (visible/pinned/urgent patches plus summaries). */
 export function scheduleFrameFlush(): void {
   ensureVisibilityFlush()
+  if (isPageHidden()) {
+    pendingHiddenFrame = true
+    return
+  }
   if (frameId !== 0 || gapTimer !== null) return
   // Power-saving mode sleeps on a timer instead of spinning rAF; normal 60 Hz pacing rides rAF
   // directly so 60 Hz displays never miss a vsync due to setTimeout jitter.
-  const wait =
-    flushGap > MIN_VISIBLE_FLUSH_GAP_MS && !isPageHidden()
-      ? flushedAt + flushGap - performance.now()
-      : 0
+  const wait = flushGap > MIN_VISIBLE_FLUSH_GAP_MS ? flushedAt + flushGap - performance.now() : 0
   if (wait > 0) {
     gapTimer = setTimeout(() => {
       gapTimer = null
@@ -234,6 +246,7 @@ function flushSummaries(fallbackCommit?: (summary: SessionSummary) => void): voi
 }
 
 function runFlush(mode: ThreadFlushMode, rafTime: number): void {
+  pendingHiddenFrame = false
   if (frameId !== 0) {
     if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frameId)
     frameId = 0

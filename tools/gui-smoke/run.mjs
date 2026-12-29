@@ -96,9 +96,8 @@ writeFileSync(
     updates: { automatic: 'off' },
   }),
 )
-// Seed a couple of settled Inbox messages so the Inbox sidebar entry is visible (an empty Inbox
-// hides its entry) and `walkPages()` always opens and verifies the Inbox view in both packaged
-// and unpackaged builds.
+// Seed a couple of settled Inbox messages so `walkPages()` verifies both the Overview tab and the
+// embedded Inbox tab (with real message rows) in both packaged and unpackaged builds.
 const smokeNow = Date.now()
 mkdirSync(join(data, 'state'), { recursive: true })
 writeFileSync(
@@ -301,45 +300,46 @@ async function walkOnboarding() {
   })
 }
 
+async function verifyOverviewPage() {
+  await page.locator('[data-kettu-region="overview"]').waitFor()
+  await page.getByRole('tab', { name: /inbox|收件箱/i }).click()
+  await page.locator('[data-kettu-region="overview-inbox"]').waitFor()
+  await page.locator('.k-ib-row').first().waitFor()
+  await page.getByRole('tab', { name: /overview|总览/i }).click()
+}
+
 async function walkPages() {
   if (sidebar === 'activity') {
     await step('page: newSession', () => page.locator('[data-ab-item="newSession"]').click())
-    // Wait for the seeded Inbox messages to hydrate so the Inbox entry is never silently skipped.
     await page.locator('button[data-page="overview"]').waitFor({ timeout: 10_000 })
     const ids = await page
       .locator('button[data-page]')
       .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-page') ?? ''))
     if (ids.length === 0) throw new Error('the activity bar shows no pages')
-    if (!ids.includes('overview')) throw new Error('the activity bar skipped the Inbox page')
+    if (!ids.includes('overview')) throw new Error('the activity bar skipped the Overview page')
     for (const id of ids) {
       await step(`page: ${id}`, async () => {
         await page.locator(`button[data-page="${id}"]`).click()
-        if (id === 'overview') {
-          await page.locator('[data-kettu-region="overview"]').waitFor()
-          await page.locator('.k-ib-row').first().waitFor()
-        }
+        if (id === 'overview') await verifyOverviewPage()
       })
     }
     return
   }
-  const inboxPattern = /inbox|收件箱/i
-  await page.locator(CLASSIC_PAGES).filter({ hasText: inboxPattern }).first().waitFor({
+  const overviewPattern = /overview|总览/i
+  await page.locator(CLASSIC_PAGES).filter({ hasText: overviewPattern }).first().waitFor({
     timeout: 10_000,
   })
   const names = await page
     .locator(CLASSIC_PAGES)
     .evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? '').trim()))
   if (names.length === 0) throw new Error('the sidebar shows no pages')
-  if (!names.some((name) => inboxPattern.test(name))) {
-    throw new Error('the sidebar skipped the Inbox page')
+  if (!names.some((name) => overviewPattern.test(name))) {
+    throw new Error('the sidebar skipped the Overview page')
   }
   for (const [index, name] of names.entries()) {
     await step(`page: ${name || index + 1}`, async () => {
       await page.locator(CLASSIC_PAGES).nth(index).click()
-      if (inboxPattern.test(name)) {
-        await page.locator('[data-kettu-region="overview"]').waitFor()
-        await page.locator('.k-ib-row').first().waitFor()
-      }
+      if (overviewPattern.test(name)) await verifyOverviewPage()
     })
   }
 }

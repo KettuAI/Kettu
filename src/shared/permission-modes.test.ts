@@ -1364,4 +1364,69 @@ describe('resolveSessionAlwaysAllowAction (#3312)', () => {
       }),
     ).toBeNull()
   })
+
+  it('classifies Kimi auto as Full access and Kimi yolo as non-full across helpers (#13529)', () => {
+    expect(isFullAccessMode('auto', 'kimi')).toBe(true)
+    expect(isFullAccessMode('yolo', 'kimi')).toBe(false)
+    expect(isFullAccessMode('auto', 'claude-code')).toBe(false)
+    expect(isFullAccessMode('yolo', 'zcode')).toBe(true)
+    expect(isFullAccessMode('yolo')).toBe(true)
+
+    expect(botModeAllowedByCeiling('kimi', 'auto', 'read')).toBe(false)
+    expect(botModeAllowedByCeiling('kimi', 'auto', 'write')).toBe(false)
+    expect(botModeAllowedByCeiling('kimi', 'auto', 'commands')).toBe(false)
+    expect(botModeAllowedByCeiling('kimi', 'auto', 'full')).toBe(true)
+
+    expect(botModeAllowedByCeiling('kimi', 'yolo', 'read')).toBe(false)
+    expect(botModeAllowedByCeiling('kimi', 'yolo', 'write')).toBe(true)
+    expect(botModeAllowedByCeiling('kimi', 'yolo', 'commands')).toBe(true)
+    expect(botModeAllowedByCeiling('kimi', 'yolo', 'full')).toBe(true)
+
+    const kimiPendingAuto: ConfigOption = {
+      ...modeSelect('default', ['default', 'plan', 'yolo', 'auto']),
+      pending: { value: 'auto', wait: 'turn' },
+    }
+    const kimiPendingYolo: ConfigOption = {
+      ...modeSelect('default', ['default', 'plan', 'yolo', 'auto']),
+      pending: { value: 'yolo', wait: 'turn' },
+    }
+    expect(effectiveModeOf('kimi', [kimiPendingAuto])?.value).toBe('auto')
+    expect(effectiveModeOf('kimi', [kimiPendingYolo])?.value).toBe('default')
+
+    const kimiConfig = [modeSelect('default', ['default', 'plan', 'yolo', 'auto'])]
+    expect(
+      resolveWorkflowStepPermission({
+        policy: {
+          source: 'inherited',
+          level: null,
+          agentId: 'kimi',
+          mode: 'auto',
+          ceiling: 'auto',
+        },
+        targetAgentId: 'kimi',
+        targetConfig: kimiConfig,
+      }),
+    ).toEqual({ mode: null, fullAccess: false })
+    expect(
+      resolveWorkflowStepPermission({
+        policy: { source: 'inherited', level: null, agentId: 'kimi', mode: 'auto' },
+        targetAgentId: 'kimi',
+        targetConfig: kimiConfig,
+        allowFullAccess: false,
+      }),
+    ).toEqual({ mode: null, fullAccess: false })
+    expect(
+      resolveWorkflowStepPermission({
+        policy: {
+          source: 'inherited',
+          level: null,
+          agentId: 'kimi',
+          mode: 'yolo',
+          ceiling: 'auto',
+        },
+        targetAgentId: 'kimi',
+        targetConfig: kimiConfig,
+      }),
+    ).toEqual({ mode: { optionId: 'mode', value: 'yolo' }, fullAccess: false })
+  })
 })

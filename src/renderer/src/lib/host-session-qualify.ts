@@ -55,11 +55,11 @@ export function qualifyRemoteTerminalSessionIds(hostId: string, value: unknown):
   if (typeof value !== 'object' || value === null) return
   const record = value as {
     sessionId?: unknown
-    owner?: { kind?: unknown; sessionId?: unknown } | null
+    owner?: { sessionId?: unknown } | null
   }
   const sid = scopeRemoteSessionId(hostId, record.sessionId)
   if (sid !== undefined) record.sessionId = sid
-  if (record.owner?.kind === 'session') {
+  if (record.owner && typeof record.owner === 'object') {
     const ownerSid = scopeRemoteSessionId(hostId, record.owner.sessionId)
     if (ownerSid !== undefined) record.owner.sessionId = ownerSid
   }

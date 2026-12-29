@@ -7,6 +7,7 @@ import type { Env } from './find-command'
 import { HostNetwork, type HostNetworkDeps } from './network'
 import {
   isMacScutilPacProxy,
+  isWindowsPacProxy,
   matchesNoProxy,
   parseWindowsRegQueryOutput,
   proxyBypassOf,
@@ -406,5 +407,83 @@ describe('macOS system PAC proxy handling (#11272)', () => {
     const applied = manualWithException.apply({}, { socks: true })
     expect(applied.HTTPS_PROXY).toBe('http://127.0.0.1:7890')
     expect(applied.NO_PROXY!.split(',')).toEqual(expect.arrayContaining(['github.com', '.local']))
+  })
+})
+
+describe('Windows system PAC/WPAD proxy handling and forced refresh (#13473)', () => {
+  it('distinguishes Windows PAC/WPAD settings from static manual proxy settings in registry output', () => {
+    const openVpnPac = `
+      ProxyEnable    REG_DWORD    0x0
+      AutoConfigURL    REG_SZ    http://10.8.0.1:8080/proxy.pac
+    `
+    const wpadOnly = `
+      ProxyEnable    REG_DWORD    0x0
+      AutoDetect    REG_DWORD    0x1
+    `
+    const manualWithIdleWpad = `
+      ProxyEnable    REG_DWORD    0x1
+      ProxyServer    REG_SZ    127.0.0.1:7890
+      AutoDetect    REG_DWORD    0x1
+    `
+    const manualOnly = `
+      ProxyEnable    REG_DWORD    0x1
+      ProxyServer    REG_SZ    127.0.0.1:7890
+    `
+    expect(isWindowsPacProxy(parseWindowsRegQueryOutput(openVpnPac))).toBe(true)
+    expect(isWindowsPacProxy(parseWindowsRegQueryOutput(wpadOnly))).toBe(true)
+    expect(isWindowsPacProxy(parseWindowsRegQueryOutput(manualWithIdleWpad))).toBe(false)
+    expect(isWindowsPacProxy(parseWindowsRegQueryOutput(manualOnly))).toBe(false)
+    expect(isWindowsPacProxy(null)).toBe(false)
+  })
+
+  it('refuses to flatten Windows OpenVPN PAC or split-horizon proxies into child CLI env vars while keeping manual proxies and forced refresh', async () => {
+    let pacActive = true
+    let resolvedProxy = 'PROXY vpn-pac.corp:8080; DIRECT'
+    const env = new EnvironmentService({
+      platform: 'win32',
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: {},
+      resolve: async () => ({
+        env: {},
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+    new HostNetwork({
+      env,
+      platform: 'win32',
+      resolveSystemProxy: async () => resolvedProxy,
+      systemIsPac: async () => pacActive,
+    })
+    await env.ready()
+    // Under Windows OpenVPN PAC, Codex must not receive flattened static HTTP_PROXY/HTTPS_PROXY.
+    expect(proxies(env.agentEnv('codex'))).toEqual({})
+
+    // Split-horizon probes on Windows are also refused even without registry PAC metadata.
+    const splitWin = new SystemProxyEnv({
+      platform: 'win32',
+      resolve: async (url) => (url.includes('chatgpt.com') ? 'DIRECT' : 'PROXY vpn.corp:8080'),
+      env: () => ({}),
+      now: () => 0,
+    })
+    await splitWin.refresh()
+    expect(proxies(splitWin.apply({}, { socks: true }))).toEqual({})
+
+    // Switching from PAC to a static manual proxy (or disconnecting) is picked up immediately by force refresh.
+    pacActive = false
+    resolvedProxy = 'PROXY 127.0.0.1:7890'
+    expect(await env.refreshSystemProxy({ force: true })).toBe(true)
+    expect(env.agentEnv('codex')).toMatchObject({
+      HTTP_PROXY: 'http://127.0.0.1:7890',
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+    })
+
+    // Disconnecting proxy clears env vars on next force refresh.
+    resolvedProxy = 'DIRECT'
+    expect(await env.refreshSystemProxy({ force: true })).toBe(true)
+    expect(proxies(env.agentEnv('codex'))).toEqual({})
   })
 })

@@ -42,15 +42,20 @@ import {
   applyZCodeEnvCompat,
   ensureZCodeIsolatedSecret,
   inspectZCodeSignIn,
-  readZCodeModelCatalog,
   resolveZCodeConfigEnv,
   zcodeAccountCacheFile,
   zcodeCredentialsFile,
   zcodeDataBaseDir,
+  zcodeProviderConfigFile,
   ZCODE_BUILTIN_PROVIDER_CONFIG_VAR,
   ZCODE_DATA_BASE_DIR_VAR,
   ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
 } from './credentials'
+import {
+  inspectZCodeNativeModels,
+  renderZCodeNativeOverlayConfig,
+  resolveZCodeNativeModelChoice,
+} from './model-selection'
 import { ZCodeTurnMapper } from './mapper'
 import {
   buildZCodeSessionConfig,
@@ -104,6 +109,8 @@ interface SessionState {
    * folder of the session's own, which every turn's process is pointed at.
    */
   provider: ProviderRun | null
+  /** Native model override/fallback written to a private overlay when `provider_config.json` lacks one. */
+  nativeModel: NativeModelRun | null
   mcpServers: readonly McpServer[]
   projectServers: readonly string[]
   skillRoots: readonly string[]
@@ -119,6 +126,12 @@ interface ProviderRun {
   /** The model the file starts the next turn on. */
   model: string
   run: PrivateRun
+}
+
+interface NativeModelRun {
+  providerId: string
+  modelId: string
+  run: PrivateRun | null
 }
 
 function isZCodeMode(value: string): value is ZCodeMode {
@@ -217,30 +230,47 @@ function providerFailure(text: string, provider: ProviderRun): AgentRequestError
   )
 }
 
-/** Builds ZCode's mode option and active default model option directly from `provider_config.json`. */
+/** Builds ZCode's mode option and native model option from personal/built-in provider configs. */
 export async function buildZCodeConfigOptions(input: {
   env: Env
   home: string
   platform: Platform
   mode?: ZCodeMode
+  selectedModel?: string | null
+  remoteSessionId?: string | null
+  allowFallback?: boolean
 }): Promise<ConfigOption[]> {
-  const catalog = await readZCodeModelCatalog({
+  const info = await inspectZCodeNativeModels({
     env: input.env,
     home: input.home,
     platform: input.platform,
+    remoteSessionId: input.remoteSessionId,
   })
   const options: ConfigOption[] = [modeConfigOption(input.mode ?? 'build')]
-  // Standalone ZCode CLI has no --model flag; show only the active default model from provider_config.json.
-  if (catalog.defaultModelId) {
-    const matched = catalog.models.find((item) => item.id === catalog.defaultModelId)
-    const label = matched?.name ?? catalog.defaultModelId
+  const activeModel =
+    input.selectedModel?.trim() ||
+    info.explicitDefault?.modelId ||
+    (input.allowFallback || input.remoteSessionId
+      ? info.sessionSelection?.modelId || info.defaultSelection?.modelId || null
+      : null)
+  if (activeModel) {
+    const choices: { value: string; name: string }[] = []
+    const seen = new Set<string>()
+    const push = (id: string, name?: string): void => {
+      const trimmed = id.trim()
+      if (!trimmed || seen.has(trimmed)) return
+      seen.add(trimmed)
+      choices.push({ value: trimmed, name: name?.trim() || trimmed })
+    }
+    for (const item of info.candidates) push(item.modelId, item.name)
+    push(activeModel)
     options.push({
       id: 'model',
       name: t('zcode.model.name'),
       category: 'model',
       type: 'select',
-      value: catalog.defaultModelId,
-      choices: [{ value: catalog.defaultModelId, name: label }],
+      value: activeModel,
+      choices,
     })
   }
   return options
@@ -369,14 +399,17 @@ export class ZCodeConnection implements AgentConnection {
     const bridge = session.permissionBridge
     const configDir = session.sessionConfig
     const providerRun = session.provider?.run ?? null
+    const nativeRun = session.nativeModel?.run ?? null
     session.permissionBridge = null
     session.permissionHook = null
     session.sessionConfig = null
     session.provider = null
+    session.nativeModel = null
     await Promise.all([
       bridge?.close().catch(() => {}),
       configDir?.remove().catch(() => {}),
       providerRun?.remove().catch(() => {}),
+      nativeRun?.remove().catch(() => {}),
     ])
   }
 
@@ -522,18 +555,26 @@ export class ZCodeConnection implements AgentConnection {
       merged.ELECTRON_RUN_AS_NODE = specElectronAsNode
     }
     const env = applyZCodeEnvCompat(merged, this.platform)
-    // A session on a model API reads its file in place of the user's own personal provider file.
-    const run = session?.provider?.run
+    // A session on a model API or native model overlay reads its file in place of the user's file.
+    const run = session?.provider?.run ?? session?.nativeModel?.run
     const file = run?.env[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]
     if (file) {
       deleteEnv(env, ZCODE_PERSONAL_PROVIDER_CONFIG_VAR, this.platform)
       env[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR] = file
     }
     // Point HOME / USERPROFILE at the session's private config dir so ZCode reads the isolated
-    // `.zcode/cli/config.json`, while pinning `ZCODE_DATA_BASE_DIR` to the real data root so
-    // credentials and provider configs never move into the disposable session directory.
+    // `.zcode/cli/config.json`, while pinning `ZCODE_DATA_BASE_DIR` and the personal provider
+    // config file to the real data root so credentials and provider configs never move into the
+    // disposable session directory.
     if (session?.sessionConfig) {
       const realBaseDir = zcodeDataBaseDir(env, this.home, this.platform)
+      if (!getEnv(env, ZCODE_PERSONAL_PROVIDER_CONFIG_VAR, this.platform)?.trim()) {
+        env[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR] = zcodeProviderConfigFile(
+          env,
+          this.home,
+          this.platform,
+        )
+      }
       deleteEnv(env, ZCODE_DATA_BASE_DIR_VAR, this.platform)
       env[ZCODE_DATA_BASE_DIR_VAR] = realBaseDir
       if (this.platform === 'win32') {
@@ -558,7 +599,66 @@ export class ZCodeConnection implements AgentConnection {
       home: this.home,
       platform: this.platform,
       mode,
+      selectedModel: session?.nativeModel?.modelId ?? null,
+      remoteSessionId: session?.remoteSessionId ?? null,
+      allowFallback: session !== undefined,
     })
+  }
+
+  /**
+   * Ensures a native ZCode session has a concrete `defaultModelSelection` overlay whenever
+   * `provider_config.json` lacks one or the user explicitly picked a different model in Kettu.
+   */
+  private async syncNativeModel(
+    session: SessionState,
+    preferredModel?: string | null,
+  ): Promise<void> {
+    if (session.provider) {
+      const stale = session.nativeModel?.run
+      session.nativeModel = null
+      await stale?.remove().catch(() => {})
+      return
+    }
+    const wanted = preferredModel?.trim() || null
+    const info = await inspectZCodeNativeModels({
+      env: this.launchEnv(),
+      home: this.home,
+      platform: this.platform,
+      remoteSessionId: session.remoteSessionId,
+    })
+    const resolved = resolveZCodeNativeModelChoice(info, wanted)
+    const needsOverlay =
+      resolved !== null &&
+      (info.explicitDefault === null ||
+        (wanted !== null &&
+          (resolved.modelId !== info.explicitDefault.modelId ||
+            resolved.providerId !== info.explicitDefault.providerId)))
+    if (!resolved || !needsOverlay) {
+      const stale = session.nativeModel?.run
+      session.nativeModel = resolved ? { ...resolved, run: null } : null
+      await stale?.remove().catch(() => {})
+      return
+    }
+    const content = renderZCodeNativeOverlayConfig(info.personalRaw, resolved)
+    const existing = session.nativeModel
+    if (existing?.run) {
+      await existing.run.write(ZCODE_PROVIDER_FILE, content)
+      existing.providerId = resolved.providerId
+      existing.modelId = resolved.modelId
+      return
+    }
+    if (!this.context.providerRuns) {
+      session.nativeModel = { ...resolved, run: null }
+      return
+    }
+    await this.context.waitForProviderRunsReady?.()
+    const run = await createPrivateRun(this.context.providerRuns, {
+      files: { [ZCODE_PROVIDER_FILE]: content },
+      env: { [ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]: `${PRIVATE_DIR_TOKEN}/${ZCODE_PROVIDER_FILE}` },
+      args: [],
+      platform: this.platform,
+    })
+    session.nativeModel = { ...resolved, run }
   }
 
   /**
@@ -595,7 +695,9 @@ export class ZCodeConnection implements AgentConnection {
       platform: this.platform,
     })
     session.provider = { payload, model, run }
-    await before?.run.remove()
+    const staleNative = session.nativeModel?.run
+    session.nativeModel = null
+    await Promise.all([before?.run.remove(), staleNative?.remove().catch(() => {})])
   }
 
   async initialize(): Promise<AgentInit> {
@@ -710,6 +812,7 @@ export class ZCodeConnection implements AgentConnection {
       hidden: options?.hidden !== undefined,
       deleted: false,
       provider: null,
+      nativeModel: null,
       mcpServers: options?.mcpServers ? [...options.mcpServers] : [],
       projectServers: options?.projectServers ? [...options.projectServers] : [],
       skillRoots: options?.skillRoots ? [...options.skillRoots] : [],
@@ -723,6 +826,9 @@ export class ZCodeConnection implements AgentConnection {
     let config: ConfigOption[]
     try {
       await this.useProvider(session, options?.providerLaunch?.zcodeProvider ?? null)
+      if (!session.provider) {
+        await this.syncNativeModel(session, options?.initialModel ?? null)
+      }
       await this.syncSessionConfig(session)
       config = await this.buildConfig(mode, session)
     } catch (error) {
@@ -770,6 +876,7 @@ export class ZCodeConnection implements AgentConnection {
       hidden: options?.hidden !== undefined,
       deleted: false,
       provider: null,
+      nativeModel: null,
       mcpServers: options?.mcpServers ? [...options.mcpServers] : [],
       projectServers: options?.projectServers ? [...options.projectServers] : [],
       skillRoots: options?.skillRoots ? [...options.skillRoots] : [],
@@ -791,6 +898,12 @@ export class ZCodeConnection implements AgentConnection {
       // A session attached again keeps the model API it is on until its launch names another.
       if (options?.providerLaunch || !existing) {
         await this.useProvider(session, options?.providerLaunch?.zcodeProvider ?? null)
+      }
+      if (!session.provider && (options?.initialModel || !existing || options?.providerLaunch)) {
+        await this.syncNativeModel(
+          session,
+          options?.initialModel ?? session.nativeModel?.modelId ?? null,
+        )
       }
       if (
         !existing ||
@@ -1360,17 +1473,22 @@ export class ZCodeConnection implements AgentConnection {
       session.mode = value
       return this.buildConfig(session.mode, session)
     }
-    if (optionId === 'model' && session.provider) {
+    if (optionId === 'model') {
       if (typeof value !== 'string' || value.trim() === '') {
         throw new AgentRequestError('agent_error', `Unsupported ZCode model: ${String(value)}`)
       }
-      if (session.remoteSessionId && value !== session.provider.model) {
-        throw new AgentRequestError('agent_error', t('zcode.provider.modelFixed'))
+      const nextModel = value.trim()
+      if (session.provider) {
+        if (session.remoteSessionId && nextModel !== session.provider.model) {
+          throw new AgentRequestError('agent_error', t('zcode.provider.modelFixed'))
+        }
+        // ZCode reads its file as a turn starts, so the model of the next turn is what the file names.
+        const { payload, run } = session.provider
+        await run.write(ZCODE_PROVIDER_FILE, renderZCodeProviderFile(payload, nextModel))
+        session.provider.model = nextModel
+      } else {
+        await this.syncNativeModel(session, nextModel)
       }
-      // ZCode reads its file as a turn starts, so the model of the next turn is what the file names.
-      const { payload, run } = session.provider
-      await run.write(ZCODE_PROVIDER_FILE, renderZCodeProviderFile(payload, value))
-      session.provider.model = value
     }
     return this.buildConfig(session.mode, session)
   }

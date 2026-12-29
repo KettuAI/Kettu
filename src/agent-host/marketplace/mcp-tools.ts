@@ -855,7 +855,7 @@ export class McpTools {
       }
       server = {
         id: found.id,
-        name: serverName(listingIdOf(found.id) ? found.title : found.id, kept),
+        name: serverName(listingIdOf(found.id) ? found.title : found.id, kept, found.title),
         title: found.title,
         source: listingIdOf(found.id) ? 'kettu' : 'registry',
         version: found.version,

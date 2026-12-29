@@ -63,15 +63,29 @@ function withThinking(provider, entry, buildModel) {
   }
 }
 
+const CACHE_KEY = Symbol.for('kettu.modelProviders')
+const FILE_KEY = import.meta.url.split('?')[0]
+
 export default function kettu(pi) {
   const raw = process.env.${PROVIDER_EXTENSION_VARIABLE}
   delete process.env.${PROVIDER_EXTENSION_VARIABLE}
-  if (!raw || typeof pi.registerProvider !== 'function') return
+  if (typeof pi.registerProvider !== 'function') return
+  let cache = globalThis[CACHE_KEY]
+  if (!(cache instanceof Map)) {
+    cache = new Map()
+    globalThis[CACHE_KEY] = cache
+  }
   let providers
-  try {
-    providers = JSON.parse(raw)
-  } catch {
-    return
+  if (raw) {
+    try {
+      providers = JSON.parse(raw)
+    } catch {
+      return
+    }
+    if (!Array.isArray(providers)) return
+    cache.set(FILE_KEY, providers)
+  } else {
+    providers = cache.get(FILE_KEY)
   }
   if (!Array.isArray(providers)) return
   const register = (buildModel) => {

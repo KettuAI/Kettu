@@ -22,7 +22,17 @@ import {
   count,
   flag,
 } from '../fields'
+import {
+  AGENT_INBOX_LIMITS,
+  isSafeAgentInboxUrl,
+  validateAgentInboxContext,
+  validateAgentInboxLink,
+  validateAgentInboxNotDone,
+  validateAgentInboxSuggestions,
+  validateAgentInboxTitle,
+} from '@shared/agent-inbox'
 import { parseBotToolSet } from '@shared/bot-tools'
+import type { AutoArchiveSummaryPayload } from '@shared/session-auto-archive'
 import {
   type HostParams,
   MAX_ARCHIVED_LIST_LIMIT,
@@ -721,11 +731,29 @@ export function sessionsValidators(
     },
     'sessions.prompt': (params) => {
       const o = fields(params)
+      if (o.unarchive !== undefined && typeof o.unarchive !== 'boolean') {
+        throw invalidParams('unarchive must be a boolean')
+      }
       const language = optionalLanguageTag(o)
       return {
         sessionId: sessionId(o),
         content: promptContent(o.content),
         ...(language !== undefined ? { language } : {}),
+        ...(o.unarchive === true ? { unarchive: true } : {}),
+        ...optionalRequestId(o),
+      }
+    },
+    'sessions.send': (params) => {
+      const o = fields(params)
+      if (o.unarchive !== undefined && typeof o.unarchive !== 'boolean') {
+        throw invalidParams('unarchive must be a boolean')
+      }
+      const language = optionalLanguageTag(o)
+      return {
+        sessionId: sessionId(o),
+        content: promptContent(o.content),
+        ...(language !== undefined ? { language } : {}),
+        ...(o.unarchive === true ? { unarchive: true } : {}),
         ...optionalRequestId(o),
       }
     },
@@ -1002,6 +1030,9 @@ export function sessionsValidators(
       if (o.summarize !== undefined && typeof o.summarize !== 'boolean') {
         throw invalidParams('summarize must be a boolean')
       }
+      if (o.unarchive !== undefined && typeof o.unarchive !== 'boolean') {
+        throw invalidParams('unarchive must be a boolean')
+      }
       const options = o.options === undefined ? undefined : configValues(o.options)
       const provider = validateOptionalSessionProvider(o.provider)
       const role = optionalSwitchRole(o)
@@ -1014,6 +1045,7 @@ export function sessionsValidators(
         ...(provider !== undefined ? { provider } : {}),
         ...(role !== undefined ? { role } : {}),
         ...(o.summarize === true ? { summarize: true } : {}),
+        ...(o.unarchive === true ? { unarchive: true } : {}),
         ...(language !== undefined ? { language } : {}),
         ...optionalRequestId(o),
       }
@@ -1155,7 +1187,65 @@ export function sessionsValidators(
     'sessions.toolArchive': (params) => {
       const o = fields(params)
       const subSessions = optionalFlag(o, 'subSessions')
-      return { sessionId: sessionId(o), ...(subSessions === undefined ? {} : { subSessions }) }
+      let summary: AutoArchiveSummaryPayload | undefined
+      if (o.summary !== undefined) {
+        const s = fields(o.summary)
+        const titleCheck = validateAgentInboxTitle(s.title)
+        if (!titleCheck.ok) throw invalidParams(`summary.${titleCheck.error}`)
+        const contextCheck = validateAgentInboxContext(s.context)
+        if (!contextCheck.ok || !contextCheck.value) {
+          throw invalidParams(
+            contextCheck.ok ? 'summary.context must not be empty' : `summary.${contextCheck.error}`,
+          )
+        }
+        const notDoneCheck = validateAgentInboxNotDone(s.notDone)
+        if (!notDoneCheck.ok) throw invalidParams(`summary.${notDoneCheck.error}`)
+        const linkCheck = validateAgentInboxLink(s.link)
+        if (!linkCheck.ok) throw invalidParams(`summary.${linkCheck.error}`)
+        const suggestionsCheck = validateAgentInboxSuggestions(s.suggestions)
+        if (!suggestionsCheck.ok) throw invalidParams(`summary.${suggestionsCheck.error}`)
+        let facts: AutoArchiveSummaryPayload['facts']
+        if (s.facts !== undefined) {
+          if (!Array.isArray(s.facts) || s.facts.length > AGENT_INBOX_LIMITS.maxFacts) {
+            throw invalidParams('summary.facts must be an array of at most 12 entries')
+          }
+          facts = s.facts.map((raw) => {
+            const f = fields(raw)
+            const label = string(f, 'label', AGENT_INBOX_LIMITS.maxFactLabelChars).trim()
+            if (!label) throw invalidParams('summary.facts[].label must not be empty')
+            const value =
+              typeof f.value === 'string'
+                ? f.value.trim().slice(0, AGENT_INBOX_LIMITS.maxFactValueChars)
+                : ''
+            const url =
+              typeof f.url === 'string' && isSafeAgentInboxUrl(f.url) ? f.url.trim() : undefined
+            return {
+              label,
+              value,
+              ...(f.mono === true ? { mono: true } : {}),
+              ...(url ? { url } : {}),
+            }
+          })
+        }
+        const durationMs =
+          typeof s.durationMs === 'number' && Number.isFinite(s.durationMs) && s.durationMs >= 0
+            ? Math.round(s.durationMs)
+            : undefined
+        summary = {
+          title: titleCheck.value,
+          context: contextCheck.value,
+          ...(notDoneCheck.value !== undefined ? { notDone: notDoneCheck.value } : {}),
+          ...(facts && facts.length > 0 ? { facts } : {}),
+          ...(linkCheck.value ? { link: linkCheck.value } : {}),
+          ...(suggestionsCheck.value ? { suggestions: suggestionsCheck.value } : {}),
+          ...(durationMs !== undefined ? { durationMs } : {}),
+        }
+      }
+      return {
+        sessionId: sessionId(o),
+        ...(subSessions === undefined ? {} : { subSessions }),
+        ...(summary !== undefined ? { summary } : {}),
+      }
     },
     'sessions.toolRename': (params) => {
       const o = fields(params)
@@ -1294,6 +1384,9 @@ export function sessionsValidators(
         if (!parsed) throw invalidParams('commentBatch must be a valid artifact comment batch')
         commentBatch = parsed
       }
+      if (o.unarchive !== undefined && typeof o.unarchive !== 'boolean') {
+        throw invalidParams('unarchive must be a boolean')
+      }
       const language = optionalLanguageTag(o)
       return {
         sessionId: sessionId(o),
@@ -1303,6 +1396,7 @@ export function sessionsValidators(
           : { comments: { count: o.comments.count, text: o.comments.text } }),
         ...(commentBatch !== undefined ? { commentBatch } : {}),
         ...(language !== undefined ? { language } : {}),
+        ...(o.unarchive === true ? { unarchive: true } : {}),
         ...optionalRequestId(o),
       }
     },

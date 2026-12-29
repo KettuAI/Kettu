@@ -105,14 +105,41 @@ function TooltipContent(props: TooltipContentProps) {
   )
 }
 
-/** Where the arrow sits on each side, and which of its edges show there. */
+/**
+ * Where the SVG caret sits on each side, with dimensions matching Floating UI's alignment axis.
+ * Base UI's arrow middleware computes inline `left`/`top` against Positioner's border-box, while
+ * Popup is `relative` with a 1px border, so `-ml-px`/`-mt-px` cancels the 1px padding-box inset.
+ */
 const ARROW_SIDE =
-  'data-[side=bottom]:-top-[4.5px] data-[side=bottom]:rounded-tl-[2px] data-[side=bottom]:border-t data-[side=bottom]:border-l data-[side=inline-end]:top-1/2! data-[side=inline-end]:-left-[4.5px] data-[side=inline-end]:-translate-y-1/2 data-[side=inline-end]:rounded-bl-[2px] data-[side=inline-end]:border-b data-[side=inline-end]:border-l data-[side=inline-start]:top-1/2! data-[side=inline-start]:-right-[4.5px] data-[side=inline-start]:-translate-y-1/2 data-[side=inline-start]:rounded-tr-[2px] data-[side=inline-start]:border-t data-[side=inline-start]:border-r data-[side=left]:top-1/2! data-[side=left]:-right-[4.5px] data-[side=left]:-translate-y-1/2 data-[side=left]:rounded-tr-[2px] data-[side=left]:border-t data-[side=left]:border-r data-[side=right]:top-1/2! data-[side=right]:-left-[4.5px] data-[side=right]:-translate-y-1/2 data-[side=right]:rounded-bl-[2px] data-[side=right]:border-b data-[side=right]:border-l data-[side=top]:-bottom-[4.5px] data-[side=top]:rounded-br-[2px] data-[side=top]:border-r data-[side=top]:border-b'
+  'pointer-events-none z-50 flex items-center justify-center data-[side=bottom]:bottom-full data-[side=bottom]:-ml-px data-[side=bottom]:h-1.5 data-[side=bottom]:w-3 data-[side=top]:top-full data-[side=top]:-ml-px data-[side=top]:h-1.5 data-[side=top]:w-3 data-[side=top]:[&_svg]:rotate-180 data-[side=left]:left-full data-[side=left]:-mt-px data-[side=left]:h-3 data-[side=left]:w-1.5 data-[side=left]:[&_svg]:rotate-90 data-[side=inline-start]:left-full data-[side=inline-start]:-mt-px data-[side=inline-start]:h-3 data-[side=inline-start]:w-1.5 data-[side=inline-start]:[&_svg]:rotate-90 data-[side=right]:right-full data-[side=right]:-mt-px data-[side=right]:h-3 data-[side=right]:w-1.5 data-[side=right]:[&_svg]:-rotate-90 data-[side=inline-end]:right-full data-[side=inline-end]:-mt-px data-[side=inline-end]:h-3 data-[side=inline-end]:w-1.5 data-[side=inline-end]:[&_svg]:-rotate-90'
+
+function TooltipArrow({ fill, stroke }: { fill: string; stroke: string }) {
+  return (
+    <TooltipPrimitive.Arrow className={ARROW_SIDE}>
+      <svg
+        width="12"
+        height="6"
+        viewBox="0 0 12 6"
+        fill="none"
+        aria-hidden="true"
+        className="shrink-0 overflow-visible"
+      >
+        <path d="M0.5 6.5V6L5.3 1.2Q6 0.5 6.7 1.2L11.5 6V6.5Z" fill={fill} />
+        <path
+          d="M1 5.5L5.3 1.2Q6 0.5 6.7 1.2L11 5.5"
+          stroke={stroke}
+          strokeWidth="1"
+          strokeLinecap="butt"
+        />
+      </svg>
+    </TooltipPrimitive.Arrow>
+  )
+}
 
 function TooltipContentPortal({
   className,
   side = 'top',
-  sideOffset = 4,
+  sideOffset,
   align = 'center',
   alignOffset = 0,
   anchor,
@@ -123,27 +150,20 @@ function TooltipContentPortal({
 }: TooltipContentProps & { disableAnchorTracking?: boolean }) {
   const protectedContainer = useProtectedContainer()
   const themed = useThemedSurface('tooltip.frame')
+  const resolvedSideOffset = sideOffset ?? (arrow ? 7 : 4)
   const own = (
     <TooltipPrimitive.Popup
       data-slot="tooltip-content"
       data-kettu-slot="tooltip"
       data-overlay-layer=""
       className={cn(
-        'z-50 inline-flex w-fit max-w-[calc(20rem*var(--ui-scale))] origin-(--transform-origin) items-center gap-1.5 rounded-tile border border-tooltip-border bg-tooltip-bg px-2 py-1.25 text-caption text-tooltip-fg shadow-sm data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=delayed-open]:animate-in data-[state=delayed-open]:fade-in-0 data-[state=delayed-open]:zoom-in-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+        'relative z-50 inline-flex w-fit max-w-[calc(20rem*var(--ui-scale))] origin-(--transform-origin) items-center gap-1.5 rounded-tile border border-tooltip-border bg-tooltip-bg px-2 py-1.25 text-caption text-tooltip-fg shadow-sm data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=delayed-open]:animate-in data-[state=delayed-open]:fade-in-0 data-[state=delayed-open]:zoom-in-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
         className,
       )}
       {...props}
     >
       {children}
-      {/* 旋转菱形中心对齐浮层 1px 描边中线，仅绘制外露两条边与尖端圆角，避免暗色下内伸毛刺 */}
-      {arrow && (
-        <TooltipPrimitive.Arrow
-          className={cn(
-            'z-50 size-2 rotate-45 border-tooltip-border bg-tooltip-bg fill-tooltip-bg',
-            ARROW_SIDE,
-          )}
-        />
-      )}
+      {arrow && <TooltipArrow fill="var(--tooltip-bg)" stroke="var(--tooltip-border)" />}
     </TooltipPrimitive.Popup>
   )
   return (
@@ -155,7 +175,8 @@ function TooltipContentPortal({
           alignOffset={alignOffset}
           anchor={anchor}
           side={side}
-          sideOffset={sideOffset}
+          sideOffset={resolvedSideOffset}
+          arrowPadding={8}
           disableAnchorTracking={disableAnchorTracking}
           collisionPadding={hasCaptionButtons ? CLEAR_OF_ROW : undefined}
           className="isolate z-(--layer-menu)"
@@ -177,11 +198,9 @@ function TooltipContentPortal({
               )}
               arrow={
                 arrow && (
-                  <TooltipPrimitive.Arrow
-                    className={cn(
-                      'z-50 size-2 rotate-45 border-[var(--k-arrow-line,var(--tooltip-border))] bg-[var(--k-arrow,var(--tooltip-bg))]',
-                      ARROW_SIDE,
-                    )}
+                  <TooltipArrow
+                    fill="var(--k-arrow, var(--tooltip-bg))"
+                    stroke="var(--k-arrow-line, var(--tooltip-border))"
                   />
                 )
               }

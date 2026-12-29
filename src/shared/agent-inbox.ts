@@ -19,6 +19,7 @@ export interface AgentInboxFinishedPullRequest {
   url: string
   repo: string
   number: number
+  state?: 'open' | 'draft' | 'merged' | 'closed'
 }
 
 export interface AgentInboxFinished {
@@ -68,6 +69,7 @@ export const AGENT_INBOX_LIMITS = {
   maxTitleChars: 160,
   maxTaskTitleChars: 200,
   maxContextChars: 16_384,
+  maxNotDoneChars: 1_000,
   maxOptionTitleChars: 120,
   maxOptionSummaryChars: 240,
   maxOptions: 8,
@@ -168,6 +170,7 @@ export interface AgentInboxFact {
   label: string
   value: string
   mono?: boolean
+  url?: string
 }
 
 export interface AgentInboxLink {
@@ -285,6 +288,14 @@ export interface AgentInboxItem {
   finished?: AgentInboxFinished
   /** Number of failed runs merged into this item (omitted when 1). */
   times?: number
+  /** Marks an auto-archive summary so archiving its session never hides or closes it. */
+  autoArchiveSummary?: true
+  /** Explicit out-of-scope / remaining items listed below the summary attachments card. */
+  notDone?: string
+  /** Snapshot of whether the linked session is archived (live `SessionSummary.archivedAt` wins). */
+  sessionArchived?: boolean
+  /** Sticky flag set once the session actually archived for this summary (survives later unarchive). */
+  wasArchived?: true
 }
 
 export type AgentInboxCheck<T> = { ok: true; value: T } | { ok: false; error: string }
@@ -519,6 +530,20 @@ export function validateAgentInboxContext(raw: unknown): AgentInboxCheck<string 
     return {
       ok: false,
       error: `context must be at most ${AGENT_INBOX_LIMITS.maxContextChars} characters.`,
+    }
+  }
+  return { ok: true, value: trimmed }
+}
+
+export function validateAgentInboxNotDone(raw: unknown): AgentInboxCheck<string | undefined> {
+  if (raw === undefined) return { ok: true, value: undefined }
+  if (typeof raw !== 'string') return { ok: false, error: 'notDone must be a string.' }
+  const trimmed = raw.trim()
+  if (trimmed === '') return { ok: true, value: undefined }
+  if (trimmed.length > AGENT_INBOX_LIMITS.maxNotDoneChars) {
+    return {
+      ok: false,
+      error: `notDone must be at most ${AGENT_INBOX_LIMITS.maxNotDoneChars} characters.`,
     }
   }
   return { ok: true, value: trimmed }
@@ -1672,11 +1697,14 @@ function parsePersistedFacts(raw: unknown): AgentInboxFact[] | undefined {
   for (const item of raw) {
     if (!isPlainObject(item)) continue
     if (typeof item.label !== 'string' || item.label === '') continue
-    if (typeof item.value !== 'string' || item.value === '') continue
+    if (typeof item.value !== 'string') continue
+    const url =
+      typeof item.url === 'string' && isSafeAgentInboxUrl(item.url) ? item.url.trim() : undefined
     out.push({
       label: item.label,
       value: item.value,
       ...(item.mono === true ? { mono: true } : {}),
+      ...(url ? { url } : {}),
     })
   }
   return out.length > 0 ? out : undefined
@@ -1708,6 +1736,8 @@ function parsePersistedDone(raw: unknown): AgentInboxDone | undefined {
   }
 }
 
+const PR_STATES = new Set(['open', 'draft', 'merged', 'closed'])
+
 function parsePersistedFinished(raw: unknown): AgentInboxFinished | undefined {
   if (!isPlainObject(raw)) return undefined
   if (!isNonNegativeInt(raw.steps)) return undefined
@@ -1720,7 +1750,16 @@ function parsePersistedFinished(raw: unknown): AgentInboxFinished | undefined {
       if (typeof pr.url !== 'string' || !isSafeAgentInboxUrl(pr.url)) continue
       if (typeof pr.repo !== 'string' || pr.repo.trim() === '') continue
       if (!isPositiveInt(pr.number)) continue
-      parsed.push({ url: pr.url, repo: pr.repo, number: pr.number })
+      const state =
+        typeof pr.state === 'string' && PR_STATES.has(pr.state)
+          ? (pr.state as AgentInboxFinishedPullRequest['state'])
+          : undefined
+      parsed.push({
+        url: pr.url,
+        repo: pr.repo,
+        number: pr.number,
+        ...(state ? { state } : {}),
+      })
     }
     if (parsed.length > 0) pullRequests = parsed
   }
@@ -1805,5 +1844,11 @@ export function parseAgentInboxItem(raw: unknown): AgentInboxItem | null {
     sender,
     ...(finished ? { finished } : {}),
     ...(isPositiveInt(raw.times) ? { times: raw.times } : {}),
+    ...(raw.autoArchiveSummary === true ? { autoArchiveSummary: true as const } : {}),
+    ...(typeof raw.notDone === 'string' && raw.notDone.trim() !== ''
+      ? { notDone: raw.notDone.trim().slice(0, AGENT_INBOX_LIMITS.maxNotDoneChars) }
+      : {}),
+    ...(typeof raw.sessionArchived === 'boolean' ? { sessionArchived: raw.sessionArchived } : {}),
+    ...(raw.wasArchived === true ? { wasArchived: true as const } : {}),
   }
 }

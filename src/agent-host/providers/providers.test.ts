@@ -1571,10 +1571,20 @@ describe('a saved key and the addresses it was entered for (#9003, #9080)', () =
   })
 })
 
-describe('bundled 49-provider catalog, single-address detection, and protocol error kinds', () => {
-  it('loads the bundled 49-entry catalog across all five groups including partner and local loopback presets', () => {
+describe('bundled 51-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 51-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
-    expect(manifest.presets.length).toBe(49)
+    expect(manifest.presets.length).toBe(51)
+    expect(manifest.presets.filter((p) => p.category === 'partner').map((p) => p.id)).toEqual([
+      'packycode',
+      'modelgo',
+      'yuyu',
+      'infistar',
+      'hrouter',
+      'apophiscode',
+      'codecat',
+      'nexa-api',
+    ])
     const packycode = manifest.presets.find((p) => p.id === 'packycode')
     expect(packycode?.category).toBe('partner')
     expect(packycode?.iconSvg).toBeTruthy()
@@ -1593,6 +1603,26 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     ])
     expect(packycode?.banner).toMatchObject({ zhOffer: '最高省 80%', facts: [{}, {}] })
     expect(manifest.presets.filter((p) => p.banner).map((p) => p.id)).toEqual(['packycode'])
+    const modelgo = manifest.presets.find((p) => p.id === 'modelgo')
+    expect(modelgo?.category).toBe('partner')
+    expect(modelgo?.badge).toBe('Up to $25')
+    expect(modelgo?.zhBadge).toBe('首充赠 $25')
+    expect(modelgo?.currency).toBe('USD')
+    expect(modelgo?.keyUrl).toBe('https://www.kettu.sh/go/modelgo/app-provider')
+    expect(modelgo?.dashboardUrl).toBe('https://www.kettu.sh/go/modelgo/app-provider')
+    expect(modelgo?.endpoints).toEqual({
+      anthropic: 'https://api.modelgo.ai',
+      chat: 'https://api.modelgo.ai/v1',
+      responses: 'https://api.modelgo.ai/v1',
+      gemini: 'https://api.modelgo.ai/v1beta',
+    })
+    expect(modelgo?.models.map((m) => m.id)).toEqual([
+      'gpt-6.3-astra',
+      'claude-opus-5.5',
+      'claude-sonnet-5.5',
+      'gemini-3.7-flash',
+      'deepseek-flash',
+    ])
     const yuyu = manifest.presets.find((p) => p.id === 'yuyu')
     expect(yuyu?.category).toBe('partner')
     expect(yuyu?.badge).toBe('Dual-route')
@@ -1669,23 +1699,40 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     expect(codecat?.keyUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
     expect(codecat?.dashboardUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
     expect(codecat?.endpoints).toEqual({
-      anthropic: 'https://api.catgw.com',
-      chat: 'https://api.catgw.com/v1',
-      responses: 'https://api.catgw.com/v1',
-      gemini: 'https://api.catgw.com/v1beta',
+      anthropic: 'https://api.codecat.fun',
+      chat: 'https://api.codecat.fun/v1',
+      responses: 'https://api.codecat.fun/v1',
+      gemini: 'https://api.codecat.fun/v1beta',
     })
-    expect(codecat?.endpointHint).toBe(
-      'Codecat’s official API domain, separate from the main website for improved reliability.',
-    )
-    expect(codecat?.zhEndpointHint).toBe(
-      '这是 Codecat 官方专用 API 域名，与官网域名分离，降低同时受不可抗力影响的风险。',
-    )
+    expect(codecat?.endpointHint).toBeUndefined()
+    expect(codecat?.zhEndpointHint).toBeUndefined()
     expect(codecat?.models.map((m) => m.id)).toEqual([
       'claude-opus-5-5',
       'claude-sonnet-5-5',
       'gpt-6.2-sol',
       'gpt-6.3-astra',
       'gemini-4-carbon',
+    ])
+    const nexa = manifest.presets.find((p) => p.id === 'nexa-api')
+    expect(nexa?.category).toBe('partner')
+    expect(nexa?.badge).toBe('Invoices')
+    expect(nexa?.zhBadge).toBe('自营可开票')
+    expect(nexa?.currency).toBe('USD')
+    expect(nexa?.balance).toEqual({ reader: 'sub2api' })
+    expect(nexa?.keyUrl).toBe('https://www.kettu.sh/go/nexa-api/app-provider')
+    expect(nexa?.dashboardUrl).toBe('https://www.kettu.sh/go/nexa-api/app-provider')
+    expect(nexa?.endpoints).toEqual({
+      anthropic: 'https://sub.nexastore.cn',
+      chat: 'https://sub.nexastore.cn/v1',
+      responses: 'https://sub.nexastore.cn/v1',
+      gemini: 'https://sub.nexastore.cn/v1beta',
+    })
+    expect(nexa?.models.map((m) => m.id)).toEqual([
+      'gpt-6.3-astra',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
+      'gemini-4-carbon',
+      'deepseek-v4-pro',
     ])
     const locals = manifest.presets.filter((p) => p.category === 'local')
     expect(locals.map((p) => p.id)).toEqual(['magpie', 'cliproxy', 'ollama', 'lmstudio', 'vllm'])

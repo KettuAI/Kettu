@@ -35,6 +35,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { Glyph } from '@renderer/features/shell/glyph'
 import { resetTime } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import {
+  dispatchCancelContinue,
+  dispatchPlanContinue,
+  remoteSessionActionError,
+} from '@renderer/lib/remote-session-compat'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { newestLimits } from '@renderer/lib/plan-readings'
@@ -381,16 +386,25 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const handleCancelContinue = () => {
     if (togglingContinue) return
     setTogglingContinue(true)
-    host('sessions.cancelContinue', { sessionId })
-      .catch(() => toast(t('continueLimit.cancelFailed')))
+    dispatchCancelContinue(sessionId)
+      .catch((e: unknown) =>
+        toast(
+          remoteSessionActionError(
+            'sessions.cancelContinue',
+            sessionId,
+            e,
+            t('continueLimit.cancelFailed'),
+          ),
+        ),
+      )
       .finally(() => setTogglingContinue(false))
   }
 
   const handlePlanContinue = () => {
     if (togglingContinue) return
     setTogglingContinue(true)
-    host('sessions.planContinue', { sessionId })
-      .catch((e: unknown) => toast(errorMessage(e)))
+    dispatchPlanContinue(sessionId)
+      .catch((e: unknown) => toast(remoteSessionActionError('sessions.planContinue', sessionId, e)))
       .finally(() => setTogglingContinue(false))
   }
 

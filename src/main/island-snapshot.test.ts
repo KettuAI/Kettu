@@ -9,7 +9,7 @@ import { AgentHost } from '../agent-host/host'
 import { LiveActivityReport } from '../agent-host/live-activity'
 import { IslandBridge, type HelperProcess } from './island/bridge'
 import { ISLAND_HOST_EVENTS } from './island/host-feed'
-import { ISLAND_PROTOCOL } from './island/protocol'
+import { DISPLAY_FEATURE, ISLAND_PROTOCOL } from './island/protocol'
 import {
   basenameOnly,
   buildIslandSnapshot,
@@ -787,7 +787,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
     rmSync(tempDir, { recursive: true, force: true })
   })
 
-  it('skips host sync and snapshot disk writes while Dynamic Island is disabled', async () => {
+  it('skips host sync and snapshot disk writes when both Dynamic Island and snapshot export are disabled', async () => {
     const spawnSpy = vi.fn(async () => null)
     const connectLocalSpy = vi.fn(() => ({
       request: async () => [] as never,
@@ -798,6 +798,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
     const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 10 })
     const bridge = new IslandBridge({
       enabled: () => false,
+      snapshotEnabled: () => false,
       allowed: () => true,
       windowFocused: () => false,
       colorMode: () => 'dark',
@@ -832,184 +833,264 @@ describe('IslandBridge snapshot integration across platforms', () => {
     expect(callRemoteSpy).not.toHaveBeenCalled()
     expect(existsSync(snapshotFile)).toBe(false)
 
-    // Even app shutdown must not touch disk when Dynamic Island was never enabled.
+    // Even app shutdown must not touch disk when neither Dynamic Island nor snapshot export ran.
     bridge.quit()
     expect(existsSync(snapshotFile)).toBe(false)
   })
 
-  it('exports multi-host snapshot while Dynamic Island is enabled, and writes offline on quit', async () => {
-    let clock = NOW
-    let currentLimitView: LimitView = 'left'
-    let localEventListener: ((event: HostEvent) => void) | null = null
+  it('does not connect hosts or write snapshot on quit before firstWindowShown', async () => {
     const spawnSpy = vi.fn(async () => null)
-
-    const localSession = makeSession({
-      id: 'sess-win-local',
-      agentId: 'codex',
-      projectPath: 'C:\\Users\\dev\\workspace\\firmware',
-      status: 'running',
-      phase: 'edit',
-      activity: {
-        entryId: 'e1',
-        toolKind: 'edit',
-        title: 'Edit file',
-        detail: 'C:\\Users\\dev\\workspace\\firmware\\src\\display.cpp',
-        startedAt: NOW - 3_000,
-      },
-    })
-    const remoteSession = makeSession({
-      id: 'sess-mac-remote',
-      agentId: 'antigravity',
-      projectPath: '/Users/dev/repos/kettu',
-      status: 'awaiting_permission',
-      attention: 'permission',
-      permissionCount: 1,
-    })
+    const connectLocalSpy = vi.fn(() => ({
+      request: async () => [] as never,
+      close: () => {},
+    }))
+    const callRemoteSpy = vi.fn(async () => [])
 
     const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 10 })
     const bridge = new IslandBridge({
-      enabled: () => true,
+      enabled: () => false,
+      snapshotEnabled: () => true,
       allowed: () => true,
       windowFocused: () => false,
       colorMode: () => 'dark',
-      version: '0.1.64',
+      version: '0.1.112',
       locale: () => 'en',
-      limitView: () => currentLimitView,
+      limitView: () => 'used',
       strings: () => ({}),
       spawn: spawnSpy,
-      connectLocal: (onEvent) => {
-        localEventListener = onEvent
-        return {
-          request: async (method) => {
-            if (method === 'sessions.list') return [localSession] as never
-            return [] as never
-          },
-          close: () => {},
-        }
-      },
-      callRemote: async (_hostId, method) => {
-        if (method === 'sessions.list') return [remoteSession] as never
-        if (method === 'sessions.requests') {
-          return {
-            entries: [
-              {
-                kind: 'tool',
-                id: 'req-entry-1',
-                toolKind: 'execute',
-                title: 'Run pnpm test',
-                locations: [],
-                rawInput: 'pnpm test --token=secret123',
-                permission: { requestId: 'p1', options: [] },
-              },
-            ],
-            askedAt: { 'req-entry-1': NOW - 5_000 },
-          } as never
-        }
-        return [] as never
-      },
+      connectLocal: connectLocalSpy,
+      callRemote: callRemoteSpy,
       openRemotes: () => ['host-mac'],
       open: () => {},
       updateStatus: () => null,
       noticeAction: () => {},
       status: () => {},
       log: { info: () => {}, warn: () => {}, error: () => {} },
-      now: () => clock,
-      localHostName: () => 'Windows PC',
-      localPlatform: 'win32',
+      now: () => NOW,
+      localHostName: () => 'Linux Workstation',
+      localPlatform: 'linux',
       snapshot: writer,
     })
 
     bridge.localHostReady()
     bridge.remoteHosts([{ id: 'host-mac', name: 'Mac mini', platform: 'darwin' }])
-    bridge.firstWindowShown()
-
-    // Allow async HostFeed loads and throttled snapshot write to settle.
-    await new Promise((resolve) => setTimeout(resolve, 40))
-    await writer.flush()
-
-    expect(spawnSpy).toHaveBeenCalledTimes(1)
-    expect(bridge.showing()).toBe(false)
-
-    const live = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
-    expect(live.quotaDisplayMode).toBe('left')
-    expect(live.summary).toEqual({ running: 1, waiting: 1, unread: 0 })
-    expect(live.hosts).toEqual([
-      {
-        id: 'local',
-        name: 'Windows PC',
-        platform: 'win32',
-        online: true,
-        running: 1,
-        waiting: 0,
-        unread: 0,
-      },
-      {
-        id: 'host-mac',
-        name: 'Mac mini',
-        platform: 'darwin',
-        online: true,
-        running: 0,
-        waiting: 1,
-        unread: 0,
-      },
-    ])
-    expect(
-      live.activeSessions.map((s) => ({
-        hostId: s.hostId,
-        project: s.project,
-        status: s.status,
-        waitingKind: s.waitingKind,
-        activity: s.activity,
-      })),
-    ).toEqual([
-      {
-        hostId: 'host-mac',
-        project: 'kettu',
-        status: 'waiting',
-        waitingKind: 'permission',
-        activity: 'Run command',
-      },
-      {
-        hostId: 'local',
-        project: 'firmware',
-        status: 'running',
-        waitingKind: null,
-        activity: 'Edit display.cpp',
-      },
-    ])
-    expect(JSON.stringify(live)).not.toContain('secret123')
-    expect(JSON.stringify(live)).not.toContain('C:\\Users\\dev')
-
-    // Local event marks local session idle, and remote disconnects.
-    clock += 10_000
-    localEventListener!({
-      type: 'session.summary',
-      summary: { ...localSession, status: 'ready', attention: 'unread' },
-    })
-    bridge.remoteClosed('host-mac')
-    currentLimitView = 'used'
-    bridge.settingsChanged()
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    await writer.flush()
-
-    const updated = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
-    expect(updated.quotaDisplayMode).toBe('used')
-    expect(updated.summary).toEqual({ running: 0, waiting: 0, unread: 1 })
-    expect(updated.hosts.find((h) => h.id === 'host-mac')?.online).toBe(false)
-    expect(updated.activeSessions).toEqual([])
-
-    // App shutdown writes clean offline snapshot synchronously.
-    clock += 10_000
     bridge.quit()
-    const offline = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
-    expect(offline.summary).toEqual({ running: 0, waiting: 0, unread: 0 })
-    expect(offline.hosts.every((h) => h.online === false)).toBe(true)
-    expect(offline.activeSessions).toEqual([])
+    await writer.flush()
+
+    expect(spawnSpy).not.toHaveBeenCalled()
+    expect(connectLocalSpy).not.toHaveBeenCalled()
+    expect(callRemoteSpy).not.toHaveBeenCalled()
+    expect(existsSync(snapshotFile)).toBe(false)
   })
 
-  it('stops syncing and writing the snapshot once Dynamic Island is turned off and resumes when re-enabled', async () => {
+  it.each([
+    {
+      platform: 'win32' as const,
+      hostName: 'Windows PC',
+      projectPath: 'C:\\Users\\dev\\workspace\\firmware',
+      detailPath: 'C:\\Users\\dev\\workspace\\firmware\\src\\display.cpp',
+      forbiddenPrefix: 'C:\\Users\\dev',
+    },
+    {
+      platform: 'linux' as const,
+      hostName: 'Linux Desktop',
+      projectPath: '/home/dev/workspace/firmware',
+      detailPath: '/home/dev/workspace/firmware/src/display.cpp',
+      forbiddenPrefix: '/home/dev',
+    },
+  ])(
+    'exports multi-host snapshot on $platform without spawning the macOS helper, reconnects local host, and writes offline on quit (#13301)',
+    async ({ platform, hostName, projectPath, detailPath, forbiddenPrefix }) => {
+      let clock = NOW
+      let currentLimitView: LimitView = 'left'
+      let localEventListener: ((event: HostEvent) => void) | null = null
+      let localCloseListener: (() => void) | null = null
+      let localConnectCalls = 0
+      const spawnSpy = vi.fn(async () => null)
+
+      const localSession = makeSession({
+        id: `sess-${platform}-local`,
+        agentId: 'codex',
+        projectPath,
+        status: 'running',
+        phase: 'edit',
+        activity: {
+          entryId: 'e1',
+          toolKind: 'edit',
+          title: 'Edit file',
+          detail: detailPath,
+          startedAt: NOW - 3_000,
+        },
+      })
+      const remoteSession = makeSession({
+        id: 'sess-mac-remote',
+        agentId: 'antigravity',
+        projectPath: '/Users/dev/repos/kettu',
+        status: 'awaiting_permission',
+        attention: 'permission',
+        permissionCount: 1,
+      })
+
+      const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 10 })
+      const bridge = new IslandBridge({
+        enabled: () => false,
+        snapshotEnabled: () => true,
+        allowed: () => true,
+        windowFocused: () => false,
+        colorMode: () => 'dark',
+        version: '0.1.112',
+        locale: () => 'en',
+        limitView: () => currentLimitView,
+        strings: () => ({}),
+        spawn: spawnSpy,
+        connectLocal: (onEvent, onClose) => {
+          localConnectCalls += 1
+          localEventListener = onEvent
+          localCloseListener = onClose
+          return {
+            request: async (method) => {
+              if (method === 'sessions.list') return [localSession] as never
+              return [] as never
+            },
+            close: () => {
+              localCloseListener?.()
+            },
+          }
+        },
+        callRemote: async (_hostId, method) => {
+          if (method === 'sessions.list') return [remoteSession] as never
+          if (method === 'sessions.requests') {
+            return {
+              entries: [
+                {
+                  kind: 'tool',
+                  id: 'req-entry-1',
+                  toolKind: 'execute',
+                  title: 'Run pnpm test',
+                  locations: [],
+                  rawInput: 'pnpm test --token=secret123',
+                  permission: { requestId: 'p1', options: [] },
+                },
+              ],
+              askedAt: { 'req-entry-1': NOW - 5_000 },
+            } as never
+          }
+          return [] as never
+        },
+        openRemotes: () => ['host-mac'],
+        open: () => {},
+        updateStatus: () => null,
+        noticeAction: () => {},
+        status: () => {},
+        log: { info: () => {}, warn: () => {}, error: () => {} },
+        now: () => clock,
+        localHostName: () => hostName,
+        localPlatform: platform,
+        snapshot: writer,
+      })
+
+      bridge.localHostReady()
+      bridge.remoteHosts([{ id: 'host-mac', name: 'Mac mini', platform: 'darwin' }])
+      bridge.firstWindowShown()
+
+      // Allow async HostFeed loads and throttled snapshot write to settle.
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      await writer.flush()
+
+      expect(spawnSpy).not.toHaveBeenCalled()
+      expect(bridge.showing()).toBe(false)
+      expect(localConnectCalls).toBe(1)
+
+      const live = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+      expect(live.quotaDisplayMode).toBe('left')
+      expect(live.summary).toEqual({ running: 1, waiting: 1, unread: 0 })
+      expect(live.hosts).toEqual([
+        {
+          id: 'local',
+          name: hostName,
+          platform,
+          online: true,
+          running: 1,
+          waiting: 0,
+          unread: 0,
+        },
+        {
+          id: 'host-mac',
+          name: 'Mac mini',
+          platform: 'darwin',
+          online: true,
+          running: 0,
+          waiting: 1,
+          unread: 0,
+        },
+      ])
+      expect(
+        live.activeSessions.map((s) => ({
+          hostId: s.hostId,
+          project: s.project,
+          status: s.status,
+          waitingKind: s.waitingKind,
+          activity: s.activity,
+        })),
+      ).toEqual([
+        {
+          hostId: 'host-mac',
+          project: 'kettu',
+          status: 'waiting',
+          waitingKind: 'permission',
+          activity: 'Run command',
+        },
+        {
+          hostId: 'local',
+          project: 'firmware',
+          status: 'running',
+          waitingKind: null,
+          activity: 'Edit display.cpp',
+        },
+      ])
+      expect(JSON.stringify(live)).not.toContain('secret123')
+      expect(JSON.stringify(live)).not.toContain(forbiddenPrefix)
+
+      // Local agent-host restart reconnects on non-macOS while snapshot export is active.
+      clock += 5_000
+      bridge.localHostDown()
+      bridge.localHostReady()
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      await writer.flush()
+      expect(localConnectCalls).toBe(2)
+
+      // Local event marks local session idle, and remote disconnects.
+      clock += 10_000
+      localEventListener!({
+        type: 'session.summary',
+        summary: { ...localSession, status: 'ready', attention: 'unread' },
+      })
+      bridge.remoteClosed('host-mac')
+      currentLimitView = 'used'
+      bridge.settingsChanged()
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      await writer.flush()
+
+      const updated = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+      expect(updated.quotaDisplayMode).toBe('used')
+      expect(updated.summary).toEqual({ running: 0, waiting: 0, unread: 1 })
+      expect(updated.hosts.find((h) => h.id === 'host-mac')?.online).toBe(false)
+      expect(updated.activeSessions).toEqual([])
+
+      // App shutdown writes clean offline snapshot synchronously.
+      clock += 10_000
+      bridge.quit()
+      const offline = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+      expect(offline.summary).toEqual({ running: 0, waiting: 0, unread: 0 })
+      expect(offline.hosts.every((h) => h.online === false)).toBe(true)
+      expect(offline.activeSessions).toEqual([])
+    },
+  )
+
+  it('keeps exporting snapshot on macOS after notch helper turns off, and disconnects when snapshotEnabled turns off', async () => {
     let clock = NOW
     let islandEnabled = true
+    let snapshotOn = true
     let localEventListener: ((event: HostEvent) => void) | null = null
     let closedConnections = 0
     const stdoutListeners: ((chunk: Uint8Array) => void)[] = []
@@ -1046,10 +1127,11 @@ describe('IslandBridge snapshot integration across platforms', () => {
     const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 10 })
     const bridge = new IslandBridge({
       enabled: () => islandEnabled,
+      snapshotEnabled: () => snapshotOn,
       allowed: () => true,
       windowFocused: () => false,
       colorMode: () => 'dark',
-      version: '0.1.64',
+      version: '0.1.112',
       locale: () => 'en',
       limitView: () => 'used',
       strings: () => ({}),
@@ -1081,7 +1163,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
     await Promise.resolve()
     await Promise.resolve()
     const readyChunk = new TextEncoder().encode(
-      `${JSON.stringify({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '0.1.64' })}\n`,
+      `${JSON.stringify({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '0.1.112' })}\n`,
     )
     for (const listener of stdoutListeners) listener(readyChunk)
     await new Promise((resolve) => setTimeout(resolve, 30))
@@ -1091,11 +1173,11 @@ describe('IslandBridge snapshot integration across platforms', () => {
     const whileRunning = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
     expect(whileRunning.summary.running).toBe(1)
 
-    // Turn off Dynamic Island: disconnects local feed and stops writing snapshot updates.
+    // Turn off macOS notch helper while snapshot export stays enabled: helper stops, snapshot continues.
     islandEnabled = false
     bridge.settingsChanged()
     expect(bridge.showing()).toBe(false)
-    expect(closedConnections).toBe(1)
+    expect(closedConnections).toBe(0)
 
     clock += 5_000
     localEventListener!({
@@ -1105,8 +1187,25 @@ describe('IslandBridge snapshot integration across platforms', () => {
     await new Promise((resolve) => setTimeout(resolve, 30))
     await writer.flush()
 
-    const afterToggleOff = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
-    expect(afterToggleOff.summary.running).toBe(1)
+    const afterHelperOff = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(afterHelperOff.summary).toEqual({ running: 0, waiting: 0, unread: 1 })
+    expect(afterHelperOff.hosts[0]?.online).toBe(true)
+
+    // Turning off snapshot export too disconnects local feed and halts disk writes.
+    snapshotOn = false
+    bridge.settingsChanged()
+    expect(closedConnections).toBe(1)
+
+    clock += 5_000
+    localEventListener!({
+      type: 'session.summary',
+      summary: { ...session, status: 'running', attention: 'none' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    await writer.flush()
+
+    const afterSnapshotOff = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(afterSnapshotOff.summary).toEqual({ running: 0, waiting: 0, unread: 1 })
 
     bridge.quit()
     const offline = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
@@ -1220,7 +1319,12 @@ describe('IslandBridge snapshot integration across platforms', () => {
     expect(written[0]?.display).toEqual({ mode: 'follow' })
 
     const readyChunk = new TextEncoder().encode(
-      `${JSON.stringify({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '0.1.64' })}\n`,
+      `${JSON.stringify({
+        type: 'ready',
+        protocol: ISLAND_PROTOCOL,
+        version: '1.2.0',
+        features: [DISPLAY_FEATURE],
+      })}\n`,
     )
     for (const listener of stdoutListeners) listener(readyChunk)
 
@@ -1249,6 +1353,144 @@ describe('IslandBridge snapshot integration across platforms', () => {
     expect(written.some((msg) => msg.type === 'windowDisplay' && msg.displayId === 69734400)).toBe(
       true,
     )
+
+    bridge.quit()
+  })
+
+  it('reconciles style/display changes made during handshake and replays cached windowDisplay on ready', async () => {
+    let style: 'auto' | 'notch' | 'pill' = 'auto'
+    let display: { mode: 'follow' } | { mode: 'cursor' } = { mode: 'follow' }
+    const written: Array<Record<string, unknown>> = []
+    const stdoutListeners: Array<(chunk: Uint8Array) => void> = []
+    const fakeHelper: HelperProcess = {
+      write: (line) => {
+        written.push(JSON.parse(line.trim()) as Record<string, unknown>)
+      },
+      unread: () => 0,
+      onStdout: (listener) => {
+        stdoutListeners.push(listener)
+      },
+      onStderr: () => {},
+      onExit: () => {},
+      kill: () => {},
+    }
+
+    const bridge = new IslandBridge({
+      enabled: () => true,
+      allowed: () => true,
+      windowFocused: () => true,
+      colorMode: () => 'light',
+      style: () => style,
+      display: () => display,
+      version: '0.1.112',
+      locale: () => 'en',
+      strings: () => ({}),
+      spawn: async () => fakeHelper,
+      connectLocal: () => null,
+      callRemote: async () => [],
+      openRemotes: () => [],
+      open: () => {},
+      updateStatus: () => null,
+      noticeAction: () => {},
+      status: () => {},
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+    })
+
+    // Window focused on external display before helper finishes handshake.
+    bridge.windowDisplayChanged(3)
+    bridge.firstWindowShown()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Change style and display while still in handshake phase.
+    style = 'pill'
+    display = { mode: 'cursor' }
+    bridge.settingsChanged()
+    expect(written.some((msg) => msg.type === 'style')).toBe(false)
+    expect(written.some((msg) => msg.type === 'display')).toBe(false)
+    expect(written.some((msg) => msg.type === 'windowDisplay')).toBe(false)
+
+    const readyChunk = new TextEncoder().encode(
+      `${JSON.stringify({
+        type: 'ready',
+        protocol: ISLAND_PROTOCOL,
+        version: '1.2.1',
+        features: [DISPLAY_FEATURE],
+      })}\n`,
+    )
+    for (const listener of stdoutListeners) listener(readyChunk)
+
+    expect(written.some((msg) => msg.type === 'style' && msg.style === 'pill')).toBe(true)
+    expect(
+      written.some(
+        (msg) =>
+          msg.type === 'display' &&
+          (msg.display as { mode?: string } | undefined)?.mode === 'cursor',
+      ),
+    ).toBe(true)
+    expect(written.some((msg) => msg.type === 'windowDisplay' && msg.displayId === 3)).toBe(true)
+
+    bridge.quit()
+  })
+
+  it('skips live display and windowDisplay messages for legacy helpers without the display feature', async () => {
+    let display: { mode: 'follow' } | { mode: 'cursor' } = { mode: 'follow' }
+    const written: Array<Record<string, unknown>> = []
+    const stdoutListeners: Array<(chunk: Uint8Array) => void> = []
+    const fakeHelper: HelperProcess = {
+      write: (line) => {
+        written.push(JSON.parse(line.trim()) as Record<string, unknown>)
+      },
+      unread: () => 0,
+      onStdout: (listener) => {
+        stdoutListeners.push(listener)
+      },
+      onStderr: () => {},
+      onExit: () => {},
+      kill: () => {},
+    }
+
+    const bridge = new IslandBridge({
+      enabled: () => true,
+      allowed: () => true,
+      windowFocused: () => true,
+      colorMode: () => 'light',
+      display: () => display,
+      version: '0.1.112',
+      locale: () => 'en',
+      strings: () => ({}),
+      spawn: async () => fakeHelper,
+      connectLocal: () => null,
+      callRemote: async () => [],
+      openRemotes: () => [],
+      open: () => {},
+      updateStatus: () => null,
+      noticeAction: () => {},
+      status: () => {},
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+    })
+
+    bridge.windowDisplayChanged(3)
+    bridge.firstWindowShown()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const readyChunk = new TextEncoder().encode(
+      `${JSON.stringify({
+        type: 'ready',
+        protocol: ISLAND_PROTOCOL,
+        version: '1.1.0',
+        features: ['wholeText'],
+      })}\n`,
+    )
+    for (const listener of stdoutListeners) listener(readyChunk)
+
+    display = { mode: 'cursor' }
+    bridge.settingsChanged()
+    bridge.windowDisplayChanged(1)
+
+    expect(written.some((msg) => msg.type === 'display')).toBe(false)
+    expect(written.some((msg) => msg.type === 'windowDisplay')).toBe(false)
 
     bridge.quit()
   })

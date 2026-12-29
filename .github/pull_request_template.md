@@ -1,3 +1,7 @@
+## Contributor License Agreement (required)
+
+- [ ] I have read the [KettuAI CLA](https://github.com/KettuAI/.github/blob/main/CLA.md) and will sign it with a comment on this pull request. Without a signature it cannot be merged and may be closed. / 我已阅读 [KettuAI CLA](https://github.com/KettuAI/.github/blob/main/CLA.md)，并会在本 PR 下回复确认句完成签署；未签署的 PR 无法合并，并可能被关闭。
+
 ## Summary & How It Works
 
 <!-- Required for logic / behavior changes:
@@ -11,7 +15,7 @@ Closes #
 
 ## UI Comparison (Required for UI changes)
 
-<!-- Mandatory whenever UI changes: attach Before and After screenshots (or a short screen recording), covering light and dark themes where applicable. UI PRs without Before/After comparison cannot be reviewed. Write "N/A" if no UI changed. -->
+<!-- Mandatory whenever UI changes: attach Before and After screenshots (or a short screen recording), covering light and dark themes where applicable. PR Guard fails without two pictures or a recording. If you touched interface code but nothing users see changes, delete the table and write: No visual change: <why> -->
 
 | Before                           | After                           |
 | -------------------------------- | ------------------------------- |
@@ -21,7 +25,7 @@ Closes #
 
 - [ ] Base branch is `dev` (not `main`)
 - [ ] PR title follows Conventional Commits 1.0.0 in English (e.g. `fix: ...`)
-- [ ] UI changes include **Before & After comparison screenshots / recording** (or N/A)
+- [ ] UI changes include **Before & After comparison screenshots / recording**, or the `No visual change:` line
 - [ ] Logic / behavior changes clearly explain **how it works** and **end-to-end verification results**
 - [ ] Local checks pass (`pnpm format:check`, `pnpm lint`, `pnpm typecheck`, and relevant tests)
 - [ ] No unapproved third-party dependencies or incompatible-license code added

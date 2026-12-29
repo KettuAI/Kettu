@@ -987,7 +987,9 @@ function ServerRow({
   const { t } = useTranslation('settings')
   const { t: tSsh } = useTranslation('ssh')
   const configSignIn = serverSignInMode(server) === 'ssh_config'
-  const loginSummary = configSignIn ? null : formatLoginRowSummary(cred, sharedWith, t)
+  const loginSummary = configSignIn
+    ? null
+    : formatLoginRowSummary(cred, sharedWith, t, server.syncCredentialIssue)
   const osLogo = serverOsLogo(server.remoteOs)
   const offered = server.lastCheck?.offeredKey
   const expected = server.lastCheck?.expectedKey
@@ -1094,7 +1096,7 @@ function ServerRow({
         <div className="ss-fix">
           <p>{formatProbeErrorSummary(server, t, tSsh)}</p>
           <span className="ss-acts">
-            {configSignIn ? (
+            {configSignIn || Boolean(server.syncCredentialIssue) ? (
               <SetButton type="button" variant="secondary" size="sm" onClick={onEdit}>
                 {t('sshServers.fix.changeSignIn')}
               </SetButton>

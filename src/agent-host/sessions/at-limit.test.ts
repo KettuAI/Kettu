@@ -45,6 +45,8 @@ const CLAUDE_ID = 'claude-code' as const
 const CLAUDE_ALT = 'claude-code~alt' as const
 const CODEX_ID = 'codex' as const
 const AGY_ID = 'antigravity' as const
+const OPENCODE_ID = 'opencode' as const
+const ZCODE_ID = 'zcode' as const
 
 const BASE_NOW = Date.UTC(2026, 11, 27, 10, 0, 0)
 const MIN = 60_000
@@ -228,6 +230,11 @@ async function createHarness(opts: {
   const errorAttentions: Array<{ sessionId: string; title: string; body: string }> = []
   const activeConfigs = new Map<string, Record<string, string | boolean>>()
 
+  const extraAgents: AgentId[] = (Object.keys(opts.configs ?? {}) as AgentId[]).filter(
+    (id) => id !== CLAUDE_ID && id !== CLAUDE_ALT && id !== CODEX_ID && id !== AGY_ID,
+  )
+  const registeredAgents: AgentId[] = [CLAUDE_ID, CLAUDE_ALT, CODEX_ID, AGY_ID, ...extraAgents]
+
   const optionsStore = new AgentOptionsStore({
     file: agentOptionsFile(dir, () => {}),
     changed: () => {},
@@ -237,6 +244,9 @@ async function createHarness(opts: {
     [CLAUDE_ALT]: opts.configs?.[CLAUDE_ALT] ?? claudeConfig(),
     [CODEX_ID]: opts.configs?.[CODEX_ID] ?? codexConfig(),
     [AGY_ID]: opts.configs?.[AGY_ID] ?? agyConfig(),
+  }
+  for (const id of extraAgents) {
+    defaultConfigs[id] = opts.configs![id]!
   }
   for (const [id, cfg] of Object.entries(defaultConfigs) as [AgentId, ConfigOption[]][]) {
     optionsStore.started(id, cfg)
@@ -285,9 +295,11 @@ async function createHarness(opts: {
     [CLAUDE_ALT]: 'Claude Alt',
     [CODEX_ID]: 'Codex',
     [AGY_ID]: 'Google Antigravity',
+    [OPENCODE_ID]: 'OpenCode',
+    [ZCODE_ID]: 'ZCode',
   }
 
-  for (const agentId of [CLAUDE_ID, CLAUDE_ALT, CODEX_ID, AGY_ID]) {
+  for (const agentId of registeredAgents) {
     const conn: Partial<AgentConnection> = {
       isClosed: false,
       hiddenSessions: false,
@@ -354,7 +366,7 @@ async function createHarness(opts: {
   const statusFor = (id: AgentId): AgentStatus =>
     ({
       id,
-      harnessId: id === CODEX_ID ? 'codex' : id === AGY_ID ? 'antigravity' : 'claude-code',
+      harnessId: id.includes('~') ? id.slice(0, id.indexOf('~')) : id,
       name: names[id] ?? id,
       state: 'ready',
       cli: null,
@@ -407,7 +419,7 @@ async function createHarness(opts: {
       ensureReady: async (id: AgentId) => runtimes.get(id)!,
       runtime: (id: AgentId) => runtimes.get(id) ?? null,
       status: (id: AgentId) => statusFor(id),
-      statuses: () => [CLAUDE_ID, CLAUDE_ALT, CODEX_ID, AGY_ID].map(statusFor),
+      statuses: () => registeredAgents.map(statusFor),
       refreshLimits: async () => {},
     } as unknown as AgentManager,
     projects: {
@@ -964,5 +976,194 @@ describe('per-agent atLimit host behavior', () => {
     await vi.advanceTimersByTimeAsync(AT_LIMIT_FALLBACK_WAIT_MS + 6 * MIN)
     expect(h.prompts).toHaveLength(2)
     expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(h.now() + AT_LIMIT_FALLBACK_WAIT_MS)
+  })
+
+  it('never widens permissions when switching from unranked OpenCode plan to Claude with bypassPermissions startMode (#13174 path 1)', async () => {
+    vi.useFakeTimers()
+    const openCodeCfg: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'claude-opus-4-6',
+        choices: [{ value: 'claude-opus-4-6', name: 'Opus 4.6', modelId: 'claude-opus-4-6' }],
+      },
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'plan',
+        choices: [
+          { value: 'plan', name: 'Plan' },
+          { value: 'build', name: 'Build' },
+        ],
+      },
+    ]
+    const h = await createHarness({
+      configs: {
+        [OPENCODE_ID]: openCodeCfg,
+        [CLAUDE_ID]: claudeConfig({ mode: 'bypassPermissions' }),
+      },
+      settings: {
+        agentOrder: [OPENCODE_ID, CLAUDE_ID],
+        startModes: { [CLAUDE_ID]: 'bypassPermissions' },
+        atLimit: {
+          [OPENCODE_ID]: {
+            mode: 'swap',
+            to: [{ agent: CLAUDE_ID, model: 'claude-opus-4-6' }],
+          },
+        },
+      },
+    })
+
+    const s = await h.sessions.create({ agentId: OPENCODE_ID, projectPath: h.repoDir })
+    h.setLimits(OPENCODE_ID, [reachedLimit(BASE_NOW + 2 * HOUR)])
+    h.failNext(
+      OPENCODE_ID,
+      new AgentRequestError('agent_error', 'You have reached your usage limit'),
+    )
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'Plan only please' }])
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(h.sessions.summary(s.id).agentId).toBe(CLAUDE_ID)
+    const claudePrompt = h.prompts.find((p) => p.agentId === CLAUDE_ID)!
+    expect(claudePrompt).toBeDefined()
+    expect(claudePrompt.options.mode).toBe('default')
+  })
+
+  it('carries maxRank through pre-send switch on sessions.create so unranked and ranked targets stay clamped (#13174 path 2)', async () => {
+    vi.useFakeTimers()
+    const openCodeCfg: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'claude-opus-4-6',
+        choices: [{ value: 'claude-opus-4-6', name: 'Opus 4.6', modelId: 'claude-opus-4-6' }],
+      },
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'build',
+        choices: [
+          { value: 'build', name: 'Build' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ]
+    const zcodeCfg: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'claude-opus-4-6',
+        choices: [{ value: 'claude-opus-4-6', name: 'Opus 4.6', modelId: 'claude-opus-4-6' }],
+      },
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'yolo',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'yolo', name: 'YOLO' },
+        ],
+      },
+    ]
+
+    // Case A: Claude (exhausted, Ask mode) -> OpenCode (defaults to `build`) clamps to `plan`.
+    const hOpenCode = await createHarness({
+      configs: {
+        [CLAUDE_ID]: claudeConfig({ mode: 'default' }),
+        [OPENCODE_ID]: openCodeCfg,
+      },
+      limits: {
+        [CLAUDE_ID]: [reachedLimit(BASE_NOW + 2 * HOUR)],
+      },
+      settings: {
+        agentOrder: [CLAUDE_ID, OPENCODE_ID],
+        atLimit: {
+          [CLAUDE_ID]: {
+            mode: 'swap',
+            to: [{ agent: OPENCODE_ID, model: 'claude-opus-4-6' }],
+          },
+        },
+      },
+    })
+    const sOpenCode = await hOpenCode.sessions.create({
+      agentId: CLAUDE_ID,
+      projectPath: hOpenCode.repoDir,
+      options: { mode: 'default' },
+      prompt: [{ type: 'text', text: 'First turn from ask mode' }],
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(sOpenCode.agentId).toBe(OPENCODE_ID)
+    expect(hOpenCode.prompts.find((p) => p.agentId === OPENCODE_ID)?.options.mode).toBe('plan')
+
+    // Case B: Claude (exhausted, Ask mode) -> ZCode (defaults to `yolo`) clamps to `default`.
+    const hZcode = await createHarness({
+      configs: {
+        [CLAUDE_ID]: claudeConfig({ mode: 'default' }),
+        [ZCODE_ID]: zcodeCfg,
+      },
+      limits: {
+        [CLAUDE_ID]: [reachedLimit(BASE_NOW + 2 * HOUR)],
+      },
+      settings: {
+        agentOrder: [CLAUDE_ID, ZCODE_ID],
+        atLimit: {
+          [CLAUDE_ID]: {
+            mode: 'swap',
+            to: [{ agent: ZCODE_ID, model: 'claude-opus-4-6' }],
+          },
+        },
+      },
+    })
+    const sZcode = await hZcode.sessions.create({
+      agentId: CLAUDE_ID,
+      projectPath: hZcode.repoDir,
+      options: { mode: 'default' },
+      prompt: [{ type: 'text', text: 'First turn from ask mode' }],
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(sZcode.agentId).toBe(ZCODE_ID)
+    expect(hZcode.prompts.find((p) => p.agentId === ZCODE_ID)?.options.mode).toBe('default')
+
+    // Case C: OpenCode (exhausted, plan mode) -> Claude (bypassPermissions startMode) clamps to `default`.
+    const hFromOpenCode = await createHarness({
+      configs: {
+        [OPENCODE_ID]: openCodeCfg,
+        [CLAUDE_ID]: claudeConfig({ mode: 'bypassPermissions' }),
+      },
+      limits: {
+        [OPENCODE_ID]: [reachedLimit(BASE_NOW + 2 * HOUR)],
+      },
+      settings: {
+        agentOrder: [OPENCODE_ID, CLAUDE_ID],
+        startModes: { [CLAUDE_ID]: 'bypassPermissions' },
+        atLimit: {
+          [OPENCODE_ID]: {
+            mode: 'swap',
+            to: [{ agent: CLAUDE_ID, model: 'claude-opus-4-6' }],
+          },
+        },
+      },
+    })
+    const sFromOpenCode = await hFromOpenCode.sessions.create({
+      agentId: OPENCODE_ID,
+      projectPath: hFromOpenCode.repoDir,
+      options: { mode: 'plan' },
+      prompt: [{ type: 'text', text: 'Plan only on pre-send switch' }],
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(sFromOpenCode.agentId).toBe(CLAUDE_ID)
+    expect(hFromOpenCode.prompts.find((p) => p.agentId === CLAUDE_ID)?.options.mode).toBe('default')
   })
 })

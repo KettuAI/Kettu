@@ -177,6 +177,7 @@ import { runWithCursorWorkspaceTrust } from '../cursor-trust'
 import { resolveCrowMcpSessionError } from '../crow-mcp'
 import { nameDevinModels } from '../devin-models'
 import { forkPointMeta, forksAtMessage } from '../fork-point'
+import { initModelConfig } from '../init-models'
 import {
   describeHiddenDeniedTool,
   hiddenPermissionRecoveryPrompt,
@@ -2247,6 +2248,7 @@ export class AcpV2Connection implements AgentConnection {
       session?.fork != null &&
       (forksAtMessage(init.info) ||
         acpDeclaresForkAtMessage(session.fork, (caps as { _meta?: unknown })._meta ?? init._meta))
+    const initialConfig = initModelConfig(init._meta, this.hooks.agentId)
     const result: AgentInit = {
       protocolVersion: init.protocolVersion,
       name: init.info.title ?? init.info.name ?? null,
@@ -2280,6 +2282,7 @@ export class AcpV2Connection implements AgentConnection {
         },
       },
       authMethods,
+      ...(initialConfig ? { initialConfig } : {}),
       raw: init.capabilities ?? null,
     }
     this.version = result.version
@@ -3727,6 +3730,7 @@ export class AcpV2Connection implements AgentConnection {
         idempotencyKey: randomUUID(),
       }),
     )
+    this.flushAgySystemBoundary(sessionId, this.targets.get(sessionId))
     run.echoedUserMessages.add(response.messageId)
     return 'injected'
   }
@@ -3954,7 +3958,7 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
     const fullAccessFallback =
-      typeof value === 'string' && isFullAccessMode(value)
+      typeof value === 'string' && isFullAccessMode(value, this.hooks.agentId)
         ? 'enable'
         : isModeSwitch
           ? 'disable'
@@ -3973,7 +3977,7 @@ export class AcpV2Connection implements AgentConnection {
     )
     if (modeOption && typeof modeOption.value === 'string') {
       this.modeOptionIds.set(sessionId, modeOption.id)
-      this.fullAccessSessions.set(sessionId, isFullAccessMode(modeOption.value))
+      this.fullAccessSessions.set(sessionId, isFullAccessMode(modeOption.value, this.hooks.agentId))
       return
     }
     if (fallback === 'enable') this.fullAccessSessions.set(sessionId, true)
@@ -3993,7 +3997,10 @@ export class AcpV2Connection implements AgentConnection {
     const modeOption = config.find(
       (option) => option.category === 'mode' && option.type === 'select',
     )
-    return typeof modeOption?.value === 'string' && isFullAccessMode(modeOption.value)
+    return (
+      typeof modeOption?.value === 'string' &&
+      isFullAccessMode(modeOption.value, this.hooks.agentId)
+    )
   }
 
   isAgySessionPoisoned(sessionId: string): boolean {

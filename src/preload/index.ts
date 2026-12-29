@@ -453,7 +453,8 @@ const api: KettuApi = {
     setAgentColor: (agentId, color) => invoke('settings:set-agent-color', agentId, color),
     setAgentSharedConfig: (agentId, sharedConfig) =>
       invoke('settings:set-agent-shared-config', agentId, sharedConfig),
-    removeAgent: (agentId, trash) => invoke('settings:remove-agent', agentId, trash),
+    removeAgent: (agentId, trash, options) =>
+      invoke('settings:remove-agent', agentId, trash, options ?? null),
   },
   shortcuts: {
     globalStatus: (id) => invoke('shortcuts:global-status', id),

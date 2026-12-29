@@ -12,6 +12,7 @@ import {
   BOT_DELIVERY_MAX_CHECKS,
   BOT_DELIVERY_RULE_CHARS,
   BOT_DELIVERY_SUMMARY_CHARS,
+  botDeliveryCanAct,
   botDeliveryHasSteps,
   botDeliveryMerged,
   botDeliveryPr,
@@ -225,6 +226,7 @@ export function deliveryMerged(delivery: BotDelivery): BotDelivery {
   delete next.stoppedAt
   delete next.triaging
   delete next.passedAt
+  delete next.passedInChat
   return next
 }
 
@@ -243,6 +245,7 @@ export function deliveryCleaned(delivery: BotDelivery, now: number, merged: bool
   delete next.stoppedAt
   delete next.triaging
   delete next.passedAt
+  delete next.passedInChat
   return next
 }
 
@@ -275,11 +278,25 @@ export function deliveryEndTriage(delivery: BotDelivery): BotDelivery {
 /**
  * Marks a waiting or triaging delivery as handled outside its card (the user replied in chat, the
  * Bot coordinator took over, or the work session was reworked), clearing its waiting/stuck state
- * while leaving the worktree intact.
+ * while leaving the worktree intact. Pass `{ inChat: true }` when only the Bot conversation moved
+ * on without touching the work session so the unsettled worktree stays actionable on its card.
  */
-export function deliveryPassed(delivery: BotDelivery, now: number): BotDelivery {
-  if (!botDeliveryWaits(delivery) && delivery.triaging !== true) return delivery
-  const next: BotDelivery = { ...delivery, passedAt: now }
+export function deliveryPassed(
+  delivery: BotDelivery,
+  now: number,
+  options?: { inChat?: boolean },
+): BotDelivery {
+  const inChat = options?.inChat === true
+  const eligible = inChat
+    ? botDeliveryWaits(delivery) || delivery.triaging === true
+    : botDeliveryCanAct(delivery) || delivery.triaging === true
+  if (!eligible) return delivery
+  const next: BotDelivery = {
+    ...delivery,
+    passedAt: now,
+    ...(inChat ? { passedInChat: true as const } : {}),
+  }
+  if (!inChat) delete next.passedInChat
   delete next.stoppedAt
   delete next.triaging
   return next
@@ -298,6 +315,8 @@ export function deliverySynced(current: BotDelivery | undefined, home: BotDelive
   else delete next.triaging
   if (home.passedAt !== undefined) next.passedAt = home.passedAt
   else delete next.passedAt
+  if (home.passedInChat === true) next.passedInChat = true
+  else delete next.passedInChat
   return next
 }
 
@@ -307,6 +326,7 @@ export function deliveryAfterAction(current: BotDelivery, action: BotDeliveryAct
   delete delivery.stoppedAt
   delete delivery.triaging
   delete delivery.passedAt
+  delete delivery.passedInChat
   switch (action) {
     case 'hold':
       return { ...delivery, held: true }

@@ -22,6 +22,7 @@ import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls } from './calls'
 import type { RoutineSessions } from './hooks'
 import { RoutinesManager } from './manager'
+import { settleWaitingRoutineRun } from './subsessions'
 
 const APP = '/Users/dev/app'
 const NOW = Date.UTC(2026, 11, 28, 9, 0, 0)
@@ -298,6 +299,20 @@ async function createBotRoutineHarness(options?: {
     await settle()
   }
 
+  const failChild = async (child: BotRequest, error: string) => {
+    sessionStates.set(child.sessionId!, 'failed')
+    clock += 1_000
+    await bots.onLocalSessionUpdate({
+      sessionId: child.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'failed',
+    })
+    await settle()
+  }
+
   const findWork = async (id: string) => (await bots.workOf(bot.id)).find((r) => r.id === id)!
 
   return {
@@ -312,6 +327,7 @@ async function createBotRoutineHarness(options?: {
     repliesBySession,
     cancelledSessions,
     finishChild,
+    failChild,
     findWork,
     settle,
     waitForRunReady,
@@ -717,5 +733,204 @@ describe('allowSubsessions Bot Routine lifecycle (#12918)', () => {
         'routine-1',
       ),
     ).toBe(true)
+  })
+
+  it('derives failed status in settleWaitingRoutineRun from child/session outcomes instead of hardcoding succeeded (#13217)', () => {
+    const failed = settleWaitingRoutineRun({
+      waitingChildren: true,
+      intent: null,
+      sessionIdleOrGone: true,
+      sessionArchived: false,
+      hasOpenChildWork: false,
+      childOutcome: { status: 'failed', error: 'Worker build failed' },
+      lastTurn: {
+        stopReason: 'end_turn',
+        output: 'Dispatched work.',
+        usage: null,
+        changedFiles: [],
+      },
+    })
+    expect(failed).toEqual({
+      status: 'failed',
+      end: {
+        stopReason: 'end_turn',
+        output: 'Dispatched work.',
+        usage: null,
+        changedFiles: [],
+        error: { message: 'Worker build failed' },
+      },
+    })
+
+    const cancelled = settleWaitingRoutineRun({
+      waitingChildren: true,
+      intent: null,
+      sessionIdleOrGone: true,
+      sessionArchived: false,
+      hasOpenChildWork: false,
+      childOutcome: { status: 'cancelled' },
+    })
+    expect(cancelled).toEqual({ status: 'cancelled', end: {} })
+
+    const failedSession = settleWaitingRoutineRun({
+      waitingChildren: true,
+      intent: null,
+      sessionIdleOrGone: true,
+      sessionArchived: false,
+      sessionStatus: 'failed',
+      hasOpenChildWork: false,
+    })
+    expect(failedSession?.status).toBe('failed')
+    expect(failedSession?.end.error?.message).toBeTruthy()
+  })
+
+  it('records failed consistently in routine run and Bot ledger when all child work fails and report is dropped (#13217)', async () => {
+    const h = await createBotRoutineHarness({ deliverReportImpl: async () => false })
+    const alertSpy = vi.spyOn(
+      (
+        h.bots as unknown as {
+          channels: { notifyOwnerAlert: (...args: unknown[]) => Promise<void> }
+        }
+      ).channels,
+      'notifyOwnerAlert',
+    )
+    const created = await h.routines.create({
+      name: 'All Children Fail',
+      prompt: 'Dispatch child work.',
+      agentId: 'claude-code',
+      projectPath: null,
+      botId: h.bot.id,
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: NOW } },
+      scope: { level: 'commands', web: false },
+      allowSubsessions: true,
+      timeLimitMinutes: 30,
+      keptRunSessions: 25,
+    })
+    const run = await h.routines.runNow(created.id)
+    const sid = await h.waitForRunReady(run.id)
+    h.routines.hooks.turnStarted(sid)
+
+    const parentReq = (await h.bots.workOf(h.bot.id)).find(
+      (r) => r.source.kind === 'routine' && r.source.runId === run.id && !r.parentRequestId,
+    )!
+    const child = await h.bots.dispatch({
+      botId: h.bot.id,
+      parentSessionId: sid,
+      targetHostId: null,
+      projectPath: APP,
+      title: 'Failing Child',
+      prompt: 'Run failing step',
+    })
+
+    h.sessionStates.set(sid, 'ready')
+    h.routines.hooks.turnEnded(sid, {
+      stopReason: 'end_turn',
+      error: null,
+      output: 'Waiting on Failing Child.',
+      usage: null,
+      changedFiles: [],
+    })
+    expect(h.store.runs.get(run.id)?.status).toBe('running')
+
+    await h.failChild(child, 'Compilation failed with exit code 2')
+    await h.waitForRunSettled(run.id)
+
+    const settledRun = h.store.runs.get(run.id)!
+    expect(settledRun.status).toBe('failed')
+    expect(settledRun.error?.message).toContain('Compilation failed with exit code 2')
+
+    const settledParent = await h.findWork(parentReq.id)
+    expect(settledParent.status).toBe('failed')
+    expect(settledParent.error).toContain('Compilation failed with exit code 2')
+    expect(alertSpy).toHaveBeenCalledTimes(1)
+
+    // Defensive check: notifyRoutineRunEnded with a stale 'succeeded' run never clobbers failed ledger.
+    await h.bots.notifyRoutineRunEnded(h.bot.id, created, {
+      ...settledRun,
+      status: 'succeeded',
+      error: null,
+      output: 'Stale Turn 1 output',
+    })
+    const afterStaleNotify = await h.findWork(parentReq.id)
+    expect(afterStaleNotify.status).toBe('failed')
+    expect(afterStaleNotify.error).toContain('Compilation failed with exit code 2')
+  })
+
+  it('records failed in routine run and preserves failed Bot ledger when a delegated child handoff fails and its report is dropped (#13217)', async () => {
+    const h = await createBotRoutineHarness({ deliverReportImpl: async () => false })
+    const workerBot = await h.bots.create({
+      name: 'Worker Bot',
+      handle: 'worker-bot',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    await h.bots.ensureMainSession(workerBot.id)
+    const alertSpy = vi.spyOn(
+      (
+        h.bots as unknown as {
+          channels: { notifyOwnerAlert: (...args: unknown[]) => Promise<void> }
+        }
+      ).channels,
+      'notifyOwnerAlert',
+    )
+
+    const created = await h.routines.create({
+      name: 'Handoff Fail Routine',
+      prompt: 'Hand off task to Worker Bot.',
+      agentId: 'claude-code',
+      projectPath: null,
+      botId: h.bot.id,
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: NOW } },
+      scope: { level: 'commands', web: false },
+      allowSubsessions: true,
+      timeLimitMinutes: 30,
+      keptRunSessions: 25,
+    })
+    const run = await h.routines.runNow(created.id)
+    const sid = await h.waitForRunReady(run.id)
+    h.routines.hooks.turnStarted(sid)
+
+    const parentReq = (await h.bots.workOf(h.bot.id)).find(
+      (r) => r.source.kind === 'routine' && r.source.runId === run.id && !r.parentRequestId,
+    )!
+    const handoff = await h.bots.handoff({
+      botId: workerBot.id,
+      sessionId: sid,
+      title: 'Run remote diagnostics',
+      text: 'Diagnose service outage',
+    })
+    const workerSessionId = handoff.botSessionId!
+
+    h.sessionStates.set(sid, 'ready')
+    h.routines.hooks.turnEnded(sid, {
+      stopReason: 'end_turn',
+      error: null,
+      output: 'Handed off to Worker Bot.',
+      usage: null,
+      changedFiles: [],
+    })
+    expect(h.store.runs.get(run.id)?.status).toBe('running')
+
+    h.sessionStates.set(workerSessionId, 'failed')
+    h.advanceClock(1_000)
+    await h.bots.onLocalSessionUpdate({
+      sessionId: workerSessionId,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Worker Bot lost connection',
+      lastTurnEndedAt: h.getClock(),
+      lastTurnReason: 'failed',
+    })
+    await h.waitForRunSettled(run.id)
+
+    const settledRun = h.store.runs.get(run.id)!
+    expect(settledRun.status).toBe('failed')
+    expect(settledRun.error?.message).toContain('Worker Bot lost connection')
+
+    const settledParent = await h.findWork(parentReq.id)
+    expect(settledParent.status).toBe('failed')
+    expect(settledParent.error).toContain('Worker Bot lost connection')
+    expect(alertSpy).toHaveBeenCalledTimes(1)
   })
 })

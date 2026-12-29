@@ -401,11 +401,12 @@ function StartModeRow({ status }: { status: AgentStatus }) {
               },
               ...view.choices.map((choice, index) => {
                 const danger =
-                  isFullAccessMode(choice.value) || isUnrestrictedSandboxMode(choice.value)
+                  isFullAccessMode(choice.value, status.id) ||
+                  isUnrestrictedSandboxMode(choice.value)
                 const prev = view.choices[index - 1]
                 const prevDanger =
                   prev !== undefined &&
-                  (isFullAccessMode(prev.value) || isUnrestrictedSandboxMode(prev.value))
+                  (isFullAccessMode(prev.value, status.id) || isUnrestrictedSandboxMode(prev.value))
                 return {
                   value: choice.value,
                   label: choice.offered
@@ -413,7 +414,7 @@ function StartModeRow({ status }: { status: AgentStatus }) {
                     : t('agents.startMode.unoffered', { mode: choice.name }),
                   icon: (
                     <Glyph
-                      icon={MODE_GLYPH[modeLook(choice.value)]}
+                      icon={MODE_GLYPH[modeLook(choice.value, status.id)]}
                       size={14}
                       className={danger ? undefined : 'text-icon'}
                     />

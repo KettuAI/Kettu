@@ -130,7 +130,10 @@ interface Harness {
 
 function harness(
   overrides?: Partial<
-    Pick<ComputerUseDeps, 'platform' | 'osRelease' | 'userIdleMs' | 'readPublisher'>
+    Pick<
+      ComputerUseDeps,
+      'platform' | 'osRelease' | 'userIdleMs' | 'readPublisher' | 'turnRefusal' | 'hostName'
+    >
   > & { driver?: FakeDriver },
 ): Harness {
   const driver = overrides?.driver ?? new FakeDriver()
@@ -158,7 +161,8 @@ function harness(
     driver,
     self: { pids: [13], ids: ['sh.kettu.app'] },
     settings: () => h.settings,
-    turnRefusal: () => null,
+    turnRefusal: overrides?.turnRefusal ?? (() => null),
+    ...(overrides?.hostName ? { hostName: overrides.hostName } : {}),
     sessionTitle: (sessionId) => `Title of ${sessionId}`,
     asked: (sessionId, requestId, app) => h.asked.push({ sessionId, requestId, app }),
     settled: (requestId, answer) => h.settled.push([requestId, answer]),
@@ -3032,5 +3036,281 @@ describe('Windows/Linux approval identity binding (#13038)', () => {
     h.settings.allowedApps = [{ id: 'app.exe', name: 'Legacy App' }]
     const legacyRes = await h.service.call('s4', 'computer_list_windows', { pid: 103 })
     expect(legacyRes.isError).toBeUndefined()
+  })
+})
+
+describe('remote computer-use stop state reset across turns (#13485)', () => {
+  it('sends release to stopped remote hosts on turnEnded, retries failed releases on next turn, and resets via turnId', async () => {
+    const targetHost = harness({ hostName: () => 'Paired Windows' })
+    targetHost.settings.allowRemoteAgentAutomation = true
+    let bridgeOfflineForRelease = false
+    const bridgeActions: Array<{ kind: string; action?: string; turnId?: string }> = []
+
+    const router = new ComputerToolsRouter({
+      local: null,
+      resolveHost: async () => ({
+        hostId: 'h-win',
+        name: 'Paired Windows',
+        platform: 'win32',
+        online: true,
+        self: false,
+        projects: [],
+        agents: [],
+        load: null,
+      }),
+      bridge: async (call) => {
+        if (call.kind === 'computer_call') {
+          bridgeActions.push({ kind: call.kind, turnId: call.caller.turnId })
+          const res = await targetHost.service.callRemote(
+            'dev-mac',
+            call.caller,
+            call.tool,
+            call.input,
+          )
+          return { ok: true, data: res }
+        }
+        if (call.kind === 'computer_control') {
+          bridgeActions.push({ kind: call.kind, action: call.action })
+          if (call.action === 'release' && bridgeOfflineForRelease) {
+            return { ok: false, code: 'offline', message: 'Paired Windows briefly offline' }
+          }
+          const hold = targetHost.service.controlRemote(
+            'dev-mac',
+            call.sourceSessionId,
+            call.action,
+          )
+          return { ok: true, data: { hold } }
+        }
+        return { ok: false, code: 'failed', message: 'unexpected' }
+      },
+      localHostName: () => 'Office Mac',
+      turnRefusal: () => null,
+      sessionTitle: () => 'Remote Win task',
+      agent: () => ({ id: 'codex', name: 'Codex' }),
+      using: () => {},
+      stopped: () => {},
+      log: () => {},
+    })
+
+    // Turn 1: list apps succeeds, then target host user presses Stop locally on Windows.
+    const t1 = await router.call('s-remote', 'computer_list_apps', { host: 'Paired Windows' })
+    expect(t1.isError).toBeUndefined()
+    const remoteKey = remoteComputerSessionKey('dev-mac', 's-remote')
+    targetHost.service.stop(remoteKey)
+
+    // Still in Turn 1: next call hits remote stopped state with explicit user_stopped reason.
+    const t1Stopped = await router.call('s-remote', 'computer_list_apps', {
+      host: 'Paired Windows',
+    })
+    expect(code(t1Stopped)).toBe('stopped')
+    expect((t1Stopped.structuredContent as { reason?: string }).reason).toBe('user_stopped')
+    expect((t1Stopped.structuredContent as { message?: string }).message).toMatch(
+      /not a pairing permission limit/i,
+    )
+
+    // Turn 1 ends while Windows briefly drops the release RPC; Turn 2 retries release and succeeds.
+    bridgeOfflineForRelease = true
+    router.turnEnded('s-remote')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    bridgeOfflineForRelease = false
+    const t2 = await router.call('s-remote', 'computer_list_apps', { host: 'Paired Windows' })
+    expect(t2.isError).toBeUndefined()
+    expect(
+      bridgeActions.filter((entry) => entry.action === 'release').length,
+    ).toBeGreaterThanOrEqual(2)
+
+    // Even if an older router never sent release, a new turnId resets stale remote stop state.
+    targetHost.service.stop(remoteKey)
+    const sameTurn = await targetHost.service.callRemote(
+      'dev-mac',
+      {
+        sourceHostName: 'Office Mac',
+        sourceSessionId: 's-remote',
+        agentId: 'codex',
+        agentName: 'Codex',
+        sessionTitle: 'Remote Win task',
+        turnId: bridgeActions.findLast((a) => a.kind === 'computer_call')?.turnId,
+      },
+      'computer_list_apps',
+      {},
+    )
+    expect(sameTurn.isError).toBe(true)
+    expect(sameTurn.structuredContent?.code).toBe('stopped')
+
+    const nextTurnDirect = await targetHost.service.callRemote(
+      'dev-mac',
+      {
+        sourceHostName: 'Office Mac',
+        sourceSessionId: 's-remote',
+        agentId: 'codex',
+        agentName: 'Codex',
+        sessionTitle: 'Remote Win task',
+        turnId: 'fresh-turn-id',
+      },
+      'computer_list_apps',
+      {},
+    )
+    expect(nextTurnDirect.isError).toBeUndefined()
+  })
+
+  it('clears stopped remote sessions on releaseRemoteDevice even when no hold is active and distinguishes stop vs pairing permission vs session state', async () => {
+    const h = harness({ hostName: () => 'Paired Windows' })
+    h.settings.allowRemoteAgentAutomation = true
+    const caller = {
+      sourceHostName: 'Office Mac',
+      sourceSessionId: 's-disc',
+      agentId: 'codex',
+      agentName: 'Codex',
+      sessionTitle: 'Disconnect test',
+    }
+    expect(
+      (await h.service.callRemote('dev-mac', caller, 'computer_list_apps', {})).isError,
+    ).toBeUndefined()
+    // Stop clears this.hold to null while keeping remoteKey in this.stopped.
+    h.service.stop(remoteComputerSessionKey('dev-mac', 's-disc'))
+    expect(h.holds.at(-1)).toBeNull()
+
+    // Disconnecting the paired device must purge stopped state even though this.hold is already null.
+    h.service.releaseRemoteDevice('dev-mac')
+    const afterReconnect = await h.service.callRemote('dev-mac', caller, 'computer_list_apps', {})
+    expect(afterReconnect.isError).toBeUndefined()
+
+    // Pairing permission limit vs session state reasons are distinct in structuredContent.
+    h.settings.allowRemoteAgentAutomation = false
+    const pairingDenied = await h.service.callRemote('dev-mac', caller, 'computer_list_apps', {})
+    expect(pairingDenied.structuredContent?.code).toBe('unavailable')
+    expect(pairingDenied.structuredContent?.reason).toBe('pairing_permission')
+    expect(String(pairingDenied.structuredContent?.message ?? '')).toMatch(
+      /Pairing permission limit/i,
+    )
+
+    const localSessionRefused = harness({
+      turnRefusal: () => 'Isolated Bot session cannot use computer use.',
+    })
+    const sessionDenied = await localSessionRefused.service.call('s1', 'computer_list_apps', {})
+    expect(sessionDenied.structuredContent?.code).toBe('unavailable')
+    expect(sessionDenied.structuredContent?.reason).toBe('session_state')
+  })
+})
+
+describe('Windows local hand-back and dialog switch control sync (#13186)', () => {
+  const lastHold = (h: Harness) => h.holds[h.holds.length - 1]
+
+  it('resets pause watch on app and dialog switches so computer_list_windows and computer_get_window_state do not falsely lock into user_has_control', async () => {
+    vi.useFakeTimers()
+    let frontPid = 13
+    const driver = new FakeDriver()
+    driver.override = (tool) =>
+      tool === 'list_apps'
+        ? Promise.resolve({
+            content: [{ type: 'text', text: 'apps' }],
+            structuredContent: {
+              apps: [
+                {
+                  pid: 100,
+                  name: 'Explorer',
+                  launch_path: 'C:\\Windows\\explorer.exe',
+                  running: true,
+                  active: frontPid === 100,
+                },
+                {
+                  pid: 200,
+                  name: 'WPS Office',
+                  launch_path: 'C:\\Program Files\\WPS\\wps.exe',
+                  running: true,
+                  active: frontPid === 200,
+                },
+                {
+                  pid: 13,
+                  name: 'Kettu',
+                  launch_path: 'C:\\Program Files\\Kettu\\Kettu.exe',
+                  running: true,
+                  active: frontPid === 13,
+                },
+              ],
+            },
+          })
+        : null
+
+    // Simulate OS idle probe returning null (fail-open) while switching dialogs/apps on Windows.
+    const h = harness({
+      driver,
+      platform: 'win32',
+      userIdleMs: async () => null,
+    })
+    h.settings.allowedApps = [
+      { id: 'explorer.exe', name: 'Explorer' },
+      { id: 'wps.exe', name: 'WPS Office' },
+    ]
+
+    // 1. Agent reads Explorer (pid 100, window 1).
+    await h.service.call('s1', 'computer_get_window_state', { pid: 100, window_id: 1 })
+    await vi.advanceTimersByTimeAsync(PAUSE_SETTLE_MS + PAUSE_POLL_MS)
+
+    // 2. App B / File Open dialog (pid 200) comes to front while watch is watching pid 100 -> watch.front becomes false.
+    frontPid = 200
+    await vi.advanceTimersByTimeAsync(PAUSE_POLL_MS)
+    expect(lastHold(h)?.control).toBe('agent')
+
+    // 3. Agent lists windows of App B (pid 200) then reads its dialog window (window 2).
+    const listed = await h.service.call('s1', 'computer_list_windows', { pid: 200 })
+    expect(listed.isError).toBeUndefined()
+    expect(code(listed)).toBeUndefined()
+
+    const dialogState = await h.service.call('s1', 'computer_get_window_state', {
+      pid: 200,
+      window_id: 2,
+    })
+    expect(dialogState.isError).toBeUndefined()
+    expect(code(dialogState)).toBeUndefined()
+
+    // Because PauseWatch reset on the window/pid switch, pid 200 already being front must NOT trigger a false takeover.
+    await vi.advanceTimersByTimeAsync(PAUSE_SETTLE_MS + PAUSE_POLL_MS * 3)
+    expect(lastHold(h)?.control).toBe('agent')
+    expect(h.notes).toEqual([])
+
+    // 4. Switching to a second dialog window (window 3) of the same app while it is front also stays in agent control.
+    const secondDialog = await h.service.call('s1', 'computer_get_window_state', {
+      pid: 200,
+      window_id: 3,
+    })
+    expect(secondDialog.isError).toBeUndefined()
+    expect(code(secondDialog)).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(PAUSE_SETTLE_MS + PAUSE_POLL_MS * 3)
+    expect(lastHold(h)?.control).toBe('agent')
+  })
+
+  it('ignores pointer-up input right after handBack so Windows local hand-back restores agent control cleanly', async () => {
+    vi.useFakeTimers()
+    let lastInputAt = 0
+    const h = harness({
+      platform: 'win32',
+      userIdleMs: async () => Math.max(0, Date.now() - lastInputAt),
+    })
+    h.settings.allowedApps = [{ id: 'textedit.app', name: 'TextEdit' }]
+
+    await h.service.call('s1', 'computer_get_window_state', { pid: 10, window_id: 1 })
+    h.service.takeOver('s1')
+    expect(lastHold(h)?.control).toBe('you')
+
+    // User clicks Hand back (onPointerDown) and releases mouse 120ms later while app is behind, then app comes front.
+    h.driver.frontPid = 13
+    h.service.handBack('s1')
+    expect(lastHold(h)?.control).toBe('agent')
+
+    await vi.advanceTimersByTimeAsync(120)
+    lastInputAt = Date.now() // Mouse button release from clicking Hand back.
+
+    await vi.advanceTimersByTimeAsync(PAUSE_POLL_MS)
+    h.driver.frontPid = 10
+    await vi.advanceTimersByTimeAsync(PAUSE_SETTLE_MS + PAUSE_POLL_MS)
+    expect(lastHold(h)?.control).toBe('agent')
+
+    // Window queries execute immediately instead of waiting 20s for user_has_control.
+    const listed = await h.service.call('s1', 'computer_list_windows', { pid: 10 })
+    expect(listed.isError).toBeUndefined()
+    expect(code(listed)).toBeUndefined()
   })
 })

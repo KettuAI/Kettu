@@ -1,6 +1,6 @@
 {
-  "sequence": 15,
-  "updatedAt": "2026-12-24T00:00:00Z",
+  "sequence": 16,
+  "updatedAt": "2026-12-28T00:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -142,6 +142,66 @@
         {
           "id": "gemini-4-neon",
           "contextWindow": 1000000,
+          "reasoning": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "modelgo",
+      "name": "ModelGo",
+      "zhName": "ModelGo",
+      "icon": "modelgo",
+      "category": "partner",
+      "catalogGroup": "partner",
+      "badge": "Up to $25",
+      "zhBadge": "首充赠 $25",
+      "description": "Leading AI models · Save up to 70%",
+      "zhDescription": "一个 API 接入全球主流大模型 · 最高省 70%",
+      "currency": "USD",
+      "keyUrl": "https://www.kettu.sh/go/modelgo/app-provider",
+      "consoleName": "ModelGo",
+      "zhConsoleName": "ModelGo",
+      "dashboardUrl": "https://www.kettu.sh/go/modelgo/app-provider",
+      "endpoints": {
+        "anthropic": "https://api.modelgo.ai",
+        "chat": "https://api.modelgo.ai/v1",
+        "responses": "https://api.modelgo.ai/v1",
+        "gemini": "https://api.modelgo.ai/v1beta"
+      },
+      "authKind": "bearer",
+      "modelKeywords": ["gpt", "claude", "gemini", "deepseek"],
+      "models": [
+        {
+          "id": "gpt-6.3-astra",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        },
+        {
+          "id": "claude-opus-5.5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        },
+        {
+          "id": "claude-sonnet-5.5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        },
+        {
+          "id": "gemini-3.7-flash",
+          "contextWindow": 1000000,
+          "reasoning": true,
+          "price": null
+        },
+        {
+          "id": "deepseek-flash",
+          "contextWindow": 131072,
           "reasoning": true,
           "price": null
         }
@@ -579,13 +639,11 @@
       "zhConsoleName": "Codecat",
       "dashboardUrl": "https://www.kettu.sh/go/codecat/app-provider",
       "endpoints": {
-        "anthropic": "https://api.catgw.com",
-        "chat": "https://api.catgw.com/v1",
-        "responses": "https://api.catgw.com/v1",
-        "gemini": "https://api.catgw.com/v1beta"
+        "anthropic": "https://api.codecat.fun",
+        "chat": "https://api.codecat.fun/v1",
+        "responses": "https://api.codecat.fun/v1",
+        "gemini": "https://api.codecat.fun/v1beta"
       },
-      "endpointHint": "Codecat’s official API domain, separate from the main website for improved reliability.",
-      "zhEndpointHint": "这是 Codecat 官方专用 API 域名，与官网域名分离，降低同时受不可抗力影响的风险。",
       "authKind": "bearer",
       "balance": {
         "reader": "sub2api"
@@ -629,6 +687,80 @@
           "contextWindow": 1000000,
           "reasoning": true,
           "price": null
+        }
+      ]
+    },
+    {
+      "id": "nexa-api",
+      "name": "Nexa API",
+      "zhName": "Nexa API",
+      "icon": "nexa",
+      "category": "partner",
+      "catalogGroup": "partner",
+      "badge": "Invoices",
+      "zhBadge": "自营可开票",
+      "description": "Multi-protocol from 0.11x · 4K Canvas",
+      "zhDescription": "全协议低至 0.11 倍 · 4K 画布 · 会员直充",
+      "currency": "USD",
+      "keyUrl": "https://www.kettu.sh/go/nexa-api/app-provider",
+      "consoleName": "Nexa API",
+      "zhConsoleName": "Nexa API",
+      "dashboardUrl": "https://www.kettu.sh/go/nexa-api/app-provider",
+      "endpoints": {
+        "anthropic": "https://sub.nexastore.cn",
+        "chat": "https://sub.nexastore.cn/v1",
+        "responses": "https://sub.nexastore.cn/v1",
+        "gemini": "https://sub.nexastore.cn/v1beta"
+      },
+      "authKind": "bearer",
+      "balance": {
+        "reader": "sub2api"
+      },
+      "modelKeywords": [
+        "gpt",
+        "claude",
+        "codex",
+        "gemini",
+        "deepseek",
+        "grok",
+        "glm",
+        "kimi",
+        "minimax",
+        "qwen"
+      ],
+      "models": [
+        {
+          "id": "gpt-6.3-astra",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "recommended": true,
+          "price": { "currency": "USD", "input": 0.88, "output": 4.4 }
+        },
+        {
+          "id": "claude-opus-5-6",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": { "currency": "USD", "input": 4.6, "output": 23 }
+        },
+        {
+          "id": "claude-sonnet-5-6",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": { "currency": "USD", "input": 2.3, "output": 11.5 }
+        },
+        {
+          "id": "gemini-4-carbon",
+          "contextWindow": 1000000,
+          "reasoning": true,
+          "price": { "currency": "USD", "input": 2.04, "output": 10.2 }
+        },
+        {
+          "id": "deepseek-v4-pro",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "price": { "currency": "USD", "input": 1.16, "output": 3.48 }
         }
       ]
     },

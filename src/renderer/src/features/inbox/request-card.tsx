@@ -62,21 +62,32 @@ import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { InboxIdentityMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
 import { sendInboxNote } from './send-note'
-import { dismissStaleRequest, openRequestSession, refreshSessionRequests } from './use-requests'
+import {
+  clearOptimisticRequest,
+  dismissStaleRequest,
+  markRequestAnsweredOptimistic,
+  openRequestSession,
+  refreshSessionRequests,
+} from './use-requests'
 import type { InboxEntryItem, InboxRequestItem } from './requests-model'
+import './request-card-more.css'
 
 const OPTS_GLIDE = rowGlide('.k-ib-opt', '[data-picked]')
 const ROWS_GLIDE = rowGlide('.k-ib-att')
 const UNDO_DURATION_MS = 4_000
 
-interface UndoRecord {
+export interface RequestUndoRecord {
   key: string
   sessionId: string
   entryId: string | null
   isDecision: boolean
   title: string
   label: string
+  /** Optional in-flight RPC promise so clicking Undo waits for the answer call to settle first. */
+  settlePromise?: Promise<unknown>
 }
+
+type UndoRecord = RequestUndoRecord
 
 function plainOptionName(name: string): string {
   return codeSpans(name)
@@ -88,6 +99,28 @@ function splitRecommendedOption(label: string): { text: string; recommended: boo
   const match = /\s*\((recommended)\)\s*$/i.exec(label)
   if (!match) return { text: label, recommended: false }
   return { text: label.slice(0, match.index).trim(), recommended: true }
+}
+
+function toolKindLabel(
+  kind: ToolKind,
+  t: ReturnType<typeof useTranslation<'overview'>>['t'],
+): string {
+  switch (kind) {
+    case 'execute':
+      return t('inbox.requests.toolKind.execute')
+    case 'edit':
+      return t('inbox.requests.toolKind.edit')
+    case 'move':
+      return t('inbox.requests.toolKind.move')
+    case 'delete':
+      return t('inbox.requests.toolKind.delete')
+    case 'read':
+      return t('inbox.requests.toolKind.read')
+    case 'search':
+      return t('inbox.requests.toolKind.search')
+    default:
+      return t('inbox.requests.toolKind.other')
+  }
 }
 
 function toolIconOf(kind: ToolKind): IconSvgElement {
@@ -110,9 +143,13 @@ function toolIconOf(kind: ToolKind): IconSvgElement {
 export function RequestCard({
   requests,
   anchorRef,
+  inboxOnlyCount = 0,
+  onOpenInbox,
 }: {
   requests: readonly InboxRequestItem[]
   anchorRef: React.RefObject<HTMLButtonElement | null>
+  inboxOnlyCount?: number
+  onOpenInbox?: () => void
 }) {
   const { t } = useTranslation('overview')
   const { t: ts } = useTranslation('session')
@@ -225,12 +262,36 @@ export function RequestCard({
     [requests, setActiveKey, setHasUndo],
   )
 
+  const handleAnswerFailed = useCallback(
+    (requestKey: string) => {
+      setLastAnswered((prev) => {
+        if (prev?.key !== requestKey) return prev
+        if (undoTimerRef.current !== null) {
+          clearTimeout(undoTimerRef.current)
+          undoTimerRef.current = null
+        }
+        setHasUndo(false)
+        return null
+      })
+    },
+    [setHasUndo],
+  )
+
   const handleUndo = useCallback(async () => {
     if (!lastAnswered) return
     const rec = lastAnswered
     clearUndo()
+    if (rec.settlePromise) {
+      try {
+        await rec.settlePromise
+      } catch {
+        // Original answer failed; EntryRequestBody already surfaced the error and restored Waiting.
+        return
+      }
+    }
     try {
       if (rec.isDecision && rec.entryId) {
+        clearOptimisticRequest(rec.key)
         await host('decisions.undo', { sessionId: rec.sessionId, entryId: rec.entryId })
         refreshSessionRequests(rec.sessionId)
         setActiveKey(rec.key)
@@ -366,9 +427,23 @@ export function RequestCard({
         item={current}
         ts={ts}
         onAnswered={recordAnswered}
+        onAnswerFailed={handleAnswerFailed}
         onEnlargeDecision={(sessionId, entryId) => openDecisionCompare(sessionId, entryId)}
         onClose={closeCard}
       />
+
+      {inboxOnlyCount > 0 && onOpenInbox && (
+        <button
+          type="button"
+          className="k-ib-pop__more"
+          data-has-undo={lastAnswered ? '' : undefined}
+          data-kettu-region="request-card-more-in-inbox"
+          onClick={onOpenInbox}
+        >
+          <span>{t('inbox.requests.moreInInbox', { count: inboxOnlyCount })}</span>
+          <Icon icon={ArrowRight01Icon} size={14} stroke={1.9} />
+        </button>
+      )}
 
       {undoStrip}
     </section>,
@@ -376,16 +451,18 @@ export function RequestCard({
   )
 }
 
-function RequestCardBody({
+export function RequestCardBody({
   item,
   ts,
   onAnswered,
+  onAnswerFailed,
   onEnlargeDecision,
   onClose,
 }: {
   item: InboxRequestItem
   ts: ReturnType<typeof useTranslation<'session'>>['t']
   onAnswered: (record: UndoRecord) => void
+  onAnswerFailed?: (requestKey: string) => void
   onEnlargeDecision: (sessionId: string, entryId: string) => void
   onClose: () => void
 }) {
@@ -452,22 +529,29 @@ function RequestCardBody({
       item={item}
       ts={ts}
       onAnswered={onAnswered}
+      onAnswerFailed={onAnswerFailed}
       onEnlargeDecision={onEnlargeDecision}
       onClose={onClose}
     />
   )
 }
 
-function EntryRequestBody({
+export function EntryRequestBody({
   item,
   ts,
+  omitQuestionHeading = false,
+  preferToolNameHeading = false,
   onAnswered,
+  onAnswerFailed,
   onEnlargeDecision,
   onClose,
 }: {
   item: InboxEntryItem
   ts: ReturnType<typeof useTranslation<'session'>>['t']
+  omitQuestionHeading?: boolean
+  preferToolNameHeading?: boolean
   onAnswered: (record: UndoRecord) => void
+  onAnswerFailed?: (requestKey: string) => void
   onEnlargeDecision: (sessionId: string, entryId: string) => void
   onClose: () => void
 }) {
@@ -519,18 +603,23 @@ function EntryRequestBody({
   const submitPermission = async (option: PermissionOption, label: string) => {
     if (!permission || busy) return
     setBusy(true)
+    markRequestAnsweredOptimistic(item.sessionId, item.key, item.entryId)
+    const rpcPromise = respondToPermission(item.sessionId, permission.requestId, option.id)
+    onAnswered({
+      key: item.key,
+      sessionId: item.sessionId,
+      entryId: item.entryId,
+      isDecision: false,
+      title: item.subtitleSession,
+      label,
+      settlePromise: rpcPromise,
+    })
     try {
-      await respondToPermission(item.sessionId, permission.requestId, option.id)
+      await rpcPromise
       refreshSessionRequests(item.sessionId)
-      onAnswered({
-        key: item.key,
-        sessionId: item.sessionId,
-        entryId: item.entryId,
-        isDecision: false,
-        title: item.subtitleSession,
-        label,
-      })
     } catch (caught) {
+      clearOptimisticRequest(item.key)
+      onAnswerFailed?.(item.key)
       handleSubmitError(caught)
     } finally {
       setBusy(false)
@@ -540,22 +629,27 @@ function EntryRequestBody({
   const submitSingleQuestionChoice = async (choiceIndex: number | null, answerText: string) => {
     if (!permission?.questions || busy) return
     setBusy(true)
+    markRequestAnsweredOptimistic(item.sessionId, item.key, item.entryId)
+    const rpcPromise = respondToQuestions(item.sessionId, permission.requestId, [
+      choiceIndex !== null
+        ? { question: 0, choices: [choiceIndex] }
+        : { question: 0, choices: [], text: answerText },
+    ])
+    onAnswered({
+      key: item.key,
+      sessionId: item.sessionId,
+      entryId: item.entryId,
+      isDecision: false,
+      title: item.subtitleSession,
+      label: answerText,
+      settlePromise: rpcPromise,
+    })
     try {
-      await respondToQuestions(item.sessionId, permission.requestId, [
-        choiceIndex !== null
-          ? { question: 0, choices: [choiceIndex] }
-          : { question: 0, choices: [], text: answerText },
-      ])
+      await rpcPromise
       refreshSessionRequests(item.sessionId)
-      onAnswered({
-        key: item.key,
-        sessionId: item.sessionId,
-        entryId: item.entryId,
-        isDecision: false,
-        title: item.subtitleSession,
-        label: answerText,
-      })
     } catch (caught) {
+      clearOptimisticRequest(item.key)
+      onAnswerFailed?.(item.key)
       handleSubmitError(caught)
     } finally {
       setBusy(false)
@@ -565,23 +659,28 @@ function EntryRequestBody({
   const submitDecisionPick = async (optionId: string, label: string) => {
     if (!decisionEntry || busy) return
     setBusy(true)
+    markRequestAnsweredOptimistic(item.sessionId, item.key, decisionEntry.id)
+    const rpcPromise = host('decisions.answer', {
+      sessionId: item.sessionId,
+      entryId: decisionEntry.id,
+      kind: 'pick',
+      optionId,
+    })
+    onAnswered({
+      key: item.key,
+      sessionId: item.sessionId,
+      entryId: decisionEntry.id,
+      isDecision: true,
+      title: item.subtitleSession,
+      label,
+      settlePromise: rpcPromise,
+    })
     try {
-      await host('decisions.answer', {
-        sessionId: item.sessionId,
-        entryId: decisionEntry.id,
-        kind: 'pick',
-        optionId,
-      })
+      await rpcPromise
       refreshSessionRequests(item.sessionId)
-      onAnswered({
-        key: item.key,
-        sessionId: item.sessionId,
-        entryId: decisionEntry.id,
-        isDecision: true,
-        title: item.subtitleSession,
-        label,
-      })
     } catch (caught) {
+      clearOptimisticRequest(item.key)
+      onAnswerFailed?.(item.key)
       handleSubmitError(caught)
     } finally {
       setBusy(false)
@@ -591,7 +690,9 @@ function EntryRequestBody({
   // Keyboard shortcuts for Question (1-9) and Decision (1-4) and Destructive (Mod+Enter).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) {
+        return
+      }
       const target = event.target as HTMLElement | null
       const typing =
         target?.tagName === 'INPUT' ||
@@ -714,7 +815,7 @@ function EntryRequestBody({
               <Icon icon={toolIconOf(toolLike.toolKind)} size={16} stroke={1.7} />
             </span>
             <span className="k-ib-ask__label" dir="auto">
-              {headline || item.title}
+              {preferToolNameHeading ? toolKindLabel(toolLike.toolKind, t) : headline || item.title}
             </span>
             {(isRisky || isDestructive) && (
               <em className="k-ib-ask__risk" data-level={isDestructive ? 'destructive' : 'risky'}>
@@ -802,9 +903,11 @@ function EntryRequestBody({
       const allowsText = q.allowsText || q.options.length === 0
       return (
         <div>
-          <p className="k-ib-q" dir="auto">
-            {q.question}
-          </p>
+          {!omitQuestionHeading && (
+            <p className="k-ib-q" dir="auto">
+              {q.question}
+            </p>
+          )}
           <div ref={OPTS_GLIDE} className="k-ib-opts">
             {q.options.map((opt, idx) => {
               const parsed = splitRecommendedOption(opt.label)
@@ -868,9 +971,11 @@ function EntryRequestBody({
   if (decisionEntry) {
     return (
       <div>
-        <p className="k-ib-q" dir="auto">
-          {decisionEntry.title}
-        </p>
+        {!omitQuestionHeading && (
+          <p className="k-ib-q" dir="auto">
+            {decisionEntry.title}
+          </p>
+        )}
         <div ref={OPTS_GLIDE} className="k-ib-opts">
           {decisionEntry.options.map((opt, idx) => (
             <button

@@ -309,7 +309,7 @@ After you took a session over from another agent, \`read_session_history\` also 
 
 ## Tidying up
 
-\`rename_session\`, \`mark_session_read\`, \`archive_session\`, \`archive_completed_subsessions\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Do not archive every finished top-level user session automatically—only archive one when appropriate (for example when tidying up or when the user asks), respecting the user's session archive settings (finished Bot work sessions stay in the sidebar unless the user enabled auto-archiving for them, and regular sessions stay while "Allow agents to archive sessions" is off). That switch does not affect ordinary delegated sub-sessions you started: archive them once you have their result (\`archive_session\`, \`archive_completed_subsessions\`, or \`start_session(replaces=...)\`; call \`stop_session\` first if still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.`
+\`rename_session\`, \`mark_session_read\`, \`archive_session\`, \`archive_completed_subsessions\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Never self-archive a top-level user session unless the user explicitly asked in this conversation to archive it when finished (and "Allow agents to archive sessions" is on); when they did ask, call \`archive_session\` with \`summary\` covering all three parts—what was done (\`title\` + \`done\`), deliverables/outputs (\`outputs\`), and what was not done (\`not_done\`)—so Kettu writes the Inbox summary first and archives only after the turn finishes cleanly. Sub-session summaries go only to the parent session and never to the user's Inbox. Finished Bot work sessions follow Settings › Bots › Work sessions › Auto-archive finished Bot work sessions. That switch does not affect ordinary delegated sub-sessions you started: archive them once you have their result (\`archive_session\`, \`archive_completed_subsessions\`, or \`start_session(replaces=...)\`; call \`stop_session\` first if still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.`
 }
 
 /** A workflow an agent can copy, which the tests check the format accepts. */
@@ -1080,9 +1080,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     name: 'kettu-genui',
     topic: 'genui',
     description: () =>
-      'Render an interactive UI card inline in the conversation (configurator, live calculator, ' +
-      'filterable table, chart, multi-field form) using render_ui, or make a card replies can ' +
-      'draw again with save_card.',
+      'Use render_ui only when a turn genuinely needs a blocking interactive control or an ' +
+      'in-place updating widget (live configurator, calculator, filterable table), or save_card ' +
+      'when the user asks to save a reply card. Prefer plain Markdown or built-in ui blocks for ' +
+      'ordinary replies.',
     body: (flags) => {
       const artifactsOn = groupOn(flags, 'artifacts')
       const canArtifact = toolOn(flags, 'artifacts', 'create_artifact')
@@ -1098,8 +1099,11 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
               : ''
       return (
         '# Kettu in-session GenUI (`render_ui`)\n\n' +
-        'Use `render_ui` when a live interactive control inside the conversation serves the user ' +
-        `better than a wall of Markdown text${artifactsOn ? ' or a separate full-page artifact' : ''}:\n` +
+        'Default to plain Markdown. Use `render_ui` sparingly — only when the turn truly needs a ' +
+        'blocking interactive control or an in-place updating widget that serves the user clearly ' +
+        `better than Markdown, a built-in \`ui\` block${artifactsOn ? ', or a separate full-page artifact' : ''}. ` +
+        'Never use `render_ui` for routine summaries, files edited in this turn (Kettu shows the ' +
+        'turn diff natively), duplicate views of data already shown, or internal self-check screenshots:\n' +
         '- **Tier-1 (`mode: "spec"`, default)**: native parameter configurators, live calculators, ' +
         'filterable/selectable tables, bar/line/donut charts, and structured forms. Works natively ' +
         'across Desktop, Web, iOS, and Android with zero HTML boilerplate.\n' +

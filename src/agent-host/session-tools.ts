@@ -100,6 +100,7 @@ import type {
   ToolStopResult,
   ToolSessionStatus,
 } from './session-tools/types'
+import { selfArchiveSession } from './session-tools/archive-summary'
 import {
   botChatRefusal,
   botWorkStarted,
@@ -450,7 +451,7 @@ export class SessionTools {
       case 'rename_session':
         return this.rename(caller, args(input, ['title', 'id', 'host']))
       case 'archive_session':
-        return this.archive(caller, args(input, ['id', 'host']))
+        return this.archive(caller, args(input, ['id', 'host', 'summary']))
       case 'archive_completed_subsessions':
         return this.archiveCompletedSubsessions(
           caller,
@@ -1903,11 +1904,7 @@ export class SessionTools {
       }
       const running = workNames(this.deps.work(session.id), session.id, true)
       if (running.length > 0) throw stillRunningHere(running)
-      this.deps.archiveAfterTurn(session.id, agentName)
-      return result(
-        `Session ${session.id} will be archived when its turn ends, unless the turn leaves work running.`,
-        { id: session.id, archived: 'after_turn' },
-      )
+      return selfArchiveSession(this.deps, caller, session, agentName, o.summary, result)
     }
     if (session.origin === 'bot_main') {
       throw notAllowed('You cannot archive a Bot main conversation.')

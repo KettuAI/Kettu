@@ -1802,6 +1802,7 @@ export function followShownSession(): () => void {
       )
       for (const id of ids) {
         if (!leftTheList(state.byId, id)) continue
+        if (stayedOpenOnAutoArchive(state.byId, id)) continue
         if (!previous.byId[id] || sessionArchived(previous.byId, id)) continue
         closeLayoutSession(id)
       }
@@ -1810,6 +1811,7 @@ export function followShownSession(): () => void {
     const shownId =
       main.kind === 'session' ? main.sessionId : main.kind === 'new' ? main.parentId : undefined
     if (!shownId || !leftTheList(state.byId, shownId)) return
+    if (main.kind === 'session' && stayedOpenOnAutoArchive(state.byId, shownId)) return
     const gone = previous.byId[shownId]
     // Opening one that is already archived, such as from its started entry, stays.
     if (!gone || sessionArchived(previous.byId, shownId)) return
@@ -1820,6 +1822,12 @@ export function followShownSession(): () => void {
     }
     leaveSession(gone)
   })
+}
+
+/** Auto-archived sessions stay open in place while being viewed so the user does not lose context. */
+function stayedOpenOnAutoArchive(byId: Record<string, SessionSummary>, id: string): boolean {
+  const s = byId[id]
+  return Boolean(s && s.archivedAt !== null && s.autoArchived)
 }
 
 /** Gone from the list, or archived with an ancestor. The record of an archived session stays. */

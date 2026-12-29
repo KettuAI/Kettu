@@ -1,6 +1,7 @@
 import type { PageLoad } from '@shared/crashes'
 import type { WindowSideKind } from '@shared/window-content'
 import { allPanes } from '@renderer/features/split/layout'
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { useTerminalsStore } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { WINDOW_KINDS_WITH_SIDE } from './window-content'
@@ -45,9 +46,11 @@ function currentLoad(): PageLoad {
 
 /**
  * Keeps main told how much the page holds, since a page that ran out of memory can no longer say.
+ * Pauses DOM scanning while the window is hidden and reports again once visible.
  */
-export function reportPageLoad(): void {
+export function reportPageLoad(): () => void {
   let last = ''
+  let timer: ReturnType<typeof setInterval> | null = null
   const report = (): void => {
     const load = currentLoad()
     const key = JSON.stringify(load)
@@ -55,6 +58,24 @@ export function reportPageLoad(): void {
     last = key
     window.kettu.graphics.reportLoad(load)
   }
-  report()
-  setInterval(report, EVERY_MS)
+  const stop = (): void => {
+    if (timer !== null) {
+      clearInterval(timer)
+      timer = null
+    }
+  }
+  const start = (): void => {
+    if (timer !== null || isPageHidden()) return
+    report()
+    timer = setInterval(report, EVERY_MS)
+  }
+  const unsub = subscribePageVisibility((hidden) => {
+    if (hidden) stop()
+    else start()
+  })
+  start()
+  return () => {
+    unsub()
+    stop()
+  }
 }

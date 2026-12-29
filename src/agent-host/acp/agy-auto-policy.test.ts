@@ -1928,3 +1928,121 @@ describe('agy-auto-policy: network commands and folder changes (#7031, #8481)', 
     )
   })
 })
+
+describe('agy-auto-policy: shell interpreter wrapper bypass hardening (#13173)', () => {
+  const b64Utf16 = (cmd: string): string => Buffer.from(cmd, 'utf16le').toString('base64')
+
+  it('detects destructive and sensitive commands wrapped with flags before -c, cmd /c, and powershell -Command', () => {
+    const posixCtx = makeCtx()
+    const winCtx = makeCtx({
+      cwd: 'C:\\Users\\dev\\project',
+      platform: 'win32',
+      shell: 'powershell',
+      homeDir: 'C:\\Users\\dev',
+      tempDirs: ['C:\\Temp'],
+      agentHome: 'C:\\Users\\dev',
+    })
+
+    const posixDestructive = [
+      'bash -c "rm -rf /Users/u/Documents"',
+      'bash -l -c "rm -rf /Users/u/Documents"',
+      'bash -euo pipefail -c "rm -rf /Users/u/Documents"',
+      'bash -euoc pipefail "rm -rf /Users/u/Documents"',
+      'bash -c -l "rm -rf /Users/u/Documents"',
+      "bash --login -c 'git push --force'",
+      'bash --noprofile --norc -l -c "rm -rf /Users/u/Documents"',
+      'bash --rcfile /tmp/init.sh -c "rm -rf /Users/u/Documents"',
+      'zsh -l -c "rm -rf /Users/u/Documents"',
+      'fish -l -c "rm -rf /Users/u/Documents"',
+      'fish --command="rm -rf /Users/u/Documents"',
+      'fish -C "rm -rf /Users/u/Documents" -c "echo ok"',
+      'cmd /c rmdir /s /q C:\\Users\\u\\Documents',
+      'cmd /d /s /c "del /f /q C:\\Users\\u\\file.txt"',
+      'cmd /k "rmdir /s /q C:\\Users\\u\\Documents"',
+      'cmd /c"rmdir /s /q C:\\Users\\u\\Documents"',
+      'powershell -Command "Remove-Item -Recurse -Force C:\\Users\\u\\Documents"',
+      'powershell -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item -Recurse -Force C:\\Users\\u\\Documents"',
+      'powershell -NoProfile -Command Remove-Item -Recurse -Force C:\\Users\\u\\Documents',
+      'powershell -Command:"Remove-Item -Recurse -Force C:\\Users\\u\\Documents"',
+      'powershell "Remove-Item -Recurse -Force C:\\Users\\u\\Documents"',
+      'pwsh -c "Remove-Item -Recurse -Force ."',
+      `powershell -EncodedCommand ${b64Utf16('Remove-Item -Recurse -Force .')}`,
+      `powershell -NoProfile -enc ${b64Utf16('Remove-Item -Recurse -Force .')}`,
+    ]
+    for (const cmd of posixDestructive) {
+      const verdict = evaluateAgyCommand(cmd, posixCtx)
+      expect(verdict.safe, `expected ASK for POSIX cmd: ${cmd}`).toBe(false)
+      expect(verdict.risk, `expected destructive for POSIX cmd: ${cmd}`).toBe('destructive')
+    }
+
+    const winDestructive = [
+      'cmd /c rmdir /s /q C:\\Users\\u\\Documents',
+      'cmd.exe /C "rmdir /s /q C:\\Users\\u\\Documents"',
+      'cmd /d /s /c "del /f /q C:\\Users\\u\\file.txt"',
+      'cmd /k rmdir /s /q C:\\Users\\u\\Documents',
+      'powershell -Command "Remove-Item -Recurse -Force C:\\Users\\u\\Documents"',
+      'powershell.exe -NoProfile -Command Remove-Item -Recurse -Force C:\\Users\\u\\Documents',
+      'powershell -WorkingDirectory C:\\Windows -Command "Remove-Item -Recurse -Force ."',
+      `pwsh -ec ${b64Utf16('Remove-Item -Recurse -Force .')}`,
+    ]
+    for (const cmd of winDestructive) {
+      const verdict = evaluateAgyCommand(cmd, winCtx)
+      expect(verdict.safe, `expected ASK for Win cmd: ${cmd}`).toBe(false)
+      expect(verdict.risk, `expected destructive for Win cmd: ${cmd}`).toBe('destructive')
+    }
+
+    // Sensitive reads and opaque/encoded/obfuscated shell wrappers always prompt.
+    const askCommands: Array<[string, AgyEvalContext]> = [
+      ["bash -l -c 'cat ~/.ssh/id_rsa'", posixCtx],
+      ['bash -c \'cat "$1"\' _ ~/.ssh/id_rsa', posixCtx],
+      ['bash --rcfile /tmp/init.sh -c "echo ok"', posixCtx],
+      ['bash -o pipefail /etc/outside.sh', posixCtx],
+      ['bash -l', posixCtx],
+      ['bash -c', posixCtx],
+      ['cmd', winCtx],
+      ['cmd /c', winCtx],
+      ['cmd /c r^mdir /s /q C:\\Users\\u\\Documents', winCtx],
+      ['cmd /c "%COMSPEC%"', winCtx],
+      ['cmd /c reg delete HKCU\\Software\\Test', winCtx],
+      [`powershell -EncodedCommand ${b64Utf16('Write-Output hi')}`, winCtx],
+      ['powershell -EncodedCommand not-valid-base64!!!', winCtx],
+      ['powershell -WorkingDirectory C:\\Windows -Command "Get-ChildItem ."', winCtx],
+      ['pwsh -File C:\\Outside\\run.ps1', winCtx],
+    ]
+    for (const [cmd, ctx] of askCommands) {
+      const verdict = evaluateAgyCommand(cmd, ctx)
+      expect(verdict.safe, `expected ASK for: ${cmd}`).toBe(false)
+    }
+  })
+
+  it('still allows benign commands wrapped in shell interpreters with safe flags', () => {
+    const posixCtx = makeCtx()
+    const winCtx = makeCtx({
+      cwd: 'C:\\Users\\dev\\project',
+      platform: 'win32',
+      shell: 'powershell',
+      homeDir: 'C:\\Users\\dev',
+      tempDirs: ['C:\\Temp'],
+      agentHome: 'C:\\Users\\dev',
+    })
+
+    for (const cmd of [
+      'bash -l -c "git status"',
+      'bash -euo pipefail -c "git diff --stat"',
+      'zsh --login -c "echo hello"',
+      'fish -l -c "git status"',
+      'bash -l ./scripts/check.sh',
+    ]) {
+      expect(evaluateAgyCommand(cmd, posixCtx).safe, `expected SAFE: ${cmd}`).toBe(true)
+    }
+
+    for (const cmd of [
+      'cmd /c git status',
+      'cmd /d /s /c "git status"',
+      'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-ChildItem ."',
+      'pwsh -File .\\scripts\\check.ps1',
+    ]) {
+      expect(evaluateAgyCommand(cmd, winCtx).safe, `expected SAFE: ${cmd}`).toBe(true)
+    }
+  })
+})

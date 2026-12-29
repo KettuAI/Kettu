@@ -21,20 +21,29 @@ export function useSignedOut(): boolean {
 /** This account as others see it: its publisher's name and picture, or the account's own name. */
 export function useMyMaker(): Maker {
   const { t } = useTranslation('marketplace')
+  const { hostId } = useHostScope()
   const store = usePublishedStore()
   useEffect(() => {
     if (store.getState().account === undefined) void store.getState().loadAccount()
   }, [store])
   const account = store((s) => s.account)
+  const localAvatar = useAccountStore((s) =>
+    hostId === null && s.status?.state === 'signed-in' ? s.status.account.avatar : null,
+  )
   const { data: profile } = usePeople(account ? { do: 'profile' } : null)
   if (profile) {
     return listingMaker({
       handle: profile.handle,
       official: false,
-      publisher: { ...profile, official: false },
+      publisher: { ...profile, avatar: profile.avatar ?? localAvatar, official: false },
     })
   }
   // An address is never shown to others, so it stands in for no name here either.
   const name = account?.name && !account.name.includes('@') ? account.name : ''
-  return { name: name || t('market.person.someone'), page: null, shape: 'person' }
+  return {
+    name: name || t('market.person.someone'),
+    page: null,
+    shape: 'person',
+    avatar: localAvatar,
+  }
 }

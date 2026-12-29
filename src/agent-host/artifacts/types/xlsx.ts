@@ -440,6 +440,7 @@ export async function xlsxWorkbook(bytes: Uint8Array): Promise<XlsxRead> {
   const parts = await xlsxLosses(bytes, {
     charts: sheets.reduce((sum, sheet) => sum + (sheet.charts?.length ?? 0), 0),
     filterValues: SHEET_LIMITS.filterValues,
+    filterValue: SHEET_LIMITS.filterValue,
   })
   const filters = file.worksheets.filter(
     (sheet) => sheet.autoFilter && !byName.get(originals.get(sheet.name) ?? sheet.name)?.filter,

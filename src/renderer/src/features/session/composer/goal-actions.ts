@@ -1,4 +1,5 @@
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
+import { dispatchGoalAction } from '@renderer/lib/remote-session-compat'
 
 /** Dispatches a Pause or Cancel Goal action from composer Stop / Esc controls. */
 export function runGoalStopAction(
@@ -6,7 +7,7 @@ export function runGoalStopAction(
   action: 'pause' | 'cancel',
   onError?: (message: string) => void,
 ): void {
-  void host('sessions.goalAction', { sessionId, action }).catch((reason: unknown) => {
+  void dispatchGoalAction(sessionId, action).catch((reason: unknown) => {
     onError?.(errorMessage(reason))
   })
 }

@@ -48,7 +48,7 @@ import { ItemButton, ItemPage, MoreMenu, type ItemAction } from './market-item'
 import { AskShelf } from './market-item-parts'
 import { installsFact, sourceFact, versionFact } from './market-facts'
 import { useWorkflowComputers } from './workflow-computers'
-import { KETTU_MAKER, type Maker } from './makers'
+import { KETTU_MAKER, listingMaker, type Maker } from './makers'
 import { StepsPicture } from './market-pictures'
 import { useStepsLine } from './flow-steps'
 import { MarketButton, MarketStatus, type MarketFact } from './market-ui'
@@ -294,16 +294,18 @@ function WorkflowPage({
                   : t('market.is.on')}
               </MarketStatus>
             )}
-            <SettingSwitch
-              label={t('listing.switch', { name })}
-              checked={enabled}
-              disabled={toggling || offline}
-              onChange={(on) => {
-                setToggling(true)
-                void setWorkflowEnabled(scope, entry.id, on).finally(() => setToggling(false))
-              }}
-            />
           </>
+        }
+        toggle={
+          <SettingSwitch
+            label={t('listing.switch', { name })}
+            checked={enabled}
+            disabled={toggling || offline}
+            onChange={(on) => {
+              setToggling(true)
+              void setWorkflowEnabled(scope, entry.id, on).finally(() => setToggling(false))
+            }}
+          />
         }
         facts={[
           installsFact(t, listing?.visibility === 'private' ? null : listing?.installs),
@@ -364,14 +366,15 @@ function useWorkflowMaker(entry: WireWorkflowEntry): Maker | null {
   const { origin } = entry
   if (kettuPublisher(entry)) return KETTU_MAKER
   if (origin?.kind === 'plugin') return null
+  if (origin?.kind === 'community') {
+    return listingMaker({ handle: origin.handle, official: origin.official === true })
+  }
   const name =
-    origin?.kind === 'community'
-      ? origin.handle
-      : origin?.kind === 'github'
-        ? (githubRepo(origin.url)?.split('/')[0] ?? 'GitHub')
-        : origin?.kind === 'agent'
-          ? (pluginName(origin.sessionId) ?? agentName(origin.agentId))
-          : t('workflow.side.you')
+    origin?.kind === 'github'
+      ? (githubRepo(origin.url)?.split('/')[0] ?? 'GitHub')
+      : origin?.kind === 'agent'
+        ? (pluginName(origin.sessionId) ?? agentName(origin.agentId))
+        : t('workflow.side.you')
   return { name, page: null, shape: 'person' }
 }
 

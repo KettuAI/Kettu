@@ -7,6 +7,7 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import { LOAD_LEASE_MS, type HostLoad, type HostLoadWatch } from '@shared/host-load'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 
 /** A host's key in the store: its id, or '' for this computer. */
 const keyOf = (hostId: string | null): string => hostId ?? ''
@@ -37,11 +38,45 @@ interface Watch {
   hostId: string | null
   /** Views watching. */
   count: number
-  timer: ReturnType<typeof setInterval>
+  timer: ReturnType<typeof setInterval> | null
 }
 
 const watches = new Map<string, Watch>()
 const warned = new Set<string>()
+let stopVisibility: (() => void) | null = null
+
+function stopWatchTimer(watch: Watch): void {
+  if (watch.timer !== null) {
+    clearInterval(watch.timer)
+    watch.timer = null
+  }
+}
+
+function startWatchPolling(key: string, watch: Watch): void {
+  if (isPageHidden() || watch.timer !== null) return
+  ask(key)
+  watch.timer = setInterval(() => ask(key), RENEW_MS)
+}
+
+function ensureVisibilitySync(): void {
+  if (stopVisibility) return
+  stopVisibility = subscribePageVisibility((hidden) => {
+    for (const [key, watch] of watches) {
+      if (hidden) {
+        stopWatchTimer(watch)
+        void hostAt(watch.hostId, 'host.load.unwatch', undefined).catch(() => {})
+      } else {
+        startWatchPolling(key, watch)
+      }
+    }
+  })
+}
+
+function releaseVisibilitySyncIfUnused(): void {
+  if (watches.size > 0 || !stopVisibility) return
+  stopVisibility()
+  stopVisibility = null
+}
 
 function setKey<K extends keyof HostLoadStore>(
   field: K,
@@ -101,19 +136,21 @@ export function watchLoad(hostId: string | null): () => void {
   const key = keyOf(hostId)
   let watch = watches.get(key)
   if (!watch) {
-    watch = { hostId, count: 0, timer: setInterval(() => ask(key), RENEW_MS) }
+    watch = { hostId, count: 0, timer: null }
     watches.set(key, watch)
+    ensureVisibilitySync()
   }
   watch.count++
-  if (watch.count === 1) ask(key)
+  if (watch.count === 1) startWatchPolling(key, watch)
   let released = false
   return () => {
     if (released) return
     released = true
     const current = watches.get(key)
     if (current !== watch || --current.count > 0) return
-    clearInterval(current.timer)
+    stopWatchTimer(current)
     watches.delete(key)
+    releaseVisibilitySyncIfUnused()
     setKey('live', key, undefined)
     void hostAt(hostId, 'host.load.unwatch', undefined).catch(() => {})
   }
@@ -141,7 +178,9 @@ export function receiveLoad(hostId: string | null, load: HostLoad): void {
 
 /** A new connection to the host, or this computer's host started again: a watch is asked again. */
 export function hostLoadOpened(hostId: string | null): void {
-  if (watches.has(keyOf(hostId))) ask(keyOf(hostId))
+  const key = keyOf(hostId)
+  const watch = watches.get(key)
+  if (watch && !isPageHidden()) ask(key)
 }
 
 /** The connection to the host ended: what it said no longer holds, and it may come back newer. */

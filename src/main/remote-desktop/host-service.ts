@@ -304,6 +304,8 @@ export class RemoteDesktopHostService {
   private readonly agentByViewerId = new Map<string, AgentVisionSession>()
   private readonly agentOpenInFlight = new Map<string, InFlightAgentOpen>()
   private readonly stoppedAgentKeys = new Set<string>()
+  private readonly stoppedAgentTurns = new Map<string, string | null>()
+  private readonly agentLastTurnId = new Map<string, string>()
   private readonly agentControls: SurfaceControls
 
   private activeControllerId: string | null = null
@@ -542,20 +544,32 @@ export class RemoteDesktopHostService {
     const hostLabel = this.deps.getHostName?.().trim() || 'this computer'
     const isCrossHost = deviceId !== 'local'
     const key = agentSessionKey(deviceId, caller.sourceSessionId)
+    const turnId = caller.turnId?.trim() || undefined
+    if (turnId) {
+      if (this.stoppedAgentKeys.has(key) && this.stoppedAgentTurns.get(key) !== turnId) {
+        this.stoppedAgentKeys.delete(key)
+        this.stoppedAgentTurns.delete(key)
+      }
+      this.agentLastTurnId.set(key, turnId)
+    }
 
     if (this.stoppedAgentKeys.has(key)) {
-      return agentStoppedFailure()
+      return agentStoppedFailure(isCrossHost ? hostLabel : undefined)
     }
     if (this.deps.getComputerUseEnabled?.() === false) {
       return agentFailure(
         'unavailable',
         `Computer use is turned off on “${hostLabel}”. Turn on Computer use on “${hostLabel}” in Settings › Permissions › Computer use first.`,
+        null,
+        'host_disabled',
       )
     }
     if (isCrossHost && this.deps.getAllowRemoteAgentAutomation?.() !== true) {
       return agentFailure(
         'unavailable',
-        `Remote Agent automation is turned off on “${hostLabel}”. Turn on “Allow paired computers’ Agents to automate this computer” locally on “${hostLabel}” in Settings › Permissions › Computer use or Remote Desktop.`,
+        `Pairing permission limit: Remote Agent automation is turned off on “${hostLabel}”. Turn on “Allow paired computers’ Agents to automate this computer” locally on “${hostLabel}” in Settings › Permissions › Computer use or Remote Desktop.`,
+        null,
+        'pairing_permission',
       )
     }
 
@@ -905,6 +919,8 @@ export class RemoteDesktopHostService {
 
     if (action === 'release') {
       this.stoppedAgentKeys.delete(key)
+      this.stoppedAgentTurns.delete(key)
+      this.agentLastTurnId.delete(key)
       this.agentControls.forget(key)
       const inFlight = this.agentOpenInFlight.get(key)
       if (inFlight) {
@@ -921,6 +937,7 @@ export class RemoteDesktopHostService {
 
     if (action === 'stop') {
       this.stoppedAgentKeys.add(key)
+      this.stoppedAgentTurns.set(key, this.agentLastTurnId.get(key) ?? null)
       this.agentControls.turnEnded(key)
       const inFlight = this.agentOpenInFlight.get(key)
       if (inFlight) {
@@ -987,6 +1004,13 @@ export class RemoteDesktopHostService {
     }
     for (const target of targets.values()) {
       this.handleAgentControl(target.deviceId, target.sourceSessionId, 'release')
+    }
+    const prefix = `${deviceId}:`
+    for (const key of [...this.stoppedAgentKeys]) {
+      if (key.startsWith(prefix)) this.stoppedAgentKeys.delete(key)
+    }
+    for (const map of [this.stoppedAgentTurns, this.agentLastTurnId]) {
+      for (const key of [...map.keys()]) if (key.startsWith(prefix)) map.delete(key)
     }
   }
 
@@ -1192,6 +1216,7 @@ export class RemoteDesktopHostService {
       if (isUserStop) {
         entry.aborted = 'stopped'
         this.stoppedAgentKeys.add(entry.key)
+        this.stoppedAgentTurns.set(entry.key, this.agentLastTurnId.get(entry.key) ?? null)
         this.agentControls.turnEnded(entry.key)
       } else {
         entry.aborted = reason === 'disabled' ? 'disabled' : 'disconnected'
@@ -1202,6 +1227,7 @@ export class RemoteDesktopHostService {
     for (const session of [...this.agentSessions.values()]) {
       if (isUserStop) {
         this.stoppedAgentKeys.add(session.key)
+        this.stoppedAgentTurns.set(session.key, this.agentLastTurnId.get(session.key) ?? null)
         this.agentControls.turnEnded(session.key)
       } else {
         this.agentControls.forget(session.key)

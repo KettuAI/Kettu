@@ -5,6 +5,9 @@ name: Release
 # commit. Publishing the draft creates the tag and starts docker.yml, which pushes the daemon's
 # image. Without a version it touches no release, which checks a branch, or new macOS signing
 # secrets before a release depends on them.
+#
+# The signing secrets live in the release environment, which only main can use, so a workflow changed
+# on another branch cannot read them. A run on a branch builds unsigned.
 on:
   workflow_dispatch:
     inputs:
@@ -81,6 +84,7 @@ jobs:
   mac-signing:
     name: macOS signing
     runs-on: ubuntu-24.04
+    environment: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
     permissions:
       contents: read
     outputs:
@@ -156,6 +160,7 @@ jobs:
             target: --linux --arm64
             update_mode: install
     runs-on: ${{ matrix.os }}
+    environment: ${{ github.ref == 'refs/heads/main' && startsWith(matrix.target, '--mac') && 'release' || '' }}
     env:
       MAC_SIGNED: ${{ startsWith(matrix.target, '--mac') && needs.mac-signing.outputs.signed == 'true' }}
     steps:
@@ -384,6 +389,7 @@ jobs:
     name: Protocol bridge
     needs: [version, mac-signing, bridge-source]
     runs-on: ${{ needs.bridge-source.outputs.runner }}
+    environment: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
     permissions:
       contents: read
     env:
@@ -477,6 +483,7 @@ jobs:
   publish:
     needs: [mac-signing, build, protocol-bridge, test]
     runs-on: ubuntu-24.04
+    environment: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
     permissions:
       contents: write
     steps:
@@ -552,6 +559,7 @@ jobs:
       # key's signature, which makes the install script and the checksums the daemon trusts the
       # release's own.
       - name: Sign the update files, the install script and the daemon's checksums
+        if: github.ref == 'refs/heads/main'
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           VERSION: ${{ inputs.version }}

@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   WINDOW_BLUR_GRACE_MS,
+  WINDOW_OSCILLATION_MAX_FLIPS,
+  WINDOW_OSCILLATION_SETTLE_MS,
   WindowVisibilityTracker,
   type TrackedWindow,
   type WindowVisibilityCommand,
+  type WindowVisibilityCommandDetail,
 } from './window-visibility'
 
 interface FakeWindow extends TrackedWindow {
@@ -216,6 +219,114 @@ describe('WindowVisibilityTracker blur grace (#5160)', () => {
     tracker.onChildViewFocus(win)
     expect(sent).toEqual(['window-hidden', 'window-shown'])
     expect(tracker.isWindowHidden(win)).toBe(false)
+
+    tracker.dispose()
+  })
+
+  it('distinguishes blur-only hidden from genuine surface hide and upgrades cleanly (#13470)', () => {
+    const win = makeWindow(1)
+    const sent: Array<{
+      command: WindowVisibilityCommand
+      detail?: WindowVisibilityCommandDetail
+    }> = []
+    const tracker = new WindowVisibilityTracker<FakeWindow>({
+      getWindows: () => [win],
+      isHiddenOnClose: () => false,
+      isAppHidden: () => false,
+      sendCommand: (_w, command, detail) => sent.push({ command, detail }),
+    })
+
+    tracker.registerWindow(win)
+    win.focused = false
+    tracker.onWindowBlur(win)
+    vi.advanceTimersByTime(WINDOW_BLUR_GRACE_MS)
+    expect(sent).toEqual([{ command: 'window-hidden', detail: { blurredOnly: true } }])
+    expect(tracker.isWindowSurfaceHidden(win)).toBe(false)
+
+    // Subsequent genuine surface hide sends window-hidden without blurredOnly.
+    win.visible = false
+    tracker.onWindowHide(win)
+    expect(sent).toEqual([
+      { command: 'window-hidden', detail: { blurredOnly: true } },
+      { command: 'window-hidden', detail: undefined },
+    ])
+    expect(tracker.isWindowSurfaceHidden(win)).toBe(true)
+
+    tracker.dispose()
+  })
+
+  it('guards against synchronous re-entrant hide/show recursion (#13483)', () => {
+    const win = makeWindow(1)
+    const sent: WindowVisibilityCommand[] = []
+    let reentered = false
+    const tracker = new WindowVisibilityTracker<FakeWindow>({
+      getWindows: () => [win],
+      isHiddenOnClose: () => false,
+      isAppHidden: () => false,
+      sendCommand: (w, command) => {
+        sent.push(command)
+        if (!reentered && command === 'window-hidden') {
+          reentered = true
+          // Simulate a synchronous OS listener flipping visibility back during sendCommand.
+          w.visible = true
+          tracker.onWindowShow(w)
+        }
+      },
+    })
+
+    tracker.registerWindow(win)
+    win.visible = false
+    tracker.onWindowHide(win)
+
+    // Must complete cleanly without infinite recursion and settle on the latest visible state.
+    expect(sent).toEqual(['window-hidden', 'window-shown'])
+    expect(tracker.isWindowHidden(win)).toBe(false)
+
+    tracker.dispose()
+  })
+
+  it('damps rapid hide/show oscillation bursts and emits the settled final state (#13483)', () => {
+    const win = makeWindow(1)
+    let now = 1_000
+    const sent: WindowVisibilityCommand[] = []
+    const oscillationWindows: number[] = []
+    const tracker = new WindowVisibilityTracker<FakeWindow>({
+      getWindows: () => [win],
+      isHiddenOnClose: () => false,
+      isAppHidden: () => false,
+      now: () => now,
+      sendCommand: (_w, command) => sent.push(command),
+      onOscillationDetected: (w) => oscillationWindows.push(w.id),
+    })
+
+    tracker.registerWindow(win)
+
+    // Flip rapidly past WINDOW_OSCILLATION_MAX_FLIPS within 1s.
+    for (let i = 0; i < WINDOW_OSCILLATION_MAX_FLIPS + 6; i++) {
+      now += 10
+      const hide = i % 2 === 0
+      win.visible = !hide
+      if (hide) tracker.onWindowHide(win)
+      else tracker.onWindowShow(win)
+    }
+
+    // Immediate emission stopped once the flip budget was reached; warning fired once.
+    expect(sent).toHaveLength(WINDOW_OSCILLATION_MAX_FLIPS)
+    expect(oscillationWindows).toEqual([1])
+
+    // Final window state before settle is hidden; settle timer emits the final settled command.
+    win.visible = false
+    tracker.onWindowHide(win)
+    expect(sent).toHaveLength(WINDOW_OSCILLATION_MAX_FLIPS)
+
+    vi.advanceTimersByTime(WINDOW_OSCILLATION_SETTLE_MS)
+    expect(sent).toHaveLength(WINDOW_OSCILLATION_MAX_FLIPS + 1)
+    expect(sent.at(-1)).toBe('window-hidden')
+
+    // resetAppHidden clears timers cleanly without emitting stray commands.
+    tracker.resetAppHidden()
+    vi.advanceTimersByTime(WINDOW_OSCILLATION_SETTLE_MS * 2)
+    expect(sent).toHaveLength(WINDOW_OSCILLATION_MAX_FLIPS + 1)
 
     tracker.dispose()
   })

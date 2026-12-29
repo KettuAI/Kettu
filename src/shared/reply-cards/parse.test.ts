@@ -283,3 +283,63 @@ describe('#12982 unchecked checkboxes stay waiting before progressive heuristics
     ])
   })
 })
+
+describe('moved cards: Marketplace resolution and legacy fallback', () => {
+  const installed = (name: string) =>
+    ['timeline', 'checks', 'draft', 'code'].includes(name) ? `kettu-labs/${name}` : null
+
+  it('resolves bare moved card names and aliases to installed Marketplace cards', () => {
+    const timeline = parseReplyCard(
+      'timeline',
+      '| Time | What |\n|---|---|\n| 09:00 | Standup |',
+      true,
+      installed,
+    )
+    expect(timeline.type).toBe('kettu-labs/timeline')
+    expect(timeline.rows).toEqual([['09:00', 'Standup']])
+
+    const alias = parseReplyCard(
+      'schedule',
+      '| Time | What |\n|---|---|\n| 09:00-10:00 | Focus |',
+      true,
+      installed,
+    )
+    expect(alias.type).toBe('kettu-labs/timeline')
+  })
+
+  it('falls back to legacy native card types when no Marketplace card is installed', () => {
+    const card = parseReplyCard('checks', '| Name | State |\n|---|---|\n| Lint | pass |', true)
+    expect(card.type).toBe('checks')
+    expect(card.rows).toEqual([['Lint', 'pass']])
+  })
+
+  it('keeps legacy raw draft and code blocks native even when a Marketplace card of the same id is installed', () => {
+    const legacyDraft = parseReplyCard(
+      'draft',
+      'to: team@example.com\nsubject: Ship\n---\nShipping today.',
+      true,
+      installed,
+    )
+    expect(legacyDraft.type).toBe('draft')
+    expect(legacyDraft.raw).toBe('Shipping today.')
+
+    const legacyCode = parseReplyCard(
+      'code',
+      'lang: ts\n\nconst ok = true // (1)\n| Mark | Note |\n|---|---|\n| 1 | Flag |',
+      true,
+      installed,
+    )
+    expect(legacyCode.type).toBe('code')
+    expect(legacyCode.raw).toBe('const ok = true // (1)')
+    expect(legacyCode.rows).toEqual([['1', 'Flag']])
+
+    const marketDraft = parseReplyCard(
+      'draft',
+      'to: team@example.com\n| Paragraph |\n|---|\n| Shipping today. |',
+      true,
+      installed,
+    )
+    expect(marketDraft.type).toBe('kettu-labs/draft')
+    expect(marketDraft.rows).toEqual([['Shipping today.']])
+  })
+})

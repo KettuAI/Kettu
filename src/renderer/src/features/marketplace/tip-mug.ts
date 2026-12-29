@@ -14,7 +14,12 @@ import tallDay from '@renderer/assets/tips/tall-day.webp'
 import tallLit from '@renderer/assets/tips/tall-lit.webp'
 import tallNight from '@renderer/assets/tips/tall-night.webp'
 import { nextLoopFrame } from '@renderer/lib/beat'
-import { isWindowBlurred, subscribeWindowBlurred } from '@renderer/lib/page-visibility'
+import {
+  isPageHidden,
+  isWindowBlurred,
+  subscribePageVisibility,
+  subscribeWindowBlurred,
+} from '@renderer/lib/page-visibility'
 
 const { abs, ceil, cos, exp, floor, log, max, min, PI, round, sin } = Math
 const clamp = (value: number, low = 0, high = 1): number => min(high, max(low, value))
@@ -233,6 +238,7 @@ export class TipMugPainter {
   private changing: ReturnType<typeof setTimeout> | undefined
   private gone = false
   private readonly stopBlur: () => void
+  private readonly stopVis: () => void
 
   /** The points that landed, and how many there are to be. */
   private have: number
@@ -268,7 +274,15 @@ export class TipMugPainter {
     this.level = fullness(this.have)
     this.wait = view === 'tall' ? 0.35 : 0.15
     this.stopBlur = subscribeWindowBlurred((blurred) => {
-      if (!blurred) this.run()
+      if (!blurred && !isPageHidden()) this.run()
+    })
+    this.stopVis = subscribePageVisibility((hidden) => {
+      if (hidden) {
+        this.stop?.()
+        this.stop = null
+      } else if (!isWindowBlurred()) {
+        this.run()
+      }
     })
     this.measure()
     this.tell()
@@ -282,6 +296,7 @@ export class TipMugPainter {
     this.stop?.()
     this.stop = null
     this.stopBlur()
+    this.stopVis()
   }
 
   /** Takes a new count: the difference falls in, or jumps out. */
@@ -360,7 +375,7 @@ export class TipMugPainter {
   }
 
   private run(): void {
-    if (this.stop || this.gone) return
+    if (this.stop || this.gone || isPageHidden()) return
     let last = performance.now()
     const step = (now: number): void => {
       const passed = clamp((now - last) / 1000, 0, 0.05)
@@ -375,8 +390,8 @@ export class TipMugPainter {
         this.level = fullness(this.have)
       }
       this.paint(passed)
-      // Steam alone is no reason to draw while another app has the focus.
-      const waits = quiet && isWindowBlurred()
+      // Steam alone is no reason to draw while another app has the focus; hide pauses all frames.
+      const waits = isPageHidden() || (quiet && isWindowBlurred())
       this.stop = rests || waits || this.gone ? null : nextLoopFrame(step)
     }
     this.stop = nextLoopFrame(step)

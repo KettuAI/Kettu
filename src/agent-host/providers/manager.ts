@@ -56,7 +56,12 @@ import {
 } from './adapters'
 import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
 import type { ProviderUserContext } from './acp-launch'
-import { managedProviderKey, validateModelId } from './backup'
+import {
+  managedProviderKey,
+  resolveManagedModelBinding,
+  stripManagedProviderPrefix,
+  validateModelId,
+} from './backup'
 import { codexWindow, resolveBindingContextWindow } from './binding-window'
 import { listedModelId } from './disguised-ids'
 import { geminiProviderHome } from './gemini-home'
@@ -391,6 +396,21 @@ export class AgentProviderManager {
       }
     }
     return null
+  }
+
+  /** Resolves a synthetic `kettu_<slug>/<model>` identifier to its bound provider and bare model. */
+  resolveManagedModelKeySync(
+    agentId: AgentId,
+    rawModel: string,
+  ): { providerId: string; model: string } | null {
+    const harnessId = this.deps.agents.harnessOf(agentId)
+    if (!harnessId || !supportsModelProviders(harnessId)) return null
+    return resolveManagedModelBinding({
+      harnessId,
+      rawModel,
+      bindings: this.getConfig(agentId).bindings,
+      getProviderSync: this.port.getProviderSync?.bind(this.port),
+    })
   }
 
   /**
@@ -1661,8 +1681,11 @@ export class AgentProviderManager {
       providerId: params.providerId,
       mainModel: params.model,
     }
+    const normalizedParamModel = params.model
+      ? stripManagedProviderPrefix(params.providerId, params.model)
+      : ''
     const resolvedModel =
-      params.model ||
+      normalizedParamModel ||
       binding.mainModel ||
       provider.models.find((m) => m.enabled)?.id ||
       provider.models[0]?.id ||

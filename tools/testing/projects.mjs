@@ -199,6 +199,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/web/exports.test.ts',
   'src/renderer/src/web/host-pool.test.ts',
   'src/renderer/src/web/hosted/hosts.test.ts',
+  'src/renderer/src/web/hosted/relay-regions.test.ts',
   'src/renderer/src/web/media.test.ts',
   'src/renderer/src/web/notification-sound.test.ts',
   'src/renderer/src/web/notifications.test.ts',

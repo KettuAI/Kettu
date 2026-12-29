@@ -7,6 +7,7 @@ import { COMPUTER_SCREEN_ACTIONS } from '@shared/computer-screen'
 import type {
   ComputerScreenToolName,
   ComputerToolErrorCode,
+  ComputerToolErrorReason,
   ComputerToolName,
 } from '@shared/computer-use'
 import { isComputerScreenToolName, isComputerToolName } from '@shared/computer-use'
@@ -420,6 +421,7 @@ export class ComputerToolError extends Error {
   constructor(
     readonly code: ComputerToolErrorCode,
     message: string,
+    readonly reason?: ComputerToolErrorReason,
   ) {
     super(message)
   }

@@ -119,17 +119,19 @@ export function ListedCardPage({
         }
         state={
           card && (
-            <>
-              <MarketStatus tone={card.enabled ? 'ok' : 'off'}>
-                {t(card.enabled ? 'market.is.on' : 'market.is.off')}
-              </MarketStatus>
-              <SettingSwitch
-                label={t('listing.switch', { name })}
-                checked={card.enabled}
-                disabled={offline}
-                onChange={turn}
-              />
-            </>
+            <MarketStatus tone={card.enabled ? 'ok' : 'off'}>
+              {t(card.enabled ? 'market.is.on' : 'market.is.off')}
+            </MarketStatus>
+          )
+        }
+        toggle={
+          card && (
+            <SettingSwitch
+              label={t('listing.switch', { name })}
+              checked={card.enabled}
+              disabled={offline}
+              onChange={turn}
+            />
           )
         }
         facts={[

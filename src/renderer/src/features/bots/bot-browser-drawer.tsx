@@ -24,6 +24,7 @@ import { addressText } from '@renderer/features/browser/address'
 import { SiteMark } from '@renderer/features/browser/site-mark'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { beginShellResize, createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { BarRoom } from '@renderer/features/shell/top-bar'
 import { cn } from '@renderer/lib/utils'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import {
@@ -303,7 +304,13 @@ export function BotBrowserDrawer({
 
   return (
     <>
-      {overlay && <div className="kbp-browser-backdrop" aria-hidden="true" onClick={onClose} />}
+      {overlay && (
+        <div
+          className="kbp-browser-backdrop app-region-no-drag"
+          aria-hidden="true"
+          onClick={onClose}
+        />
+      )}
       <section
         ref={drawerRef}
         aria-label={t('bots:browser.title')}
@@ -321,80 +328,75 @@ export function BotBrowserDrawer({
         )}
         style={drawerStyle}
       >
-        {!overlay && !maximized && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t('bots:browser.resize')}
-            aria-valuemin={MIN_BOT_BROWSER_WIDTH}
-            aria-valuemax={MAX_BOT_BROWSER_WIDTH}
-            aria-valuenow={layout.width}
-            tabIndex={0}
-            className="kbp-divider-handle"
-            data-separator={resizing ? 'active' : undefined}
-            onPointerDown={handleResizePointerDown}
-            onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_BROWSER_WIDTH)}
-          />
-        )}
-        <header className="kbp-browser__head app-region-no-drag">
+        <header
+          data-kettu-region={!overlay ? 'topbar' : undefined}
+          className={cn('kbp-browser__head', overlay ? 'app-region-no-drag' : 'app-region-drag')}
+        >
           {!externalMode && tabs.length > 0 ? (
-            <div className="kbp-browser__tabs" role="tablist" aria-label={t('bots:browser.title')}>
-              {tabs.map((tab) => {
-                const selected = tab.id === selectedId
-                const label =
-                  tab.title || (tab.url ? addressText(tab.url) : null) || t('browser:tabs.blank')
-                const tabControl =
-                  agentTabId === tab.id && activeControl ? activeControl.kind : null
-                return (
-                  <div
-                    key={tab.id}
-                    className="kbp-browser__tab"
-                    data-selected={selected ? '' : undefined}
-                    data-control={tabControl ?? undefined}
+            <>
+              <div
+                className="kbp-browser__tabs"
+                role="tablist"
+                aria-label={t('bots:browser.title')}
+              >
+                {tabs.map((tab) => {
+                  const selected = tab.id === selectedId
+                  const label =
+                    tab.title || (tab.url ? addressText(tab.url) : null) || t('browser:tabs.blank')
+                  const tabControl =
+                    agentTabId === tab.id && activeControl ? activeControl.kind : null
+                  return (
+                    <div
+                      key={tab.id}
+                      className="kbp-browser__tab app-region-no-drag"
+                      data-selected={selected ? '' : undefined}
+                      data-control={tabControl ?? undefined}
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        className="kbp-browser__tab-btn"
+                        title={tab.url ? `${label}\n${tab.url}` : label}
+                        onClick={() => void window.kettu.browser.selectTab(sessionId, tab.id)}
+                      >
+                        <SiteMark url={tab.url} />
+                        <span className="kbp-browser__tab-label">{label}</span>
+                        {tabControl === 'asks' && <span className="kbp-fdot" aria-hidden />}
+                      </button>
+                      <button
+                        type="button"
+                        className="kbp-browser__tab-close"
+                        aria-label={t('bots:browser.closeTab')}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          closeTab(tab.id)
+                        }}
+                      >
+                        <Glyph icon={Cancel01Icon} size={11} />
+                      </button>
+                    </div>
+                  )
+                })}
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t('bots:browser.newTab')}
+                        onClick={openNewTab}
+                      />
+                    }
                   >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      className="kbp-browser__tab-btn"
-                      title={tab.url ? `${label}\n${tab.url}` : label}
-                      onClick={() => void window.kettu.browser.selectTab(sessionId, tab.id)}
-                    >
-                      <SiteMark url={tab.url} />
-                      <span className="kbp-browser__tab-label">{label}</span>
-                      {tabControl === 'asks' && <span className="kbp-fdot" aria-hidden />}
-                    </button>
-                    <button
-                      type="button"
-                      className="kbp-browser__tab-close"
-                      aria-label={t('bots:browser.closeTab')}
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        closeTab(tab.id)
-                      }}
-                    >
-                      <Glyph icon={Cancel01Icon} size={11} />
-                    </button>
-                  </div>
-                )
-              })}
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={t('bots:browser.newTab')}
-                      onClick={openNewTab}
-                    />
-                  }
-                >
-                  <Glyph icon={Add01Icon} size={13} />
-                </TooltipTrigger>
-                <TooltipContent>{t('bots:browser.newTab')}</TooltipContent>
-              </Tooltip>
-            </div>
+                    <Glyph icon={Add01Icon} size={13} />
+                  </TooltipTrigger>
+                  <TooltipContent>{t('bots:browser.newTab')}</TooltipContent>
+                </Tooltip>
+              </div>
+              {!overlay && <BarRoom fixed />}
+            </>
           ) : (
             <div className="kbp-browser__title">
               <Glyph icon={Globe02Icon} size={14} />
@@ -447,6 +449,21 @@ export function BotBrowserDrawer({
             <BrowserPane key={sessionId} panel={sessionId} maximized={maximized} />
           </PartBoundary>
         </div>
+        {!overlay && !maximized && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('bots:browser.resize')}
+            aria-valuemin={MIN_BOT_BROWSER_WIDTH}
+            aria-valuemax={MAX_BOT_BROWSER_WIDTH}
+            aria-valuenow={layout.width}
+            tabIndex={0}
+            className="kbp-divider-handle app-region-no-drag"
+            data-separator={resizing ? 'active' : undefined}
+            onPointerDown={handleResizePointerDown}
+            onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_BROWSER_WIDTH)}
+          />
+        )}
       </section>
     </>
   )

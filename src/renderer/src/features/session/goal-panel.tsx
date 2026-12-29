@@ -18,7 +18,8 @@ import {
 } from '@shared/session-goal'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { compactDuration, tokens as formatTokens } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
+import { dispatchGoalAction } from '@renderer/lib/remote-session-compat'
 import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 
@@ -104,7 +105,7 @@ export function GoalPanel({ sessionId, goal, open, onClose }: GoalPanelProps) {
     setBusyAction(action)
     setError(null)
     try {
-      await host('sessions.goalAction', { sessionId, action })
+      await dispatchGoalAction(sessionId, action)
       if (action === 'cancel') onClose?.()
     } catch (reason) {
       setError(errorMessage(reason))

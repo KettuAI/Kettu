@@ -665,6 +665,11 @@ interface SessionGoalTrack {
   pollTimer: ReturnType<typeof setInterval> | null
   syncTimer: ReturnType<typeof setTimeout> | null
   syncing: boolean
+  /** Monotonic state generation; bumped on every authoritative goal publish or cwd reset. */
+  syncGeneration: number
+  /** Pending refresh source requested while `syncing` is true so concurrent refreshes run next. */
+  pendingSyncSource: 'wire' | 'event' | null
+  syncPromise: Promise<void> | null
 }
 
 export interface KimiGoalTrackerDeps {
@@ -673,6 +678,9 @@ export interface KimiGoalTrackerDeps {
   platform?: Platform
   now?: () => number
   targetOf: (sessionId: string) => SessionTarget | undefined
+  /** Optional overrides for deterministic wire discovery and reads in tests. */
+  findWireFile?: typeof findKimiWireFile
+  readWireGoal?: typeof readKimiWireGoal
 }
 
 /**
@@ -682,9 +690,13 @@ export interface KimiGoalTrackerDeps {
 export class KimiGoalTracker {
   private readonly sessions = new Map<string, SessionGoalTrack>()
   private readonly now: () => number
+  private readonly findWireFile: typeof findKimiWireFile
+  private readonly readWireGoal: typeof readKimiWireGoal
 
   constructor(private readonly deps: KimiGoalTrackerDeps) {
     this.now = deps.now ?? Date.now
+    this.findWireFile = deps.findWireFile ?? findKimiWireFile
+    this.readWireGoal = deps.readWireGoal ?? readKimiWireGoal
   }
 
   private trackOf(sessionId: string): SessionGoalTrack {
@@ -699,6 +711,9 @@ export class KimiGoalTracker {
         pollTimer: null,
         syncTimer: null,
         syncing: false,
+        syncGeneration: 0,
+        pendingSyncSource: null,
+        syncPromise: null,
       }
       this.sessions.set(sessionId, track)
     }
@@ -707,7 +722,11 @@ export class KimiGoalTracker {
 
   onSessionOpened(sessionId: string, cwd: string): void {
     const track = this.trackOf(sessionId)
-    track.cwd = cwd
+    if (track.cwd !== cwd) {
+      track.cwd = cwd
+      track.wirePath = null
+      track.syncGeneration += 1
+    }
     void this.syncFromWire(sessionId, 'wire')
   }
 
@@ -874,41 +893,79 @@ export class KimiGoalTracker {
 
   async syncFromWire(sessionId: string, source: 'wire' | 'event' = 'wire'): Promise<void> {
     const track = this.sessions.get(sessionId)
-    if (!track || track.syncing) return
+    if (!track) return
+    if (track.syncing) {
+      track.pendingSyncSource =
+        track.pendingSyncSource === 'event' || source === 'event' ? 'event' : 'wire'
+      return track.syncPromise ?? undefined
+    }
+    const run = this.drainWireSync(sessionId, track, source)
+    track.syncPromise = run
+    try {
+      await run
+    } finally {
+      if (track.syncPromise === run) track.syncPromise = null
+    }
+  }
+
+  private async drainWireSync(
+    sessionId: string,
+    track: SessionGoalTrack,
+    initialSource: 'wire' | 'event',
+  ): Promise<void> {
+    let nextSource: 'wire' | 'event' | null = initialSource
     track.syncing = true
     try {
-      const wirePath =
-        track.wirePath ??
-        (await findKimiWireFile({
-          acpSessionId: sessionId,
-          cwd: track.cwd,
-          env: this.deps.env,
-          home: this.deps.home,
-          platform: this.deps.platform,
-        }))
-      if (!wirePath) return
-      track.wirePath = wirePath
-      const snapshot = await readKimiWireGoal(wirePath)
-      if (!snapshot) return
-      if (this.sessions.get(sessionId) !== track) return
-      const target = this.deps.targetOf(sessionId)
-      if (track.inAutonomousTurn && !snapshot.turnActive && snapshot.goal?.status !== 'active') {
-        track.inAutonomousTurn = false
-        if (target) {
-          this.emitEffects(target, [
-            {
-              kind: 'agentTurn',
-              phase: 'ended',
-              result: {
-                stopReason: snapshot.goal?.status === 'paused' ? 'cancelled' : 'end_turn',
-                tokens: null,
-                models: [],
-              },
-            },
-          ])
+      while (nextSource !== null) {
+        const currentSource = nextSource
+        nextSource = null
+        const generation = track.syncGeneration
+        const cwdAtStart = track.cwd
+        const wirePath =
+          track.wirePath ??
+          (await this.findWireFile({
+            acpSessionId: sessionId,
+            cwd: cwdAtStart,
+            env: this.deps.env,
+            home: this.deps.home,
+            platform: this.deps.platform,
+          }))
+        if (this.sessions.get(sessionId) !== track) return
+        if (wirePath && track.cwd === cwdAtStart) track.wirePath = wirePath
+        if (wirePath && track.syncGeneration === generation) {
+          const snapshot = await this.readWireGoal(wirePath)
+          if (this.sessions.get(sessionId) !== track) return
+          if (snapshot && track.syncGeneration === generation) {
+            const target = this.deps.targetOf(sessionId)
+            if (
+              track.inAutonomousTurn &&
+              !snapshot.turnActive &&
+              snapshot.goal?.status !== 'active'
+            ) {
+              track.inAutonomousTurn = false
+              if (target) {
+                this.emitEffects(target, [
+                  {
+                    kind: 'agentTurn',
+                    phase: 'ended',
+                    result: {
+                      stopReason: snapshot.goal?.status === 'paused' ? 'cancelled' : 'end_turn',
+                      tokens: null,
+                      models: [],
+                    },
+                  },
+                ])
+              }
+            }
+            this.publishGoal(sessionId, track, snapshot.goal, currentSource, target)
+          }
+        }
+        if (this.sessions.get(sessionId) !== track) return
+        if (track.pendingSyncSource !== null) {
+          nextSource = track.pendingSyncSource
+          track.pendingSyncSource = null
         }
       }
-      this.publishGoal(sessionId, track, snapshot.goal, source, target)
     } finally {
       track.syncing = false
     }
@@ -921,6 +978,7 @@ export class KimiGoalTracker {
     source: 'tool' | 'event' | 'wire',
     target?: SessionTarget,
   ): void {
+    track.syncGeneration += 1
     track.goal = goal ? cloneSessionGoal(goal) : null
     this.syncPolling(sessionId, track)
     if (!target) return

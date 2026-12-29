@@ -374,6 +374,63 @@ export function resolveBotBrowserButtonState(input: {
   }
 }
 
+/** Visibility and status state for the Bot top-bar terminal button. */
+export interface BotTerminalButtonState {
+  visible: boolean
+  open: boolean
+  tabCount: number
+  needsPassword: boolean
+  agentActive: boolean
+  unseen: boolean
+}
+
+/** Derives whether the Bot top-bar terminal button renders and which live state cue it shows. */
+export function resolveBotTerminalButtonState(input: {
+  allowed: boolean
+  sessionId: string | null
+  open: boolean
+  terminals: ReadonlyArray<{
+    stale: boolean
+    busy: boolean
+    exitCode: number | null
+    activity: boolean
+    waiting: 'password' | null
+    controlKind: 'idle' | 'agent' | 'you' | 'asks'
+  }>
+}): BotTerminalButtonState {
+  if (!input.allowed || !input.sessionId) {
+    return {
+      visible: false,
+      open: false,
+      tabCount: 0,
+      needsPassword: false,
+      agentActive: false,
+      unseen: false,
+    }
+  }
+  const tabCount = input.terminals.length
+  const visible = input.open || tabCount > 0
+  let needsPassword = false
+  let agentActive = false
+  let hasActivity = false
+  for (const terminal of input.terminals) {
+    if (terminal.stale) continue
+    if (terminal.waiting === 'password') needsPassword = true
+    if (terminal.controlKind === 'agent' || (terminal.busy && terminal.exitCode === null)) {
+      agentActive = true
+    }
+    if (terminal.activity) hasActivity = true
+  }
+  return {
+    visible,
+    open: input.open,
+    tabCount,
+    needsPassword,
+    agentActive,
+    unseen: !input.open && hasActivity,
+  }
+}
+
 /**
  * Whether a `BrowserState` update for a Bot chat should automatically reveal the Bot browser
  * drawer (#4751): triggers when the first tab opens, when the agent transitions into asking the

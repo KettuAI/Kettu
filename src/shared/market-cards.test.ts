@@ -67,8 +67,34 @@ describe('validateCardFiles', () => {
     },
   )
 
-  it('refuses the name of a built-in card, and one that leaves its folder', () => {
-    expect(problemsOf(folder({ id: 'chart' }))).toHaveLength(1)
+  it('refuses the name of a core built-in card, allows moved card ids, and blocks path traversal', () => {
+    for (const id of [
+      'stats',
+      'chart',
+      'usage',
+      'compare',
+      'table',
+      'choice',
+      'ask',
+      'form',
+      'app',
+    ]) {
+      expect(problemsOf(folder({ id }))).toHaveLength(1)
+    }
+    for (const id of [
+      'timeline',
+      'checks',
+      'steps',
+      'points',
+      'facts',
+      'todo',
+      'files',
+      'links',
+      'draft',
+      'code',
+    ]) {
+      expect(problemsOf(folder({ id }))).toEqual([])
+    }
     expect(problemsOf(folder({ id: '../chart' }))).toHaveLength(1)
   })
 

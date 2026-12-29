@@ -5,7 +5,8 @@ import { useTranslation } from 'react-i18next'
 import type { UserQuickReply } from '@shared/quick-reply'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
+import { dispatchInterruptSteer } from '@renderer/lib/remote-session-compat'
 import { Markdown } from '../markdown'
 import { ReplyContext } from '../markdown/live'
 import { EntryIdContext, SessionIdContext } from '../media/grants'
@@ -36,7 +37,7 @@ export function QuickReplyNote({
     if (interrupting || !pendingRead) return
     setInterrupting(true)
     try {
-      await host('sessions.interruptSteer', { sessionId, entryId })
+      await dispatchInterruptSteer(sessionId, entryId)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {

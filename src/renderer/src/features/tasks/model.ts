@@ -1,5 +1,6 @@
 // What a task's row, card and page say about it, from its summary and its full view.
 
+import { useMemo } from 'react'
 import {
   isActivelyRunning,
   isWaitingBackground,
@@ -44,7 +45,6 @@ import { useAgentProvidersStore, useHostModelProviders } from '@renderer/stores/
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
-import { useShallow } from 'zustand/react/shallow'
 
 const t = i18n.getFixedT(null, 'tasks')
 
@@ -167,8 +167,18 @@ export function progressText(task: TaskSummary): string | null {
 export function useModelText(hostId: string | null, pick: StepPick | null): PickNames {
   const { providers } = useHostModelProviders(hostId)
   const levelName = useLevelName()
-  const text = useAgentOptionsStore(useShallow((s) => modelTextOf(s, hostId, pick, providers)))
-  return { ...text, effort: pick?.effort ? levelName(pick.effort, text.effort) : null }
+  const agentId = pick?.agentId ?? null
+  const model = pick?.model ?? null
+  const effort = pick?.effort ?? null
+  const entry = useAgentOptionsStore((s) => (agentId ? optionsOn(s, hostId)[agentId] : undefined))
+  const text = useMemo(
+    () => (agentId ? pickNames(entry, { agentId, model, effort }, providers) : NO_MODEL),
+    [entry, agentId, model, effort, providers],
+  )
+  return useMemo(
+    () => ({ ...text, effort: effort ? levelName(effort, text.effort) : null }),
+    [text, effort, levelName],
+  )
 }
 
 /** The names of a pick's model and effort in the host's cached options, as far as known. */
@@ -427,7 +437,11 @@ export type Word =
   | 'waiting'
 
 /** The word for a step's state, from its round when the view is read; null for one not reached. */
-export function stepWord(step: TaskStepSummary, view: TaskView | undefined): Word | null {
+export function stepWord(
+  step: Pick<TaskStepSummary, 'id' | 'state'> | undefined,
+  view: TaskView | undefined,
+): Word | null {
+  if (!step) return null
   switch (step.state) {
     case 'done':
       return 'done'

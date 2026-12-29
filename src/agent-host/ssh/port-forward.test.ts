@@ -417,6 +417,16 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
         approvedByDevice: 'test-mac',
       })
 
+    const grantExec = (sessionId: string, durationMinutes: 0 | 15 | 30 = 0) =>
+      tools.leases.grant({
+        sessionId,
+        agentName: 'Claude',
+        servers: [server],
+        level: 'exec',
+        durationMinutes,
+        approvedByDevice: 'test-mac',
+      })
+
     return {
       tools,
       server,
@@ -426,6 +436,7 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
       alerts,
       forwardSnapshots,
       grantRead,
+      grantExec,
       expectLocalPortClosed: servers.expectClosed,
     }
   }
@@ -453,11 +464,25 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
     expect(audits.some((a) => a.action === 'list_ports' && a.ok)).toBe(true)
   })
 
+  it('rejects ssh_forward_port when the session only holds a read-only lease (#13510)', async () => {
+    const { tools, backend, grantRead } = await setupHarness()
+    grantRead('s-ro')
+
+    const denied = await tools.call(
+      SSH_FORWARD_PORT,
+      { server: 'dev-box', remotePort: backend.port },
+      testCaller('s-ro'),
+    )
+    expect(denied.isError).toBe(true)
+    expect((denied.content[0] as { text: string }).text).toContain('level "exec"')
+    expect(tools.portForwards.list()).toHaveLength(0)
+  })
+
   it('forwards remote loopback port to local 127.0.0.1, serves HTTP preview, reuses idempotently and isolates sessions', async () => {
-    const { tools, backend, audits, forwardSnapshots, grantRead, expectLocalPortClosed } =
+    const { tools, backend, audits, forwardSnapshots, grantExec, expectLocalPortClosed } =
       await setupHarness()
-    grantRead('s1')
-    grantRead('s2')
+    grantExec('s1')
+    grantExec('s2')
 
     const res = await tools.call(
       SSH_FORWARD_PORT,
@@ -510,8 +535,8 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
   })
 
   it('blocks non-loopback remoteHost to prevent internal network pivoting and rejects privileged localPort', async () => {
-    const { tools, backend, audits, grantRead } = await setupHarness()
-    grantRead('s1')
+    const { tools, backend, audits, grantExec } = await setupHarness()
+    grantExec('s1')
 
     for (const remoteHost of ['10.0.0.8', '169.254.169.254', '0.0.0.0', 'internal.corp']) {
       const blocked = await tools.call(
@@ -537,12 +562,12 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
   })
 
   it('enforces per-session and global concurrent tunnel limits', async () => {
-    const { tools, grantRead } = await setupHarness({
+    const { tools, grantExec } = await setupHarness({
       maxForwardsPerSession: 2,
       maxForwardsTotal: 3,
     })
-    grantRead('s1')
-    grantRead('s2')
+    grantExec('s1')
+    grantExec('s2')
 
     const f1 = await tools.call(
       SSH_FORWARD_PORT,
@@ -583,10 +608,10 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
   })
 
   it('auto-reclaims tunnels on lease revocation, session cleanup, remote disconnect and disconnectAll', async () => {
-    const { tools, backend, sshd, grantRead, expectLocalPortClosed } = await setupHarness()
+    const { tools, backend, sshd, grantExec, expectLocalPortClosed } = await setupHarness()
 
     // 1. 租约手动撤销联动回收。
-    const lease1 = grantRead('s1')
+    const lease1 = grantExec('s1')
     const r1 = await tools.call(
       SSH_FORWARD_PORT,
       { server: 'dev-box', remotePort: backend.port },
@@ -598,8 +623,8 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
     await expectLocalPortClosed(port1)
 
     // 2. 会话关闭 cleanupSession 联动回收（不影响其他会话）。
-    grantRead('s2')
-    grantRead('s3')
+    grantExec('s2')
+    grantExec('s3')
     const r2 = await tools.call(
       SSH_FORWARD_PORT,
       { server: 'dev-box', remotePort: backend.port },
@@ -628,7 +653,7 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
     await expectLocalPortClosed(port3)
 
     // 4. disconnectAll 联动全量回收。
-    grantRead('s4')
+    grantExec('s4')
     const r4 = await tools.call(
       SSH_FORWARD_PORT,
       { server: 'dev-box', remotePort: backend.port },
@@ -642,9 +667,9 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
 
   it('auto-reclaims tunnels when the SSH lease expires automatically', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    const { tools, backend, grantRead, expectLocalPortClosed } = await setupHarness()
+    const { tools, backend, grantExec, expectLocalPortClosed } = await setupHarness()
 
-    grantRead('s-expire', 15)
+    grantExec('s-expire', 15)
     const res = await tools.call(
       SSH_FORWARD_PORT,
       { server: 'dev-box', remotePort: backend.port },
@@ -661,8 +686,8 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
   })
 
   it('refuses forwarding on unverified servers and records an unverified_host alert', async () => {
-    const { tools, backend, alerts, grantRead } = await setupHarness({ verified: false })
-    grantRead('s1')
+    const { tools, backend, alerts, grantExec } = await setupHarness({ verified: false })
+    grantExec('s1')
 
     const res = await tools.call(
       SSH_FORWARD_PORT,

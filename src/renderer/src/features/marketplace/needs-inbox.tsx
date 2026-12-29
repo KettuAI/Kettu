@@ -18,7 +18,7 @@ import type { HereThing } from './installed-things'
 import { listingOfThing, type HereUpdate, type InstalledWork, type Waiting } from './installed-work'
 import { UpdateButton } from './installed-work-buttons'
 import { MadeBy, MakerAvatar } from './market-person'
-import { KETTU_HANDLE, KETTU_MAKER, personMaker } from './makers'
+import { KETTU_HANDLE, KETTU_MAKER, personMaker, publisherAvatarPath } from './makers'
 import { MarketButton } from './market-ui'
 import { glideMarketRows, opens } from './market-rows'
 import { closeMarketInbox, useMarketInboxStore } from './needs-inbox-store'
@@ -393,8 +393,15 @@ function Heard({ item }: { item: MarketHeard }) {
   const scope = useHostScope()
   const { issue, what, text } = item
   const { handle } = issue.listing
+  const { data: authorPage } = usePeople(
+    handle && handle !== KETTU_HANDLE ? { do: 'author', handle } : null,
+  )
   const maker =
-    handle === KETTU_HANDLE ? KETTU_MAKER : personMaker({ handle, name: '', avatar: null }, handle)
+    handle === KETTU_HANDLE
+      ? KETTU_MAKER
+      : authorPage
+        ? personMaker(authorPage.author, handle)
+        : personMaker({ handle, name: '', avatar: publisherAvatarPath(handle) }, handle)
   const open = () => {
     readAnswers(scope, [issue.id])
     closeMarketInbox()

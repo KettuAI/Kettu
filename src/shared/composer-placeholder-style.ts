@@ -39,6 +39,18 @@ export const COMPOSER_PLACEHOLDER_THEME = {
     whiteSpace: 'normal',
     overflowWrap: 'anywhere',
   },
+  // A stashed draft being pointed at takes the two lines an empty box has, so nothing moves.
+  '.cm-placeholder:has(.cm-stash-preview)': {
+    whiteSpace: 'normal',
+  },
+  '.cm-stash-preview': {
+    display: '-webkit-box',
+    WebkitBoxOrient: 'vertical',
+    WebkitLineClamp: '2',
+    overflow: 'hidden',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
   '.cm-suggestion': {
     display: 'inline',
   },

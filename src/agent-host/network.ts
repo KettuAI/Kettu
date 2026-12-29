@@ -125,7 +125,8 @@ export function systemProxySources(
     (options.canResolveSystemProxy ? () => readOsProxyBypass(options.platform) : undefined)
   const systemIsPac =
     options.systemProxyIsPac ??
-    (options.canResolveSystemProxy && options.platform === 'darwin'
+    (options.canResolveSystemProxy &&
+    (options.platform === 'darwin' || options.platform === 'win32')
       ? () => readOsProxyIsPac(options.platform)
       : undefined)
   return {

@@ -1,0 +1,339 @@
+/* The Prompt Stash in a composer's toolbar and its menu above the input
+   (features/session/composer/prompt-stash-menu.tsx). A plugin's own toolbar buttons share the
+   trigger's look (features/slots/slot-buttons.tsx). */
+
+.ks-stash-controls {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+}
+.ks-stash-trigger {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: calc(4px * var(--spacing-scale));
+  min-width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: transparent;
+  color: var(--ui-ccc-icon);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-instant) var(--ease-standard);
+}
+.ks-stash-trigger[data-count] {
+  padding: 0 calc(7px * var(--spacing-scale)) 0 calc(6px * var(--spacing-scale));
+}
+.ks-stash-trigger--save {
+  animation: ks-stash-appear var(--duration-fast) var(--ease-standard);
+}
+@keyframes ks-stash-appear {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
+.ks-stash-trigger:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.ks-stash-trigger:hover:not(:disabled),
+.ks-stash-trigger[data-popup-open] {
+  background: var(--bg-hover);
+  color: var(--ui-ccc-ink);
+}
+.ks-stash-trigger[data-popup-open] {
+  background: var(--bg-selected);
+}
+.ks-stash-trigger:active:not(:disabled) {
+  transform: scale(0.95);
+}
+.ks-stash-trigger:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.ks-stash-trigger__count {
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A draft on its way from the box into the stash. */
+.ks-stash-fly {
+  position: absolute;
+  z-index: 3;
+  overflow: hidden;
+  font-size: var(--thread-prose-size, 14px);
+  line-height: 1.55;
+  color: var(--ui-ccc-strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  transform-origin: 0 50%;
+  pointer-events: none;
+}
+
+/* The menu: one line per draft, each with one fixed place at its end. */
+.ks-stash-menu {
+  --stash-row: calc(32px * var(--ui-scale));
+  --stash-row-radius: calc(var(--radius) * 7 / 6);
+  --stash-inset: calc(9px * var(--spacing-scale));
+  max-width: min(calc(396px * var(--ui-scale)), var(--stash-input-width));
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+}
+.ks-stash-menu[data-phone] {
+  --stash-row: calc(44px * var(--ui-scale));
+  width: var(--stash-input-width);
+  max-width: none;
+}
+.ks-stash-label {
+  display: flex;
+  align-items: center;
+  height: calc(26px * var(--ui-scale));
+  padding: 0 var(--stash-inset);
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.ks-stash-body {
+  outline: none;
+}
+/* Eight rows and a half, so a longer list shows that it goes on. */
+.ks-stash-list {
+  position: relative;
+  isolation: isolate;
+  max-height: min(calc(var(--stash-row) * 8.5), calc(var(--available-height, 100svh) - 90px));
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+/* Rows are of one height, so the current one's fill glides by its number. */
+.ks-stash-fill {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: -1;
+  height: var(--stash-row);
+  border-radius: var(--stash-row-radius);
+  background: var(--bg-hover);
+  transform: translateY(calc(var(--stash-at) * var(--stash-row)));
+  transition: transform var(--duration-base) var(--ease-out-quint);
+  pointer-events: none;
+}
+.ks-stash-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--stash-row);
+  overflow: hidden;
+  border-radius: var(--stash-row-radius);
+}
+.ks-stash-row__main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  align-self: stretch;
+  min-width: 0;
+  padding: 0 0 0 var(--stash-inset);
+  outline: none;
+  color: var(--popover-foreground);
+  text-align: start;
+  cursor: pointer;
+}
+.ks-stash-row__main[data-fallback] {
+  color: var(--text-tertiary);
+}
+.ks-stash-row__main[aria-disabled] {
+  opacity: 0.45;
+  cursor: default;
+}
+.ks-stash-row:focus-within .ks-stash-row__main:not([aria-disabled]) {
+  color: var(--ink);
+}
+.ks-stash-row__text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-stash-row__end {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  width: calc(36px * var(--ui-scale));
+  margin: 0 calc(4px * var(--spacing-scale)) 0 calc(6px * var(--spacing-scale));
+}
+.ks-stash-row__held {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  padding-right: calc(5px * var(--spacing-scale));
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.ks-stash-row__remove {
+  position: absolute;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  border-radius: var(--radius);
+  color: var(--text-tertiary);
+  opacity: 0;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.ks-stash-row__remove:hover {
+  background: var(--bg-selected);
+  color: var(--ink);
+}
+.ks-stash-row__remove:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+/* The end shows what is attached, or Remove on the row pointed at or in focus. */
+.ks-stash-menu:not([data-phone]) .ks-stash-row:focus-within .ks-stash-row__held {
+  visibility: hidden;
+}
+.ks-stash-row:focus-within .ks-stash-row__remove {
+  opacity: 1;
+}
+.ks-stash-menu[data-phone] .ks-stash-row__end {
+  width: auto;
+}
+.ks-stash-menu[data-phone] .ks-stash-row__remove {
+  position: static;
+  width: calc(40px * var(--ui-scale));
+  height: calc(40px * var(--ui-scale));
+  opacity: 1;
+}
+
+.ks-stash-foot {
+  margin-top: calc(5px * var(--spacing-scale));
+  padding-top: calc(5px * var(--spacing-scale));
+  background: linear-gradient(var(--border-subtle), var(--border-subtle)) center top /
+    calc(100% - 2 * var(--stash-inset)) 1px no-repeat;
+}
+.ks-stash-end {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  width: 100%;
+  height: var(--stash-row);
+  padding: 0 var(--stash-inset);
+  border-radius: var(--stash-row-radius);
+  color: var(--text-secondary);
+  text-align: start;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.ks-stash-clear:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  color: var(--danger);
+}
+.ks-stash-undo {
+  color: var(--control-on);
+}
+.ks-stash-undo:is(:hover, :focus-visible) {
+  background: var(--control-on-tint);
+}
+
+.ks-stash-empty {
+  padding: calc(6px * var(--spacing-scale)) var(--stash-inset) calc(7px * var(--spacing-scale));
+}
+.ks-stash-empty[data-undo] {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  padding-block: 0;
+  padding-right: 0;
+}
+.ks-stash-empty .ks-stash-end {
+  width: auto;
+}
+.ks-stash-empty__hint {
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+
+/* A phone's row has no width to spare: an empty stash gives its place to the button that fills it,
+   and once it holds drafts the permission keeps its icon alone, whether or not the box has text. */
+@container (max-width: 420px) {
+  .ks-stash-trigger--save + .ks-stash-trigger:not([data-count]) {
+    display: none;
+  }
+  .kettu-composer:has(.ks-stash-trigger[data-count]) .ui-ccc__approval:not(.kettu-option) {
+    width: 28px;
+    min-width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+  .kettu-composer:has(.ks-stash-trigger[data-count])
+    .ui-ccc__approval:not(.kettu-option)
+    .ui-ccc__approval-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+}
+@media (pointer: coarse) {
+  .ks-stash-trigger {
+    min-width: calc(34px * var(--ui-scale));
+    height: calc(34px * var(--ui-scale));
+  }
+}
+@container (max-width: 330px) {
+  .kettu-composer:has(.ks-stash-trigger--save + .ks-stash-trigger[data-count]) .kettu-model-picker {
+    min-width: calc-size(max-content, min(size, 88px));
+  }
+  .kettu-composer:has(.ks-stash-trigger--save + .ks-stash-trigger[data-count])
+    :is(.ui-ccc__model-detail, .ui-mdpc__detail) {
+    display: none;
+  }
+  .ks-stash-trigger--save,
+  .ks-stash-trigger--save + .ks-stash-trigger[data-count] {
+    min-width: calc(28px * var(--ui-scale));
+    padding-inline: calc(4px * var(--spacing-scale));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-stash-trigger,
+  .ks-stash-fill,
+  .ks-stash-row__remove,
+  .ks-stash-end {
+    transition: none;
+  }
+  .ks-stash-trigger--save {
+    animation: none;
+  }
+  .ks-stash-trigger:active:not(:disabled) {
+    transform: none;
+  }
+}
+:root[data-reduce-motion='always'] {
+  & .ks-stash-trigger,
+  & .ks-stash-fill,
+  & .ks-stash-row__remove,
+  & .ks-stash-end {
+    transition: none;
+  }
+  & .ks-stash-trigger--save {
+    animation: none;
+  }
+  & .ks-stash-trigger:active:not(:disabled) {
+    transform: none;
+  }
+}

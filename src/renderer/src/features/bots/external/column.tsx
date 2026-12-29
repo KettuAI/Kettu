@@ -64,6 +64,13 @@ export function ExternalColumn({
 
   return (
     <aside className={cn('kbp-side', floating && 'kbp-side--float')} aria-label={bot.name}>
+      {!floating && (
+        <div
+          aria-hidden="true"
+          data-kettu-region="topbar"
+          className="kbp-drag-bar app-region-drag"
+        />
+      )}
       <div className="kbp-tools app-region-no-drag">
         <ToolButton label={t('page.settings')} onClick={openSettings}>
           <Glyph icon={Settings02Icon} size={15} />

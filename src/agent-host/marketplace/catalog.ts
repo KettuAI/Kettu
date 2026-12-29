@@ -4,6 +4,8 @@
 
 import path from 'node:path'
 import {
+  EXA_MCP_ID,
+  EXA_OAUTH_MCP_URL,
   FIGMA_LOCAL_MCP_URL,
   FIGMA_MCP_ID,
   MARKET_KEPT_MS,
@@ -14,6 +16,7 @@ import {
   type MarketServer,
 } from '@shared/marketplace'
 import { hostFetch } from '../network'
+import { isPublicHost } from '../plugin-runtime/network'
 import { JsonFile, type LogFn } from '../storage'
 import { LocalizedError, logText } from '../localized-error'
 import { catalogServer, REGISTRY_URL, type Listing } from './registry'
@@ -107,7 +110,16 @@ export const LISTINGS: Readonly<Record<string, Listing>> = {
   'io.github.motherduckdb/motherduck': { official: true },
   'com.amplitude/mcp-server': { official: true },
   'io.github.firebase/firebase-mcp': { official: true, brand: 'firebase', title: 'Firebase' },
-  'ai.exa/exa': { official: true },
+  [EXA_MCP_ID]: {
+    official: true,
+    spec: {
+      type: 'http',
+      transport: 'streamable-http',
+      url: EXA_OAUTH_MCP_URL,
+      headers: [],
+      oauth: { flow: 'browser' },
+    },
+  },
   'io.github.firecrawl/firecrawl-mcp-server': { official: true, prefixes: BEARER },
   'com.apify/apify-mcp-server': { official: true, signsIn: true },
   'io.github.brave/brave-search-mcp-server': { official: true, title: 'Brave Search' },
@@ -142,7 +154,9 @@ export function isCuratedLocalServer(
 ): boolean {
   if (server.source !== 'registry' || server.spec.type !== 'http') return false
   const listing = Object.hasOwn(LISTINGS, server.id) ? LISTINGS[server.id] : undefined
-  return listing?.spec?.type === 'http' && listing.spec.url === server.spec.url
+  if (listing?.spec?.type !== 'http' || listing.spec.url !== server.spec.url) return false
+  const parsed = URL.parse(listing.spec.url)
+  return parsed !== null && (parsed.protocol === 'http:' || !isPublicHost(parsed.hostname))
 }
 
 /** The catalog's sections, by the ids the app's copy titles them with, each in its order. */

@@ -7,7 +7,12 @@ import type { AgentInboxAnswer, AgentInboxKind, AgentInboxSubItemAnswer } from '
 import { INBOX_UNDO_MS, InboxUndoQueue } from '@shared/inbox-undo'
 import type { AgentId } from '@shared/thread'
 import { openOverview, openSession, useViewStore } from '@renderer/stores/view'
+import { resolveAgentInboxSender } from '@shared/agent-inbox'
+import { agentInboxHostKey } from '@shared/home-inbox'
+import { rawSessionId } from '@shared/session-keys'
+import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 
 export interface InboxToastPayload {
   itemId: string
@@ -31,6 +36,8 @@ export interface OptimisticReplyEntry {
   text: string
   /** False when the answer settles silently without waking the session. */
   expectsWork?: boolean
+  /** True when sending this reply restored an archived session. */
+  restored?: boolean
 }
 
 export interface InboxSubItemPick {
@@ -43,6 +50,9 @@ export interface InboxUndoBanner {
   commitId: string
   senderKey: string
   label: string
+  /** Optional split title + action detail so main-area Undo pills style the action subtly. */
+  title?: string
+  detail?: string
   kind: 'done' | 'later'
 }
 
@@ -87,6 +97,8 @@ export interface ScheduleInboxCommitInput {
   senderKey: string
   messageKey: string
   bannerLabel: string
+  bannerTitle?: string
+  bannerDetail?: string
   bannerKind: 'done' | 'later'
   overlay: OptimisticInboxOverlay
   /** Draft text and sub-item picks snapshot to restore if undone or if host commit fails. */
@@ -109,6 +121,12 @@ let commitSeq = 0
 interface InboxUiStore {
   /** Currently selected sender key in the Inbox list. */
   selectedSenderKey: string | null
+  /** Currently selected unified Inbox item key (covers blocking requests, tasks, routines, and senders). */
+  selectedInboxItemKey: string | null
+  /** Whether an Inbox reading view is mounted (tracks visible sender accurately across narrow Back). */
+  readingPaneMounted: boolean
+  /** Sender key currently visible in the Inbox reading pane (null on narrow list / Overview tab). */
+  readingPaneSenderKey: string | null
   /** True right after clearing the last Todo so the main area shows the all-clear state. */
   allClearShown: boolean
   /** In a narrow window (< 760px), whether the user drilled into a sender's message. */
@@ -146,6 +164,16 @@ interface InboxUiStore {
     senderKey: string | null,
     options?: { narrowOpen?: boolean; holdInNews?: boolean; showAllClear?: boolean },
   ): void
+  selectInboxItem(
+    itemKey: string | null,
+    options?: {
+      senderKey?: string | null
+      narrowOpen?: boolean
+      holdInNews?: boolean
+      showAllClear?: boolean
+    },
+  ): void
+  setReadingPaneState(mounted: boolean, senderKey: string | null): void
   closeNarrowMessage(): void
   holdSenderUnread(senderKey: string | null): void
   clearHeldNews(): void
@@ -154,7 +182,7 @@ interface InboxUiStore {
     senderKey: string,
     itemId: string,
     text: string,
-    options?: { expectsWork?: boolean },
+    options?: { expectsWork?: boolean; restored?: boolean },
   ): string
   removeReply(senderKey: string, itemId: string, replyId: string): void
   clearReplies(senderKey: string): void
@@ -180,6 +208,9 @@ interface InboxUiStore {
 
 export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
   selectedSenderKey: null,
+  selectedInboxItemKey: null,
+  readingPaneMounted: false,
+  readingPaneSenderKey: null,
   allClearShown: false,
   narrowOpened: false,
   heldUnreadSenderKey: null,
@@ -207,6 +238,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
             : null
       return {
         selectedSenderKey: senderKey,
+        selectedInboxItemKey: null,
         allClearShown:
           options?.showAllClear !== undefined
             ? options.showAllClear
@@ -220,9 +252,43 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
       }
     }),
 
+  selectInboxItem: (itemKey, options) =>
+    set((s) => {
+      const senderKey = options?.senderKey ?? null
+      const nextHeldNews =
+        options?.holdInNews === true && senderKey
+          ? senderKey
+          : senderKey && senderKey === s.heldNewsSenderKey
+            ? s.heldNewsSenderKey
+            : null
+      return {
+        selectedInboxItemKey: itemKey,
+        selectedSenderKey: senderKey,
+        allClearShown:
+          options?.showAllClear !== undefined
+            ? options.showAllClear
+            : itemKey !== null
+              ? false
+              : s.allClearShown,
+        narrowOpened: options?.narrowOpen ?? (itemKey !== null ? s.narrowOpened : false),
+        heldUnreadSenderKey:
+          senderKey && s.heldUnreadSenderKey === senderKey ? s.heldUnreadSenderKey : null,
+        heldNewsSenderKey: nextHeldNews,
+        inboxToast: senderKey && s.inboxToast?.senderKey === senderKey ? null : s.inboxToast,
+      }
+    }),
+
+  setReadingPaneState: (readingPaneMounted, readingPaneSenderKey) =>
+    set((s) =>
+      s.readingPaneMounted === readingPaneMounted && s.readingPaneSenderKey === readingPaneSenderKey
+        ? s
+        : { readingPaneMounted, readingPaneSenderKey },
+    ),
+
   closeNarrowMessage: () =>
     set({
       narrowOpened: false,
+      readingPaneSenderKey: null,
       heldUnreadSenderKey: null,
       heldNewsSenderKey: null,
     }),
@@ -239,6 +305,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
       id,
       text,
       ...(options?.expectsWork === false ? { expectsWork: false } : {}),
+      ...(options?.restored === true ? { restored: true } : {}),
     }
     set((s) => {
       const prev = s.sentReplies[senderKey]
@@ -332,6 +399,8 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
       senderKey,
       messageKey,
       bannerLabel,
+      bannerTitle,
+      bannerDetail,
       bannerKind,
       overlay,
       savedDraft,
@@ -371,7 +440,14 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
 
     inboxUndoQueue.schedule({
       id: commitId,
-      meta: { commitId, senderKey, label: bannerLabel, kind: bannerKind },
+      meta: {
+        commitId,
+        senderKey,
+        label: bannerLabel,
+        ...(bannerTitle ? { title: bannerTitle } : {}),
+        ...(bannerDetail ? { detail: bannerDetail } : {}),
+        kind: bannerKind,
+      },
       commit,
       onCommitted: () => {
         removeOverlay()
@@ -466,7 +542,33 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 
 /** Opens Inbox focused on a specific sender (e.g. from the new-message toast). */
 export function openInboxSender(senderKey: string): void {
+  useOverviewUiStore.getState().setTab('inbox')
   useInboxUiStore.getState().selectSender(senderKey, { narrowOpen: true, showAllClear: false })
+  useInboxUiStore.getState().dismissInboxToast()
+  openOverview()
+}
+
+/** Opens Inbox directly to a specific Inbox item (e.g. clicking an auto-archive notification). */
+export function openInboxItem(
+  itemId: string,
+  hostId: string | null = null,
+  sessionId?: string,
+): void {
+  const { byId, hosts } = useAgentInboxStore.getState()
+  const item = byId[itemId]
+  if (item) {
+    const itemHostId = hosts[item.id] ?? hostId
+    const sender = resolveAgentInboxSender(item)
+    const senderKey = `${agentInboxHostKey(itemHostId)}:${sender.kind}:${sender.id}`
+    openInboxSender(senderKey)
+    return
+  }
+  if (sessionId) {
+    const senderKey = `${agentInboxHostKey(hostId)}:session:${rawSessionId(sessionId)}`
+    openInboxSender(senderKey)
+    return
+  }
+  useOverviewUiStore.getState().setTab('inbox')
   useInboxUiStore.getState().dismissInboxToast()
   openOverview()
 }

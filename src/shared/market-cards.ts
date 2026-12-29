@@ -6,7 +6,7 @@
 import { readLocalizedLine } from './avatar-packs'
 import { isReadmeFile, LISTING_FILE } from './listing-manifest'
 import {
-  isReplyCardKind,
+  isBuiltInReplyCardKind,
   parseReplyCard,
   replyCardFences,
   type ReplyCardOffer,
@@ -164,7 +164,8 @@ function readManifest(source: string, problems: CardProblem[]): CardManifest | n
   if (read.format !== CARD_FORMAT) wrong('card.json must set `format: 1`.')
   const id = isCardId(read.id) ? read.id : null
   if (!id) wrong('`id` must be 1 to 48 lowercase letters, digits and hyphens.')
-  else if (isReplyCardKind(id)) wrong(`\`${id}\` is the name of a built-in card. Pick another id.`)
+  else if (isBuiltInReplyCardKind(id))
+    wrong(`\`${id}\` is the name of a built-in card. Pick another id.`)
   const version = line(read.version, 64) ?? ''
   if (!VERSION.test(version)) wrong('`version` must be a version such as 1.0.0.')
   const name = readLocalizedLine(read.name, CARD_LIMITS.nameChars)
@@ -297,7 +298,7 @@ export function validateCardFiles(
   if (sample !== null) {
     if (block === null) {
       problems.push({ path: CARD_SAMPLE, message: 'sample.md must hold one finished `ui` block.' })
-    } else if (parseReplyCard(manifest?.id ?? 'card', block, true).rows.length === 0) {
+    } else if (parseReplyCard(`market/${manifest?.id ?? 'card'}`, block, true).rows.length === 0) {
       problems.push({ path: CARD_SAMPLE, message: 'The block of sample.md needs a table.' })
     }
   }

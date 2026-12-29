@@ -276,12 +276,14 @@ export function computerValidators(): ValidatorsOf<
         throw invalidParams('tool must be a computer_* tool name')
       }
       const rawCaller = fields(o.caller)
+      const turnId = optionalString(rawCaller, 'turnId', ID_CHARS)
       const caller: RemoteComputerCaller = {
         sourceHostName: string(rawCaller, 'sourceHostName', 200),
         sourceSessionId: string(rawCaller, 'sourceSessionId', ID_CHARS),
         agentId: optionalString(rawCaller, 'agentId', 120) ?? '',
         agentName: string(rawCaller, 'agentName', 200),
         sessionTitle: optionalString(rawCaller, 'sessionTitle', 300) ?? '',
+        ...(turnId ? { turnId } : {}),
       }
       const rawInput = o.input
       if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) {

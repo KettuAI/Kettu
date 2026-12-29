@@ -802,6 +802,8 @@ export type HostToMain =
       soundScenario?: NotificationSoundScenario
       /** A reminder came due, sent as a turn that ended since older clients know that kind. */
       reminder?: AttentionReminder
+      /** Inbox summary item opened when clicking an auto-archive completion notification. */
+      inboxItemId?: string
       title: string
       body: string
       /** What the title and body are made of, for a device that writes them in its own language. */
@@ -1109,10 +1111,14 @@ export type MainToTerminalHost =
   | { type: 'terminal-host:call'; callId: number; call: TerminalCall }
   // The turn of a session whose agent used a terminal ended; null: every turn of the host.
   | { type: 'terminal-host:turn-ended'; sessionId: string | null }
+  | { type: 'terminal-host:alive' }
+  | { type: 'terminal-host:idle-check'; requestId: number }
   | { type: 'terminal-host:shutdown' }
 
 export type TerminalHostToMain =
   | { type: 'terminal-host:ready' }
+  | { type: 'terminal-host:alive' }
+  | { type: 'terminal-host:idle-status'; requestId: number; idle: boolean }
   | { type: 'terminal-host:activity'; activeCount: number }
   | { type: 'terminal-host:busy'; requestId: number; terminals: BusyTerminal[] }
   | { type: 'terminal-host:answer'; callId: number; answer: TerminalCallAnswer }

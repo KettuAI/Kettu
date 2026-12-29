@@ -61,6 +61,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useChartMorph, type ChartRect } from './chart-morph'
 import {
@@ -140,12 +141,50 @@ interface StepFacts {
   state: TaskView['steps'][number]['state']
 }
 
-function factsOf(view: TaskView, stepId: string, locale?: string): StepFacts {
-  const step = view.workflow.steps.find((s) => s.id === stepId)!
-  const summary = view.steps.find((s) => s.id === stepId)!
+function fallbackStepState(
+  view: TaskView,
+  round: RoundView | undefined,
+  waiting: WaitingView | undefined,
+): TaskView['steps'][number]['state'] {
+  const breakerTripped = view.status === 'running' && view.circuitBreaker?.tripped != null
+  if (waiting && (!round || !LIVE.has(round.state))) {
+    if (breakerTripped) return 'needs_you'
+    if (waiting.blocked && waiting.blocked.kind !== 'picking') return 'needs_you'
+    return 'waiting'
+  }
+  if (!round) return 'not_reached'
+  switch (round.state) {
+    case 'queued':
+      return breakerTripped ? 'needs_you' : 'waiting'
+    case 'starting':
+    case 'working':
+    case 'picking':
+      return round.pausedByCircuitBreaker ||
+        round.asking ||
+        round.awaitingUser ||
+        round.question !== undefined
+        ? 'needs_you'
+        : 'running'
+    case 'reviewing':
+    case 'person':
+      return 'needs_you'
+    case 'stuck':
+      return 'error'
+    case 'done':
+      return 'done'
+    case 'stopped':
+      return 'not_reached'
+  }
+}
+
+function factsOf(view: TaskView, stepId: string, locale?: string): StepFacts | null {
+  const step = view.workflow.steps.find((s) => s.id === stepId)
+  if (!step) return null
+  const summary = view.steps.find((s) => s.id === stepId)
   const round = latestRound(view, stepId)
   const waiting = view.waiting.find((w) => w.stepId === stepId)
   const live = round && round.state !== 'stopped' ? round : undefined
+  const state = summary?.state ?? fallbackStepState(view, round, waiting)
   return {
     id: stepId,
     name: stepTitle(view.workflow, stepId),
@@ -159,8 +198,8 @@ function factsOf(view: TaskView, stepId: string, locale?: string): StepFacts {
     pick: live?.by ?? waiting?.pick?.by ?? view.pins[stepId] ?? round?.by ?? null,
     remoteHost: stepHostLabel(view, stepId),
     stepHostId: round?.hostId ?? null,
-    word: stepWord(summary, view),
-    state: summary.state,
+    word: stepWord(summary ?? { id: stepId, state }, view),
+    state,
   }
 }
 
@@ -316,12 +355,15 @@ function Canvas({
     [view.workflow],
   )
   const line = useModelLine()
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
   const who = useAgentOptionsStore(
     useShallow((s) =>
       view.workflow.steps.map((step) => {
         const facts = factsOf(view, step.id)
+        if (!facts) return ''
         const effectiveHost = facts.stepHostId ?? hostId
-        return whoLine(facts, hostId, modelTextOf(s, effectiveHost, facts.pick), line, t)
+        const providers = providersByHost[effectiveHost ?? '__local__']?.providers
+        return whoLine(facts, hostId, modelTextOf(s, effectiveHost, facts.pick, providers), line, t)
       }),
     ),
   )
@@ -614,6 +656,7 @@ const EndNode = memo(function EndNode({ data }: NodeProps) {
 const StepNode = memo(function StepNode({ data }: NodeProps) {
   const { view, stepId, index, who, selected, onSelect } = data as StepNodeData
   const { i18n } = useTranslation('tasks')
+  const facts = factsOf(view, stepId, i18n.language)
   return (
     <>
       <Handle type="target" position={Position.Top} isConnectable={false} className="invisible!" />
@@ -623,14 +666,16 @@ const StepNode = memo(function StepNode({ data }: NodeProps) {
         isConnectable={false}
         className="invisible!"
       />
-      <StepCard
-        view={view}
-        facts={factsOf(view, stepId, i18n.language)}
-        index={index}
-        who={who}
-        selected={selected}
-        onSelect={onSelect}
-      />
+      {facts && (
+        <StepCard
+          view={view}
+          facts={facts}
+          index={index}
+          who={who}
+          selected={selected}
+          onSelect={onSelect}
+        />
+      )}
     </>
   )
 })

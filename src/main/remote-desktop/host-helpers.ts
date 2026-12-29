@@ -2,6 +2,7 @@
 
 import type {
   ComputerToolErrorCode,
+  ComputerToolErrorReason,
   RemoteComputerCallResult,
   RemoteComputerHoldSnapshot,
 } from '@shared/computer-use'
@@ -34,21 +35,24 @@ export function agentFailure(
   code: ComputerToolErrorCode,
   message: string,
   hold: RemoteComputerHoldSnapshot | null = null,
+  reason?: ComputerToolErrorReason,
 ): RemoteComputerCallResult {
   return {
     content: [{ type: 'text', text: message }],
-    structuredContent: { code, message },
+    structuredContent: { code, message, ...(reason ? { reason } : {}) },
     isError: true,
     hold,
   }
 }
 
-export function agentStoppedFailure(): RemoteComputerCallResult {
-  return agentFailure(
-    'stopped',
-    'The user stopped computer use for this turn. Wait for their next message before using the ' +
-      'computer again.',
-  )
+export function agentStoppedFailure(hostLabel?: string): RemoteComputerCallResult {
+  const message = hostLabel
+    ? `Computer use on “${hostLabel}” was stopped by the user for this turn (user stop, not a ` +
+      'pairing permission limit or offline host). Wait for their next message before using ' +
+      `“${hostLabel}” again.`
+    : 'Computer use was stopped by the user for this turn (user stop, not a settings or ' +
+      'permission limit). Wait for their next message before using the computer again.'
+  return agentFailure('stopped', message, null, 'user_stopped')
 }
 
 export function asRecord(params: unknown): Record<string, unknown> {

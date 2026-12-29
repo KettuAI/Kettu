@@ -46,7 +46,7 @@ import type {
 } from '@shared/thread'
 import type { ProtocolBridgeSupervisor } from '../bridge'
 import type { AgentProviderManager } from '../providers/manager'
-import type { AgentInboxKind } from '@shared/agent-inbox'
+import type { AgentInboxFinished, AgentInboxItem, AgentInboxKind } from '@shared/agent-inbox'
 import type { CreateAgentInboxItemInput, ResolveAgentInboxOptions } from '../inbox/store'
 import type { AgentOptionsStore } from '../agent-options'
 import type { Attachments } from '../attachments'
@@ -249,6 +249,8 @@ export interface SessionEvents {
       soundScenario?: NotificationSoundScenario
       /** What the title and body are made of, for a device that writes them itself. */
       parts?: AttentionParts
+      /** Inbox summary item opened when clicking an auto-archive completion notification. */
+      inboxItemId?: string
     },
   ): void
   /** Away-only plan-limit notification scoped to one session (takeover, wait, stop, or resume). */
@@ -837,10 +839,16 @@ export interface SessionManagerDeps {
   }
   /** Non-blocking Agent inbox store hooks for auto reports, blob retention, and deletion cleanup. */
   agentInbox?: {
+    get?(id: string): AgentInboxItem | null
     hasTurnItem(sessionId: string, turnId: string, kinds?: readonly AgentInboxKind[]): boolean
     add(input: CreateAgentInboxItemInput): void
     blobHashesForSession(sessionId: string): Set<string>
     resolveOpenForSessions?(sessionIds: readonly string[], options?: ResolveAgentInboxOptions): void
+    updateAutoArchiveSummaryMeta?(
+      id: string,
+      meta: { finished?: AgentInboxFinished; sessionArchived?: boolean },
+    ): void
+    setSessionArchived?(sessionIds: readonly string[], archived: boolean): void
     resolveOpenFailuresForScope?(
       scope: { routineId?: string; botId?: string; projectPath?: string },
       options?: {

@@ -1,7 +1,7 @@
 // Choosing who draws each part of the interface: on a theme's own page, one part of it at a time,
 // and among the installed themes, every part some theme draws.
 
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { componentId, componentSpec, type ComponentId } from '@shared/theme-components/catalog'
 import type { TemplateErrorCode } from '@shared/theme-components/expression'
@@ -130,7 +130,11 @@ function Notes({ notes }: { notes: readonly ThemeComponentNote[] }) {
 }
 
 /** On a theme's page: the parts it draws, each to use on its own. */
-export function ThemeComponentsSection({ item }: { item: InstalledTheme }) {
+export const ThemeComponentsSection = memo(function ThemeComponentsSection({
+  item,
+}: {
+  item: InstalledTheme
+}) {
   const { t } = useTranslation('components')
   const nameOf = useComponentName()
   const problemText = useProblem()
@@ -195,7 +199,7 @@ export function ThemeComponentsSection({ item }: { item: InstalledTheme }) {
       </Tray>
     </Shelf>
   )
-}
+})
 
 /** Among the installed themes: every part some theme draws, and whose drawing is used. */
 export function ThemeComponentsMix({ installed }: { installed: readonly InstalledTheme[] }) {

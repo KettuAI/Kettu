@@ -235,6 +235,13 @@ import { remindersFile } from './reminders/store'
 import { InboxTools } from './inbox/tools'
 import { HostInboxController } from './host/inbox-controller'
 import {
+  runSessionPromptRpc,
+  runSessionQueueRpc,
+  runSessionSendRpc,
+  runSessionSwitchAgentRpc,
+  type SessionSendRpcDeps,
+} from './host/session-send-rpcs'
+import {
   classifyProtectedPath,
   type FileAccessCopiedFile,
   type FileAccessMode,
@@ -1702,10 +1709,12 @@ export class AgentHost {
       sessions: () => ({
         has: (id) => this.sessions.has(id),
         inboxSessionMeta: (id) => this.sessions.inboxSessionMeta(id),
+        buildAutoArchiveFinished: (id, fallbackMs) =>
+          this.sessions.buildAutoArchiveFinished(id, fallbackMs),
         noteTurnPostedFailedInbox: (id) => this.sessions.noteTurnPostedFailedInbox(id),
         storeSessionBlobs: (id, blobs) => this.sessions.storeSessionBlobs(id, blobs),
-        deliverInboxAnswer: (id, prompt, event, portId, device) =>
-          this.sessions.deliverInboxAnswer(id, prompt, event, portId, device),
+        deliverInboxAnswer: (id, prompt, event, portId, device, opts) =>
+          this.sessions.deliverInboxAnswer(id, prompt, event, portId, device, opts),
         isMarkedUnread: (id) => this.sessions.isMarkedUnread(id),
         markUnread: (id, unread, byUser) => this.sessions.markUnread(id, unread, byUser),
         senderOf: (id) => this.sessions.decisions.senderOf(id),
@@ -2511,6 +2520,8 @@ export class AgentHost {
       },
       bytes: (project, relative) =>
         this.filesCall(project, (root) => this.files.fileBytes(root, relative, DISK_FILE_BYTES)),
+      remove: (project, relative) =>
+        this.filesCall(project, (root) => this.files.delete(root, [relative], true)),
       lost: officeFileLost,
       syncStopped: (id, file, reason) =>
         this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file, reason }),
@@ -3050,8 +3061,12 @@ export class AgentHost {
         onRemoteRenamed: (hostId, sessionId, title) =>
           this.bots.syncChatRenamedFromSession(sessionId, title, hostId),
         work: (sessionId) => this.sessions.runningWork([sessionId]),
-        archiveAfterTurn: (sessionId, agentName) =>
-          this.sessions.archiveWhenIdle(sessionId, agentName),
+        archiveAfterTurn: (sessionId, agentName, options) =>
+          this.sessions.archiveWhenIdle(sessionId, agentName, options),
+        postAutoArchiveSummary: (sessionId, summary) =>
+          this.inboxController.postAutoArchiveSummary(sessionId, summary),
+        resolveArtifactInfo: (projectPath, artifactId) =>
+          this.resolveInboxArtifactInfo(projectPath, artifactId),
         archiveNow: (sessionId, agentName) => this.sessions.archiveStarted(sessionId, agentName),
         autoArchiveSettings: () => ({
           finishedSessions:
@@ -4195,6 +4210,7 @@ export class AgentHost {
         turnStarted: (sessionId) => void this.workflowSuggestions.turnStarted(sessionId),
       },
       agentInbox: {
+        get: (id) => this.agentInbox.get(id),
         hasTurnItem: (sessionId, turnId, kinds) =>
           this.agentInbox.hasTurnItem(sessionId, turnId, kinds),
         add: (input) => {
@@ -4203,6 +4219,12 @@ export class AgentHost {
         blobHashesForSession: (sessionId) => this.agentInbox.blobHashesForSession(sessionId),
         resolveOpenForSessions: (sessionIds, options) => {
           this.agentInbox.resolveOpenForSessions(sessionIds, options)
+        },
+        updateAutoArchiveSummaryMeta: (id, meta) => {
+          this.agentInbox.updateAutoArchiveSummaryMeta(id, meta)
+        },
+        setSessionArchived: (sessionIds, archived) => {
+          this.agentInbox.setSessionArchived(sessionIds, archived)
         },
         resolveOpenFailuresForScope: (scope, options) => {
           this.agentInbox.resolveOpenFailuresForScope(scope, options)
@@ -4338,6 +4360,7 @@ export class AgentHost {
               ...(meta?.backgroundTasks ? { backgroundTasks: meta.backgroundTasks } : {}),
               ...(meta?.soundScenario ? { soundScenario: meta.soundScenario } : {}),
               ...(meta?.parts ? { parts: meta.parts } : {}),
+              ...(meta?.inboxItemId ? { inboxItemId: meta.inboxItemId } : {}),
               title,
               body,
               ...(request?.allow && !main
@@ -4530,6 +4553,8 @@ export class AgentHost {
         markBotContextDirty: (sessionId) => this.sessions.markBotContextDirty(sessionId),
         starterRank: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.starterRank(sessionId) : null,
+        nativeCallerLevel: (sessionId) =>
+          this.sessions.has(sessionId) ? this.sessions.nativeCallerLevel(sessionId) : null,
         pluginCeiling: (id, agentId) => this.sessions.steering.ceiling(id, agentId, null),
         botRefOf: (sessionId) => this.sessions.botRefOf(sessionId),
         syncBotModelOptions: (sessionId, changes) =>
@@ -4554,7 +4579,15 @@ export class AgentHost {
           resultsSinceMessage((await this.sessions.snapshot(sessionId)).entries),
         botChatIdOf: (sessionId) => this.sessions.botChatIdOf(sessionId),
         folderOf: (sessionId) => this.sessions.folderOf(sessionId),
-        archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
+        archiveSession: (sessionId, opts) =>
+          opts?.summary
+            ? this.inboxController.archiveWithBotWorkSummary(
+                sessionId,
+                opts.summary,
+                (inboxItemId) =>
+                  this.sessions.archive(sessionId, true, { autoArchive: { inboxItemId } }),
+              )
+            : this.sessions.archive(sessionId, true),
         resolveWorkAutoInbox: (sessionIds, options) => {
           this.agentInbox.resolveOpenForSessions(sessionIds, {
             kinds: ['report', 'failed'],
@@ -5244,7 +5277,10 @@ export class AgentHost {
       this.broadcast({ type: 'environment.changed', info })
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
     })
-    this.env.onSystemProxy(() => this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv))
+    this.env.onSystemProxy(() => {
+      this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
+      void this.agents?.systemProxyChanged().catch(() => {})
+    })
     // As Reload does: the fallback's PATH may have missed programs the login shell's finds. Git's
     // tools are probed again by setEnvironment above.
     this.env.onRecovered(() => {
@@ -6439,7 +6475,7 @@ export class AgentHost {
       const kettu = listingIdOf(server.id) !== null
       entry = {
         id: server.id,
-        name: serverName(kettu ? server.title : server.id, marketplace.mcp),
+        name: serverName(kettu ? server.title : server.id, marketplace.mcp, server.title),
         title: server.title,
         source: kettu ? 'kettu' : 'registry',
         version: server.version,
@@ -10911,6 +10947,14 @@ export class AgentHost {
 
   private handlers(): Handlers {
     const { agents, sessions, projects, artifacts, routines, memory } = this
+    const sendRpcDeps: SessionSendRpcDeps = {
+      sessions,
+      shareSurfaces: (id, content) => this.shareSurfaces(id, content),
+      runUserSend: (id, fn) => this.userSends.run(id, fn),
+      fromDevice,
+      isCommentBatchStopped: (batchId) => artifacts.isCommentBatchStopped(batchId),
+      noteAgentUsed: (agentId) => this.noteAgentUsed(agentId),
+    }
     return {
       'agents.list': () => {
         void this.gateways.syncAll()
@@ -11673,14 +11717,8 @@ export class AgentHost {
         sessions.show(sessionIds, portId, focused, opened)
         for (const id of opened ?? []) this.inboxController.onSessionSeen(id)
       },
-      'sessions.prompt': ({ sessionId, content, language, requestId }, { portId, device }) => {
-        sessions.assertUserWritable(sessionId)
-        this.shareSurfaces(sessionId, content)
-        sessions.dropUnreadMark(sessionId)
-        const send = () => sessions.prompt(sessionId, content, portId, fromDevice(device), language)
-        const run = () => this.userSends.run(sessionId, send)
-        return sessions.sends.onceVoid(sessionId, requestId, run)
-      },
+      'sessions.prompt': (params, ctx) => runSessionPromptRpc(sendRpcDeps, params, ctx),
+      'sessions.send': (params, ctx) => runSessionSendRpc(sendRpcDeps, params, ctx),
       'sessions.checkSend': ({ scope, requestId }) => sessions.sends.check(scope, requestId),
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
@@ -11790,14 +11828,7 @@ export class AgentHost {
           return worktree
         })
       },
-      'sessions.switchAgent': async ({ requestId, ...params }, { portId, device }) => {
-        sessions.assertUserWritable(params.sessionId)
-        this.shareSurfaces(params.sessionId, params.content)
-        const send = () => sessions.switchAgent(params, portId, fromDevice(device))
-        const run = () => this.userSends.run(params.sessionId, send)
-        await sessions.sends.onceVoid(params.sessionId, requestId, run)
-        if (sessions.isOwnSession(params.sessionId)) this.noteAgentUsed(params.agentId)
-      },
+      'sessions.switchAgent': (params, ctx) => runSessionSwitchAgentRpc(sendRpcDeps, params, ctx),
       'sessions.delegateAgents': ({ sessionId }) =>
         sessions.delegateAgents(sessionId, this.agents.statuses(), (agentId, callerId) =>
           this.agents.defaultMode(agentId, sessions.workFolder(callerId)),
@@ -11917,8 +11948,14 @@ export class AgentHost {
           sessionId,
           cascade !== false,
         ),
-      'sessions.toolArchive': ({ sessionId, subSessions }) =>
-        sessions.archiveFromTool(sessionId, subSessions ?? true),
+      'sessions.toolArchive': ({ sessionId, subSessions, summary }) =>
+        summary
+          ? this.inboxController.archiveWithBotWorkSummary(sessionId, summary, (inboxItemId) =>
+              sessions.archiveFromTool(sessionId, subSessions ?? true, {
+                autoArchive: { inboxItemId },
+              }),
+            )
+          : sessions.archiveFromTool(sessionId, subSessions ?? true),
       'sessions.toolRename': ({ sessionId, title }) =>
         renameSessionWithSync(sessions, this.bots, sessionId, title),
       'sessions.toolMarkRead': ({ sessionId }) =>
@@ -11976,35 +12013,7 @@ export class AgentHost {
         }),
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
-      'sessions.queue': (
-        { sessionId, content, comments, commentBatch, language, requestId },
-        { portId, device },
-      ) => {
-        sessions.assertUserWritable(sessionId)
-        this.shareSurfaces(sessionId, content)
-        const queueOptions =
-          language !== undefined || requestId !== undefined || commentBatch !== undefined
-            ? {
-                ...(language !== undefined ? { language } : {}),
-                ...(requestId !== undefined ? { requestId } : {}),
-                ...(commentBatch !== undefined ? { commentBatch } : {}),
-              }
-            : undefined
-        sessions.dropUnreadMark(sessionId)
-        return this.userSends.run(sessionId, () => {
-          if (commentBatch && artifacts.isCommentBatchStopped(commentBatch.batchId)) {
-            return Promise.resolve({ itemId: null })
-          }
-          return sessions.queue(
-            sessionId,
-            content,
-            portId,
-            fromDevice(device),
-            comments,
-            queueOptions,
-          )
-        })
-      },
+      'sessions.queue': (params, ctx) => runSessionQueueRpc(sendRpcDeps, params, ctx),
       'sessions.runCommand': (params, { portId, device }) => {
         sessions.assertUserWritable(params.sessionId)
         return this.terminalRuns.command(params, portId, device)

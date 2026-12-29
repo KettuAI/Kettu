@@ -665,6 +665,8 @@ export type PushEvent =
       changedFiles?: number
       project?: string
       parts?: AttentionParts
+      /** Inbox summary item opened when tapping an auto-archive completion notification. */
+      inboxItemId?: string
       /** A Live Activity's, from v3: the reply is in, but what it left in the background runs on. */
       waitsOnBackground?: true
       /** How many such tasks run, without scheduled wake-ups; absent when they cannot be counted. */
