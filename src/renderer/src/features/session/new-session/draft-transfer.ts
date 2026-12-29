@@ -67,6 +67,7 @@ import {
   clearDraft,
   flushDraft,
   hasMessage,
+  NEW_SESSION_DRAFT,
   newSessionDraftId,
   readDraft,
   readDraftArtifacts,
@@ -706,5 +707,28 @@ export function carryActiveNewSessionDraftToProject(
     fromHostId: current.hostId,
     toDraftKey: next.draftKey,
     toHostId: next.hostId,
+  })
+}
+
+/**
+ * New session chooses the first project by itself, whichever way it was opened, and never shows the
+ * draft without a project again: what was written there goes along, before anything draws.
+ */
+export function followFirstProject(): () => void {
+  return useProjectsStore.subscribe((state, previous) => {
+    if (!previous.loaded || state.projects === previous.projects) return
+    const { layout, newSessionDraft, projectPath } = useViewStore.getState()
+    const view = newSessionPane(layout)?.view ?? newSessionDraft
+    if (view?.kind !== 'new') return
+    const from = targetFromNewSessionView(view, projectPath, previous.projects)
+    if (from?.draftKey !== NEW_SESSION_DRAFT) return
+    const to = targetFromNewSessionView(view, projectPath, state.projects)
+    if (!to) return
+    transferNewSessionDraft({
+      fromDraftKey: from.draftKey,
+      fromHostId: from.hostId,
+      toDraftKey: to.draftKey,
+      toHostId: to.hostId,
+    })
   })
 }

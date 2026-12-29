@@ -2104,6 +2104,9 @@ function DraftComposer({
     roleStarted()
     requestAnimationFrame(() => editor.current?.focus())
   }, [editor])
+  // The menu calls it when the folder dialog has closed, by when the first project may have been
+  // chosen here and the draft moved.
+  const stableChooseProject = useStableCallback(chooseProject)
   const stablePick = useStableCallback(pick)
   const stablePickModel = useStableCallback(handlePickModel)
   const stableSelectProvider = useStableCallback(handleSelectProvider)
@@ -2382,7 +2385,7 @@ function DraftComposer({
                       noProject={noProject}
                       botId={selectedBot?.id ?? null}
                       onError={setProjectError}
-                      onChoose={chooseProject}
+                      onChoose={stableChooseProject}
                       onChooseBot={chooseBot}
                       chip
                       host={hostId}
