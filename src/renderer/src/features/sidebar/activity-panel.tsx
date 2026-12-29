@@ -904,7 +904,6 @@ export function ActivityPanel() {
       ) : (
         <div
           ref={viewsRef}
-          data-away={singleHostAway || undefined}
           className={cn(
             'kettu-ab-views',
             'motion-safe:animate-in motion-safe:fade-in motion-safe:animation-duration-(--duration-base)',

@@ -160,14 +160,3 @@ export function waitingElsewhereCount(
     homeHostAway,
   )
 }
-
-/** Whether a reachable computer outside `shown` has something waiting; offline ones do not count. */
-export function waitingElsewhere(
-  map: ReadonlyMap<string, HostActivity>,
-  hosts: readonly OtherHost[],
-  shown: string | null | readonly (string | null)[],
-  homeHostAway = false,
-): boolean {
-  const shownIds = Array.isArray(shown) ? shown : [shown]
-  return waitingElsewhereCount(map, hosts, shownIds, homeHostAway) > 0
-}

@@ -612,11 +612,6 @@
   outline: none;
   box-shadow: inset 0 0 0 1.5px var(--shell-accent);
 }
-/* Dim the session list when narrowed to a single offline computer. */
-.kettu-ab-views[data-away],
-.kettu-side-list > [role='group'][data-away] {
-  opacity: 0.55;
-}
 
 @media (prefers-reduced-motion: reduce) {
   .kettu-computers-ic[data-in],

@@ -1034,14 +1034,6 @@ li[data-row-exit='dust'] > * {
   justify-content: space-between;
   gap: var(--space-2);
 }
-/* 单选非在线远端主机时，Projects 标题右侧展示轻量连接态（不显示添加项目按钮）。 */
-.kettu-projects-state {
-  display: inline-flex;
-  align-items: center;
-  min-width: 0;
-  flex-shrink: 1;
-  font-weight: var(--weight-normal);
-}
 .kettu-projects-tools {
   display: inline-flex;
   flex: none;
