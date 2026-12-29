@@ -207,6 +207,10 @@ export function RequestCard({
 
   const current = currentIndex >= 0 ? requests[currentIndex]! : null
 
+  useLayoutEffect(() => {
+    if (popRef.current) popRef.current.scrollTop = 0
+  }, [current?.key])
+
   // Close when no requests and no undo bar remain.
   useEffect(() => {
     if (open && !current && !lastAnswered) {
@@ -360,7 +364,11 @@ export function RequestCard({
     <section
       ref={popRef}
       className="k-ib-pop"
-      style={{ left: pos.left, bottom: pos.bottom }}
+      style={{
+        left: pos.left,
+        bottom: pos.bottom,
+        maxHeight: `calc(100dvh - ${pos.bottom}px - max(16px, calc(var(--title-row) + 4px)))`,
+      }}
       role="dialog"
       aria-label={t('inbox.requests.dialogLabel')}
       data-kettu-region="request-card"
@@ -774,12 +782,19 @@ export function EntryRequestBody({
       rawInput: toolLike.rawInput,
     }
     const label = toolLabel(syntheticTool, item.projectPath)
+    const command = label.kind === 'command' ? label.target : null
+    const desc = (toolLike.kind === 'tool' ? toolLike.description : toolLike.reason)?.trim()
+    const inlineCmd = Boolean(
+      !preferToolNameHeading &&
+      command &&
+      !desc &&
+      !command.includes('\n') &&
+      command.length <= 140,
+    )
     const headline =
       label.kind === 'command'
-        ? (toolLike.kind === 'tool' ? toolLike.description : toolLike.reason)?.trim() ||
-          labelText(label)
+        ? desc || (inlineCmd ? labelText(label) : toolKindLabel(toolLike.toolKind, t))
         : labelText(label)
-    const command = label.kind === 'command' ? label.target : null
     const reason =
       permission.reason ??
       (label.kind !== 'command'
@@ -814,7 +829,11 @@ export function EntryRequestBody({
             <span className="k-ib-ask__icon" aria-hidden="true">
               <Icon icon={toolIconOf(toolLike.toolKind)} size={16} stroke={1.7} />
             </span>
-            <span className="k-ib-ask__label" dir="auto">
+            <span
+              className="k-ib-ask__label"
+              data-inline-cmd={inlineCmd ? '' : undefined}
+              dir="auto"
+            >
               {preferToolNameHeading ? toolKindLabel(toolLike.toolKind, t) : headline || item.title}
             </span>
             {(isRisky || isDestructive) && (
@@ -824,7 +843,7 @@ export function EntryRequestBody({
             )}
           </div>
 
-          {command && (headline !== labelText(label) || command.includes('\n')) && (
+          {command && !inlineCmd && (
             <code className="k-ib-ask__code" data-selectable="">
               {command}
             </code>
