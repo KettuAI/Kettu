@@ -360,7 +360,11 @@ export function RequestCard({
     <section
       ref={popRef}
       className="k-ib-pop"
-      style={{ left: pos.left, bottom: pos.bottom }}
+      style={{
+        left: pos.left,
+        bottom: pos.bottom,
+        maxHeight: `calc(100dvh - ${pos.bottom}px - max(16px, calc(var(--title-row) + 4px)))`,
+      }}
       role="dialog"
       aria-label={t('inbox.requests.dialogLabel')}
       data-kettu-region="request-card"
@@ -774,12 +778,19 @@ export function EntryRequestBody({
       rawInput: toolLike.rawInput,
     }
     const label = toolLabel(syntheticTool, item.projectPath)
+    const command = label.kind === 'command' ? label.target : null
+    const desc = (toolLike.kind === 'tool' ? toolLike.description : toolLike.reason)?.trim()
+    const inlineCmd = Boolean(
+      !preferToolNameHeading &&
+      command &&
+      !desc &&
+      !command.includes('\n') &&
+      command.length <= 140,
+    )
     const headline =
       label.kind === 'command'
-        ? (toolLike.kind === 'tool' ? toolLike.description : toolLike.reason)?.trim() ||
-          labelText(label)
+        ? desc || (inlineCmd ? labelText(label) : toolKindLabel(toolLike.toolKind, t))
         : labelText(label)
-    const command = label.kind === 'command' ? label.target : null
     const reason =
       permission.reason ??
       (label.kind !== 'command'
@@ -824,7 +835,7 @@ export function EntryRequestBody({
             )}
           </div>
 
-          {command && (headline !== labelText(label) || command.includes('\n')) && (
+          {command && !inlineCmd && (
             <code className="k-ib-ask__code" data-selectable="">
               {command}
             </code>

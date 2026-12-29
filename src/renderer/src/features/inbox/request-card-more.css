@@ -27,3 +27,17 @@
   background: var(--bg-hover);
   color: var(--thread-ink);
 }
+
+.k-ib-pop {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.k-ib-ask__label {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
