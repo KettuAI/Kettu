@@ -1,0 +1,17 @@
+{
+  "signedContributors": [
+    {
+      "name": "tomczhang",
+      "id": 7392781,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 13726,
+      "prHeadSha": "806f71de2679ad5a0aa04c50eb7f398871a30048",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2026-12-29T03:49:29.123Z",
+      "commentId": 8173432600,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/13726#issuecomment-8173432600"
+    }
+  ]
+}
