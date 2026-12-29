@@ -70,7 +70,7 @@ interface SystemProxy {
 const isSocks = (url: string | null): boolean => url !== null && /^socks/i.test(url)
 
 /** An entry of the system's list as NO_PROXY has it, or null for one no program could read. */
-export function noProxyEntry(entry: string): string | null {
+export function noProxyEntry(entry: string): string | string[] | null {
   const plain = entry
     .trim()
     .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
@@ -89,9 +89,10 @@ export function noProxyEntry(entry: string): string | null {
   // Bracketed IPv6 and IPv6 CIDRs break standard NO_PROXY parsers such as Python httpx.
   if (isBypassRange(name))
     return parseBypassSubnet(name)?.address.includes(':') === false ? name : null
-  const host = classifyHost(name)
-  // httpx matches mapped IPv6 by its literal spelling, not the embedded IPv4 address.
-  if (host.bracketed) return host.family === 4 ? name.slice(1, -1) : host.canonicalIp
+  const { bracketed, family, canonicalIp } = classifyHost(name)
+  // httpx matches the mapped IPv6 literal and its embedded IPv4 address separately.
+  if (bracketed && family === 4 && canonicalIp) return [name.slice(1, -1), canonicalIp]
+  if (bracketed) return canonicalIp
   return /[[\]]/.test(name) ? null : name
 }
 

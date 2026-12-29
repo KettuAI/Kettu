@@ -281,8 +281,8 @@ it.each([
   ['http://[::1]/', '::1'],
   ['[0:0:0:0:0:0:0:1]', '::1'],
   ['[FD00::1]', 'fd00::1'],
-  ['[::ffff:192.168.1.20]', '::ffff:192.168.1.20'],
-  ['[::FFFF:c0a8:114]', '::ffff:c0a8:114'],
+  ['[::ffff:192.168.1.20]', ['::ffff:192.168.1.20', '192.168.1.20']],
+  ['[::FFFF:c0a8:114]', ['::ffff:c0a8:114', '192.168.1.20']],
   ['[::1]:8080', null],
   ['fc00::/7', null],
   ['*fc00::/7', null],
@@ -294,7 +294,7 @@ it.each([
   ['*', null],
   ['a*b.test', null],
 ])('writes the exception %s as %s', (entry, written) => {
-  expect(noProxyEntry(entry)).toBe(written)
+  expect(noProxyEntry(entry)).toEqual(written)
 })
 
 describe('macOS system PAC proxy handling (#11272)', () => {
