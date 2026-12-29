@@ -12,7 +12,10 @@ export function openCodeClientFor(
 ): OpenCodeClient {
   const detected = slot.h.detection?.state === 'available' ? slot.h.detection : null
   const retiring = () =>
-    slot.stopping !== null || slot.openCodeRestartPending || slot.proxyRestartPending
+    slot.stopping !== null ||
+    slot.openCodeRestartPending ||
+    slot.proxyRestartPending ||
+    slot.unhealthyRestartPending
   const running =
     !retiring() && (slot.state === 'ready' || slot.state === 'starting') ? slot.launchSpec : null
   const spec = running ?? detected?.spec

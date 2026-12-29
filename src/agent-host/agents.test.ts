@@ -57,6 +57,7 @@ import {
 } from './catalog'
 import type { AgentDriver, HostedContext } from './driver'
 import { OpenCodeFolders } from './opencode/folders'
+import * as openCodeServer from './opencode/server'
 import { FakeServer } from './opencode/testing'
 import { preferredProtocol, type DriverOverrides } from './drivers'
 import { hostSettings, mergeSettings, withAgentBinary } from '../main/settings-schema'
@@ -3493,6 +3494,60 @@ describe('Harn retirement from active catalog (#7461)', () => {
 })
 
 describe('OpenCode account requests', () => {
+  it.each(['refresh', 'activate'])(
+    'waits for the binary version before a cold %s',
+    async (action) => {
+      let finish!: (answer: CliVersion) => void
+      const version = new Promise<CliVersion>((resolve) => (finish = resolve))
+      const runProgram = vi.fn()
+      const { agents } = await createManager({
+        catalog: [OPENCODE],
+        settings: () => makeSettings({ agents: { opencode: { enabled: true } } }),
+        detect: async () => availableBinaryDetection('opencode'),
+        probeCli: () => version,
+        runProgram,
+      })
+      const server = new FakeServer()
+      server.on('GET', /^\/api\/integration$/, () => ({
+        data: [{ id: 'anthropic', connections: [{ type: 'credential', id: 'cred_a' }] }],
+      }))
+      server.on('POST', /^\/api\/credential\/cred_a\/activate$/, () => ({}))
+      const start = vi.spyOn(openCodeServer, 'startAccountServer').mockResolvedValue({
+        api: server.api,
+        version: '2.6.7',
+        exited: new Promise(() => {}),
+        stop: vi.fn(),
+      })
+      try {
+        await agents.detectAll()
+        const pending =
+          action === 'refresh'
+            ? agents.refreshLimits('opencode')
+            : agents.providerAction({
+                agentId: 'opencode',
+                providerId: 'anthropic',
+                action: 'activate',
+                credentialId: 'cred_a',
+              })
+        const result = pending.catch((error: unknown) => error)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(start).not.toHaveBeenCalled()
+        expect(runProgram).not.toHaveBeenCalled()
+        finish({ version: '2.6.7' })
+        expect(await result).toBeUndefined()
+        expect(agents.status('opencode').providers).toMatchObject([{ id: 'anthropic' }])
+        expect(server.sent.filter(({ method }) => method === 'POST')).toHaveLength(
+          action === 'activate' ? 1 : 0,
+        )
+        expect(runProgram).not.toHaveBeenCalled()
+      } finally {
+        finish({ version: '2.6.7' })
+        start.mockRestore()
+        await agents.stopAll()
+      }
+    },
+  )
+
   it.each([false, true])('owns a starting account server through quit (hung: %s)', async (hung) => {
     const runProgram = vi.fn()
     const { agents } = await createManager({
@@ -3539,6 +3594,11 @@ describe('OpenCode account requests', () => {
     try {
       const client = agents['openCodeClient'](slot)
       const reading = client.providers().catch((error: unknown) => error)
+      spawn.mock.calls[0]![1].onStderr('account diagnostics')
+      expect(agents['deps'].diagnostics.stderrText(slot.id).toString()).toContain(
+        'account diagnostics',
+      )
+      expect(slot.runStderr.toString()).not.toContain('account diagnostics')
       expect(agents.processes()).toEqual([{ agentId: slot.id, pid: 123, startedAt: 456 }])
       await agents.stopAll()
       expect(stop).toHaveBeenCalledWith({ quitting: true })
@@ -3573,7 +3633,7 @@ describe('OpenCode account requests', () => {
       timedOut: false,
       aborted: false,
       output: new TextRing(4096),
-      stdout: '{"data":[]}',
+      stdout: '{"data":[{"id":"anthropic"}]}',
     }))
     const { agents } = await createManager({
       catalog: [OPENCODE],
@@ -3597,8 +3657,11 @@ describe('OpenCode account requests', () => {
       slot.proxyRestartPending = true
       await client.providers()
       slot.proxyRestartPending = false
+      slot.unhealthyRestartPending = true
       await client.providers()
-      expect(runProgram).toHaveBeenCalledTimes(3)
+      slot.unhealthyRestartPending = false
+      await client.providers()
+      expect(runProgram).toHaveBeenCalledTimes(4)
       expect(runProgram).toHaveBeenCalledWith(
         expect.objectContaining({
           args: ['api', 'get', '/api/integration', '--standalone'],
@@ -3619,7 +3682,7 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
   it('preserves persisted limits on cold-start usage error and retries immediately without 60s cooldown', async () => {
     const root = await tempFolder('kettu-opencode-usage-')
     const nodeRuntime = { command: process.execPath, env: {} }
-    let usageMode: 'error' | 'ready' | 'logged-out' = 'error'
+    let usageMode: 'cold' | 'error' | 'ready' | 'logged-out' = 'error'
     let integrationCalls = 0
     let usageCalls = 0
     let credentialId = 'cred_oc_1'
@@ -3662,10 +3725,12 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
       reportsDir: path.join(root, 'reports'),
       adaptersDir: root,
       detect: async () => availableBinaryDetection('/usr/local/bin/opencode'),
+      probeCli: async () => ({ error: 'timeout' }),
       runProgram: async (options) => {
         const [command, method, route] = options.args
         if (command === 'api' && method === 'get' && route === '/api/integration') {
           integrationCalls++
+          if (usageMode === 'cold') return makeRun('{"data":[]}')
           return makeRun(
             JSON.stringify({
               data: [
@@ -3782,17 +3847,26 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
       await agents.refreshLimits('opencode')
       expect(integrationCalls).toBe(2)
 
+      // A CLI without a known version can answer before its built-in catalog is ready.
+      usageMode = 'cold'
+      await expect(agents.refreshLimits('opencode', { force: true })).rejects.toThrow()
+      expect(agents.status('opencode')).toMatchObject({
+        account: afterRecovery.account,
+        providers: afterRecovery.providers,
+        limits: afterRecovery.limits,
+      })
+
       // 4. Forced refresh after credential change with error clears previous account's limits and
       // allows immediate non-forced recovery once online again.
       credentialId = 'cred_oc_2'
       usageMode = 'error'
       await agents.refreshLimits('opencode', { force: true })
-      expect(integrationCalls).toBe(3)
+      expect(integrationCalls).toBe(4)
       expect(agents.status('opencode').limits).toEqual([])
 
       usageMode = 'ready'
       await agents.refreshLimits('opencode')
-      expect(integrationCalls).toBe(4)
+      expect(integrationCalls).toBe(5)
       expect(agents.status('opencode').limits).toHaveLength(2)
 
       // 5. Logging out (needsAuth) does not retain old limits.

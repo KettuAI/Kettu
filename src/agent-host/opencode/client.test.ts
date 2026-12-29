@@ -194,7 +194,7 @@ describe('OpenCodeClient.providers', () => {
   )
 
   it('retries a read in standalone mode when its server exits during the request', async () => {
-    const routes = runner({ integrations: [] })
+    const routes = runner({ integrations: [{ id: 'anthropic', connections: [] }] })
     const request = vi.fn()
     const options: OpenCodeClientOptions = { ...cli, api: { request }, runProgram: routes.run }
     const client = new OpenCodeClient(options)
@@ -202,7 +202,7 @@ describe('OpenCodeClient.providers', () => {
       options.api = undefined
       throw new TypeError('closed')
     })
-    await expect(client.providers()).resolves.toEqual([])
+    await expect(client.providers()).resolves.toMatchObject([{ id: 'anthropic', accounts: [] }])
     expect(routes.calls.map((call) => call.args)).toEqual([
       ['api', 'get', '/api/integration', '--standalone'],
     ])
@@ -223,24 +223,41 @@ describe('OpenCodeClient.providers', () => {
     expect(runProgram).not.toHaveBeenCalled()
   })
 
-  it('cancels the usage lookup still holding a temporary server at quit', async () => {
+  it('stops a server that finishes starting during quit without using it', async () => {
     const { startServer, request, stop } = privateServer()
-    request.mockResolvedValueOnce({ data: [DEEPSEEK] })
+    const quit = new AbortController()
+    const runProgram = vi.fn()
+    const client = new OpenCodeClient({ ...cli, startServer, runProgram, signal: quit.signal })
+    const pending = client.providers()
+    quit.abort(new Error('quitting'))
+    await expect(pending).rejects.toThrow('quitting')
+    expect(request).not.toHaveBeenCalled()
+    expect(runProgram).not.toHaveBeenCalled()
+    expect(stop).toHaveBeenCalledOnce()
+  })
+
+  it('releases the temporary server before external usage requests and cancels them at quit', async () => {
+    const { startServer, request, stop } = privateServer()
+    request
+      .mockResolvedValueOnce({ data: [DEEPSEEK, { ...OPENCODE_GO, id: 'opencode' }] })
+      .mockResolvedValueOnce({ data: null })
     const quit = new AbortController()
     const fetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
-      quit.abort()
+      if (fetch.mock.calls.length === 2) quit.abort()
       init?.signal?.throwIfAborted()
       return json({})
     })
     const client = new OpenCodeClient({
       ...cli,
-      env: { DEEPSEEK_API_KEY: 'test' },
+      env: { DEEPSEEK_API_KEY: 'test', OPENCODE_API_KEY: 'test' },
       fetch,
       startServer,
       signal: quit.signal,
     })
     await client.providers()
-    expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch.mock.calls.every(([, init]) => init?.signal?.aborted)).toBe(true)
+    expect(stop).toHaveBeenCalledBefore(fetch)
     expect(stop).toHaveBeenCalledOnce()
   })
 

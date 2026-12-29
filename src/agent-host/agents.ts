@@ -2372,7 +2372,7 @@ export class AgentManager {
     const { diagnostics } = this.deps
     const agentId = slot.id
     return {
-      stderr: (text) => this.onStderr(slot, text),
+      stderr: (text) => (account ? diagnostics.stderr(agentId, text) : this.onStderr(slot, text)),
       event: (event, detail) => diagnostics.event(agentId, event, detail),
       spawned: (child) => {
         if (account) this.accountServers.set(child, slot)
@@ -7507,12 +7507,9 @@ export class AgentManager {
   }
 
   private openCodeClient(slot: Slot): OpenCodeClient {
-    const protocol = preferredProtocol(
-      slot.def,
-      this.programVersion(slot.h),
-      this.programRule(slot.h),
-      slot.preferredFailed,
-    )
+    const version = this.programVersion(slot.h)
+    const rule = this.programRule(slot.h)
+    const protocol = preferredProtocol(slot.def, version, rule, slot.preferredFailed)
     return openCodeClientFor(
       slot,
       {
@@ -7529,6 +7526,7 @@ export class AgentManager {
 
   private async refreshProviders(slot: Slot, force: boolean): Promise<void> {
     await this.detectAll()
+    if (!slot.runtime) await slot.h.binaryVersionAsked
     if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return
     if (slot.providersRun) return slot.providersRun
     if (!force && Date.now() < slot.providersNextReadAt) {
@@ -7717,6 +7715,7 @@ export class AgentManager {
     if (slot.providerActionRun) throw new HostError('busy', t('agent.providerBusy'))
     const run = async (): Promise<void> => {
       await this.detectAll()
+      if (!slot.runtime) await slot.h.binaryVersionAsked
       const detection = slot.h.detection
       if (detection?.state !== 'available' || !detection.spec) {
         throw new HostError(

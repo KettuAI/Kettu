@@ -287,6 +287,7 @@ async function launch(
   const abandon = (): void => {
     stop()
     const timer = setTimeout(() => abandoned.abort(), FAILED_EXIT_MS)
+    timer.unref?.()
     void exited.then(() => clearTimeout(timer))
   }
   const url = await new Promise<string>((resolve, reject) => {
@@ -312,7 +313,11 @@ async function launch(
     }
     child.stdout?.on('data', read)
     void exited.then(() => settle(new Error('OpenCode exited before its server listened')))
-    child.once('error', (error) => settle(error))
+    child.once('error', (error) => {
+      // A failed spawn has no stderr to drain. A live child can still log after an error.
+      if (temporary && !child.pid) removeLogSecret(password)
+      settle(error)
+    })
   }).catch((error: unknown) => {
     abandon()
     throw error

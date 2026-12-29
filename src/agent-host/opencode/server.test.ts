@@ -483,6 +483,22 @@ describe('server startup and cleanup', () => {
     expect(stopped()).toBe(false)
   })
 
+  it.each([false, true])(
+    'keeps a temporary password masked only while stderr can drain (spawned: %s)',
+    async (spawned) => {
+      vi.useFakeTimers()
+      const { context, child } = stuckServer()
+      if (!spawned) Object.assign(child, { pid: undefined })
+      const before = new Set(logSecrets())
+      const starting = startAccountServer(context)
+      child.emit('error', new Error('process error'))
+      await expect(starting).rejects.toThrow('process error')
+      expect([...logSecrets()]).toHaveLength(before.size + (spawned ? 1 : 0))
+      child.emit('close', -1, null)
+      expect(new Set(logSecrets())).toEqual(before)
+    },
+  )
+
   it('stops a temporary account server even if it ignores EOF after a successful start', async () => {
     vi.useFakeTimers()
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"version":"2.6.7"}'))

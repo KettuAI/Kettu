@@ -17,6 +17,7 @@ import {
   readProviderUsage,
   unsupportedUsage,
   type ProviderUsage,
+  type UsageQuery,
 } from './provider-usage'
 import { ServerError, type RunningServer, type ServerApi } from './server'
 
@@ -236,30 +237,34 @@ export class OpenCodeClient {
     this.options.signal?.throwIfAborted()
     if (this.options.api || !this.options.startServer) return use(this)
     const server = await this.options.startServer().catch(() => null)
-    if (!server) return use(this)
-    const options: OpenCodeClientOptions = { ...this.options, api: server.api }
-    void server.exited.then(() => {
-      options.api = undefined
-    })
     try {
+      this.options.signal?.throwIfAborted()
+      if (!server) return use(this)
+      const options: OpenCodeClientOptions = { ...this.options, api: server.api }
+      void server.exited.then(() => {
+        options.api = undefined
+      })
       return await use(new OpenCodeClient(options))
     } finally {
-      server.stop()
+      server?.stop()
     }
   }
 
-  providers(): Promise<AgentProvider[]> {
-    return this.withAccountServer((client) => client.readProviders())
-  }
-
-  private async readProviders(): Promise<AgentProvider[]> {
-    const integrations = (await this.listIntegrations()).filter(
-      (integration) => !integration.id.startsWith('kettu_'),
-    )
-    const now = this.now()
-    const { usage, credentials } = await this.readUsage(integrations, now)
-    return integrations.map((integration) =>
-      providerOf(integration, usage.get(integration.id) ?? null, credentials),
+  async providers(): Promise<AgentProvider[]> {
+    const { integrations, usage, credentials } = await this.withAccountServer(async (client) => {
+      const integrations = (await client.listIntegrations()).filter(
+        (integration) => !integration.id.startsWith('kettu_'),
+      )
+      return { integrations, ...(await client.prepareUsage(integrations, this.now())) }
+    })
+    // Only local reads need OpenCode. Release a temporary server before waiting on vendors.
+    this.options.signal?.throwIfAborted()
+    return Promise.all(
+      integrations.map(async (integration) => {
+        const entry = usage.get(integration.id)
+        const result = entry && 'providerId' in entry ? await readProviderUsage(entry) : entry
+        return providerOf(integration, result ?? null, credentials)
+      }),
     )
   }
 
@@ -344,8 +349,8 @@ export class OpenCodeClient {
       if (!data) break
       if (data.length === 0) {
         if (this.options.api) continue
-        // A failed server start left only a one-shot CLI. Repeating it starts cold again.
-        if (this.options.startServer) break
+        // A one-shot CLI starts cold again, including when its version probe timed out.
+        break
       }
       return data
         .map(integrationOf)
@@ -354,14 +359,14 @@ export class OpenCodeClient {
     throw new Error(t('opencode.account.listFailed'))
   }
 
-  private async readUsage(
+  private async prepareUsage(
     integrations: Integration[],
     now: number,
   ): Promise<{
-    usage: Map<string, ProviderUsage>
+    usage: Map<string, ProviderUsage | UsageQuery>
     credentials: Map<string, StoredCredential> | null
   }> {
-    const usage = new Map<string, ProviderUsage>()
+    const usage = new Map<string, ProviderUsage | UsageQuery>()
     let credentials: Map<string, StoredCredential> | null = null
     let unavailable = false
     let loading: Promise<void> | null = null
@@ -392,32 +397,20 @@ export class OpenCodeClient {
       if (hasUsageEndpoint(integration.id)) candidates.push(integration)
       else usage.set(integration.id, unsupportedUsage(now))
     }
-    if (candidates.length > 0) {
-      if (candidates.some((integration) => hasCredential(integration))) await load()
-
-      await Promise.all(
-        candidates.map(async (integration) => {
-          const choice = this.keyFor(integration, credentials, unavailable)
-          if (choice.kind === 'error') {
-            usage.set(integration.id, failedUsage(now))
-            return
-          }
-          if (choice.kind === 'unsupported') {
-            usage.set(integration.id, unsupportedUsage(now))
-            return
-          }
-          usage.set(
-            integration.id,
-            await readProviderUsage({
-              providerId: integration.id,
-              key: choice.key,
-              now,
-              fetch: this.fetchImpl,
-              signal: this.options.signal,
-            }),
-          )
-        }),
-      )
+    if (candidates.some(hasCredential)) await load()
+    for (const integration of candidates) {
+      const choice = this.keyFor(integration, credentials, unavailable)
+      if (choice.kind === 'error') usage.set(integration.id, failedUsage(now))
+      else if (choice.kind === 'unsupported') usage.set(integration.id, unsupportedUsage(now))
+      else {
+        usage.set(integration.id, {
+          providerId: integration.id,
+          key: choice.key,
+          now,
+          fetch: this.fetchImpl,
+          signal: this.options.signal,
+        })
+      }
     }
     if (opencodeUsage) usage.set('opencode', await opencodeUsage)
     return { usage, credentials }
@@ -435,7 +428,7 @@ export class OpenCodeClient {
     now: number,
     load: () => Promise<boolean>,
     saved: () => Map<string, StoredCredential> | null,
-  ): Promise<ProviderUsage> {
+  ): Promise<ProviderUsage | UsageQuery> {
     const answer = await this.request('GET', '/api/experimental/usage/limits')
     let nativeFallback: ProviderUsage | null = null
     if (answer.kind === 'ok') {
@@ -455,7 +448,7 @@ export class OpenCodeClient {
     }
     const access = this.goAccess(integration, saved())
     if (!access) return nativeFallback ?? unsupportedUsage(now)
-    return readProviderUsage({
+    return {
       providerId: 'opencode-go',
       key: access.token,
       now,
@@ -463,7 +456,7 @@ export class OpenCodeClient {
       signal: this.options.signal,
       ...(access.orgID ? { headers: { 'x-opencode-org-id': access.orgID } } : {}),
       forbidden: 'unsupported',
-    })
+    }
   }
 
   private goAccess(
