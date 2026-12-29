@@ -7,6 +7,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import * as avatars from '@shared/avatar-packs'
 import type {
   AvatarPackState,
   MarketAvatarPackAsset,
@@ -794,11 +795,42 @@ export class MarketCommunityService {
     return summary
   }
 
-  /** A listing's page; nothing of its files is read. */
+  /** Expand the directory sample on the detail page. Images still load per expression. */
+  private async avatarRoster(id: string, version: string) {
+    const { files } = await this.deps.call({ kind: 'version', id, version })
+    checkFileList(files, 'avatar-pack')
+    const byPath = new Map(files.map((file) => [file.path, file]))
+    const path = avatars.AVATAR_PACK_MANIFEST
+    const file = byPath.get(path)
+    if (!file || file.size > avatars.AVATAR_PACK_MAX_MANIFEST_BYTES) return []
+    const answer = await this.deps.call({ kind: 'file', id, version, path, maxBytes: file.size })
+    const bytes = Buffer.from(answer.data, 'base64')
+    if (!matches(file, bytes, answer.sha256)) return []
+    const options = { expectedVersion: version }
+    const pack = avatars.readAvatarPackManifest({ path, bytes }, byPath, options)
+    if (!pack.ok) return []
+    const base = `/api/v1/marketplace/listings/${id}/versions/${version}/files/`
+    return pack.manifest.avatars.map(({ id, name, mode, defaultPalette, states }) => {
+      const assets: Partial<Record<AvatarPackState, MarketAvatarPackAsset>> = {}
+      for (const state of pack.states) {
+        const key = states[state]
+        if (!key) continue
+        const { sha256 } = byPath.get(key)!
+        assets[state] = { url: base + key, sha256, type: pack.mimeByPath[key]! }
+      }
+      return { id, name, mode, palette: defaultPalette, states: assets }
+    })
+  }
+
   async listing(id: string): Promise<CommunityListing> {
     const found = await this.read(id)
     if (found.state !== 'listed') return found
     let { listing } = found
+    const pack = listing.avatarPack
+    if (pack && pack.count > pack.sample.length) {
+      const sample = await this.avatarRoster(id, listing.version).catch(() => [])
+      if (sample.length === pack.count) listing = { ...listing, avatarPack: { ...pack, sample } }
+    }
     if (
       listing.kind === 'workflow' &&
       lacksAuthorText(listing.locales) &&
