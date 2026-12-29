@@ -13,7 +13,7 @@ import {
 } from 'react'
 import { Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { AnimatePresence } from 'motion/react'
+import { VisitPresence } from '@renderer/features/split/each-visit'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { harnessOf, isFullAccessMode } from '@shared/agents'
@@ -659,7 +659,7 @@ const PromptBoxTop = memo(function PromptBoxTop({
         rewoundTurns !== null && <RewoundHeader sessionId={sessionId} turns={rewoundTurns} />
       )}
       <CommentList sessionId={sessionId} />
-      <AnimatePresence initial={false}>
+      <VisitPresence initial={false}>
         {editingSuggestion && workflowName !== null && (
           <WorkflowEditStrip
             key={editingSuggestion.card.id}
@@ -669,8 +669,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onCancel={() => onCancelEditingSuggestion(editingSuggestion.card.id)}
           />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>
         {outOfCredit && !starting && (
           <OutOfCreditStrip
             key={outOfCredit.id}
@@ -680,9 +680,9 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onSwitchModel={onSwitchModelFromCredit}
           />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>{heldOutside && <HeldStrip key="held" />}</AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>{heldOutside && <HeldStrip key="held" />}</VisitPresence>
+      <VisitPresence initial={false}>
         {pending && (
           <SwitchStrip
             key="switch"
@@ -700,8 +700,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
             {...(mustSwitch ? {} : { onUndo: () => setPendingSwitch(sessionId, null) })}
           />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>
         {!pending && mode?.pending && (
           <ModeSwitchStrip
             key="mode-switch"
@@ -714,7 +714,7 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onCancel={() => onCancelModeSwitch(mode.id, String(mode.value))}
           />
         )}
-      </AnimatePresence>
+      </VisitPresence>
       {selection && <SelectionChip selection={selection} onRemove={() => setPaneSelection(null)} />}
       {mentionedBot && (
         <Notice
