@@ -2071,6 +2071,7 @@ export class ClaudeConnection implements AgentConnection {
         return child
       },
       includePartialMessages: true,
+      ...(hidden ? {} : { includeHookEvents: true }),
       forwardSubagentText: true,
       perTaskStopAffordance: true,
       ...(promptSuggestions ? { promptSuggestions: true } : {}),
