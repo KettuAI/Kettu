@@ -1203,6 +1203,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         prev.agentId === start.agentId &&
         prev.model === start.model &&
         prev.effort === start.effort &&
+        prev.serviceTier === start.serviceTier &&
         prev.mode === start.mode
       ) {
         return state
