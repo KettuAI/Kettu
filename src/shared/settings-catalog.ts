@@ -4281,6 +4281,7 @@ const ENTRIES = {
   'shortcuts.toggleSwarm': customShortcut('toggleSwarm'),
   'shortcuts.focusComposer': customShortcut('focusComposer'),
   'shortcuts.sideChat': customShortcut('sideChat'),
+  'shortcuts.newSideChat': customShortcut('newSideChat'),
   'shortcuts.toggleTerminal': customShortcut('toggleTerminal'),
   'shortcuts.gitCommit': customShortcut('gitCommit'),
   'shortcuts.gitCommitAndPush': customShortcut('gitCommitAndPush'),

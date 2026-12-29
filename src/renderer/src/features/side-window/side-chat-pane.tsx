@@ -9,12 +9,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { SessionView } from '@renderer/features/session/session-view'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { liveFallbackExcludingKey } from '@renderer/features/shell/open-surfaces'
-import {
-  PaneBody,
-  PaneContext,
-  PaneIcon,
-  PanelButton,
-} from '@renderer/features/shell/panel-button'
+import { PaneBody, PaneContext } from '@renderer/features/shell/panel-button'
 import { PaneContext as SplitPaneContext } from '@renderer/features/split/pane-context'
 import { clockTime, daysBefore, monthDayTime } from '@renderer/lib/format'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -132,13 +127,14 @@ export default function SideChatPane({
                   <TooltipContent>{t('session:side.sumUpNote')}</TooltipContent>
                 </Tooltip>
               )}
-              <PanelButton
-                label={t('session:side.toFloat')}
-                size="icon-xs"
+              <button
+                type="button"
+                className="ks-side__sum"
                 onClick={() => popSideToFloat(sessionId, side.id)}
               >
-                <PaneIcon icon={PictureInPictureOnIcon} size={14} />
-              </PanelButton>
+                <Glyph icon={PictureInPictureOnIcon} size={14} />
+                <span>{t('session:side.toFloat')}</span>
+              </button>
               {asked && (
                 <SideMoreMenu
                   sessionId={sessionId}

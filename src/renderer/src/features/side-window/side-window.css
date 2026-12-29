@@ -439,3 +439,78 @@ button.ks-side__name:is(:hover, [aria-expanded='true']),
   background: var(--composer-hover-fill);
   color: var(--composer-ink);
 }
+
+/* Header side-chat dropdown menu: past-chat hover actions and default-home segmented switch. */
+.ks-side-menu {
+  width: 318px;
+}
+.ks-side-menu__past {
+  position: relative;
+}
+.ks-side-menu__meta {
+  min-width: 50px;
+  text-align: right;
+  transition: opacity var(--duration-fast) ease;
+}
+.ks-side-menu__ops {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0;
+  pointer-events: none;
+  translate: 0 -50%;
+  transition: opacity var(--duration-fast) ease;
+}
+.ks-side-menu__past:is(:hover, :focus-within) .ks-side-menu__ops,
+.ks-side-menu__past:has([data-highlighted]) .ks-side-menu__ops {
+  opacity: 1;
+  pointer-events: auto;
+}
+.ks-side-menu__past:is(:hover, :focus-within) .ks-side-menu__meta,
+.ks-side-menu__past:has([data-highlighted]) .ks-side-menu__meta {
+  opacity: 0;
+}
+.ks-side-menu__home {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: calc(34px * var(--ui-scale));
+  padding: 2px 6px 2px 10px;
+}
+.ks-side-menu__home-label {
+  font-size: var(--text-ui);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.ks-side-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--segment-track);
+}
+.ks-side-seg > button {
+  height: calc(23px * var(--ui-scale));
+  padding: 0 9px;
+  border-radius: var(--radius);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.ks-side-seg > button:hover:not([data-active]) {
+  color: var(--text-primary);
+}
+.ks-side-seg > button[data-active] {
+  background: var(--segment-thumb);
+  box-shadow: var(--segment-thumb-shadow);
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
