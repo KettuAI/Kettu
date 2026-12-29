@@ -1964,8 +1964,16 @@ describe('Inbox review fixes (items 2–13)', () => {
           unread: true,
           sender: { kind: 'session', id: 'muted-s' },
         }),
+        d: makeItem({
+          id: 'd',
+          sessionId: 'running',
+          kind: 'report',
+          unread: true,
+          autoArchiveSummary: true,
+        }),
+        e: makeItem({ id: 'e', sessionId: 'running', kind: 'report', unread: true }),
       },
-      hosts: { a: null, b: null, c: null },
+      hosts: { a: null, b: null, c: null, d: null, e: null },
       mutedByHost: { local: [{ kind: 'session' as const, id: 'muted-s' }] },
       sessionsById: useSessionsStore.getState().byId,
       botsById: useBotsStore.getState().byId,
@@ -1975,6 +1983,8 @@ describe('Inbox review fixes (items 2–13)', () => {
       remindersById: {},
       now: Date.now(),
     }
-    expect(computeInboxBadge(parityInput).badge).toEqual(buildInboxSenders(parityInput).badge)
+    const badge = computeInboxBadge(parityInput).badge
+    expect(badge).toEqual(buildInboxSenders(parityInput).badge)
+    expect(badge.unread).toBe(2)
   })
 })
