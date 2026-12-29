@@ -70,6 +70,7 @@ import {
   refreshSessionRequests,
 } from './use-requests'
 import type { InboxEntryItem, InboxRequestItem } from './requests-model'
+import './request-card-more.css'
 
 const OPTS_GLIDE = rowGlide('.k-ib-opt', '[data-picked]')
 const ROWS_GLIDE = rowGlide('.k-ib-att')
@@ -142,9 +143,13 @@ function toolIconOf(kind: ToolKind): IconSvgElement {
 export function RequestCard({
   requests,
   anchorRef,
+  inboxOnlyCount = 0,
+  onOpenInbox,
 }: {
   requests: readonly InboxRequestItem[]
   anchorRef: React.RefObject<HTMLButtonElement | null>
+  inboxOnlyCount?: number
+  onOpenInbox?: () => void
 }) {
   const { t } = useTranslation('overview')
   const { t: ts } = useTranslation('session')
@@ -426,6 +431,19 @@ export function RequestCard({
         onEnlargeDecision={(sessionId, entryId) => openDecisionCompare(sessionId, entryId)}
         onClose={closeCard}
       />
+
+      {inboxOnlyCount > 0 && onOpenInbox && (
+        <button
+          type="button"
+          className="k-ib-pop__more"
+          data-has-undo={lastAnswered ? '' : undefined}
+          data-kettu-region="request-card-more-in-inbox"
+          onClick={onOpenInbox}
+        >
+          <span>{t('inbox.requests.moreInInbox', { count: inboxOnlyCount })}</span>
+          <Icon icon={ArrowRight01Icon} size={14} stroke={1.9} />
+        </button>
+      )}
 
       {undoStrip}
     </section>,

@@ -37,6 +37,7 @@ import {
   DELIVERY_CLEANUP_MAX_RETRIES,
   DELIVERY_CLEANUP_MAX_BACKOFF_MS,
 } from './delivery-cleanup'
+import { buildBotWorkAutoArchiveSummary } from './work-auto-archive-summary'
 import { plannedLimitContinueAt } from './work-state'
 
 /** What it needs of the Bot manager. */
@@ -814,15 +815,17 @@ export class DeliveryActions {
     if (!this.canAutoArchiveFinishedWork(request)) return false
     const sessionId = request.sessionId!
     const targetHostId = request.targetHostId
+    const summary = buildBotWorkAutoArchiveSummary(request)
     this.host.autoArchivingWork.add(request.id)
     try {
       if (targetHostId === null) {
-        await this.host.deps.sessions.archiveSession(sessionId)
+        await this.host.deps.sessions.archiveSession(sessionId, { summary })
       } else {
         const res = await this.host.callRemote({
           kind: 'archive_session',
           hostId: targetHostId,
           sessionId,
+          summary,
         })
         if (!res.ok) {
           this.host.deps.log(

@@ -7,6 +7,10 @@ import type { AgentInboxAnswer, AgentInboxKind, AgentInboxSubItemAnswer } from '
 import { INBOX_UNDO_MS, InboxUndoQueue } from '@shared/inbox-undo'
 import type { AgentId } from '@shared/thread'
 import { openOverview, openSession, useViewStore } from '@renderer/stores/view'
+import { resolveAgentInboxSender } from '@shared/agent-inbox'
+import { agentInboxHostKey } from '@shared/home-inbox'
+import { rawSessionId } from '@shared/session-keys'
+import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 
@@ -32,6 +36,8 @@ export interface OptimisticReplyEntry {
   text: string
   /** False when the answer settles silently without waking the session. */
   expectsWork?: boolean
+  /** True when sending this reply restored an archived session. */
+  restored?: boolean
 }
 
 export interface InboxSubItemPick {
@@ -176,7 +182,7 @@ interface InboxUiStore {
     senderKey: string,
     itemId: string,
     text: string,
-    options?: { expectsWork?: boolean },
+    options?: { expectsWork?: boolean; restored?: boolean },
   ): string
   removeReply(senderKey: string, itemId: string, replyId: string): void
   clearReplies(senderKey: string): void
@@ -299,6 +305,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
       id,
       text,
       ...(options?.expectsWork === false ? { expectsWork: false } : {}),
+      ...(options?.restored === true ? { restored: true } : {}),
     }
     set((s) => {
       const prev = s.sentReplies[senderKey]
@@ -537,6 +544,31 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 export function openInboxSender(senderKey: string): void {
   useOverviewUiStore.getState().setTab('inbox')
   useInboxUiStore.getState().selectSender(senderKey, { narrowOpen: true, showAllClear: false })
+  useInboxUiStore.getState().dismissInboxToast()
+  openOverview()
+}
+
+/** Opens Inbox directly to a specific Inbox item (e.g. clicking an auto-archive notification). */
+export function openInboxItem(
+  itemId: string,
+  hostId: string | null = null,
+  sessionId?: string,
+): void {
+  const { byId, hosts } = useAgentInboxStore.getState()
+  const item = byId[itemId]
+  if (item) {
+    const itemHostId = hosts[item.id] ?? hostId
+    const sender = resolveAgentInboxSender(item)
+    const senderKey = `${agentInboxHostKey(itemHostId)}:${sender.kind}:${sender.id}`
+    openInboxSender(senderKey)
+    return
+  }
+  if (sessionId) {
+    const senderKey = `${agentInboxHostKey(hostId)}:session:${rawSessionId(sessionId)}`
+    openInboxSender(senderKey)
+    return
+  }
+  useOverviewUiStore.getState().setTab('inbox')
   useInboxUiStore.getState().dismissInboxToast()
   openOverview()
 }

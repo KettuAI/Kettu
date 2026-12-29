@@ -187,6 +187,19 @@ function isMutedSender(
   return list.some((entry) => sameAgentInboxSender(entry, sender))
 }
 
+/**
+ * Effective archived state of an Inbox item's linked session: live `SessionSummary.archivedAt`
+ * wins whenever present locally; falls back to the item's `sessionArchived` snapshot for lazy
+ * archived hosts.
+ */
+export function isInboxItemSessionArchived(
+  session: SessionSummary | null | undefined,
+  item: Pick<AgentInboxItem, 'sessionArchived'> | null | undefined,
+): boolean {
+  if (session) return session.archivedAt != null
+  return item?.sessionArchived === true
+}
+
 function isItemVisibleInInbox(
   item: AgentInboxItem,
   sessionsById: Readonly<Record<string, SessionSummary>>,
@@ -195,7 +208,7 @@ function isItemVisibleInInbox(
   // Only genuinely archived items stay hidden; "Handled in session" / "Superseded" remain visible.
   if (isArchivedInboxItem(item)) return false
   const session = sessionsById[item.sessionId]
-  if (session?.archivedAt != null) return false
+  if (session?.archivedAt != null && item.autoArchiveSummary !== true) return false
   const taskId = item.taskId ?? session?.task?.taskId
   if (taskId && tasksById[taskId]?.archivedAt != null) return false
   return true
@@ -424,12 +437,26 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
     const pendingDeliveries = pendingDeliveriesByBotKey.get(key) ?? []
 
     const qualifiedBotId = hostId ? botKey(hostId, sender.id) : sender.id
-    const botKeyId =
+    const explicitItemBotId =
       sender.kind === 'bot'
         ? items[0]?.botId && botsById[items[0].botId]
           ? items[0].botId
           : qualifiedBotId
-        : null
+        : (items.find((item) => item.botId)?.botId ?? null)
+    const botKeyId =
+      sender.kind === 'bot'
+        ? explicitItemBotId
+        : explicitItemBotId
+          ? botsById[explicitItemBotId]
+            ? explicitItemBotId
+            : hostId && botsById[botKey(hostId, rawBotId(explicitItemBotId))]
+              ? botKey(hostId, rawBotId(explicitItemBotId))
+              : botsById[rawBotId(explicitItemBotId)]
+                ? rawBotId(explicitItemBotId)
+                : (Object.values(botsById).find(
+                    (b) => rawBotId(b.id) === rawBotId(explicitItemBotId),
+                  )?.id ?? null)
+          : null
     const bot = botKeyId ? (botsById[botKeyId] ?? botsById[sender.id] ?? null) : null
     const routineKeyId = sender.kind === 'routine' ? routineKey(hostId, sender.id) : null
     const routine = routineKeyId

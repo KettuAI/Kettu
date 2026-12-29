@@ -15,7 +15,7 @@ import { openBotChat, openSessionHome } from '@renderer/features/bots/open-bot-c
 import { runGitMenuAction } from '@renderer/features/git/git-menu'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
-import { openInboxRequest } from '@renderer/features/inbox/inbox-store'
+import { openInboxItem, openInboxRequest } from '@renderer/features/inbox/inbox-store'
 import { pickSide } from '@renderer/features/side-window/side-actions'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
@@ -380,6 +380,10 @@ export function useAppCommands(): void {
             command.entryId,
             Boolean(command.enlarge),
           )
+          break
+        case 'open-inbox-item':
+          coordinator.cancel()
+          openInboxItem(command.itemId, command.hostId ?? null, command.sessionId)
           break
         case 'open-routines':
           coordinator.cancel()

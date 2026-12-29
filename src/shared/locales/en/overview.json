@@ -214,7 +214,9 @@
       "handOff": "Needs your action",
       "unread": "Unread",
       "muted": "Muted",
-      "working": "Got it, working on it"
+      "working": "Got it, working on it",
+      "restoredWorking": "Session restored, {{activity}}",
+      "restoredIdle": "Session restored, working on it"
     },
     "meta": {
       "routine": "Routine",
@@ -276,11 +278,16 @@
     },
     "attachments": {
       "pullRequest": "Pull request #{{number}}",
+      "merged": "Merged",
       "artifact": "Artifact",
       "openSession": "Open session",
+      "fullSession": "Full session",
       "thisRun": "This run",
       "steps_one": "{{count}} step",
       "steps_other": "{{count}} steps"
+    },
+    "summary": {
+      "notDone": "Not done"
     },
     "routineRuns": {
       "lastNight": "Last night's run",
@@ -292,6 +299,7 @@
     "reply": {
       "placeholder": "Reply",
       "followUpPlaceholder": "Add a follow-up",
+      "archivedPlaceholder": "Reply to restore and keep going…",
       "ariaLabel": "Reply to {{name}}",
       "send": "Send"
     },
@@ -341,6 +349,8 @@
     "requests": {
       "needYou_one": "{{count}} needs you",
       "needYou_other": "{{count}} need you",
+      "moreInInbox_one": "{{count}} more in Inbox",
+      "moreInInbox_other": "{{count}} more in Inbox",
       "dialogLabel": "Needs you",
       "previous": "Previous",
       "next": "Next",

@@ -2,6 +2,52 @@ import type { SessionSummary } from './agent-host'
 import { botDeliveryWaits, isBotDeliveryPendingDecision, type BotDelivery } from './bot-delivery'
 import type { BotRequestSource, BotRequestStatus } from './bots'
 import { canArchiveSession, type ArchivableSession } from './session-archive'
+import type { UserContent } from './thread'
+
+/** Metadata set on a session auto-archived after posting an Inbox summary; cleared on restore. */
+export interface SessionAutoArchived {
+  at: number
+  inboxItemId?: string
+}
+
+const EMPTY_NOT_DONE_RE =
+  /^(?:无|暂无|无遗留|无未完成|没有|没有了|无未做|none|nothing(?:\s+(?:left|remaining|else))?|n\/a|na|nil|[-–—]+)$/i
+
+/**
+ * Normalizes a summary's `not_done` / "没做的" text, treating empty or sentinel phrases such as
+ * "无", "没有", "None", or "N/A" as omitted so the UI never displays "没做的 无".
+ */
+export function normalizeArchiveNotDone(raw: string | null | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw
+    .trim()
+    .replace(/^(?:\*\*|__)(.*)(?:\*\*|__)$/, '$1')
+    .trim()
+  if (!trimmed) return undefined
+  const bare = trimmed.replace(/[.。!！;；]+$/g, '').trim()
+  if (!bare || EMPTY_NOT_DONE_RE.test(bare)) return undefined
+  return trimmed
+}
+
+/** Optional auto-archive summary payload passed when archiving a Bot work session remotely. */
+export interface AutoArchiveSummaryPayload {
+  title: string
+  context: string
+  notDone?: string
+  facts?: Array<{ label: string; value: string; mono?: boolean; url?: string }>
+  link?: { label: string; url: string; subtitle?: string }
+  suggestions?: string[]
+  durationMs?: number
+}
+
+/** Parameters for `sessions.send` / `sessions.prompt` with optional atomic unarchive. */
+export interface SessionSendParams {
+  sessionId: string
+  content: UserContent[]
+  language?: string
+  requestId?: string
+  unarchive?: boolean
+}
 
 /** User settings governing whether agents or Bots may auto-archive finished sessions. */
 export interface AutoArchiveSettings {
