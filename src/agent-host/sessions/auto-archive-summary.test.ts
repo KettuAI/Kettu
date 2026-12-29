@@ -425,6 +425,49 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     expect(fx.promptCalls.some((c) => c.text.includes('Wait, also fix the hero image!'))).toBe(true)
   })
 
+  it('aborts archive when the user answers the summary in the Inbox before the turn ends (#13671)', async () => {
+    const turnGate = deferred<PromptResult>()
+    let turnCount = 0
+    const fx = await createAutoArchiveHarness({
+      onPrompt: async (_acpId, text, target) => {
+        turnCount += 1
+        if (turnCount === 1) return turnGate.promise
+        fx.emitReply(target, `Went on: ${text}`)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+    const created = await fx.sessions.create(
+      { agentId: 'claude-code', projectPath: fx.repoDir },
+      'win-1',
+    )
+    const promptRun = fx.sessions.prompt(
+      created.id,
+      [{ type: 'text', text: 'Do task and archive when done.' }],
+      'win-1',
+    )
+    await flushMicrotasks()
+    const toolRes = await fx.tools.call(
+      { sessionId: created.id, project: fx.repoDir },
+      'archive_session',
+      { summary: SAMPLE_SUMMARY },
+    )
+    const itemId = (toolRes.structuredContent as { inboxItemId: string }).inboxItemId
+
+    const answered = await fx.inboxController.answer(
+      { id: itemId, answer: { text: 'Fix hero image jitter too' } },
+      'win-1',
+    )
+    expect(answered.item.status).toBe('done')
+
+    turnGate.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await promptRun
+    await flushMicrotasks()
+
+    expect(fx.sessions.summary(created.id).archivedAt).toBeNull()
+    expect(fx.promptCalls).toHaveLength(2)
+    expect(fx.promptCalls[1]?.text).toContain('Fix hero image jitter too')
+  })
+
   it('keeps session unarchived and leaves sessionArchived off when archive fails, and avoids duplicates after restart', async () => {
     const dir = await makeTempDir('kettu-auto-archive-restart-')
     const turnGate = deferred<PromptResult>()

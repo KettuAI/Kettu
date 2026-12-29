@@ -15051,7 +15051,8 @@ export class BotManager {
 
     const request = this.findLatestRequestForSession(null, update.sessionId)
     if (!request) return
-    if (update.origin !== undefined && update.origin !== 'bot_work') {
+    // Only a session the user took over has left the Bot: a Routine's run is its own from the start.
+    if (update.origin === 'user') {
       await this.settleDetachedWorkSession(update.sessionId)
       return
     }
