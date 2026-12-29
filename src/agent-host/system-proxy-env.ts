@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { classifyHost } from '@shared/network-host'
 import type { Platform } from '@shared/platform'
-import { bypassEntries } from '@shared/proxy-bypass'
+import { bypassEntries, isBypassRange, parseBypassSubnet } from '@shared/proxy-bypass'
 import { getEnv, type Env } from './find-command'
 import {
   clearOsProxyCache,
@@ -33,8 +33,7 @@ const SECURE_HOSTS = [
 ]
 const PLAIN_HOST = 'http://example.com/'
 
-// IPv6 CIDRs (fc00::/7, fe80::/10) and bracketed IPv6 literals crash standard NO_PROXY parsers
-// such as Python httpx 0.28+; concrete local IPv6 hosts are still added via `localHosts()`.
+// Omit IPv6 CIDRs and bracketed IPv6; they break httpx 0.28+ (`localHosts()` adds concrete hosts).
 const LOCAL_NO_PROXY = [
   '127.0.0.0/8',
   '10.0.0.0/8',
@@ -75,6 +74,7 @@ export function noProxyEntry(entry: string): string | null {
   const plain = entry
     .trim()
     .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    .replace(/\/+$/, '')
     .toLowerCase()
   if (plain === '' || plain === '*' || plain === '<local>' || plain === '<-loopback>') return null
   // `192.168.*` and macOS's `169.254/16` are ranges with their last zeros left out.
@@ -84,11 +84,14 @@ export function noProxyEntry(entry: string): string | null {
     const address = [...parts, '0', '0', '0'].slice(0, 4).join('.')
     return `${address}${short[3] ?? `/${parts.length * 8}`}`
   }
-  // Bare bracketed IPv6 and IPv6 CIDRs break standard NO_PROXY parsers such as Python httpx.
-  if (classifyHost(plain).bracketed) return plain.slice(1, -1)
-  if (/^\[?[0-9a-f:]+:[0-9a-f:.]*\]?\/\d{1,3}$/.test(plain.replace(/^\[(.*)\]$/, '$1'))) return null
   const name = plain.replace(/^\*+/, '')
-  return name === '' || name === '.' || name.includes('*') ? null : name
+  if (name === '' || name === '.' || name.includes('*')) return null
+  // Bracketed IPv6 and IPv6 CIDRs break standard NO_PROXY parsers such as Python httpx.
+  if (isBypassRange(name))
+    return parseBypassSubnet(name)?.address.includes(':') === false ? name : null
+  const host = classifyHost(name)
+  if (host.bracketed) return host.canonicalIp ?? name.slice(1, -1)
+  return /[[\]]/.test(name) ? null : name
 }
 
 const LOCAL_KINDS = new Set(['loopback', 'private-lan', 'link-local', 'cgnat', 'private-hostname'])

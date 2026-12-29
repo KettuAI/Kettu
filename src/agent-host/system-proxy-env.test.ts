@@ -93,15 +93,7 @@ describe.each(PLATFORMS)('the variables of what the host starts, on %s', (platfo
 
   it("keep this computer, the local network and the system's exceptions direct", async () => {
     const env = environment(platform, { NO_PROXY: '.corp.test' }, system, {
-      systemBypass: async () => [
-        '*.lan',
-        '<local>',
-        '100.64.*',
-        '169.254/16',
-        '[::1]',
-        'fe80::/10',
-        'intra.test',
-      ],
+      systemBypass: async () => ['*.lan', '<local>', '100.64.*', '169.254/16', 'intra.test'],
       services: () => [
         'http://192.168.1.20:11434/v1',
         'http://[::1]:8080/mcp',
@@ -285,9 +277,16 @@ it.each([
   ['10.0.0.0/8', '10.0.0.0/8'],
   ['http://Intra.test', 'intra.test'],
   ['[::1]', '::1'],
+  ['*[::1]', '::1'],
+  ['http://[::1]/', '::1'],
+  ['[0:0:0:0:0:0:0:1]', '::1'],
   ['[FD00::1]', 'fd00::1'],
-  ['[::1]:8080', '[::1]:8080'],
+  ['[::1]:8080', null],
   ['fc00::/7', null],
+  ['*fc00::/7', null],
+  ['[fc00::]/7', null],
+  ['[fc00::]/7:8080', null],
+  ['fc00::/7:8080', null],
   ['fe80::/10', null],
   ['<local>', null],
   ['*', null],
