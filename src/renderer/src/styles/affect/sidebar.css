@@ -504,6 +504,22 @@
   .ui-as-chat-row[data-has-tools='3'] {
     --kettu-row-tools-reserve: calc(78px * var(--ui-scale));
   }
+  /* In a narrow session row, leave room for the title beside its badges. Pin and Archive
+     remain in More. Keep an open pin picker anchored and a pending archive spinner visible. */
+  .ui-as-chat-row[data-kettu-slot='session-row'][data-has-badges]:is(
+      [data-has-pin],
+      [data-has-archive]
+    ):not(:has([data-pin-tool][data-hot], [data-archive-pending])) {
+    container: kettu-badged-session / inline-size;
+  }
+  @container kettu-badged-session (width < 20em) {
+    .ui-as-chat-row__tools > :is(.kettu-pin-tool, .ui-as-chat-row__archive) {
+      display: none;
+    }
+    .kettu-row-body {
+      --kettu-row-tools-reserve: calc(26px * var(--ui-scale));
+    }
+  }
   /* Badged rows stay flush right while idle, then reserve the exact tool-bar width via margin-right
      on the clipped row body and collapse the trailing status slot so badges (e.g. AI N + spinner)
      never collide with 1, 2, or 3 hover action buttons even on narrow sidebars. */
