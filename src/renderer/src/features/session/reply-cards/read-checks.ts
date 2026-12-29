@@ -40,11 +40,12 @@ export function readChecks(card: ReplyCard): Check[] {
     const part = PART.exec(partCell ?? '')
     const [got, of] = part ? [Number(part[1]), Number(part[2])] : [0, 0]
     let state = stateOf(said) ?? stateOf(withoutPart(said))
-    if (part && got < of && (state === null || state === 'ok')) state = 'bad'
+    // Only a failure label in the fraction's own state cell makes the numerator a failure count.
+    const countsFailures = partCell === said && state === 'bad'
+    const lost = countsFailures ? Math.min(got, of) : Math.max(0, of - got)
+    if (countsFailures && got === 0 && of > 0) state = 'ok'
+    if (lost > 0 && (state === null || state === 'ok')) state = 'bad'
     state ??= part ? 'ok' : 'wait'
-    // Beside "failed" the first number may be what failed or what passed: failures are the fewer.
-    const saysBad = part !== null && said.includes(part[0]) && stateOf(withoutPart(said)) === 'bad'
-    const lost = !part ? 0 : saysBad ? Math.min(got, of - got) || of - got : of - got
     const took = rest.find((cell) => DURATION.test(cell))
     const alone = part !== null && !rest.some((cell) => cell.includes(part[0]) && cell !== part[0])
     return {
