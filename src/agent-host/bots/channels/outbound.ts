@@ -7,6 +7,7 @@ import { botChannelTrigger, PLUGIN_BOT_CHANNEL_EVENTS } from '@shared/plugin-bot
 import { t } from '../../i18n'
 import type { OutboundFile, OutboundFileRef } from '../../plugin-runtime/outbound-files'
 import type { InstalledBotChannel } from '../../plugins/service'
+import type { LogFn } from '../../storage'
 import type { BotChannelPluginTransport } from './manager'
 
 /** The files to go with a message: those read for it, and how many more cannot go. */
@@ -24,7 +25,10 @@ interface OutgoingEvent {
 type WithFiles<E extends OutgoingEvent> = E & { payload: { files?: OutboundFileRef[] } }
 
 export class ChannelOutbox {
-  constructor(private readonly plugins: BotChannelPluginTransport) {}
+  constructor(
+    private readonly plugins: BotChannelPluginTransport,
+    private readonly log?: LogFn,
+  ) {}
 
   /** Whether the channel's plugin sends the files of a message. */
   takesFiles(item: InstalledBotChannel): boolean {
@@ -55,8 +59,9 @@ export class ChannelOutbox {
       ? this.lend(item, PLUGIN_BOT_CHANNEL_EVENTS.reply, sent, ready)
       : this.ask(item, PLUGIN_BOT_CHANNEL_EVENTS.reply, sent, true).catch((error: unknown) => {
           // A listener still running may yet send it, so it must not be offered again.
-          if (error instanceof PluginRequestError && error.code === 'timeout') return null
-          throw error
+          if (!(error instanceof PluginRequestError) || error.code !== 'timeout') throw error
+          this.log?.('warn', `${item.pluginId} is still sending a reply, which counts as sent`)
+          return null
         }))
     if (reply?.errors[0] !== undefined) throw new Error(reply.errors[0])
   }
@@ -104,17 +109,17 @@ export class ChannelOutbox {
     item: InstalledBotChannel,
     name: string,
     payload: unknown,
-    withFiles = false,
+    longer = false,
   ): Promise<PluginHookReply> {
     const trigger = botChannelTrigger(item.channel.id)
     if (this.plugins.hookReply) {
-      // Uploads take longer than a message, so the plugin has as long as for an action.
+      // Uploads, and replies the owner waits to see sent, have as long as an action.
       return this.plugins.hookReply(
         item.pluginId,
         trigger,
         name,
         payload,
-        withFiles ? 'action' : 'call',
+        longer ? 'action' : 'call',
       )
     }
     return {

@@ -596,7 +596,7 @@ export class BotChannelManager {
 
   constructor(private readonly deps: BotChannelManagerDeps) {
     this.now = deps.now ?? (() => Date.now())
-    this.outbox = new ChannelOutbox(deps.plugins)
+    this.outbox = new ChannelOutbox(deps.plugins, deps.log)
     this.metaFile = path.join(deps.userDataPath, 'state', 'bots-channels.json')
     this.places = new ChannelPlaces(deps.lists ?? NO_CHANNEL_LISTS, parseGroup, parseDmPeer)
   }

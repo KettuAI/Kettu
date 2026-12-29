@@ -821,6 +821,47 @@ describe('botChannel.send QuickJS hook contract (#7500)', () => {
   })
 })
 
+describe('botChannel.reply listeners (#12949)', () => {
+  const hook = (manager: PluginManager, name = 'botChannel.reply') =>
+    manager.hook('chat', name, { payload: { body: 'Ready' } }, 'call')
+
+  it('passes back nothing a reply listener returns, so it cannot fail a send', async () => {
+    const { manager, wake } = setup()
+    await wake(
+      'chat',
+      `const loop = {}
+      loop.self = loop
+      for (const name of ['botChannel.reply', 'botChannel.send']) {
+        kettu.on(name, () => loop)
+      }
+      kettu.on('botChannel.reply', async () => 1n)
+      kettu.on('botChannel.reply', () => 'x'.repeat(2 * 1024 * 1024))`,
+    )
+    await expect(hook(manager)).resolves.toEqual({ answers: [], errors: [] })
+    // Where the answer is read, one that cannot be passed still fails.
+    expect(await code(hook(manager, 'botChannel.send'))).toBe('failed')
+  })
+
+  it('keeps a failure beside a listener that never settles', async () => {
+    const { manager, wake } = setup({}, { answerMs: 50 })
+    await wake(
+      'chat',
+      `for (const name of ['botChannel.reply', 'botChannel.send']) {
+        kettu.on(name, () => new Promise(() => {}))
+        kettu.on(name, async () => { throw new Error('refused') })
+      }`,
+    )
+    await expect(hook(manager)).resolves.toEqual({ answers: [], errors: ['Error: refused'] })
+    expect(await code(hook(manager, 'botChannel.send'))).toBe('timeout')
+  })
+
+  it('times out when no listener has failed', async () => {
+    const { manager, wake } = setup({}, { answerMs: 50 })
+    await wake('chat', `kettu.on('botChannel.reply', () => new Promise(() => {}))`)
+    expect(await code(hook(manager))).toBe('timeout')
+  })
+})
+
 describe('load failure backoff', () => {
   it('backs off repeated load errors from 5s up to 60s without disabling, and clears on enable, deactivate, or script change', async () => {
     let source = `throw new Error('boom at load')`
