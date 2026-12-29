@@ -1517,13 +1517,15 @@ describe('a client that is checking (#13794)', () => {
       command: null,
       ended: 'updated',
     }
+    const host = { hostId: 'remote', hostName: 'Remote', platform: 'linux' as const }
     const harnesses = deriveFleetHarnessSummary({
-      hosts: [],
+      hosts: [{ ...host, isSelf: false, online: true, statuses: [] }],
       waiting: [],
       queued: [],
       installing: [],
       batch: [program],
     })
+    expect(harnesses.counts.updated).toBe(1)
     const combined = (summary: ReturnType<typeof summarize>) =>
       deriveFleetCombinedView(summary, harnesses, { dismissedKey: null, batchActive: true })
     expect(combined(summarize([updated])).overallPhase).toBe('done')
