@@ -60,6 +60,8 @@ export interface BotRoutineRunsHost {
   persistRequests(): Promise<void>
   scheduleDrainForBots(botIds: Iterable<string>): void
   syncMainDispatchCard(bot: Bot, request: BotRequest): void
+  readonly readingWorkReply: ReadonlySet<string>
+  scheduleMainReport(bot: Bot, request: BotRequest): void
   hasOpenOutgoingHandoff(request: BotRequest): boolean
 }
 
@@ -590,6 +592,7 @@ export class BotRoutineRuns {
     let preserveFailed = false
     if (req) {
       const prevStatus = req.status
+      const readingReply = prevStatus === 'delivered' && this.host.readingWorkReply.has(req.id)
       preserveFailed =
         run.status === 'succeeded' &&
         (req.status === 'failed' || req.status === 'expired' || req.status === 'approval_timeout')
@@ -621,6 +624,14 @@ export class BotRoutineRuns {
         await this.host.setBotUnread(latestBot.id, true, { emit: false })
       }
       await this.host.emitBotChanged(this.host.bots.get(bot.id) ?? bot)
+      // Cancellation sends no report. A reply still being read is dropped on the status change.
+      if (
+        run.status === 'timed_out' &&
+        !routine.deliverTo &&
+        (readingReply || prevStatus === 'cancelled' || !BOT_TERMINAL_STATUSES.has(prevStatus))
+      ) {
+        this.host.scheduleMainReport(bot, req)
+      }
       if (holdsBotSlot({ status: prevStatus }) && !holdsBotSlot(req)) {
         const drainIds = new Set([bot.id])
         for (const other of this.host.requests.values()) {

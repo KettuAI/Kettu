@@ -1254,6 +1254,8 @@ export class BotManager {
       persistRequests: () => this.persistRequests(),
       scheduleDrainForBots: (botIds) => this.scheduleDrainForBots(botIds),
       syncMainDispatchCard: (bot, request) => this.syncMainDispatchCard(bot, request),
+      readingWorkReply: this.readingWorkReply,
+      scheduleMainReport: (bot, request) => this.scheduleMainReport(bot, request),
       hasOpenOutgoingHandoff: (request) => this.hasOpenOutgoingHandoff(request),
     })
   }

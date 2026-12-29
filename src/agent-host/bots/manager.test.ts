@@ -3087,6 +3087,41 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
     await new Promise((resolve) => setTimeout(resolve, ms))
   }
 
+  it.each([
+    ['always', 'timed_out', 1, 'cancelled'],
+    ['on_error', 'timed_out', 1, 'cancelled'],
+    ['on_error', 'timed_out', 1, 'end_turn'],
+    ['never', 'timed_out', 0, 'cancelled'],
+    ['always', 'cancelled', 0, 'cancelled'],
+    ['always', 'succeeded', 1, 'end_turn'],
+  ] as const)('%s: %s sends %i reports after %s', async (policy, status, count, lastTurnReason) => {
+    const manager = h.makeManager()
+    const bot = await manager.create({ name: 'Timer', handle: 'timer', agentId: 'claude-code' })
+    const main = await manager.ensureMainSession(bot.id)
+    const routine = makeRoutineStub('r-000000000050', 'Daily', policy)
+    const sessionId = 'daily-session'
+    const run = { ...makeRunStub('run-daily', routine.id), sessionId }
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine,
+      run,
+      sessionId,
+      projectPath: routine.projectPath!,
+      agentId: routine.agentId,
+      scope: routine.scope,
+    })
+    const turn = { sessionId, origin: 'routine', lastTurnEndedAt: Date.now(), lastTurnReason }
+    const update = manager.onLocalSessionUpdate({ ...turn, status: 'ready', permissionCount: 0 })
+    if (lastTurnReason === 'cancelled') await update
+    if (status === 'succeeded') await vi.waitFor(() => expect(h.sentMessages).toHaveLength(1))
+    await manager.notifyRoutineRunEnded(bot.id, routine, { ...run, status, endedAt: Date.now() })
+    await update
+    if (count) await vi.waitFor(() => expect(h.sentMessages).toHaveLength(1))
+    await waitForDebounce()
+    expect(h.sentMessages.map((m) => m.sessionId)).toEqual(count ? [main] : [])
+    if (count && status === 'timed_out') expect(h.sentMessages[0]!.text).toContain('timed_out')
+  })
+
   it('filters routine completion reports for always, on_error (success vs failure/expiry), and never while preserving run records', async () => {
     let clock = 1_700_000_000_000
     const livePolicies = new Map<string, RoutineReportPolicy>()
