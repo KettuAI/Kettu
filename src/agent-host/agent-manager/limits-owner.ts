@@ -122,7 +122,9 @@ export async function readForCurrentAccount(
  * its process until it ends, and that process goes on reporting the old account's limits.
  */
 export function runsOnOldAccount(slot: Slot): boolean {
-  if (slot.def.id === 'antigravity') return slot.accountEpoch !== slot.runEpoch
+  if (slot.def.id === 'antigravity' || slot.def.id === 'claude-code') {
+    return slot.accountEpoch !== slot.runEpoch
+  }
   if (slot.def.id === 'codex') {
     return slot.codexRestartPending && slot.accountEpoch !== slot.runEpoch
   }
