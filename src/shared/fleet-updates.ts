@@ -275,6 +275,8 @@ export interface FleetNodeInput {
   inBatch: boolean
   /** True when the user explicitly skipped this host during the current batch. */
   batchSkipped: boolean
+  /** True while this client is starting an update of this host: its check, then its download. */
+  updating?: boolean
   now: number
 }
 
@@ -313,6 +315,8 @@ export interface FleetNodeSnapshot {
   inPrimaryList: boolean
   /** True when this host is actively participating in a batch initiated from this client. */
   inBatch?: boolean
+  /** True while this client is starting an update of this host: its check, then its download. */
+  updating?: boolean
   updatedFrom: string | null
 }
 
@@ -666,13 +670,26 @@ export function blocksLocalRestart(phase: FleetNodePhase, restartTimedOut = fals
   return phase === 'downloading' || phase === 'awaiting_confirmation' || phase === 'awaiting_host'
 }
 
+/** Whether an update started on this node has not reached its download yet. */
+function isStartingFleetUpdate(node: FleetNodeSnapshot): boolean {
+  return node.updating === true && (node.phase === 'checking' || node.phase === 'available')
+}
+
+/** Whether nothing is left to update. A check on its own does not reopen a finished update. */
+export function allFleetClientsUpdated(nodes: readonly FleetNodeSnapshot[]): boolean {
+  return nodes.every(
+    (node) => node.phase === 'updated' || (node.phase === 'checking' && !node.updating),
+  )
+}
+
 /**
  * Whether a primary Kettu client node is actively participating in an update (or in the current
  * fleet batch), rather than merely advertising an unstarted update (`available` or non-batch
  * `ready`). Used so untouched clients do not dilute progress or inflate counts during a single
- * harness retry or targeted update.
+ * harness retry or targeted update. A check that is no step of an update never counts.
  */
 export function isTrackedFleetClientNode(node: FleetNodeSnapshot): boolean {
+  if (isStartingFleetUpdate(node)) return true
   if (node.phase === 'checking') return false
   if (node.inBatch) return true
   switch (node.phase) {
@@ -800,6 +817,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     skipReason: null,
     manualCommand: null,
     inBatch,
+    updating: input.updating,
     updatedFrom: completedFromVersion,
   }
 
@@ -1243,7 +1261,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         channel,
         phase: 'checking',
         canTrigger: false,
-        inPrimaryList: inBatch,
+        inPrimaryList: inBatch || input.updating === true,
       }
     case 'moving':
       return {
@@ -1576,7 +1594,7 @@ export function deriveFleetSummary(
 
   const triggerable = primaryNodes.filter((n) => n.canTrigger).length
   const active = primaryNodes.filter(
-    (n) => n.phase === 'downloading' || n.phase === 'restarting',
+    (n) => n.phase === 'downloading' || n.phase === 'restarting' || isStartingFleetUpdate(n),
   ).length
   const updated = primaryNodes.filter((n) => n.phase === 'updated').length
   const waitingIdle = primaryNodes.filter((n) => n.phase === 'waiting_idle').length
@@ -1618,7 +1636,7 @@ export function deriveFleetSummary(
     overallPhase = 'running'
   } else if (remotePendingRestartInBatch) {
     overallPhase = 'attention'
-  } else if (primaryNodes.length > 0 && updated === primaryNodes.length) {
+  } else if (updated > 0 && allFleetClientsUpdated(primaryNodes)) {
     overallPhase = 'done'
   } else if (triggerable > 0) {
     overallPhase = 'available'

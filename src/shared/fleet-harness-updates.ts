@@ -7,6 +7,7 @@ import { browserExtensionDismissId } from './browser-extension-updates'
 import type { Platform } from './platform'
 import { harnessOf, isDefaultAgent, type AgentId, type HarnessId } from './thread'
 import {
+  allFleetClientsUpdated,
   fleetClientProgressWeight,
   isActionableManualSkipReason,
   isTrackedFleetClientNode,
@@ -898,8 +899,7 @@ export function deriveFleetCombinedView(
     trackedHarnesses.length > 0 &&
     trackedHarnesses.every((item) => item.phase === 'updated') &&
     totalTriggerable === 0
-  const allClientsDone =
-    clients.primaryNodes.length > 0 && clients.counts.updated === clients.primaryNodes.length
+  const allClientsDone = allFleetClientsUpdated(clients.primaryNodes)
 
   let overallPhase: FleetOverallPhase = 'idle'
   if (clients.overallPhase === 'checking') {
@@ -911,7 +911,7 @@ export function deriveFleetCombinedView(
   } else if (totalActive > 0 || totalWaiting > 0 || clients.overallPhase === 'running') {
     overallPhase = 'running'
   } else if (
-    (allClientsDone || clients.primaryNodes.length === 0) &&
+    allClientsDone &&
     (allHarnessesDone || trackedHarnesses.length === 0) &&
     totalUpdated > 0
   ) {
