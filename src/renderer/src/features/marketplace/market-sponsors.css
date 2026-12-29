@@ -15,12 +15,12 @@
   border: 0;
   border-radius: 14px;
   overflow: hidden;
-  background: var(--brand-mkt-sp-bg);
-  color: var(--brand-mkt-sp-ink);
+  background: var(--brand-mkt-bg);
+  color: var(--brand-mkt-ink);
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: inset 0 0 0 1px var(--brand-mkt-sp-ring);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-mkt-accent) 14%, transparent);
   transition:
     box-shadow 180ms ease,
     transform 180ms ease;
@@ -28,12 +28,12 @@
 
 .mkt-sp-banner:hover {
   box-shadow:
-    inset 0 0 0 1px var(--brand-mkt-sp-ring-hover),
-    var(--brand-mkt-sp-hover-shadow);
+    inset 0 0 0 1px color-mix(in srgb, var(--brand-mkt-accent) 30%, transparent),
+    0 6px 20px -12px color-mix(in srgb, var(--brand-mkt-accent) 30%, transparent);
 }
 
 .mkt-sp-banner:focus-visible {
-  outline: 2px solid var(--focus, var(--brand-mkt-sp-accent));
+  outline: 2px solid var(--focus, var(--brand-mkt-accent));
   outline-offset: 2px;
 }
 
@@ -61,8 +61,8 @@
   flex: none;
   padding: 0 5px;
   border-radius: 4px;
-  background: var(--brand-mkt-sp-ad-bg);
-  color: var(--brand-mkt-sp-ad-ink);
+  background: color-mix(in srgb, var(--brand-mkt-ink) 7%, transparent);
+  color: var(--brand-mkt-sub);
   font-size: 10.5px;
   font-weight: 500;
   line-height: 16px;
@@ -78,7 +78,7 @@
 }
 
 .mkt-sp-banner__title {
-  color: var(--brand-mkt-sp-ink);
+  color: var(--brand-mkt-ink);
   font-size: 12.8px;
   font-weight: 640;
   line-height: 18px;
@@ -86,12 +86,12 @@
 }
 
 .mkt-sp-banner__models {
-  color: var(--brand-mkt-sp-models);
+  color: var(--brand-mkt-accent);
   font-weight: 650;
 }
 
 .mkt-sp-banner__sep {
-  color: var(--brand-mkt-sp-sep);
+  color: color-mix(in srgb, var(--brand-mkt-ink) 28%, transparent);
   font-weight: 500;
 }
 
@@ -99,7 +99,7 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  color: var(--brand-mkt-sp-sub);
+  color: var(--brand-mkt-sub);
   font-size: 11px;
   line-height: 16px;
 }
@@ -117,7 +117,7 @@
   gap: 10px;
   margin-left: 12px;
   padding-left: 12px;
-  border-left: 1px solid var(--brand-mkt-sp-divider);
+  border-left: 1px solid color-mix(in srgb, var(--brand-mkt-ink) 11%, transparent);
 }
 
 .mkt-sp-banner__offer {
@@ -128,7 +128,7 @@
 }
 
 .mkt-sp-banner__offer span {
-  color: var(--brand-mkt-sp-sub);
+  color: var(--brand-mkt-sub);
   font-size: 10.2px;
   font-weight: 500;
   line-height: 13.5px;
@@ -136,7 +136,7 @@
 }
 
 .mkt-sp-banner__offer b {
-  color: var(--brand-mkt-sp-ink);
+  color: var(--brand-mkt-ink);
   font-size: 21px;
   font-weight: 680;
   line-height: 1;
@@ -146,16 +146,16 @@
 
 .mkt-sp-banner__offer--ds {
   padding-right: 10px;
-  border-right: 1px solid var(--brand-mkt-sp-divider);
+  border-right: 1px solid color-mix(in srgb, var(--brand-mkt-ink) 11%, transparent);
 }
 
 .mkt-sp-banner__offer--ds span {
-  color: var(--brand-mkt-sp-ds-label);
+  color: var(--brand-mkt-accent);
 }
 
 .mkt-sp-banner__offer--ds b {
   font-size: 19.5px;
-  background: var(--brand-mkt-sp-ds-grad);
+  background: linear-gradient(120deg, var(--brand-mkt-accent), var(--brand-mkt-green));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -167,8 +167,8 @@
   align-self: stretch;
   margin: 0 -12px 0 10px;
   background: url('../../assets/providers/modelgo-chain.webp') left center / 610px 76px no-repeat;
-  -webkit-mask-image: linear-gradient(90deg, transparent 0, var(--brand-mkt-sp-mask) 28px);
-  mask-image: linear-gradient(90deg, transparent 0, var(--brand-mkt-sp-mask) 28px);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, var(--scrim) 28px);
+  mask-image: linear-gradient(90deg, transparent 0, var(--scrim) 28px);
 }
 
 .mkt-sp-banner__go {
@@ -183,11 +183,13 @@
   height: 31px;
   padding: 0 11px 0 13px;
   border-radius: 16px;
-  background: var(--brand-mkt-sp-go-bg);
-  color: var(--brand-mkt-sp-go-ink);
+  background: var(--brand-aurora-ink);
+  color: var(--brand-mkt-go-ink);
   font-size: 12px;
   font-weight: 640;
-  box-shadow: var(--brand-mkt-sp-go-shadow);
+  box-shadow:
+    0 1px 2px rgb(from var(--scrim) r g b / 18%),
+    0 6px 16px -4px rgb(from var(--scrim) r g b / 28%);
 }
 
 .mkt-sp-banner__go svg {
@@ -198,7 +200,7 @@
   transform: translateX(2px);
 }
 
-/* Dark theme asset swaps (colors switch via tokens.css). */
+/* Dark theme asset swaps (colors switch via light-dark tokens in tokens.css). */
 [data-theme='dark'] .mkt-sp-banner__logo--light {
   display: none;
 }
@@ -211,8 +213,8 @@
   background-image: url('../../assets/providers/modelgo-chain-dark.webp');
   background-size: 515px 76px;
   background-position: right center;
-  -webkit-mask-image: linear-gradient(90deg, transparent 0, var(--brand-mkt-sp-mask) 44px);
-  mask-image: linear-gradient(90deg, transparent 0, var(--brand-mkt-sp-mask) 44px);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, var(--scrim) 44px);
+  mask-image: linear-gradient(90deg, transparent 0, var(--scrim) 44px);
 }
 
 /* Partner cards row */
@@ -239,7 +241,7 @@
   padding: 0;
   border: 0;
   background: none;
-  color: var(--brand-mkt-sp-accent);
+  color: var(--brand-mkt-accent);
   font-size: calc(12.5px * var(--ui-scale, 1));
   font-weight: 560;
   cursor: pointer;
@@ -279,8 +281,8 @@
 .mkt-sp-card:hover {
   background: var(--bg-subtle);
   box-shadow:
-    inset 0 0 0 1px var(--brand-mkt-sp-card-ring-hover),
-    var(--brand-mkt-sp-card-shadow-hover);
+    inset 0 0 0 1px color-mix(in srgb, var(--brand-mkt-accent) 28%, transparent),
+    0 6px 18px -12px rgb(from var(--scrim) r g b / 22%);
   transform: translateY(-1px);
 }
 
@@ -290,7 +292,7 @@
   width: 36px;
   height: 36px;
   border-radius: 9px;
-  box-shadow: var(--brand-mkt-sp-ic-shadow);
+  box-shadow: 0 0 0 0.5px var(--border-default);
 }
 
 .mkt-sp-card__body {
@@ -322,8 +324,8 @@
   margin-left: auto;
   padding: 2px 6px;
   border-radius: 6px;
-  background: var(--brand-mkt-sp-badge-bg);
-  color: var(--brand-mkt-sp-badge-ink);
+  background: color-mix(in srgb, var(--brand-mkt-accent) 12%, transparent);
+  color: var(--brand-mkt-accent);
   font-size: 10.8px;
   font-weight: 620;
   line-height: 1.35;
@@ -353,7 +355,7 @@
   flex: none;
   align-items: center;
   gap: 1px;
-  color: var(--brand-mkt-sp-accent);
+  color: var(--brand-mkt-accent);
   font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
@@ -366,9 +368,9 @@
   width: 100%;
   height: 62px;
   padding: 0 12px;
-  border: 1px dashed var(--brand-mkt-sp-empty-border);
+  border: 1px dashed var(--border-default);
   border-radius: 12px;
-  background: var(--brand-mkt-sp-empty-bg);
+  background: color-mix(in srgb, var(--bg-subtle) 45%, transparent);
   color: var(--text-secondary);
   text-align: left;
   cursor: pointer;
@@ -379,8 +381,8 @@
 }
 
 .mkt-sp-empty:hover {
-  border-color: var(--brand-mkt-sp-empty-border-hover);
-  background: var(--brand-mkt-sp-empty-bg-hover);
+  border-color: color-mix(in srgb, var(--brand-mkt-accent) 40%, transparent);
+  background: color-mix(in srgb, var(--brand-mkt-accent) 6%, transparent);
 }
 
 .mkt-sp-empty__ic {
@@ -390,7 +392,7 @@
   width: 34px;
   height: 34px;
   border-radius: 9px;
-  background: var(--brand-mkt-sp-empty-ic-bg);
+  background: var(--bg-subtle);
   color: var(--text-secondary);
 }
 
@@ -427,7 +429,7 @@
 
 .mkt-sp-empty:hover .mkt-sp-empty__go {
   opacity: 0.9;
-  color: var(--brand-mkt-sp-accent);
+  color: var(--brand-mkt-accent);
 }
 
 /* Container-responsive tightening so narrow desktop windows never clip or overlap. */
