@@ -168,6 +168,19 @@
       "created_at": "2026-12-29T14:56:03.369Z",
       "commentId": 8189540376,
       "commentUrl": "https://github.com/KettuAI/Kettu/pull/13988#issuecomment-8189540376"
+    },
+    {
+      "name": "Sakuranda",
+      "id": 75088255,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 13994,
+      "prHeadSha": "acb3c9f03eae3268b557482f50d15ec4b77e221a",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2026-12-29T15:35:35.455Z",
+      "commentId": 8190697517,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/13994#issuecomment-8190697517"
     }
   ]
 }
