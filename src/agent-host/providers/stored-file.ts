@@ -160,14 +160,19 @@ function sanitizeStoredModels(
       healed = true
       continue
     }
-    const model = entry as unknown as ProviderModel
+    let model = entry as unknown as ProviderModel
     if (entry.price !== null && entry.price !== undefined) {
       const checked = sanitizeStoredPrice(entry.price, fallbackCurrency)
       if (checked.healed) {
         healed = true
-        models.push({ ...model, price: checked.price })
-        continue
+        model = { ...model, price: checked.price }
       }
+    }
+    if (model.source === 'custom' && (model.missingUpstream || model.missingSince !== undefined)) {
+      healed = true
+      model = { ...model }
+      delete model.missingUpstream
+      delete model.missingSince
     }
     models.push(model)
   }

@@ -57,6 +57,7 @@ import {
 import { recentFillIds, resolveModelPickerFillList } from '@shared/model-picker-fill'
 import {
   defaultProviderModelId,
+  isModelMissingUpstream,
   providerModelsCleared,
   type ModelProvider,
   type ProviderProtocol,
@@ -1557,7 +1558,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         const displayName = resolveProviderModelName(entry.id, entry.name, shownLists.all)
         const rating = isRouterAuto ? null : modelRating({ value: entry.id, name: displayName })
         const ctx = providerModelEnds(entry, shownHarnessId) || null
-        const gone = !trouble && entry.missingUpstream === true
+        const gone = !trouble && isModelMissingUpstream(entry)
         const reason = trouble?.label ?? (gone ? tSettings('providers.models.gone') : null)
         const caption = isDown
           ? entry.id
