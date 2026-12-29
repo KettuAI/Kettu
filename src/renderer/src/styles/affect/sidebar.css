@@ -496,28 +496,40 @@
   /* Trailing tool-bar reservation inside the 6 px row padding: 1 tool (28 px) -> 26 px,
      2 tools (54 px) -> 52 px, 3 tools (80 px) -> 78 px, leaving 4 px clearance before More. */
   .ui-as-chat-row[data-has-tools] {
-    --kettu-row-tools-reserve: calc(52px * var(--ui-scale));
+    --kettu-tool-count: 2;
+    --kettu-row-tools-reserve: calc(26px * var(--ui-scale) * var(--kettu-tool-count));
   }
   .ui-as-chat-row[data-has-tools='1'] {
-    --kettu-row-tools-reserve: calc(26px * var(--ui-scale));
+    --kettu-tool-count: 1;
   }
   .ui-as-chat-row[data-has-tools='3'] {
-    --kettu-row-tools-reserve: calc(78px * var(--ui-scale));
+    --kettu-tool-count: 3;
   }
-  /* In a narrow session row, leave room for the title beside its badges. Pin and Archive
-     remain in More. Keep an open pin picker anchored and a pending archive spinner visible. */
-  .ui-as-chat-row[data-kettu-slot='session-row'][data-has-badges]:is(
-      [data-has-pin],
-      [data-has-archive]
-    ):not(:has([data-pin-tool][data-hot], [data-archive-pending])) {
-    container: kettu-badged-session / inline-size;
+  /* Match the tools' 2px gap between adjacent badges and before More. The row's 6px
+     padding minus the tools' 4px inset leaves that gap when we reserve the toolbar width. */
+  .ui-as-chat-row[data-kettu-slot='session-row'][data-has-badges] {
+    .kettu-row-body > [data-kettu-slot='row-badge'] + [data-kettu-slot='row-badge'] {
+      margin-left: calc(2px - 2 * var(--spacing));
+    }
+    .kettu-row-body {
+      --kettu-row-tools-reserve: calc(
+        (24px * var(--ui-scale) + 2px) * var(--kettu-tool-count) - 2px
+      );
+    }
+    /* Pin and Archive stay in More on narrow rows. Keep an open pin picker anchored
+       and a pending archive spinner visible if the sidebar is resized. */
+    &:is([data-has-pin], [data-has-archive]):not(
+        :has([data-pin-tool][data-hot], [data-archive-pending])
+      ) {
+      container: kettu-badged-session / inline-size;
+    }
   }
   @container kettu-badged-session (width < 20em) {
     .ui-as-chat-row__tools > :is(.kettu-pin-tool, .ui-as-chat-row__archive) {
       display: none;
     }
     .kettu-row-body {
-      --kettu-row-tools-reserve: calc(26px * var(--ui-scale));
+      --kettu-tool-count: 1;
     }
   }
   /* Badged rows stay flush right while idle, then reserve the exact tool-bar width via margin-right
