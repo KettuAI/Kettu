@@ -105,7 +105,7 @@ export function Ask({ card }: { card: ReplyCard }) {
         {!card.done &&
           Array.from({ length: Math.max(0, 3 - questions.length) }, (_, i) => (
             <fieldset key={`wait-${i}`}>
-              <WaitRows count={1} height={58} />
+              <WaitRows count={1} height={53} />
             </fieldset>
           ))}
       </div>
