@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react'
-import { BubbleChatQuestionIcon } from '@hugeicons/core-free-icons'
+import { Chatting01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SidePassage } from '@shared/side-sessions'
 import { followColumn } from '@renderer/features/session/follow-column'
@@ -98,7 +98,7 @@ export function SideMarks({ sessionId }: { sessionId: string }) {
           title={mark.name}
           onClick={() => pickSide(sessionId, mark.sideId)}
         >
-          <Glyph icon={BubbleChatQuestionIcon} size={11} />
+          <Glyph icon={Chatting01Icon} size={11} />
         </button>
       ))}
     </div>

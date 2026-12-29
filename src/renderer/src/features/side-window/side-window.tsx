@@ -68,14 +68,8 @@ import {
 } from './side-actions'
 import { SideChatContext } from './side-context'
 import type { FloatPlacement } from './side-layout'
-import {
-  SideBlank,
-  SideCannotAsk,
-  SideMark,
-  SideMoreMenu,
-  useSideArrival,
-  useSidePaneContext,
-} from './side-parts'
+import { SideBlank, SideCannotAsk, SideMark, SideMoreMenu } from './side-parts'
+import { useSideArrival, useSidePaneContext } from './use-side-pane'
 import { EDGES, useSideFrame } from './use-side-frame'
 import { useAskedSides } from './use-sides'
 import './side-window.css'
@@ -428,7 +422,7 @@ function BackHead({
       {side && (
         <Tool
           icon={SidebarRightIcon}
-          label={t('side.toPanel')}
+          label={t('side.dockToPanel')}
           onClick={() => dockSideToPanel(sessionId, side.id)}
         />
       )}
@@ -489,20 +483,14 @@ function SideHead({
       ) : (
         <>
           {asked || sides.length > 0 || old ? (
-            <SideList
-              sessionId={sessionId}
-              itemKey={itemKey}
-              side={side}
-              sides={sides}
-              old={old}
-            />
+            <SideList sessionId={sessionId} itemKey={itemKey} side={side} sides={sides} old={old} />
           ) : (
             <span className="ks-side__name">{t('side.new')}</span>
           )}
           {canAsk && !isNarrow && (
             <Tool
               icon={PlusSignIcon}
-              label={atMaxFloats ? t('side.maxFloats') : t('side.newFloat')}
+              label={atMaxFloats ? t('side.maxFloats') : t('side.addFloat')}
               unavailable={atMaxFloats}
               onClick={() => openNewSide(sessionId, { home: 'float' })}
             />
@@ -543,7 +531,7 @@ function SideHead({
       {side && !isNarrow && (
         <Tool
           icon={SidebarRightIcon}
-          label={t('side.toPanel')}
+          label={t('side.dockToPanel')}
           onClick={() => dockSideToPanel(sessionId, side.id)}
         />
       )}
@@ -600,9 +588,9 @@ function SideList({
             : isRunning
               ? t('side.replying')
               : inFloat
-                ? t('side.inFloat')
+                ? t('side.homeFloat')
                 : inPanel
-                  ? t('side.inPanel')
+                  ? t('side.homePanel')
                   : daysBefore(one.updatedAt) === 1
                     ? t('common:time.yesterdayTitle')
                     : resetDay(one.updatedAt)

@@ -30,8 +30,7 @@ import {
   resolveNewSessionDraftAgent,
   shouldClearNewSessionDraftOnCreate,
 } from '@shared/new-session-draft'
-import { PLUGIN_ID } from '@shared/plugins'
-import { PLUGIN_VIEW_ID, type PluginViewParams } from '@shared/plugin-views'
+import type { PluginViewParams } from '@shared/plugin-views'
 import {
   isProjectSortMode,
   readProjectSortMode,
@@ -4247,7 +4246,8 @@ export function toggleSidePane(
     }
     const boardPatch = dockedBoard ? boardManualChange(s, panel, next) : {}
     if (shown) return { ...closedPanel(s, panel), ...boardPatch }
-    const replaceBlank = s.sidePane[panel] === 'surfaces' && pane !== 'surfaces' && !options?.keepNewTab
+    const replaceBlank =
+      s.sidePane[panel] === 'surfaces' && pane !== 'surfaces' && !options?.keepNewTab
     if (replaceBlank) consumedNewTab = true
     const sideOrder = replaceBlank
       ? withNewTabReplaced(s.sideOrder, panel, isSingleTab(pane) ? `${pane}:` : undefined)
@@ -4305,9 +4305,7 @@ export function openSingleTab(
     if (replaceBlank) consumedNewTab = true
     const order = s.sideOrder[panel] ?? []
     const after =
-      !alreadyOpen && !replaceBlank && fromPanel
-        ? order.indexOf(selectedKeys.get(panel) ?? '')
-        : -1
+      !alreadyOpen && !replaceBlank && fromPanel ? order.indexOf(selectedKeys.get(panel) ?? '') : -1
     const dockedBoard =
       tab === 'board' && !isBoardFloatingNow(s, panel) && !isBotBoardPanel(s, panel)
     const sidePane = withPane(s.sidePane, panel, tab)
@@ -4487,9 +4485,7 @@ export function openDoc(
     if (at >= 0) {
       replaced = docs[at]!
       const from = docKey(replaced)
-      const baseOrder = replaceBlank
-        ? (withNewTabReplaced(s.sideOrder, panel)[panel] ?? [])
-        : order
+      const baseOrder = replaceBlank ? (withNewTabReplaced(s.sideOrder, panel)[panel] ?? []) : order
       return {
         ...shown,
         sideDocs: withDocs(s.sideDocs, panel, docs.with(at, added)),
@@ -4522,11 +4518,7 @@ export function openDoc(
 }
 
 /** Shows one of the panel's file, diff, artifact, plugin or side chat tabs. */
-export function selectDoc(
-  panel: string,
-  key: string,
-  options?: { keepNewTab?: boolean },
-): void {
+export function selectDoc(panel: string, key: string, options?: { keepNewTab?: boolean }): void {
   let consumedNewTab = false
   useViewStore.setState((s) => {
     const tab = s.sideDocs[panel]?.find((other) => docKey(other) === key)

@@ -356,7 +356,9 @@ export const ReplyFooter = memo(
         <div className={cn('ks-reply-foot', animation)} data-shown={shown ? '' : undefined}>
           <div className="ks-reply-foot__actions">
             {sideChat && (
-              <BringBack onClick={() => bringBack(sessionId, replyText(), 'answer', sideChat.place)} />
+              <BringBack
+                onClick={() => bringBack(sessionId, replyText(), 'answer', sideChat.place)}
+              />
             )}
             <MessageActions
               quiet={false}

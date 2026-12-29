@@ -487,30 +487,3 @@ button.ks-side__name:is(:hover, [aria-expanded='true']),
   color: var(--text-primary);
   white-space: nowrap;
 }
-.ks-side-seg {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border-radius: calc(var(--radius) * 4 / 3);
-  background: var(--segment-track);
-}
-.ks-side-seg > button {
-  height: calc(23px * var(--ui-scale));
-  padding: 0 9px;
-  border-radius: var(--radius);
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-  white-space: nowrap;
-  transition:
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-.ks-side-seg > button:hover:not([data-active]) {
-  color: var(--text-primary);
-}
-.ks-side-seg > button[data-active] {
-  background: var(--segment-thumb);
-  box-shadow: var(--segment-thumb-shadow);
-  color: var(--text-primary);
-  font-weight: var(--weight-medium);
-}

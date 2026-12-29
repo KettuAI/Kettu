@@ -134,12 +134,7 @@ import { useSwarmModel, type SwarmModelLabel } from '@renderer/features/swarm/us
 import { SwarmWorkerModelControl } from '@renderer/features/swarm/swarm-worker-bar'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { Glyph } from '@renderer/features/shell/glyph'
-import {
-  canAddFloat,
-  notifyMaxFloats,
-  openNewSide,
-} from '@renderer/features/side-window/side-actions'
-import { useSidesStore } from '@renderer/stores/sides'
+import { canOpenNewSide, openNewSide } from '@renderer/features/side-window/side-actions'
 import { SideError, SideModelSlot } from '@renderer/features/side-window/side-composer'
 import { useSideComposer } from '@renderer/features/side-window/use-side-composer'
 import { ComposerTray } from '../composer-tray'
@@ -1332,10 +1327,7 @@ function ComposerInner({
       setError(t('attachments.sideNoAttachments', { command: `/${parsed.command}` }))
       return true
     }
-    if (useSidesStore.getState().defaultHome === 'float' && !canAddFloat(sessionId)) {
-      notifyMaxFloats()
-      return true
-    }
+    if (!canOpenNewSide(sessionId)) return true
     const taken = box.take()
     const expanded = expandSideChatQuestion(
       taken.prompt,

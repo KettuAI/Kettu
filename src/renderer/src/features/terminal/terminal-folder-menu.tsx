@@ -168,9 +168,7 @@ export function TerminalFolderRow({
   if (options.length === 0) return null
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        render={<button type="button" role="menuitem" className={ROW_ON} />}
-      >
+      <DropdownMenuTrigger render={<button type="button" role="menuitem" className={ROW_ON} />}>
         <span className="grid shrink-0 text-(--icon-default)">
           <PaneIcon icon={Folder01Icon} size={16} />
         </span>

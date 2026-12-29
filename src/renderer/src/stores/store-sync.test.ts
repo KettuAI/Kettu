@@ -32414,6 +32414,41 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(state.sideFile).toEqual({ ok: 'file:a.ts' })
     })
 
+    it('restores valid side chat tabs, drops blank-tab order keys, and tolerates legacy side-window storage (#13863)', async () => {
+      const sideTab = { kind: 'side', id: 'side-1', preview: false }
+      localStorage.setItem(
+        'view:v1',
+        JSON.stringify({
+          sidePanes: { s1: 'side' },
+          sideDocs: {
+            s1: [
+              sideTab,
+              { kind: 'side', id: '', preview: false },
+              { kind: 'side', preview: false },
+            ],
+          },
+          sideDoc: { s1: 'side:side-1' },
+          sideOrder: { s1: ['surfaces:', 'side:side-1', 'files:'] },
+        }),
+      )
+      const { useViewStore } = await import('./view')
+      const { readSideDefaultHome } = await import('./sides')
+
+      const state = useViewStore.getState()
+      expect(state.sidePane).toEqual({ s1: 'side' })
+      expect(state.sideDocs).toEqual({ s1: [sideTab] })
+      expect(state.sideDoc).toEqual({ s1: 'side:side-1' })
+      expect(state.sideOrder).toEqual({ s1: ['side:side-1', 'files:'] })
+
+      // Legacy position payload, corrupt JSON, and unknown values must fall back safely.
+      expect(
+        readSideDefaultHome(JSON.stringify({ right: 14, bottom: 14, width: 420, height: null })),
+      ).toBe('float')
+      expect(readSideDefaultHome(JSON.stringify({ home: 'panel' }))).toBe('panel')
+      expect(readSideDefaultHome(JSON.stringify({ home: 'unknown' }))).toBe('float')
+      expect(readSideDefaultHome('{not-json')).toBe('float')
+    })
+
     it('docks every open floating board without taking the front from another tab (#8787)', async () => {
       const { setBoardPlacement, useViewStore } = await import('./view')
       useViewStore.setState({

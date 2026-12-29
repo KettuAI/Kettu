@@ -24,14 +24,7 @@ import { changeSquares, changedLines, topLines, type FileLine } from './surface-
 import { useArtifactChoices } from './surface-rows'
 
 export type PictureId =
-  | 'terminal'
-  | 'browser'
-  | 'side'
-  | 'files'
-  | 'git'
-  | 'artifacts'
-  | 'requests'
-  | 'devices'
+  'terminal' | 'browser' | 'side' | 'files' | 'git' | 'artifacts' | 'requests' | 'devices'
 
 /** How many of the changed files the Git card lists. */
 const LISTED_CHANGES = 2
@@ -140,34 +133,37 @@ function RequestsPicture({ panel }: { panel: string }) {
     const session = sessionId ? s.replicas[sessionId]?.state?.session : undefined
     return [session?.status, session?.lastRequest?.at, session?.lastRequest?.output].join('|')
   })
-  const cached = sessionId ? requestsPreviewCache.get(sessionId) : undefined
-  const [preview, setPreview] = useState<RequestsPreview | null>(cached?.preview ?? null)
+  const [loaded, setLoaded] = useState<{
+    sessionId: string
+    preview: RequestsPreview | null
+  } | null>(null)
 
   useEffect(() => {
-    if (!sessionId) {
-      setPreview(null)
-      return
-    }
+    if (!sessionId) return
     const existing = requestsPreviewCache.get(sessionId)
-    if (existing && existing.stamp === stamp) {
-      setPreview(existing.preview)
-      return
-    }
+    if (existing && existing.stamp === stamp) return
     let cancelled = false
     void host('sessions.modelRequests', { sessionId })
       .then((page) => {
         if (cancelled) return
         const next = summarizeRequestsPage(page)
         requestsPreviewCache.set(sessionId, { stamp, preview: next })
-        setPreview(next)
+        setLoaded({ sessionId, preview: next })
       })
       .catch(() => {
-        if (!cancelled) setPreview(null)
+        if (!cancelled) setLoaded({ sessionId, preview: null })
       })
     return () => {
       cancelled = true
     }
   }, [sessionId, stamp])
+
+  const cached = sessionId ? requestsPreviewCache.get(sessionId) : undefined
+  const preview = !sessionId
+    ? null
+    : loaded?.sessionId === sessionId
+      ? loaded.preview
+      : (cached?.preview ?? null)
 
   if (!preview || preview.rows.length === 0) return <BlankPaper />
   return (

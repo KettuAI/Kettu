@@ -2,12 +2,7 @@
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  SIDE_MAX_FLOATS,
-  topFloatId,
-  useSideNarrow,
-  useSideWindow,
-} from '@renderer/stores/sides'
+import { SIDE_MAX_FLOATS, topFloatId, useSideNarrow, useSideWindow } from '@renderer/stores/sides'
 import { dockSideToPanel } from './side-actions'
 import { computeFloatLayout } from './side-layout'
 import { CannotAskFloat, SideFloatWindow } from './side-window'
@@ -38,7 +33,9 @@ export default function SideFloats({ sessionId }: { sessionId: string }) {
     const update = () => {
       const width = el.clientWidth
       const height = el.clientHeight
-      setAreaSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }))
+      setAreaSize((prev) =>
+        prev.width === width && prev.height === height ? prev : { width, height },
+      )
     }
     update()
     const observer = new ResizeObserver(update)
@@ -59,10 +56,7 @@ export default function SideFloats({ sessionId }: { sessionId: string }) {
     [sessionId],
   )
 
-  const allKeys = useMemo(
-    () => [...floats, ...pending.map((p) => p.token)],
-    [floats, pending],
-  )
+  const allKeys = useMemo(() => [...floats, ...pending.map((p) => p.token)], [floats, pending])
 
   const placements = useMemo(
     () =>
@@ -93,22 +87,24 @@ export default function SideFloats({ sessionId }: { sessionId: string }) {
   const atMaxFloats = allKeys.length >= SIDE_MAX_FLOATS
   const cannotAskPlacement = useMemo(() => {
     if (!cannotAskOpen) return null
-    return computeFloatLayout({
-      keys: [sessionId],
-      freeMap: {},
-      frontMap: {},
-      zOrder: [sessionId],
-      measuredHeights: {},
-      areaWidth: areaSize.width,
-      areaHeight: areaSize.height,
-    }).get(sessionId) ?? null
+    return (
+      computeFloatLayout({
+        keys: [sessionId],
+        freeMap: {},
+        frontMap: {},
+        zOrder: [sessionId],
+        measuredHeights: {},
+        areaWidth: areaSize.width,
+        areaHeight: areaSize.height,
+      }).get(sessionId) ?? null
+    )
   }, [cannotAskOpen, sessionId, areaSize.width, areaSize.height])
 
   return (
     <div ref={areaRef} className="ks-side-area" data-narrow={isNarrow ? '' : undefined}>
       {edgeDropActive && !isNarrow && (
         <div className="ks-side-drop" aria-hidden>
-          <span>{t('side.dropToPanel')}</span>
+          <span>{t('side.dropToDock')}</span>
         </div>
       )}
       {visibleKeys.map((key) => (
@@ -127,11 +123,7 @@ export default function SideFloats({ sessionId }: { sessionId: string }) {
         />
       ))}
       {cannotAskOpen && visibleKeys.length === 0 && (
-        <CannotAskFloat
-          sessionId={sessionId}
-          placement={cannotAskPlacement}
-          isNarrow={isNarrow}
-        />
+        <CannotAskFloat sessionId={sessionId} placement={cannotAskPlacement} isNarrow={isNarrow} />
       )}
     </div>
   )

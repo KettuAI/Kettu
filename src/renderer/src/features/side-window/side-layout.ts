@@ -54,7 +54,7 @@ export function assignFloatColumns(
     if (freeMap[key]) {
       free.push(key)
     } else {
-      cols[twoColumns ? (autoIndex % 2 as 0 | 1) : 0].push(key)
+      cols[twoColumns ? ((autoIndex % 2) as 0 | 1) : 0].push(key)
       autoIndex += 1
     }
   }
@@ -124,15 +124,13 @@ export function computeFloatLayout({
   const colWidth = twoColumns
     ? SIDE_WIDTH
     : Math.min(SIDE_WIDTH, Math.max(240, (areaWidth > 0 ? areaWidth : safeW) - 2 * SIDE_MARGIN))
-  const edgeRight =
-    areaWidth > 0 && areaWidth < colWidth + 2 * SIDE_EDGE ? SIDE_MARGIN : SIDE_EDGE
+  const edgeRight = areaWidth > 0 && areaWidth < colWidth + 2 * SIDE_EDGE ? SIDE_MARGIN : SIDE_EDGE
 
   for (const colIndex of [0, 1] as const) {
     const col = cols[colIndex]
     if (col.length === 0) continue
     const chosenFront = frontMap[colIndex]
-    let frontKey =
-      chosenFront && col.includes(chosenFront) ? chosenFront : col[col.length - 1]!
+    let frontKey = chosenFront && col.includes(chosenFront) ? chosenFront : col[col.length - 1]!
     if (!chosenFront || !col.includes(chosenFront)) {
       let bestRank = -1
       for (const id of col) {
@@ -148,7 +146,10 @@ export function computeFloatLayout({
     const baseRight = edgeRight + colIndex * (SIDE_WIDTH + SIDE_COL_GAP)
     const availableH = (areaHeight > 0 ? areaHeight : safeH) - 2 * SIDE_EDGE - n * SIDE_STACK_PEEK
     const frontMaxH = Math.max(
-      Math.min(SIDE_MIN.height, Math.max(160, (areaHeight > 0 ? areaHeight : safeH) - 2 * SIDE_MARGIN)),
+      Math.min(
+        SIDE_MIN.height,
+        Math.max(160, (areaHeight > 0 ? areaHeight : safeH) - 2 * SIDE_MARGIN),
+      ),
       Math.min(SIDE_MAX_HEIGHT, availableH),
     )
     const frontZ = 10 + (rankMap.get(frontKey) ?? 1) * 5

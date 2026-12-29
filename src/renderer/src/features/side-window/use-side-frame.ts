@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type PointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, type PointerEvent } from 'react'
 import {
   placeWithin,
   SIDE_MARGIN,
@@ -86,20 +86,10 @@ export function useSideFrame({
     onEdgeDragChange,
     onEdgeDrop,
   })
-  latest.current = {
-    placement,
-    freePlace,
-    isNarrow,
-    onHeightChange,
-    onCommitFree,
-    onResetFree,
-    onEdgeDragChange,
-    onEdgeDrop,
-  }
 
   const areaOf = (): HTMLElement | null => (frame.current?.offsetParent as HTMLElement) ?? null
 
-  const applyFree = (next: SidePlace, zIndex: number): SidePlace | null => {
+  const applyFree = useCallback((next: SidePlace, zIndex: number): SidePlace | null => {
     const el = frame.current
     const area = areaOf()
     if (!el || !area || area.clientWidth === 0) return null
@@ -113,9 +103,9 @@ export function useSideFrame({
     el.style.bottom = `${fit.bottom}px`
     el.style.zIndex = String(zIndex)
     return fit
-  }
+  }, [])
 
-  const applyCurrent = (): void => {
+  const applyCurrent = useCallback((): void => {
     const el = frame.current
     if (!el) return
     const { placement: p, freePlace: free, isNarrow: narrow } = latest.current
@@ -144,11 +134,31 @@ export function useSideFrame({
       const h = el.offsetHeight
       if (h > 0) latest.current.onHeightChange?.(h)
     }
-  }
+  }, [applyFree])
 
   useLayoutEffect(() => {
+    latest.current = {
+      placement,
+      freePlace,
+      isNarrow,
+      onHeightChange,
+      onCommitFree,
+      onResetFree,
+      onEdgeDragChange,
+      onEdgeDrop,
+    }
     if (!dragging.current) applyCurrent()
-  }, [placement, freePlace, isNarrow])
+  }, [
+    placement,
+    freePlace,
+    isNarrow,
+    onHeightChange,
+    onCommitFree,
+    onResetFree,
+    onEdgeDragChange,
+    onEdgeDrop,
+    applyCurrent,
+  ])
 
   useLayoutEffect(() => {
     const el = frame.current
@@ -168,7 +178,7 @@ export function useSideFrame({
     observer.observe(el)
     observer.observe(area)
     return () => observer.disconnect()
-  }, [])
+  }, [applyFree])
 
   const stop = useRef<(() => void) | null>(null)
   useEffect(() => () => stop.current?.(), [])

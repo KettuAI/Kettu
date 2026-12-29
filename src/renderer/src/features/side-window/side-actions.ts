@@ -133,8 +133,7 @@ function applyPayload(
 function removeFromPanel(sessionId: string, sideId: string): boolean {
   if (!panelSideIdsOf(sessionId).includes(sideId)) return false
   const key = docKey({ kind: 'side', id: sideId })
-  const projectPath = useSessionsStore.getState().byId[sessionId]?.projectPath ?? null
-  popDocTab(sessionId, key, liveFallbackExcludingKey(sessionId, projectPath, key))
+  popDocTab(sessionId, key, liveFallbackExcludingKey(sessionId, { key }))
   return true
 }
 
@@ -182,6 +181,14 @@ export function canAddFloat(sessionId: string, existingSideId?: string): boolean
 export function notifyMaxFloats(): false {
   toast(i18n.t('session:side.maxFloatsToast'), undefined, { tone: 'info' })
   return false
+}
+
+/** Checks whether opening a new side chat in the default home fits; notifies if floats are full. */
+export function canOpenNewSide(sessionId: string): boolean {
+  if (useSidesStore.getState().defaultHome === 'float' && !canAddFloat(sessionId)) {
+    return notifyMaxFloats()
+  }
+  return true
 }
 
 /** Brings an already-open floating window to the front of its column and raises its z-order. */
@@ -533,9 +540,7 @@ export function switchFloatSide(sessionId: string, fromKey: string, toSideId: st
         ? current.floats.map((id, i) => (i === floatIndex ? toSideId : id))
         : [...current.floats, toSideId]
     const pending =
-      pendingIndex >= 0
-        ? current.pending.filter((p) => p.token !== fromKey)
-        : current.pending
+      pendingIndex >= 0 ? current.pending.filter((p) => p.token !== fromKey) : current.pending
     const free = { ...current.free }
     if (fromKey in free) {
       free[toSideId] = free[fromKey]!

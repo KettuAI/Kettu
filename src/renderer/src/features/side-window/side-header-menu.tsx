@@ -11,6 +11,7 @@ import {
   SidebarRightIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,12 +33,7 @@ import { daysBefore, resetDay } from '@renderer/lib/format'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import {
-  setSideDefaultHome,
-  sideAsked,
-  useSidesStore,
-  useSideWindow,
-} from '@renderer/stores/sides'
+import { setSideDefaultHome, sideAsked, useSidesStore, useSideWindow } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
 import {
@@ -82,6 +78,7 @@ export function SideHeaderButton({
 }) {
   const { t } = useTranslation(['session', 'common'])
   const [menuOpen, setMenuOpen] = useState(false)
+  const [tipOpen, setTipOpen] = useState(false)
   const draw = useWindowAction()
   const newSideShortcut = useFormattedShortcut('newSideChat')
   const defaultHome = useSidesStore((s) => s.defaultHome)
@@ -193,7 +190,7 @@ export function SideHeaderButton({
 
   return (
     <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-      <Tooltip key={drawnKey(button)} open={menuOpen ? false : undefined}>
+      <Tooltip key={drawnKey(button)} open={tipOpen && !menuOpen} onOpenChange={setTipOpen}>
         <TooltipTrigger render={<DropdownMenuTrigger render={button} />}>
           {buttonBody}
         </TooltipTrigger>
@@ -215,7 +212,7 @@ export function SideHeaderButton({
 
         {openRows.length > 0 && (
           <DropdownMenuGroup>
-            <DropdownMenuLabel>{t('session:side.menu.open')}</DropdownMenuLabel>
+            <DropdownMenuLabel>{t('session:side.openGroup')}</DropdownMenuLabel>
             {openRows.map(({ id, where }) => {
               const summary = byId[id]
               const isWaiting = summary?.status === 'awaiting_permission'
@@ -225,8 +222,8 @@ export function SideHeaderButton({
                 : isRunning
                   ? t('session:side.replying')
                   : where === 'float'
-                    ? t('session:side.inFloat')
-                    : t('session:side.inPanel')
+                    ? t('session:side.homeFloat')
+                    : t('session:side.homePanel')
               return (
                 <DropdownMenuItem
                   key={id}
@@ -256,7 +253,7 @@ export function SideHeaderButton({
 
         {pastSides.length > 0 && (
           <DropdownMenuGroup>
-            <DropdownMenuLabel>{t('session:side.menu.past')}</DropdownMenuLabel>
+            <DropdownMenuLabel>{t('session:side.earlierGroup')}</DropdownMenuLabel>
             {pastSides.map((one) => {
               const isWaiting = one.status === 'awaiting_permission'
               const isRunning = one.status === 'running' || one.status === 'starting'
@@ -294,7 +291,7 @@ export function SideHeaderButton({
                           <button
                             type="button"
                             className="kp-tool kp-tool--sm"
-                            aria-label={t('session:side.menu.openFloat')}
+                            aria-label={t('session:side.openAsFloat')}
                             onPointerDown={(event) => event.stopPropagation()}
                             onClick={(event) => {
                               event.stopPropagation()
@@ -306,7 +303,7 @@ export function SideHeaderButton({
                       >
                         <PaneIcon icon={PictureInPictureOnIcon} size={14} />
                       </TooltipTrigger>
-                      <TooltipContent>{t('session:side.menu.openFloat')}</TooltipContent>
+                      <TooltipContent>{t('session:side.openAsFloat')}</TooltipContent>
                     </Tooltip>
                     <Tooltip>
                       <TooltipTrigger
@@ -314,7 +311,7 @@ export function SideHeaderButton({
                           <button
                             type="button"
                             className="kp-tool kp-tool--sm"
-                            aria-label={t('session:side.menu.openPanel')}
+                            aria-label={t('session:side.openInPanel')}
                             onPointerDown={(event) => event.stopPropagation()}
                             onClick={(event) => {
                               event.stopPropagation()
@@ -326,7 +323,7 @@ export function SideHeaderButton({
                       >
                         <PaneIcon icon={SidebarRightIcon} size={14} />
                       </TooltipTrigger>
-                      <TooltipContent>{t('session:side.menu.openPanel')}</TooltipContent>
+                      <TooltipContent>{t('session:side.openInPanel')}</TooltipContent>
                     </Tooltip>
                   </div>
                 </div>
@@ -341,27 +338,18 @@ export function SideHeaderButton({
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
         >
-          <span className="ks-side-menu__home-label">{t('session:side.menu.defaultHome')}</span>
-          <div className="ks-side-seg" role="radiogroup" aria-label={t('session:side.menu.defaultHome')}>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={defaultHome === 'float'}
-              data-active={defaultHome === 'float' ? '' : undefined}
-              onClick={() => setSideDefaultHome('float')}
-            >
-              {t('session:side.inFloat')}
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={defaultHome === 'panel'}
-              data-active={defaultHome === 'panel' ? '' : undefined}
-              onClick={() => setSideDefaultHome('panel')}
-            >
-              {t('session:side.inPanel')}
-            </button>
-          </div>
+          <span className="ks-side-menu__home-label">{t('session:side.openInLabel')}</span>
+          <SegmentedControl
+            variant="tray"
+            size="sm"
+            aria-label={t('session:side.openInLabel')}
+            value={defaultHome}
+            onChange={setSideDefaultHome}
+            options={[
+              { value: 'float', label: t('session:side.homeFloat') },
+              { value: 'panel', label: t('session:side.homePanel') },
+            ]}
+          />
         </div>
 
         {side.open && (
@@ -376,7 +364,7 @@ export function SideHeaderButton({
                   }}
                 >
                   <MenuGlyph icon={Layout2ColumnIcon} />
-                  <span>{t('session:side.menu.tidy')}</span>
+                  <span>{t('session:side.tidy')}</span>
                 </DropdownMenuItem>
               )}
               <DropdownMenuItem
@@ -386,7 +374,7 @@ export function SideHeaderButton({
                 }}
               >
                 <MenuGlyph icon={MinusSignIcon} />
-                <span className="min-w-0 flex-1 truncate">{t('session:side.menu.hideAll')}</span>
+                <span className="min-w-0 flex-1 truncate">{t('session:side.hideAll')}</span>
                 {shortcut && <DropdownMenuShortcut>{shortcut}</DropdownMenuShortcut>}
               </DropdownMenuItem>
             </DropdownMenuGroup>

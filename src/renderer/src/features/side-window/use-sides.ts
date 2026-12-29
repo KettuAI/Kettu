@@ -49,6 +49,7 @@ export function useSideTool(sessionId: string | null) {
   )
   const visible = useMemo(() => {
     void narrow
+    void floats
     return new Set(sessionId ? visibleSideIdsOf(sessionId, viewState, projects) : [])
   }, [sessionId, viewState, projects, floats, narrow])
 
@@ -56,8 +57,9 @@ export function useSideTool(sessionId: string | null) {
 
   const unseenSides = sides.filter((one) => !visible.has(one.id))
   const news = sideNews(unseenSides)
-  const floatCount = floats.length + pendingCount
-  const openFloat = floatCount > 0 || cannotAskOpen
+  const rawFloatCount = floats.length + pendingCount
+  const floatCount = narrow ? Math.min(1, rawFloatCount) : rawFloatCount
+  const openFloat = rawFloatCount > 0 || cannotAskOpen
   const hasAny = openFloat || panelSideIds.length > 0 || sides.length > 0
   const said =
     news === 'needs'

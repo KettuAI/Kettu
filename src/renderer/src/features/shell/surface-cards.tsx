@@ -272,7 +272,9 @@ export function SurfaceCards({
                         )}
                       </span>
                       <span className="flex-1 truncate">{sideName(side)}</span>
-                      <span className={waiting ? 'ksc-side-note ksc-side-note--wait' : 'ksc-side-note'}>
+                      <span
+                        className={waiting ? 'ksc-side-note ksc-side-note--wait' : 'ksc-side-note'}
+                      >
                         {note}
                       </span>
                     </button>

@@ -15,20 +15,10 @@ import { clockTime, daysBefore, monthDayTime } from '@renderer/lib/format'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { sideAsked, useSidesStore, useSideWindow } from '@renderer/stores/sides'
 import { docKey, popDocTab } from '@renderer/stores/view'
-import {
-  asksHere,
-  loadSides,
-  popSideToFloat,
-  sumUpSide,
-} from './side-actions'
+import { asksHere, loadSides, popSideToFloat, sumUpSide } from './side-actions'
 import { SideChatContext } from './side-context'
-import {
-  SideBlank,
-  SideCannotAsk,
-  SideMoreMenu,
-  useSideArrival,
-  useSidePaneContext,
-} from './side-parts'
+import { SideBlank, SideCannotAsk, SideMoreMenu } from './side-parts'
+import { useSideArrival, useSidePaneContext } from './use-side-pane'
 import './side-window.css'
 
 /** Full-height side chat living as a tab inside the side panel. */
@@ -49,7 +39,7 @@ export default function SideChatPane({
   const leaving = useSidesStore((s) => s.leaving.includes(sideId))
   const setup = useSideWindow(sessionId, (window) => window.setup)
   const digesting = useSideWindow(sessionId, (window) => window.digesting)
-  const isDigesting = Array.isArray(digesting) ? digesting.includes(sideId) : digesting === sideId
+  const isDigesting = digesting.includes(sideId)
 
   // Ensure the session's side chats are loaded when restoring a persisted side tab on launch.
   useEffect(() => {
@@ -60,8 +50,7 @@ export default function SideChatPane({
   useEffect(() => {
     if (!setup || side || leaving) return
     const key = docKey({ kind: 'side', id: sideId })
-    const projectPath = useSessionsStore.getState().byId[sessionId]?.projectPath ?? null
-    popDocTab(panel, key, liveFallbackExcludingKey(panel, projectPath, key))
+    popDocTab(panel, key, liveFallbackExcludingKey(panel, { key }))
   }, [panel, sessionId, sideId, setup, side, leaving])
 
   // Track keyboard focus without closing the tab on Escape (Esc only hides floating windows).
@@ -86,7 +75,7 @@ export default function SideChatPane({
       ? t('session:side.read', {
           time: daysBefore(readAt) === 0 ? clockTime(readAt) : monthDayTime(readAt),
         })
-      : t('session:side.notAskedYet')
+      : t('session:side.notAsked')
 
   return (
     <PaneBody
@@ -122,7 +111,9 @@ export default function SideChatPane({
                     ) : (
                       <Glyph icon={ArrowMoveUpLeftIcon} size={14} />
                     )}
-                    <span>{isDigesting ? t('session:side.summingUp') : t('session:side.sumUp')}</span>
+                    <span>
+                      {isDigesting ? t('session:side.summingUp') : t('session:side.sumUp')}
+                    </span>
                   </TooltipTrigger>
                   <TooltipContent>{t('session:side.sumUpNote')}</TooltipContent>
                 </Tooltip>
@@ -133,16 +124,14 @@ export default function SideChatPane({
                 onClick={() => popSideToFloat(sessionId, side.id)}
               >
                 <Glyph icon={PictureInPictureOnIcon} size={14} />
-                <span>{t('session:side.toFloat')}</span>
+                <span>{t('session:side.popToFloat')}</span>
               </button>
               {asked && (
                 <SideMoreMenu
                   sessionId={sessionId}
                   side={side}
                   compact
-                  onRename={() =>
-                    emitAppEvent({ kind: 'rename-side-tab', panel, sideId: side.id })
-                  }
+                  onRename={() => emitAppEvent({ kind: 'rename-side-tab', panel, sideId: side.id })}
                 />
               )}
             </>

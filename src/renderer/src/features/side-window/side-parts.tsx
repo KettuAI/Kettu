@@ -1,6 +1,6 @@
 // Pieces shared between a floating side chat window and a side chat tab in the side panel.
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   ArrowUpRight01Icon,
   Chatting01Icon,
@@ -12,7 +12,6 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -26,52 +25,15 @@ import { exportConversation } from '@renderer/features/session/export-conversati
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { usePane } from '@renderer/features/split/pane-context'
 import { tokens } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { useSidesStore, useSideWindow } from '@renderer/stores/sides'
+import { useSideWindow } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { askInSide, deleteSide, heldPassage, keepSide, openApart } from './side-actions'
 
 const SUGGESTED = ['progress', 'files', 'missed'] as const
-
-/** The pane as a side chat sees it: one of its own, in focus while the keyboard is in it. */
-export function useSidePaneContext(side: SessionSummary | undefined, suffix = 'side') {
-  const pane = usePane()
-  const active = useSidesStore((s) => s.active !== null && s.active === side?.id)
-  const { id, projectPath } = side ?? {}
-  return useMemo(
-    () => ({
-      paneId: `${pane?.paneId ?? ''}:${suffix}:${id ?? ''}`,
-      view: { kind: 'session' as const, sessionId: id ?? '', projectPath: projectPath ?? '' },
-      focused: active && (pane?.focused ?? true),
-      cornered: false,
-      split: false,
-    }),
-    [pane, suffix, active, id, projectPath],
-  )
-}
-
-/** Gives a side chat's composer the focus, or has it send its question, once it is there. */
-export function useSideArrival(sideId: string | null): void {
-  const arriving = useSidesStore((s) => (s.arriving?.id === sideId ? s.arriving : null))
-  const ready = useThreadsStore((s) => !!sideId && !!s.replicas[sideId]?.state)
-  useEffect(() => {
-    if (!arriving || !ready) return
-    const frame = requestAnimationFrame(() => {
-      const current = useSidesStore.getState().arriving
-      if (current?.id !== arriving.id) return
-      useSidesStore.setState({ arriving: null })
-      emitAppEvent({ kind: 'focus-composer', sessionId: arriving.id })
-      if (arriving.send) {
-        emitAppEvent({ kind: 'send-composer', sessionId: arriving.id, paneId: null })
-      }
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [arriving, ready])
-}
 
 /** The status mark of a side chat in menus and lists. */
 export function SideMark({ side }: { side: SessionSummary }): ReactNode {

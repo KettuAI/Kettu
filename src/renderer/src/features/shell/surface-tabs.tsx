@@ -107,12 +107,7 @@ import {
   restorePages,
   useBrowserStore,
 } from '@renderer/stores/browser'
-import {
-  closeDevice,
-  devicesOf,
-  selectDevice,
-  useDevicesStore,
-} from '@renderer/stores/devices'
+import { closeDevice, devicesOf, selectDevice, useDevicesStore } from '@renderer/stores/devices'
 import {
   asksBeforeClose,
   closeFileDoc,
@@ -125,11 +120,7 @@ import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { sideAsked } from '@renderer/stores/sides'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import {
-  nameSide,
-  popSideToFloat,
-  sideName,
-} from '@renderer/features/side-window/side-actions'
+import { nameSide, popSideToFloat, sideName } from '@renderer/features/side-window/side-actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   arrangeSurfaceKeys,
@@ -1019,7 +1010,11 @@ export function SurfaceTabs({
         if (sessionId) void closeDevice(sessionId, item.id)
       } else if (item.kind === 'surfaces') {
         closeNewTab(panel)
-      } else if (item.doc?.kind === 'artifact' || item.doc?.kind === 'plugin' || item.doc?.kind === 'side') {
+      } else if (
+        item.doc?.kind === 'artifact' ||
+        item.doc?.kind === 'plugin' ||
+        item.doc?.kind === 'side'
+      ) {
         closeDoc(panel, item.key)
       } else if (item.doc) {
         if (projectPath) closeFileDoc(panel, projectPath, item.doc)
@@ -1562,7 +1557,7 @@ function SurfaceTab({
             {sideSessionId && (
               <ContextMenuItem onClick={() => popSideToFloat(sideSessionId, item.id)}>
                 <PaneIcon icon={PictureInPictureOnIcon} size={16} />
-                {t('session:side.toFloat')}
+                {t('session:side.popToFloat')}
               </ContextMenuItem>
             )}
           </>

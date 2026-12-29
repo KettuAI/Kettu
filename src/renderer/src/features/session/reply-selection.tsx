@@ -611,7 +611,7 @@ export function ReplyToSelection({
                       <Button
                         variant="ghost"
                         className="ks-reply-pill ks-reply-pill--more"
-                        aria-label={t('side.selection.more')}
+                        aria-label={t('side.chooseSidePlace')}
                         onMouseDown={(event) => event.preventDefault()}
                       />
                     }
@@ -621,11 +621,11 @@ export function ReplyToSelection({
                   <DropdownMenuContent align="end" side="bottom" sideOffset={6} className="w-56">
                     <DropdownMenuItem onClick={() => askAsideIn('float')}>
                       <MenuGlyph icon={PictureInPictureOnIcon} />
-                      {t('side.selection.newFloat')}
+                      {t('side.openAsNewFloat')}
                     </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => askAsideIn('panel')}>
                       <MenuGlyph icon={SidebarRightIcon} />
-                      {t('side.selection.newPanel')}
+                      {t('side.openInPanel')}
                     </DropdownMenuItem>
                     {appendTargetId && (
                       <>
@@ -633,7 +633,7 @@ export function ReplyToSelection({
                         <DropdownMenuItem onClick={askAsideAppend}>
                           <MenuGlyph icon={Chatting01Icon} />
                           <span className="truncate">
-                            {t('side.selection.appendTo', {
+                            {t('side.addToCurrent', {
                               name: sideName(appendTargetSummary),
                             })}
                           </span>
