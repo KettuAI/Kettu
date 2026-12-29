@@ -276,7 +276,8 @@ import { RefusedLightModels } from './light-refusals'
 import { installOffer, npmConfigKeys, parseNpmConfig, type NpmConfig } from './install-offer'
 import { CliVersions, type CliProbeOptions, type CliVersion } from './installed-cli'
 import { installManifestBinary, manifestUpdateCommand } from './manifest-binary-update'
-import { OpenCodeClient } from './opencode/client'
+import { openCodeClientFor } from './agent-manager/opencode'
+import type { OpenCodeClient } from './opencode/client'
 import { fingerprintOpenCodeUserConfig } from './opencode/config-fingerprint'
 import { OpenCodeFolders } from './opencode/folders'
 import type { OpenCodeSessions } from './model-requests/opencode'
@@ -428,6 +429,8 @@ export class AgentManager {
   private readonly slots = new Map<AgentId, Slot>()
   /** Processes their stop did not end, kept listed and reaped at quit until they exit. */
   private readonly givenUp = new Map<AgentRun, Slot>()
+  private readonly accountServers = new Map<SpawnedAgent, Slot>()
+  private readonly accountAbort = new AbortController()
   private readonly timings: AgentTimings
   private detected: Promise<void> | null = null
   /** The sign-in commands each agent's last status named. */
@@ -2361,20 +2364,23 @@ export class AgentManager {
   }
 
   /** How a run in the host records and stops the processes it spawns, as the agent's own. */
-  private hostedHooks(slot: Slot): HostedRunHooks {
+  private hostedHooks(slot: Slot, account = false): HostedRunHooks {
     const { diagnostics } = this.deps
     const agentId = slot.id
     return {
-      stderr: (text) => this.onStderr(slot, text),
+      stderr: (text) => (account ? diagnostics.stderr(agentId, text) : this.onStderr(slot, text)),
       event: (event, detail) => diagnostics.event(agentId, event, detail),
       spawned: (child) => {
+        if (account) this.accountServers.set(child, slot)
         if (child.pid !== null) {
           this.deps.trees?.launched({ pid: child.pid, startedAt: child.startedAt })
         }
         this.emitProcesses()
       },
       exited: (child, info, aborted) => {
+        this.accountServers.delete(child)
         if (
+          !account &&
           !slot.intentionalStop &&
           !aborted &&
           (info.code !== 0 || info.signal !== null || info.error !== undefined)
@@ -5278,6 +5284,7 @@ export class AgentManager {
    */
   async stopAll(): Promise<void> {
     this.stopped = true
+    this.accountAbort.abort(QUIT_REASON)
     this.agyLogin.dispose()
     this.updateChecksScheduled = false
     if (this.updateTimer) clearTimeout(this.updateTimer)
@@ -5319,6 +5326,7 @@ export class AgentManager {
         this.stop(slot.id).then(() => this.pluginTrees?.stopped(slot.id, { quitting: true })),
       ),
       ...slots.map((slot) => this.usageLimits.cancelAntigravityUsage(slot, QUIT_REASON)),
+      ...[...this.accountServers].map(([child, slot]) => this.stopChild(slot, child, this.tools())),
       ...[...this.givenUp].map(([launched, slot]) => this.reapTree(slot, launched)),
     ]).then(() => true)
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -5328,10 +5336,11 @@ export class AgentManager {
     const stopped = await Promise.race([stops, late])
     clearTimeout(timer)
     if (stopped) return
-    const running = [...slots.map((slot) => [slot.launched, slot] as const), ...this.givenUp]
+    const running = new Map<AgentRun, Slot>([...this.givenUp, ...this.accountServers])
+    for (const slot of slots) if (slot.launched) running.set(slot.launched, slot)
     await Promise.all(
-      running.map(([launched, slot]) => {
-        if (!launched || launched.hasExited) return
+      [...running].map(([launched, slot]) => {
+        if (launched.hasExited) return
         this.deps.diagnostics.log(
           'warn',
           `${slot.name} had not stopped ${this.timings.quitStopMs / 1000} s into the quit; killing it`,
@@ -7481,30 +7490,27 @@ export class AgentManager {
       : this.openCodeClient(slot)
   }
 
-  private openCodeProgram(slot: Slot): { command: string; env?: Env } {
-    const detection = slot.h.detection
-    if (detection?.state === 'available') {
-      const running = slot.state === 'ready' || slot.state === 'starting' ? slot.launchSpec : null
-      const spec = running ?? detection.spec
-      if (spec) return { command: spec.command, env: spec.env }
-      if (detection.cli?.path) return { command: detection.cli.path }
-    }
-    return { command: this.display(slot).command }
-  }
-
   private openCodeClient(slot: Slot): OpenCodeClient {
-    const { command, env } = this.openCodeProgram(slot)
-    return new OpenCodeClient({
-      program: command,
-      env: { ...this.deps.env.agentEnv(slot.id), ...env },
-      platform: this.deps.platform,
-      fetch: this.network.fetchFor(slot.id),
-      ...(this.deps.runProgram ? { runProgram: this.deps.runProgram } : {}),
-    })
+    const version = this.programVersion(slot.h)
+    const rule = this.programRule(slot.h)
+    const protocol = preferredProtocol(slot.def, version, rule, slot.preferredFailed)
+    return openCodeClientFor(
+      slot,
+      {
+        program: this.display(slot).command,
+        env: this.deps.env.agentEnv(slot.id),
+        platform: this.deps.platform,
+        fetch: this.network.fetchFor(slot.id),
+        runProgram: this.deps.runProgram,
+        signal: this.accountAbort.signal,
+      },
+      protocol === 'opencode-server' ? this.hostedHooks(slot, true) : null,
+    )
   }
 
   private async refreshProviders(slot: Slot, force: boolean): Promise<void> {
     await this.detectAll()
+    if (!slot.runtime) await slot.h.binaryVersionAsked
     if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return
     if (slot.providersRun) return slot.providersRun
     if (!force && Date.now() < slot.providersNextReadAt) {
@@ -7693,6 +7699,7 @@ export class AgentManager {
     if (slot.providerActionRun) throw new HostError('busy', t('agent.providerBusy'))
     const run = async (): Promise<void> => {
       await this.detectAll()
+      if (!slot.runtime) await slot.h.binaryVersionAsked
       const detection = slot.h.detection
       if (detection?.state !== 'available' || !detection.spec) {
         throw new HostError(
@@ -10171,7 +10178,7 @@ export class AgentManager {
   }
 
   processes(): AgentProcess[] {
-    const running = new Map<AgentRun, Slot>()
+    const running = new Map<AgentRun, Slot>(this.accountServers)
     for (const slot of this.slots.values()) {
       for (const run of this.processesOf(slot)) running.set(run, slot)
     }
