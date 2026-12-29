@@ -26,6 +26,7 @@ import { EntryCard } from './market-entries'
 import { StepsRow, ThemeWindow } from './market-pictures'
 import { useReaderSteps } from './listing-flow'
 import { Shelf } from './market-ui'
+import { MarketSponsors } from './market-sponsors'
 import { opens } from './market-rows'
 import { NativePluginIcon } from './native-plugin-icon'
 import { CommunitySampleThumb } from './pack-faces'
@@ -79,6 +80,7 @@ export function HomePage({ src, trouble }: { src: DiscoverSources; trouble?: Rea
   return (
     <>
       {trouble}
+      <MarketSponsors />
       <div className="mkt-kinds">
         {SHOWN.map(([kind, mark]) => (
           <div
