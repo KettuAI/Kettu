@@ -179,6 +179,13 @@ export function TargetComputerPanelBody({
       <div
         ref={listRef}
         className="kettu-assign-mode-panel__list"
+        onPointerMove={(event) => {
+          if (event.pointerType === 'touch' || event.target !== listRef.current) return
+          const hit = document.elementFromPoint(event.clientX, event.clientY)
+          if (hit?.closest('.kettu-assign-mode-panel__item:disabled')) {
+            if (pointing) setPointing(false)
+          }
+        }}
         onPointerLeave={() => setPointing(false)}
       >
         <span ref={fillRef} className="kettu-assign-mode-panel__fill" aria-hidden="true" />
@@ -213,13 +220,25 @@ export function TargetComputerPanelBody({
               aria-disabled={disabled || undefined}
               disabled={disabled}
               title={tooltip}
-              onPointerEnter={() => {
+              onPointerEnter={(event) => {
+                if (event.pointerType === 'touch') return
                 if (disabled) {
                   setPointing(false)
                   return
                 }
                 setPointedIndex(index)
                 setPointing(true)
+              }}
+              onPointerMove={(event) => {
+                if (event.pointerType === 'touch') return
+                if (disabled) {
+                  if (pointing) setPointing(false)
+                  return
+                }
+                if (!pointing || activeIndex !== index) {
+                  setPointedIndex(index)
+                  setPointing(true)
+                }
               }}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
