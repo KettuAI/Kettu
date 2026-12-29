@@ -673,6 +673,7 @@ export function blocksLocalRestart(phase: FleetNodePhase, restartTimedOut = fals
  * harness retry or targeted update.
  */
 export function isTrackedFleetClientNode(node: FleetNodeSnapshot): boolean {
+  if (node.phase === 'checking') return false
   if (node.inBatch) return true
   switch (node.phase) {
     case 'downloading':

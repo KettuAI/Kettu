@@ -1438,39 +1438,43 @@ describe('mutually paired restart ordering: non-batch vs batch (#6738)', () => {
       selfRestartBatchCompleted: false,
     })
   })
+})
 
-  it('does not treat checking nodes as active updates even inside a prior batch', () => {
-    const checkingInBatch = deriveFleetNode(
-      makeSelfInput({
-        inBatch: true,
-        status: makeStatus({
-          phase: 'checking',
-          state: { kind: 'checking', manual: true },
-        }),
-      }),
+describe('checking batch members (#13794)', () => {
+  const node = (id: string | null, status: Partial<UpdateStatus>) =>
+    deriveFleetNode(
+      makeRemoteInput({ id, isSelf: id === null, inBatch: true, status: makeStatus(status) }),
     )
-    const checkingOnly = deriveFleetNode(
-      makeSelfInput({
-        status: makeStatus({
-          phase: 'checking',
-          state: { kind: 'checking', manual: true },
-        }),
-      }),
-    )
+  const check: Partial<UpdateStatus> = { state: { kind: 'checking', manual: true } }
+  const ready = node('ready', { state: { kind: 'ready', version: '0.1.67' } })
+  const downloading = node('downloading', {
+    state: { kind: 'downloading', version: '0.1.67', percent: 50, manual: true },
+  })
+  const updated = deriveFleetNode(
+    makeRemoteInput({ currentVersion: '0.1.67', completedToVersion: '0.1.67', inBatch: true }),
+  )
+  const summarize = (nodes: ReturnType<typeof node>[], checkingAll = false) =>
+    deriveFleetSummary(nodes, { checkingAll, batchActive: true })
 
-    const duringCheckAll = deriveFleetSummary([checkingInBatch], {
-      checkingAll: true,
-      batchActive: true,
-    })
-    const duringSingleCheck = deriveFleetSummary([checkingInBatch], {
-      checkingAll: false,
-      batchActive: true,
-    })
+  it('are neither active nor part of the progress, here or remote', () => {
+    for (const checking of [node(null, check), node('remote', check)]) {
+      expect(isTrackedFleetClientNode(checking)).toBe(false)
+      expect(summarize([checking]).counts.active).toBe(0)
+      expect(summarize([checking, updated]).progressPercent).toBe(100)
+      expect(summarize([checking, ready]).progressPercent).toBe(85)
+      expect(summarize([checking, downloading]).progressPercent).toBe(40)
+    }
+  })
 
-    expect(duringCheckAll.counts.active).toBe(0)
-    expect(duringCheckAll.overallPhase).toBe('checking')
-    expect(duringSingleCheck.counts.active).toBe(0)
-    expect(duringSingleCheck.overallPhase).toBe('idle')
-    expect(isTrackedFleetClientNode(checkingOnly)).toBe(false)
+  it('leave a ready restart task up during a check', () => {
+    const summary = summarize([node('remote', check), ready], true)
+    const plan = deriveFleetRestartTaskPlan({
+      summary,
+      batchActive: true,
+      hasActiveWork: summary.counts.active > 0,
+      hasPriorTasks: false,
+      remainingAutoTriggerable: 0,
+    })
+    expect(plan.remoteRestartHostIds).toEqual(['ready'])
   })
 })
