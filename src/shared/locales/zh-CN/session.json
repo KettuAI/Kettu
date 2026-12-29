@@ -72,10 +72,10 @@
     "withTime": "{{reason}} · {{time}}"
   },
   "stillRunning": {
-    "line": "后台还在跑 {{work}}",
-    "lineReports_other": "后台还在跑 {{work}} · 跑完会接着汇报",
+    "line": "后台任务运行中：{{work}}",
+    "lineReports_other": "后台任务运行中：{{work}} · 完成后继续汇报",
     "lineUnnamed": "后台还有任务在运行",
-    "lineUnnamedReports": "后台还有任务在运行 · 跑完会接着汇报",
+    "lineUnnamedReports": "后台任务运行中 · 完成后继续汇报",
     "dockRunning": "{{work}}运行中",
     "dockScheduled_other": "已安排 {{count}} 个定时任务",
     "dockUnnamed": "后台任务运行中",
@@ -188,7 +188,7 @@
     "browser_console_messages": "读取控制台",
     "browser_network_requests": "读取网络请求",
     "browser_evaluate": "在网页中运行脚本",
-    "browser_ask_user": "请你帮忙",
+    "browser_ask_user": "请求手动操作",
     "browser_tabs": "浏览器标签页",
     "browser_resize": "调整网页尺寸",
     "device_list": "列出设备",
@@ -370,7 +370,7 @@
     "answeredOn": "已在 {{device}} 上回答过。",
     "answeredInWindow": "已在另一个窗口中回答过。",
     "card": {
-      "title": "<b>{{agent}}</b> 想要<b>{{action}}</b>",
+      "title": "<b>{{agent}}</b> 请求<b>{{action}}</b>",
       "action": {
         "read": "读取文件",
         "edit": "编辑文件",
@@ -468,7 +468,7 @@
   },
   "terminalRename": {
     "to": "改成「{{name}}」",
-    "toAuto": "改回它在跑的命令",
+    "toAuto": "恢复为当前运行的命令",
     "decision": {
       "allow": "改名",
       "deny": "保留原名"
@@ -520,7 +520,7 @@
       "skip": "未使用",
       "timeout": "未回答"
     },
-    "notice": "<b>{{agent}}</b> 会在第一条消息时运行这个项目的 {{names}}，没有开关能拦住。来自 {{files}}。",
+    "notice": "发送首条消息时，<b>{{agent}}</b> 将运行此项目的 {{names}}，无法通过开关禁用。来源：{{files}}。",
     "instructions": {
       "where": "{{files}} 没有加载。信任这个文件夹后，这里的新会话会自动加载它的指令；在那之前这个会话照常工作，不用这些指令。",
       "trust": "信任文件夹",
@@ -558,9 +558,9 @@
     }
   },
   "projectHooks": {
-    "where": "这个项目的 .claude 设置会在特定时刻自动执行这些命令，比如会话开始时，以你的权限在这台电脑上运行。允许之前，这个会话不会自动执行任何命令，包括你自己设置的。",
-    "whereEnv": "这个项目的 .claude 设置给它的会话设了这些环境变量，可能把请求和你的登录发到别的地方。允许之前，每个变量保持没有这个项目时的值，没有的就留空。",
-    "whereBoth": "这个项目的 .claude 设置会在特定时刻自动执行这些命令，比如会话开始时，以你的权限在这台电脑上运行，还设了这些环境变量，可能把请求和你的登录发到别的地方。允许之前，这个会话不会自动执行任何命令，包括你自己设置的；每个变量保持没有这个项目时的值，没有的就留空。",
+    "where": "项目的 .claude 配置会在会话开始等特定时点，以你的权限在本机自动运行以下命令。授权前，本会话不会自动执行任何命令，包括你自行设置的命令。",
+    "whereEnv": "项目的 .claude 配置为会话设置了以下环境变量，可能将请求和登录信息发送到其他地址。授权前，变量沿用项目配置生效前的值，原先未设置的变量保持为空。",
+    "whereBoth": "项目的 .claude 配置会在会话开始等特定时点，以你的权限在本机自动运行以下命令。下列环境变量还可能将请求和登录信息发送到其他地址。授权前，本会话不会自动执行任何命令，包括你自行设置的命令。环境变量沿用项目配置生效前的值，原先未设置的变量保持为空。",
     "hooks": "命令",
     "variables": "环境变量",
     "both": "命令和环境变量",
@@ -658,7 +658,7 @@
     }
   },
   "computerBar": {
-    "waiting": "等你允许使用 <app>{{app}}</app>",
+    "waiting": "请求使用 <app>{{app}}</app>",
     "stopping": "正在收回电脑…",
     "stopLabel": "这一轮不再使用电脑，回合继续",
     "viewRemoteScreen": "查看画面"
@@ -693,10 +693,10 @@
   },
   "computerSetup": {
     "label": "设置 Computer use",
-    "ask": "{{agent}} 想使用你的电脑，正在等你设置 Computer use。",
-    "wants": "想使用你的电脑",
-    "waiting": "等你设置",
-    "granting": "等你授权",
+    "ask": "{{agent}} 请求使用电脑，请先设置 Computer use。",
+    "wants": "请求使用电脑",
+    "waiting": "待设置",
+    "granting": "待授权",
     "step": "第 {{n}} 步，共 {{count}} 步",
     "enable": {
       "title": "打开 Computer use",
@@ -716,7 +716,7 @@
     },
     "open": "打开系统设置",
     "openAgain": "再打开系统设置",
-    "inSettings": "在系统设置里等你",
+    "inSettings": "请在系统设置中处理",
     "goesOn": "做完会自动继续。",
     "notNow": "不用了",
     "elsewhere": "要在{{host}}上完成设置",
@@ -731,7 +731,7 @@
     "declinedNote": "不用了"
   },
   "fileAccess": {
-    "waitingTag": "等你处理",
+    "waitingTag": "待处理",
     "thisMac": "这台 Mac",
     "away": "请在 {{host}} 上完成：macOS 会在那边弹窗询问。",
     "title": {
@@ -951,11 +951,11 @@
       "elicitationBare": "在等回答",
       "open": "打开「{{title}}」"
     },
-    "workStall_other": "还在运行，但已 {{count}} 分钟没有动静",
+    "workStall_other": "仍在运行，已 {{count}} 分钟无新动态",
     "resumed": {
-      "cut": "电脑断开过，Kettu 让它从断开的地方接着做",
-      "background": "电脑断开时后台还有活，Kettu 让它检查后台的活并接着做",
-      "released": "重新发起，Kettu 让它从停下的地方接着做"
+      "cut": "电脑曾断开连接，Kettu 已请求智能体从断开处继续",
+      "background": "电脑断开连接时仍有后台任务，Kettu 已请求智能体检查并继续执行",
+      "released": "重新发起，请求智能体从中断处继续"
     },
     "resumeDivider": {
       "label": "{{prefix}} · {{suffix}}",
@@ -1073,17 +1073,17 @@
   },
   "planChip": {
     "label": "计划：第 {{step}} 步，共 {{total}} 步，{{content}}",
-    "labelWaiting": "计划：第 {{step}} 步，共 {{total}} 步，{{content}}，等你回答",
+    "labelWaiting": "计划：第 {{step}} 步，共 {{total}} 步，{{content}}，待回答",
     "labelDone": "计划：{{total}} 步都已完成",
     "title": "任务进度",
     "count": "{{step}}/{{total}}",
     "meterLabel": "已完成 {{done}}/{{total}} 步",
-    "waiting": "等你回答",
+    "waiting": "待回答",
     "stopped": "已停下",
     "stoppedAgo": "{{ago}}停下",
     "soFar": "已用 {{time}}",
     "took": "用了 {{time}}",
-    "subsessionsWaiting_other": "{{count}} 个等你确认",
+    "subsessionsWaiting_other": "{{count}} 个待确认",
     "subsessionsFailed_other": "{{count}} 个出错",
     "earlySteps": "前 {{count}} 步",
     "moreSubsessions": "还有 {{count}} 个",
@@ -1094,13 +1094,13 @@
     "stepStatus": {
       "done": "已完成",
       "running": "进行中",
-      "waiting": "等你回答",
+      "waiting": "待回答",
       "ended": "已停下",
       "pending": "待开始"
     },
     "subagentStatus": {
       "running": "运行中",
-      "waiting": "等你确认",
+      "waiting": "待确认",
       "background": "后台运行",
       "failed": "出错",
       "done": "已完成"
@@ -1185,7 +1185,7 @@
     "files_other": "之后改过的 {{count}} 个文件保持原样",
     "filesStay": "之后的文件改动保持原样",
     "filesBack": "之后改过的文件会退回原样，放回原处可以恢复",
-    "stopsTurn": "会停掉正在跑的一轮",
+    "stopsTurn": "将停止当前回合",
     "stopsTasks_other": "会停掉 {{count}} 个后台任务",
     "cacheKept": "提示词缓存还在 · 还剩 {{time}}",
     "cacheExpired": "提示词缓存已过期 · 会重新发送 {{tokens}} 个 token",
@@ -1457,24 +1457,24 @@
         "morning": "早上好",
         "afternoon": "下午好",
         "evening": "晚上好",
-        "late": "夜深了",
-        "back": "好久不见"
+        "late": "晚上好",
+        "back": "欢迎回来"
       },
       "named": "{{hello}}，{{name}}",
-      "first": "你好，我是 Kettu",
+      "first": "欢迎使用 Kettu",
       "lines": {
         "morning": ["今天从哪儿开始？", "先做哪件事？"],
-        "afternoon": ["接着做点什么？", "适合啃块硬骨头"],
-        "evening": ["还有要收尾的吗？", "今天辛苦了"],
-        "late": ["慢慢来", "做完这件就休息"],
-        "monday": ["新的一周，先做什么？", "周一，慢慢进入状态"],
-        "friday": ["周五了，收个尾", "这周辛苦了"],
-        "weekend": ["周末也在忙？", "周末，做点轻松的"]
+        "afternoon": ["要继续哪项任务？", "输入任务或问题"],
+        "evening": ["还有要收尾的吗？", "输入任务说明"],
+        "late": ["输入问题或任务说明", "要处理什么任务？"],
+        "monday": ["新的一周，先做什么？", "本周要处理什么？"],
+        "friday": ["本周还有哪些任务要完成？", "要处理哪项任务？"],
+        "weekend": ["要开始哪项任务？", "输入任务描述"]
       }
     },
     "branchHint": "会话从这个分支开始",
     "commitHint": "会话从这个提交开始",
-    "missingLine": "这个项目的文件夹不见了，请换一个项目。",
+    "missingLine": "找不到项目文件夹，请选择其他项目。",
     "recheck": "重新检测",
     "rechecking": "检测中…",
     "chooseProjectFirst": "先选择项目",
@@ -1516,7 +1516,7 @@
       "noMatch": "没有匹配的智能体或模型",
       "checking": "正在检查 {{agent}} 的模型…",
       "prepareFailed": "{{agent}} 无法打开会话：{{error}}",
-      "versionBroken": "Kettu 检查发现你的 {{command}} {{version}} 和它不能一起用。",
+      "versionBroken": "Kettu 与当前安装的 {{command}} {{version}} 不兼容。",
       "versionUnsupported": "你的 {{command}} {{version}} 不在 Kettu 能用的版本里（{{supported}}）。",
       "versionOnHost": "在 {{host}} 上把 {{agent}} 换成 Kettu 能用的版本。",
       "howToChange": "更换方法…"
@@ -1717,11 +1717,11 @@
       "stepAgents": "请选择一个已启用的智能体来执行工作流步骤。",
       "previewFoot": "Auto 的步骤由智能体按需求复杂度与余量自动选模型",
       "previewFootAuto": "Auto 的步骤由智能体按需求复杂度与余量自动选模型",
-      "workflowHint": "智能体分步推进，关键处等你确认",
+      "workflowHint": "智能体分步执行，在关键步骤请求确认",
       "needsProject": "工作流要在项目里运行，请先选一个项目",
       "modeSwitch": "发起方式",
       "promptPlaceholder": "描述你的需求，将按下方「{{name}}」执行蓝图分步推进…",
-      "aiPromptPlaceholder": "描述你的目标与约束，智能体将为你匹配合适工作流或生成流程图供确认…",
+      "aiPromptPlaceholder": "描述目标和限制条件，智能体将匹配工作流或生成流程图供确认…",
       "galleryPromptPlaceholder": "描述你的需求，或从下方选一条工作流快速开始…",
       "ctaStart": "启动工作流",
       "ctaAddAndStart": "添加并启动",
@@ -1746,7 +1746,7 @@
       "expandShort": "大图",
       "expandedSubtitle": "共 {{steps}} 步 · {{agents}} 个智能体 · {{pauses}} 处人工确认。点任意节点，单独指定模型或执行电脑。",
       "selectStepToConfigure": "点击左侧画布中的任意智能体步骤，可单独配置模型或执行电脑。",
-      "humanPauseDesc": "工作流将在此暂停，等你确认后再继续",
+      "humanPauseDesc": "工作流将在此暂停，确认后继续",
       "parallelBadge": "并行",
       "parallelGroupLabel": "同时并行执行 · {{count}} 路",
       "freshReviewBadge": "独立审阅",
@@ -1779,13 +1779,13 @@
       "aiGenerateLabel": "按需求自动规划流程",
       "aiGenerateSubtitle": "先出流程图确认，再按步骤执行",
       "aiGenerateOption": "让智能体根据需求生成工作流",
-      "aiGenerateOptionHint": "优先匹配合适模板，没有现成的则先为你画出流程图确认",
+      "aiGenerateOptionHint": "优先匹配模板，无合适模板时生成流程图供确认",
       "aiGeneratePromptHeader": "请先为下面的需求规划并建议一条 Workflow（调用 list_workflows / create_workflow / suggest_workflow 展示流程图建议卡，等我确认后再开始执行）。偏好如下：",
       "aiStep1": "1. 拆解需求",
       "aiStep2": "2. 匹配模板 / 并行拆步",
       "aiStep3": "3. 你确认后启动",
       "aiPrefMarket": "优先匹配市场模板",
-      "aiPrefReview": "关键方案加「由你拍板」",
+      "aiPrefReview": "在关键方案处添加「人工决策」",
       "aiPrefParallel": "允许并行与跨主机",
       "libraryGroup": "我的工作流",
       "libraryMeta": "我的工作流 · {{count}} 步",
@@ -1795,18 +1795,18 @@
       "editSchema": "编排",
       "reviewBadge": "审阅",
       "crossReviewBadge": "换人",
-      "byYouNode": "由你拍板",
+      "byYouNode": "人工决策",
       "autoNode": "自动选模型",
       "nodeClickHint": "点击任意智能体节点可单独指定该步模型或跨主机目标",
       "toolsLabel": "所需工具",
-      "needsApprovalHint": "这个工作流还没批准，或者有新版本等你批准。去它的页面看过流程再批准。",
+      "needsApprovalHint": "此工作流或其新版本尚未获批。请在工作流页面查看流程并批准。",
       "approveNow": "批准并启用",
       "approvedToast": "已批准「{{name}}」",
       "stepStrategyLabel": "节点「{{step}}」模型：",
       "stepAutoOption": "由 Agent 自动选",
       "stepFixedOption": "手动固定",
       "stepAutoWithHint": "选模型提示（hint）：{{hint}}",
-      "stepAutoNoHint": "运行时由交棒 Agent 结合你的需求复杂度与套餐余量自动选模型。",
+      "stepAutoNoHint": "运行时由上一步的智能体根据需求复杂度和剩余额度自动选择模型。",
       "stepFixedAgentLabel": "固定 Agent 与模型：",
       "executionSettings": "执行设置",
       "executionSettingsTitle": "执行设置",
@@ -1821,7 +1821,7 @@
       "aiRefineButton": "微调",
       "aiRegenerate": "重新规划",
       "aiOpenInEditor": "在编排器打开",
-      "aiDraftReadyHint": "流程图已就绪 — 在下方输入具体需求，一键开始执行。",
+      "aiDraftReadyHint": "流程图已就绪。请在下方输入具体需求以开始执行。",
       "aiDraftCapMeta": "AI 规划 · {{count}} 步",
       "startRun": "开始执行",
       "mode": {
@@ -1842,7 +1842,7 @@
         "noneChosen": "不用角色",
         "chooseAgent": "选择智能体",
         "chooseAgentPerStep": "点每一步分别选择智能体",
-        "sameName": "有一个叫 {{agent}} 的智能体。如果工作流本来想用它，请选择不用角色，再指定它。",
+        "sameName": "已有同名智能体 {{agent}}。如需使用该智能体，请选择不用角色，再指定智能体。",
         "unchecked": "无法确认 {{host}} 上的角色",
         "why": {
           "offline": "这台电脑离线。",
@@ -1894,9 +1894,9 @@
     "roleCarried_other": "{{agent}} 切换为角色「{{role}}」· 带上前面 {{count}} 轮",
     "roleClearedTitle": "{{agent}} 退出角色「{{role}}」",
     "roleClearedCarried_other": "{{agent}} 退出角色「{{role}}」· 带上前面 {{count}} 轮",
-    "omitted_other": "带过去的内容。还有 {{count}} 轮没带，它能用读历史的工具取回。",
+    "omitted_other": "已传递的内容。另有 {{count}} 轮未传递，智能体可通过历史记录工具读取。",
     "whole": "带过去的内容。",
-    "summarize": "已要求它先总结前面的对话再接着做",
+    "summarize": "已请求智能体先总结之前的对话，再继续执行",
     "atLimit": {
       "headline": "{{agent}}接着跑",
       "why": {
@@ -1931,9 +1931,9 @@
         "carried": "带过去",
         "notCarried": "没带过去"
       },
-      "carriedTrimmed": "最初的要求和最近几轮，更早的它会自己查",
+      "carriedTrimmed": "初始要求和最近几轮对话。智能体可按需查询更早的记录",
       "carriedAll": "前面的全部对话",
-      "droppedSubagents_other": "正在跑的 {{count}} 个子智能体，它会根据已有改动接着做",
+      "droppedSubagents_other": "不会移交 {{count}} 个运行中的子智能体。接手的智能体将基于现有更改继续执行",
       "pickOther": "改选别人"
     }
   },
@@ -1944,7 +1944,7 @@
     "sessionNotFoundOnHost": "在 {{host}} 上找不到此会话。它可能已被删除，或该电脑仍在同步中。",
     "sessionNotFoundBody": "找不到此会话。它可能已被删除，或所属电脑仍在同步中。",
     "hostUnknownTitle": "无法确定此会话属于哪台电脑",
-    "hostUnknownBody": "为避免打开错误的会话，Kettu 不会悄悄回退到本机。请确认配对电脑已连接后重试。",
+    "hostUnknownBody": "为避免打开错误的会话，Kettu 不会自动切换到本机。请确认配对电脑已连接后重试。",
     "stopped": "{{agent}} 已停止",
     "couldNotContinue": "{{agent}} 无法继续此会话。",
     "signInToContinue": "登录 {{agent}} 以继续",
@@ -1961,13 +1961,13 @@
     "botMovedComposer": "这个 Bot 已移到另一台电脑。这段对话留在这里，只能查看。",
     "archivedComposer": "这个会话已归档。",
     "autoArchivedLine": "总结已发到收件箱，会话已归档",
-    "archivedReplyPlaceholder": "说一句就恢复，接着干…",
+    "archivedReplyPlaceholder": "发送消息以恢复并继续执行…",
     "archivedProjectComposer": "此会话所属的项目（{{project}}）已归档，不能再发消息。",
     "restore": "恢复",
     "restoreProject": "恢复项目",
     "openAgents": "打开智能体设置",
     "announceApproval": "{{agent}} 需要你的授权",
-    "announceQuestion": "{{agent}} 有问题要问你",
+    "announceQuestion": "{{agent}} 有问题待回答",
     "announceFinished": "{{agent}} 已完成",
     "interrupted": {
       "titleUpdate": "应用更新重启时已中断",
@@ -1975,7 +1975,7 @@
       "titleHost": "后台重启时已中断",
       "titleCrash": "Kettu 异常退出时已中断",
       "note": "确认进度后再继续执行",
-      "noteWaiting": "退出前在等你确认或输入",
+      "noteWaiting": "退出前正在等待确认或输入",
       "noteScheduled": "循环或定时任务已暂停，继续后恢复",
       "continue": "继续执行",
       "continuing": "正在继续…",
@@ -2032,7 +2032,7 @@
       "stoppedTitle": "额度用完，已停下",
       "waitingOwn": "{{agent}}的额度到时刷新。",
       "waitingRetry": "到时会自动重试 {{agent}}。",
-      "waitingAllExhausted": "能换的都用完了，{{agent}}最先刷新，到时由它接着跑。",
+      "waitingAllExhausted": "所有可切换账号的额度均已用尽。{{agent}} 的额度将最先重置，届时将由该智能体继续执行。",
       "stoppedWithReset": "{{agent}}的额度 {{time}} 刷新，不会自动继续。",
       "stoppedAfterReset": "{{agent}}的额度已刷新，不会自动继续。",
       "stoppedUnknown": "{{agent}}的额度已用完，不会自动继续。",
@@ -2059,8 +2059,8 @@
       "edit_other": "正在编辑 {{count}} 个文件",
       "writing": "正在回复",
       "compacting": "正在压缩上下文",
-      "approval": "等待你的授权",
-      "question": "等待你的回答",
+      "approval": "待授权",
+      "question": "待回答",
       "waiting_background": "等待后台任务",
       "waiting_model": "等待模型响应",
       "working": "处理中"
@@ -2169,7 +2169,7 @@
     "offline": "电脑离线",
     "gone": "当前列表里没有它，可能已归档或删除。",
     "state": {
-      "waiting": "等你处理",
+      "waiting": "待处理",
       "queued": "排队中",
       "running": "运行中",
       "background": "后台还在运行",
@@ -2257,19 +2257,19 @@
     "copied": "已复制",
     "run": "运行",
     "more": "更多运行方式",
-    "runNote": "在新终端里运行，{{agent}} 看着输出接着做",
+    "runNote": "在新终端中运行，{{agent}} 将根据输出继续执行",
     "runOnly": "只运行",
     "runOnlyNote": "在新终端里运行，不告诉 {{agent}}",
     "put": "放进终端",
-    "putNote": "不按回车，你看过再按",
+    "putNote": "不自动按回车，检查后请手动确认",
     "openTerminal": "打开终端",
     "goType": "去输入",
     "stop": "停止",
     "runAgain": "再运行",
     "state": {
       "running": "运行中",
-      "held": "还没开始：Shell 可能在等你回答",
-      "password": "等你输入密码",
+      "held": "尚未启动：Shell 可能正在等待输入",
+      "password": "等待输入密码",
       "ended": "已结束",
       "shellExited": "Shell 已退出，退出码 {{code}}",
       "gone": "终端已关闭"
@@ -2341,11 +2341,11 @@
   },
   "host": {
     "away": "{{name}} 没有连上",
-    "awayBody": "{{state}}。它回来后，这里的会话会自动接上。",
-    "awayComposer": "{{name}} 没有连上：{{state}}。它回来后才能接着发消息。"
+    "awayBody": "{{state}}。电脑重新上线后，会话将自动重连。",
+    "awayComposer": "{{name}} 未连接：{{state}}。重连后可继续发送消息。"
   },
   "question": {
-    "asksYou": "等你回答",
+    "asksYou": "待回答",
     "answeredOther": "其他回答",
     "other": "其他回答…",
     "otherPlaceholder": "写下你自己的回答",
@@ -2376,8 +2376,8 @@
     "typing": "写下你的回答",
     "separator": "、",
     "of": "{{agent}} · 第 {{number}} 个问题，共 {{count}} 个",
-    "round_other": "有 {{count}} 个问题想问你",
-    "roundHint": "想答哪些都行，答完一起提交",
+    "round_other": "有 {{count}} 个问题待回答",
+    "roundHint": "可选择部分问题回答，然后一起提交",
     "recommended": "推荐",
     "otherTell": "还有别的？告诉 {{agent}}",
     "reviewStep": "汇总确认",
@@ -2495,7 +2495,7 @@
       "projectInstructions": "加载这个文件夹的指令",
       "projectHooks": "运行这个项目设为自动执行的命令",
       "projectEnv": "使用这个项目设置的环境变量",
-      "projectHooksEnv": "运行这个项目设为自动执行的命令，并使用它设置的环境变量"
+      "projectHooksEnv": "运行项目配置的自动命令，并使用项目设置的环境变量"
     }
   },
   "worktree": {
@@ -2574,7 +2574,7 @@
     "failedSetup": "初始化命令退出，退出码 {{code}}。",
     "failedTimedOut": "初始化命令超过 {{minutes}} 分钟，已停止",
     "changeLimit": "更改时限",
-    "failedStopped": "初始化命令没跑完就被结束了。",
+    "failedStopped": "初始化命令在完成前被终止。",
     "failedWaits": "第一条消息会等工作树准备好再发给智能体。",
     "retry": "重试",
     "skip": "跳过并继续",
@@ -2662,14 +2662,14 @@
     },
     "card": {
       "label": "{{agent}} 的建议",
-      "labelWaiting": "{{agent}} 的建议 · 等你处理",
-      "labelSave": "{{agent}} 写的工作流 · 等你处理",
+      "labelWaiting": "{{agent}} 的建议 · 待处理",
+      "labelSave": "{{agent}} 创建的工作流 · 待处理",
       "title": "我打算这样做",
       "saveTitle": "存一个新工作流「{{name}}」",
       "steps_other": "{{count}} 步",
       "comma": "，",
-      "youSee": "{{steps}}给你看",
-      "youDo": "{{steps}}由你来做",
+      "youSee": "{{steps}}供审阅",
+      "youDo": "{{steps}}需手动执行",
       "otherAgent": "{{steps}}换一个智能体",
       "saveSummary_other": "{{count}} 步，存进你的工作流，以后智能体会在合适的时候推荐它",
       "firstRun": "第一次用，估不出时间",
@@ -2699,17 +2699,17 @@
         "worktreeHint": "为这次工作流创建独立分支与工作树，不干扰当前工作区。"
       },
       "agentSteps_other": "{{count}} 步由智能体做",
-      "waits_other": "{{count}} 处等你",
+      "waits_other": "{{count}} 处待处理",
       "node": {
-        "yours": "你来做",
-        "firstSee": "先给你看",
-        "see": "给你看",
+        "yours": "人工执行",
+        "firstSee": "先审阅",
+        "see": "供审阅",
         "other": "换一个智能体",
         "uses": "用 {{tools}}"
       },
       "tip": {
-        "yours": "这一步由你来做。",
-        "first": "{{agent}} 接着做。",
+        "yours": "此步骤需手动执行。",
+        "first": "{{agent}} 继续执行。",
         "picks": "智能体：{{who}}，开始时再定",
         "see": "你批准了才往下走，退回就带着你的话再做一次。"
       },
@@ -2773,9 +2773,9 @@
       "invalidatedHint": "启动按钮已锁定禁用，保留只读记录供回溯。",
       "lockedStart": "已锁定",
       "breaker": {
-        "label": "全局防跑飞熔断",
-        "title": "全局防跑飞熔断（可选）",
-        "hint": "触达上限时暂停转「等你处理」，支持一键加时继续；留空即不限。",
+        "label": "全局运行限制",
+        "title": "全局运行限制（可选）",
+        "hint": "达到上限后暂停并转为「待处理」。可延长时限后继续，留空表示不限。",
         "unlimited": "熔断：不限",
         "rounds": "{{count}} 轮",
         "duration": "{{count}} 分钟",
@@ -2799,7 +2799,7 @@
       "startedWritten": "已开始 · {{agent}} 写的工作流"
     },
     "saved": {
-      "pending": "已保存“{{name}}”，等你批准",
+      "pending": "已保存“{{name}}”，待批准",
       "approved": "“{{name}}”已批准",
       "changed": "“{{name}}”在你批准后改动过",
       "removed": "“{{name}}”已经不在库里了",
@@ -2812,7 +2812,7 @@
     },
     "check": {
       "report": "报告 · {{outcome}}",
-      "asks": "等你回复",
+      "asks": "待回复",
       "reportPlain": "报告",
       "pick": "选择 · {{steps}}",
       "accepted": "已接受",
@@ -2841,22 +2841,22 @@
           "effortPlain": "它支持这个 effort",
           "tools": "这一步的工具可以交给它",
           "limit": "它的套餐用量没有用完",
-          "review": "它不审查自己做的事"
+          "review": "不审查自身完成的工作"
         }
       },
       "next": {
-        "review": "{{step}}现在等你审。",
+        "review": "{{step}} 待审阅。",
         "pick": "接下来由 {{agent}} 选择谁做{{steps}}。",
         "endDone": "需求完成了。",
         "endDropped": "需求以放弃结束。",
-        "user": "在这里回复后，这一步会接着做。",
+        "user": "在此回复后，此步骤将继续执行。",
         "retryReport": "{{agent}} 改好后会重新报告。",
         "retryPick": "{{agent}} 会重新选择。",
         "stop": "该步骤已关闭，已停止重复上报。",
-        "stuck": "被拒绝的次数太多：需求在等你。",
+        "stuck": "退回次数过多，需求待处理。",
         "start_other": "接下来开始{{steps}}。",
         "wait_other": "{{steps}}在等其他分支。",
-        "person_other": "{{steps}}在等你。"
+        "person_other": "{{steps}} 待处理。"
       },
       "showDetails": "Kettu 的回复",
       "hideDetails": "收起"
@@ -2870,12 +2870,12 @@
       "save": "存为我的工作流",
       "saved": "已在我的工作流中",
       "publish": "发布到市场",
-      "publishAsked": "{{agent}} 正在先把它改成通用版本，发布前会在卡片里等你确认。"
+      "publishAsked": "{{agent}} 正在生成通用版本，发布前需在卡片中确认。"
     }
   },
   "marketPublish": {
     "auto": {
-      "note": "完全访问，没有等你确认",
+      "note": "完全访问模式下无需确认",
       "handle": "作者名定为 @{{handle}}（以后不能改）",
       "item": "打开条目",
       "page": "打开发布页",
@@ -2884,7 +2884,7 @@
     "ready": {
       "title": "填好了，去看一下",
       "version": "{{name}} {{version}} 填好了，去看一下",
-      "text": "智能体把条目填好了。打开发布页，看看别人会看到什么，想改的就地改，在那里发布。",
+      "text": "智能体已填写条目。请在发布页预览内容，按需修改后发布。",
       "old": "这张卡片来自旧版 Kettu，请到「市场 › 发布」里找它。",
       "look": "去看一下"
     },
@@ -2931,7 +2931,7 @@
     },
     "workflowGroup": {
       "steps": "步骤",
-      "waits": "等你的步骤",
+      "waits": "待处理步骤",
       "servers": "点名的 MCP 服务器",
       "skills": "点名的 Skill"
     },
@@ -2961,7 +2961,7 @@
       "delete": "删除私有条目 {{name}}？"
     },
     "description": {
-      "new": "点发布之前什么都不上传。以后的新版本还会再问你。",
+      "new": "点击发布前不会上传任何内容。后续版本仍需确认。",
       "version_other": "{{count}} 人装着它，他们下次更新时拿到 {{version}}。",
       "unlist": "它会从市场里去掉。已经装了的人照常能用，也照常收到新版本。",
       "delete": "这个私有条目及其上传的文件会被永久删除，并释放对应的云端存储空间。"
@@ -3058,7 +3058,7 @@
     "keep": "转为独立会话",
     "delete": "删除",
     "hide": "收起",
-    "waiting": "等你允许",
+    "waiting": "待授权",
     "replying": "正在回复",
     "answered": "答好了：{{name}}",
     "exportOld": "导出以前的侧聊…",
@@ -3143,7 +3143,7 @@
     "openArtifact": "打开 Artifact"
   },
   "decision": {
-    "waitingLabel": "等你选一个方案",
+    "waitingLabel": "待选方案",
     "versions": "历史版本",
     "viewHistory": "查看历史版本",
     "viewingEarlier": "正在查看 v{{version}}（历史版本）",
@@ -3189,9 +3189,9 @@
   },
   "settingsChange": {
     "title_other": "修改 {{count}} 项设置",
-    "whoMac": "{{agent}} 想修改这台 Mac 上 Kettu 的设置",
-    "whoComputer": "{{agent}} 想修改这台电脑上 Kettu 的设置",
-    "whoOther": "{{agent}} 想修改 {{computer}} 上 Kettu 的设置",
+    "whoMac": "{{agent}} 请求修改这台 Mac 上 Kettu 的设置",
+    "whoComputer": "{{agent}} 请求修改这台电脑上 Kettu 的设置",
+    "whoOther": "{{agent}} 请求修改 {{computer}} 上 Kettu 的设置",
     "rows": "要修改的项",
     "alwaysAsks": "这一项会放宽权限，非完全访问模式下需要你确认。",
     "view": "在设置中查看",
@@ -3221,24 +3221,24 @@
     "heldRun_write": "这次运行最多只能读取和修改文件。",
     "heldRun_commands": "这次运行最多只能读取、修改文件和运行命令。",
     "heldRun_full": "这次运行按上面的权限来。",
-    "heldOwn": "想放开的话，到定时任务页面自己改一下。",
+    "heldOwn": "请求放开的话，到定时任务页面自己改一下。",
     "heldOnce": "以后的运行不受影响。",
     "title_create": "新建定时任务",
     "title_update": "修改定时任务",
     "title_delete": "删除定时任务",
     "title_run": "立即运行定时任务",
-    "whoMac_create": "{{agent}} 想在这台 Mac 上新建一个定时任务",
-    "whoMac_update": "{{agent}} 想修改这台 Mac 上的一个定时任务",
-    "whoMac_delete": "{{agent}} 想删除这台 Mac 上的一个定时任务",
-    "whoMac_run": "{{agent}} 想立即运行这台 Mac 上的一个定时任务",
-    "whoComputer_create": "{{agent}} 想在这台电脑上新建一个定时任务",
-    "whoComputer_update": "{{agent}} 想修改这台电脑上的一个定时任务",
-    "whoComputer_delete": "{{agent}} 想删除这台电脑上的一个定时任务",
-    "whoComputer_run": "{{agent}} 想立即运行这台电脑上的一个定时任务",
-    "whoOther_create": "{{agent}} 想在 {{computer}} 上新建一个定时任务",
-    "whoOther_update": "{{agent}} 想修改 {{computer}} 上的一个定时任务",
-    "whoOther_delete": "{{agent}} 想删除 {{computer}} 上的一个定时任务",
-    "whoOther_run": "{{agent}} 想立即运行 {{computer}} 上的一个定时任务",
+    "whoMac_create": "{{agent}} 请求在这台 Mac 上新建一个定时任务",
+    "whoMac_update": "{{agent}} 请求修改这台 Mac 上的一个定时任务",
+    "whoMac_delete": "{{agent}} 请求删除这台 Mac 上的一个定时任务",
+    "whoMac_run": "{{agent}} 请求立即运行这台 Mac 上的一个定时任务",
+    "whoComputer_create": "{{agent}} 请求在这台电脑上新建一个定时任务",
+    "whoComputer_update": "{{agent}} 请求修改这台电脑上的一个定时任务",
+    "whoComputer_delete": "{{agent}} 请求删除这台电脑上的一个定时任务",
+    "whoComputer_run": "{{agent}} 请求立即运行这台电脑上的一个定时任务",
+    "whoOther_create": "{{agent}} 请求在 {{computer}} 上新建一个定时任务",
+    "whoOther_update": "{{agent}} 请求修改 {{computer}} 上的一个定时任务",
+    "whoOther_delete": "{{agent}} 请求删除 {{computer}} 上的一个定时任务",
+    "whoOther_run": "{{agent}} 请求立即运行 {{computer}} 上的一个定时任务",
     "rows": "定时任务的设置",
     "name": "名称",
     "bot": "归属 Bot",
@@ -3273,12 +3273,12 @@
     "title_add": "添加 MCP 服务器",
     "title_on": "开启 MCP 服务器",
     "title_off": "关闭 MCP 服务器",
-    "whoMac_add": "{{agent}} 想在这台 Mac 上添加一个 MCP 服务器",
-    "whoComputer_add": "{{agent}} 想在这台电脑上添加一个 MCP 服务器",
-    "whoOther_add": "{{agent}} 想在 {{computer}} 上添加一个 MCP 服务器",
-    "whoMac_switch": "{{agent}} 想修改这台 Mac 上的 MCP 服务器",
-    "whoComputer_switch": "{{agent}} 想修改这台电脑上的 MCP 服务器",
-    "whoOther_switch": "{{agent}} 想修改 {{computer}} 上的 MCP 服务器",
+    "whoMac_add": "{{agent}} 请求在这台 Mac 上添加一个 MCP 服务器",
+    "whoComputer_add": "{{agent}} 请求在这台电脑上添加一个 MCP 服务器",
+    "whoOther_add": "{{agent}} 请求在 {{computer}} 上添加一个 MCP 服务器",
+    "whoMac_switch": "{{agent}} 请求修改这台 Mac 上的 MCP 服务器",
+    "whoComputer_switch": "{{agent}} 请求修改这台电脑上的 MCP 服务器",
+    "whoOther_switch": "{{agent}} 请求修改 {{computer}} 上的 MCP 服务器",
     "rows": "要改的内容",
     "name": "名称",
     "command": "命令",
@@ -3351,12 +3351,12 @@
     "title_install_skill": "安装 Skill",
     "title_install_theme": "安装主题",
     "title_switch": "修改扩展设置",
-    "whoMac_install": "{{agent}} 想在这台 Mac 上安装一个扩展",
-    "whoComputer_install": "{{agent}} 想在这台电脑上安装一个扩展",
-    "whoOther_install": "{{agent}} 想在 {{computer}} 上安装一个扩展",
-    "whoMac_switch": "{{agent}} 想修改这台 Mac 上的扩展设置",
-    "whoComputer_switch": "{{agent}} 想修改这台电脑上的扩展设置",
-    "whoOther_switch": "{{agent}} 想修改 {{computer}} 上的扩展设置",
+    "whoMac_install": "{{agent}} 请求在这台 Mac 上安装一个扩展",
+    "whoComputer_install": "{{agent}} 请求在这台电脑上安装一个扩展",
+    "whoOther_install": "{{agent}} 请求在 {{computer}} 上安装一个扩展",
+    "whoMac_switch": "{{agent}} 请求修改这台 Mac 上的扩展设置",
+    "whoComputer_switch": "{{agent}} 请求修改这台电脑上的扩展设置",
+    "whoOther_switch": "{{agent}} 请求修改 {{computer}} 上的扩展设置",
     "rows": "扩展详情",
     "name": "扩展",
     "source": "来源",
@@ -3584,7 +3584,7 @@
   "channelReply": {
     "title": "发送回复到「{{place}}」",
     "sendAs": "以 {{name}} 身份",
-    "waiting": "回帖等你发出 · <b>{{place}}</b>",
+    "waiting": "回帖待发送 · <b>{{place}}</b>",
     "took": "做了 {{time}}",
     "audience": "群里的人都看得到 · 以「{{name}}」发",
     "audienceNoName": "群里的人都看得到",
@@ -3646,11 +3646,11 @@
       "expand": "展开成员泳道",
       "members_other": "{{count}} 名成员",
       "running": "{{count}} 运行中",
-      "needsYou_other": "{{count}} 需要你",
+      "needsYou_other": "待处理 {{count}}",
       "done": "已完成",
       "lastWindow": "最近 {{window}}",
       "idle": "空闲",
-      "needsYouTag": "需要你",
+      "needsYouTag": "待处理",
       "now": "现在",
       "approve": "批准",
       "reject": "拒绝",
@@ -3658,13 +3658,13 @@
       "state": {
         "done": "已完成",
         "running": "运行中",
-        "waiting": "需要你",
+        "waiting": "待处理",
         "failed": "已停滞"
       },
       "decideLabel": "审批：{{title}}",
       "tasksLabel": "{{name}} 的任务",
       "took": "耗时 {{duration}}",
-      "liveNeeds_other": "{{count}} 项任务需要你处理"
+      "liveNeeds_other": "{{count}} 项任务待处理"
     },
     "board": {
       "title": "消息板",
@@ -3677,7 +3677,7 @@
       "to": "发给",
       "toEveryone": "发给所有人",
       "handoff": "交接",
-      "needsYou": "需要你",
+      "needsYou": "待处理",
       "reply": "回复",
       "writing": "正在输入…",
       "emptyLive": "暂无消息——团队开始协作后会在这里出现。",
@@ -3691,7 +3691,7 @@
     },
     "headerChip": {
       "working": "{{count}} 运行中",
-      "needsYou_other": "{{count}} 需要你",
+      "needsYou_other": "待处理 {{count}}",
       "done": "已完成",
       "tooltip": "{{title}} · 点击打开面板（{{shortcut}}）"
     },
@@ -3722,7 +3722,7 @@
     "proactive": "{{name}} 主动发来",
     "handed": "{{name}}交来的",
     "handedSession": "「{{title}}」交来的",
-    "asks": "{{name}} 要你批准一件事",
+    "asks": "{{name}} 发来审批请求",
     "answerThere": {
       "muse": "去 Muse 里处理",
       "cue": "去 Manus 里处理",
@@ -3730,8 +3730,8 @@
     },
     "subtask": {
       "running": "子任务在做",
-      "success": "子任务做完了",
-      "error": "子任务没做成"
+      "success": "子任务已完成",
+      "error": "子任务失败"
     }
   },
   "cards": {
@@ -3772,7 +3772,7 @@
       "many": "可多选",
       "write": "写你的答案",
       "other": "其他…",
-      "open_other": "还有 {{count}} 个没选，会由我来定",
+      "open_other": "还有 {{count}} 项未选择，将由智能体决定",
       "suggested": "先按我的建议选好了，可以改",
       "submit": "就按这些",
       "youDecide": "你来定"
@@ -3796,7 +3796,7 @@
       "clash": "和上一个撞了"
     },
     "todo": {
-      "title_other": "要你做的 {{count}} 件事",
+      "title_other": "需手动处理的 {{count}} 项任务",
       "hint": "做完打勾，我接着往下做",
       "submit": "都做完了",
       "goOn_other": "做完这 {{count}} 件了",
@@ -3813,8 +3813,8 @@
       "tones": "短一点, 正式一点, 换个说法",
       "send": "发送",
       "use": "就用这份",
-      "saySend": "发出去吧",
-      "saySendNamed": "发出去吧（{{name}}）",
+      "saySend": "请发送这份草稿",
+      "saySendNamed": "请发送这份草稿（{{name}}）",
       "sayUse": "就用这份",
       "sayUseNamed": "就用这份（{{name}}）",
       "sayEdited": "用我改过的这份：",

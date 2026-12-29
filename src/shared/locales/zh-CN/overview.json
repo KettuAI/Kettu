@@ -1,7 +1,7 @@
 {
   "title": "总览",
   "badge": {
-    "waiting_other": "{{count}} 件等你处理",
+    "waiting_other": "{{count}} 项待处理",
     "unread_other": "{{count}} 条未读"
   },
   "overview": {
@@ -19,18 +19,18 @@
       "time": "定时任务"
     },
     "noProject": "不在项目里",
-    "idleSessions": "没有动静的会话",
-    "quietProjects_other": "另外 {{count}} 个项目没有动静",
+    "idleSessions": "暂无动态的会话",
+    "quietProjects_other": "另有 {{count}} 个项目暂无动态",
     "empty": {
-      "title": "现在都很安静",
-      "body": "没有在跑、等你或没看的事。"
+      "title": "暂无动态",
+      "body": "暂无运行中、待处理或未读的事项。"
     },
     "group": {
-      "waiting_other": "{{count}} 件等你",
-      "running_other": "{{count}} 件在跑"
+      "waiting_other": "{{count}} 项待处理",
+      "running_other": "{{count}} 项运行中"
     },
     "tag": {
-      "waiting": "等你",
+      "waiting": "待处理",
       "stopped": "已停止"
     },
     "row": {
@@ -59,56 +59,56 @@
     },
     "status": {
       "workflowStopped": "已停止",
-      "workflowDone_other": "做完了，共 {{count}} 步",
-      "workflowDropped": "不做了",
+      "workflowDone_other": "已完成，共 {{count}} 步",
+      "workflowDropped": "已放弃",
       "stepError": "{{step}}出错了",
-      "stepErrorWithRunning_other": "{{step}}出错了，{{count}} 路还在做",
-      "stepReview": "{{step}}等你审阅",
-      "stepReviewWithRunning_other": "{{step}}等你审阅，{{count}} 路还在做",
-      "stepWaiting": "{{step}}等你处理",
-      "stepWaitingWithRunning_other": "{{step}}等你处理，{{count}} 路还在做",
-      "questionWithRunning_other": "{{question}}，{{count}} 路还在做",
-      "stepsRunning": "正在做{{steps}}",
-      "waitingRun": "等你同意运行 {{target}}",
-      "waitingApprove": "等你同意{{target}}",
-      "waitingFolder": "等你同意访问文件夹",
-      "waitingAsking": "问你：{{question}}",
-      "waitingApproval": "等你批准",
-      "waitingDecision": "等你处理",
-      "subsessionWaiting": "子会话「{{title}}」等你处理",
+      "stepErrorWithRunning_other": "{{step}} 出错，仍有 {{count}} 个分支在执行",
+      "stepReview": "{{step}} 待审阅",
+      "stepReviewWithRunning_other": "{{step}} 待审阅，仍有 {{count}} 个分支在执行",
+      "stepWaiting": "{{step}} 待处理",
+      "stepWaitingWithRunning_other": "{{step}} 待处理，仍有 {{count}} 个分支在执行",
+      "questionWithRunning_other": "{{question}}，仍有 {{count}} 个分支在执行",
+      "stepsRunning": "正在执行{{steps}}",
+      "waitingRun": "请求运行 {{target}}",
+      "waitingApprove": "待批准：{{target}}",
+      "waitingFolder": "请求访问文件夹",
+      "waitingAsking": "提问：{{question}}",
+      "waitingApproval": "待批准",
+      "waitingDecision": "待处理",
+      "subsessionWaiting": "子会话「{{title}}」待处理",
       "failedTimes_other": "连续 {{count}} 次失败",
       "interrupted": "上次中断了",
       "failed": "执行出错",
       "starting": "正在启动",
       "running": "正在运行",
-      "done": "做完了",
-      "idle": "没有动静"
+      "done": "已完成",
+      "idle": "暂无动态"
     },
     "away": {
       "title": "你不在的时候",
       "duration": "离开 {{duration}}",
       "dismiss": "知道了",
-      "waitingCount_other": "{{count}} 件等你定",
-      "handleOneByOne": "一件件处理",
+      "waitingCount_other": "{{count}} 项待决定",
+      "handleOneByOne": "逐项处理",
       "readSummary": "看总结",
       "sep": "、"
     },
     "flow": {
-      "waitingReview": "等你审阅",
+      "waitingReview": "待审阅",
       "round": "第 {{n}} 轮",
       "shortRound": "R{{n}}",
       "stopped": "停下了",
       "error": "出错了",
-      "running": "在做",
-      "reviewAfter": "做完等你审阅",
+      "running": "执行中",
+      "reviewAfter": "完成后待审阅",
       "endDone": "做完",
-      "endDropped": "不做了",
+      "endDropped": "已放弃",
       "sentBackByYou": "你退回：",
       "sentBackByStep": "退回原因：",
       "sentBackDefault": "需要修改后重做。",
-      "notReachedStopped": "停止时还没做到这一步。",
-      "waitingOnSteps": "等{{steps}}做完就开始。",
-      "waitingPrev": "等前面的步骤做完就开始。",
+      "notReachedStopped": "停止时尚未执行此步骤。",
+      "waitingOnSteps": "{{steps}}完成后开始。",
+      "waitingPrev": "前置步骤完成后开始。",
       "stepStopped": "这一步已停下。",
       "stepDone": "这一步已经做完。",
       "stepRunning": "这一步正在进行中。",
@@ -118,9 +118,9 @@
       "openFlow": "打开需求",
       "openSession": "打开会话",
       "openRoutine": "打开定时任务",
-      "moreWaiting_other": "还有 {{count}} 项等你处理",
+      "moreWaiting_other": "另有 {{count}} 项待处理",
       "handleInInbox": "去收件箱处理",
-      "interruptedHint": "上次运行中断了，可以接着做。",
+      "interruptedHint": "上次运行已中断，可继续执行。",
       "you": "你",
       "completedSteps_other": "做完了 {{count}} 步",
       "propFlow": "工作流",
@@ -129,11 +129,11 @@
       "propWhere": "在哪",
       "propStarted": "开始于",
       "unknown": "未知",
-      "stateWaiting": "等你处理",
+      "stateWaiting": "待处理",
       "stateInterrupted": "已中断",
-      "stateRunning": "正在跑",
-      "stateDone": "做完了",
-      "stateIdle": "没有动静",
+      "stateRunning": "运行中",
+      "stateDone": "已完成",
+      "stateIdle": "暂无动态",
       "stepsHeading": "做到哪一步",
       "recentRuns": "最近运行",
       "subsessionsHeading": "子会话",
@@ -160,7 +160,7 @@
       "manyTitle_other": "停止这 {{count}} 件？",
       "mixedBody": "会话停下后还能继续，需求停下就结束了；会话、工作树和分支都留着。",
       "manyFlowsBody": "正在做的步骤会停下，需求停下后不能恢复；各步骤的会话、工作树和分支都留着。",
-      "manySessionsBody": "这些会话正在跑的回合会停下，之后可以继续。",
+      "manySessionsBody": "这些会话的当前回合将停止，之后可继续执行。",
       "keepGoing": "继续做"
     },
     "toast": {
@@ -172,7 +172,7 @@
   "inbox": {
     "title": "收件箱",
     "groups": {
-      "waiting": "等你",
+      "waiting": "待处理",
       "todo": "待办",
       "news": "新消息",
       "later": "稍后",
@@ -190,7 +190,7 @@
       "youPrefix": "你：{{text}}"
     },
     "status": {
-      "handOff": "等你处理",
+      "handOff": "待处理",
       "unread": "未读",
       "muted": "已静音",
       "working": "收到，正在处理",
@@ -199,7 +199,7 @@
     },
     "meta": {
       "routine": "定时任务",
-      "botWork": "{{name}}派的活",
+      "botWork": "{{name}} 分派的任务",
       "archived": "已归档",
       "sessionArchived": "会话已归档",
       "sep": "，",
@@ -262,7 +262,7 @@
       "steps_other": "{{count}} 步"
     },
     "summary": {
-      "notDone": "没做的"
+      "notDone": "未完成"
     },
     "routineRuns": {
       "lastNight": "昨晚那次",
@@ -274,7 +274,7 @@
     "reply": {
       "placeholder": "回复",
       "followUpPlaceholder": "再补一句",
-      "archivedPlaceholder": "回复它，会话会恢复并接着干…",
+      "archivedPlaceholder": "回复以恢复会话并继续执行…",
       "ariaLabel": "回复 {{name}}",
       "send": "发送"
     },
@@ -306,8 +306,8 @@
     },
     "clear": {
       "title": "待办都处理完了",
-      "moreNews_other": "还有 {{count}} 条新消息，看不看都不影响智能体干活。",
-      "noneLeft": "智能体有事找你时，会出现在左边。",
+      "moreNews_other": "还有 {{count}} 条新消息。未读消息不影响智能体运行。",
+      "noneLeft": "智能体的待处理事项会显示在左侧。",
       "readNews": "看新消息"
     },
     "empty": {
@@ -315,13 +315,13 @@
       "body": "智能体有事要你定，或者做完了给你发总结，都会到这里。"
     },
     "thisWork": {
-      "heading": "这件活",
+      "heading": "当前任务",
       "stoppedAt": "停在第 {{done}} 步，共 {{total}} 步"
     },
     "requests": {
-      "needYou_other": "{{count}} 件等你",
+      "needYou_other": "{{count}} 项待处理",
       "moreInInbox_other": "另外 {{count}} 件在收件箱",
-      "dialogLabel": "等你处理",
+      "dialogLabel": "待处理",
       "previous": "上一件",
       "next": "下一件",
       "pager": "{{current}} / {{total}}",
@@ -338,9 +338,9 @@
       "sendBack": "退回修改",
       "recommended": "建议",
       "somethingElse": "其他…",
-      "tellOtherWay": "或者告诉它换个做法…",
+      "tellOtherWay": "或输入其他处理方式…",
       "enlargeCompare": "放大对比",
-      "planReady": "计划已写好，等你批准",
+      "planReady": "计划已生成，待批准",
       "viewFullPlan": "在会话中查看完整计划",
       "openSession": "打开会话",
       "openTask": "打开需求",

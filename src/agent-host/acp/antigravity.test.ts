@@ -2177,11 +2177,11 @@ describe("agy's full access", () => {
           name: '自动',
           description: '常规改动、安全命令与可逆工具自动放行，删除核心文件等敏感操作先问',
         },
-        { value: 'plan', name: '计划', description: '先仔细计划再动手' },
+        { value: 'plan', name: '计划', description: '先规划再执行' },
         {
           value: FULL,
           name: '完全访问',
-          description: '什么都不问。两轮之间、它在跑的命令结束后生效，会重启 agy',
+          description: '无需确认。当前命令结束后在回合之间生效，届时将重启 agy',
         },
       ])
     } finally {

@@ -1,13 +1,13 @@
 {
   "signIn": {
     "title": "{{server}} 要求你登录",
-    "jumpHost": "它是连接 {{target}} 途中的跳板机。",
+    "jumpHost": "这是连接 {{target}} 的跳板机。",
     "forSession": "“{{title}}”里的命令需要这个连接。",
     "fromServer": "以下文字来自服务器，不是 Kettu 写的",
     "answer": "回答",
-    "once": "你填的内容只发给这台服务器一次，Kettu 不保存，也不会给智能体看。",
+    "once": "输入内容仅向此服务器发送一次。Kettu 不会保存，也不会提供给智能体。",
     "submit": "登录",
-    "waiting": "正在等服务器回应",
+    "waiting": "等待服务器响应",
     "rejected": "{{server}} 没有接受这次登录",
     "timedOut": "登录 {{server}} 超时"
   },

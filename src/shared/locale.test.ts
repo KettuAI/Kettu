@@ -194,14 +194,14 @@ describe('locale catalogs and zh-CN CLDR plural rules (#8318)', () => {
     )
 
     expect(tZh('tasks:review.commentsSingle', { agent: 'Claude' })).toBe(
-      '退回时，你在文档上的评论会一起交回给 Claude',
+      '退回时，文档评论将一并发送给 Claude',
     )
     expect(tZh('tasks:review.comments', { agent: 'Claude', count: 2 })).toBe(
-      '退回时，你在文档上的 2 条评论会一起交回给 Claude',
+      '退回时，文档中的 2 条评论将一并发送给 Claude',
     )
 
-    expect(tZh('updates:harness.waitingNoteSingle')).toBe('等它正在运行的会话结束')
-    expect(tZh('updates:harness.waitingNote', { count: 2 })).toBe('等它正在运行的 2 个会话结束')
+    expect(tZh('updates:harness.waitingNoteSingle')).toBe('等待运行中的会话结束')
+    expect(tZh('updates:harness.waitingNote', { count: 2 })).toBe('等待 2 个运行中的会话结束')
 
     expect(tZh('updates:harness.nowTitleSingle', { name: 'Codex' })).toBe(
       '停止 Codex 正在运行的会话？',

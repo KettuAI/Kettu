@@ -394,7 +394,7 @@ export function diagramFallbackCopy(locale?: string): {
   tooMany: string
 } {
   if (locale && locale.toLowerCase().startsWith('zh')) {
-    return { diagram: '图', unavailable: '图暂不可用', tooMany: '这一页里的图太多了' }
+    return { diagram: '图', unavailable: '图暂不可用', tooMany: '本页图表数量过多' }
   }
   return {
     diagram: 'Diagram',

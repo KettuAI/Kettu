@@ -3,8 +3,8 @@
     "label": "给 {{agent}} 发消息",
     "placeholder": {
       "starting": "正在启动 {{agent}}…",
-      "awaiting": "等待你的授权",
-      "awaitingAnswer": "等待你的回答",
+      "awaiting": "待授权",
+      "awaitingAnswer": "待回答",
       "limitReached": "{{limit}}限额已用完 · {{time}} 重置",
       "limitReachedContinue": "{{limit}}限额已用完 · {{time}} 自动继续",
       "limitExtraUsage": "{{limit}}限额已用完 · 正在用额外用量",
@@ -24,7 +24,7 @@
       "pressEscAgain": "再按一次 Esc 停止",
       "waitingBackground": "回复… · Esc 停止",
       "waitingBackgroundTouch": "回复…",
-      "pickAgent": "选一个智能体接着做…",
+      "pickAgent": "选择智能体以继续执行…",
       "pendingSwitchEsc": "{{reason}} · Esc 停止"
     },
     "stop": "停止",
@@ -144,8 +144,8 @@
     "leavesProvider": "{{agent}} 会使用它自己的服务商或登录，不再使用 {{provider}}。",
     "carryoverNote": "对话内容会带过去",
     "cacheRebuildNote": "prompt cache 将重新建立",
-    "summarize": "先总结再接着做",
-    "summarizeHint": "{{agent}} 先读完前面的对话写一份总结再接着做，用的是它自己的额度。",
+    "summarize": "先总结再继续",
+    "summarizeHint": "{{agent}} 将先总结之前的对话，再继续处理。总结会消耗该智能体的额度。",
     "undo": "撤销",
     "stopTitle": "停止后台工作并切换到 {{agent}}？",
     "stopBody": "这些工作在 {{current}} 里运行，切换智能体时会停止：",
@@ -185,12 +185,12 @@
     "roleExitNewDesc": "不使用角色开始此会话",
     "roleActiveTooltip": "当前：{{role}}",
     "signedOutTitle": "{{agent}} 还没登录",
-    "signedOutDesc": "登录后，这里列出它的模型。",
-    "signedOutTierDesc": "登录 {{tier}} 账号后，这里列出它的模型。",
-    "signedOutRemoteDesc": "在那台电脑上登录后，这里列出它的模型。",
+    "signedOutDesc": "登录后可在此查看模型列表。",
+    "signedOutTierDesc": "登录 {{tier}} 账号后可在此查看模型列表。",
+    "signedOutRemoteDesc": "在远程电脑上登录后可在此查看模型列表。",
     "signInCaption": "登录后才能用 {{agent}}",
     "noProviderTitle": "{{agent}} 还没配置模型服务商",
-    "noProviderDesc": "配置模型服务商后，这里列出它的模型。",
+    "noProviderDesc": "配置模型服务商后可在此查看模型列表。",
     "addProviderCaption": "配置模型服务商后才能用 {{agent}}",
     "updateTitle": "{{agent}} 需要更新",
     "blockedTitle": "{{agent}} 暂时无法运行",
@@ -208,8 +208,8 @@
     "retry": "重试",
     "notInMenu": "没放进菜单的，选了就放进来",
     "noModelNamed": "没有「{{query}}」",
-    "noModelNamedHint": "已添加的服务商里都没有它。",
-    "findProvider": "找能用它的服务商",
+    "noModelNamedHint": "已添加的服务商均未提供此模型。",
+    "findProvider": "查找提供此模型的服务商",
     "retrying": "正在重试",
     "refresh": {
       "label": "刷新模型",
@@ -237,7 +237,7 @@
   },
   "workflowEdit": {
     "title": "正在修改工作流「{{name}}」",
-    "hint": "告诉 {{agent}} 要怎么改，它会更新工作流卡片。",
+    "hint": "向 {{agent}} 说明修改要求以更新工作流卡片。",
     "saveHint": "告诉 {{agent}} 要怎么改，再存为你的工作流。",
     "cancel": "取消"
   },
@@ -332,7 +332,7 @@
     "atLimit": {
       "swapTo": "用完后换 {{agent}}继续",
       "wait": "用完后等刷新，再自动继续",
-      "stop": "用完后停下，等你处理",
+      "stop": "额度用尽后暂停，等待处理",
       "allUsedUp": "用完后等最先刷新的继续",
       "change": "更改"
     },
@@ -468,7 +468,7 @@
     "cannotOpenText": "无法打开这段文本。",
     "sentAsImage": "以图片发送",
     "sentScaled": "以图片发送，已缩小到 {{size}}",
-    "sentAsLink": "{{agent}} 不接受图片，会收到文件链接，可用它自己的工具打开。",
+    "sentAsLink": "{{agent}} 不支持直接接收图片，将收到可通过自带工具打开的文件链接。",
     "sentLinked": "以文件链接发送",
     "limit": "一条消息最多带 20 个附件",
     "over_other": "先移除 {{count}} 个附件才能发送，一条消息最多带 {{max}} 个",
@@ -560,7 +560,7 @@
     "folder": "文件夹",
     "sentWithContents": "连同内容发送",
     "sentInline": "作为文本接在消息之后发送",
-    "sentAsFileLink": "以链接发送，{{agent}} 会用它自己的工具读取。",
+    "sentAsFileLink": "以链接发送，{{agent}} 将通过自带工具读取。",
     "sentLinkedFolder": "以文件夹链接发送",
     "dropTitle": "松手即可添加",
     "dropHint": "图片、文件和文件夹 · 一次最多 {{count}} 个",
@@ -593,8 +593,8 @@
     "triggerBoxLabel": "暂存箱",
     "triggerBoxTooltip": "暂存箱 <shortcut>{{shortcut}}</shortcut>",
     "emptyTitle": "没有暂存的草稿",
-    "emptyBody": "写到一半想先说别的，按 {{shortcut}} 收进来",
-    "emptyBodyTouch": "写到一半想先说别的，点草稿旁的暂存图标收进来",
+    "emptyBody": "按 {{shortcut}} 暂存当前草稿，以便先发送其他消息",
+    "emptyBodyTouch": "点击草稿旁的暂存图标，以便先发送其他消息",
     "swapLabel": "和输入框里的互换",
     "regionLabel_other": "已暂存 {{count}} 条提示词",
     "stashedMemoryOnly": "已暂存到本次会话；本地存储空间已满",
@@ -955,9 +955,9 @@
     "switchNotice": {
       "title": "下一轮起改用 {{target}}",
       "sameProtocol": "下一轮起生效，prompt cache 从头建。",
-      "thinkingFormat": "{{target}} 读不了 {{current}} 留下的思考内容，这一轮会像换智能体一样接着做：对话都在，prompt cache 从头建。",
+      "thinkingFormat": "{{target}} 无法读取 {{current}} 的思考内容。本轮按切换智能体的方式继续，保留对话并重建 prompt cache。",
       "protocol": "下一轮起生效，prompt cache 从头建。",
-      "officialBoundary": "换回官方订阅会像换智能体一样接着做：对话都在，prompt cache 从头建。"
+      "officialBoundary": "切回官方订阅后将按切换智能体的方式继续，保留对话并重建 prompt cache。"
     },
     "downNotice": {
       "localTitle": "{{provider}} 没在运行",
@@ -981,7 +981,7 @@
   },
   "sharedAccount": {
     "title": "账号已换成 {{account}}",
-    "body": "Antigravity 应用或终端切换了账号，它们和这里共用一份登录。消息先留在输入框里。",
+    "body": "Antigravity 应用或终端已切换账号。由于共用登录信息，消息暂留在输入框中。",
     "continue": "继续",
     "separate": "新建独立智能体"
   },

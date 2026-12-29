@@ -117,7 +117,7 @@
     "signInGh": "登录 GitHub CLI 后即可查看它的状态和作者：",
     "notFound": "此仓库中未找到 #{{number}}。",
     "networkFailed": "暂时无法连接到 GitHub。",
-    "unreadable": "Kettu 读不到它。它可能是 GitHub CLI 没登录的账号下的私有内容，或者已被删除。",
+    "unreadable": "无法读取。内容可能已删除，或属于 GitHub CLI 未登录的账号且未公开。",
     "autofix": {
       "isolated": "Worktree 隔离",
       "retry": "重试",
@@ -748,7 +748,7 @@
       "from": "从 {{branch}} 开始并切换过去；未提交的更改会一起带上。",
       "fromCommit": "从 {{commit}} 开始并切换过去；未提交的更改会一起带上。",
       "name": "名称",
-      "invalid": "Git 不能用它作为分支名。",
+      "invalid": "分支名无效。",
       "action": "新建分支"
     },
     "createTag": {
@@ -756,7 +756,7 @@
       "description": "在 {{oid}} 上创建本地标签，不会推送到远端。",
       "name": "标签名",
       "namePlaceholder": "例如 v1.2.0",
-      "invalid": "Git 不能用它作为标签名。",
+      "invalid": "标签名无效。",
       "message": "说明（可选）",
       "messagePlaceholder": "留空则创建轻量标签",
       "action": "打标签"
@@ -918,10 +918,10 @@
     "conflicts": {
       "title_other": "{{operation}}停在 {{count}} 个冲突的文件上",
       "titleLoose_other": "{{count}} 个文件有冲突",
-      "note": "解决冲突后继续；Kettu 不替你合并更改。"
+      "note": "请手动合并更改，解决冲突后继续。"
     },
     "continue": {
-      "title": "{{operation}}等着继续",
+      "title": "{{operation}}待继续",
       "note": "冲突已经解决，请在终端里继续。"
     },
     "commit": {
@@ -1006,11 +1006,11 @@
       },
       "blocked": {
         "title": "PR 暂时不能合并",
-        "note": "在 GitHub 上打开，看是什么挡住了它。"
+        "note": "在 GitHub 上查看阻止合并的原因。"
       },
       "blockedMr": {
         "title": "MR 暂时不能合并",
-        "note": "在 GitLab 上打开，看是什么挡住了它。"
+        "note": "在 GitLab 上查看阻止合并的原因。"
       },
       "openMr": {
         "title": "MR !{{number}} 已打开",
@@ -1030,7 +1030,7 @@
     "closed": {
       "title": "PR 已关闭",
       "titleMr": "MR 已关闭",
-      "note": "它没有合并就被关闭了。"
+      "note": "已关闭，未合并。"
     },
     "upToDate": {
       "title": "都是最新的",
@@ -1083,7 +1083,7 @@
       "queued": "正在排队合并"
     },
     "blocker": {
-      "notOpen": "它已经不是打开状态。",
+      "notOpen": "已不处于打开状态。",
       "draft": "它还是草稿。",
       "conflicts": "有冲突，要先解决。",
       "checksFailed": "有检查没有通过。",
@@ -1094,7 +1094,7 @@
       "discussions": "还有讨论没有解决。",
       "behind": "分支落后于目标分支，需要先更新。",
       "permission": "你的账号没有这个仓库的合并权限。",
-      "queued": "它已经在合并队列里。",
+      "queued": "已加入合并队列。",
       "queue": "这个仓库通过合并队列合并，请在网页上加入队列。",
       "methods": "按仓库的规则，这里没有可用的合并方式。",
       "blocked": "仓库的保护规则还没有满足。",

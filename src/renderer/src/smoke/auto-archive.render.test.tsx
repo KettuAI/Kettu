@@ -4,7 +4,7 @@
 // - Replying to restore from Inbox (`in-back`): removes archived label, shows restored working
 //   status, legacy host fallback (`sessions.unarchive` -> retry), double-click guard, draft kept on error
 // - Viewing a session while it auto-archives (`arch`): Composer stays mounted with half-typed draft,
-//   hairline bar "总结已发到收件箱，会话已归档" + Restore, placeholder switches to "说一句就恢复，接着干…",
+//   hairline bar "总结已发到收件箱，会话已归档" + Restore, placeholder switches to "发送消息以恢复并继续执行…",
 //   and manually archived sessions retain original ArchivedComposer copy while allowing direct reply
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -210,7 +210,7 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
     )
     await settle()
 
-    // Lands in New (`新消息`), NOT Waiting (`等你`) -> click row to open reader.
+    // Lands in New (`新消息`), NOT Waiting (`待处理`) -> click row to open reader.
     const rowSub = screen.getByText('修复登录页闪烁，已归档')
     expect(rowSub).toBeTruthy()
     await act(async () => {
@@ -219,10 +219,10 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
     })
     expect(screen.getByText('会话已归档')).toBeTruthy()
     expect(screen.getByText('完整会话')).toBeTruthy()
-    expect(screen.getByText('没做的')).toBeTruthy()
+    expect(screen.getByText('未完成')).toBeTruthy()
     expect(screen.getByText('首屏图片还有一点抖，不在这次范围里。')).toBeTruthy()
 
-    const input = screen.getByPlaceholderText('回复它，会话会恢复并接着干…') as HTMLInputElement
+    const input = screen.getByPlaceholderText('回复以恢复会话并继续执行…') as HTMLInputElement
     fireEvent.change(input, { target: { value: '把图片抖动也修了' } })
     const sendBtn = screen.getByRole('button', { name: '发送' })
 

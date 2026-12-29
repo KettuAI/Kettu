@@ -69,10 +69,10 @@
     "openProject": "打开项目",
     "chooseRepository": "选择仓库目录",
     "chooseAgentProgram": "选择智能体程序",
-    "foundProgramChanged": "在 PATH 中找到的已经不是这个程序了。请重新检查，或自己选择程序。",
+    "foundProgramChanged": "PATH 中的程序已变更。请重新检查或手动选择程序。",
     "chooseShell": "选择 Shell",
     "saveReport": "保存问题报告",
-    "saveReportWarning": "报告请自己留着：贴进公开的 GitHub issue 的文件谁都能下载。",
+    "saveReportWarning": "请妥善保管报告。上传到公开 GitHub issue 的文件可供任何人下载。",
     "programs": "程序",
     "allFiles": "所有文件",
     "addFiles": "添加文件或照片",
@@ -113,9 +113,9 @@
     "cancel": "取消",
     "sessionsWorking_other": "{{count}} 个会话正在运行：{{names}}。",
     "terminalsRunning_other": "{{count}} 个终端正在运行命令：{{names}}。",
-    "stopsForUpdate": "重启会停止它们，重启后会话和草稿都会恢复。",
-    "waitsForUpdate": "Kettu 可以等它们完成后自己重启，也可以立即重启并停止它们。重启后会话和草稿都会恢复。",
-    "stops": "退出会停止它们。",
+    "stopsForUpdate": "重启将停止当前任务。重启后会自动恢复会话和草稿。",
+    "waitsForUpdate": "可在任务完成后自动重启，也可立即重启并停止当前任务。重启后会自动恢复会话和草稿。",
+    "stops": "退出将停止当前任务。",
     "untitledSession": "未命名会话",
     "listSeparator": "、",
     "titleClose": "要关闭窗口吗？",
@@ -129,18 +129,18 @@
     "losesOnClose": "关闭窗口会丢失这些更改。",
     "stopAndQuit": "停止并退出",
     "keepRunning": "继续运行",
-    "keepsRunning": "Kettu 可以在后台让它们继续运行，再次打开 Kettu 时就能看到。"
+    "keepsRunning": "可在后台继续运行。重新打开 Kettu 即可查看。"
   },
   "pageGone": {
-    "title": "{{name}} 的窗口没能加载",
-    "detail": "窗口的页面连续两次停止运行。重启 {{name}} 通常就能解决。",
+    "title": "{{name}} 窗口加载失败",
+    "detail": "窗口页面已连续两次停止运行。请尝试重启 {{name}}。",
     "restart": "重启 {{name}}",
     "quit": "退出"
   },
   "notifications": {
     "stillRunning_other": "本轮已回复，还有 {{count}} 个后台任务 · {{body}}",
     "testTitle": "Kettu",
-    "testBody": "通知已开启。智能体需要你时，会这样提醒你。",
+    "testBody": "通知已开启。有待处理事项时，你会收到提醒。",
     "onHost": "{{host}} · {{title}}",
     "fromPlugin": "{{plugin}} · {{title}}",
     "allowOnce": "允许一次",
@@ -148,12 +148,12 @@
     "discoveryTitle": "有设备请求添加",
     "discoveryBody": "{{name}} 登录了你的 Kettu 账号，请求添加为这台电脑的设备。",
     "joinedTitle": "{{name}} 已加入 {{host}}",
-    "joinedBody": "它现在能用这台电脑了。不是你加的就移除。",
+    "joinedBody": "该设备现可访问此电脑。如非本人添加，请移除该设备。",
     "remove": "移除",
     "remindAgain": "再推迟"
   },
   "attachments": {
-    "hostDown": "智能体后台进程没有运行，请等它重启后再试。"
+    "hostDown": "智能体后台进程未运行，请在进程重启后重试。"
   },
   "tray": {
     "noneRunning": "没有正在运行的会话",
@@ -162,11 +162,11 @@
     "remoteStarting": "远程访问正在打开",
     "remoteFailed": "远程访问没能打开",
     "remoteOn_other": "远程访问已打开 · {{count}} 台设备在线",
-    "relayConnected": "经 Kettu 中继在哪都连得上",
+    "relayConnected": "可通过 Kettu 中继远程连接",
     "relayConnecting": "正在连接 Kettu 中继",
     "relayFailed": "连不上 Kettu 中继",
-    "relayConflict": "另一份 Kettu 在用这台电脑的身份",
-    "relaySignedOut": "登录后在哪都连得上这台电脑",
+    "relayConflict": "另一个 Kettu 实例正在使用此电脑的身份",
+    "relaySignedOut": "登录后可远程连接此电脑",
     "open": "打开 {{name}}",
     "newSession": "新建会话",
     "reloadWindow": "重新加载窗口",
@@ -177,7 +177,7 @@
     "debugMode": "调试模式已打开"
   },
   "agents": {
-    "folderTaken": "这个目录已经属于 {{agent}}。请换一个，或者让 Kettu 新建一个。"
+    "folderTaken": "此目录已分配给 {{agent}}。请选择其他目录或由 Kettu 新建目录。"
   },
   "account": {
     "browserFailed": "Kettu 没能完成登录。请回到 Kettu 查看原因并重试。"
@@ -209,7 +209,7 @@
       "checkFailed": "这个版本没有通过 Kettu 市场的检查。",
       "checkFailedWith": "这个版本没有通过 Kettu 市场的检查：\n{{problems}}",
       "moreProblems": "……另有 {{count}} 条",
-      "tooLarge": "这个版本太大：一个版本的大小和文件数量都有上限。",
+      "tooLarge": "版本超出限制。请检查总大小和文件数量。",
       "storageFull": "这个账号的云存储不够用了。",
       "storageFullUsed": "这个账号的云存储不够用了：已用 {{used}}，上限 {{limit}}。",
       "versionExists": "版本 {{version}} 已经发布过了。",
@@ -217,21 +217,21 @@
       "withdrawn": "这个版本已被撤回。",
       "handleTaken": "这个发布者名已经有人用了。",
       "noPublisher": "发布之前先设置发布者名。",
-      "tooManyListings": "一个账号能发布的条目有上限，这个账号已经到了。",
-      "conflict": "这个条目刚好被同时发布了，请再试一次。",
-      "scriptNotAllowed": "带脚本的插件暂时只有 Kettu 自己的发布者能发布。",
+      "tooManyListings": "此账号已达到可发布的条目上限。",
+      "conflict": "有人同时发布了此条目，请重试。",
+      "scriptNotAllowed": "目前仅 Kettu 官方发布者可发布含脚本的插件。",
       "kindClosed": "Harness 插件不再接收新版本，请转换成 Kettu 插件再发布。",
-      "githubUnavailable": "GitHub 没有回应，过一会儿再试。",
-      "githubApp": "Kettu 的 GitHub App 还读不到这个仓库，先在仓库里装上它。",
-      "githubNotLinked": "要把仓库里的内容发给别人，先把 GitHub 连到你的 Kettu 账号。",
-      "githubPermission": "只有能管理或维护这个仓库的人才能把它发给别人；你仍然可以只发给自己。",
-      "githubRevoked": "Kettu 的 GitHub App 已经读不到这个仓库了，重新授权后才能发新版本。",
+      "githubUnavailable": "GitHub 未响应，请稍后重试。",
+      "githubApp": "Kettu 的 GitHub App 暂时无法读取此仓库。请先在仓库中安装该应用。",
+      "githubNotLinked": "向他人发布仓库内容前，请将 GitHub 关联到 Kettu 账号。",
+      "githubPermission": "只有仓库管理员或维护者可向他人发布。你仍可仅向自己发布。",
+      "githubRevoked": "Kettu 的 GitHub App 已失去此仓库的读取权限。请重新授权后再发布新版本。",
       "githubRef": "这个仓库里没有这个 release、分支或 commit。",
       "sourceTaken": "仓库的这个目录已经发布成另一个条目了。",
-      "sourceChanged": "这个条目来自另一个仓库目录。从那个目录发布，或者给这个换个名字。",
+      "sourceChanged": "此条目来自另一个仓库目录。请从原目录发布，或为当前条目改名。",
       "slugTaken": "你已经有一个同名的条目，没法认领这一个。",
       "alreadyYours": "这个条目已经是你的了。",
-      "noPluginReports": "Kettu 市场暂时还收不了从 GitHub 或文件夹安装的插件的举报，过段时间再试。"
+      "noPluginReports": "Kettu 市场暂不受理从 GitHub 或文件夹安装的插件的举报，请稍后重试。"
     }
   },
   "nativePlugins": {
@@ -257,7 +257,7 @@
     "ended": "和这台电脑的连接已断开"
   },
   "hostAdmin": {
-    "settingsUnread": "Kettu 没能读取那台电脑上的设置，所以无法保存更改。请在那台电脑上重启 Kettu 再试。",
+    "settingsUnread": "无法读取远程电脑的设置，更改未保存。请在远程电脑上重启 Kettu 后重试。",
     "starting": "Kettu 正在启动",
     "deviceNeedsName": "设备需要一个名字",
     "notProgram": "“{{path}}”不是可以运行的程序",
@@ -281,7 +281,7 @@
     "pdfTooLarge": "这个 PDF 太大，没法发送到这台设备",
     "noReports": "这台电脑不生成问题报告",
     "noSubmit": "这台电脑不提交问题报告",
-    "noReverseHost": "这台电脑没能把另一台加为主机",
+    "noReverseHost": "无法将另一台电脑添加为主机",
     "pairHostOnly": "只能在主机电脑上配对新设备",
     "discoveryHostOnly": "只能在主机电脑或已配对的手机、桌面端上批准设备的连接请求",
     "disconnectHostOnly": "只有主机电脑可以断开设备",
@@ -294,12 +294,12 @@
     "resetFailed": "远程访问没能重置",
     "noAdmin": "这台电脑不接受这类调用",
     "messageNeedsUpdate": "消息没有发出：{{name}} 上的 Kettu 版本太旧，无法保留消息的来源和权限级别。请把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本后再试。",
-    "moveNeedsUpdate": "请先把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本，再把 Bot 搬过去。两边都没有改动。",
-    "resumeUnsure": "让 {{name}} 接着做这项工作时没有收到回答，而它的 Kettu 版本太旧，无法确认是否已经接着做了。请先查看这项工作的会话，再选择恢复；想从头再做，就先停止，再重新运行。{{name}} 更新到 {{version}} 或更高版本后，Kettu 会自动确认。"
+    "moveNeedsUpdate": "请先将 {{name}} 上的 Kettu 更新至 {{version}} 或更高版本，再迁移 Bot。两台电脑上的数据均未更改。",
+    "resumeUnsure": "未收到 {{name}} 的恢复响应，当前 Kettu 版本过旧，无法核实任务是否已恢复。请先查看任务会话，再选择恢复。如需从头运行，请先停止任务。将 {{name}} 上的 Kettu 更新至 {{version}} 或更高版本后，系统会自动核实。"
   },
   "island": {
     "openToAllow": "请在 Kettu 里打开这个请求再允许",
-    "notWaiting": "这个请求已经不在等待了",
+    "notWaiting": "此请求已无需处理",
     "answerPending": "已经有一个回答正在发送",
     "notConnected": "没有连上",
     "hostNotConnected": "智能体后台进程没有连上",
@@ -313,7 +313,7 @@
   "artifacts": {
     "hostSilent": "智能体后台进程没有响应",
     "notFound": "找不到这个产物",
-    "notRendered": "这一页画不出来",
+    "notRendered": "无法渲染此页",
     "pdfUnsupported": "这个产物不支持导出为 PDF",
     "exportFailed": "导出失败：{{reason}}",
     "hostExportFailed": "导出失败",
@@ -323,12 +323,12 @@
     "printTimedOut": "页面打印超时"
   },
   "media": {
-    "goneHere": "这个文件在这里已经用不了了",
+    "goneHere": "此文件在本机已不可用",
     "moved": "这个文件已被移动",
     "tooLargeToCopy": "这个文件太大，没法从那台电脑复制过来",
-    "goneOnHost": "这个文件在那台电脑上已经用不了了",
+    "goneOnHost": "此文件在远程电脑上已不可用",
     "changedOnHost": "这个文件在那台电脑上被改过了",
-    "carriedTooLarge": "这个文件超过 20 MB，太大了，没法在这里复制或保存",
+    "carriedTooLarge": "文件超过 20 MB，无法在此复制或保存",
     "onlyPicture": "只能复制图片",
     "formatNotCopied": "这张图片的格式没法复制",
     "onHost": "这个文件在另一台电脑上，请先另存一份再在这里打开"
@@ -353,7 +353,7 @@
     "notYaml": "{{name}} 不是有效的 YAML：{{reason}}",
     "noVersion": "{{name}} 里没有写明发布的版本",
     "notSigned": "{{name}} 没有用 Kettu 的发布密钥签名",
-    "versionMismatch": "{{version}} 的 {{name}} 里写的却是 {{named}}",
+    "versionMismatch": "{{version}} 的 {{name}} 标注的版本为 {{named}}，与预期不符",
     "noFiles": "{{name}} 里没有列出带校验值的文件",
     "tooLarge": "{{url}} 太大了",
     "noAnswer": "{{url}} 在 {{seconds}} 秒内没有响应",
@@ -392,20 +392,20 @@
     "valueEmpty": "“{{name}}”的值是空的；要删除请清除这一项",
     "valueTooLarge": "“{{name}}”的值超过了 {{bytes}} 字节",
     "valueNul": "“{{name}}”的值里有空字符（NUL）",
-    "valueLineBreak": "“{{name}}”的值里有换行，请求头里不能有换行",
+    "valueLineBreak": "“{{name}}”的值包含换行符，请求头不支持换行符",
     "unreadable": "Kettu 读不了保存密钥的文件",
     "newer": "这些密钥是更新版本的 Kettu 保存的",
     "undecryptable": "这个系统现在没法解密这些密钥",
-    "cannotEncrypt": "这个系统没法加密密钥，所以不会保存任何密钥",
+    "cannotEncrypt": "系统无法加密密钥，未保存任何密钥",
     "noServer": "这个服务器已经不在了"
   },
   "settings": {
     "tooManyServers": "Kettu 最多保存 {{max}} 个服务器",
-    "ownRelayUnset": "先用“使用这个中继”选上自己的中继，让 Kettu 检查它。",
+    "ownRelayUnset": "请先点击“使用这个中继”，以便 Kettu 检查所选中继。",
     "tooManySkills": "Kettu 最多保存 {{max}} 个 Skill",
     "repeatedServer": "已经有一个叫“{{name}}”的服务器",
     "repeatedSkill": "已经有一个叫“{{name}}”的 Skill",
-    "pluginItem": "“{{name}}”是随插件装上的，只能随插件一起移除。请移除这个插件。",
+    "pluginItem": "“{{name}}”随插件安装。如需移除，请卸载对应插件。",
     "pluginItemAdded": "“{{name}}”只能由插件添加",
     "agentName": "智能体的名字要在 1 到 {{max}} 个字符之间",
     "scratchRoot": {
@@ -436,7 +436,7 @@
     }
   },
   "signIns": {
-    "tookTooLong": "读取浏览器花的时间太长了",
+    "tookTooLong": "读取浏览器数据超时",
     "workerStopped": "读取登录的进程意外停止，退出码 {{code}}",
     "noProfile": "这台电脑上没有这个浏览器配置文件"
   },

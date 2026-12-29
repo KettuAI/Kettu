@@ -28,7 +28,7 @@
     "close": "关闭 {{name}}",
     "closeAll": "关闭所有终端",
     "owner": "· {{agent}}",
-    "password": "在等密码"
+    "password": "等待输入密码"
   },
   "closeDialog": {
     "title": "结束此终端？",
@@ -61,8 +61,8 @@
     "fromReply": "从 {{agent}} 的回复运行 · {{time}}"
   },
   "password": {
-    "strip": "<b>在这里输入密码，按回车</b> · 输入时不显示，{{agent}} 也看不到",
-    "stripNoAgent": "<b>在这里输入密码，按回车</b> · 输入时不显示",
+    "strip": "<b>输入密码后按回车</b> · 输入内容不会显示，{{agent}} 也无法查看",
+    "stripNoAgent": "<b>输入密码后按回车</b> · 输入内容不会显示",
     "label": "{{agent}} 请你在 <b>{{terminal}}</b> 输入密码",
     "go": "前往输入"
   },

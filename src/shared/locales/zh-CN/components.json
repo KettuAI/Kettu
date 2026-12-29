@@ -76,17 +76,17 @@
   },
   "choose": {
     "title": "组件",
-    "description": "这个主题自己画的界面部分。可以只用其中一块，其余保持你现在的样子。",
+    "description": "此主题提供的界面组件。可单独启用某个组件，其余部分保持原样。",
     "mixTitle": "组件",
-    "mixDescription": "界面的每一块由谁来画，可以分开选。",
+    "mixDescription": "可为各个界面组件分别选择绘制来源。",
     "follow": "跟随主题",
     "followAll": "全部跟随主题",
     "use": "使用",
     "inUse": "使用中",
     "stop": "停用",
     "trust": "也会画审批和登录",
-    "packHint": "只带组件，不改你的配色。",
-    "problem": "这一块仍由 Kettu 来画：{{reason}}（{{file}}:{{line}}）",
+    "packHint": "仅包含组件，不更改当前配色。",
+    "problem": "此部分仍由 Kettu 绘制：{{reason}}（{{file}}:{{line}}）",
     "reasons": {
       "syntax": "“{{detail}}”无法识别",
       "unknown-tag": "模板里不能用 <{{detail}}>",
@@ -105,17 +105,17 @@
     },
     "note": "{{reason}}（{{file}}:{{line}}）",
     "notes": {
-      "each-attribute": "“{{detail}}”写在 <k-each> 上不起作用，要写到里面的元素上。",
+      "each-attribute": "“{{detail}}”在 <k-each> 上无效，请将其应用于内部元素。",
       "css-url": "样式引用的 SVG 滤镜在对应的文件里不存在。",
-      "keyframes-keyword": "“{{detail}}”也是 CSS 动画的关键字，动画要换个名字。"
+      "keyframes-keyword": "“{{detail}}”是 CSS 动画关键字，请更改动画名称。"
     },
     "count_other": "{{count}} 个组件"
   },
   "inspect": {
     "start": "检查组件",
-    "about": "看看每一块叫什么，主题能怎么画它。",
+    "about": "查看各组件的名称和主题样式。",
     "title": "检查组件",
-    "hint": "点一下某一块查看它。按住 {{key}} 可以照常操作应用，按 Esc 退出。",
+    "hint": "点击组件可查看详情。按住 {{key}} 可正常操作应用，按 Esc 退出。",
     "leave": "退出检查",
     "drawnBy": "由 {{name}} 绘制",
     "inside": "位于",

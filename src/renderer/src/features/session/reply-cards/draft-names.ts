@@ -104,6 +104,9 @@ export function draftAnswerOf(
   t: TFunction<'session'>,
   draftName: string | null,
 ): string | null {
+  // Older Chinese confirmations are stored verbatim in the thread.
+  const legacySend = draftName === null ? '发出去吧' : `发出去吧（${draftName}）`
+  if (said === legacySend) return t('cards.draft.sent')
   if (draftName !== null) {
     if (said === t('cards.draft.saySendNamed', { name: draftName })) return t('cards.draft.sent')
     if (said === t('cards.draft.sayUseNamed', { name: draftName })) return t('cards.draft.used')

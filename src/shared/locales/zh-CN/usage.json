@@ -317,11 +317,11 @@
     },
     "empty": {
       "title": "还没有用订阅登录的 Agent",
-      "description": "用 Claude、ChatGPT 或 Google 的订阅登录后，这里会显示每个账号 5 小时和 7 天的窗口还剩多少、什么时候重置。用 API key 的 Agent 按量计费，没有套餐额度，在用量统计里看。",
+      "description": "使用 Claude、ChatGPT 或 Google 订阅登录后，可查看各账号在 5 小时和 7 天窗口内的剩余额度及重置时间。使用 API key 的智能体按量计费，无套餐额度，请在用量统计中查看。",
       "openSettings": "打开设置 › Agents"
     },
     "footer": {
-      "withUnreported_other": "{{name}} 不报告套餐额度；用 API key 或自定义服务商的 Agent 没有套餐，只在用量统计里。",
+      "withUnreported_other": "{{name}} 不提供套餐额度信息。使用 API key 或自定义服务商的智能体没有套餐，仅显示用量统计。",
       "apiKeyOnly": "用 API key 或自定义服务商的 Agent 没有套餐额度，只在用量统计里。"
     },
     "sections": {
@@ -468,17 +468,17 @@
     },
     "partialHosts": {
       "title": "部分电脑未开启本机日志统计",
-      "description": "{{hosts}} 当前仅统计 Kettu 内对话，这些电脑上在 Kettu 之外运行的用量尚未计入。"
+      "description": "{{hosts}} 仅统计 Kettu 内的对话，未计入其他客户端的用量。"
     }
   },
   "empty": {
     "title": "还没有用量",
-    "description": "从现在起，Kettu 会记下它运行的每一轮对话的 token。要算上安装前和在终端里的使用，可以从本机的智能体日志统计。",
-    "description_web": "从现在起，Kettu 会记下它运行的每一轮对话的 token。要算上安装前和在终端里的使用，可以从 {{host}} 上的智能体日志统计。",
+    "description": "Kettu 将从现在起记录每轮对话的 token 用量。如需计入安装前和终端中的用量，可从本机智能体日志导入。",
+    "description_web": "Kettu 将从现在起记录每轮对话的 token 用量。如需计入安装前和终端中的用量，可从 {{host}} 上的智能体日志导入。",
     "fromComputer": "统计本机用量",
     "fromComputer_web": "统计 {{host}} 上的用量",
     "openSettings": "前往设置开启",
-    "waiting": "从现在起，Kettu 会记下它运行的每一轮对话的 token。"
+    "waiting": "Kettu 将从现在起记录每轮对话的 token 用量。"
   },
   "error": {
     "title": "无法读取用量",
@@ -548,7 +548,7 @@
     "reimport": {
       "button": "重新导入…",
       "title": "重新导入 {{agent}} 的日志？",
-      "description": "Kettu 会清掉从它导入的数据，再重新读取日志；它已经从日志里删掉的历史就找不回了。",
+      "description": "Kettu 将清除已从该来源导入的数据并重新读取日志。日志中已删除的历史记录无法恢复。",
       "confirm": "重新导入"
     },
     "sidebar": {

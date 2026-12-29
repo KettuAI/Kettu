@@ -22,7 +22,7 @@
       },
       "description": {
         "en": "Read everything said in your sessions, and what agents write and run as it happens.",
-        "zh-CN": "读取你的会话里说过的所有内容，以及智能体正在写和正在运行的内容。"
+        "zh-CN": "读取全部会话内容，包括智能体正在生成的内容和正在执行的操作。"
       }
     },
     {
@@ -34,7 +34,7 @@
       },
       "description": {
         "en": "Start sessions and send messages to them. They work no more freely than your own new sessions, unless you allow it on the plugin’s page.",
-        "zh-CN": "开会话并给它们发消息。权限不会比你自己的新会话更宽，除非你在插件主页放宽。"
+        "zh-CN": "创建会话并发送消息。默认权限不超过你新建会话时的权限，可在插件主页放宽。"
       }
     },
     {
@@ -46,7 +46,7 @@
       },
       "description": {
         "en": "Send messages to any of your sessions, stop, archive, rename or fork them, and change their agent, model and permission mode, no wider than you allow on the plugin’s page. What it sends says it came from this plugin.",
-        "zh-CN": "给你的任何会话发消息，停止、归档、改名、另开分支会话，换智能体、模型和权限模式，但不会比你在插件主页允许的更宽。它发的消息会写明来自这个插件。"
+        "zh-CN": "可向任意会话发送消息、停止、归档、重命名或创建分支会话，也可切换智能体、模型和权限模式。权限受插件主页中的授权范围限制。消息将标注插件来源。"
       }
     },
     {
@@ -70,7 +70,7 @@
       },
       "description": {
         "en": "Rewrite a message you send, or hold it back. The message shows what changed, and you can put your own words back.",
-        "zh-CN": "改写或拦下你要发出的消息。消息上看得到改了什么，也能换回你写的原文。"
+        "zh-CN": "修改或拦截待发送的消息。可查看改动并恢复原文。"
       }
     },
     {
@@ -82,7 +82,7 @@
       },
       "description": {
         "en": "Choose which account answers a message, among the ones you let take over from each other with the same model. What you pick yourself always wins.",
-        "zh-CN": "决定一条消息由哪个账号回答，只在你允许互相接替、用同一模型的账号里选。你自己选过的优先。"
+        "zh-CN": "为消息选择回复账号，仅限允许互相接替且使用相同模型的账号。手动选择优先。"
       }
     },
     {
@@ -94,7 +94,7 @@
       },
       "description": {
         "en": "Look at an agent’s permission request, or a tool it is about to use, and stop it or leave it to you. It can never allow one.",
-        "zh-CN": "先看一遍智能体的授权请求和要用的工具，可以拦下或交给你，不能批准。"
+        "zh-CN": "可预先检查智能体的授权请求和相关工具，并拒绝请求或转交用户处理，无权批准。"
       }
     },
     {
@@ -106,7 +106,7 @@
       },
       "description": {
         "en": "Receive the commands an agent asks to run, and pass on your answer to them from somewhere else, such as a chat app. It can allow once or deny, never always allow.",
-        "zh-CN": "收到智能体要运行的命令，并转达你在别处（比如聊天应用里）对它们的回答，只能允许一次或拒绝，不能总是允许。"
+        "zh-CN": "接收智能体请求运行的命令，并转达你在聊天应用等外部渠道的审批结果。仅支持允许一次或拒绝，不支持始终允许。"
       }
     },
     {
@@ -114,11 +114,11 @@
       "risk": "high",
       "title": {
         "en": "Approve for you by rule",
-        "zh-CN": "按规则替你批准"
+        "zh-CN": "按规则自动批准"
       },
       "description": {
         "en": "Approve or deny an agent’s requests by rules you set in the plugin. Off until you allow it on the plugin’s page; each answer names the plugin.",
-        "zh-CN": "按你在插件里定的规则批准或拒绝智能体的请求。你在插件主页打开后才生效，每次都写明是它批的。"
+        "zh-CN": "按插件中设置的规则批准或拒绝智能体请求。在插件主页启用后生效，每次处理都会标明插件来源。"
       }
     },
     {
@@ -154,7 +154,7 @@
       },
       "description": {
         "en": "Lets it reach files outside your projects too, wherever your account can. Kettu's own data and the places that keep keys and sign-ins stay closed.",
-        "zh-CN": "项目之外的文件也能碰，只要你的账号能打开。Kettu 自己的数据和保存密钥、登录信息的地方除外。"
+        "zh-CN": "可访问当前账号有权打开的项目外文件，但不包括 Kettu 自身数据和存储密钥或登录信息的位置。"
       }
     },
     {
@@ -166,7 +166,7 @@
       },
       "description": {
         "en": "Run any program or command on this computer. It can then do anything you can, including reading files that hold your sign-ins, and Kettu sees only what it started.",
-        "zh-CN": "在这台电脑上运行任何程序和命令。你能做的它都能做，包括读取存着登录信息的文件；Kettu 只看得到它启动了什么。"
+        "zh-CN": "以当前用户的全部权限在本机运行任意程序和命令，包括读取存有登录信息的文件。Kettu 仅能查看启动了哪些程序或命令。"
       }
     },
     {
@@ -178,7 +178,7 @@
       },
       "description": {
         "en": "Runs a program of its own on this computer, as you. It can do anything you can, including reading files that hold your sign-ins. The permissions here don’t hold it back, and Kettu doesn’t see what it does.",
-        "zh-CN": "在这台电脑上以你的身份运行它自己的程序。你能做的它都能做，包括读取存着登录信息的文件；这里的权限管不住它，Kettu 也看不到它做了什么。"
+        "zh-CN": "以当前用户的全部权限在本机运行插件自带的程序，包括读取存有登录信息的文件。此处的权限设置无法限制该程序，Kettu 也无法查看其操作。"
       }
     },
     {
@@ -226,7 +226,7 @@
       },
       "description": {
         "en": "Show system notifications under its name.",
-        "zh-CN": "以它的名字显示系统通知。"
+        "zh-CN": "以插件名称显示系统通知。"
       }
     },
     {
@@ -238,7 +238,7 @@
       },
       "description": {
         "en": "After you click something of it, open web pages in your browser and files in the apps you use for them.",
-        "zh-CN": "你点了它的内容之后，在浏览器里打开网页，或用常用的应用打开文件。"
+        "zh-CN": "点击插件内容后，在浏览器中打开网页，或使用常用应用打开文件。"
       }
     },
     {
@@ -250,7 +250,7 @@
       },
       "description": {
         "en": "Read what you copied and put things on the clipboard.",
-        "zh-CN": "读取你复制的内容，也能往剪贴板里放东西。"
+        "zh-CN": "读取和写入剪贴板内容。"
       }
     },
     {
@@ -286,7 +286,7 @@
       },
       "description": {
         "en": "Connect to any address on the internet, not only ones it lists.",
-        "zh-CN": "连接互联网上的任何地址，不限于它列出的。"
+        "zh-CN": "可连接任意互联网地址，不限于插件列出的地址。"
       }
     },
     {
@@ -298,7 +298,7 @@
       },
       "description": {
         "en": "Connect only to the custom or internal server origins you explicitly enter in this plugin's URL settings.",
-        "zh-CN": "仅允许连接到你在该插件 URL 设置中亲手填写的服务地址（含自定义端口或内网服务）。"
+        "zh-CN": "仅可连接在插件 URL 设置中手动填写的服务地址，包括自定义端口或内网服务。"
       }
     },
     {
@@ -310,7 +310,7 @@
       },
       "description": {
         "en": "Open an address on this computer that other programs can send requests to. Your local network can reach it only if you allow that on the plugin’s page.",
-        "zh-CN": "在这台电脑上开一个地址，别的程序可以向它发请求。你在插件主页允许后，局域网才能访问。"
+        "zh-CN": "在本机监听地址以接收其他程序的请求。局域网访问需先在插件主页授权。"
       }
     },
     {
@@ -322,7 +322,7 @@
       },
       "description": {
         "en": "Ask your models questions, which uses your allowance. The usage page shows how much.",
-        "zh-CN": "用你的额度向模型提问，用了多少在用量页看得到。"
+        "zh-CN": "使用你的额度调用模型，可在用量页查看消耗。"
       }
     },
     {
@@ -346,7 +346,7 @@
       },
       "description": {
         "en": "Add and change model providers that your agents can use. What your agents send goes to them once you pick one.",
-        "zh-CN": "添加和修改智能体能用的模型服务商。你选用之后，智能体发出的内容会交给它。"
+        "zh-CN": "添加和修改智能体可用的模型服务商。选用后，智能体发出的内容将传给对应服务商。"
       }
     },
     {
@@ -370,7 +370,7 @@
       },
       "description": {
         "en": "Add tools to Kettu’s tool service. An agent asks you before it calls one, as it does for any tool.",
-        "zh-CN": "往 Kettu 的工具服务里加工具。智能体调用前会像用其他工具一样先问你。"
+        "zh-CN": "向 Kettu 的工具服务添加工具。与其他工具一样，智能体调用前需请求确认。"
       }
     },
     {
@@ -382,7 +382,7 @@
       },
       "description": {
         "en": "Add skills, commands and MCP servers, which can run programs, and install or switch others. What it adds leaves with it.",
-        "zh-CN": "添加技能、斜杠命令和 MCP 服务器（可以运行程序），安装或开关其他扩展。它添加的随它一起移除。"
+        "zh-CN": "添加技能、斜杠命令和 MCP 服务器（可运行程序），安装、启用或停用其他扩展。移除插件时会同时移除该插件添加的内容。"
       }
     },
     {
@@ -466,7 +466,7 @@
       },
       "description": {
         "en": "Create, change and run Routines, Workflows and tasks, no more freely than you allow on the plugin’s page.",
-        "zh-CN": "创建、修改和运行定时任务、工作流和任务，权限不会比你在插件主页允许的更宽。"
+        "zh-CN": "创建、修改和运行定时任务、工作流及任务。权限受插件主页中的授权范围限制。"
       }
     },
     {
@@ -478,7 +478,7 @@
       },
       "description": {
         "en": "Hands messages from a chat app to your Bots and sends the answers back. This plugin decides which messages count as yours. Approvals stay in Kettu.",
-        "zh-CN": "把聊天软件里的消息交给你的 Bot，再把回答发回去。哪些话算你说的，由这个插件认。要你批准的事只在 Kettu 里批。"
+        "zh-CN": "在聊天应用和 Bot 之间转发消息及回复。插件负责识别本人消息。审批只能在 Kettu 中完成。"
       }
     },
     {
@@ -490,7 +490,7 @@
       },
       "description": {
         "en": "Create, change and message your Bots, no more freely than you allow on the plugin’s page, and read their work.",
-        "zh-CN": "创建、修改你的 Bot，给它们派活，读取它们的工作。权限不会比你在插件主页允许的更宽。"
+        "zh-CN": "创建、修改 Bot，分配任务并查看执行情况。权限受插件主页中的授权范围限制。"
       }
     },
     {
@@ -514,7 +514,7 @@
       },
       "description": {
         "en": "See how many tokens your agents used and what that cost by estimate, for each model and project, and how much of each subscription is left. No conversations, email addresses or credentials.",
-        "zh-CN": "查看智能体用了多少 Token、估算费用（按模型和项目），以及各个订阅还剩多少额度。不含对话、邮箱和凭证。"
+        "zh-CN": "查看智能体的 Token 用量、按模型和项目估算的费用及各订阅的剩余额度。不含对话、邮箱和凭证。"
       }
     },
     {

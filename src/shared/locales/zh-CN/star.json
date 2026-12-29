@@ -8,8 +8,8 @@
   },
   "card": {
     "label": "在 GitHub 上 Star Kettu",
-    "lead": "喜欢 Kettu 的话，",
-    "ask": "给它点一颗 Star 吧。",
+    "lead": "如需支持 Kettu，",
+    "ask": "可在 GitHub 上为 Kettu 点 Star。",
     "thanks": "谢谢你的 Star！",
     "close": "关闭"
   },
@@ -20,7 +20,7 @@
   },
   "onboarding": {
     "title": "Kettu 免费开源",
-    "body": "在 GitHub 上点一颗 Star，能帮更多人找到它。"
+    "body": "在 GitHub 上为 Kettu 点 Star，有助于更多人发现这个项目。"
   },
   "menu": {
     "star": "在 GitHub 上 Star Kettu",

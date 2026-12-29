@@ -64,7 +64,7 @@
       "backTo": "回到 {{title}}",
       "showList": "显示会话列表",
       "hideList": "收起会话列表",
-      "showListWaiting_other": "显示会话列表 · {{count}} 件等你处理"
+      "showListWaiting_other": "显示会话列表 · {{count}} 项待处理"
     },
     "hideFromBar": "从活动栏隐藏",
     "pagesInBar": "活动栏里的页面",
@@ -74,9 +74,9 @@
     "collapseAllProjects": "折叠全部项目",
     "expandAllProjects": "展开全部项目",
     "signals": {
-      "overviewWaiting_other": "{{count}} 件等你处理",
+      "overviewWaiting_other": "{{count}} 项待处理",
       "overviewUnread_other": "{{count}} 条未读",
-      "routinesRunning_other": "{{count}} 个在跑",
+      "routinesRunning_other": "{{count}} 个运行中",
       "routinesWaiting_other": "{{count}} 个待批准",
       "routinesFailed": "运行失败",
       "routinesUnread": "有新结果",
@@ -355,7 +355,7 @@
       "folderStaysOn": "文件夹和里面的文件，留在 {{host}} 上",
       "separator": "",
       "confirm": "移除",
-      "body": "它的会话会一起删掉，找不回来；只想先收起来的话，用归档。",
+      "body": "关联会话将一并永久删除。如需保留会话，请改用归档。",
       "bodyNoSessions": "它会从侧边栏移除；随时可以再打开。"
     },
     "repos": {
@@ -391,7 +391,7 @@
       "trust": "旧文件夹里的钩子和 MCP 服务器得到的许可，到新文件夹会重新询问",
       "worktrees_other": "有 {{count}} 个会话在用 git 工作树。如果仓库已经搬到新文件夹，工作树可能连不上它；到新文件夹里运行 <code>git worktree repair</code>，并在后面写上工作树的路径。Kettu 不会自动运行它。",
       "worktreesMore_other": "还有 {{count}} 个",
-      "agents": "{{agents}} 不一定能从新文件夹接上它自己的历史。接不上时，Kettu 会开始新的对话，并带上这里保存的记录。",
+      "agents": "{{agents}} 可能无法从新文件夹恢复历史记录。恢复失败时，Kettu 会新建对话并载入此处保存的记录。",
       "restart": "{{host}}上所有正在运行的会话、定时任务和脚本结束后才会开始更换，等待时不接受新的运行。更换时 Kettu 的后台会重启一次。",
       "thisComputer": "这台电脑",
       "confirm": "更换文件夹",
@@ -548,10 +548,10 @@
     "archiveTreeTitleCount_other": "归档 {{count}} 个会话？",
     "archiveSubList_other": "它下面有 {{count}} 个子会话：",
     "archiveSubListCount_other": "它们下面有 {{count}} 个子会话：",
-    "archiveStopsAll": "全部归档会停掉子会话正在跑的工作，撤销也不会恢复。",
-    "archiveStopsBoth": "归档会停掉正在跑的工作，撤销也不会恢复。",
-    "archiveStopsAllAndUnknown": "全部归档会停掉子会话正在跑的工作，且 Kettu 没能检查全部会话的状态。撤销也不会恢复。",
-    "archiveStopsBothAndUnknown": "归档会停掉正在跑的工作，且 Kettu 没能检查所有电脑的状态。撤销也不会恢复。",
+    "archiveStopsAll": "全部归档将停止子会话中正在运行的任务，撤销归档也无法恢复任务。",
+    "archiveStopsBoth": "归档将停止正在运行的任务，撤销归档也无法恢复任务。",
+    "archiveStopsAllAndUnknown": "无法核实所有会话的状态。全部归档将停止子会话中正在运行的任务，撤销归档也无法恢复任务。",
+    "archiveStopsBothAndUnknown": "无法核实所有电脑的状态。归档将停止正在运行的任务，撤销归档也无法恢复任务。",
     "archiveUnknownAll": "Kettu 没能确认子会话是否还有正在运行的工作。全部归档会停止仍在运行的工作，撤销也不会恢复。",
     "archiveUnknownBoth": "Kettu 没能确认这里是否还有正在运行的工作。归档会停止仍在运行的工作，撤销也不会恢复。",
     "archiveAll": "全部归档",
@@ -634,7 +634,7 @@
   },
   "work": {
     "turn": "当前这一轮",
-    "waiting_other": "{{count}} 个请求在等你回答",
+    "waiting_other": "{{count}} 个请求待回答",
     "command": "后台命令",
     "task": "后台任务",
     "subagent": "子智能体",
@@ -804,7 +804,7 @@
     "preparingNext": "正在准备下一步",
     "retryingModel": "等待模型响应 · 第 {{attempt}} 次重试",
     "starting": "正在启动",
-    "background": "后台还在跑：{{work}}",
+    "background": "后台运行中：{{work}}",
     "backgroundUnnamed": "后台还有任务在运行",
     "scheduled": "已安排：{{work}}",
     "scheduledNext": "已安排：{{work}} · 下次 {{time}}",
@@ -923,7 +923,7 @@
     "onlyShow": "只显示",
     "filters": {
       "running": "运行中",
-      "waiting": "等你处理",
+      "waiting": "待处理",
       "unread": "未读"
     },
     "filterBar": "筛选：{{filters}}",
@@ -932,11 +932,11 @@
     "noMatches": "没有匹配的会话。"
   },
   "needsYou": {
-    "label": "等你处理"
+    "label": "待处理"
   },
   "activity": {
     "title": "活动",
-    "waiting": "等你处理",
+    "waiting": "待处理",
     "interrupted": "已中断",
     "running": "运行中",
     "completed": "已完成",
@@ -960,7 +960,7 @@
     "archivedCompleted_other": "已归档 {{count}} 个已完成项",
     "archivedCompletedWithSkipped_other": "已归档 {{count}} 个已完成项，已跳过 {{skipped}} 个仍在运行或无法确认状态的会话",
     "archivedSome": "{{total}} 个已完成项中已归档 {{done}} 个。{{error}}",
-    "waitingCount_other": "{{count}} 个等你处理",
+    "waitingCount_other": "{{count}} 个待处理",
     "interruptedCount_other": "{{count}} 个已中断",
     "runningCount_other": "{{count}} 个运行中",
     "backgroundCount_other": "{{count}} 个后台运行",
@@ -975,7 +975,7 @@
     "separator": " · ",
     "botLabel": "Bot",
     "emptyTitle": "当前没有活跃会话",
-    "emptyBody": "运行中、已中断、等你处理或已完成待归档的会话（含项目与 Bot）会集中显示在这里。"
+    "emptyBody": "这里汇总项目和 Bot 中运行中、已中断、待处理及已完成待归档的会话。"
   },
   "hosts": {
     "all": "全部电脑",
@@ -1010,7 +1010,7 @@
     "remote_zero": "远程访问",
     "remote_other": "远程访问：{{count}} 台设备",
     "settings": "设置",
-    "settingsAttention": "设置：有事需要你处理",
+    "settingsAttention": "设置：有待处理事项",
     "lockWeb": "锁定 Kettu",
     "lockWebWithShortcut": "锁定 Kettu（{{shortcut}}）",
     "onlineHostsTooltip": "{{label}}：{{names}}",
@@ -1068,7 +1068,7 @@
     "moreReferencesInBoard_other": "还有 {{count}} 个，在看板查看全部",
     "moreArtifacts_other": "还有 {{count}} 个产物",
     "artifactFacts": "v{{version}} · {{time}}",
-    "background": "后台在跑",
+    "background": "后台运行中",
     "backgroundUnnamed": "后台任务运行中",
     "scheduled": "已安排",
     "nextAt": "下次 {{time}}"
@@ -1248,7 +1248,7 @@
     }
   },
   "remoteOffer": {
-    "text": "你的 {{name}} 也登录了这个账号，要让它用这台电脑吗？",
+    "text": "{{name}} 已登录同一账号，是否允许访问此电脑？",
     "detail": "打开远程访问后，这个账号的设备就能请求使用这台电脑",
     "turnOn": "打开",
     "openSettings": "前往远程控制",
@@ -1269,8 +1269,8 @@
     "count_other": "{{count}} 台",
     "labelAll": "电脑：{{name}}",
     "labelOne": "电脑：{{name}}",
-    "nudge": "，另一台电脑有事等你",
-    "waiting_other": "等你 {{count}}",
+    "nudge": "，另一台电脑上有待处理事项",
+    "waiting_other": "待处理 {{count}}",
     "running_other": "在做 {{count}}",
     "showAll": "显示全部",
     "thisMac": "这台 Mac",
@@ -1280,13 +1280,13 @@
   "hostHover": {
     "state": {
       "paused": "已暂停",
-      "waiting": "等你",
-      "running": "在做",
+      "waiting": "待处理",
+      "running": "执行中",
       "idle": "空闲"
     },
-    "botWaiting_other": "{{count}} 件等你",
+    "botWaiting_other": "{{count}} 项待处理",
     "botActive_other": "在做 {{count}} 件",
-    "botIdle": "没有在做的事",
+    "botIdle": "暂无进行中的任务",
     "botExternal": "外部 · {{service}}",
     "now": "现在",
     "chats": "对话",
@@ -1301,7 +1301,7 @@
     "accessSsh_other": "{{count}} 台 SSH",
     "sessions": "会话",
     "sessionsCount_other": "{{count}} 个会话",
-    "sessionsRunning_other": "{{count}} 个在跑",
+    "sessionsRunning_other": "{{count}} 个运行中",
     "sessionsUnread_other": "{{count}} 个未读",
     "sep": " · ",
     "repos": "仓库",
@@ -1349,7 +1349,7 @@
     "refusedBody": "新会话会使用现在的扩展设置，并能读取这个会话的内容。",
     "title": "重启“{{title}}”？",
     "body": "智能体会停止，再重新打开这个会话，并加载现在的插件、技能和 MCP 工具。对话内容不变。",
-    "bodyTurn": "会话正在运行。要停下来立即重启，还是等这一轮结束后再重启？停下来时，等你回答的请求会一并取消。排队的消息会在重启后发送。",
+    "bodyTurn": "会话正在运行。立即重启将停止当前回合并取消待回答的请求，也可等本轮结束后重启。排队消息将在重启后发送。",
     "afterTurn": "这一轮结束后重启",
     "stopNow": "停止并重启",
     "now": "重启",

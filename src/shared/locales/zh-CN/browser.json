@@ -20,7 +20,7 @@
       "sites": "网站",
       "import": "导入"
     },
-    "lead": "Kettu 把你选的网站的登录复制到自己的浏览器里，智能体在那里打开它们时就是登录状态。密码、passkey、历史记录和书签都留在原处。",
+    "lead": "Kettu 会将所选网站的登录状态复制到内置浏览器，智能体访问时可直接使用。密码、passkey、历史记录和书签不会复制。",
     "browsers": "浏览器",
     "sites_other": "{{count}} 个网站有登录",
     "unavailable": {
@@ -54,7 +54,7 @@
       "banking": "银行",
       "sso": "用来登录其他网站"
     },
-    "google": "{{browser}} 把 Google 的登录绑在这台电脑上。在 Kettu 的浏览器里登录一次 Google 就好。",
+    "google": "{{browser}} 的 Google 登录信息已绑定此电脑，请在 Kettu 内置浏览器中重新登录 Google。",
     "more_other": "另外 {{count}} 个网站",
     "used": {
       "today": "今天用过",
@@ -226,7 +226,7 @@
       "deny": "已拒绝 {{origin}}",
       "timeout": "未在限定时间内得到答复"
     },
-    "asks": "{{agent}} 想要打开"
+    "asks": "{{agent}} 请求打开"
   },
   "dialog": {
     "page": "此页面",
@@ -249,7 +249,7 @@
     "openedBy": "由 {{name}} 打开",
     "agentUsing": "{{agent}} 正在使用这个标签页",
     "agentWaiting": "由你操作 · {{agent}} 在等待",
-    "agentAsks": "{{agent}} 在等你操作这里",
+    "agentAsks": "{{agent}} 请求你在此操作",
     "agentTab": "{{agent}} 的标签页"
   },
   "external": {
@@ -289,7 +289,7 @@
     "agentOperating": "{{agent}} 正在操作「{{title}}」",
     "agentOperatingHint": "边缘光与接管胶囊已在 Chrome 窗口显示 · 点击页面即可自动接管。",
     "youHolding": "你接管了「{{title}}」",
-    "youHoldingHint": "{{agent}} 正在等待，不会中断当前回合。操作完成后点击交还继续。",
+    "youHoldingHint": "{{agent}} 已暂停操作，当前回合将保留。完成操作后点击交还以继续。",
     "asksTitle": "{{agent}} 请你在 Chrome 中完成这一步",
     "offlineTitle": "未检测到在线的桌面 Chrome",
     "offlineHint": "请确认 Chrome 144+ 已开启远程调试并完成授权，或直接切回 Kettu 内置浏览器继续任务。",

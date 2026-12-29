@@ -204,7 +204,7 @@ describe('diagram reference parsing and formatting', () => {
     expect(diagramFallbackCopy('zh-CN')).toEqual({
       diagram: '图',
       unavailable: '图暂不可用',
-      tooMany: '这一页里的图太多了',
+      tooMany: '本页图表数量过多',
     })
     expect(diagramFallbackCopy('en')).toEqual({
       diagram: 'Diagram',

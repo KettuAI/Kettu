@@ -225,7 +225,7 @@
   },
   "unsaved": {
     "title": "要保存对 {{name}} 的更改吗？",
-    "description": "不保存的话，你的更改会丢失。",
+    "description": "未保存的更改将丢失。",
     "dontSave": "不保存",
     "save": "保存"
   },
@@ -412,10 +412,10 @@
     "items_other": "{{count}} 项",
     "nameInvalid": "不能用这个名字。",
     "nameTooLong": "名字太长。",
-    "nameTaken": "这里已经有“{{name}}”了，换个名字吧。",
+    "nameTaken": "“{{name}}”已存在，请使用其他名称。",
     "taken": "那里已经有同名的文件或文件夹。",
-    "moveIntoItself": "{{path}} 不能移动到它自己里面",
-    "copyIntoItself": "{{path}} 不能复制到它自己里面",
+    "moveIntoItself": "不能将 {{path}} 移入自身",
+    "copyIntoItself": "不能将 {{path}} 复制到自身",
     "failed": "没能修改文件：{{message}}",
     "readFailed": "没能读取 {{name}}：{{message}}",
     "readTruncated_other": "只显示 {{name}} 里的前 {{count, number}} 项。",
@@ -423,9 +423,9 @@
     "truncatedHint": "筛选和 @ 提及仅覆盖已加载文件。展开被截断的文件夹可按需加载，也建议检查 .gitignore 排除构建产物、依赖或数据集目录。",
     "truncatedRoots": "已截断目录：{{roots}}",
     "externalSymlinkBadge": "外链",
-    "externalSymlinkTooltip": "指向工作区外的链接目录。点开可查看它指向哪里，并把那个文件夹添加到项目。",
+    "externalSymlinkTooltip": "此链接指向工作区外的目录。点击可查看目标位置并将该文件夹添加到项目。",
     "externalSymlinkCount_other": "{{count, number}} 个外部链接目录未展开",
-    "externalSymlinkHint": "指向工作区外的链接目录按安全策略不展开。点开可查看它指向哪里并添加到项目，也可将其作为独立项目打开。",
+    "externalSymlinkHint": "出于安全考虑，不展开指向工作区外的链接目录。点击可查看目标位置，将其添加到项目或作为独立项目打开。",
     "externalSymlinkMore_other": "另有 {{count, number}} 项",
     "trash": {
       "mac": "废纸篓",
@@ -582,9 +582,9 @@
     "reveal": "在文件夹中显示"
   },
   "inboxAsk": {
-    "title": "<b>{{device}}</b> 想给你发送文件",
+    "title": "<b>{{device}}</b> 请求发送文件",
     "file": "文件",
-    "waiting_other": "还有 {{count}} 个文件在等你回答。",
+    "waiting_other": "还有 {{count}} 个文件需要确认。",
     "receive": "接收",
     "decline": "拒绝"
   },

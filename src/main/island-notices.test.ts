@@ -418,7 +418,7 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
     expect(built.notices[0]?.meter).toEqual({
       percent: 100,
       reached: true,
-      text: '用完了',
+      text: '已用尽',
       level: 'bad',
     })
     expect(built.notices[0]?.trailingTone).toBeUndefined()

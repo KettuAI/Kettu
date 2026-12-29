@@ -18,7 +18,7 @@
     "output": "输出",
     "cost": "费用",
     "api": "API",
-    "costHint": "智能体自己按 API 价算的，订阅账号不按这个收费。",
+    "costHint": "费用由智能体按 API 价格估算，不作为订阅账号的计费依据。",
     "reasoning": "推理"
   },
   "system": {
@@ -32,15 +32,15 @@
     "chars": "{{chars}} 字",
     "added": "{{time}} 加了 {{tools}}",
     "removed": "{{time}} 去掉 {{tools}}",
-    "raw": "Claude Code 为它们记的记录",
+    "raw": "Claude Code 的记录",
     "instructions": "Instructions",
-    "codexRaw": "Codex 为它们记的记录",
-    "piRaw": "Pi 为它们记的记录",
+    "codexRaw": "Codex 的记录",
+    "piRaw": "Pi 的记录",
     "instructionBlocks_other": "Instructions · {{count}} 段"
   },
   "older": "往上滚动加载更早的轮",
   "loadingOlder": "正在加载更早的轮…",
-  "olderFailed": "没能加载更早的轮",
+  "olderFailed": "无法加载更早的回合",
   "start": "会话从这里开始",
   "turn": "第 {{index}} 轮",
   "turnEarlier": "更早的一轮",
@@ -62,7 +62,7 @@
   "failed": "失败",
   "detail": {
     "sent": "这次发出",
-    "kept": "上次请求留下 {{kept}} 条，新加 {{added}} 条",
+    "kept": "沿用上次请求的 {{kept}} 条消息，新增 {{added}} 条",
     "nothingSent": "没有新内容",
     "received": "收到",
     "nothingReceived": "还没有",
@@ -98,7 +98,7 @@
     "text": "会话发出第一条消息后，这里会列出每次请求。"
   },
   "unavailable": {
-    "title": "这个智能体暂时看不了",
+    "title": "暂不支持查看此智能体的请求",
     "text": "Kettu 还读不了这个智能体的会话记录。"
   },
   "error": {
@@ -106,8 +106,8 @@
     "retry": "重试"
   },
   "acp": {
-    "note": "这个智能体走 ACP，只报每一轮，不报每次请求，也很少报 token。这里是 Kettu 这次启动以来和它收发的消息，更早的轮没有留下。",
-    "empty": "从现在起，Kettu 和这个智能体收发消息时，每一轮会列在这里。",
+    "note": "此智能体通过 ACP 仅报告每轮对话，不提供单次请求详情，也很少报告 token 用量。这里只显示 Kettu 本次启动以来收发的消息，此前的回合未保留。",
+    "empty": "从现在起，Kettu 与此智能体的消息将按回合显示在这里。",
     "turns": "轮",
     "messages": "消息",
     "tools": "工具",
@@ -120,7 +120,7 @@
     "grouped": "按种类归在一起",
     "raw": "Kettu 收发的 JSON-RPC",
     "cut": "开头未保留",
-    "dropped_other": "这一轮最前面的 {{count}} 条消息没有保留，这里的数量和内容都不含它们。",
+    "dropped_other": "本轮最早的 {{count}} 条消息未保留，不计入此处的数量和内容。",
     "summaryLatest_other": "最近 {{count}} 轮 · 更早的没有保留",
     "summary_other": "{{count}} 轮 · Kettu 这次启动以来的消息"
   }

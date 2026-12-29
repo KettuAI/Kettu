@@ -154,11 +154,11 @@
     },
     "bot_slots": {
       "title": "等待 Bot 名额",
-      "then": "它的 Bot 有空闲名额后补跑一次。"
+      "then": "Bot 有可用名额后补跑一次。"
     },
     "bot_daily": {
       "title": "等待 Bot 名额",
-      "then": "它的 Bot 每日上限重新计算后补跑一次。"
+      "then": "Bot 每日限额重置后补跑一次。"
     },
     "after": "{{time}} 额度恢复后补跑一次。",
     "afterDay": "{{day}} {{time}} 额度恢复后补跑一次。",
@@ -295,12 +295,12 @@
     "timeLimitDescription": "运行到达这个时间后自动中止，等待批准的时间一并计入。",
     "limits": "限制",
     "keptRuns": "保留的运行会话",
-    "keptRunsDescription": "更早的运行会话会被删除，结果仍留在运行记录里。置顶的、有草稿的、第一条消息之后又写过消息的、正在运行或等你处理的，以及有未提交或未合并改动的会话始终保留，也不计入数量。",
+    "keptRunsDescription": "超出数量的较早会话将被删除，结果保留在运行记录中。以下会话始终保留且不计入数量：已置顶、有草稿、首条消息后又发过消息、运行中、待处理，或有未提交或未合并的更改。",
     "keptRunsAll": "全部",
     "keptRunsAllDescription": "不会自动删除任何运行会话。",
     "keptRunsOlderHost": "更早的运行会话会被删除，置顶的也不例外，结果仍留在运行记录里。更新这台电脑上的 Kettu 后，仍有用的会话会保留。",
-    "keptRunsWaiting": "已在另一台电脑上设为最近 {{waiting}} 次。你看过会删除多少会话并确认之前，这台电脑仍保留最近 {{kept}} 次。",
-    "keptRunsWaitingAll": "已在另一台电脑上设为最近 {{waiting}} 次。你看过会删除多少会话并确认之前，这台电脑仍全部保留。",
+    "keptRunsWaiting": "另一台电脑已设为保留最近 {{waiting}} 次。在本机查看并确认待删除的会话数量前，仍保留最近 {{kept}} 次。",
+    "keptRunsWaitingAll": "另一台电脑已设为保留最近 {{waiting}} 次。在本机查看并确认待删除的会话数量前，仍保留全部会话。",
     "keptRunsReview": "查看",
     "keptRunsOption": "最近 {{count}} 次",
     "keptConfirm_other": "删除后无法恢复。最近 {{count}} 次和始终保留的会话会留下，结果仍留在运行记录里。",
@@ -490,7 +490,7 @@
     "dayAndSchedule": "{{day}} · {{schedule}}",
     "runNow": "现在就跑",
     "openRun": "打开运行",
-    "waiting": "等你批准",
+    "waiting": "待批准",
     "running": "正在运行",
     "starting": "启动中",
     "queued": "排队中",
@@ -515,7 +515,7 @@
     "succeeded_other": "{{count}} 次成功",
     "failed_other": "{{count}} 次失败",
     "skipped_other": "{{count}} 次跳过",
-    "neverHint": "第一次跑完，它说了什么会写在这里。",
+    "neverHint": "首次运行完成后，智能体的回复会显示在这里。",
     "strip": "运行记录：用左右方向键逐次查看",
     "nextSlot": "下一次",
     "status": {
@@ -525,7 +525,7 @@
       "skipped": "已跳过",
       "cancelled": "已取消",
       "interrupted": "已中断",
-      "waiting": "等你批准",
+      "waiting": "待批准",
       "queued": "排队中",
       "running": "正在运行"
     }
@@ -539,11 +539,11 @@
     "catchUp": "补跑",
     "new": "新",
     "openSession": "打开这次的会话",
-    "runAgain": "再跑一次",
+    "runAgain": "重新运行",
     "stop": "停止",
     "next": "下一次",
     "runNow": "现在就跑",
-    "runAnyway": "仍然现在跑",
+    "runAnyway": "仍然立即运行",
     "offHint": "打开开关后按计划运行。"
   }
 }

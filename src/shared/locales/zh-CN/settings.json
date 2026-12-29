@@ -92,10 +92,10 @@
     },
     "runningSend": {
       "name": "运行中发送消息",
-      "description": "一轮进行中发送时的默认行为。先快速回复会立刻简短回应且不打断当前步骤（每次多发一次带完整上下文的请求）。",
+      "description": "设置回合中发送消息的默认行为。「先快速回复」会立即简短回应，不中断当前步骤。每次会额外发送一次包含完整上下文的请求。",
       "descriptionQueue": "先加入队列，等这一轮结束后发送；另一组快捷键可立即发送。",
       "descriptionSteer": "立即插入当前对话；另一组快捷键可加入队列，不支持插入的智能体仍会加入队列。",
-      "descriptionQuickReply": "先立刻简短回复，主任务不打断并在下一步处理（每次多发一次带完整上下文的请求）；不支持时按「立即发送」处理。",
+      "descriptionQuickReply": "立即简短回复，不中断主任务。消息将在下一步处理，每次会额外发送一次包含完整上下文的请求。不支持时按「立即发送」处理。",
       "keywords": "排队 队列 立即发送 快速回复 插入 插队 运行中 输入框 快捷键 queue steer send now quick reply",
       "queue": "加入队列",
       "steer": "立即发送",
@@ -1023,12 +1023,12 @@
   "notifications": {
     "permission": {
       "name": "需要授权",
-      "description": "智能体正在等你允许某项操作。",
+      "description": "智能体请求操作权限。",
       "keywords": "授权 permission"
     },
     "turnEnded": {
       "name": "本轮对话已完成",
-      "description": "智能体已完成，正在等你的下一条消息。"
+      "description": "智能体已完成本轮任务，正在等待下一条消息。"
     },
     "routines": {
       "name": "定时任务运行",
@@ -1051,12 +1051,12 @@
     },
     "updates": {
       "name": "Kettu 更新",
-      "description": "新版本下载好了，或者要你动手更新。每个版本只提醒一次。",
+      "description": "新版本已下载或需要手动更新。每个版本仅提醒一次。",
       "keywords": "更新 版本 升级 update"
     },
     "planLimits": {
       "name": "套餐额度",
-      "description": "某个额度用到 90%、用完，或者用完后重置了。",
+      "description": "套餐用量达到 90%、额度用尽或用尽后重置时提醒。",
       "keywords": "额度 限额 套餐 用量 limit"
     },
     "plugins": {
@@ -1066,7 +1066,7 @@
     },
     "pluginKinds": {
       "name": "插件的各类通知",
-      "description": "每个插件会通知你哪些事。可以关掉某一类，或选择它的提示音和显示时机。",
+      "description": "按插件设置通知类型。可单独关闭某类通知，或设置提示音和显示时机。",
       "keywords": "插件 扩展 通知 类别 提示音 静音 后台 plugin",
       "badge": "插件",
       "how": "“{{kind}}”怎么显示",
@@ -1130,7 +1130,7 @@
     "badge": {
       "nameDock": "在程序坞图标上显示数字角标",
       "nameTaskbar": "在任务栏按钮上显示数字角标",
-      "description": "等待你授权的会话。",
+      "description": "待授权的会话。",
       "keywords": "角标 数字 badge"
     },
     "island": {
@@ -1150,9 +1150,9 @@
         "failed": "已停止 · 已自动恢复系统通知"
       },
       "failed": {
-        "crashed": "灵动岛一分钟内连续退出了三次，已经停下。系统通知照旧。",
-        "protocol": "这个版本的灵动岛和 Kettu 对不上。系统通知照旧。",
-        "missing": "这个版本没有带灵动岛。系统通知照旧。",
+        "crashed": "灵动岛在一分钟内连续退出三次，已停止运行。系统通知不受影响。",
+        "protocol": "灵动岛与 Kettu 版本不兼容。系统通知不受影响。",
+        "missing": "当前版本未包含灵动岛。系统通知不受影响。",
         "untrusted": "灵动岛二进制签名校验未通过，已拒绝运行。系统通知照旧。"
       }
     },
@@ -1160,7 +1160,7 @@
       "description": "插件提供的通知渠道，在对应插件页单独配置，独立于上方开关。",
       "keywords": "插件 渠道 webhook 群聊 机器人",
       "none": "还没选要发的通知",
-      "open": "打开 {{plugin}}，它发到 {{channel}}",
+      "open": "打开 {{plugin}}，查看发往 {{channel}} 的通知",
       "mismatchBadge": "包含系统已关闭项",
       "mismatchNote": "仍会发送系统通知已关闭的：{{kinds}}。"
     },
@@ -1541,8 +1541,8 @@
     },
     "older": {
       "title": "无法查看 Computer use 状态",
-      "body": "更新 {{host}} 上的 Kettu 后，就可以在这里查看它的 Computer use 状态、权限和始终允许的应用。",
-      "bodyGeneric": "更新这台主机上的 Kettu 后，就可以在这里查看它的 Computer use 状态、权限和始终允许的应用。"
+      "body": "更新 {{host}} 上的 Kettu 后，可在此查看 Computer use 状态、权限和始终允许的应用。",
+      "bodyGeneric": "更新此主机上的 Kettu 后，可在此查看 Computer use 状态、权限和始终允许的应用。"
     },
     "enabled": {
       "name": "允许智能体使用这台电脑",
@@ -1560,7 +1560,7 @@
     },
     "pauseOnUse": {
       "name": "你用同一个应用时暂停",
-      "description": "你在智能体正在用的应用里点击或按键时就算接管，智能体会等着；交还后它接着做。",
+      "description": "在智能体使用的应用中点击或按键即可接管。智能体将暂停操作，交还后继续。",
       "keywords": "暂停 接管 点击 同一个应用 电脑 computer use"
     },
     "stopShortcut": {
@@ -1731,7 +1731,7 @@
         "title": "以调试模式重启？",
         "body": "Kettu 会打开没有任何认证的调试端口，直到下次重启。",
         "action": "重启",
-        "warning": "本机任何程序（包括会话里的智能体）都能操控 Kettu、替你回答授权请求，也能连上内置浏览器里已登录的网站。"
+        "warning": "本机任何程序（包括会话中的智能体）均可操控 Kettu、回应授权请求，并访问内置浏览器中已登录的网站。"
       }
     },
     "restart": {
@@ -1960,7 +1960,7 @@
     },
     "atLimit": {
       "name": "额度用完后",
-      "catalogDescription": "设置这个智能体额度用完后，会话是等刷新后继续、按顺序换给其他智能体，还是停下等你处理。",
+      "catalogDescription": "设置智能体额度用尽后的处理方式。可等待额度重置、按顺序切换智能体，或暂停会话等待处理。",
       "keywords": "额度 限额 套餐 自动继续 备用账号 自动切换 接力 重置 刷新 停下 at limit quota auto continue backup account swap wait stop",
       "stepsLabel": "换智能体顺序",
       "stepFirst": "先换",
@@ -1981,7 +1981,7 @@
         },
         "stop": {
           "label": "停下",
-          "description": "会话停下，等你处理。"
+          "description": "会话暂停，等待处理。"
         }
       },
       "status": {
@@ -2047,7 +2047,7 @@
     },
     "autoCompact": {
       "name": "自动压缩",
-      "catalog": "智能体的 Harness 什么时候自己压缩对话，按它自己设置的单位。",
+      "catalog": "设置 Harness 自动压缩对话的阈值，单位由 Harness 指定。",
       "keywords": "自动压缩 上下文 阈值 窗口 Antigravity agy",
       "description": {
         "window": "{{harness}} 的目标上下文大小（token），临近时自动压缩；Auto 由其自定。项目设置优先，下个会话生效。",
@@ -2095,16 +2095,16 @@
     "maskAccount": "点击隐藏",
     "via": "{{vendor}} · 经 {{adapter}} 连接",
     "direct": "{{vendor}} · 直接以 ACP 模式运行",
-    "ownInterface": "{{vendor}} · 经它自己的接口连接",
+    "ownInterface": "{{vendor}} · 通过原生接口连接",
     "rpcMode": "{{vendor}} · 以 RPC 模式运行",
-    "ownServer": "{{vendor}} · 经它自己的服务器连接",
-    "ownServerWithAcpFallback": "{{vendor}} · 优先经它自己的服务器连接，必要时回退至 ACP",
-    "ownSdk": "{{vendor}} · 经它自己的 SDK 连接",
-    "ownSdkWithAcpFallback": "{{vendor}} · 优先经它自己的 SDK 连接，必要时回退至 ACP",
+    "ownServer": "{{vendor}} · 通过自有服务器连接",
+    "ownServerWithAcpFallback": "{{vendor}} · 优先连接自有服务器，必要时回退至 ACP",
+    "ownSdk": "{{vendor}} · 通过原生 SDK 连接",
+    "ownSdkWithAcpFallback": "{{vendor}} · 优先使用原生 SDK，必要时回退至 ACP",
     "usageUpdated": "{{ago}}读取",
     "refreshUsage": "重新读取套餐用量",
     "versionGroup": "版本",
-    "ownInstaller": "由它自己的安装程序更新，不经过 Kettu。",
+    "ownInstaller": "通过自带的安装程序更新，无需经过 Kettu。",
     "update": {
       "mark": "{{names}} 有可用更新",
       "check": "检查更新",
@@ -2257,7 +2257,7 @@
     },
     "empty": {
       "title": "还没有智能体",
-      "description": "添加第一个智能体开始使用。如果它的 Harness 还没安装，Kettu 会先帮你安装。",
+      "description": "添加首个智能体即可开始使用。如缺少相应的 Harness，Kettu 会先自动安装。",
       "installed": "已经有可用的 Harness。选择一个，沿用现有的配置，或创建独立的配置。",
       "keywords": "空 首次 设置 Harness 安装 添加"
     },
@@ -2266,13 +2266,13 @@
       "description": "它的会话会留着，但不能再继续。",
       "button": "移除",
       "title": "移除 {{name}}？",
-      "body": "移除后不能再用它开新会话，也不能继续它的会话。",
+      "body": "移除后，无法使用此智能体新建或继续会话。",
       "trash": "同时把它的配置目录移到废纸篓",
       "trashHint": "目录是 Kettu 建的，里面有它的登录凭据和会话记录，可以从废纸篓放回。",
       "keepsFolder": "它的配置目录是你选的，原样保留。",
       "keepsDefault": "它使用终端里 {{name}} 的配置，这不会改动；Harness 也不会被卸载。",
       "buttonEllipsis": "移除…",
-      "bodyCreated": "移除后不能再用它开新会话，也不能继续它的会话；会话仍留在列表里，可以查看。",
+      "bodyCreated": "移除后，无法使用此智能体新建或继续会话。已有会话仍可在列表中查看。",
       "keepsSessions": "它的会话，标为“已移除”，仍可查看",
       "keepsDefaultConfig": "终端里 {{name}} 的配置和登录",
       "keepsDefaultProgram": "{{name}} 程序本身，不会被卸载",
@@ -2385,7 +2385,7 @@
       "modelOptional": "模型（可选）",
       "envSet": "已设置。Kettu 保存它，只在 {{name}} 启动时交给它。"
     },
-    "needsSignInLine": "需要你登录",
+    "needsSignInLine": "待登录",
     "needsProviderLine": "未配置模型服务商",
     "signInPill": "登录",
     "addProviderPill": "配置服务商",
@@ -2395,7 +2395,7 @@
     "setByLine": "由 {{env}} 设定",
     "color": {
       "name": "颜色",
-      "description": "它的标志上的小圆点，在它的会话出现的地方都会显示。",
+      "description": "智能体图标上的圆点会随会话一同显示。",
       "teal": "青绿",
       "violet": "紫",
       "amber": "琥珀",
@@ -2539,7 +2539,7 @@
       },
       "reports": {
         "name": "每条消息后的回报次数",
-        "description": "你在一个会话里发消息后，它开的会话的回报最多唤醒它几次。"
+        "description": "发送一条消息后，子会话的回报最多可唤醒当前会话的次数。"
       },
       "unarchived": {
         "name": "未归档的子会话数",
@@ -2648,7 +2648,7 @@
         "description": "这台电脑上所有 Bot 合起来最多同时运行多少个工作会话。"
       },
       "allowHandoff": {
-        "name": "智能体能把活交接给 Bot",
+        "name": "智能体可向 Bot 转交任务",
         "description": "允许普通会话里的智能体把任务委派给你的 Bot。"
       }
     },
@@ -2908,7 +2908,7 @@
       "none_web": "{{host}} 上的 Kettu 不在这里更新",
       "noneDetail": "这台电脑上的 Kettu 按安装它的方式更新。",
       "noneDetail_web": "{{host}} 上的 Kettu 按安装它的方式更新。",
-      "readyDetail": "重启后完成更新。你的会话会回来。",
+      "readyDetail": "重启后完成更新并自动恢复会话。",
       "readyWaiting_other": "{{count}} 个会话完成后会自己重启。",
       "readyWaitingSoon": "马上会自己重启。",
       "awaitingConfirmation": "正在等待确认更新时机…",
@@ -3000,8 +3000,8 @@
     "conversation_web": "输入框、消息显示、标题、看板和问答；部分选项作用于 {{host}}。",
     "appearance": "主题、颜色模式、缩放和文字大小。改动立即生效。",
     "shortcuts": "自定义常用操作的快捷键。",
-    "notifications": "什么时候提醒你、怎么提醒，以及会话里的提醒横幅。",
-    "notifications_web": "{{host}} 上的智能体需要你或完成时，这个页面如何通知你。",
+    "notifications": "设置通知条件、提醒方式和会话内横幅。",
+    "notifications_web": "设置网页在 {{host}} 上的智能体需要处理或完成任务时的通知方式。",
     "account": "你的 Kettu 账号、云端存储、Kettu 云服务和云同步。",
     "sync": "端到端加密同步工作环境，主密钥仅留在你自己的设备上。",
     "agents": "点一个智能体，管理它的账号、模型和配置。",
@@ -3016,13 +3016,13 @@
     "updates_web": "查看 {{host}} 的 Kettu 版本与更新状态。",
     "about": "Kettu 的版本、代码仓库和联系方式。",
     "archived": "从侧边栏移走但仍保留。恢复项目、工作流或会话即可放回原处。",
-    "artifacts": "页面要读取项目文件或向你的智能体提问时会先问你。只保存自己数据的页面不会问。",
+    "artifacts": "页面请求读取项目文件或向智能体提问时需确认。仅保存自身数据时无需确认。",
     "sharing": "把产物发布为链接，可发到 Kettu 或你自己的 Cloudflare。",
     "remote": "让手机和其他电脑连到这台电脑：设备、中继、直连、端口隧道和文件收件箱。",
     "remote_web": "让手机和其他电脑连到 {{host}}：设备、中继、直连、端口隧道和文件收件箱。",
     "browser": "内置浏览器、桌面浏览器连接、登录状态、链接怎么打开和网站数据。",
     "browserWeb": "智能体回复中的链接会在新标签页中打开。",
-    "harnesses": "智能体依赖的底层程序。优先用你已装的，没有时再替你装。",
+    "harnesses": "智能体运行所需的底层程序。优先使用已安装的版本，缺失时自动安装。",
     "providers": "管理第三方 API 和本机反代，并选择用在哪些智能体里。",
     "providers_web": "管理 {{host}} 上的第三方 API 和本机反代，密钥加密保存在 {{host}}。",
     "memory": "智能体记下的关于你和各个项目的事，存在这台电脑上，交给每个智能体。",
@@ -3196,7 +3196,7 @@
     "loadFailed": "没能读取项目配置授权：{{error}}",
     "retry": "重试",
     "emptyTitle": "还没有项目配置授权记录",
-    "emptyHint": "当项目目录声明了自定义配置、技能、Hook 或 MCP 服务器，且你在会话卡片中点了允许或跳过后，会列在这里。"
+    "emptyHint": "项目目录声明的自定义配置、技能、Hook 或 MCP 服务器，在会话卡片中选择允许或跳过后会列在这里。"
   },
   "sharing": {
     "groups": {
@@ -3462,7 +3462,7 @@
     "plainTextKey": "这台电脑连别的电脑用的密钥存在只有当前用户能读的文件里，因为系统没有钥匙串。",
     "otherAccount": {
       "title_other": "另一个账号的 {{count}} 台电脑",
-      "body_other": "它们属于另一个 Kettu 账号，不是这里登录的这个。用那个账号登录后就会回来。"
+      "body_other": "这些电脑属于另一个 Kettu 账号，切换到对应账号后即可查看。"
     },
     "keyFailed": "系统没能解开这台电脑连别的电脑用的密钥，所以连不了别的电脑。",
     "add": {
@@ -3530,7 +3530,7 @@
           "unreachable": "连不上 {{target}}。检查地址，并确认这台电脑能连到那台机器，比如 VPN 已经连上。",
           "auth": "{{target}} 拒绝登录。Kettu 仅支持免密密钥（带口令密钥请先 <code>ssh-add</code>）。请先在终端确认 <code>{{command}}</code> 能直接登录。",
           "host_unknown": "这台电脑还不认识 {{target}} 的主机密钥。先在终端里用 <code>{{command}}</code> 连一次，核对指纹并接受，再回来重试。",
-          "host_changed": "{{target}} 的主机密钥和这台电脑记下的不一样：可能有人在截取连接，也可能那台机器重装过。先问清楚，在终端里改好 known_hosts 再试。",
+          "host_changed": "{{target}} 的主机密钥与本机记录不符。可能是连接遭到拦截，也可能是主机重装过系统。请先核实原因，再在终端中更新 known_hosts 后重试。",
           "forwarding": "{{target}} 的 SSH 服务器不转发连接，而 Kettu 需要它。在那台机器的服务器配置里用 <code>AllowTcpForwarding</code> 允许后再试。",
           "unsupported": "{{target}} 运行的是 {{system}}，Kettu 没有它的 daemon。daemon 支持 x64 和 arm64 的 Linux，以及 Apple 芯片的 Mac。",
           "noShell": "{{target}} 上没有 POSIX shell，装不了 Kettu。daemon 支持 x64 和 arm64 的 Linux，以及 Apple 芯片的 Mac。",
@@ -3733,7 +3733,7 @@
       },
       "update_host": {
         "title": "要更新 {{name}} 上的 Kettu",
-        "body": "{{name}} 上的 Kettu 太旧，读不懂这台电脑说的。在它上面更新 Kettu 后会自动连上。"
+        "body": "{{name}} 上的 Kettu 版本过旧，与本机通信不兼容。更新远程电脑上的 Kettu 后将自动重连。"
       },
       "other_account": {
         "title": "{{name}} 属于另一个账号",
@@ -3809,7 +3809,7 @@
         "optionHint": "停掉并移除它的服务，删掉程序；智能体自己的登录（比如 ~/.claude）和你的项目都不动。",
         "data": "同时删掉它的会话和设置",
         "dataHint": "删掉 {{name}} 上的 {{folder}} 和日志，也就是那里 Kettu 的会话、设置和身份。",
-        "body": "会从 {{name}} 卸载 Kettu，这台电脑也不再记着它；和它配对的其他设备也连不上它了。",
+        "body": "将从 {{name}} 卸载 Kettu 并移除本机的连接记录。其他已配对设备也将无法连接该主机。",
         "turnsSingle": "这一轮正在 {{name}} 上运行，会被停掉：",
         "turns_other": "这些轮次正在 {{name}} 上运行，会被停掉：",
         "activeWork": "以下正在 {{name}} 上运行的会话、内置终端或后台进程会被停掉：",
@@ -4162,7 +4162,7 @@
       "plainTextKey": "这台电脑的密钥存在只有当前用户能读的文件里，因为系统没有钥匙串。",
       "plainTextKey_web": "{{host}} 的密钥存在只有它的用户能读的文件里，因为系统没有钥匙串。",
       "serviceKey": "这台电脑的密钥存在只有当前用户能读的文件里，因为开机就启动的服务不能指望钥匙串已经解锁。",
-      "serviceKey_web": "{{host}} 的密钥存在只有它的用户能读的文件里，因为开机就启动的服务不能指望钥匙串已经解锁。",
+      "serviceKey_web": "开机启动时钥匙串可能尚未解锁，因此 {{host}} 的密钥保存在仅该用户可读的文件中。",
       "offLine": "已关闭",
       "firewall": "内网里的设备会直接连到这台电脑，所以系统可能会问一次是否允许 Kettu 接受传入连接。",
       "relay": "在哪都连得上",
@@ -4379,8 +4379,8 @@
       "confirm": {
         "title": "添加这台设备？",
         "titleFor": "添加到 {{host}}？",
-        "body": "确认它是你手里刚扫码的那台，并且它显示的验证码和这里一样；别人拍下这个码，没有你在这里点添加也连不上。",
-        "bodyFor": "确认它是刚使用这个码的那台设备，并且它显示的验证码和这里一样；别人拍下这个码，没有你在这里点添加也连不上。",
+        "body": "请确认这是刚扫码的设备，并核对两端验证码。即使他人拍下配对码，未经你点击添加也无法连接。",
+        "bodyFor": "请确认这是刚使用配对码的设备，并核对两端验证码。即使他人拍下配对码，未经你点击添加也无法连接。",
         "justNow": "刚用这个码连上",
         "again": "添加过，刚用这个码重新连上",
         "name": "名字",
@@ -4407,8 +4407,8 @@
       "joinedAccount": "{{date}}，通过 Kettu 账号添加",
       "joinedLink": "{{date}}，粘贴链接添加",
       "lastConnected": "上次连接",
-      "otherAccount": "它上次连接时登录的 Kettu 账号和这台电脑的不同，所以连不上。这台电脑登录回那个账号后它照旧能用，也可以移除它。",
-      "otherAccount_web": "它上次连接时登录的 Kettu 账号和 {{host}} 的不同，所以连不上。{{host}} 登录回那个账号后它照旧能用，也可以移除它。",
+      "otherAccount": "此设备上次连接时使用的 Kettu 账号与本机不同，无法连接。可在本机切回原账号，或移除此设备。",
+      "otherAccount_web": "此设备上次连接时使用的 Kettu 账号与 {{host}} 不同，无法连接。可在 {{host}} 上切回原账号，或移除此设备。",
       "onlineSince": "现在在线，{{time}} 连上",
       "never": "还没连接过",
       "activity": "活动记录",
@@ -4526,7 +4526,7 @@
         "keychain": "系统安全存储暂时无法解密已保存的登录凭据，导致账号凭证无法刷新、Kettu 中继断连。请解锁系统钥匙串后重试，或在 设置 › 账号 中重新登录。"
       },
       "conflict": "另一份 Kettu 在用这个身份",
-      "conflictHint": "另一份 Kettu 正以这台电脑的身份登录中继，比如用复制来的数据文件夹启动的那份。退出它之后再重试。",
+      "conflictHint": "另一个 Kettu 实例正以此电脑的身份登录中继，可能使用了复制的数据目录。请退出该实例后重试。",
       "conflictHint_web": "另一份 Kettu 正以 {{host}} 的身份登录中继，比如用复制来的数据文件夹启动的那份。退出它之后再重试。",
       "errorHint": {
         "unreachable": "自己网络里的设备仍可直连。Kettu 会继续重试。",
@@ -4769,7 +4769,7 @@
     },
     "discovery": {
       "title": "要添加这台设备吗？",
-      "body": "{{name}} 想连接这台电脑。它登录着你的 Kettu 账号，只有是你自己在设置它时才添加。",
+      "body": "{{name}} 请求连接这台电脑。该设备已登录你的 Kettu 账号，请仅在本人设置此设备时添加。",
       "known": "添加过",
       "check": "确认 {{name}} 上显示的是同一个验证码。",
       "reject": "不添加",
@@ -4784,14 +4784,14 @@
         "expired": "{{name}} 的连接请求已过期",
         "stopped": "远程访问已停止，{{name}} 的连接请求随之结束"
       },
-      "bodyOn": "{{name}} 想连接 {{host}}。它登录着你的 Kettu 账号，只有是你自己在设置它时才添加。",
+      "bodyOn": "{{name}} 请求连接 {{host}}。该设备已登录你的 Kettu 账号，请仅在本人设置此设备时添加。",
       "answeredOn": {
         "added": "{{name}} 已在 {{place}} 上添加",
         "rejected": "{{name}} 已在 {{place}} 上被拒绝"
       },
       "gone": "{{name}} 的请求已在别处答复，或已结束",
       "groupTitle": "要把这台设备加到 {{count}} 台电脑吗？",
-      "groupBody": "{{name}} 想连接 {{hosts}}。它登录着你的 Kettu 账号，只有是你自己在设置它时才添加。",
+      "groupBody": "{{name}} 请求连接 {{hosts}}。该设备已登录你的 Kettu 账号，请仅在本人设置此设备时添加。",
       "groupCheck": "确认 {{name}} 上为这几台电脑显示的是同一个验证码。"
     },
     "joined": {
@@ -4803,7 +4803,7 @@
       "description": "谁连着这台电脑、这台电脑连着谁，每条连接走的哪条路。",
       "description_web": "谁连着 {{host}}、{{host}} 连着谁，每条连接走的哪条路。",
       "keywords": "拓扑, 网络, 连接图, 路径, 中继, 延迟, 连接",
-      "hint": "点任意一台看它怎么连；往上经过中继的是绕了一圈，留在下面的是直连。",
+      "hint": "点击电脑查看连接方式。上方线路表示通过中继连接，下方线路表示直连。",
       "expand": "展开",
       "live": "实时",
       "title": "网络拓扑",
@@ -4999,7 +4999,7 @@
         "signedIn": "登录着它的电脑",
         "signIn": "登录方式",
         "throughIt": "经过它的",
-        "relayIdle": "现在没有连接经过它。本机登录着它热备，主路断了马上能用。",
+        "relayIdle": "当前没有连接使用此中继。本机已保持备用连接，主线路断开时可立即切换。",
         "relayIdleOther": "现在没有连接经过它。{{name}} 登录着它热备，主路断了马上能用。",
         "signalOf": "{{name}} 的 P2P 信令",
         "openRelay": "在中继设置里查看",
@@ -5083,10 +5083,10 @@
       "ownTerminal": "也能复制到你自己的终端里运行，装好后回来点“重新加载环境”。",
       "open": "安装…",
       "cliBody": "Kettu 只用你自己装的 {{command}}，不带一份。按厂商文档里的一种方式装上它。",
-      "bodyCopy": "Kettu 替你装一份 {{name}}，用你的 Node.js 运行。你自己装了 {{command}} 时，Kettu 会先用你的。",
-      "bodyCopyPlain": "Kettu 替你装一份 {{name}}，用你的 Node.js 运行。",
+      "bodyCopy": "Kettu 将安装 {{name}} 并使用本机的 Node.js 运行。若已自行安装 {{command}}，则优先使用现有版本。",
+      "bodyCopyPlain": "Kettu 将安装 {{name}} 并使用本机的 Node.js 运行。",
       "bodyUvx": "Kettu 会用 uv 把 {{name}} 下载到 uv 缓存里，装好后就能运行。",
-      "copyRoute": "Kettu 替你装一份",
+      "copyRoute": "由 Kettu 安装",
       "usesYours": "装的是你自己的 {{command}}，装好后 Kettu 先用它",
       "needsFirst": "先装好它需要的，再重新加载环境。",
       "factWhat": "安装",
@@ -5117,7 +5117,7 @@
     "reinstall": "{{name}}",
     "reinstallBody": "删掉 Kettu 装的这一份，重新安装。",
     "programName": "{{command}}",
-    "installedWith": "你自己装的 · {{method}}",
+    "installedWith": "自行安装 · {{method}}",
     "programSdk": "你自己装的，由 SDK 运行。",
     "programOwn": "你自己装的，由 Kettu 运行。",
     "programKettu": "Kettu 装的，在 Kettu 的数据目录里。",
@@ -5342,7 +5342,7 @@
     "add": "添加",
     "empty": {
       "globalTitle": "全局记忆里还没有内容",
-      "globalHint": "智能体会在工作中记下关于你的事，记之前会先问你。你也可以自己添加。",
+      "globalHint": "智能体可在工作中记录用户信息，保存前需经确认。也可手动添加。",
       "botTitle": "Bot 记忆里还没有内容",
       "botHint": "这个 Bot 在协作中记下的经验与偏好会出现在这里。你也可以自己添加。",
       "projectTitle": "还没有记下 {{project}} 的事",
@@ -5502,7 +5502,7 @@
     },
     "enabled": {
       "name": "让智能体使用 SSH 服务器",
-      "description": "智能体每次连接先问你，每条命令都记进审计日志。",
+      "description": "智能体每次连接前均需确认，每条命令都会写入审计日志。",
       "keywords": "ssh 服务器 远程 跳板机 sftp 密钥 托管",
       "offDescription": "已关闭：智能体无法连接且已断开现有连接，服务器列表保留。"
     },
@@ -5647,7 +5647,7 @@
       "title": "服务器",
       "allReady_other": "{{count}} 台都可用。",
       "readyPart_other": "{{count}} 台可用",
-      "attentionPart_other": "{{count}} 台需要你处理",
+      "attentionPart_other": "{{count}} 台待处理",
       "notChecked_other": "{{count}} 台还没检测。",
       "summary": "{{parts}}。",
       "sep": "，",
@@ -5666,8 +5666,8 @@
       "auditToday_other": "今天 {{count}} 条"
     },
     "attention": {
-      "title_other": "{{count}} 台服务器需要你处理",
-      "detail": "{{list}}。办法写在每台下面。",
+      "title_other": "{{count}} 台服务器待处理",
+      "detail": "{{list}}。各服务器下方列有处理方法。",
       "signin_other": "{{count}} 台登录失败",
       "newKey_other": "{{count}} 台新的主机密钥",
       "unreachable_other": "{{count}} 台连不上",
@@ -5677,7 +5677,7 @@
     },
     "deleteConfirm": {
       "title": "删除 {{name}}？",
-      "bodyOwn": "智能体以后连不上它。它的{{login}}只有它在用，会一起删掉；服务器本身不受影响。",
+      "bodyOwn": "智能体将无法连接此服务器。仅供该服务器使用的{{login}}将一并删除，服务器本身不受影响。",
       "bodyShared": "智能体以后连不上它。{{other}} 还在用这个{{login}}，{{login}}留着；服务器本身不受影响。",
       "bodyPlain": "智能体以后连不上它。服务器本身不受影响。",
       "password": "密码",
@@ -5721,7 +5721,7 @@
       "firstFoot": "确认之后才会把密码发过去。",
       "trust": "信任并登录",
       "mismatchTitle": "主机密钥变了",
-      "mismatchBody": "原来是 {{expected}}，现在是 {{received}}。没重装过系统就可能有人在中间，不能添加。",
+      "mismatchBody": "主机密钥由 {{expected}} 变为 {{received}}，无法添加。若未重装系统，连接可能遭到拦截。",
       "wrongPassword": "密码不对，服务器拒绝了 {{user}} 登录。改好再点一次，别的不用重填。",
       "unreachableTitle": "连不上 {{host}}:{{port}}",
       "gitOnly": "这台只能用于 Git，智能体在上面执行不了命令。",
@@ -5763,7 +5763,7 @@
       "agentSocket": "Agent 套接字",
       "agentCustomHint": "填 agent 套接字的路径。",
       "agentLooking": "正在问 agent 有哪些密钥…",
-      "agentUnavailable": "连不上 agent，看看它开着、解锁了没有。",
+      "agentUnavailable": "无法连接 agent，请检查是否已启动并解锁。",
       "agentEmpty": "agent 里还没有密钥。",
       "agentKeys_other": "agent 里有 {{count}} 把：{{names}}",
       "configHint": "照终端里 ssh 的方式登录，沿用你的密钥和配置。",
@@ -5784,7 +5784,7 @@
       "newGroup": "新建分组…",
       "newGroupPlaceholder": "分组名",
       "production": "生产环境",
-      "productionHint": "智能体每条命令都要先问你，只读命令也一样"
+      "productionHint": "智能体执行每条命令前均需确认，包括只读命令"
     },
     "editDialog": {
       "title": "编辑 {{name}}",
@@ -6248,7 +6248,7 @@
       "testOkTitle": "连上了",
       "testOkLocalTitle": "连上了 · 本机反代",
       "testOkDesc": "读到 {{count}} 个模型，key 能用。用的是模型列表接口，不产生费用。",
-      "testOkLocalDesc": "从 /v1/models 读到 {{count}} 个模型，有 {{known}} 个带上下文长度；剩下 {{missing}} 个下一步要你补。",
+      "testOkLocalDesc": "从 /v1/models 读取了 {{count}} 个模型，其中 {{known}} 个包含上下文长度。请在下一步补充其余 {{missing}} 个模型的上下文长度。",
       "testOkLocalAllKnownDesc": "从 /v1/models 读到 {{count}} 个模型，均已带上下文长度。",
       "testNoModelsTitle": "地址连得上，但没有模型列表接口",
       "testNoModelsDesc": "确认不了 key 能不能用。可以发一条 1 token 的测试请求，会产生极少的费用。",
@@ -6409,7 +6409,7 @@
       "compareConflicts": "对比处理",
       "pausedTitle_other": "{{count}} 项内容已暂停自动同步：{{names}}",
       "badgePaused": "已暂停",
-      "pausedDesc": "它在几台电脑之间反复来回改动。请先在其中一台上改成想要的样子，再点“立即同步”。其他内容照常同步。",
+      "pausedDesc": "此项在多台电脑间反复变更。请在一台电脑上设置最终值，再点击“立即同步”。其他内容仍正常同步。",
       "handoffTitle": "收到新设备的同步主密钥转交请求",
       "handoffSummary": "来自 {{device}} · 安全核对码 {{code}}",
       "verifyHandoff": "核对安全码"
@@ -7187,7 +7187,7 @@
   "botMcpTools": {
     "group": "Bot 的 MCP 工具",
     "name": "Bot 始终允许的 MCP 工具",
-    "description": "Bot 不用再问就能调用的 MCP 工具；撤销后下次会再来问你。",
+    "description": "Bot 无需确认即可调用的 MCP 工具。撤销授权后，下次调用需重新确认。",
     "keywords": "bot mcp 工具 始终允许 撤销 授权",
     "empty": "还没有始终允许的 MCP 工具",
     "emptyHint": "Bot 调用 MCP 工具时你选了「始终允许」，就会列在这里。",
