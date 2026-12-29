@@ -2094,8 +2094,8 @@ export class ClaudeConnection implements AgentConnection {
       ...(bare ? {} : { disallowedTools: [...WORKTREE_TOOLS] }),
       permissionMode: mode,
       allowDangerouslySkipPermissions: allowBypass,
-      canUseTool: (name, toolInput, permission) =>
-        this.canUseTool(session, name, toolInput, permission),
+      canUseTool: (...call) => this.canUseTool(session, ...call),
+      ...(hidden ? {} : { askWhenAutoModeCannotCheck: true }),
       onElicitation: (request, { signal, requestId }) =>
         this.elicit(session, request, requestId, signal),
       hooks: {
@@ -4440,6 +4440,7 @@ export class ClaudeConnection implements AgentConnection {
             toolEntryId: entryId,
             output,
             options,
+            ...(permission.autoModeUnchecked ? { mustAsk: true as const } : {}),
             ...(plan ? { plan: typeof input.plan === 'string' ? input.plan : '' } : {}),
             ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
             ...(mcpOrigin && mcpOrigin.direct
