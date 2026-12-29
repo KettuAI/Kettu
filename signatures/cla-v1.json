@@ -64,6 +64,19 @@
       "created_at": "2026-12-29T07:53:13.645Z",
       "commentId": 8178633572,
       "commentUrl": "https://github.com/KettuAI/Kettu/pull/13763#issuecomment-8178633572"
+    },
+    {
+      "name": "XiaChuerwu",
+      "id": 93534259,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 13846,
+      "prHeadSha": "4ceb42b222c9155b798ede017e696dc963218d0f",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2026-12-29T08:25:24.003Z",
+      "commentId": 8179396860,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/13846#issuecomment-8179396860"
     }
   ]
 }
