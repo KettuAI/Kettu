@@ -12,7 +12,7 @@ import {
 import { SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ChangedFile, GitStatus } from '@shared/git'
-import { planCommitActions, type CommitAction } from '@shared/git-commit'
+import { keptCommitBox, planCommitActions, type CommitAction } from '@shared/git-commit'
 import { matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -117,7 +117,9 @@ export function CommitBox({
   const [busyState, setBusyState] = useState<{ projectPath: string; action: CommitAction } | null>(
     null,
   )
-  const busy = busyState?.projectPath === projectPath ? busyState.action : null
+  // A remount forgets `busyState` while the commit still runs, which the store knows.
+  const committing = running?.kind === 'commit' || running?.kind === 'amend' ? running.kind : null
+  const busy = busyState?.projectPath === projectPath ? busyState.action : committing
   const { writing, problem } = box
   const alive = useRef(true)
   const subjectRef = useRef<HTMLInputElement>(null)
@@ -217,7 +219,6 @@ export function CommitBox({
       if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
       if (!actionPlan.items[action].enabled) return
       if (action === 'amend' && !status.head.oid) return
-      const atClick = useGitStore.getState().box[projectPath]?.message
       setBusyState({ projectPath, action })
       updateCommitBox(projectPath, { problem: null })
       const settle = (): void => {
@@ -291,9 +292,8 @@ export function CommitBox({
       if (remembered === 'amend' && action === 'commit') {
         setCommitAction(projectPath, 'commit')
       }
-      // What was written while the commit ran is not in it, so it stays in the box.
-      const untouched = useGitStore.getState().box[projectPath]?.message === atClick
-      updateCommitBox(projectPath, untouched ? EMPTY_BOX : { amendHead: null, drafted: false })
+      const current = useGitStore.getState().box[projectPath]?.message
+      updateCommitBox(projectPath, keptCommitBox(box.message, current) ?? { ...EMPTY_BOX })
       clearPartialForFiles(projectPath, paths)
       setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
       refreshFiles(projectPath)
@@ -311,6 +311,7 @@ export function CommitBox({
       projectPath,
       ticked,
       message,
+      box.message,
       remembered,
       panel,
       t,
