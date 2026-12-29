@@ -31,6 +31,7 @@ import {
   ReduceMotion,
   SidebarActivityTime,
   SidebarAutoFollow,
+  SidebarHostBar,
   SidebarHover,
 } from './appearance-controls'
 import { CodeBlockExpand, CodeBlockWrap, ConversationWidth } from './conversation-controls'
@@ -358,6 +359,12 @@ export function useAppearanceSection(): SectionDef {
         setting: 'appearance.sidebar-activity-time',
         group: sidebar,
         render: () => <SidebarActivityTime label={t('appearance.sidebarActivityTime.name')} />,
+      },
+      {
+        id: 'sidebar-host-bar',
+        setting: 'appearance.sidebar-host-bar',
+        group: sidebar,
+        render: () => <SidebarHostBar label={t('appearance.sidebarHostBar.name')} />,
       },
       {
         id: 'close-side-panel-with-last-tab',

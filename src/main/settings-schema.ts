@@ -1066,6 +1066,7 @@ const SECTION_FIELDS = {
     sidebarStyle: oneOf(...SIDEBAR_STYLES),
     sidebarHover: isBoolean,
     sidebarAutoFollow: isBoolean,
+    sidebarHostBar: isBoolean,
     sidebarActivityTime: isBoolean,
     closeSidePanelWithLastTab: isBoolean,
     sidebarArrangement: oneOf(...SIDEBAR_ARRANGEMENTS),

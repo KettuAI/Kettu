@@ -454,6 +454,7 @@ export interface SettingsFile {
     sidebarStyle: SidebarStyle // classic list or Activity bar icon column + explorer panel
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
     sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
+    sidebarHostBar: boolean // show the computer switcher at the foot of the sidebar
     sidebarActivityTime: boolean // show compact last-activity time on idle session rows
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     sidebarArrangement: SidebarArrangement // how the sidebar lays out several computers: by computer or flat
@@ -1547,6 +1548,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarStyle: DEFAULT_SIDEBAR_STYLE,
     sidebarHover: true,
     sidebarAutoFollow: true,
+    sidebarHostBar: true,
     sidebarActivityTime: true,
     closeSidePanelWithLastTab: false,
     sidebarArrangement: 'byHost',

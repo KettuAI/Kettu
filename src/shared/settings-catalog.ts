@@ -1373,6 +1373,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('appearance', 'sidebarActivityTime', (file) => file.appearance.sidebarActivityTime),
   },
+  'appearance.sidebar-host-bar': {
+    section: 'layout',
+    row: 'sidebar-host-bar',
+    group: 'appearance.groups.sidebar',
+    name: 'appearance.sidebarHostBar.name',
+    description: 'appearance.sidebarHostBar.description',
+    keywords: 'appearance.sidebarHostBar.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'sidebarHostBar', (file) => file.appearance.sidebarHostBar),
+  },
   'appearance.close-side-panel-with-last-tab': {
     section: 'layout',
     row: 'close-side-panel-with-last-tab',

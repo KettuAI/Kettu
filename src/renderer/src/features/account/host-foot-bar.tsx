@@ -43,7 +43,8 @@ function choose(choice: string | null, hosts: readonly OtherHost[]): void {
  */
 export function HostFootBar() {
   const hosts = useOtherHosts()
-  if (hosts.length === 0) return null
+  const visible = useSettingsStore((s) => s.settings.appearance.sidebarHostBar)
+  if (!visible || hosts.length === 0) return null
   return <FootBar hosts={hosts} />
 }
 

@@ -177,6 +177,21 @@ export function SidebarActivityTime({ label }: { label: string }) {
   )
 }
 
+export function SidebarHostBar({ label }: { label: string }) {
+  const checked = useSettings().appearance.sidebarHostBar
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { sidebarHostBar: v } })}
+      />
+    </>
+  )
+}
+
 export function CloseSidePanelWithLastTab({ label }: { label: string }) {
   const checked = useSettings().appearance.closeSidePanelWithLastTab
   const [apply, error] = useApply()

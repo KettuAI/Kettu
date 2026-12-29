@@ -790,6 +790,11 @@
       "description": "Show compact times like 5m or 2h on idle session rows.",
       "keywords": "sidebar session last activity time relative timestamp compact ago row"
     },
+    "sidebarHostBar": {
+      "name": "Show computer switcher",
+      "description": "Switch between computers at the bottom of the sidebar. Hiding the switcher keeps the current filter.",
+      "keywords": "sidebar computer device switcher host filter show hide footer"
+    },
     "closeSidePanelWithLastTab": {
       "name": "Close the side panel with its last tab",
       "description": "Collapse the side panel when its last tab closes.",

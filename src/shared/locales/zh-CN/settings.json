@@ -788,6 +788,11 @@
       "description": "空闲会话行尾显示 5m、2h 等活动时间。",
       "keywords": "侧边栏 会话 最近活动时间 活动时间 活跃时间 相对时间 时间 简写 sidebar activity time last active relative timestamp"
     },
+    "sidebarHostBar": {
+      "name": "显示设备切换栏",
+      "description": "有多台设备时，在侧边栏底部切换设备。隐藏后保留当前筛选。",
+      "keywords": "侧边栏 底部 电脑 设备 切换 显示 隐藏 筛选 host switcher"
+    },
     "closeSidePanelWithLastTab": {
       "name": "关闭最后一个标签页时收起侧边栏",
       "description": "关掉最后一个标签页后直接收起侧边面板。",
