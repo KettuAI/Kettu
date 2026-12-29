@@ -1246,6 +1246,13 @@ export interface SlashCommand {
    * together with others at the start of one message. Any other command stands alone.
    */
   stackable?: boolean
+  /** Alternate invocation names that share this menu row and highlight like `name`. */
+  aliases?: readonly string[]
+  /**
+   * Set when the command is known to be built into the agent itself rather than defined by the
+   * user, project, or a plugin. Omitted when unknown so user-defined commands win on ambiguity.
+   */
+  agentBuiltin?: boolean
   /** Set on Kettu's own commands; an agent's carry none. */
   source?: CommandSource
 }

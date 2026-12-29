@@ -1,5 +1,6 @@
 import {
   applySlashChoice,
+  commandNames,
   insertSkill,
   isMultiAgentSlashCommand,
   keepsCompletedSlash,
@@ -10,6 +11,7 @@ import {
   orderSlashMatches,
   placeCommand,
   slashAt,
+  slashMatchName,
   slashPopoverAt,
   SlashPopoverTracker,
   startsSlashWord,
@@ -22,6 +24,7 @@ import { isSkillCommand, isStackableCommand, type SlashCommand } from '@shared/t
 
 export {
   applySlashChoice,
+  commandNames,
   insertSkill,
   isMultiAgentSlashCommand,
   keepsCompletedSlash,
@@ -32,6 +35,7 @@ export {
   orderSlashMatches,
   placeCommand,
   slashAt,
+  slashMatchName,
   slashPopoverAt,
   SlashPopoverTracker,
   type CompletedSlash,
@@ -118,9 +122,11 @@ function indexSlashCommands(commands: readonly SlashCommand[]): SlashIndex {
     if (isSkillCommand(command)) {
       if (!skillByName.has(command.name)) skillByName.set(command.name, command)
     } else {
-      exclusiveNames.push(command.name)
-      if (isStackableCommand(command)) stackableNames.push(command.name)
-      if (!exclusiveByName.has(command.name)) exclusiveByName.set(command.name, command)
+      for (const name of commandNames(command)) {
+        exclusiveNames.push(name)
+        if (isStackableCommand(command)) stackableNames.push(name)
+        if (!exclusiveByName.has(name)) exclusiveByName.set(name, command)
+      }
     }
   }
   const index: SlashIndex = {
