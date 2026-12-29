@@ -1598,8 +1598,10 @@ export const Thread = memo(function Thread({
   useLayoutEffect(() => {
     const column = content.current
     if (!column) return
-    syncWidthBucket(column.clientWidth)
-    if (typeof ResizeObserver === 'undefined') return
+    if (typeof ResizeObserver === 'undefined') {
+      syncWidthBucket(column.clientWidth)
+      return
+    }
     let deferredByDrag = false
     const settleWidth = (): void => {
       syncWidthBucket(column.clientWidth)

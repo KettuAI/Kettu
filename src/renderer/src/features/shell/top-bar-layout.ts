@@ -188,10 +188,13 @@ interface SharedTopBarEntry {
   toolsWatchers: number
   observer: ResizeObserver | null
   outerTarget: HTMLElement
+  paneTarget: HTMLElement | null
   outerBorderX: number | null
   observedOuterWidth: number | null
   observedCorner: HTMLElement | null
   observedCornerWidth: number | null
+  observedCaption: HTMLElement | null
+  observedCaptionWidth: number | null
   observedTools: HTMLElement | null
   observedToolsWidth: number | null
   resizeDefer: ShellResizeDeferrer
@@ -205,6 +208,12 @@ const sharedBarEntries = new WeakMap<HTMLElement, SharedTopBarEntry>()
 // Preserves the last valid outer metrics across Activity hide/show cycles so revisiting a kept
 // session avoids a synchronous offsetWidth reflow before ResizeObserver settles on the same frame.
 const lastBarMetrics = new WeakMap<HTMLElement, TopBarOuterMetrics>()
+// Preserves the last valid outer metrics per stable split-pane container so remounting a session
+// after LRU eviction also skips a synchronous forced reflow before ResizeObserver fires.
+const lastPaneMetrics = new WeakMap<
+  HTMLElement,
+  { envKey: string; hasCaption: boolean; metrics: TopBarOuterMetrics }
+>()
 
 function sameTopBarOuterMetrics(a: TopBarOuterMetrics, b: TopBarOuterMetrics): boolean {
   return (
@@ -229,15 +238,19 @@ export function subscribeTopBarOuterMetrics(
   let entry = sharedBarEntries.get(bar)
   if (!entry) {
     const outerTarget = bar.parentElement ?? bar
+    const paneTarget = bar.closest<HTMLElement>('[data-split-pane]')
     const created: SharedTopBarEntry = {
       listeners: new Set(),
       toolsWatchers: 0,
       observer: null,
       outerTarget,
+      paneTarget,
       outerBorderX: null,
       observedOuterWidth: null,
       observedCorner: null,
       observedCornerWidth: null,
+      observedCaption: null,
+      observedCaptionWidth: null,
       observedTools: null,
       observedToolsWidth: null,
       resizeDefer: { defer: () => false, dispose: () => {} },
@@ -257,6 +270,16 @@ export function subscribeTopBarOuterMetrics(
       created.observedCorner = nextCorner
     }
 
+    const syncCaptionObserver = () => {
+      if (!created.observer) return
+      const nextCaption = bar.querySelector<HTMLElement>('[data-caption-space]')
+      if (nextCaption === created.observedCaption) return
+      if (created.observedCaption) created.observer.unobserve(created.observedCaption)
+      created.observedCaptionWidth = null
+      if (nextCaption) created.observer.observe(nextCaption)
+      created.observedCaption = nextCaption
+    }
+
     const syncToolsObserver = () => {
       if (!created.observer) return
       const nextTools =
@@ -270,6 +293,7 @@ export function subscribeTopBarOuterMetrics(
 
     const measure = (forceDomRead: boolean) => {
       syncCornerObserver()
+      syncCaptionObserver()
       syncToolsObserver()
       let next: TopBarOuterMetrics
       if (!forceDomRead && created.observedOuterWidth !== null) {
@@ -287,6 +311,15 @@ export function subscribeTopBarOuterMetrics(
           cornered && Number.isFinite(rawCornerInset) && rawCornerInset >= 0
             ? rawCornerInset
             : TOP_BAR_BASE_PAD_LEFT
+        const captionEl = created.observer
+          ? created.observedCaption
+          : bar.querySelector<HTMLElement>('[data-caption-space]')
+        const rawCaptionWidth = !captionEl
+          ? 0
+          : created.observedCaptionWidth !== null
+            ? created.observedCaptionWidth
+            : captionEl.offsetWidth
+        const captionPad = rawCaptionWidth > 0 ? rawCaptionWidth + TOP_BAR_CHROME_GAP : 0
         let toolsWidth: number
         if (created.observedTools !== null) {
           toolsWidth =
@@ -306,7 +339,7 @@ export function subscribeTopBarOuterMetrics(
           cornered,
           cornerSpace: Number.isFinite(cornerSpace) && cornerSpace > 0 ? cornerSpace : 0,
           padLeft,
-          padRight: TOP_BAR_BASE_PAD_RIGHT + captionSpace(bar),
+          padRight: TOP_BAR_BASE_PAD_RIGHT + captionPad,
           toolsWidth: Number.isFinite(toolsWidth) && toolsWidth > 0 ? toolsWidth : 0,
         }
       } else {
@@ -317,7 +350,16 @@ export function subscribeTopBarOuterMetrics(
       }
       const prev = created.last
       created.last = next
-      if (next.outerWidth > 0) lastBarMetrics.set(bar, next)
+      if (next.outerWidth > 0) {
+        lastBarMetrics.set(bar, next)
+        if (paneTarget) {
+          lastPaneMetrics.set(paneTarget, {
+            envKey: cornerInsetEnvKey(bar),
+            hasCaption: bar.querySelector('[data-caption-space]') !== null,
+            metrics: next,
+          })
+        }
+      }
       if (!created.fresh) {
         created.fresh = true
         queueMicrotask(() => {
@@ -335,10 +377,16 @@ export function subscribeTopBarOuterMetrics(
     if (typeof ResizeObserver !== 'undefined') {
       created.observer = new ResizeObserver((entries) => {
         let changed = false
-        const borderX = created.outerBorderX ?? 0
         for (const item of entries) {
           const width = item.borderBoxSize?.[0]?.inlineSize ?? item.contentRect.width
           if (item.target === outerTarget) {
+            if (created.outerBorderX === null) {
+              const contentWidth = item.contentBoxSize?.[0]?.inlineSize
+              if (contentWidth !== undefined && Math.abs(width - contentWidth) < 0.5) {
+                created.outerBorderX = 0
+              }
+            }
+            const borderX = created.outerBorderX ?? 0
             const nextOuter = Math.max(0, Math.round(width - borderX))
             if (nextOuter !== created.observedOuterWidth) {
               created.observedOuterWidth = nextOuter
@@ -348,6 +396,12 @@ export function subscribeTopBarOuterMetrics(
             const nextCornerW = Math.max(0, Math.round(width))
             if (nextCornerW !== created.observedCornerWidth) {
               created.observedCornerWidth = nextCornerW
+              changed = true
+            }
+          } else if (item.target === created.observedCaption) {
+            const nextCaptionW = Math.max(0, Math.round(width))
+            if (nextCaptionW !== created.observedCaptionWidth) {
+              created.observedCaptionWidth = nextCaptionW
               changed = true
             }
           } else if (item.target === created.observedTools) {
@@ -363,7 +417,20 @@ export function subscribeTopBarOuterMetrics(
         measure(false)
       })
       observeTopBarOuterContainer(created.observer, bar)
-      const cached = lastBarMetrics.get(bar)
+      syncCornerObserver()
+      syncCaptionObserver()
+      let cached = lastBarMetrics.get(bar)
+      if (!cached && paneTarget) {
+        const paneCached = lastPaneMetrics.get(paneTarget)
+        if (
+          paneCached &&
+          paneCached.envKey === cornerInsetEnvKey(bar) &&
+          paneCached.metrics.cornered === (created.observedCorner !== null) &&
+          paneCached.hasCaption === (created.observedCaption !== null)
+        ) {
+          cached = paneCached.metrics
+        }
+      }
       if (cached) {
         created.last = cached
         created.fresh = true

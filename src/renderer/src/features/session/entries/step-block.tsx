@@ -33,14 +33,15 @@ export function StepBlock({
   const [near, setNear] = useState(() => !canWatch())
   useLayoutEffect(() => {
     const block = ref.current
-    if (!block || !open || !canWatch()) return
+    if (!block || !open || pinned || !canWatch()) return
     const root = findScrollContainer(block)
-    // Before the first paint, so a run never opens blank.
-    if (isNear(block, root)) setNear(true)
+    // Before the first paint, so a run never opens blank. Skip while MessageScroller still holds
+    // `data-pending-scroll` (scrollTop is transiently 0 before scrollToEnd).
+    if (!root?.hasAttribute('data-pending-scroll') && isNear(block, root)) setNear(true)
     return watchNear(block, root, (next) =>
       setNear(next || (block.childElementCount > 0 && staysDrawn(block))),
     )
-  }, [open])
+  }, [open, pinned])
   const drawn = near || pinned
   useLayoutEffect(() => {
     const block = ref.current

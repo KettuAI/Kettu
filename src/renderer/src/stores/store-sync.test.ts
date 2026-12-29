@@ -7004,6 +7004,97 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       hold.dispose()
     })
 
+    it('skips forced viewport geometry reads in itemAtTop and attachScaleHold when following the end (#14028)', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      vi.useFakeTimers()
+      vi.stubGlobal('HTMLElement', class {})
+      vi.stubGlobal('window', { devicePixelRatio: 2 })
+      vi.stubGlobal('document', { documentElement: { dataset: {} } })
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe(): void {}
+          disconnect(): void {}
+        },
+      )
+
+      let layoutReads = 0
+      const makeViewport = (scrollable: string | null) => {
+        const el = Object.assign(new HTMLElement(), {
+          getAttribute: (name: string) => (name === 'data-scrollable' ? scrollable : null),
+          getBoundingClientRect: () => {
+            layoutReads += 1
+            return { top: 0, bottom: 600, left: 0, width: 800, height: 600 }
+          },
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        })
+        Object.defineProperties(el, {
+          clientHeight: {
+            get: () => {
+              layoutReads += 1
+              return 600
+            },
+          },
+          scrollHeight: {
+            get: () => {
+              layoutReads += 1
+              return 5000
+            },
+          },
+          scrollTop: {
+            get: () => {
+              layoutReads += 1
+              return 100
+            },
+          },
+        })
+        return el as unknown as HTMLElement
+      }
+
+      const item = Object.assign(new HTMLElement(), {
+        dataset: { messageId: 'm1' },
+        getBoundingClientRect: () => ({ top: 12, bottom: 120, left: 0, width: 700, height: 108 }),
+      })
+      const content = Object.assign(new HTMLElement(), {
+        children: [item],
+        lastElementChild: null,
+      }) as unknown as HTMLElement
+
+      // At bottom (no 'end' in data-scrollable, not detached): zero layout reads.
+      const atBottom = makeViewport('start')
+      expect(rp.itemAtTop(atBottom, content, { edgeThreshold: 40, detached: false })).toBeNull()
+      expect(layoutReads).toBe(0)
+
+      // Detached mid-thread without 'end' yet still captures the top item.
+      expect(rp.itemAtTop(atBottom, content, { edgeThreshold: 40, detached: true })).toEqual({
+        item: 'm1',
+        offset: 12,
+      })
+      expect(layoutReads).toBeGreaterThan(0)
+
+      // Scrollable toward end also captures the top item.
+      layoutReads = 0
+      const scrolledUp = makeViewport('start end')
+      expect(rp.itemAtTop(scrolledUp, content, { edgeThreshold: 40, detached: false })).toEqual({
+        item: 'm1',
+        offset: 12,
+      })
+      expect(layoutReads).toBeGreaterThan(0)
+
+      // attachScaleHold skips viewport geometry reads when following the end.
+      layoutReads = 0
+      const hold = rp.attachScaleHold({
+        viewport: atBottom,
+        content,
+        following: () => true,
+        toEnd: () => {},
+      })
+      vi.advanceTimersByTime(200)
+      expect(layoutReads).toBe(0)
+      hold.dispose()
+    })
+
     it('follows the end again only for the scroll the reader makes there (#9491)', async () => {
       const rp = await import('@renderer/features/session/reading-position')
       vi.stubGlobal('HTMLElement', class {})

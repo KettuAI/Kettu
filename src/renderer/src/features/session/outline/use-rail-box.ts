@@ -8,8 +8,51 @@ export interface RailBox {
   density: RailDensity
 }
 
+const lastPaneRailBox = new WeakMap<Element, RailBox>()
+const railPaddingCache = new Map<string, number>()
+let railThemeVersion = 0
+let railThemeSubscribed = false
+
 function roundedDiff(a: number, b: number): number {
   return Math.round((a - b) * 10) / 10
+}
+
+function railEnvKey(): string {
+  if (typeof document === 'undefined') return ''
+  const root = document.documentElement
+  return [
+    root.dataset.uiSize ?? '',
+    root.dataset.textSize ?? '',
+    root.style.getPropertyValue('--zoom'),
+    root.hasAttribute('data-installed-theme') ? '1' : '0',
+    root.getAttribute('data-theme') ?? '',
+    String(railThemeVersion),
+  ].join('|')
+}
+
+function cachedRailPadding(
+  slotName: 'col-left' | 'slot-left' | 'view-y',
+  diff: number | null,
+  read: () => number,
+): number {
+  if (diff === 0) return 0
+  if (!railThemeSubscribed) {
+    railThemeSubscribed = true
+    onThemeStyleChange(() => {
+      railThemeVersion += 1
+      railPaddingCache.clear()
+    })
+  }
+  if (diff !== null) {
+    const key = `${railEnvKey()}|${slotName}|${diff}`
+    const cached = railPaddingCache.get(key)
+    if (cached !== undefined) return cached
+    const value = read()
+    if (railPaddingCache.size > 32) railPaddingCache.clear()
+    railPaddingCache.set(key, value)
+    return value
+  }
+  return read()
 }
 
 /**
@@ -25,6 +68,16 @@ export function useRailBox(
     const view = viewport.current
     const column = content.current
     if (!view || !column) return
+    const pane = view.closest('[data-split-pane]')
+    const cachedPaneBox = pane ? lastPaneRailBox.get(pane) : undefined
+    if (cachedPaneBox) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- seed from pane cache before RO confirms
+      setBox((current) =>
+        current.height === cachedPaneBox.height && current.density === cachedPaneBox.density
+          ? current
+          : cachedPaneBox,
+      )
+    }
     const slot = column.parentElement
     const hasSlot = Boolean(slot && slot !== view)
 
@@ -44,9 +97,21 @@ export function useRailBox(
     let cachedSlotPadLeft: number | null = null
 
     const measure = (forceDomRead: boolean): void => {
+      if (
+        !forceDomRead &&
+        (viewContentH === null || columnBorderW === null || (hasSlot && slotContentW === null))
+      ) {
+        return
+      }
       let inset = !forceDomRead ? cachedInset : null
       if (inset === null) {
-        inset = Number.parseFloat(getComputedStyle(column).paddingLeft) || 0
+        inset = forceDomRead
+          ? Number.parseFloat(getComputedStyle(column).paddingLeft) || 0
+          : cachedRailPadding(
+              'col-left',
+              columnPadDiffX,
+              () => Number.parseFloat(getComputedStyle(column).paddingLeft) || 0,
+            )
         cachedInset = inset
       }
 
@@ -58,16 +123,20 @@ export function useRailBox(
         let available: number
         if (padLeft !== null && slotContentW !== null) {
           available = Math.max(0, slotContentW)
+        } else if (!forceDomRead && slotContentW !== null) {
+          padLeft = cachedRailPadding(
+            'slot-left',
+            slotPadDiffX,
+            () => Number.parseFloat(getComputedStyle(slot).paddingLeft) || 0,
+          )
+          cachedSlotPadLeft = padLeft
+          available = Math.max(0, slotContentW)
         } else {
           const slotStyle = getComputedStyle(slot)
           padLeft = Number.parseFloat(slotStyle.paddingLeft) || 0
           cachedSlotPadLeft = padLeft
-          if (!forceDomRead && slotContentW !== null) {
-            available = Math.max(0, slotContentW)
-          } else {
-            const padRight = Number.parseFloat(slotStyle.paddingRight) || 0
-            available = Math.max(0, slot.clientWidth - padLeft - padRight)
-          }
+          const padRight = Number.parseFloat(slotStyle.paddingRight) || 0
+          available = Math.max(0, slot.clientWidth - padLeft - padRight)
         }
         const colWidth =
           !forceDomRead && columnBorderW !== null ? columnBorderW : column.offsetWidth
@@ -79,29 +148,37 @@ export function useRailBox(
       let height: number
       if (!forceDomRead && viewContentH !== null && cachedViewPadY !== null) {
         height = Math.round(viewContentH + cachedViewPadY)
-      } else {
-        if (cachedViewPadY === null || forceDomRead) {
+      } else if (!forceDomRead && viewContentH !== null) {
+        cachedViewPadY = cachedRailPadding('view-y', viewPadDiffY, () => {
           const viewStyle = getComputedStyle(view)
-          cachedViewPadY =
+          return (
             (Number.parseFloat(viewStyle.paddingTop) || 0) +
             (Number.parseFloat(viewStyle.paddingBottom) || 0)
-        }
-        height =
-          !forceDomRead && viewContentH !== null
-            ? Math.round(viewContentH + cachedViewPadY)
-            : view.clientHeight
+          )
+        })
+        height = Math.round(viewContentH + cachedViewPadY)
+      } else {
+        const viewStyle = getComputedStyle(view)
+        cachedViewPadY =
+          (Number.parseFloat(viewStyle.paddingTop) || 0) +
+          (Number.parseFloat(viewStyle.paddingBottom) || 0)
+        height = view.clientHeight
       }
 
       const next: RailBox = {
         height,
         density: railDensity(columnLeft, inset),
       }
+      if (pane && next.height > 0) lastPaneRailBox.set(pane, next)
       setBox((current) =>
         current.height === next.height && current.density === next.density ? current : next,
       )
     }
 
-    measure(true)
+    if (typeof ResizeObserver === 'undefined') {
+      measure(true)
+      return
+    }
     const resizeDefer = createShellResizeDeferrer(view, () => measure(false))
     const observer = new ResizeObserver((entries) => {
       // Streaming only grows column/slot height; only viewport height or horizontal geometry
