@@ -27,6 +27,9 @@
 .kp-bar-dot.kp-bar-dot--needs {
   background: var(--warning);
 }
+.kp-bar-dot[data-tool='side'].kp-bar-dot--needs {
+  background: var(--attention-dot);
+}
 
 /* The edge between the main area and a pane: thin 1px fading line with a wider centered hit strip. */
 .kp-resizer.kp-resizer {

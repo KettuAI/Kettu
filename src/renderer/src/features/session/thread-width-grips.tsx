@@ -44,14 +44,17 @@ function useSize(outer: RefObject<HTMLDivElement | null>, box: RefObject<HTMLDiv
     const room = outer.current
     const column = box.current
     if (!room || !column) return
-    const measure = (): void => {
-      const style = getComputedStyle(column)
-      const inset = Number.parseFloat(style.paddingLeft) || 0
-      const padding = inset * 2
-      const columnLeft = Math.max(0, (room.clientWidth - column.clientWidth) / 2)
+    let observedRoomWidth: number | null = null
+    let observedColumnBorder: number | null = null
+    let observedColumnContent: number | null = null
+
+    const commit = (roomWidth: number, columnBorder: number, padding: number): void => {
+      if (roomWidth <= 0 || columnBorder <= 0) return
+      const inset = padding / 2
+      const columnLeft = Math.max(0, (roomWidth - columnBorder) / 2)
       const next: Size = {
-        width: Math.round(column.clientWidth - padding),
-        most: Math.round(room.clientWidth - padding),
+        width: Math.round(columnBorder - padding),
+        most: Math.round(roomWidth - padding),
         leftRoom: hasRailRoom(columnLeft, inset),
       }
       setSize((current) =>
@@ -63,21 +66,62 @@ function useSize(outer: RefObject<HTMLDivElement | null>, box: RefObject<HTMLDiv
           : next,
       )
     }
-    measure()
+
+    const measureDom = (): void => {
+      const style = getComputedStyle(column)
+      const inset = Number.parseFloat(style.paddingLeft) || 0
+      commit(room.clientWidth, column.clientWidth, inset * 2)
+    }
+
+    const measureObserved = (): void => {
+      if (
+        observedRoomWidth === null ||
+        observedColumnBorder === null ||
+        observedColumnContent === null
+      ) {
+        return
+      }
+      const padding = Math.max(0, observedColumnBorder - observedColumnContent)
+      commit(observedRoomWidth, observedColumnBorder, padding)
+    }
+
+    if (typeof ResizeObserver === 'undefined') {
+      measureDom()
+      return
+    }
     let deferredByDrag = false
-    const resizeDefer = createShellResizeDeferrer(room, measure)
-    const observer = new ResizeObserver(() => {
+    const resizeDefer = createShellResizeDeferrer(room, measureDom)
+    const observer = new ResizeObserver((entries) => {
+      let changed = false
+      for (const entry of entries) {
+        if (entry.target === room) {
+          const nextRoom = entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+          if (nextRoom !== observedRoomWidth) {
+            observedRoomWidth = nextRoom
+            changed = true
+          }
+        } else if (entry.target === column) {
+          const nextBorder = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+          const nextContent = entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+          if (nextBorder !== observedColumnBorder || nextContent !== observedColumnContent) {
+            observedColumnBorder = nextBorder
+            observedColumnContent = nextContent
+            changed = true
+          }
+        }
+      }
+      if (!changed) return
       if (isThreadWidthDragging()) {
         deferredByDrag = true
         return
       }
       if (resizeDefer.defer()) return
-      measure()
+      measureObserved()
     })
     const unsubscribeDragEnd = onThreadWidthDragEnd(() => {
       if (!deferredByDrag) return
       deferredByDrag = false
-      measure()
+      measureDom()
     })
     observer.observe(room)
     observer.observe(column)

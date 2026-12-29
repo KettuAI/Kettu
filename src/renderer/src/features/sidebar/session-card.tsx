@@ -1,7 +1,7 @@
 import {
   Alert02Icon,
   AlertCircleIcon,
-  BubbleChatQuestionIcon,
+  Chatting01Icon,
   CheckmarkCircle02Icon,
   Clock01Icon,
   GitBranchIcon,
@@ -186,7 +186,7 @@ function State({
       <span className="flex min-w-0 items-center gap-1.5">
         <span className="mx-0.5 size-2 shrink-0 rounded-full bg-attention-dot shadow-[0_0_0_3px_var(--attention-halo)]" />
         {status.sideOrigin === 'waiting' && (
-          <Glyph icon={BubbleChatQuestionIcon} size={12} className="shrink-0 text-tertiary" />
+          <Glyph icon={Chatting01Icon} size={12} className="shrink-0 text-tertiary" />
         )}
         <span className="truncate font-medium text-secondary">
           {status.sideOrigin === 'waiting'
@@ -252,9 +252,7 @@ function State({
         <TurnDots
           phase={waitingModel ? 'waiting_model' : status.running ? 'working' : 'thinking'}
         />
-        {fromSide && (
-          <Glyph icon={BubbleChatQuestionIcon} size={12} className="shrink-0 text-tertiary" />
-        )}
+        {fromSide && <Glyph icon={Chatting01Icon} size={12} className="shrink-0 text-tertiary" />}
         <span className="truncate font-medium text-secondary">{label}</span>
       </span>
     )
@@ -290,7 +288,7 @@ function State({
     return (
       <span className="flex min-w-0 items-center gap-1.5">
         <span className="mx-0.5 size-1.5 shrink-0 rounded-full bg-(--status-dot-unread)" />
-        <Glyph icon={BubbleChatQuestionIcon} size={12} className="shrink-0 text-tertiary" />
+        <Glyph icon={Chatting01Icon} size={12} className="shrink-0 text-tertiary" />
         <span className="truncate font-medium text-secondary">
           {sideStatusLabel(t, 'unread', 0)}
         </span>

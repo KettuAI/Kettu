@@ -1,10 +1,14 @@
 import { createContext, useContext } from 'react'
 
-/** The side chat a component is in, shown in the window of the session it belongs to. */
+/** Where a side chat is shown: a floating window over the session, or a tab in the side panel. */
+export type SidePlaceKind = 'float' | 'panel'
+
+/** The side chat a component is in, shown beside the session it belongs to. */
 export interface SideChat {
   sideId: string
   /** The session it was asked beside. */
   mainId: string
+  place: SidePlaceKind
 }
 
 export const SideChatContext = createContext<SideChat | null>(null)

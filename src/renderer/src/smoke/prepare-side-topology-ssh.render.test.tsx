@@ -15,8 +15,13 @@ import {
   type PrepareTarget,
 } from '@renderer/features/session/new-session/prepared'
 import { connectionText } from '@renderer/features/settings/host-text'
-import { openSide, hideSide } from '@renderer/features/side-window/side-actions'
-import SideWindow from '@renderer/features/side-window/side-window'
+import {
+  openInFloat,
+  openNewSide,
+  toggleAllFloats,
+} from '@renderer/features/side-window/side-actions'
+import { sumUpSide, switchFloatSide } from '@renderer/features/side-window/side-window-actions'
+import SideFloats from '@renderer/features/side-window/side-floats'
 import { TopologyCard } from '@renderer/features/topology/topology-card'
 import { onHost } from '@renderer/lib/host-paths'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
@@ -170,16 +175,21 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
     guard.expectNoCrash('usePrepareFor Settings cover suppression')
   })
 
-  it('shows a loading placeholder while opening a fresh Side Chat and writes quote before setting shown (#12857)', async () => {
+  it('shows a loading placeholder while opening a fresh Side Chat and writes quote before mounting (#12857)', async () => {
     const mainId = 'running'
     const oldSide = makeSideSummary('side-old', mainId, true)
     const newSideSummary = makeSideSummary('side-new', mainId, false)
     useSessionsStore.getState().upsert(oldSide)
     setSideWindow(mainId, {
-      open: false,
-      shown: oldSide.id,
+      floats: [],
+      pending: [],
+      away: null,
+      front: {},
+      free: {},
+      zOrder: [],
       setup: { way: 'cached', readOnly: false, rereads: null },
-      error: null,
+      cannotAskHome: null,
+      digesting: [],
     })
 
     let resolveSideOpen!: (summary: SessionSummary) => void
@@ -197,28 +207,31 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
       },
     })
 
-    // Opening a fresh Side Chat with a passage must hide the stale shown side and show a spinner.
-    const seenDraftOnShownSwitch: string[] = []
+    // Resolving sessions.sideOpen must write the quote draft BEFORE inserting side-new into floats.
+    const seenDraftOnFloatAdd: string[] = []
     const unsub = useSidesStore.subscribe((state, prev) => {
       const nextWin = state.bySession[mainId]
       const prevWin = prev.bySession[mainId]
-      if (nextWin?.shown === newSideSummary.id && prevWin?.shown !== newSideSummary.id) {
-        seenDraftOnShownSwitch.push(readDraft(newSideSummary.id))
+      if (
+        nextWin?.floats.includes(newSideSummary.id) &&
+        !prevWin?.floats.includes(newSideSummary.id)
+      ) {
+        seenDraftOnFloatAdd.push(readDraft(newSideSummary.id))
       }
     })
 
     act(() => {
-      openSide(mainId, {
-        fresh: true,
+      openNewSide(mainId, {
+        home: 'float',
         passage: { text: 'Selected excerpt', entryId: 'e-1', start: 0, end: 16 },
       })
     })
-    expect(sideWindowOf(mainId).openingFresh).toBe(true)
-    expect(sideWindowOf(mainId).shown).toBe(oldSide.id)
+    expect(sideWindowOf(mainId).pending).toHaveLength(1)
+    expect(sideWindowOf(mainId).floats).toEqual([])
 
     const view = render(
       <TooltipProvider>
-        <SideWindow sessionId={mainId} />
+        <SideFloats sessionId={mainId} />
       </TooltipProvider>,
       guard.rootOptions,
     )
@@ -226,19 +239,94 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
     expect(view.container.querySelector('.ks-side__note')).not.toBeNull()
     expect(view.container.textContent).not.toContain('Previous side question')
 
-    // Resolving sessions.sideOpen writes quote draft BEFORE switching shown to side-new.
+    // Resolving sessions.sideOpen writes quote draft BEFORE adding side-new to floats.
     await act(async () => {
       resolveSideOpen(newSideSummary)
       await sideOpenPending
     })
     unsub()
-    expect(sideWindowOf(mainId).openingFresh).toBe(false)
-    expect(sideWindowOf(mainId).shown).toBe(newSideSummary.id)
-    expect(seenDraftOnShownSwitch).toHaveLength(1)
-    expect(seenDraftOnShownSwitch[0]).not.toBe('')
+    expect(sideWindowOf(mainId).pending).toHaveLength(0)
+    expect(sideWindowOf(mainId).floats).toContain(newSideSummary.id)
+    expect(seenDraftOnFloatAdd).toHaveLength(1)
+    expect(seenDraftOnFloatAdd[0]).not.toBe('')
 
-    hideSide(mainId)
-    guard.expectNoCrash('SideWindow fresh open')
+    toggleAllFloats(mainId)
+    guard.expectNoCrash('SideFloats fresh open')
+  })
+
+  it('ignores late sideOpen and keeps focus on switched side chat during late sideDigest (#12451)', async () => {
+    const mainId = 'running'
+    const sideA = makeSideSummary('side-a', mainId, true)
+    const sideB = makeSideSummary('side-b', mainId, true)
+    const lateSide = makeSideSummary('side-late', mainId, false)
+    useSessionsStore.getState().upsertMany([sideA, sideB])
+    setSideWindow(mainId, {
+      floats: [],
+      pending: [],
+      away: null,
+      front: {},
+      free: {},
+      zOrder: [],
+      setup: { way: 'cached', readOnly: false, rereads: null },
+      cannotAskHome: null,
+      digesting: [],
+    })
+
+    let resolveSideOpen!: (summary: SessionSummary) => void
+    const sideOpenPending = new Promise<SessionSummary>((resolve) => {
+      resolveSideOpen = resolve
+    })
+    let resolveDigest!: (res: { text: string }) => void
+    const digestPending = new Promise<{ text: string }>((resolve) => {
+      resolveDigest = resolve
+    })
+    Object.assign(window.kettu, {
+      agents: {
+        ...originalAgents,
+        request: vi.fn((method: string) => {
+          if (method === 'sessions.sideOpen') return sideOpenPending
+          if (method === 'sessions.sideDigest') return digestPending
+          return Promise.resolve(undefined)
+        }),
+      },
+    })
+
+    // 1. Start opening a fresh float, then switch that pending slot to sideB before sideOpen finishes.
+    act(() => {
+      openNewSide(mainId, { home: 'float' })
+    })
+    const pendingToken = sideWindowOf(mainId).pending[0]!.token
+    act(() => {
+      switchFloatSide(mainId, pendingToken, sideB.id)
+    })
+    await act(async () => {
+      resolveSideOpen(lateSide)
+      await sideOpenPending
+    })
+    // Late sideOpen must not overwrite or duplicate over sideB.
+    expect(sideWindowOf(mainId).floats).toEqual([sideB.id])
+    expect(sideWindowOf(mainId).pending).toEqual([])
+
+    // 2. Start digesting sideA, then focus sideB before sideDigest resolves.
+    act(() => {
+      openInFloat(mainId, sideA.id)
+    })
+    let digestPromise!: Promise<void>
+    act(() => {
+      digestPromise = sumUpSide(mainId, sideA.id, 'float')
+      useSidesStore.setState({ active: sideB.id })
+    })
+    await act(async () => {
+      resolveDigest({ text: 'Summary from A' })
+      await digestPromise
+    })
+    // Summary is written to the main draft, yet floats stay open and focus stays on sideB.
+    expect(readDraft(mainId)).not.toBe('')
+    expect(sideWindowOf(mainId).floats).toContain(sideB.id)
+    expect(useSidesStore.getState().active).toBe(sideB.id)
+
+    toggleAllFloats(mainId)
+    guard.expectNoCrash('late sideOpen and sideDigest race guards')
   })
 
   it('keeps TopologyCard live with shared discovery and updates collapsed offline counts immediately (#12654)', async () => {

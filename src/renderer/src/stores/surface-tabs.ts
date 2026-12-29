@@ -22,8 +22,8 @@ import {
 /** The kinds a session has several tabs of: terminals, browser pages and devices. */
 export type SurfaceKind = 'terminal' | 'browser' | 'devices'
 
-/** A tab's kind: one of the three, a file, diff or artifact, or a kind a session has one of. */
-export type TabKind = SurfaceKind | DocKind | SingleTab
+/** A tab's kind: one of the three, a doc/side tab, a kind a session has one of, or the blank tab. */
+export type TabKind = SurfaceKind | DocKind | SingleTab | 'surfaces'
 
 export function isSurfaceKind(pane: SidePane | null | undefined): pane is SurfaceKind {
   return pane === 'terminal' || pane === 'browser' || pane === 'devices'
@@ -170,7 +170,7 @@ export function foldSurface(panel: string, kind: SurfaceKind): void {
   const others = order
     .map((key, index) => ({ key, kind: kindOfKey(key), index }))
     .filter((other) => {
-      if (other.kind === kind) return false
+      if (other.kind === kind || other.kind === 'surfaces') return false
       if (isDocKind(other.kind)) return docKeys.has(other.key)
       if (isSurfaceKind(other.kind)) return true
       return singleTabs.has(other.kind)

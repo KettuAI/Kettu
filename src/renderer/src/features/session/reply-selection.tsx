@@ -1,4 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import {
+  ArrowDown01Icon,
+  Chatting01Icon,
+  PictureInPictureOnIcon,
+  SidebarRightIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { randomId } from '@shared/random-id'
 import {
@@ -8,12 +14,28 @@ import {
 } from '@shared/selection-anchor'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { Popover, PopoverContent } from '@renderer/components/ui/popover'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { textSubject, useSlotActions } from '@renderer/features/slots/slot-actions'
 import { SlotButtons } from '@renderer/features/slots/slot-buttons'
-import { bringBack, openSide } from '@renderer/features/side-window/side-actions'
+import {
+  appendPassageToSide,
+  bringBack,
+  canAddFloat,
+  canPickSide,
+  notifyMaxFloats,
+  openNewSide,
+  sideName,
+} from '@renderer/features/side-window/side-actions'
 import { useSideChat } from '@renderer/features/side-window/side-context'
 import { usePane } from '@renderer/features/split/pane-context'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
@@ -21,8 +43,9 @@ import { cn } from '@renderer/lib/utils'
 import { addComment } from '@renderer/stores/reply-comments'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { topFloatId, useSidesStore, useSideWindow } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
+import { isBotBoardPanel, shownDoc, useViewStore } from '@renderer/stores/view'
 import { useSessionHost } from './entries/session-host'
 import { getCachedOutline } from './outline/outline-cache'
 import { wholeOffsets } from './markdown/chunk-window'
@@ -167,9 +190,11 @@ export function ReplyToSelection({
   const [passage, setPassage] = useState<Passage | null>(null)
   const [open, setOpen] = useState(false)
   const [writing, setWriting] = useState(false)
+  const [sideMenuOpen, setSideMenuOpen] = useState(false)
   const [visible, setVisible] = useState(true)
   const [answer, setAnswer] = useState('')
   const writingRef = useRef(false)
+  const sideMenuOpenRef = useRef(false)
   const passageRef = useRef<Passage | null>(null)
   // The text of a selection the user closed with Esc, which stays closed until the selection changes.
   const dismissed = useRef('')
@@ -180,11 +205,14 @@ export function ReplyToSelection({
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
     writingRef.current = writing
+    sideMenuOpenRef.current = sideMenuOpen
     passageRef.current = passage
-  }, [writing, passage])
+  }, [writing, sideMenuOpen, passage])
 
   const close = (keepAnswer = false) => {
     writingRef.current = false
+    sideMenuOpenRef.current = false
+    setSideMenuOpen(false)
     setOpen(false)
     setWriting(false)
     if (!keepAnswer) setAnswer('')
@@ -219,7 +247,8 @@ export function ReplyToSelection({
   const sidePanelAvailable = useViewStore(
     (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
-  const inSide = useSideChat() !== null
+  const sideChat = useSideChat()
+  const inSide = sideChat !== null
   const sideOn = useSessionsStore((s) => {
     const origin = s.byId[sessionId]?.origin
     return sidePanelAvailable && !inSide && origin !== 'subagent' && origin !== 'bot_main'
@@ -252,14 +281,61 @@ export function ReplyToSelection({
     return quote
   }
 
+  const sideWin = useSideWindow(sessionId, (window) => window)
+  const activeSide = useSidesStore((s) => s.active)
+  const sideDocs = useViewStore((s) => s.sideDocs[sessionId])
+  const selectedPanelSideId = useViewStore((s) => {
+    const doc = shownDoc(s, sessionId)
+    return doc?.kind === 'side' ? doc.id : null
+  })
+  const appendTargetId = useMemo(() => {
+    const panelIds = (sideDocs ?? []).filter((tab) => tab.kind === 'side').map((tab) => tab.id)
+    if (activeSide && (sideWin.floats.includes(activeSide) || panelIds.includes(activeSide))) {
+      return activeSide
+    }
+    if (selectedPanelSideId) return selectedPanelSideId
+    return topFloatId(sideWin) ?? panelIds[0] ?? null
+  }, [sideWin, activeSide, sideDocs, selectedPanelSideId])
+  const appendTargetSummary = useSessionsStore((s) =>
+    appendTargetId ? s.byId[appendTargetId] : undefined,
+  )
+
   const askAside = () => {
+    if (!passage) return
+    // Check float limit before clearing selection so selected text is never lost.
+    if (useSidesStore.getState().defaultHome === 'float' && !canAddFloat(sessionId)) {
+      notifyMaxFloats()
+      return
+    }
     const quote = takeQuote()
-    if (quote) openSide(sessionId, { passage: quote })
+    if (quote) openNewSide(sessionId, { passage: quote })
+  }
+
+  const askAsideIn = (home: 'float' | 'panel') => {
+    if (!passage) return
+    if (home === 'float' && !canAddFloat(sessionId)) {
+      notifyMaxFloats()
+      setSideMenuOpen(false)
+      return
+    }
+    const quote = takeQuote()
+    if (quote) openNewSide(sessionId, { home, passage: quote })
+  }
+
+  const askAsideAppend = () => {
+    if (!passage || !appendTargetId) return
+    if (!canPickSide(sessionId, appendTargetId)) {
+      notifyMaxFloats()
+      setSideMenuOpen(false)
+      return
+    }
+    const quote = takeQuote()
+    if (quote) appendPassageToSide(sessionId, appendTargetId, quote)
   }
 
   const bringToMain = () => {
     const quote = takeQuote()
-    if (quote) bringBack(sessionId, quote.text, 'passage')
+    if (quote) bringBack(sessionId, quote.text, 'passage', sideChat?.place ?? 'float')
   }
 
   const quoteToComposer = () => {
@@ -296,7 +372,7 @@ export function ReplyToSelection({
     if (!root) return
     let frame = 0
     const apply = (fromFrame: boolean) => {
-      if (writingRef.current) return
+      if (writingRef.current || sideMenuOpenRef.current) return
       const found = readSelection(root, viewport.current)
       if (!found) {
         passageRef.current = null
@@ -320,6 +396,7 @@ export function ReplyToSelection({
     }
     const settle = (event: Event) => {
       if (event.target instanceof Node && box.current?.contains(event.target)) return
+      if (event.target instanceof Element && event.target.closest('[data-overlay-layer]')) return
       cancelAnimationFrame(frame)
       apply(false)
       // Re-check on the next frame for interactions where selection settles right after pointerup
@@ -327,7 +404,7 @@ export function ReplyToSelection({
       frame = requestAnimationFrame(() => apply(true))
     }
     const changed = () => {
-      if (writingRef.current) return
+      if (writingRef.current || sideMenuOpenRef.current) return
       const text = window.getSelection()?.toString().trim() ?? ''
       if (text !== dismissed.current) dismissed.current = ''
       if (!text || text !== passageRef.current?.selected) {
@@ -338,7 +415,7 @@ export function ReplyToSelection({
     }
     // The button never takes focus, so the popover's own Esc handling does not see the key.
     const escape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape' || writingRef.current) return
+      if (event.key !== 'Escape' || writingRef.current || sideMenuOpenRef.current) return
       cancelAnimationFrame(frame)
       dismissed.current = passageRef.current?.selected ?? ''
       setOpen(false)
@@ -357,12 +434,13 @@ export function ReplyToSelection({
   }, [content, viewport])
 
   useEffect(() => {
-    if (!writing || !passage) return
+    if ((!writing && !sideMenuOpen) || !passage) return
+    if (typeof Highlight !== 'function' || !('highlights' in CSS)) return
     CSS.highlights.set(HIGHLIGHT, new Highlight(passage.range))
     return () => {
       CSS.highlights.delete(HIGHLIGHT)
     }
-  }, [writing, passage])
+  }, [writing, sideMenuOpen, passage])
 
   // Out of the thread's view the box hides, with what was typed in it kept.
   useEffect(() => {
@@ -425,6 +503,10 @@ export function ReplyToSelection({
         if (next) return
         // A click elsewhere must not lose what was typed, and Esc keeps it for the same passage.
         const away = details.reason === 'outside-press' || details.reason === 'focus-out'
+        if (sideMenuOpenRef.current && away) {
+          details.cancel()
+          return
+        }
         if (writing && answer.trim() && away) {
           details.cancel()
           return
@@ -514,14 +596,59 @@ export function ReplyToSelection({
               </>
             )}
             {sideOn && (
-              <Button
-                variant="ghost"
-                className="ks-reply-pill"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={askAside}
-              >
-                {t('reply.side')}
-              </Button>
+              <>
+                <Button
+                  variant="ghost"
+                  className="ks-reply-pill"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={askAside}
+                >
+                  {t('reply.side')}
+                </Button>
+                <DropdownMenu
+                  open={sideMenuOpen}
+                  onOpenChange={(next) => {
+                    sideMenuOpenRef.current = next
+                    setSideMenuOpen(next)
+                  }}
+                >
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        className="ks-reply-pill ks-reply-pill--more"
+                        aria-label={t('side.chooseSidePlace')}
+                        onMouseDown={(event) => event.preventDefault()}
+                      />
+                    }
+                  >
+                    <Glyph icon={ArrowDown01Icon} size={12} />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" side="bottom" sideOffset={6} className="w-56">
+                    <DropdownMenuItem onClick={() => askAsideIn('float')}>
+                      <MenuGlyph icon={PictureInPictureOnIcon} />
+                      {t('side.openAsNewFloat')}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => askAsideIn('panel')}>
+                      <MenuGlyph icon={SidebarRightIcon} />
+                      {t('side.openInPanel')}
+                    </DropdownMenuItem>
+                    {appendTargetId && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem onClick={askAsideAppend}>
+                          <MenuGlyph icon={Chatting01Icon} />
+                          <span className="truncate">
+                            {t('side.addToCurrent', {
+                              name: sideName(appendTargetSummary),
+                            })}
+                          </span>
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </>
             )}
             {inSide && (
               <Button

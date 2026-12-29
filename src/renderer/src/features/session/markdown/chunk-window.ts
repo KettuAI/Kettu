@@ -10,7 +10,7 @@ import {
 import { flushSync } from 'react-dom'
 import { findScrollContainer } from '@renderer/lib/collapsible-sticky'
 import { useFindMatches, useFindRevealedId } from '@renderer/stores/find'
-import { canWatch, isNear, staysDrawn, watchNear, watchReader } from '../entries/step-window'
+import { canWatch, NEAR_WINDOWS, staysDrawn, watchNear, watchReader } from '../entries/step-window'
 import { EntryIdContext, SessionIdContext } from '../media/grants'
 import { drewContents } from '../scroll-steady'
 
@@ -60,8 +60,25 @@ type Away = ReadonlyMap<number, number>
 const NONE: Away = new Map()
 
 /** What was drawn of the replies shown last, which come back as they were left. */
-const left = new Map<string, { chunks: number; away: Away }>()
+const left = new Map<string, { chunks: number; away: Away; pxPerChar: number; firstLen: number }>()
 const MAX_LEFT = 50
+
+function estimatePxPerChar(
+  chunks: readonly { text: string }[],
+  away: Away,
+  fallback: number,
+): number {
+  let height = 0
+  let chars = 0
+  for (const [index, h] of away) {
+    const len = chunks[index]?.text.length ?? 0
+    if (h > 0 && len > 0) {
+      height += h
+      chars += len
+    }
+  }
+  return chars > 0 ? height / chars : fallback
+}
 
 interface Drawer {
   /** Draws the chunk with the next render. */
@@ -147,11 +164,29 @@ export function useChunkWindow(
   const sessionId = useContext(SessionIdContext)
   const entryId = useContext(EntryIdContext)
   const enabled = wanted && chunks.length > WINDOWED_CHUNKS && canWatch()
+  const initialWas = enabled && entryId !== null ? left.get(entryId) : undefined
+  const pxPerCharRef = useRef(initialWas?.pxPerChar ?? PX_PER_CHARACTER)
   // Chunks that come while the reply is shown are drawn until they are seen to be away.
   const [{ away: kept, guessed }, setState] = useState(() => {
     if (!enabled) return { away: NONE, guessed: false }
-    const was = entryId === null ? undefined : left.get(entryId)
-    if (was?.chunks === chunks.length) return { away: was.away, guessed: false }
+    if (initialWas) {
+      if (initialWas.chunks === chunks.length) return { away: initialWas.away, guessed: false }
+      // Reuse measured heights when an evicted streaming reply appended more chunks while away.
+      if (
+        chunks.length > initialWas.chunks &&
+        initialWas.chunks > TAIL_CHUNKS &&
+        (chunks[0]?.text.length ?? 0) === initialWas.firstLen
+      ) {
+        const next = new Map(initialWas.away)
+        for (let i = initialWas.chunks - TAIL_CHUNKS; i < chunks.length - TAIL_CHUNKS; i++) {
+          const { text } = chunks[i]!
+          if (!SHARED.test(text)) {
+            next.set(i, Math.max(1, Math.round(text.length * initialWas.pxPerChar)))
+          }
+        }
+        return { away: next, guessed: false }
+      }
+    }
     return { away: guess(chunks, PX_PER_CHARACTER), guessed: true }
   })
   const [holds, setHolds] = useState(0)
@@ -187,11 +222,13 @@ export function useChunkWindow(
       height += chunk.getBoundingClientRect().height
       characters += latest.current.chunks[i]?.text.length ?? 0
     })
+    const measuredPxPerChar = height > 0 && characters > 0 ? height / characters : null
+    if (measuredPxPerChar !== null) pxPerCharRef.current = measuredPxPerChar
     setState(({ away }) => ({
       away:
-        height > 0 && characters > 0
+        measuredPxPerChar !== null
           ? new Map(
-              [...guess(latest.current.chunks, height / characters)].filter(([i]) => away.has(i)),
+              [...guess(latest.current.chunks, measuredPxPerChar)].filter(([i]) => away.has(i)),
             )
           : away,
       guessed: false,
@@ -244,6 +281,12 @@ export function useChunkWindow(
         const next = without(state.away, index)
         return next === state.away ? state : { ...state, away: next }
       })
+    const drawMany = (indices: readonly number[]): void =>
+      setState((state) => {
+        let next = state.away
+        for (const index of indices) next = without(next, index)
+        return next === state.away ? state : { ...state, away: next }
+      })
     const watch = (chunk: Element, index: number): void => {
       const isAway = chunk.hasAttribute(AWAY_ATTR)
       let since = performance.now()
@@ -282,15 +325,43 @@ export function useChunkWindow(
         stopReader?.()
       })
     }
+    const pendingAway: { chunk: Element; index: number }[] = []
     shown.forEach((chunk, index) => {
       if (watching.current.has(chunk)) return
       if (chunk.hasAttribute(AWAY_ATTR)) {
-        if (isNear(chunk, scroller)) draw(index)
+        pendingAway.push({ chunk, index })
       } else if (scroller) {
         drewContents(scroller, chunk)
       }
       watch(chunk, index)
     })
+    // While MessageScroller still waits to apply its initial scroll-to-end (`data-pending-scroll`),
+    // scrollTop is transiently 0; scanning now would falsely mount top chunks far from the bottom
+    // and force a layout read before scrollToEnd runs. TAIL_CHUNKS are already mounted, and
+    // watchNear's IntersectionObserver reveals any other near chunk as soon as scrolling settles.
+    if (pendingAway.length > 0 && !scroller?.hasAttribute('data-pending-scroll')) {
+      const view = scroller?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight }
+      const margin = (view.bottom - view.top) * NEAR_WINDOWS
+      const bandTop = view.top - margin
+      const bandBottom = view.bottom + margin
+      const rootRect = element.getBoundingClientRect()
+      if (rootRect.bottom >= bandTop && rootRect.top <= bandBottom) {
+        let lo = 0
+        let hi = pendingAway.length
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1
+          if (pendingAway[mid]!.chunk.getBoundingClientRect().bottom >= bandTop) hi = mid
+          else lo = mid + 1
+        }
+        const nearIndices: number[] = []
+        for (let k = lo; k < pendingAway.length; k++) {
+          const box = pendingAway[k]!.chunk.getBoundingClientRect()
+          if (box.top > bandBottom) break
+          if (box.bottom >= bandTop) nearIndices.push(pendingAway[k]!.index)
+        }
+        if (nearIndices.length > 0) drawMany(nearIndices)
+      }
+    }
     // Asks again about those that stayed, now that they may not have to.
     const recheck = (): void => {
       const chunksNow = [...element.children]
@@ -375,7 +446,12 @@ export function useChunkWindow(
     return () => {
       const { chunks: last, kept: drawnLast } = latest.current
       left.delete(entryId)
-      left.set(entryId, { chunks: last.length, away: drawnLast })
+      left.set(entryId, {
+        chunks: last.length,
+        away: drawnLast,
+        pxPerChar: estimatePxPerChar(last, drawnLast, pxPerCharRef.current),
+        firstLen: last[0]?.text.length ?? 0,
+      })
       if (left.size > MAX_LEFT) left.delete(left.keys().next().value!)
     }
   }, [entryId, enabled])

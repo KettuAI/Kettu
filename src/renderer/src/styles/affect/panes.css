@@ -923,6 +923,9 @@
 :is(.kp-stab__dot, .kp-stab__badge)[data-tone='fox'] {
   background: var(--status-dot-active);
 }
+:is(.kp-stab__dot, .kp-stab__badge)[data-tone='blue'] {
+  background: var(--control-on);
+}
 :is(.kp-stab__dot, .kp-stab__badge)[data-tone='live'] {
   background: var(--status-dot-live);
 }

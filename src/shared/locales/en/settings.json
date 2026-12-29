@@ -1690,6 +1690,14 @@
       "recording": "Recording…",
       "stop": "Stop and report"
     },
+    "perfRecord": {
+      "name": "Record performance",
+      "description": "Samples frame rate, event loop, and switching latency locally for up to 30 minutes; no restart, no debug ports, no prompts or code, and never uploaded automatically.",
+      "keywords": "performance perf stutter lag slow freeze profile frame latency",
+      "start": "Start recording",
+      "stop": "Stop and report",
+      "includedInSteps": "Included with step recording"
+    },
     "logs": {
       "name": "Logs",
       "description": "What Kettu did, kept for 14 days, with keys masked and no conversation content.",
@@ -6964,8 +6972,12 @@
         "description": "Move keyboard focus back to the message input."
       },
       "sideChat": {
-        "name": "Toggle side chat",
-        "description": "Open the side chat window, or hide it."
+        "name": "Hide or restore side chat windows",
+        "description": "Hide all floating side chats, or bring them back."
+      },
+      "newSideChat": {
+        "name": "New side chat",
+        "description": "Open a new side chat in your default placement."
       },
       "toggleTerminal": {
         "name": "Show or hide terminal",

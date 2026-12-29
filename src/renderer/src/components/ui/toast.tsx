@@ -665,10 +665,17 @@ export function Toaster() {
 
   // Position the zero-height anchor strip over the active area: top-center under the top bar and
   // below an overlapping find bar, or bottom-center above the composer while an elevated inline
-  // approval card occupies the top toast zone.
+  // approval card occupies the top toast zone. Skip DOM measurements and observer churn while no
+  // toast is visible so session switches never force synchronous layout for an empty toaster.
   useLayoutEffect(() => {
     const box = frame.current
     if (!box) return
+    if (!shown) {
+      floorAnimRef.current?.cancel()
+      floorAnimRef.current = null
+      prevLayoutRef.current = null
+      return
+    }
     const fit = () => {
       const elevatedRects = getActivePageElevatedRects()
       const toastInset = toastInsetNow()

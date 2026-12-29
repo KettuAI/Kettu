@@ -21,16 +21,77 @@
   border-radius: calc(var(--radius) * 8 / 3);
   background: var(--bg-raised);
   box-shadow:
-    0 0 0 1px var(--border-subtle),
+    0 0 0 1px var(--border-default),
     var(--elevation-dialog);
   outline: none;
   pointer-events: auto;
   transform-origin: 100% 100%;
   animation: ks-side-in var(--duration-base) var(--ease) backwards;
 }
+.ks-side-window[data-active] {
+  box-shadow:
+    0 0 0 1px var(--border-strong),
+    var(--elevation-dialog);
+}
+.ks-side-window[data-back] {
+  overflow: hidden;
+  cursor: pointer;
+}
+.ks-side-window[data-back] .ks-side__head--back {
+  height: calc(42px * var(--ui-scale));
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.ks-side-window[data-back]:hover .ks-side__head--back {
+  background: var(--bg-hover);
+}
+.ks-side__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+.ks-side-window[data-back] .ks-side__body {
+  pointer-events: none;
+}
 .ks-side-window[data-dragging] {
   user-select: none;
   cursor: grabbing;
+}
+.ks-side-area[data-narrow] .ks-side-window {
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-height: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+.ks-side-area[data-narrow] .ks-side-window .ks-session {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+}
+.ks-side-area[data-narrow] .ks-side-window .ks-side__head {
+  cursor: default;
+}
+.ks-side-drop {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
+  width: min(300px, calc(100% - 16px));
+  z-index: 15;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: min(150px, 28%);
+  border: 1.5px dashed var(--control-on);
+  border-radius: calc(var(--radius) * 2);
+  background: color-mix(in srgb, var(--control-on) 9%, transparent);
+  color: var(--control-on);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
+  pointer-events: none;
 }
 @keyframes ks-side-in {
   from {
@@ -61,18 +122,52 @@
   max-width: none;
   padding: 6px calc(18px - var(--scrollbar-size)) 18px 18px;
 }
-.ks-side-window .ks-user__bubble {
+:is(.ks-side-window, .ks-side-pane) .ks-user__bubble {
   max-width: 88%;
 }
 /* The row a question shows on hover would keep its room empty the rest of the time. */
-.ks-side-window .ks-user > .ks-user__meta {
+:is(.ks-side-window, .ks-side-pane) .ks-user > .ks-user__meta {
   display: none;
 }
-.ks-side-window .ks-composer-gutter {
+:is(.ks-side-window, .ks-side-pane) .ks-composer-gutter {
   padding-right: 0;
 }
 .ks-side-window .ks-composer-gutter__inner {
   padding: 0 10px 10px;
+}
+
+/* A side chat living as a tab in the side panel: full height, thread scrolling above the composer. */
+.ks-side-pane {
+  --side-prose: calc(var(--thread-prose-size) - 0.5px);
+  --thread-column: 100%;
+  --thread-fox: var(--control-on);
+}
+.ks-side-pane .ks-session {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+}
+.ks-side-pane .ks-thread {
+  --prose-size: var(--side-prose);
+  --text-prose: var(--side-prose);
+}
+.ks-side-pane .ks-thread .ks-thread__column {
+  gap: 0;
+  max-width: none;
+  padding: 14px calc(18px - var(--scrollbar-size)) 18px 18px;
+}
+.ks-side-pane .ks-composer-gutter__inner {
+  padding: 0 12px 12px;
+}
+.ks-side-pane .ks-side__sum {
+  height: calc(24px * var(--ui-scale));
+  padding: 0 7px;
+  gap: 5px;
+  font-size: var(--text-small);
+}
+.ks-side-pane .ks-side__blank,
+.ks-side-pane .ks-side__cannot {
+  padding-top: 20px;
 }
 
 /* The title bar, all of which moves the window. */
@@ -142,6 +237,30 @@ button.ks-side__name:is(:hover, [aria-expanded='true']),
   height: 7px;
   border-radius: 50%;
   background: var(--attention-dot);
+}
+.ks-side__back-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 8px;
+  font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+.ks-side__status {
+  flex: none;
+  padding-right: 6px;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ks-side__status--wait {
+  color: var(--attention);
+}
+.ks-side__tool-off {
+  opacity: 0.35;
+  cursor: default;
 }
 
 /* Its edges and corners, a little outside it. */
@@ -273,9 +392,112 @@ button.ks-side__name:is(:hover, [aria-expanded='true']),
   content: '';
 }
 .ks-side__error {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   padding: 6px 12px 7px;
   font-size: var(--text-small);
   color: var(--danger);
+}
+.ks-side__error > span {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+:is(.ks-side-window, .ks-side-pane) .ui-ccc {
+  position: relative;
+  z-index: 2;
+}
+/* Pre-send model / agent cost strip tucked on the top edge of the side chat composer. */
+.ks-side-cost {
+  position: relative;
+  z-index: 1;
+  container-type: inline-size;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: calc(40px * var(--ui-scale));
+  margin: 0 8px -8px;
+  padding: 5px 6px 13px 10px;
+  border-radius: calc(var(--radius) * 11 / 6) calc(var(--radius) * 11 / 6) 0 0;
+  background: color-mix(in srgb, var(--tone-amber-dot) 9%, var(--bg-raised));
+  box-shadow: 0 0 0 1px var(--border-default);
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+.ks-side-cost[data-two] {
+  align-items: flex-start;
+  padding-top: 7px;
+}
+.ks-side-cost__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--tone-amber);
+}
+.ks-side-cost[data-two] .ks-side-cost__icon {
+  margin-top: 1px;
+}
+.ks-side-cost__body {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+.ks-side-cost__line {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.ks-side-cost__lead {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-side-cost__num {
+  flex: none;
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.ks-side-cost__tail {
+  flex: 0 9999 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-side-cost__sub {
+  display: block;
+  margin-top: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-hint);
+  color: var(--text-tertiary);
+}
+.ks-side-cost__back {
+  flex: none;
+  height: calc(24px * var(--ui-scale));
+  padding: 0 8px;
+  border-radius: var(--radius);
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--control-on);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ks-side-cost__back:hover {
+  background: var(--bg-hover);
+}
+@container (max-width: 336px) {
+  .ks-side-cost__tail {
+    display: none;
+  }
 }
 .ks-side-held {
   display: flex;
@@ -305,19 +527,61 @@ button.ks-side__name:is(:hover, [aria-expanded='true']),
   padding: 0 7px;
   border-radius: var(--radius);
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 .ks-side-put:hover {
   background: var(--thread-hover);
   color: var(--text-primary);
 }
-.kettu-composer .ks-side-model {
-  gap: 6px;
-  padding: 0 6px;
-  border-radius: calc(var(--radius) - 1px);
-  font-weight: var(--weight-medium);
-  color: var(--composer-text);
+/* Header side-chat dropdown menu: past-chat hover actions and default-home segmented switch. */
+.ks-side-menu {
+  width: 318px;
 }
-.kettu-composer .ks-side-model:is(:hover, [aria-expanded='true'], [data-popup-open]) {
-  background: var(--composer-hover-fill);
-  color: var(--composer-ink);
+.ks-side-menu__past {
+  position: relative;
+}
+.ks-side-menu__meta {
+  min-width: 50px;
+  text-align: right;
+  transition: opacity var(--duration-fast) ease;
+}
+.ks-side-menu__ops {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  translate: 0 -50%;
+  transition: none;
+}
+.ks-side-menu__past:is(:hover, :focus-within) .ks-side-menu__ops,
+.ks-side-menu__past:has([data-highlighted]) .ks-side-menu__ops {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity var(--duration-fast) ease;
+}
+.ks-side-menu__past:is(:hover, :focus-within) .ks-side-menu__meta,
+.ks-side-menu__past:has([data-highlighted]) .ks-side-menu__meta {
+  opacity: 0;
+  visibility: hidden;
+  transition: none;
+}
+.ks-side-menu__home {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: calc(34px * var(--ui-scale));
+  padding: 2px 6px 2px 10px;
+}
+.ks-side-menu__home-label {
+  font-size: var(--text-ui);
+  color: var(--text-primary);
+  white-space: nowrap;
 }

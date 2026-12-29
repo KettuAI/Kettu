@@ -1462,6 +1462,12 @@ export type ThreadEntry =
       after?: string | null // the agent's entry before it, to put it back after a replay
       used?: number // the context in tokens as the turn ended, which an edit after it goes back to
       usage?: TurnUsage // per-model token and cost breakdown for this turn
+      /** Model id that answered this turn, when known. */
+      model?: string
+      /** Third-party provider id that answered this turn, when applicable. */
+      providerId?: string
+      /** Agent id that answered this turn, when recorded. */
+      agentId?: AgentId
     }
   | TakeoverEntry // Kettu's own record of another agent taking the session over
   | GitEntry // Kettu's own observation of the repository, see the git design
@@ -4545,7 +4551,10 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.durationMs === 'number' &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
         (value.used === undefined || typeof value.used === 'number') &&
-        (value.usage === undefined || isTurnUsage(value.usage))
+        (value.usage === undefined || isTurnUsage(value.usage)) &&
+        (value.model === undefined || typeof value.model === 'string') &&
+        (value.providerId === undefined || typeof value.providerId === 'string') &&
+        (value.agentId === undefined || isAgentId(value.agentId))
       )
     case 'takeover':
       return (

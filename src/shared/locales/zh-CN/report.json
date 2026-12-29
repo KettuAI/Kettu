@@ -14,6 +14,7 @@
     "silent": "后台没有响应。",
     "crash": "Kettu 上次运行时意外退出了。",
     "recording": "我录下了出现问题的操作过程。",
+    "perf": "我记录了 Kettu 卡顿或变慢时的本地性能日志。",
     "shown": "显示的错误：\n{{error}}"
   },
   "draft": {
@@ -72,6 +73,10 @@
   "reportProblem": "报告问题",
   "recording": {
     "label": "正在记录",
+    "stop": "结束并报告"
+  },
+  "perfRecording": {
+    "label": "正在记录性能",
     "stop": "结束并报告"
   },
   "crashNotice": "Kettu 上次意外退出",
