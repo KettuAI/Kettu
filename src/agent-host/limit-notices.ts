@@ -3,7 +3,7 @@
 // account say it once, and every host words the key alike, so main can drop another host's copy.
 
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
-import { sharesEmailAcrossWorkspaces } from '@shared/plan-accounts'
+import { planAccountKey, sharesEmailAcrossWorkspaces } from '@shared/plan-accounts'
 import {
   isLimitExhausted,
   limitLevel,
@@ -43,13 +43,11 @@ function levelOf(limit: PlanLimit, now: number): Level {
 
 /**
  * The account the agent is signed in to, the same text on every host when the vendor's id for it
- * or its email is known. Agents without either stay keyed by their own agent id so distinct
- * unidentified agents never collide or suppress each other's plan-limit notices.
+ * or its email, plan label and tier are known. Agents without either stay keyed by their own agent
+ * id so distinct unidentified agents never collide or suppress each other's plan-limit notices.
  */
 function accountKey(status: AgentStatus): string {
-  const account = status.account?.kind === 'account' ? status.account : null
-  const email = account?.email?.trim().toLowerCase()
-  return `${harnessOf(status.id)}:${account?.id || email || status.id}`
+  return planAccountKey(status) ?? `${harnessOf(status.id)}:${status.id}`
 }
 
 export class LimitNotices {

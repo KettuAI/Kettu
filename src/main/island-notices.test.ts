@@ -389,6 +389,35 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
     expect(reachedB[0]?.key).not.toBe(reachedA[0]?.key)
   })
 
+  it('scopes LimitNotices by plan and tier for shared emails (#13923)', () => {
+    const tracker = new LimitNotices()
+    const obs = (id: AgentStatus['id'], label: string, usedPercent: number, tier?: string) =>
+      tracker.observe(
+        makeAgent({
+          id,
+          harnessId: id.startsWith('antigravity') ? 'antigravity' : 'claude-code',
+          name: id,
+          account: { kind: 'account', label, email: 'me@example.com', ...(tier ? { tier } : {}) },
+          limits: [makeLimit({ window: 'seven_day', label: 'Weekly', usedPercent })],
+        }),
+        NOW,
+      )
+    expect(obs('claude-code', 'Claude Max', 50, '5x')).toEqual([])
+    expect(obs('claude-code~dup', 'Claude Max', 50, '5x')).toEqual([])
+    expect(obs('claude-code~team', 'Claude Team', 20)).toEqual([])
+    expect(obs('claude-code~20x', 'Claude Max', 20, '20x')).toEqual([])
+    expect(obs('claude-code', 'Claude Max', 100, '5x').map((n) => n.level)).toEqual(['reached'])
+    expect(obs('claude-code~team', 'Claude Team', 20)).toEqual([])
+    expect(obs('claude-code~20x', 'Claude Max', 20, '20x')).toEqual([])
+    expect(obs('claude-code', 'Claude Max', 100, '5x')).toEqual([])
+    expect(obs('claude-code~dup', 'Claude Max', 100, '5x')).toEqual([])
+    expect(obs('claude-code~team', 'Claude Team', 100).map((n) => n.level)).toEqual(['reached'])
+    expect(obs('antigravity', 'Google AI Ultra', 50, '5x')).toEqual([])
+    expect(obs('antigravity~2', 'Google AI Ultra', 50, '20x')).toEqual([])
+    expect(obs('antigravity', 'Google AI Ultra', 100, '5x')).toHaveLength(1)
+    expect(obs('antigravity~2', 'Google AI Ultra', 100, '20x')).toEqual([])
+  })
+
   it('reports Used up when Gemini primary itself is exhausted', () => {
     setLocale('zh-CN')
     const geminiExhausted = makeAgent({
