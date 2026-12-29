@@ -294,12 +294,15 @@ function memoryDraftsFromFile(
   // Cut once here, so that numbering works on a short text however long the heading is.
   const name = cut(whole.title, MEMORY_TITLE_CHARS)
   // A file with Kettu's header is an entry already.
-  const parts = hasEntryHeader(file.content)
-    ? []
-    : (normalizeBody(file.content).match(MEMORY_PART) ?? []).filter((part) => {
-        const text = part.trim()
-        return text !== '' && !LONE_HEADING.test(text)
-      })
+  const source = hasEntryHeader(file.content) ? '' : normalizeBody(file.content)
+  const parts = Array.from(source.matchAll(MEMORY_PART))
+    .filter(({ 0: part, index }) => {
+      const text = part.trim()
+      // A split within a line can leave a part that only looks like a heading.
+      const startsLine = index === 0 || source[index - 1] === '\n'
+      return text !== '' && !(startsLine && LONE_HEADING.test(text))
+    })
+    .map(([part]) => part)
   if (parts.length === 0) return [{ ...whole, title: freeTitle(name, false) }]
   const numbered = parts.length > 1
   return parts.map((body, index) => {

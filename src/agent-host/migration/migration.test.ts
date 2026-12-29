@@ -1643,6 +1643,12 @@ describe('a Bot memory too long for one entry (#12959)', () => {
     expect(bodies).toEqual([fact])
   })
 
+  it('keeps what only looks like a heading after a split within a line', async () => {
+    const parts = ['a'.repeat(8_000), '# Keep this fact.']
+    const { bodies } = await importMemories({ 'MEMORY.md': parts.join('') })
+    expect(bodies).toEqual(parts)
+  })
+
   it('describes a later part by its first fact, not by a heading', async () => {
     const text = `${'y'.repeat(7_990)}\n## Made-up section\n- Later fact.\n- Another.`
     const { entries } = await importMemories({ 'MEMORY.md': text })
