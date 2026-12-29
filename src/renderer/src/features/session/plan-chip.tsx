@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { motion, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
@@ -9,13 +9,14 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/compone
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { StepRing, type RingStep } from '@renderer/components/ui/ring'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { VisitPresence } from '@renderer/features/split/each-visit'
 import { useNoHover } from '@renderer/hooks/use-no-hover'
 import { isWeb } from '@renderer/lib/platform'
 import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
 import { childSummaries, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
-import { useHeaderChip, type HeaderChip } from './header-chip'
+import { useHeaderChip, useHeaderTier, type HeaderChip } from './header-chip'
 import { PlanPanel } from './plan-panel'
 import { stepTime } from './plan-times'
 import { familyMemberStatus } from './session-family-model'
@@ -50,12 +51,12 @@ export function PlanChip({
   status: SessionStatus
   planState?: SessionPlanState | null
 }) {
-  const reduceMotion = useReducedMotion()
+  const reduceMotion = useReducedMotionConfig()
   const ownState = useSessionPlanState(sessionId, status, providedState === undefined)
   const state = providedState !== undefined ? providedState : ownState
 
   return (
-    <AnimatePresence initial={false}>
+    <VisitPresence initial={false}>
       {state && (
         <motion.div
           key="plan"
@@ -75,7 +76,7 @@ export function PlanChip({
           />
         </motion.div>
       )}
-    </AnimatePresence>
+    </VisitPresence>
   )
 }
 
@@ -211,7 +212,9 @@ function Chip({
 }) {
   const { t } = useTranslation('session')
   const draw = useHeaderChip()
-  const reduceMotion = useReducedMotion()
+  const tier = useHeaderTier()
+  const compactText = tier === 'narrow' || tier === 'xs'
+  const reduceMotion = useReducedMotionConfig()
   const noHover = useNoHover()
   const phone = usePhoneWindow()
   // Desktop keeps hover previews (plus instant click-to-open); touch devices and web phone use click-only Popover.
@@ -247,18 +250,22 @@ function Chip({
       {text && (
         // The step's text hides once the bar enters compact tiers, leaving the ring and count.
         <span className="ks-chip__text ks-plan-chip__text">
-          <AnimatePresence initial={false} mode="popLayout">
-            <motion.span
-              key={text}
-              initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-              transition={{ duration: reduceMotion ? 0 : 0.18, ease: EASE_OUT_QUART }}
-              className="block truncate"
-            >
-              {text}
-            </motion.span>
-          </AnimatePresence>
+          {compactText ? (
+            <span className="block min-w-0 max-w-full truncate">{text}</span>
+          ) : (
+            <VisitPresence initial={false} mode="popLayout">
+              <motion.span
+                key={text}
+                initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+                transition={{ duration: reduceMotion ? 0 : 0.18, ease: EASE_OUT_QUART }}
+                className="block min-w-0 max-w-full truncate"
+              >
+                {text}
+              </motion.span>
+            </VisitPresence>
+          )}
         </span>
       )}
       {chipTone === 'waiting' ? (
