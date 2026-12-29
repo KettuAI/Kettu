@@ -714,6 +714,20 @@ describe('routine-new-draft copy (duplicate) mode', () => {
     }
   })
 
+  it('keeps following the Bot and the report policy, but follows no Bot it dropped', () => {
+    const copy = makeDuplicate(HOST_A, { inheritBotAgent: true, reportPolicy: 'on_error' })
+    const on = (fixedHost: string) =>
+      resolveInitialNewRoutineForm({
+        fixedHost,
+        savedDraft: null,
+        copy,
+        resolveDefaultAgent,
+        resolveInitialValues,
+      }).form.carried
+    expect(on(HOST_A)).toEqual({ inheritBotAgent: true, reportPolicy: 'on_error' })
+    expect(on(HOST_B)).toEqual({ inheritBotAgent: false, reportPolicy: 'on_error' })
+  })
+
   it('strips Host A project/agent/options/readRoots/botId when duplicating onto Host B', () => {
     const copyA = makeDuplicate(HOST_A)
     const resolved = resolveInitialNewRoutineForm({

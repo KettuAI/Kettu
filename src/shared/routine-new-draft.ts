@@ -57,6 +57,8 @@ export interface NewRoutineFormState {
   /** The picked chat of that Bot, set by a call of its own once the Routine is made. */
   deliverTo?: RoutineDelivery | null
   schedule: Schedule
+  /** What a duplicate keeps of its source that the form has no control for. */
+  carried?: Pick<RoutineDraft, 'inheritBotAgent' | 'reportPolicy'> | null
 }
 
 /** Unsaved New routine form draft stored in memory, isolated per host scope and entry variant. */
@@ -467,6 +469,7 @@ export function resolveInitialNewRoutineForm(
         botId,
         deliverTo: botId === null ? null : (scopedDraft.deliverTo ?? null),
         schedule: cloneRoutineSchedule(scopedDraft.schedule),
+        carried: scopedDraft.carried,
       },
     }
   }
@@ -554,6 +557,10 @@ export function resolveInitialNewRoutineForm(
       permissionMode: copy?.draft.permissionMode ?? null,
       allowSubsessions: copy?.draft.allowSubsessions === true,
       botId,
+      carried: copy && {
+        inheritBotAgent: botId !== null && copy.draft.inheritBotAgent === true,
+        reportPolicy: copy.draft.reportPolicy,
+      },
       schedule: cloneRoutineSchedule(
         copy ? copy.draft.trigger.schedule : (seed?.schedule ?? DEFAULT_SCHEDULE),
       ),

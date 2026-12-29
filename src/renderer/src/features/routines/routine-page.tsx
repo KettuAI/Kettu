@@ -754,10 +754,12 @@ function NewRoutineForm({
   )
   const [agentId, setAgentId] = useState<AgentId | null>(initial.form.agentId)
   const [values, setValues] = useState<OptionValues>(initial.form.values)
+  const [carried, setCarried] = useState(initial.form.carried)
+  const unfollow = () => setCarried((kept) => kept && { ...kept, inheritBotAgent: false })
   const agentAvailability = useAgentsStore((s) =>
     agentId === null ? true : checkHostAgentAvailability(s, agentId, hostId),
   )
-  if (agentId !== null && agentAvailability === false) {
+  if (!carried?.inheritBotAgent && agentId !== null && agentAvailability === false) {
     const nextAgent = resolvedDefaultAgent === agentId ? null : resolvedDefaultAgent
     setUserPickedAgent(false)
     setAgentId(nextAgent)
@@ -776,6 +778,22 @@ function NewRoutineForm({
   )
   const [allowSubsessions, setAllowSubsessions] = useState(initial.form.allowSubsessions)
   const [botId, setBotId] = useState<string | null>(initial.form.botId)
+  // While the copy follows its Bot, the form shows the agent, model and effort the Bot has now.
+  const follows = carried?.inheritBotAgent === true && botId !== null
+  const followed = useBotsStore((s) => (follows ? s.byId[botId] : undefined))
+  const followedEntry = useAgentOptionsStore(
+    (s) => followed && optionsOn(s, hostId)[followed.agentId],
+  )
+  if (followed) {
+    const { agentId: own, model, effort } = followed
+    const level = followedEntry?.config.find((o) => o.category === 'thought_level')?.id ?? 'effort'
+    const seed: OptionValues = effort ? { [level]: effort } : {}
+    const shown = applyMenuModelChoice(followedEntry, own, seed, model)
+    if (agentId !== own || JSON.stringify(values) !== JSON.stringify(shown)) {
+      setAgentId(own)
+      setValues(shown)
+    }
+  }
   const [deliverTo, setDeliverTo] = useState<RoutineDelivery | null>(initial.form.deliverTo ?? null)
   const [schedule, setSchedule] = useState<Schedule>(initial.form.schedule)
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
@@ -807,6 +825,7 @@ function NewRoutineForm({
     botId,
     deliverTo,
     schedule,
+    carried,
   }
   const latestDraftRef = useRef(currentDraft)
   useEffect(() => {
@@ -842,6 +861,7 @@ function NewRoutineForm({
       botId,
       deliverTo,
       schedule,
+      carried,
     })
   }, [
     draftKey,
@@ -865,6 +885,7 @@ function NewRoutineForm({
     botId,
     deliverTo,
     schedule,
+    carried,
   ])
 
   useBackOnEscape()
@@ -948,7 +969,8 @@ function NewRoutineForm({
           agentId,
           projectPath,
           ...(readRoots.length > 0 ? { readRoots } : {}),
-          options: routineOptions(entry, values, agentId),
+          options: follows ? [] : routineOptions(entry, values, agentId),
+          ...carried,
           trigger: { kind: 'schedule', schedule },
           scope,
           ...(permissionMode !== null ? { permissionMode } : {}),
@@ -1169,6 +1191,7 @@ function NewRoutineForm({
             onChoose={(id, model) => {
               markDirty()
               setUserPickedAgent(true)
+              unfollow()
               setAgentId(id)
               const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[id]
               const seed =
@@ -1179,6 +1202,7 @@ function NewRoutineForm({
             }}
             onValues={(optionId, value) => {
               markDirty()
+              unfollow()
               setValues((current) => ({ ...current, [optionId]: value }))
             }}
             timeLimit={timeLimit}
@@ -1218,6 +1242,7 @@ function NewRoutineForm({
             onBotId={(nextBotId) => {
               if (nextBotId !== null && resolveBotHome(nextBotId) !== hostId) return
               markDirty()
+              unfollow()
               setBotId(nextBotId)
               setDeliverTo(null)
             }}
