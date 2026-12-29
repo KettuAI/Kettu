@@ -214,6 +214,7 @@ import {
   buildBotTargetChange,
   buildHostTargetChange,
   buildProjectTargetChange,
+  currentActiveNewSessionTarget,
   predictNextNewSessionTarget,
   transferNewSessionDraft,
   type DisplacedTargetDraft,
@@ -1805,11 +1806,14 @@ function DraftComposer({
   const projects = useProjectsStore((s) => s.projects)
   const switchTarget = (change: NewSessionTargetChange, applyTarget: () => void) => {
     const nextTarget = predictNextNewSessionTarget(change)
+    // As it is now: the menu that calls this may have opened the first project since it was drawn,
+    // and the draft has moved there.
+    const target = currentActiveNewSessionTarget()
     let result: TransferNewSessionDraftResult | null = null
-    if (nextTarget && nextTarget.draftKey !== draftKey) {
+    if (nextTarget && target && nextTarget.draftKey !== target.draftKey) {
       result = transferNewSessionDraft({
-        fromDraftKey: draftKey,
-        fromHostId: hostId,
+        fromDraftKey: target.draftKey,
+        fromHostId: target.hostId,
         toDraftKey: nextTarget.draftKey,
         toHostId: nextTarget.hostId,
         toBotId: change.botId ?? null,
@@ -2104,9 +2108,6 @@ function DraftComposer({
     roleStarted()
     requestAnimationFrame(() => editor.current?.focus())
   }, [editor])
-  // The menu calls it when the folder dialog has closed, by when the first project may have been
-  // chosen here and the draft moved.
-  const stableChooseProject = useStableCallback(chooseProject)
   const stablePick = useStableCallback(pick)
   const stablePickModel = useStableCallback(handlePickModel)
   const stableSelectProvider = useStableCallback(handleSelectProvider)
@@ -2385,7 +2386,7 @@ function DraftComposer({
                       noProject={noProject}
                       botId={selectedBot?.id ?? null}
                       onError={setProjectError}
-                      onChoose={stableChooseProject}
+                      onChoose={chooseProject}
                       onChooseBot={chooseBot}
                       chip
                       host={hostId}
