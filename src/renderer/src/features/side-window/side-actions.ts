@@ -28,7 +28,8 @@ import {
   type SideSetup,
 } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openDoc, openSession } from '@renderer/stores/view'
+import { docKey, openDoc, openSession, popDocTab } from '@renderer/stores/view'
+import { liveFallbackExcludingKey } from '@renderer/features/shell/open-surfaces'
 
 /** A passage of the main conversation, as its selection gives it. */
 export type AskedPassage = DraftQuoteInput & SidePassage
@@ -190,6 +191,22 @@ export function pickSide(sessionId: string, sideId: string): void {
   }
 }
 
+/** Sends a suggested question directly into a specific side chat. */
+export function askInSide(_sessionId: string, sideId: string, question: string): void {
+  const draft = readDraft(sideId).trimEnd()
+  writeDraft(sideId, draft ? `${draft}\n\n${question}` : question)
+  emitAppEvent({ kind: 'draft-written', draft: sideId })
+  useSidesStore.setState({ arriving: { id: sideId, send: true } })
+}
+
+/** Moves a side chat tab out of the side panel into a floating window. */
+export function popSideToFloat(sessionId: string, sideId: string): void {
+  const key = docKey({ kind: 'side', id: sideId })
+  const projectPath = useSessionsStore.getState().byId[sessionId]?.projectPath ?? null
+  popDocTab(sessionId, key, liveFallbackExcludingKey(sessionId, projectPath, key))
+  pickSide(sessionId, sideId)
+}
+
 /** Opens an existing side chat or starts a new blank one as a tab in the session's side panel. */
 export function openSideInPanel(sessionId: string, sideId?: string): void {
   if (sideId) {
@@ -303,16 +320,21 @@ const side = (sideId: string, rest: Pick<SideQuote, 'what' | 'other'>): SideQuot
 
 /**
  * Puts a part of a side chat into the main conversation's composer as a chip, never sent by
- * itself, and closes the window, which would cover it.
+ * itself; when triggered from a floating window, hides it so it does not cover the composer.
  */
-export function bringBack(sideId: string, text: string, what: 'passage' | 'answer'): void {
-  putIntoMain(sideId, { text, side: side(sideId, { what }) })
+export function bringBack(
+  sideId: string,
+  text: string,
+  what: 'passage' | 'answer',
+  place: 'float' | 'panel' = 'float',
+): void {
+  putIntoMain(sideId, { text, side: side(sideId, { what }) }, place)
 }
 
-function putIntoMain(sideId: string, quote: DraftQuoteInput): void {
+function putIntoMain(sideId: string, quote: DraftQuoteInput, place: 'float' | 'panel'): void {
   const mainId = useSessionsStore.getState().byId[sideId]?.parentId
   if (!mainId) return
-  hideSide(mainId)
+  if (place === 'float') hideSide(mainId)
   quoteInto(mainId, quote)
 }
 
@@ -331,7 +353,11 @@ function wholeOf(state: ThreadState): string {
 }
 
 /** Has a side chat summed up, and puts that into the main conversation's composer. */
-export async function sumUpSide(sessionId: string, sideId: string): Promise<void> {
+export async function sumUpSide(
+  sessionId: string,
+  sideId: string,
+  place: 'float' | 'panel' = 'float',
+): Promise<void> {
   if (sideWindowOf(sessionId).digesting !== null) return
   setSideWindow(sessionId, { digesting: sideId })
   try {
@@ -341,10 +367,14 @@ export async function sumUpSide(sessionId: string, sideId: string): Promise<void
     })
     const state = useThreadsStore.getState().replicas[sideId]?.state
     const whole = state ? wholeOf(state) : ''
-    putIntoMain(sideId, {
-      text,
-      side: side(sideId, { what: 'summary', ...(whole ? { other: whole } : {}) }),
-    })
+    putIntoMain(
+      sideId,
+      {
+        text,
+        side: side(sideId, { what: 'summary', ...(whole ? { other: whole } : {}) }),
+      },
+      place,
+    )
   } catch (error) {
     tell(error)
   } finally {

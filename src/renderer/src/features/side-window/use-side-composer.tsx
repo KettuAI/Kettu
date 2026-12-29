@@ -87,6 +87,7 @@ export function useSideComposer(): SideComposer | null {
       },
     },
     idleLine: own.asked ? t('side.placeholder.more') : t('side.placeholder.first'),
-    runningLine: t('side.placeholder.running'),
+    runningLine:
+      chat.place === 'panel' ? t('side.placeholder.runningPanel') : t('side.placeholder.running'),
   }
 }

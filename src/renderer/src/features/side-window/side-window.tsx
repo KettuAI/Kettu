@@ -12,61 +12,54 @@ import {
 import {
   ArrowDown01Icon,
   ArrowMoveUpLeftIcon,
-  ArrowUpRight01Icon,
-  BubbleChatQuestionIcon,
-  Delete02Icon,
   Download04Icon,
-  InformationCircleIcon,
   MinusSignIcon,
-  MoreHorizontalIcon,
-  PencilEdit01Icon,
   PencilEdit02Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import { emitAppEvent } from '@renderer/app/events'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { exportConversation, exportSideChat } from '@renderer/features/session/export-conversation'
+import { exportSideChat } from '@renderer/features/session/export-conversation'
 import { isSessionOverlayOpen } from '@renderer/features/session/session-overlay'
 import { SessionView } from '@renderer/features/session/session-view'
-import { TurnDots } from '@renderer/features/session/turn-dots'
 import { pressWaitingCard, firstWaiting } from '@renderer/features/session/waiting-card'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { PaneContext, usePane } from '@renderer/features/split/pane-context'
-import { daysBefore, resetDay, tokens } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { PaneContext } from '@renderer/features/split/pane-context'
+import { daysBefore, resetDay } from '@renderer/lib/format'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
-import { agentName } from '@renderer/stores/agents'
-import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { sideAsked, useSideWindow, useSidesStore } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   asksHere,
-  deleteSide,
-  heldPassage,
   hideSide,
-  keepSide,
   nameSide,
   newSide,
-  openApart,
   openSide,
   pickSide,
   sideName,
   sumUpSide,
 } from './side-actions'
 import { SideChatContext } from './side-context'
+import {
+  SideBlank,
+  SideCannotAsk,
+  SideMark,
+  SideMoreMenu,
+  useSideArrival,
+  useSidePaneContext,
+} from './side-parts'
 import { EDGES, useSideFrame } from './use-side-frame'
 import { useAskedSides } from './use-sides'
 import './side-window.css'
@@ -87,12 +80,12 @@ export default function SideWindow({ sessionId }: { sessionId: string }) {
   const error = useSideWindow(sessionId, (window) => window.error)
   const { frame, onMoveStart, onResizeStart, onReset } = useSideFrame()
   const focus = useSideFocus(sessionId, side?.id ?? null, frame)
-  useArrival(side?.id ?? null)
+  useSideArrival(side?.id ?? null)
   const here = useMemo(
-    () => (side ? { sideId: side.id, mainId: sessionId } : null),
+    () => (side ? { sideId: side.id, mainId: sessionId, place: 'float' as const } : null),
     [side?.id, sessionId], // eslint-disable-line react-hooks/exhaustive-deps -- its id is all it takes.
   )
-  const pane = useSidePane(side)
+  const pane = useSidePaneContext(side)
   // One asked before its session went to an agent without side chats can still be read.
   const readable = side !== undefined && (asksHere(setup) || sideAsked(side) || setup === null)
   return (
@@ -122,12 +115,12 @@ export default function SideWindow({ sessionId }: { sessionId: string }) {
               key={side.id}
               sessionId={side.id}
               embedded
-              blank={<Blank sessionId={sessionId} side={side} />}
+              blank={<SideBlank sessionId={sessionId} side={side} />}
             />
           </SideChatContext>
         </PaneContext>
       ) : !openingFresh && setup && !asksHere(setup) ? (
-        <CannotAsk sessionId={sessionId} />
+        <SideCannotAsk sessionId={sessionId} />
       ) : (
         <div className="ks-side__note">
           {error ? (
@@ -165,7 +158,10 @@ function useSideFocus(
   sideId: string | null,
   frame: RefObject<HTMLElement | null>,
 ) {
-  const leave = useCallback(() => useSidesStore.setState({ active: null }), [])
+  const activeKey = sideId ?? sessionId
+  const leave = useCallback(() => {
+    useSidesStore.setState((s) => (s.active === activeKey ? { active: null } : s))
+  }, [activeKey])
   useEffect(() => leave, [leave])
   useEffect(() => {
     const el = frame.current
@@ -184,8 +180,7 @@ function useSideFocus(
   }, [sessionId, sideId, frame])
   return {
     onFocus: () => {
-      const id = sideId ?? sessionId
-      if (useSidesStore.getState().active !== id) useSidesStore.setState({ active: id })
+      if (useSidesStore.getState().active !== activeKey) useSidesStore.setState({ active: activeKey })
     },
     onBlur: (event: FocusEvent<HTMLElement>) => {
       const next = event.relatedTarget
@@ -195,40 +190,6 @@ function useSideFocus(
       }
     },
   }
-}
-
-/** The pane as the side chat sees it: one of its own, in focus while the keyboard is in it. */
-function useSidePane(side: SessionSummary | undefined) {
-  const pane = usePane()
-  const active = useSidesStore((s) => s.active !== null && s.active === side?.id)
-  const { id, projectPath } = side ?? {}
-  return useMemo(
-    () => ({
-      paneId: `${pane?.paneId ?? ''}:side`,
-      view: { kind: 'session' as const, sessionId: id ?? '', projectPath: projectPath ?? '' },
-      focused: active && (pane?.focused ?? true),
-      cornered: false,
-      split: false,
-    }),
-    [pane, active, id, projectPath],
-  )
-}
-
-/** Gives a side chat's composer the focus, or has it send its question, once it is there. */
-function useArrival(sideId: string | null): void {
-  const arriving = useSidesStore((s) => (s.arriving?.id === sideId ? s.arriving : null))
-  const ready = useThreadsStore((s) => !!sideId && !!s.replicas[sideId]?.state)
-  useEffect(() => {
-    if (!arriving || !ready) return
-    const frame = requestAnimationFrame(() => {
-      useSidesStore.setState({ arriving: null })
-      emitAppEvent({ kind: 'focus-composer', sessionId: arriving.id })
-      if (arriving.send) {
-        emitAppEvent({ kind: 'send-composer', sessionId: arriving.id, paneId: null })
-      }
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [arriving, ready])
 }
 
 function Tool({
@@ -339,35 +300,11 @@ function SideHead({ sessionId, side }: { sessionId: string; side: SessionSummary
               onClick={() => newSide(sessionId)}
             />
           )}
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={<button type="button" className="kp-tool" aria-label={t('side.more')} />}
-            >
-              <PaneIcon icon={MoreHorizontalIcon} size={15} />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44">
-              <DropdownMenuItem onClick={() => requestAnimationFrame(() => setRenaming(true))}>
-                <MenuGlyph icon={PencilEdit01Icon} />
-                {t('side.rename')}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => void keepSide(sessionId, side.id)}>
-                <MenuGlyph icon={ArrowUpRight01Icon} />
-                {t('side.keep')}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => exportConversation(side)}>
-                <MenuGlyph icon={Download04Icon} />
-                {t('sidebar:export.menu')}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                variant="destructive"
-                onClick={() => deleteSide(sessionId, side.id)}
-              >
-                <MenuGlyph icon={Delete02Icon} />
-                {t('side.delete')}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <SideMoreMenu
+            sessionId={sessionId}
+            side={side}
+            onRename={() => requestAnimationFrame(() => setRenaming(true))}
+          />
         </>
       )}
       <Tool
@@ -446,107 +383,5 @@ function SideList({
         )}
       </DropdownMenuContent>
     </DropdownMenu>
-  )
-}
-
-function SideMark({ side }: { side: SessionSummary }): ReactNode {
-  if (side.status === 'awaiting_permission') {
-    return (
-      <span className="flex size-3.75 shrink-0 items-center justify-center">
-        <span className="ks-side__dot" />
-      </span>
-    )
-  }
-  if (side.status === 'running') {
-    return <TurnDots phase="working" className="size-3.5 text-(--control-on)" />
-  }
-  return <MenuGlyph icon={BubbleChatQuestionIcon} />
-}
-
-const SUGGESTED = ['progress', 'files', 'missed'] as const
-
-/** What a side chat nothing was asked in yet shows above its composer. */
-function Blank({ sessionId, side }: { sessionId: string; side: SessionSummary }) {
-  const { t } = useTranslation('session')
-  const setup = useSideWindow(sessionId, (window) => window.setup)
-  const quoted = (side.side?.passages?.length ?? 0) > 0
-  const agent = agentName(side.agentId, hostOfSession(side))
-  return (
-    <div className="ks-side__blank">
-      <p>{t('side.blank')}</p>
-      {!quoted && (
-        <div className="ks-side__try">
-          {SUGGESTED.map((key) => (
-            <Button
-              key={key}
-              size="sm"
-              variant="outline"
-              onClick={() => openSide(sessionId, { question: t(`side.suggest.${key}`) })}
-            >
-              {t(`side.suggest.${key}`)}
-            </Button>
-          ))}
-        </div>
-      )}
-      {setup?.way === 'uncached' && (
-        <p className="ks-side__cost">
-          <Glyph icon={InformationCircleIcon} size={15} />
-          <span>
-            {setup.rereads
-              ? t('side.cost', { agent, tokens: tokens(setup.rereads) })
-              : t('side.costUnknown', { agent })}
-          </span>
-        </p>
-      )}
-    </div>
-  )
-}
-
-/** Why no side chat can be asked here, and what can be done instead. */
-function CannotAsk({ sessionId }: { sessionId: string }) {
-  const { t } = useTranslation('session')
-  const way = useSideWindow(sessionId, (window) => window.setup?.way)
-  const main = useSessionsStore((s) => s.byId[sessionId])
-  const used = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.usage?.used ?? 0)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  if (!main) return null
-  const agent = agentName(main.agentId, hostOfSession(main))
-  const passage = heldPassage(sessionId)
-  const apart = async (): Promise<void> => {
-    setBusy(true)
-    setError(null)
-    try {
-      await openApart(sessionId)
-    } catch (e) {
-      setError(errorMessage(e))
-      setBusy(false)
-    }
-  }
-  if (way !== 'separate') {
-    return (
-      <div className="ks-side__cannot">
-        <h3>{way === 'old' ? t('side.old.title') : t('side.none.title', { agent })}</h3>
-        <p>{way === 'old' ? t('side.old.body') : t('side.none.body')}</p>
-      </div>
-    )
-  }
-  return (
-    <div className="ks-side__cannot">
-      <h3>{t('side.apart.title', { agent })}</h3>
-      <p>
-        {used > 0 ? t('side.apart.bodyTokens', { tokens: tokens(used) }) : t('side.apart.body')}
-      </p>
-      {passage && <blockquote>{passage.text}</blockquote>}
-      <Button className="self-start" disabled={busy} onClick={() => void apart()}>
-        {busy && <Spinner />}
-        {t('side.apart.open')}
-      </Button>
-      {error && (
-        <p role="alert" className="text-danger">
-          {error}
-        </p>
-      )}
-    </div>
   )
 }

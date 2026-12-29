@@ -25,6 +25,7 @@ import {
   LayoutBottomIcon,
   MessageAdd01Icon,
   PencilEdit02Icon,
+  PictureInPictureOnIcon,
   PinIcon,
   PlusSignIcon,
   ShapesIcon,
@@ -122,6 +123,13 @@ import {
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { sideAsked } from '@renderer/stores/sides'
+import { TurnDots } from '@renderer/features/session/turn-dots'
+import {
+  nameSide,
+  popSideToFloat,
+  sideName,
+} from '@renderer/features/side-window/side-actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   arrangeSurfaceKeys,
@@ -185,7 +193,7 @@ import { BarRoom, CaptionSpace, CornerControlsSpace } from './top-bar'
 // The row of tabs at the top of a session's side panel: every terminal, page, device and pane the
 // session has open there.
 
-type Tone = 'fox' | 'live' | 'info' | 'warning' | 'neutral' | 'danger'
+type Tone = 'fox' | 'blue' | 'live' | 'info' | 'warning' | 'neutral' | 'danger'
 
 /** One tab of the row, whatever its kind. */
 interface SurfaceItem {
@@ -294,15 +302,24 @@ const TONE_OF = {
 const NOT_A_DOC = { note: '', preview: false, doc: null } as const
 const NO_DOCS: DocTab[] = []
 
-/** The panel's diff, artifact and plugin tabs; file tabs live inside the Files workspace. */
+/** The panel's diff, artifact, plugin and side chat tabs; file tabs live inside Files. */
 function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
-  const { t, i18n } = useTranslation(['shell', 'artifacts'])
+  const { t, i18n } = useTranslation(['shell', 'artifacts', 'session'])
   const surfaces = usePluginSurfaces(hostId)
   const docs = useViewStore((s) => s.sideDocs[panel] ?? NO_DOCS)
   const shown = useViewStore((s) => (isDocKind(s.sidePane[panel]) ? s.sideDoc[panel] : undefined))
   const artifacts = useArtifactsStore((s) => s.list)
   const sessionId = panelSession(panel)
   const sessionAgent = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null))
+  const sideSessions = useSessionsStore(
+    useShallow((s) => {
+      const out: Record<string, (typeof s.byId)[string] | undefined> = {}
+      for (const tab of docs) {
+        if (tab.kind === 'side') out[tab.id] = s.byId[tab.id]
+      }
+      return out
+    }),
+  )
   const editingSessions = useSessionsStore(
     useShallow((s) => {
       const out: Record<string, (typeof s.byId)[string] | undefined> = {}
@@ -395,14 +412,30 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
         }
       }
       if (tab.kind === 'side') {
-        const name = t('shell:surfaces.list.side')
+        const side = sideSessions[tab.id]
+        const asked = side !== undefined && sideAsked(side)
+        const name = asked ? sideName(side) : t('session:side.new')
+        const running = side?.status === 'running' || side?.status === 'starting'
+        const waiting = side?.status === 'awaiting_permission'
+        const unread = !item.selected && side?.attention === 'unread'
+        const dot: SurfaceItem['dot'] = waiting
+          ? { tone: 'fox', label: t('session:side.waiting') }
+          : unread
+            ? { tone: 'blue', label: t('session:side.answered', { name }) }
+            : null
         return {
           ...item,
           name,
           note: '',
-          title: name,
-          icon: <PaneIcon icon={Chatting01Icon} size={14} />,
-          dot: null,
+          title: [name, running ? t('session:side.replying') : dot?.label]
+            .filter(Boolean)
+            .join(' \u00b7 '),
+          icon: running ? (
+            <TurnDots phase="working" className="size-3.5 text-(--control-on)" />
+          ) : (
+            <PaneIcon icon={Chatting01Icon} size={14} />
+          ),
+          dot,
         }
       }
       const path = tab.path
@@ -429,6 +462,7 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
     surfaces.plugins,
     sessionAgent,
     hostId,
+    sideSessions,
     editingSessions,
   ])
 }
@@ -1303,7 +1337,7 @@ function SurfaceTab({
   /** Present on terminal tabs on non-phone viewports to move terminals to the bottom dock. */
   onMoveTerminalToBottom: (() => void) | null
 }) {
-  const { t } = useTranslation(['terminal', 'browser', 'devices', 'common', 'shell'])
+  const { t } = useTranslation(['terminal', 'browser', 'devices', 'common', 'shell', 'session'])
   const [editing, setEditing] = useState(false)
   const [caretAt, setCaretAt] = useState<CaretPoint | null>(null)
   const button = useRef<HTMLButtonElement | null>(null)
@@ -1320,6 +1354,7 @@ function SurfaceTab({
     [handleRef],
   )
   const terminal = item.terminal
+  const sideSessionId = item.kind === 'side' ? panelSession(panel) : null
   const split = useTerminalsStore((s) => (terminal ? !!s.split[panel] : false))
 
   // A full row scrolls; a tab selected out of sight, such as one an agent opens, comes into view.
@@ -1337,8 +1372,21 @@ function SurfaceTab({
     setCaretAt(at)
     setEditing(true)
   }
+
+  useEffect(() => {
+    if (item.kind !== 'side' || readOnly) return
+    return onAppEvent((event) => {
+      if (event.kind === 'rename-side-tab' && event.panel === panel && event.sideId === item.id) {
+        requestAnimationFrame(() => startRename(null))
+      }
+    })
+  }, [item.kind, item.id, panel, readOnly])
+
   const finishRename = (value: string | null, restoreFocus: boolean) => {
-    if (value !== null && terminal) void renameTerminal(terminal.id, value)
+    if (value !== null) {
+      if (terminal) void renameTerminal(terminal.id, value)
+      else if (item.kind === 'side') nameSide(item.id, value)
+    }
     refocus.current = restoreFocus
     setEditing(false)
   }
@@ -1351,6 +1399,7 @@ function SurfaceTab({
   const mention = !readOnly && isSurfaceKind(item.kind) ? MENTION_OF[item.kind] : null
   const hasTopMenuActions =
     (terminal && (!readOnly || !!onMoveTerminalToBottom)) ||
+    item.kind === 'side' ||
     !!mention ||
     (!readOnly && item.shared) ||
     item.preview
@@ -1366,8 +1415,11 @@ function SurfaceTab({
       title={item.title}
       onClick={onSelect}
       onDoubleClick={(event) => {
-        if (!terminal) keepDoc(panel, item.key)
-        else if (!readOnly) startRename(pressPoint(event))
+        if (terminal || item.kind === 'side') {
+          if (!readOnly) startRename(pressPoint(event))
+        } else {
+          keepDoc(panel, item.key)
+        }
       }}
       onAuxClick={(event) => !surfaceLocked && event.button === 1 && onClose()}
       className="kp-stab__btn"
@@ -1470,7 +1522,7 @@ function SurfaceTab({
           <TabNameInput
             caretAt={caretAt}
             initial={item.name}
-            label={t('terminal:tab.nameLabel')}
+            label={item.kind === 'side' ? t('session:side.name') : t('terminal:tab.nameLabel')}
             onFinish={finishRename}
           />
         ) : !surfaceLocked && !themed ? (
@@ -1495,6 +1547,26 @@ function SurfaceTab({
         ) : null}
       </ContextMenuTrigger>
       <ContextMenuContent>
+        {item.kind === 'side' && (
+          <>
+            {!readOnly && (
+              <ContextMenuItem
+                onClick={() => {
+                  renameAfterMenu.current = true
+                }}
+              >
+                <PaneIcon icon={PencilEdit02Icon} size={16} />
+                {t('session:side.rename')}
+              </ContextMenuItem>
+            )}
+            {sideSessionId && (
+              <ContextMenuItem onClick={() => popSideToFloat(sideSessionId, item.id)}>
+                <PaneIcon icon={PictureInPictureOnIcon} size={16} />
+                {t('session:side.toFloat')}
+              </ContextMenuItem>
+            )}
+          </>
+        )}
         {terminal && (
           <>
             {!readOnly && (

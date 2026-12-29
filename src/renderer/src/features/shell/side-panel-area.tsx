@@ -117,6 +117,7 @@ const SwarmPane = lazyPart(() => import('@renderer/features/swarm/swarm-pane'))
 const GitPane = lazyPart(() => import('@renderer/features/git/pane/git-pane'))
 const ArtifactsListPane = lazyPart(() => import('@renderer/features/artifacts/side-list'))
 const PluginPane = lazyPart(() => import('@renderer/features/plugin-views/plugin-pane'))
+const SideChatPane = lazyPart(() => import('@renderer/features/side-window/side-chat-pane'))
 const BrowserPane = lazyPart(() =>
   import('@renderer/features/browser/browser-pane').then((module) => ({
     default: module.BrowserPane,
@@ -1004,7 +1005,18 @@ export function SidePanelArea({
                           <ArtifactsListPane panel={renderPanel} projectPath={renderProjectPath} />
                         ) : held === 'plugin' ? (
                           <PluginPane panel={renderPanel} projectPath={renderProjectPath} />
-                        ) : held === 'side' ? null : (
+                        ) : held === 'side' ? (
+                          panelSession(renderPanel) && doc?.kind === 'side' ? (
+                            <SideChatPane
+                              key={doc.id}
+                              panel={renderPanel}
+                              sessionId={panelSession(renderPanel)!}
+                              sideId={doc.id}
+                            />
+                          ) : (
+                            <UnavailablePane kind="side" reason="firstMessage" />
+                          )
+                        ) : (
                           artifactId && (
                             <ArtifactViewer
                               key={artifactId}

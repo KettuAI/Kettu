@@ -61,18 +61,51 @@
   max-width: none;
   padding: 6px calc(18px - var(--scrollbar-size)) 18px 18px;
 }
-.ks-side-window .ks-user__bubble {
+:is(.ks-side-window, .ks-side-pane) .ks-user__bubble {
   max-width: 88%;
 }
 /* The row a question shows on hover would keep its room empty the rest of the time. */
-.ks-side-window .ks-user > .ks-user__meta {
+:is(.ks-side-window, .ks-side-pane) .ks-user > .ks-user__meta {
   display: none;
 }
-.ks-side-window .ks-composer-gutter {
+:is(.ks-side-window, .ks-side-pane) .ks-composer-gutter {
   padding-right: 0;
 }
 .ks-side-window .ks-composer-gutter__inner {
   padding: 0 10px 10px;
+}
+
+/* A side chat living as a tab in the side panel: full height, thread scrolling above the composer. */
+.ks-side-pane {
+  --side-prose: calc(var(--thread-prose-size) - 0.5px);
+  --thread-column: 100%;
+  --thread-fox: var(--control-on);
+}
+.ks-side-pane .ks-session {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+}
+.ks-side-pane .ks-thread {
+  --prose-size: var(--side-prose);
+  --text-prose: var(--side-prose);
+}
+.ks-side-pane .ks-thread .ks-thread__column {
+  gap: 0;
+  max-width: none;
+  padding: 14px calc(18px - var(--scrollbar-size)) 18px 18px;
+}
+.ks-side-pane .ks-composer-gutter__inner {
+  padding: 0 12px 12px;
+}
+.ks-side-pane .ks-side__sum {
+  height: calc(24px * var(--ui-scale));
+  padding: 0 7px;
+  gap: 5px;
+  font-size: var(--text-small);
+}
+.ks-side-pane .ks-side__blank {
+  padding-top: 20px;
 }
 
 /* The title bar, all of which moves the window. */

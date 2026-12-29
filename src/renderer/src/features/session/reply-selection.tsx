@@ -219,7 +219,8 @@ export function ReplyToSelection({
   const sidePanelAvailable = useViewStore(
     (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
-  const inSide = useSideChat() !== null
+  const sideChat = useSideChat()
+  const inSide = sideChat !== null
   const sideOn = useSessionsStore((s) => {
     const origin = s.byId[sessionId]?.origin
     return sidePanelAvailable && !inSide && origin !== 'subagent' && origin !== 'bot_main'
@@ -259,7 +260,7 @@ export function ReplyToSelection({
 
   const bringToMain = () => {
     const quote = takeQuote()
-    if (quote) bringBack(sessionId, quote.text, 'passage')
+    if (quote) bringBack(sessionId, quote.text, 'passage', sideChat?.place ?? 'float')
   }
 
   const quoteToComposer = () => {
