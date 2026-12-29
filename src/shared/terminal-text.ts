@@ -15,17 +15,22 @@ const TRAILING_PUNCTUATION = /[.,;:!?'")\]}]/
 
 /** Drops the punctuation after a URL, but not a closing bracket that pairs with one inside it. */
 function trimUrl(url: string): string {
-  // How many more of each closing bracket the URL has than opening ones.
-  const spare: Record<string, number> = {}
-  for (const [open, close] of ['()', '[]', '{}']) {
-    spare[close!] = url.split(close!).length - url.split(open!).length
-  }
-  let end = url.length
-  for (; TRAILING_PUNCTUATION.test(url.charAt(end - 1)); end--) {
-    const left = spare[url.charAt(end - 1)]
-    if (left === undefined) continue
-    if (left <= 0) break
-    spare[url.charAt(end - 1)] = left - 1
+  if (!TRAILING_PUNCTUATION.test(url.slice(-1))) return url
+  let round = 0
+  let square = 0
+  let curly = 0
+  let end = 0
+  for (let i = 0; i < url.length; i++) {
+    const char = url.charAt(i)
+    if (char === '(') round++
+    else if (char === '[') square++
+    else if (char === '{') curly++
+    // A closing bracket pairs only while one of its kind is open before it.
+    if (char === ')' && round > 0) round--
+    else if (char === ']' && square > 0) square--
+    else if (char === '}' && curly > 0) curly--
+    else if (TRAILING_PUNCTUATION.test(char)) continue
+    end = i + 1
   }
   return url.slice(0, end)
 }
