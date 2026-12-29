@@ -210,15 +210,21 @@ export function CommitBox({
               ? t('sync.waiting')
               : null
 
-  const execute = useCallback(
-    async (action: CommitAction): Promise<void> => {
+  const commit = useCallback(
+    async (action: CommitAction, hold: (settle: () => void) => void): Promise<void> => {
       if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
       if (!actionPlan.items[action].enabled) return
       if (action === 'amend' && !status.head.oid) return
       updateCommitBox(projectPath, { busy: action, problem: null })
-      const settle = () => updateCommitBox(projectPath, { busy: null })
       const kept = () =>
         keptCommitBox(box.message, useGitStore.getState().box[projectPath]?.message)
+      // Clears once, so that the call on the way out cannot end the mark of a later commit.
+      let held = true
+      const settle = () => {
+        if (held) updateCommitBox(projectPath, { ...kept(), busy: null })
+        held = false
+      }
+      hold(settle)
       const refuse = (why: string): void => {
         settle()
         updateCommitBox(projectPath, { ...kept(), problem: why })
@@ -309,6 +315,15 @@ export function CommitBox({
       panel,
       t,
     ],
+  )
+
+  // A commit that throws must not leave the box busy.
+  const execute = useCallback(
+    async (action: CommitAction): Promise<void> => {
+      let settle = () => {}
+      await commit(action, (own) => (settle = own)).finally(() => settle())
+    },
+    [commit],
   )
 
   const handleSelectAction = (action: CommitAction): void => {
