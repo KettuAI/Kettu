@@ -2546,6 +2546,15 @@ describe('routine requests', () => {
     timeLimitMinutes: 60,
   }
 
+  it('preserves enabled on routine creation only when supplied as a boolean', () => {
+    const create = posix['routines.create']
+    expect(create({ ...draft, enabled: false }).enabled).toBe(false)
+    expect(create({ ...draft, enabled: true }).enabled).toBe(true)
+    expect(create(draft)).not.toHaveProperty('enabled')
+    rejects(() => create({ ...draft, enabled: 'false' }))
+    rejects(() => create({ ...draft, enabled: null }))
+  })
+
   it('keeps the sessions of 100 runs unless the draft chooses another of the choices', () => {
     expect(posix['routines.create'](draft)).toMatchObject({ keptRunSessions: 100 })
     expect(posix['routines.create']({ ...draft, keptRunSessions: 25 })).toMatchObject({
