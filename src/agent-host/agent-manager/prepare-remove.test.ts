@@ -62,16 +62,14 @@ describe('prepareSlotForRemoval (#12892)', () => {
     expect(cancelAntigravityUsage).toHaveBeenCalledWith(slot)
     expect(order[0]).toBe('cancelAgyLogin')
 
-    releaseSlotRemoval(slot)
+    await releaseSlotRemoval(slot)
     expect(slot.removing).toBe(false)
-    const gate = Promise.withResolvers<void>()
-    Object.assign(slot, { limitsRun: gate.promise, starting: {} })
     const d = { cancelAgyLogin, stopProcess, cancelAntigravityUsage }
-    const runs = [prepareSlotForRemoval(d, slot), prepareSlotForRemoval(d, slot)]
-    await new Promise((r) => setTimeout(r, 0))
-    const rel = releaseSlotRemoval(slot)
-    expect([slot.removing, stopProcess.mock.calls.length]).toEqual([true, 2])
-    await Promise.all([gate.resolve(), ...runs, rel])
-    expect([slot.removing, stopProcess.mock.calls.length]).toEqual([false, 2])
+    const g = Promise.withResolvers<void>()
+    Object.assign(slot, { limitsRun: g.promise, starting: {} })
+    const r = [prepareSlotForRemoval(d, slot), prepareSlotForRemoval(d, slot)]
+    await new Promise((f) => setTimeout(f, 0))
+    const m = [r.push(releaseSlotRemoval(slot)), slot.removing, g.resolve()][1]
+    expect([await Promise.all(r), m && !slot.removing, order.length].slice(1)).toEqual([true, 6])
   })
 })

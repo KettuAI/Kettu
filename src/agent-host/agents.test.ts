@@ -6179,9 +6179,9 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     const a = { id: 'claude-code~a' as const, name: 'A', configDir: '/a', created: true }
     const on = makeSettings({ agents: { 'claude-code': { enabled: true } }, addedAgents: [a] })
     const off = { ...on, agents: { 'claude-code': { enabled: false } } }
-    await agents.settingsChanged(on, (currentSettings = off))
+    const p = agents.settingsChanged(on, (currentSettings = off))
     await agents.settingsChanged(off, (currentSettings = on))
-    expect(emitted.at(-1)).toMatchObject({ id: 'claude-code', registered: true, disabled: false })
+    expect([await p, agents.isDisabled('claude-code')]).toEqual([[], false])
     await Promise.all([agents.prepareRemove('claude-code'), agents.prepareRemove(a.id)])
     await agents.settingsChanged({ ...on, disabledAgents: ['claude-code', a.id] }, on)
     expect([agents.isDisabled('claude-code'), agents.isDisabled(a.id)]).toEqual([false, true])

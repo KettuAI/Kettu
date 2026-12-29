@@ -6,7 +6,7 @@ import type { AgentId } from '@shared/thread'
 import type { Slot } from './slot'
 
 const REFRESH_SETTLE_TIMEOUT_MS = 5_000
-const holds = new WeakMap<Slot, { epoch: number; released: number; run: Promise<void> | null }>()
+const holds = new WeakMap<Slot, { epoch: number; released: number; run?: Promise<void> }>()
 
 export interface PrepareRemoveDeps {
   cancelAgyLogin(agentId: AgentId): void
@@ -53,14 +53,12 @@ async function settleWithin(promises: readonly Promise<unknown>[], ms: number): 
  */
 export async function prepareSlotForRemoval(deps: PrepareRemoveDeps, slot: Slot): Promise<void> {
   slot.removing = true
-  const s = holds.get(slot) ?? holds.set(slot, { epoch: 0, released: 0, run: null }).get(slot)!
-  const run = runRemoval(deps, slot).finally(() => (s.run === run ? (s.run = null) : undefined))
-  return (s.run = run)
+  const s = holds.get(slot) ?? holds.set(slot, { epoch: 0, released: 0 }).get(slot)!
+  return (s.run = runRemoval(deps, slot, ++s.epoch))
 }
-async function runRemoval(deps: PrepareRemoveDeps, slot: Slot): Promise<void> {
+async function runRemoval(deps: PrepareRemoveDeps, slot: Slot, epoch: number): Promise<void> {
   const s = holds.get(slot)!
-  const [epoch, prev] = [++s.epoch, s.run]
-  if (prev) await prev.catch(() => {})
+  await s.run?.catch(() => {})
   if (s.released > epoch) return
   deps.cancelAgyLogin(slot.id)
   if (slot.resetsRetry) {
@@ -81,8 +79,9 @@ async function runRemoval(deps: PrepareRemoveDeps, slot: Slot): Promise<void> {
 export async function releaseSlotRemoval(slot: Slot): Promise<void> {
   const s = holds.get(slot)
   const epoch = s ? (s.released = ++s.epoch) : 0
-  if (s?.run) await s.run.catch(() => {})
-  if (!s || s.epoch === epoch) slot.removing = false
+  await s?.run?.catch(() => {})
+  if (s && s.epoch !== epoch) return
+  slot.removing = false
 }
 
 /** Tracks an in-flight `refreshAccount` promise on `slot` so folder removal can wait for it. */

@@ -1250,6 +1250,7 @@ export class AgentManager {
       // A newly added default instance shows at once; its slot already exists for the harness.
       else if (!before && after) {
         const home = this.home(h)
+        if (!this.has(home.id)) continue
         await releaseSlotRemoval(home)
         if (h.def.id === 'glm') await this.readGlmSignIn(home)
         if (h.def.id === 'zcode') await this.readZCodeSignIn(home)
@@ -1259,7 +1260,8 @@ export class AgentManager {
       }
     }
     const removedSlots = removed.map((id) => previousSlots.get(id)).filter((s): s is Slot => !!s)
-    await Promise.all(removedSlots.map((s) => !this.has(s.id) && this.stopSlotForRemoval(s)))
+    const gone = (s: Slot) => this.slots.get(s.id) !== s || !this.has(s.id)
+    await Promise.all(removedSlots.map((s) => gone(s) && this.stopSlotForRemoval(s)))
     for (const agentId of removed) if (!this.has(agentId)) this.deps.removed?.(agentId)
     // Refresh file-backed token state for newly added or reconfigured accounts.
     for (const added of next.addedAgents) {
@@ -1282,11 +1284,11 @@ export class AgentManager {
       }
     }
     // Turning an agent off stops its process and deletes nothing.
+    const off = (id: AgentId) => this.deps.settings().disabledAgents.includes(id)
     const turnedOff = next.disabledAgents.filter((id) => !previous.disabledAgents.includes(id))
     for (const id of previous.disabledAgents)
-      if (!next.disabledAgents.includes(id) && this.has(id) && !this.slot(id).added)
-        await releaseSlotRemoval(this.slot(id))
-    const offSlots = turnedOff.map((id) => this.slots.get(id)).filter((s): s is Slot => !!s)
+      if (!off(id) && this.has(id) && !this.slot(id).added) await releaseSlotRemoval(this.slot(id))
+    const offSlots = turnedOff.filter(off).flatMap((id) => this.slots.get(id) ?? [])
     await Promise.all(
       offSlots.map((s) =>
         Promise.all([this.stopProcess(s), this.usageLimits.cancelAntigravityUsage(s)]),
