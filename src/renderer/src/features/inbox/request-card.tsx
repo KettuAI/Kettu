@@ -207,6 +207,10 @@ export function RequestCard({
 
   const current = currentIndex >= 0 ? requests[currentIndex]! : null
 
+  useLayoutEffect(() => {
+    if (popRef.current) popRef.current.scrollTop = 0
+  }, [current?.key])
+
   // Close when no requests and no undo bar remain.
   useEffect(() => {
     if (open && !current && !lastAnswered) {
