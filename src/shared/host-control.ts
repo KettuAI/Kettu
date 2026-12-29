@@ -305,8 +305,8 @@ export type MainToHost =
   | { type: 'host:color-mode'; mode: 'light' | 'dark' }
   // On Windows, whether the computer runs on battery, for its load; sent at start and on change.
   | { type: 'host:battery'; onBattery: boolean }
-  /** `verbose`: detailed records, which the debug level alone does not write. */
-  | { type: 'host:log-level'; level: 'debug' | 'info'; verbose: boolean }
+  /** `verbose`: detailed records; `perf`: L1 local performance sampling. */
+  | { type: 'host:log-level'; level: 'debug' | 'info'; verbose: boolean; perf?: boolean }
   // Allow once, from a request's notification: answered as one of the host's own windows would.
   | { type: 'host:permission-answer'; sessionId: string; requestId: string; optionId: string }
   // The answer to a host:browser-call, its result or the error that refused it.

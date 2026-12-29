@@ -29,6 +29,8 @@ interface AccountSnapshot {
   /** OpenCode 已连接服务商的结构化身份快照；本进程尚未完成首次读取或非 OpenCode 时为 null。 */
   openCodeProviders: readonly OpenCodeProviderSnapshot[] | null
   isOpenCode: boolean
+  /** Pi 已探测到的模型供应商快照；非 Pi 或尚未探测时为 null。 */
+  modelProvidersKey: string | null
 }
 
 /**
@@ -86,6 +88,13 @@ export function accountKey({ account }: Slot): string {
 }
 
 export function accountSnapshot(slot: Slot): AccountSnapshot {
+  const modelProvidersKey =
+    slot.def.id === 'pi' && slot.modelProviders !== null
+      ? slot.modelProviders
+          .map((provider) => `${provider.id}:${provider.models}`)
+          .sort()
+          .join(',')
+      : null
   return {
     signIn: slot.signIn,
     kind: slot.account?.kind ?? null,
@@ -95,6 +104,7 @@ export function accountSnapshot(slot: Slot): AccountSnapshot {
     signInMethod: slot.signInMethod,
     openCodeProviders: openCodeProviderSnapshot(slot),
     isOpenCode: slot.def.id === 'opencode',
+    modelProvidersKey,
   }
 }
 
@@ -116,6 +126,13 @@ export function accountIdentityChanged(before: AccountSnapshot, after: AccountSn
     before.signInMethod !== null &&
     after.signInMethod !== null &&
     before.signInMethod !== after.signInMethod
+  ) {
+    return true
+  }
+  if (
+    before.modelProvidersKey !== null &&
+    after.modelProvidersKey !== null &&
+    before.modelProvidersKey !== after.modelProvidersKey
   ) {
     return true
   }

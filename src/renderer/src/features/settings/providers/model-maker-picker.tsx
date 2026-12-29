@@ -5,7 +5,7 @@ import { useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowDown01Icon, ArrowRight01Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { formatContextWindowCompact, formatInlineModelPrice } from '@shared/provider-model-display'
-import type { ProviderModel } from '@shared/providers'
+import { isModelMissingUpstream, type ProviderModel } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
@@ -65,7 +65,7 @@ function ModelChip({
 }) {
   const { t } = useTranslation('settings')
   const facts = useProviderModelFacts()
-  const gone = model.missingUpstream === true
+  const gone = isModelMissingUpstream(model)
   const { price, listPrice } = shownModelFacts(model)
   const priceText = facts.price ? formatInlineModelPrice(price) : null
   const meta = gone

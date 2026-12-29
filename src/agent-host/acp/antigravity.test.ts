@@ -262,6 +262,101 @@ describe("agy's /compact", () => {
     const { entries } = await compactTurn('1.5.8', '/compact')
     expect(dividers(entries())).toEqual([])
   })
+
+  it('replays bare /compact as a compaction divider with pending usage instead of a user bubble, and keeps /compact <args> with a divider', async () => {
+    const replayedUpdates: unknown[] = []
+    const app = agent({ name: 'agy-replay-compact-test' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {}, close: {}, load: {}, list: {}, fork: {} },
+          _meta: { antigravity: { tier: true, systemPrompt: { append: true } } },
+        },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.6.5' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.load, async (ctx) => {
+        for (const value of replayedUpdates) {
+          await ctx.client.notify(
+            methods.client.session.update,
+            update(ctx.params.sessionId, value),
+          )
+        }
+        return {}
+      })
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'antigravity',
+      name: 'Antigravity',
+      log: () => {},
+      ignored: () => {},
+      traffic: () => {},
+      account: () => {},
+    })
+    await connection.initialize('1.0.0')
+
+    // Case 1: Turn 1 + bare /compact + stale trailing pre-compact usage_update -> compaction divider,
+    // no `/compact` user bubble, and usage stays pending instead of displaying stale 47%.
+    let replaying = true
+    const target1 = threadTarget()
+    const origCtx1 = target1.target.context.bind(target1.target)
+    target1.target.context = () => ({ ...origCtx1(), replaying })
+    connection.register('s-replay-1', target1.target)
+    replayedUpdates.splice(
+      0,
+      replayedUpdates.length,
+      { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'First question' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'First answer' } },
+      {
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text: '/compact' },
+      },
+      { sessionUpdate: 'usage_update', used: 492_000, size: 1_048_576 },
+    )
+    await connection.loadSession('s-replay-1', '/tmp/agy-probe')
+    replaying = false
+    expect(target1.entries().map((entry) => entry.kind)).toEqual(['user', 'agent', 'compaction'])
+    expect(target1.entries()[2]).toMatchObject({
+      kind: 'compaction',
+      status: 'completed',
+      summary: '',
+    })
+    expect(target1.usage()).toMatchObject({ used: 0, size: 1_048_576, pending: true })
+
+    // Case 2: `/compact <instructions>` keeps the user prompt AND emits a compaction divider,
+    // and a subsequent turn clears pending usage so the final usage_update displays normally.
+    replaying = true
+    const target2 = threadTarget()
+    const origCtx2 = target2.target.context.bind(target2.target)
+    target2.target.context = () => ({ ...origCtx2(), replaying })
+    connection.register('s-replay-2', target2.target)
+    replayedUpdates.splice(
+      0,
+      replayedUpdates.length,
+      { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Turn 1' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reply 1' } },
+      {
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text: '/compact keep auth details' },
+      },
+      { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Turn 2' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reply 2' } },
+      { sessionUpdate: 'usage_update', used: 80_000, size: 1_048_576 },
+    )
+    await connection.loadSession('s-replay-2', '/tmp/agy-probe')
+    replaying = false
+    expect(target2.entries().map((entry) => entry.kind)).toEqual([
+      'user',
+      'agent',
+      'user',
+      'compaction',
+      'user',
+      'agent',
+    ])
+    expect(target2.usage()).toMatchObject({ used: 80_000, size: 1_048_576 })
+    expect(target2.usage()?.pending).toBeUndefined()
+    connection.close()
+  })
 })
 
 describe("agy's tool calls", () => {

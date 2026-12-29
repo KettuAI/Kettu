@@ -306,6 +306,7 @@ import {
   translationFailureLog,
 } from './thought-translation'
 import { Diagnostics } from './diagnostics'
+import { computePerfScaleCounts, flushAgentHostPerf } from './perf'
 import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound } from './errors'
 import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
@@ -8982,6 +8983,7 @@ export class AgentHost {
     let result: ReportBuildResult
     try {
       const request = parseReportRequest(message.request)
+      flushAgentHostPerf()
       await flushLog()
       result = await writeReport(
         {
@@ -10712,6 +10714,10 @@ export class AgentHost {
       this.options.send({ type: 'host:stopped' })
     })()
     return this.stopping
+  }
+
+  perfScaleCounts() {
+    return computePerfScaleCounts(this.sessions.list())
   }
 
   async collectDiagnostics(): Promise<DiagnosticsBundle> {
@@ -13488,6 +13494,7 @@ export class AgentHost {
       'migration.cancelScan': ({ scanId }) => this.migration.cancelScan(scanId),
       'migration.inspectOffline': (params) => this.migration.inspectOffline(params),
       'migration.apply': (params) => this.migration.apply(params),
+      'migration.cancelApply': ({ applyId }) => this.migration.cancelApply(applyId),
     }
   }
 }

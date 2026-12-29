@@ -779,6 +779,7 @@ export const HOST_METHODS_CLOSED = {
     'migration.cancelScan',
     'migration.inspectOffline',
     'migration.apply',
+    'migration.cancelApply',
   ],
   trust: [
     'market.people',

@@ -403,13 +403,20 @@ export function providerModelsCleared(provider: Partial<ProviderModelSelection>)
   return provider.modelsPicked === true && models.length > 0 && !models.some((m) => m.enabled)
 }
 
+/** Whether a model is unavailable because upstream stopped listing it; manually added models never are. */
+export function isModelMissingUpstream(
+  model: Pick<ProviderModel, 'missingUpstream'> & { source?: ProviderModelSource },
+): boolean {
+  return model.missingUpstream === true && model.source !== 'custom'
+}
+
 /**
  * The models a provider offers in menus and automatic picks: the ticked ones, or all of them while
  * the user has not picked any, since a large catalog arrives unticked.
  */
 export function offeredProviderModels(provider: ProviderModelSelection): ProviderModel[] {
   if (provider.disabled === true) return []
-  const available = provider.models.filter((m) => !m.missingUpstream)
+  const available = provider.models.filter((m) => !isModelMissingUpstream(m))
   const enabled = available.filter((m) => m.enabled)
   return enabled.length > 0 || provider.modelsPicked === true ? enabled : available
 }

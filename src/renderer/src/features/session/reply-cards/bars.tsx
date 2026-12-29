@@ -42,7 +42,7 @@ export function Bars({ card }: { card: ReplyCard }) {
   const widest = (values: readonly number[], weight = 500) =>
     Math.min(
       valueCap,
-      Math.ceil(Math.max(0, ...values.map((value) => measure(show(value), 13, weight)))) + 2,
+      Math.ceil(Math.max(0, ...values.map((value) => measure(show(value), 13, weight)))) + 6,
     )
   const nameCap = Math.max(64, Math.min(180, Math.floor(cardWidth * 0.34)))
   const nameWidth =
@@ -69,7 +69,7 @@ export function Bars({ card }: { card: ReplyCard }) {
             '--rc-now': px(widest(series.find((one) => one !== before)!.values)),
           } as CSSProperties
         }
-        waiting={waiting(36)}
+        waiting={waiting(28)}
       />
     )
   }
@@ -237,7 +237,7 @@ export function Share({ card }: { card: ReplyCard }) {
             <b>{percent(i)}</b>
           </div>
         ))}
-        {!card.done && <WaitRows count={Math.max(0, 3 - card.rows.length)} height={32} />}
+        {!card.done && <WaitRows count={Math.max(0, 3 - card.rows.length)} height={26} />}
       </div>
     </div>
   )

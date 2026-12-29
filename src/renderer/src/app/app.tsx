@@ -19,11 +19,8 @@ import { Toaster, useToastArea } from '@renderer/components/ui/toast'
 import { ThemeRecoveryBanner } from '@renderer/components/theme-recovery-banner'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
-import { ArtifactConsentDialog } from '@renderer/features/artifacts/consent-dialog'
 import { useBoardStore } from '@renderer/stores/board'
 import { useFileDragStore } from '@renderer/features/files/file-drag'
-import { InboxAskPrompt } from '@renderer/features/files/inbox-ask'
-import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { ThemeReplaceHost } from '@renderer/features/settings/theme-replace-dialog'
 import { useViewerStore } from '@renderer/stores/viewer'
@@ -129,6 +126,21 @@ const QuitConfirm = lazySoon(() =>
 const DiscoveryRequestDialog = lazySoon(() =>
   import('@renderer/features/settings/discovery-request').then((module) => ({
     default: module.DiscoveryRequestDialog,
+  })),
+)
+const ArtifactConsentDialog = lazySoon(() =>
+  import('@renderer/features/artifacts/consent-dialog').then((module) => ({
+    default: module.ArtifactConsentDialog,
+  })),
+)
+const InboxAskPrompt = lazySoon(() =>
+  import('@renderer/features/files/inbox-ask').then((module) => ({
+    default: module.InboxAskPrompt,
+  })),
+)
+const TransferTray = lazySoon(() =>
+  import('@renderer/features/files/transfer-tray').then((module) => ({
+    default: module.TransferTray,
   })),
 )
 const SettingsPage = lazyPart(() => import('@renderer/features/settings/settings-page'))
@@ -501,7 +513,9 @@ export function App() {
             <ArtifactDialogs />
           </PartBoundary>
         )}
-        <ArtifactConsentDialog />
+        <PartBoundary>
+          <ArtifactConsentDialog />
+        </PartBoundary>
         {folderLinkMounted && (
           <PartBoundary>
             <FolderLinkDialog />
@@ -642,14 +656,18 @@ export function App() {
           </PartBoundary>
         )}
         <GroupFolderDialog />
-        <TransferTray />
+        <PartBoundary>
+          <TransferTray />
+        </PartBoundary>
         {/* The web client asks nobody: offers are answered on the computer that receives them. */}
         {!isWeb && (
           <div
             inert={shellInert}
             data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
           >
-            <InboxAskPrompt />
+            <PartBoundary>
+              <InboxAskPrompt />
+            </PartBoundary>
           </div>
         )}
         {themeFailureMounted && (

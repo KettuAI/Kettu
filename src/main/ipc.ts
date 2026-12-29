@@ -150,6 +150,8 @@ import { createLogger } from './log'
 import { parseActionBatch } from './action-records'
 import { clearVerboseRecords } from './app-log'
 import { registerCrashIpc } from './crash-ipc'
+import { markStartupStage, recordMainIpcTiming } from './perf'
+import { registerPerfIpc } from './perf-ipc'
 import { registerGitMenuIpc } from './git-menu'
 import type { MediaGrants } from './media'
 import { copyImage, openExternalMedia, revealMedia, saveMediaAs } from './media-actions'
@@ -464,7 +466,7 @@ function handle<C extends IpcInvokeChannel>(
   handler: (caller: Caller, ...args: unknown[]) => IpcInvokeResult<C> | Promise<IpcInvokeResult<C>>,
 ): void {
   ipcMain.handle(channel, async (event, ...args: unknown[]) =>
-    whenSettled(event, (trusted) => {
+    whenSettled(event, async (trusted) => {
       if (!trusted || !mayUse(event, channel)) {
         throw new Error(`Rejected "${channel}" call from untrusted sender`)
       }
@@ -472,7 +474,19 @@ function handle<C extends IpcInvokeChannel>(
         throw new Error(`"${channel}" takes ${arity} argument(s), got ${args.length}`)
       }
       log.debug(channel)
-      return handler({ window: BrowserWindow.fromWebContents(event.sender), event }, ...args)
+      const started = performance.now()
+      let ok = true
+      try {
+        return await handler(
+          { window: BrowserWindow.fromWebContents(event.sender), event },
+          ...args,
+        )
+      } catch (error) {
+        ok = false
+        throw error
+      } finally {
+        recordMainIpcTiming(channel, performance.now() - started, ok)
+      }
     }),
   )
 }
@@ -1504,6 +1518,7 @@ export function registerIpcHandlers({
     return null
   })
   registerCrashIpc(handle, on, quit)
+  registerPerfIpc(handle, on)
 
   handle('diagnostics:clear-verbose', 0, async () => {
     const until = settings.get().diagnostics.verboseUntil
@@ -2703,6 +2718,7 @@ export function registerIpcHandlers({
     const ms = Math.round(process.uptime() * 1000)
     if (launchToInteractiveMs === null) {
       launchToInteractiveMs = ms
+      markStartupStage('firstInteractive')
       log.info(`perf:interactive ${ms} ms after launch`)
     } else {
       log.info(`perf:interactive again (a reload) at ${ms} ms`)

@@ -68,6 +68,7 @@
     "heldOutside": "这个会话还开在终端里。先在那边输入 /exit 再试，或者复制一份在 Kettu 里接着做。",
     "cannotList": "{{agent}} 无法列出它的会话",
     "notInAgent": "{{agent}} 在这个文件夹里没有这个会话，它可能已被删除。",
+    "internalNotResumable": "这条 {{agent}} 内部会话（子代理或审阅）不支持原生热接续。",
     "configBetweenTurns": "{{option}} 只能在两轮对话之间更改",
     "providerHandoffWhileRunning": "跨协议或跨官方服务商切换需要交接新建原生会话，请等待当前回合结束或新建会话后再切换。",
     "ultracodeDescription": "大型任务的工作流",
@@ -514,7 +515,6 @@
       "title": "已批准工作流「{{name}}」{{version}}",
       "description": "这个会话是完全访问，智能体带来的这一版没有问你就批准了。"
     },
-    "backgroundEnded": "后台任务结束",
     "restarted": {
       "title": "会话已重启",
       "fewer_other": "少了 {{count}} 个工具",

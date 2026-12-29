@@ -211,6 +211,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/web/sandbox-shim.test.ts',
   'src/shared/artifact-runtime/runtime.test.ts',
   'src/shared/log/debug-inspector.test.ts',
+  'src/shared/log/perf-node.test.ts',
   'src/shared/log/process-log.test.ts',
   'src/shared/log/requests.test.ts',
   'src/shared/random-id.test.ts',

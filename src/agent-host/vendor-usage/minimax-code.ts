@@ -18,6 +18,7 @@ import {
   parseSignIn,
   readSignInFile,
   SignInMissingError,
+  tokenExpired,
   UsageReadError,
   variable,
   type SignInPlace,
@@ -193,7 +194,9 @@ interface AccountCredential {
 }
 
 type CredentialRead =
-  | { kind: 'found'; credential: AccountCredential; expired?: boolean }
+  | { kind: 'found'; credential: AccountCredential }
+  | { kind: 'signed_out'; mtimeMs: number }
+  | { kind: 'expired'; error: UsageReadError; mtimeMs: number }
   | { kind: 'missing' }
   | { kind: 'error'; error: UsageReadError }
 
@@ -231,14 +234,16 @@ async function readRuntimeAuth(dataDir: string, region: MiniMaxRegion): Promise<
   }
 }
 
-/** 检查 0.8.x 共享 OAuth 状态文件是否已明确标记为登出（anonymous）。 */
-async function isSharedOAuthSignedOut(namespaceDir: string): Promise<boolean> {
+/** 检查 0.8.x 共享 OAuth 状态文件是否已明确标记为登出（anonymous），并返回其修改时间。 */
+async function readSharedOAuthSignedOut(namespaceDir: string): Promise<number | null> {
+  const file = path.join(namespaceDir, 'auth-state.json')
   try {
-    const text = await readSignInFile(path.join(namespaceDir, 'auth-state.json'))
-    if (text === null) return false
-    return object(JSON.parse(text))?.status === 'anonymous'
+    const text = await readSignInFile(file)
+    if (text === null) return null
+    if (object(JSON.parse(text))?.status !== 'anonymous') return null
+    return await fileMtimeMs(file)
   } catch {
-    return false
+    return null
   }
 }
 
@@ -250,7 +255,8 @@ async function readSharedOAuth(
 ): Promise<CredentialRead> {
   const authHome = path.resolve(dataDir, 'auth')
   const namespaceDir = path.join(authHome, 'prod', region, OAUTH_CLIENT_ID)
-  if (await isSharedOAuthSignedOut(namespaceDir)) return { kind: 'missing' }
+  const signedOutAt = await readSharedOAuthSignedOut(namespaceDir)
+  if (signedOutAt !== null) return { kind: 'signed_out', mtimeMs: signedOutAt }
   const file = path.join(namespaceDir, 'auth.json')
   try {
     const text = await readSignInFile(file)
@@ -288,8 +294,11 @@ async function readSharedOAuth(
     if (!token) return { kind: 'missing' }
     const mtimeMs = await fileMtimeMs(file)
     const expiresAtMs = number(chosen?.expiresAtMs)
-    const expired = expiresAtMs !== null && expiresAtMs > 0 && expiresAtMs <= now
-    return { kind: 'found', credential: { region, token, mtimeMs, updatedAtMs: 0 }, expired }
+    if (expiresAtMs !== null && expiresAtMs > 0 && expiresAtMs <= now) {
+      const refresh = chosen?.refreshToken ?? chosen?.refresh_token
+      return { kind: 'expired', error: tokenExpired(VENDOR, refresh), mtimeMs }
+    }
+    return { kind: 'found', credential: { region, token, mtimeMs, updatedAtMs: 0 } }
   } catch (error) {
     if (error instanceof UsageReadError) return { kind: 'error', error }
     throw error
@@ -306,11 +315,23 @@ async function readRegionAccount(
     readRuntimeAuth(dataDir, region),
     readSharedOAuth(dataDir, region, now),
   ])
+  if (oauth.kind === 'signed_out') {
+    // 0.8.x 明确登出记录不早于旧版 0.7.x 凭据时，不再回退复活旧版 local-runtime.auth.json。
+    if (runtime.kind !== 'found' || oauth.mtimeMs >= runtime.credential.mtimeMs) {
+      return { kind: 'missing' }
+    }
+    return runtime
+  }
+  if (oauth.kind === 'expired') {
+    if (runtime.kind === 'found' && runtime.credential.mtimeMs > oauth.mtimeMs) {
+      return runtime
+    }
+    return { kind: 'error', error: oauth.error }
+  }
   if (runtime.kind === 'found' && oauth.kind === 'found') {
-    const pick =
-      !oauth.expired && isNewer(oauth.credential, runtime.credential)
-        ? oauth.credential
-        : runtime.credential
+    const pick = isNewer(oauth.credential, runtime.credential)
+      ? oauth.credential
+      : runtime.credential
     return { kind: 'found', credential: pick }
   }
   if (runtime.kind === 'found') return runtime

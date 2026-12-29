@@ -21,6 +21,135 @@ export interface SkillToken {
   name: string
 }
 
+/** Canonical name of Kettu's side-chat command. */
+export const SIDE_CHAT_COMMAND = 'btw' as const
+
+/** Alias of Kettu's side-chat command; yields to user, project, or plugin commands/skills. */
+export const SIDE_CHAT_ALIAS = 'side' as const
+
+/** Every name of Kettu's side-chat command, canonical first. */
+export const SIDE_CHAT_COMMANDS = [SIDE_CHAT_COMMAND, SIDE_CHAT_ALIAS] as const
+
+export type SideChatCommandName = (typeof SIDE_CHAT_COMMANDS)[number]
+
+export interface ParsedSideChatCommand {
+  /** Which side-chat command name the user typed. */
+  command: SideChatCommandName
+  /** The question after the command, or empty string when only the command was typed. */
+  question: string
+}
+
+const SIDE_CHAT_PATTERN = new RegExp(`^\\/(${SIDE_CHAT_COMMANDS.join('|')})(?:\\s+([\\s\\S]*))?$`)
+const AGENT_BUILTIN_SOURCES: ReadonlySet<string> = new Set(['builtin', 'built-in', 'bundled'])
+
+/** Every invocation name a command accepts: its primary name followed by any active aliases. */
+export function commandNames(command: Pick<SlashCommand, 'name' | 'aliases'>): string[] {
+  return command.aliases?.length ? [command.name, ...command.aliases] : [command.name]
+}
+
+/** Whether an agent-reported command source tag explicitly identifies a built-in agent command. */
+export function isAgentBuiltinSource(source: unknown): boolean {
+  return typeof source === 'string' && AGENT_BUILTIN_SOURCES.has(source.trim().toLowerCase())
+}
+
+/**
+ * Whether an agent-reported command is a side-chat command that Kettu replaces or hides (any
+ * canonical side-chat command, plus an agent's own built-in alias, never a user/project/plugin
+ * command or skill).
+ */
+export function isAgentSideChatCommand(
+  command: Pick<SlashCommand, 'name' | 'kind' | 'agentBuiltin'>,
+): boolean {
+  if (command.name === SIDE_CHAT_COMMAND) return true
+  return (
+    command.name === SIDE_CHAT_ALIAS && command.agentBuiltin === true && !isSkillCommand(command)
+  )
+}
+
+/**
+ * Whether a user, project, or plugin command/skill claims `name`, so a Kettu alias yields to it.
+ * Commands explicitly tagged `agentBuiltin: true` (and not skills) do not claim it; commands whose
+ * origin cannot be determined do.
+ */
+export function isUserClaimedCommand(
+  name: string,
+  kettu: readonly KettuCommand[],
+  agent: readonly SlashCommand[],
+): boolean {
+  if (kettu.some((command) => command.name === name)) return true
+  return agent.some(
+    (command) =>
+      command.name === name && (isSkillCommand(command) || command.agentBuiltin !== true),
+  )
+}
+
+/** Which side-chat command names Kettu handles given the host's and agent's commands. */
+export function activeSideChatCommands(
+  kettu: readonly KettuCommand[],
+  agent: readonly SlashCommand[],
+): readonly SideChatCommandName[] {
+  return isUserClaimedCommand(SIDE_CHAT_ALIAS, kettu, agent)
+    ? [SIDE_CHAT_COMMAND]
+    : SIDE_CHAT_COMMANDS
+}
+
+/**
+ * Parses a side-chat command draft, returning the typed command name and trimmed question (empty
+ * for the command alone), or null for any other text or an inactive alias.
+ */
+export function parseSideChatCommand(
+  text: string,
+  allowed: readonly SideChatCommandName[] = SIDE_CHAT_COMMANDS,
+): ParsedSideChatCommand | null {
+  if (allowed.length === 0) return null
+  const match = SIDE_CHAT_PATTERN.exec(text.trim())
+  if (!match) return null
+  const command = match[1] as SideChatCommandName
+  if (!allowed.includes(command)) return null
+  return { command, question: (match[2] ?? '').trim() }
+}
+
+/**
+ * The name a slash command displays and inserts for `query`: its primary name when that matches
+ * (including an empty query), else the first matching alias (prefix match before substring match).
+ */
+export function slashMatchName(
+  command: Pick<SlashCommand, 'name' | 'aliases'>,
+  query: string,
+): string {
+  const needle = query.toLowerCase()
+  if (needle === '' || command.name.toLowerCase().includes(needle)) return command.name
+  const aliases = command.aliases
+  if (!aliases || aliases.length === 0) return command.name
+  const prefix = aliases.find((alias) => alias.toLowerCase().startsWith(needle))
+  if (prefix !== undefined) return prefix
+  const sub = aliases.find((alias) => alias.toLowerCase().includes(needle))
+  return sub ?? command.name
+}
+
+export type RunningQueueAction = 'queue' | 'steer' | 'quickReply'
+
+/**
+ * Executes a running-turn queue button action (Queue, Steer, or Quick reply), letting local slash
+ * commands intercept before staged handoff checks or queuing into the main conversation.
+ */
+export function runRunningQueueAction(
+  action: RunningQueueAction,
+  deps: {
+    interceptLocal: () => boolean
+    blockedByHandoff: () => boolean
+    queue: (mode: boolean | 'quickReply') => void
+    hasPendingModelSwitch: boolean
+  },
+): 'intercepted' | 'blocked' | 'queued' {
+  if (deps.interceptLocal()) return 'intercepted'
+  if (deps.blockedByHandoff()) return 'blocked'
+  if (action === 'queue') deps.queue(false)
+  else if (action === 'steer') deps.queue(!deps.hasPendingModelSwitch)
+  else deps.queue(deps.hasPendingModelSwitch ? false : 'quickReply')
+  return 'queued'
+}
+
 /** Characters that cleanly end an inline `/skill` token (whitespace, punctuation, or non-ASCII). */
 const TOKEN_END = /[\s.,;:!?)\]}>'"。，；：！？）、]/
 
@@ -153,7 +282,7 @@ export function slashPopoverAt(
   }
   const end = found.start + 1 + found.query.length
   if (!activeTyping && caret === end && end < text.length && /\s/.test(text[end]!)) {
-    const exact = commands.find((command) => command.name === found.query)
+    const exact = commands.find((command) => commandNames(command).includes(found.query))
     if (exact && (isSkillCommand(exact) || found.start === 0)) return null
     const { names, stackable } = leadingNames(commands)
     if (leadingCommands(text, names, stackable).some((led) => led.from === found.start)) return null
@@ -246,19 +375,45 @@ export function mergeCommands({
   builtin,
   kettu,
   agent,
+  omitSideChat = false,
 }: {
   builtin: readonly SlashCommand[]
   kettu: readonly KettuCommand[]
   agent: readonly SlashCommand[]
+  omitSideChat?: boolean
 }): SlashCommand[] {
   const builtinNames = new Set(builtin.map((command) => command.name))
+  const allBuiltinAliases = new Set<string>()
+  const resolvedBuiltin = builtin.map((command) => {
+    if (!command.aliases?.length) return command
+    const activeAliases = command.aliases.filter((alias) => {
+      allBuiltinAliases.add(alias)
+      return !isUserClaimedCommand(alias, kettu, agent)
+    })
+    if (activeAliases.length === command.aliases.length) return command
+    const next: SlashCommand = { ...command }
+    if (activeAliases.length > 0) next.aliases = activeAliases
+    else delete next.aliases
+    return next
+  })
+  const isDroppedAgentCommand = (command: SlashCommand): boolean => {
+    if (omitSideChat && isAgentSideChatCommand(command)) return true
+    if (builtinNames.has(command.name)) return true
+    return (
+      allBuiltinAliases.has(command.name) &&
+      command.agentBuiltin === true &&
+      !isSkillCommand(command)
+    )
+  }
   const agentOwn = new Map<string, SlashCommand>()
+  const agentNames = new Set<string>()
   for (const command of agent) {
-    if (!builtinNames.has(command.name) && !agentOwn.has(command.name)) {
+    if (isDroppedAgentCommand(command)) continue
+    agentNames.add(command.name)
+    if (!agentOwn.has(command.name)) {
       agentOwn.set(command.name, command)
     }
   }
-  const agentNames = new Set(agent.map((command) => command.name))
   const counts = new Map<string, number>()
   const qualifiedCounts = new Map<string, number>()
   for (const command of kettu) {
@@ -286,7 +441,8 @@ export function mergeCommands({
       source: command.origin,
     }
   })
-  return [...builtin, ...files, ...agentOwn.values()]
+  const merged = [...resolvedBuiltin, ...files, ...agentOwn.values()]
+  return omitSideChat ? merged.filter((command) => command.name !== SIDE_CHAT_COMMAND) : merged
 }
 
 function sourceKey(source: CommandSource | undefined): string {
@@ -330,9 +486,9 @@ export function orderSlashMatches(
   const starts: SlashCommand[] = []
   const contains: SlashCommand[] = []
   for (const command of commands) {
-    const name = command.name.toLowerCase()
-    if (name.startsWith(needle)) starts.push(command)
-    else if (name.includes(needle)) contains.push(command)
+    const names = commandNames(command)
+    if (names.some((name) => name.toLowerCase().startsWith(needle))) starts.push(command)
+    else if (names.some((name) => name.toLowerCase().includes(needle))) contains.push(command)
   }
   const matches = [...starts, ...contains]
   const multiAgent = matches.filter(isMultiAgentSlashCommand)
@@ -372,8 +528,8 @@ export function leadingNames(commands: readonly SlashCommand[]): {
   stackable: string[]
 } {
   return {
-    names: commands.filter((command) => !isSkillCommand(command)).map((command) => command.name),
-    stackable: commands.filter(isStackableCommand).map((command) => command.name),
+    names: commands.filter((command) => !isSkillCommand(command)).flatMap(commandNames),
+    stackable: commands.filter(isStackableCommand).flatMap(commandNames),
   }
 }
 
@@ -409,11 +565,7 @@ function wholeSlash(text: string, slash: Slash, commands: readonly SlashCommand[
     slash.start === 0
       ? commands
       : commands.filter((c) => isSkillCommand(c) || isStackableCommand(c))
-  const end = commandEnd(
-    text,
-    slash.start,
-    known.map((command) => command.name),
-  )
+  const end = commandEnd(text, slash.start, known.flatMap(commandNames))
   return end > slash.start + 1 + slash.query.length
     ? { start: slash.start, query: text.slice(slash.start + 1, end) }
     : slash
@@ -512,7 +664,8 @@ export function stackCommand(
 
 /**
  * Builds the slash list for an uncreated Bot draft composer (main or sibling chat before the first
- * turn), merging host Kettu commands with the Bot agent's commands/skills while omitting `/btw`.
+ * turn), merging host Kettu commands with the Bot agent's commands/skills while omitting side-chat
+ * commands (still preserving user/project/plugin commands that share the side-chat alias).
  */
 export function botDraftSlashCommands({
   kettu,
@@ -521,10 +674,7 @@ export function botDraftSlashCommands({
   kettu: readonly KettuCommand[]
   agent: readonly SlashCommand[]
 }): SlashCommand[] {
-  const filteredAgent = agent.filter((command) => command.name !== 'btw')
-  return mergeCommands({ builtin: [], kettu, agent: filteredAgent }).filter(
-    (command) => command.name !== 'btw',
-  )
+  return mergeCommands({ builtin: [], kettu, agent, omitSideChat: true })
 }
 
 /**
@@ -538,13 +688,14 @@ export function applySlashChoice(
   typed: Slash,
   chosen: SlashCommand,
   commands: readonly SlashCommand[],
-): { text: string; caret: number; start: number } {
+): { text: string; caret: number; start: number; name: string } {
   const slash = wholeSlash(text, typed, commands)
+  const name = slashMatchName(chosen, typed.query)
   if (isSkillCommand(chosen)) {
-    return { ...insertSkill(text, slash, chosen.name), start: slash.start }
+    return { ...insertSkill(text, slash, name), start: slash.start, name }
   }
   const { names, stackable } = leadingNames(commands)
   return isStackableCommand(chosen)
-    ? stackCommand(text, slash, chosen.name, names, stackable)
-    : { ...placeCommand(text, slash, chosen.name, names, stackable), start: 0 }
+    ? { ...stackCommand(text, slash, name, names, stackable), name }
+    : { ...placeCommand(text, slash, name, names, stackable), start: 0, name }
 }

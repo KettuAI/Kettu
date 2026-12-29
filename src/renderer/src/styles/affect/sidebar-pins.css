@@ -87,11 +87,35 @@
   color: var(--ink);
 }
 
-/* Hover pin places popover: matches Kettu's menu look (12 px radius, 30 px rows) with a 14 px
-   pointer bridge toward the trigger row so moving straight into the menu never closes it. */
+/* Hover pin places popover: matches Kettu's menu look (18 px outer / 13 px concentric inner
+   radius, 30 px rows, single gliding hover fill) with a 14 px pointer bridge toward the trigger
+   row so moving straight into the menu never closes it. */
+@keyframes kettu-pin-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes kettu-pin-pop-in-above {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .kettu-pin-pop {
   position: fixed;
   z-index: var(--layer-menu);
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   min-width: calc(164px * var(--ui-scale));
@@ -102,6 +126,20 @@
   color: var(--popover-foreground);
   box-shadow: var(--shadow-menu), var(--hover-card-drop);
   outline: none;
+  transform-origin: top left;
+  --glide-fill-bg: var(--bg-selected);
+}
+
+.kettu-pin-pop[data-above] {
+  transform-origin: bottom left;
+}
+
+.kettu-pin-pop[data-ready] {
+  animation: kettu-pin-pop-in var(--duration-base) var(--ease-out-expo);
+}
+
+.kettu-pin-pop[data-ready][data-above] {
+  animation: kettu-pin-pop-in-above var(--duration-base) var(--ease-out-expo);
 }
 
 .kettu-pin-pop::before {
@@ -123,9 +161,9 @@
   align-items: center;
   gap: 8px;
   min-height: calc(30px * var(--ui-scale));
-  padding: 0 8px;
+  padding: 0 9px;
   border: 0;
-  border-radius: calc(var(--radius-card) - 1px);
+  border-radius: calc(var(--radius-card) * 1.5 - 5px);
   background: transparent;
   color: var(--popover-foreground);
   font-size: var(--text-control);
@@ -133,6 +171,11 @@
   cursor: default;
   outline: none;
   user-select: none;
+  transition: color var(--duration-fast) ease;
+}
+
+.kettu-pin-pop__icon {
+  transition: color var(--duration-fast) ease;
 }
 
 .kettu-pin-pop__item--tall {
@@ -142,14 +185,27 @@
   padding-bottom: 6px;
 }
 
-.kettu-pin-pop__item:not(:disabled):is(:hover, :focus-visible) {
-  background: var(--bg-selected);
+.kettu-pin-pop__item:not(:disabled):is([data-glide-active], :hover, :focus-visible) {
   color: var(--text-primary);
+}
+
+.kettu-pin-pop__item:not(:disabled):is([data-glide-active], :hover, :focus-visible)
+  .kettu-pin-pop__icon {
+  color: var(--text-primary);
+}
+
+.kettu-pin-pop:not([data-glide-fill])
+  .kettu-pin-pop__item:not(:disabled):is(:hover, :focus-visible) {
+  background: var(--bg-selected);
 }
 
 .kettu-pin-pop__item:disabled {
   color: var(--text-disabled);
   pointer-events: none;
+}
+
+.kettu-pin-pop__item:disabled .kettu-pin-pop__icon {
+  color: var(--text-disabled);
 }
 
 .kettu-pin-pop__item:disabled[data-reason] {
@@ -228,6 +284,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .kettu-pin-pop[data-ready],
+  .kettu-pin-pop[data-ready][data-above],
   [data-pin-land] > .ui-as-side__item,
   [data-pin-land] > .ui-as-chat-row > .ui-as-side__item,
   [data-pin-land] > .ui-as-chat-folder-row > .ui-as-side__item,

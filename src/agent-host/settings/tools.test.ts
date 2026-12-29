@@ -974,7 +974,7 @@ describe('SettingsTools for a plugin, which asks nobody', () => {
       changes: [{ id: 'agents.antigravity-auto-compact:antigravity', value: false }],
     })
     expect(offRes.isError).toBeUndefined()
-    expect(file.agents.antigravity?.autoCompactThreshold).toBe(false)
+    expect(file.agents.antigravity?.autoCompactThreshold).toBeUndefined()
   })
 
   it('resolves sidebar-arrangement choices to strings (#13362)', async () => {

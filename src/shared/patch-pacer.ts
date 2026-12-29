@@ -27,6 +27,8 @@ export interface PatchPacerOptions {
   maxBufferedPatches?: number
   /** 当前时间戳读取函数，便于单元测试注入假时钟。 */
   now?: () => number
+  /** Optional perf hook invoked whenever a session.patches batch is emitted. */
+  onEmit?: (stats: { rawPatches: number; coalescedPatches: number; bytes: number }) => void
 }
 
 function firstSeq(batch: PatchBatch): number {
@@ -61,6 +63,7 @@ export class PatchPacer {
   private readonly maxBufferedBytes: number
   private readonly maxBufferedPatches: number
   private readonly now: () => number
+  private readonly onEmit: PatchPacerOptions['onEmit']
   private paceMs = 0
   private lastSentAt = 0
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -73,6 +76,7 @@ export class PatchPacer {
     this.maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES
     this.maxBufferedPatches = options.maxBufferedPatches ?? DEFAULT_MAX_BUFFERED_PATCHES
     this.now = options.now ?? (() => Date.now())
+    this.onEmit = options.onEmit
   }
 
   get currentPaceMs(): number {
@@ -112,6 +116,11 @@ export class PatchPacer {
     const batch = event.batch
     if (this.paceMs === 0 && !this.pending.has(batch.sessionId)) {
       this.lastSentAt = this.now()
+      this.onEmit?.({
+        rawPatches: batch.patches.length,
+        coalescedPatches: batch.patches.length,
+        bytes: estimatePatchesBytes(batch.patches),
+      })
       this.emit(event)
       return
     }
@@ -195,6 +204,11 @@ export class PatchPacer {
   private emitEntry(entry: PendingBatch): void {
     this.lastSentAt = this.now()
     const patches = coalescePatches(entry.patches)
+    this.onEmit?.({
+      rawPatches: entry.patches.length,
+      coalescedPatches: patches.length,
+      bytes: entry.bytes,
+    })
     const batch: PatchBatch = {
       sessionId: entry.sessionId,
       seq: entry.seq,

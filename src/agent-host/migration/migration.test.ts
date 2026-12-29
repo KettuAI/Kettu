@@ -2396,4 +2396,143 @@ describe('offline Bot preview contract limits (#11969)', () => {
     expect(addedPaths).toEqual(['D:\\'])
     expect(importedSessions).toEqual([{ projectPath: 'D:\\', overrideCwd: 'D:\\' }])
   })
+
+  it('emits throttled apply progress events and supports cancelling the remaining queue (#13927)', async () => {
+    const dir = await makeTempDir()
+    const repoDir = path.join(dir, 'repo')
+    await mkdir(repoDir, { recursive: true })
+
+    const events: MigrationProgressEvent[] = []
+    let nowMs = 1_000
+    let imported = 0
+    let clearCacheCalled = false
+    let serviceRef: MigrationService | null = null
+
+    const { service } = testService(dir, {
+      now: () => nowMs,
+      onProgress: (event) => events.push(event),
+      runner: {
+        clearCache: async () => {
+          clearCacheCalled = true
+          return true
+        },
+        cancelScan: () => false,
+        dispose: () => {},
+        getCacheStatus: async () => ({
+          cached: true,
+          version: '0.1.1',
+          sizeBytes: 1000,
+          sha256: 'a'.repeat(64),
+          verified: true,
+          updatedAt: null,
+        }),
+        canMigrate: () => true,
+      } as unknown as MigratorRunner,
+      importSession: async (params) => {
+        nowMs += 200
+        imported += 1
+        if (imported === 2) {
+          expect(serviceRef?.cancelApply('apply-cancel-1')).toEqual({ cancelled: true })
+        }
+        return {
+          id: `sess-${imported}`,
+          agentId: params.agentId,
+          projectPath: params.projectPath ?? repoDir,
+        } as unknown as SessionSummary
+      },
+    })
+    serviceRef = service
+
+    const makePlan = (count: number): MigrationPlanV1 => ({
+      schemaVersion: 1,
+      migratorVersion: '0.1.1',
+      generatedAt: '2026-12-29T00:00:00.000Z',
+      sources: [
+        {
+          source: 't3',
+          label: 'T3 Code',
+          detected: true,
+          inspectedPaths: [dir],
+          foundPaths: [dir],
+        },
+      ],
+      projects: [],
+      sessions: Array.from({ length: count }, (_, i) => ({
+        dedupeKey: `codex\0\0sess-${i + 1}`,
+        source: 't3' as const,
+        harnessId: 'codex',
+        canonicalConfigDir: null,
+        nativeSessionId: `sess-${i + 1}`,
+        title: `Session ${i + 1}`,
+        cwd: repoDir,
+        projectRoot: repoDir,
+        externalWorktree: false,
+        tier: 'C' as const,
+        transcript: [{ role: 'user' as const, text: `hello ${i + 1}` }],
+      })),
+      bots: [],
+      repoInitScripts: [],
+      skipped: [],
+      warnings: [],
+    })
+
+    // 1. Cancelling mid-apply stops after the active item, preserves earlier imports, and keeps cache.
+    const cancelledReceipt = await service.apply({
+      applyId: 'apply-cancel-1',
+      plan: makePlan(5),
+      options: {
+        importProjects: false,
+        importSessions: true,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: true,
+      },
+    })
+    expect(cancelledReceipt.cancelled).toBe(true)
+    expect(cancelledReceipt.sessionsImported).toBe(2)
+    expect(cancelledReceipt.sessionsFailed).toBe(0)
+    expect(cancelledReceipt.cacheCleared).toBe(false)
+    expect(clearCacheCalled).toBe(false)
+    expect(events[0]).toMatchObject({
+      scanId: 'apply-cancel-1',
+      stage: 'applying',
+      phase: 'sessions',
+      processed: 0,
+      total: 5,
+    })
+    expect(events.at(-1)).toMatchObject({
+      scanId: 'apply-cancel-1',
+      stage: 'cancelled',
+      processed: 2,
+      total: 5,
+      succeeded: 2,
+    })
+    expect(service.cancelApply('apply-cancel-1')).toEqual({ cancelled: false })
+
+    // 2. Completing a full apply emits done progress at 100% and clears cache.
+    events.length = 0
+    imported = 10
+    const completed = await service.apply({
+      applyId: 'apply-done-1',
+      plan: makePlan(2),
+      options: {
+        importProjects: false,
+        importSessions: true,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: true,
+      },
+    })
+    expect(completed.cancelled).toBeUndefined()
+    expect(completed.sessionsImported).toBe(2)
+    expect(completed.cacheCleared).toBe(true)
+    expect(events.at(-1)).toMatchObject({
+      scanId: 'apply-done-1',
+      stage: 'done',
+      percent: 100,
+      processed: 2,
+      total: 2,
+      succeeded: 2,
+    })
+  })
 })

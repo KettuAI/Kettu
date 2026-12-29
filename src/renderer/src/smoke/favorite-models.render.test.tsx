@@ -175,7 +175,7 @@ describe('an older host that takes four favorite models', () => {
 })
 
 describe('Antigravity Kettu-triggered idle auto-compact setting (#10199)', () => {
-  it('shows default 85% with Kettu idle description and updates settings without calling agents.autoCompact', async () => {
+  it('shows default Off with Kettu description and updates settings without calling agents.autoCompact', async () => {
     applyLanguage('en')
     seedStores()
     const agyStatus = {
@@ -188,11 +188,29 @@ describe('Antigravity Kettu-triggered idle auto-compact setting (#10199)', () =>
     const request = vi.fn(async () => new Promise(() => {})) as unknown as HostRequest
     const patches: unknown[] = []
     const baseState = LOCAL_SCOPE.useSettingsStore.getState()
-    const useSettingsStore = create(() => ({
+    const useSettingsStore = create((set) => ({
       ...baseState,
-      update: vi.fn(async (patch: unknown) => {
-        patches.push(patch)
-      }),
+      update: vi.fn(
+        async (patch: { agents?: { antigravity?: { autoCompactThreshold?: number | false } } }) => {
+          patches.push(patch)
+          const next = patch.agents?.antigravity?.autoCompactThreshold
+          if (next !== undefined) {
+            set((state: typeof baseState) => ({
+              ...state,
+              settings: {
+                ...state.settings,
+                agents: {
+                  ...state.settings.agents,
+                  antigravity: {
+                    ...state.settings.agents.antigravity,
+                    autoCompactThreshold: next,
+                  },
+                },
+              },
+            }))
+          }
+        },
+      ),
     }))
 
     render(
@@ -211,12 +229,16 @@ describe('Antigravity Kettu-triggered idle auto-compact setting (#10199)', () =>
     expect(request).not.toHaveBeenCalledWith('agents.autoCompact', expect.anything())
     expect(
       screen.getAllByText(
-        /Automatically send \/compact after a turn once context reaches this share \(default 85%\)/i,
+        /Optionally send \/compact after a turn once context reaches this share \(off by default/i,
       ).length,
     ).toBeGreaterThan(0)
 
     const trigger = screen.getByRole('combobox', { name: 'Auto-compact: All models' })
-    expect(trigger.textContent).toContain('85%')
+    expect(trigger.textContent).toContain('Off')
+
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('option', { name: '85%' }))
+    expect(patches).toContainEqual({ agents: { antigravity: { autoCompactThreshold: 85 } } })
 
     fireEvent.click(trigger)
     fireEvent.click(await screen.findByRole('option', { name: '70%' }))
