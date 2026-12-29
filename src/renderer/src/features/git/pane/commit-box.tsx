@@ -159,6 +159,7 @@ export function CommitBox({
   useEffect(() => {
     if (actionPlan.active === 'amend') {
       if (
+        !busy &&
         status.head.oid &&
         !box.edited &&
         !box.writing &&
@@ -181,6 +182,7 @@ export function CommitBox({
     box.edited,
     box.message,
     box.writing,
+    busy,
     projectPath,
     status.head.oid,
   ])
@@ -274,6 +276,7 @@ export function CommitBox({
             },
         { quietFailure: true, noNext: action === 'push' || action === 'pr' },
       )
+      const kept = keptCommitBox(box.message, useGitStore.getState().box[projectPath]?.message)
       if (!done) {
         if (partialFiles.length > 0) {
           refreshFiles(projectPath)
@@ -282,6 +285,7 @@ export function CommitBox({
         }
         settle()
         updateCommitBox(projectPath, {
+          ...kept,
           problem: useGitStore.getState().failed[projectPath]?.log ?? '',
         })
         return
@@ -292,8 +296,7 @@ export function CommitBox({
       if (remembered === 'amend' && action === 'commit') {
         setCommitAction(projectPath, 'commit')
       }
-      const current = useGitStore.getState().box[projectPath]?.message
-      updateCommitBox(projectPath, keptCommitBox(box.message, current) ?? { ...EMPTY_BOX })
+      updateCommitBox(projectPath, kept ?? { ...EMPTY_BOX })
       clearPartialForFiles(projectPath, paths)
       setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
       refreshFiles(projectPath)
