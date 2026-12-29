@@ -378,20 +378,21 @@ export class SettingsTools {
       else if (row.entry.store === 'memory') memoryItems.push({ row, to: item.from.value })
       else changes.push({ row, to: item.from.value })
     }
-    await this.applyAll(filePatches(changes, snapshot.file), plugins, memoryItems)
+    await this.applyAll(filePatches(changes, snapshot.file, ctx), plugins, memoryItems)
   }
 
   /** Applies what the rows are to hold, to the settings file, plugin records, and memory routing. */
   private applyItems(
     items: { row: Row; to: SettingScalar }[],
     snapshot: SettingsSnapshot,
+    ctx?: CatalogContext,
   ): Promise<void> {
     const plugins = items.filter(({ row }) => row.entry.store === 'plugin')
     const memoryItems = items.filter(({ row }) => row.entry.store === 'memory')
     const changes = items.filter(
       ({ row }) => row.entry.store !== 'plugin' && row.entry.store !== 'memory',
     )
-    return this.applyAll(filePatches(changes, snapshot.file), plugins, memoryItems)
+    return this.applyAll(filePatches(changes, snapshot.file, ctx), plugins, memoryItems)
   }
 
   /** Applies the file's patches, plugin settings, and memory backend routing settings. */
@@ -896,7 +897,7 @@ export class SettingsTools {
     const askAlways = items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
     if (direct || (this.deps.directAccess(caller.sessionId) && !askAlways)) {
       try {
-        await this.applyItems(items, snapshot)
+        await this.applyItems(items, snapshot, ctx)
       } catch (error) {
         throw new Refusal(`Nothing was changed: ${(error as Error).message}`)
       }
@@ -941,7 +942,8 @@ export class SettingsTools {
       return reply(text, { changed: false })
     }
     try {
-      await this.applyItems(items, await this.deps.read())
+      const next = await this.deps.read()
+      await this.applyItems(items, next, this.context(next, await this.deps.local()))
     } catch (error) {
       const message = (error as Error).message
       this.deps.settle(sessionId, entryId, { kind: 'failed', message })
@@ -989,10 +991,11 @@ export class SettingsTools {
 function filePatches(
   changes: readonly { row: Row; to: SettingScalar }[],
   file: SettingsFile,
+  ctx?: CatalogContext,
 ): SettingsPatch[] {
   let current = file
   return changes.map(({ row, to }) => {
-    const patch = row.entry.patch!(to, current, row.item)
+    const patch = row.entry.patch!(to, current, row.item, ctx)
     current = mergePatches([current as unknown as SettingsPatch, patch]) as unknown as SettingsFile
     return patch
   })

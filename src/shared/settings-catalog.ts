@@ -241,7 +241,12 @@ export interface CatalogEntry {
   /** The value in the settings file; absent for what the host reads elsewhere, as a fact. */
   get?(file: SettingsFile, item: string | null): SettingScalar
   /** The patch that sets the value, for the kinds agents may change. */
-  patch?(value: SettingScalar, file: SettingsFile, item: string | null): SettingsPatch
+  patch?(
+    value: SettingScalar,
+    file: SettingsFile,
+    item: string | null,
+    ctx?: CatalogContext,
+  ): SettingsPatch
 }
 
 const ON_OFF: readonly SettingOption[] = [

@@ -1007,3 +1007,134 @@ describe('SettingsTools for a plugin, which asks nobody', () => {
     }
   })
 })
+
+describe('SettingsTools agents.at-limit failover chain preservation (#13373)', () => {
+  const caller = { sessionId: 's1', project: '/project' }
+  const localAgents = [
+    { id: 'codex', name: 'Codex', harnessId: 'codex' },
+    { id: 'codex~2', name: 'Codex 2', harnessId: 'codex' },
+    { id: 'claude-code', name: 'Claude Code', harnessId: 'claude-code' },
+  ] as const
+
+  function makeAtLimitTools(directAccess: boolean, initial: Partial<SettingsFile> = {}) {
+    let file: SettingsFile = {
+      ...structuredClone(DEFAULT_SETTINGS),
+      ...initial,
+      general: { ...DEFAULT_SETTINGS.general, ...initial.general },
+    }
+    const recorded: SettingChangeItem[] = []
+    const snapshot = (): SettingsSnapshot => ({
+      file: structuredClone(file),
+      facts: {},
+      desktop: true,
+    })
+    const tools = new SettingsTools({
+      platform: 'linux',
+      read: async () => snapshot(),
+      apply: async (patch) => {
+        file = mergeSettings(file, patch)
+        return snapshot()
+      },
+      setPluginSetting: vi.fn(async () => {}),
+      local: async () => ({
+        agents: [...localAgents],
+        harnesses: [
+          { id: 'codex', name: 'Codex' },
+          { id: 'claude-code', name: 'Claude Code' },
+        ],
+        modes: {},
+        plugins: [],
+        facts: {},
+      }),
+      directAccess: () => directAccess,
+      ask: (_sessionId, { items }) => {
+        recorded.push(...items)
+        return { entryId: 'ask-1', answer: Promise.resolve({ decision: 'change' }) }
+      },
+      recorded: (_sessionId, items) => {
+        recorded.push(...items)
+        return 'rec-1'
+      },
+      settle: () => {},
+      open: () => true,
+      words: (key) => key,
+      english: (key) => key,
+    })
+    return {
+      tools,
+      recorded,
+      file: () => file,
+      setFile: (next: SettingsFile) => {
+        file = next
+      },
+    }
+  }
+
+  it('preserves existing failover chains and avoids writing empty swap rules', async () => {
+    const h = makeAtLimitTools(true, {
+      agentOrder: ['pi'],
+      general: { ...DEFAULT_SETTINGS.general, autoSwitchAccountOnLimit: true },
+    })
+
+    // Direct patch matching legacy mode leaves atLimit unset instead of writing empty to: [].
+    expect(CATALOG['agents.at-limit'].patch?.('swap', h.file(), 'codex')).toEqual({})
+    expect(h.file().atLimit.codex).toBeUndefined()
+
+    // Switching away from legacy swap records wait, and switching back seeds live peers (not []).
+    await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.at-limit:codex', value: 'wait' }],
+    })
+    expect(h.file().atLimit.codex).toEqual({ mode: 'wait', to: [] })
+    await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.at-limit:codex', value: 'swap' }],
+    })
+    expect(h.file().atLimit.codex).toEqual({ mode: 'swap', to: [{ agent: 'codex~2' }] })
+
+    // Existing custom chain stays intact across mode changes.
+    h.setFile(
+      mergeSettings(h.file(), {
+        atLimit: { codex: { mode: 'swap', to: [{ agent: 'claude-code', model: 'opus' }] } },
+      }),
+    )
+    await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.at-limit:codex', value: 'stop' }],
+    })
+    expect(h.file().atLimit.codex).toEqual({
+      mode: 'stop',
+      to: [{ agent: 'claude-code', model: 'opus' }],
+    })
+
+    // Unset agent switching from non-legacy wait to swap skips disabled peers instead of writing [].
+    const next = structuredClone(h.file())
+    delete next.atLimit.codex
+    next.general.autoSwitchAccountOnLimit = false
+    next.disabledAgents = ['codex~2']
+    h.setFile(next)
+    await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.at-limit:codex', value: 'swap' }],
+    })
+    expect(h.file().atLimit.codex).toEqual({ mode: 'swap', to: [{ agent: 'claude-code' }] })
+  })
+
+  it('forwards catalog context through approval (answered) and undo paths', async () => {
+    const h = makeAtLimitTools(false, {
+      agentOrder: [],
+      general: { ...DEFAULT_SETTINGS.general, autoSwitchAccountOnLimit: true },
+    })
+
+    // Approval path: legacy swap -> wait records wait; undo forwards ctx and seeds codex~2.
+    await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.at-limit:codex', value: 'wait' }],
+    })
+    expect(h.file().atLimit.codex).toEqual({ mode: 'wait', to: [] })
+    await h.tools.undo(h.recorded)
+    expect(h.file().atLimit.codex).toEqual({ mode: 'swap', to: [{ agent: 'codex~2' }] })
+
+    // Approval path: wait with empty steps -> swap forwards ctx and seeds codex~2 instead of [].
+    h.setFile(mergeSettings(h.file(), { atLimit: { codex: { mode: 'wait', to: [] } } }))
+    await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.at-limit:codex', value: 'swap' }],
+    })
+    expect(h.file().atLimit.codex).toEqual({ mode: 'swap', to: [{ agent: 'codex~2' }] })
+  })
+})
