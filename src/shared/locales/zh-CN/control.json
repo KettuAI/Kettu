@@ -8,13 +8,13 @@
       "sign_in": "{{agent}} 请你登录 <b>{{target}}</b>",
       "code": "{{agent}} 请你输入 <b>{{target}}</b> 的验证码",
       "check": "{{agent}} 请你通过 <b>{{target}}</b> 的验证",
-      "other": "{{agent}} 请你在 <b>{{target}}</b> 上做一步"
+      "other": "{{agent}} 请求你在 <b>{{target}}</b> 上手动操作"
     },
     "asksHere": {
       "sign_in": "{{agent}} 请你<b>登录</b>",
       "code": "{{agent}} 请你<b>输入验证码</b>",
       "check": "{{agent}} 请你<b>通过验证</b>",
-      "other": "{{agent}} 请你<b>做一步</b>"
+      "other": "{{agent}} 请求<b>手动操作</b>"
     },
     "computer": {
       "agent": "{{agent}} 正在使用 <b>{{target}}</b>",
@@ -89,10 +89,10 @@
   },
   "note": {
     "handedBack": {
-      "browser": "你用了浏览器 <b>{{duration}}</b>，然后交还",
-      "device": "你用了设备 <b>{{duration}}</b>，然后交还",
-      "terminal": "你用了终端 <b>{{duration}}</b>，然后交还",
-      "computer": "你用了电脑 <b>{{duration}}</b>，然后交还"
+      "browser": "已接管浏览器 <b>{{duration}}</b>，现已交还",
+      "device": "已接管设备 <b>{{duration}}</b>，现已交还",
+      "terminal": "已接管终端 <b>{{duration}}</b>，现已交还",
+      "computer": "已接管电脑 <b>{{duration}}</b>，现已交还"
     },
     "paused": {
       "computer": "你点了 <b>{{app}}</b>，{{agent}} 暂停了"
@@ -113,14 +113,14 @@
       "app": "正在使用 {{target}}"
     },
     "you": {
-      "tab": "等你交还标签",
-      "app": "等你交还 {{target}}"
+      "tab": "等待交还标签页",
+      "app": "等待交还 {{target}}"
     },
     "asks": {
-      "sign_in": "等你登录",
-      "code": "等你输入验证码",
-      "check": "等你通过验证",
-      "other": "等你做完这一步"
+      "sign_in": "等待登录",
+      "code": "等待输入验证码",
+      "check": "等待完成验证",
+      "other": "等待手动完成此步骤"
     }
   },
   "card": {
@@ -129,7 +129,7 @@
       "sign_in": "登录",
       "code": "输入验证码",
       "check": "通过验证",
-      "other": "做一步"
+      "other": "手动操作"
     },
     "where": {
       "browser": "在会话旁边的浏览器里"

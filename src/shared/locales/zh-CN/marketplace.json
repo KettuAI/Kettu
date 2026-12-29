@@ -352,7 +352,7 @@
       },
       "tools": {
         "name": "给智能体工具",
-        "description": "往 Kettu 的工具服务里加工具。智能体调用前会像用其他工具一样先问你。"
+        "description": "向 Kettu 的工具服务添加工具。与其他工具一样，智能体调用前需请求确认。"
       },
       "promptAttach": {
         "name": "给消息附内容",
@@ -360,27 +360,27 @@
       },
       "requestsCheck": {
         "name": "预检授权请求",
-        "description": "先看一遍智能体的授权请求和要用的工具，可以拦下或交给你，不能批准。"
+        "description": "可预先检查智能体的授权请求和相关工具，并拒绝请求或转交用户处理，无权批准。"
       },
       "sessionsContent": {
         "name": "读取对话",
-        "description": "读取你的会话里说过的所有内容，以及智能体正在写和正在运行的内容。"
+        "description": "读取全部会话内容，包括智能体正在生成的内容和正在执行的操作。"
       },
       "requestsAnswer": {
         "name": "转达回答",
-        "description": "收到智能体要运行的命令，并转达你在别处（比如聊天应用里）对它们的回答，只能允许一次或拒绝，不能总是允许。"
+        "description": "接收智能体请求运行的命令，并转达你在聊天应用等外部渠道的审批结果。仅支持允许一次或拒绝，不支持始终允许。"
       },
       "sessionsStart": {
         "name": "开会话、发消息",
-        "description": "开会话并给它们发消息。权限不会比你自己的新会话更宽，除非你在插件主页放宽。"
+        "description": "创建会话并发送消息。默认权限不超过你新建会话时的权限，可在插件主页放宽。"
       },
       "botsBridge": {
         "name": "能代表你给 Bot 下指令",
-        "description": "把聊天软件里的消息交给你的 Bot，再把回答发回去。哪些话算你说的，由这个插件认。要你批准的事只在 Kettu 里批。"
+        "description": "在聊天应用和 Bot 之间转发消息及回复。插件负责识别本人消息。审批只能在 Kettu 中完成。"
       },
       "networkCustom": {
         "name": "访问自定义或内网地址",
-        "description": "仅允许连接到你在该插件 URL 设置中亲手填写的服务地址（含自定义端口或内网服务）。"
+        "description": "仅可连接在插件 URL 设置中手动填写的服务地址，包括自定义端口或内网服务。"
       },
       "kettuConnector": {
         "name": "接入 Kettu Cloud Connector",
@@ -408,7 +408,7 @@
       },
       "usageRead": {
         "name": "读取用量和额度",
-        "description": "查看智能体用了多少 Token、估算费用（按模型和项目），以及各个订阅还剩多少额度。不含对话、邮箱和凭证。"
+        "description": "查看智能体的 Token 用量、按模型和项目估算的费用及各订阅的剩余额度。不含对话、邮箱和凭证。"
       },
       "projectsAdd": {
         "name": "请求添加项目",
@@ -416,19 +416,19 @@
       },
       "sessionsControl": {
         "name": "控制任何会话",
-        "description": "给你的任何会话发消息，停止、归档、改名、另开分支会话，换智能体、模型和权限模式，但不会比你在插件主页允许的更宽。它发的消息会写明来自这个插件。"
+        "description": "可向任意会话发送消息、停止、归档、重命名或创建分支会话，也可切换智能体、模型和权限模式。权限受插件主页中的授权范围限制。消息将标注插件来源。"
       },
       "promptRewrite": {
         "name": "改写要发出的消息",
-        "description": "改写或拦下你要发出的消息。消息上看得到改了什么，也能换回你写的原文。"
+        "description": "修改或拦截待发送的消息。可查看改动并恢复原文。"
       },
       "routingChoose": {
         "name": "选择账号",
-        "description": "决定一条消息由哪个账号回答，只在你允许互相接替、用同一模型的账号里选。你自己选过的优先。"
+        "description": "为消息选择回复账号，仅限允许互相接替且使用相同模型的账号。手动选择优先。"
       },
       "requestsDecide": {
-        "name": "按规则替你批准",
-        "description": "按你在插件里定的规则批准或拒绝智能体的请求。你在插件主页打开后才生效，每次都写明是它批的。"
+        "name": "按规则自动批准",
+        "description": "按插件中设置的规则批准或拒绝智能体请求。在插件主页启用后生效，每次处理都会标明插件来源。"
       },
       "filesRead": {
         "name": "读取项目文件",
@@ -440,15 +440,15 @@
       },
       "filesAnywhere": {
         "name": "这台电脑上的任何文件",
-        "description": "项目之外的文件也能碰，只要你的账号能打开。Kettu 自己的数据和保存密钥、登录信息的地方除外。"
+        "description": "可访问当前账号有权打开的项目外文件，但不包括 Kettu 自身数据和存储密钥或登录信息的位置。"
       },
       "processRun": {
         "name": "运行程序",
-        "description": "在这台电脑上运行任何程序和命令。你能做的它都能做，包括读取存着登录信息的文件；Kettu 只看得到它启动了什么。"
+        "description": "以当前用户的全部权限在本机运行任意程序和命令，包括读取存有登录信息的文件。Kettu 仅能查看启动了哪些程序或命令。"
       },
       "native": {
         "name": "带自己的程序",
-        "description": "在这台电脑上以你的身份运行它自己的程序。你能做的它都能做，包括读取存着登录信息的文件；这里的权限管不住它，Kettu 也看不到它做了什么。"
+        "description": "以当前用户的全部权限在本机运行插件自带的程序，包括读取存有登录信息的文件。此处的权限设置无法限制该程序，Kettu 也无法查看其操作。"
       },
       "terminal": {
         "name": "使用终端",
@@ -464,15 +464,15 @@
       },
       "systemNotify": {
         "name": "发送通知",
-        "description": "以它的名字显示系统通知。"
+        "description": "以插件名称显示系统通知。"
       },
       "systemOpen": {
         "name": "打开链接和文件",
-        "description": "你点了它的内容之后，在浏览器里打开网页，或用常用的应用打开文件。"
+        "description": "点击插件内容后，在浏览器中打开网页，或使用常用应用打开文件。"
       },
       "systemClipboard": {
         "name": "使用剪贴板",
-        "description": "读取你复制的内容，也能往剪贴板里放东西。"
+        "description": "读取和写入剪贴板内容。"
       },
       "systemShortcuts": {
         "name": "全局快捷键",
@@ -484,19 +484,19 @@
       },
       "networkAny": {
         "name": "连接任何网站",
-        "description": "连接互联网上的任何地址，不限于它列出的。"
+        "description": "可连接任意互联网地址，不限于插件列出的地址。"
       },
       "networkListen": {
         "name": "接收请求",
-        "description": "在这台电脑上开一个地址，别的程序可以向它发请求。你在插件主页允许后，局域网才能访问。"
+        "description": "在本机监听地址以接收其他程序的请求。局域网访问需先在插件主页授权。"
       },
       "modelsAsk": {
         "name": "调用模型",
-        "description": "用你的额度向模型提问，用了多少在用量页看得到。"
+        "description": "使用你的额度调用模型，可在用量页查看消耗。"
       },
       "providersRegister": {
         "name": "添加模型服务商",
-        "description": "添加和修改智能体能用的模型服务商。你选用之后，智能体发出的内容会交给它。"
+        "description": "添加和修改智能体可用的模型服务商。选用后，智能体发出的内容将传给对应服务商。"
       },
       "agentsRegister": {
         "name": "添加智能体",
@@ -504,7 +504,7 @@
       },
       "extensionsRegister": {
         "name": "添加扩展",
-        "description": "添加技能、斜杠命令和 MCP 服务器（可以运行程序），安装或开关其他扩展。它添加的随它一起移除。"
+        "description": "添加技能、斜杠命令和 MCP 服务器（可运行程序），安装、启用或停用其他扩展。移除插件时会同时移除该插件添加的内容。"
       },
       "pluginsCall": {
         "name": "调用其他插件",
@@ -528,11 +528,11 @@
       },
       "automation": {
         "name": "自动执行任务",
-        "description": "创建、修改和运行定时任务、工作流和任务，权限不会比你在插件主页允许的更宽。"
+        "description": "创建、修改和运行定时任务、工作流及任务。权限受插件主页中的授权范围限制。"
       },
       "botsManage": {
         "name": "管理 Bot",
-        "description": "创建、修改你的 Bot，给它们派活，读取它们的工作。权限不会比你在插件主页允许的更宽。"
+        "description": "创建、修改 Bot，分配任务并查看执行情况。权限受插件主页中的授权范围限制。"
       },
       "settingsWrite": {
         "name": "修改 Kettu 的设置",
@@ -626,7 +626,7 @@
       "botChannelsNote": "在 Bot 设置中将该频道接入你的 Bot",
       "viewsNote": "由 Kettu 绘制，插件只提供数据",
       "tools_other": "{{count}} 个给智能体的工具",
-      "toolsNote": "智能体调用前会像用其他工具一样先问你",
+      "toolsNote": "与其他工具一样，智能体调用前需请求确认",
       "mentions_other": "{{count}} 个 @ 来源",
       "mentionsNote": "在输入框里输入 @ 时搜索",
       "links_other": "{{count}} 种链接",
@@ -763,7 +763,7 @@
       "runsNote": "在它自己的隔离沙盒里，只能用到下面的权限允许的东西。",
       "stopsTools": "在工具运行前拦下它，只对 {{agents}} 有效",
       "stopsToolsNote": "其他智能体用工具前不会等 Kettu，只有请求授权时它才拦得住。",
-      "listedNote": "安装前会列出它要的权限，要求更多权限的更新会等你决定。",
+      "listedNote": "安装前会列出所需权限。更新如需新增权限，须先获得批准。",
       "none": "不运行代码",
       "noneNote": "它只添加自己的内容，自己不会运行任何东西。"
     },
@@ -777,7 +777,7 @@
       "unknown": "会让智能体做什么，Kettu 看不出来"
     },
     "note": {
-      "script": "脚本不能读取你的文件、运行命令，也不能访问列出之外的网站。要求更多权限的更新会等你决定。",
+      "script": "脚本无法读取文件、运行命令或访问列表以外的网站。更新如需新增权限，须先获得批准。",
       "noScript": "它添加上面的内容，不运行任何代码。",
       "hooksTitle": "钩子",
       "hooks": "它的钩子是为其他工具写的，Kettu 不会运行。",
@@ -915,7 +915,7 @@
       },
       "approves": {
         "name": "按它的规则替我批准",
-        "description": "它的规则可以直接批准智能体的一次请求，不再问你。有任何拒绝时以拒绝为准，每次批准都会写在会话里。"
+        "description": "插件规则可自动批准智能体的单次请求。拒绝规则优先，每次批准均在会话中记录。"
       }
     },
     "where": {
@@ -1030,14 +1030,14 @@
         "read": "插件可以读取这个文件夹里的内容。",
         "write": "插件可以更改这个文件夹里的内容。",
         "nothing": "插件打不开主文件夹、整个磁盘或网络路径，请选择别的文件夹。",
-        "unchosen": "由你亲自选择后，插件才能打开这个文件夹。"
+        "unchosen": "手动选择文件夹后，插件才能将其打开。"
       },
       "file": {
         "both": "插件可以读取和更改这个文件。",
         "read": "插件可以读取这个文件。",
         "write": "插件可以更改这个文件。",
         "nothing": "插件打不开网络路径上的文件，请选择别的文件。",
-        "unchosen": "由你亲自选择后，插件才能打开这个文件。"
+        "unchosen": "手动选择文件后，插件才能将其打开。"
       }
     },
     "background": {
@@ -1152,14 +1152,14 @@
     "disconnect": "断开连接"
   },
   "workflow": {
-    "intro": "工作流是一张流程图，让几个智能体合作完成一件事。每一步由谁来做，在它开始时由交棒给它的智能体选，除非你固定了一个。能用的工作流会出现在新建会话里，智能体也能在对话中建议使用它。",
+    "intro": "工作流以流程图编排多个智能体协作的步骤。未指定智能体时，由上一步的智能体在当前步骤开始时选择执行者。可在新建会话时选择工作流，智能体也可在对话中推荐工作流。",
     "by": {
       "github": "{{owner}} · 社区",
       "you": "由你编写",
       "community": "{{handle}} · 社区"
     },
     "state": {
-      "pending": "等你批准",
+      "pending": "待批准",
       "changed": "已改动",
       "problems": "有问题",
       "unreadable": "无法读取"
@@ -1170,7 +1170,7 @@
       "yours": "你的",
       "community": "社区"
     },
-    "yoursEmpty": "还没有。新建一个工作流，或在任意会话里让智能体帮你写一个。",
+    "yoursEmpty": "暂无工作流。可自行新建，也可在任意会话中让智能体创建。",
     "editButton": "编排",
     "editCopyButton": "复制并编排",
     "create": {
@@ -1193,7 +1193,7 @@
     "update": {
       "check": "检查更新",
       "checking": "正在检查…",
-      "changed": "{{name}} 有新版本等你批准，批准前照常用已批准的那一版",
+      "changed": "{{name}} 有新版本待批准，批准前继续使用已获批的版本",
       "edited": "你改过「{{name}}」，上游也有新版本。到它的页面选择用哪一版。",
       "kept": "「{{name}}」保留着你的版本，上游没有更新的版本",
       "same": "{{name}} 已是最新",
@@ -1217,7 +1217,7 @@
       "githubText": "从 GitHub 上的 {{repo}} 添加。",
       "fileText": "从 {{file}} 添加。",
       "userText": "放进这台电脑工作流文件夹的一个文件。",
-      "check": "看看每一步做什么、要用的工具、在哪里等你，然后决定。你批准的是这个版本；以后的任何改动都要再批准。",
+      "check": "请检查各步骤的操作、所用工具和人工确认环节。批准仅对当前版本有效，后续任何更改均需重新批准。",
       "approve": "批准",
       "delete": "删除",
       "fileNote": "你要批准的版本",
@@ -1279,13 +1279,13 @@
       "title": "步骤",
       "autoAgents": "Auto 能选的智能体",
       "step": "步骤",
-      "forPicker": "给选人的提示",
+      "forPicker": "选择智能体的提示",
       "who": "谁来做",
       "more": "更多",
       "less": "收起",
       "outcomes": "结果",
       "upTo_other": "最多 {{count}} 次",
-      "yourStep": "你的步骤：Kettu 会问你，等你回答",
+      "yourStep": "人工步骤：Kettu 提问后暂停，等待回答",
       "first": "第一步：你开始时选的智能体",
       "reviews": "审查 {{steps}}；不能是同一个智能体加同一个模型",
       "hint": "“{{hint}}”",
@@ -1304,7 +1304,7 @@
       "title": "它让智能体",
       "titlePending": "批准之后，它让智能体",
       "work": "在需求的文件夹里修改文件、运行命令",
-      "wait": "停下来等你",
+      "wait": "暂停并等待处理",
       "missingBadge": "未安装"
     },
     "side": {
@@ -1316,9 +1316,9 @@
     "diagram": {
       "label": "{{name}} 的流程",
       "agentStep": "智能体做",
-      "yourStep": "你来做",
+      "yourStep": "人工执行",
       "legendAgent": "由智能体做，步骤开始时才选",
-      "legendYou": "等你",
+      "legendYou": "待处理",
       "legendBack": "可以退回"
     },
     "preview": {
@@ -1332,9 +1332,9 @@
     "toggleFailed": "无法切换工作流状态：{{error}}",
     "version": {
       "approveNew": "批准新版本",
-      "waiting": "新版本等你批准",
-      "title": "新版本等你批准",
-      "titleNamed": "{{version}} 等你批准",
+      "waiting": "新版本待批准",
+      "title": "新版本待批准",
+      "titleNamed": "{{version}} 待批准",
       "text": "对比两张流程图，看过再批准。批准前，新需求照常用你批准过的那一版。",
       "textNamed": "对比两张流程图，看过再批准。批准前，新需求照常用你批准过的 {{version}}。",
       "inUse": "在用的版本",
@@ -1618,10 +1618,10 @@
     },
     "new": "新",
     "whileSignedIn": "登录 Kettu 时提供",
-    "waits": "等你确认",
+    "waits": "待确认",
     "more": "+ 其他 {{count}} 个",
     "marketTools": {
-      "marketplace_check": "读一个文件夹，认出它是什么，跑一遍发布时的检查。不上传。",
+      "marketplace_check": "识别文件夹内容并执行发布前检查，不上传文件。",
       "marketplace_convert": "把 Claude Code 或 Codex 的插件转换成 Kettu 插件，写到它旁边的新文件夹里，原来的不会改动。",
       "marketplace_publish": "把一个文件夹发布成新的一项，或者你已有一项的新版本。",
       "marketplace_mine": "列出你发布的：版本、谁能看到、安装数和问题。",
@@ -1970,7 +1970,7 @@
         "cancelled": "已取消"
       },
       "why": {
-        "tool-error": "工具报告了错误，它说了什么在会话里。",
+        "tool-error": "工具报错，请在会话中查看错误详情。",
         "error": "调用失败了。",
         "refused": "Kettu 拒绝了这次调用。",
         "cancelled": "智能体取消了这次调用。"
@@ -2377,8 +2377,8 @@
       "updateAlertsDesc": "Kettu 新版本就绪或需要手动更新时短暂展开提醒。",
       "quotaAlerts": "套餐额度预警",
       "quotaAlertsDesc": "套餐窗口达到 90%、用尽或重置时短暂展开提醒。",
-      "stuckThreshold": "工具卡住阈值",
-      "stuckThresholdDesc": "工具调用长时间无输出时在灵动岛上标出卡住状态。",
+      "stuckThreshold": "工具无输出时长阈值",
+      "stuckThresholdDesc": "工具调用超过指定时间无输出时，在灵动岛显示“暂无进展”。",
       "stuckMinutes": "{{minutes}} 分钟"
     },
     "side": {
@@ -2511,7 +2511,7 @@
       "waitingFor": "等待填写 {{what}}",
       "toolsChanged_other": "{{count}} 个工具发生变更",
       "toolsChangedNote": "审阅确认后，智能体才能使用变更后的工具",
-      "waitingReview": "等待你的审阅",
+      "waitingReview": "待审阅",
       "needsSetup": "需要配置",
       "stopped": "已停止",
       "updateNeedsReview": "更新需要审阅",
@@ -3052,7 +3052,7 @@
       "deferredToast": "「{{name}}」将在当前会话断开后自动更新。"
     },
     "workflowReview": {
-      "attentionNote": "{{version}} 等你对比流程后批准。"
+      "attentionNote": "请对比流程后批准 {{version}}。"
     }
   },
   "multiHost": {
@@ -3359,23 +3359,23 @@
       "plugins": "插件工具"
     },
     "groupDescriptions": {
-      "sessions": "把活分给别的会话和智能体一起做",
-      "artifacts": "把结果做成网页、文档、幻灯片或表格给你看",
+      "sessions": "将任务分派给其他会话和智能体协作完成",
+      "artifacts": "将结果生成为网页、文档、幻灯片或表格",
       "browser": "打开网页看效果，也能点击和截图",
       "terminal": "在终端里跑命令，过程你都看得到",
       "routines": "到点自动开工，比如每天早上出一份简报",
-      "bots": "把活交给你的 Bot，也能帮你新建一个",
+      "bots": "向 Bot 分配任务或新建 Bot",
       "devices": "在手机或模拟器上跑你的应用，看效果对不对",
       "marketplace": "你要什么，去市场里找来装上，登录后可用",
       "memory": "你说过的事记下来，换个会话也还记得",
-      "workflows": "步骤多的活，一步一步做完",
+      "workflows": "分步执行复杂任务",
       "genui": "在对话里直接放能点能填的卡片",
-      "plan": "把活列成几步，做到哪了一眼看清",
-      "mcp": "查看 MCP 服务器，帮你开关",
-      "settings": "帮你找设置、改设置，你开口才会动",
-      "computer": "帮你操作这台电脑上的应用，你开口才会动",
+      "plan": "分步列出任务并显示进度",
+      "mcp": "查看、启用或停用 MCP 服务器",
+      "settings": "查找和修改设置，仅按明确指令操作",
+      "computer": "仅按明确指令操作本机应用",
       "ssh": "在你存好的服务器上跑命令、看文件",
-      "reports": "出了问题，帮你写好反馈，由你来发",
+      "reports": "生成问题反馈草稿，由你提交",
       "plugins": "你装的插件带来的能力"
     },
     "presetLines": {
@@ -3507,7 +3507,7 @@
         "skills": "技能",
         "workflows": "工作流"
       },
-      "needsReview": "{{name}} 在 {{computer}} 上等你查看"
+      "needsReview": "{{name}}（{{computer}}）待查看"
     },
     "needs": {
       "couldntInstall": "无法安装",
@@ -3618,9 +3618,9 @@
     "previewStates": "预览状态表情",
     "states": {
       "idle": "空闲",
-      "working": "干活中",
-      "needs": "等你",
-      "needsShort": "等你",
+      "working": "运行中",
+      "needs": "待处理",
+      "needsShort": "待处理",
       "paused": "暂停",
       "done": "完成"
     },
@@ -3692,8 +3692,8 @@
     "moreComputers_other": "还有 {{count}} 台电脑",
     "emptyTitle": "都处理完了",
     "emptyHostTitle": "{{host}} 上都处理完了",
-    "emptyBodyMany": "{{count}} 台电脑上没有等你的事。有新的会出现在这里；让智能体用不了的，屏幕下方还会提醒你一次。",
-    "emptyBodyOne": "没有等你的事。有新的会出现在这里；让智能体用不了的，屏幕下方还会提醒你一次。",
+    "emptyBodyMany": "{{count}} 台电脑均无待处理事项。新事项会显示在此处。影响智能体使用的问题还会在屏幕底部提醒一次。",
+    "emptyBodyOne": "暂无待处理事项。新事项会显示在此处。影响智能体使用的问题还会在屏幕底部提醒一次。",
     "mode": {
       "byThing": "按事情",
       "byComputer": "按电脑"
@@ -3707,7 +3707,7 @@
     },
     "group": {
       "blocking": "智能体现在用不了",
-      "waiting": "等你决定"
+      "waiting": "待决定"
     },
     "action": {
       "signInEach": "逐台登录",
@@ -3729,7 +3729,7 @@
     },
     "hover": {
       "blocking_other": "{{count}} 件让智能体用不了：",
-      "waiting_other": "{{count}} 件等你决定：",
+      "waiting_other": "{{count}} 项待决定：",
       "more": "等 {{count}} 件",
       "clickToSeeAll": "点开看全部"
     },
@@ -3795,7 +3795,7 @@
       "fromCommunity": "技能 · 来自社区：{{source}}",
       "fromCatalog": "技能 · 来自 {{source}}",
       "fromFolder": "技能 · 来自这台电脑上的文件夹",
-      "toolsTitle": "它用这些工具时不会再问你",
+      "toolsTitle": "使用这些工具无需再次确认",
       "noTools": "它只是说明，不会自己运行任何工具",
       "unchecked": "来自 {{where}}，Kettu 没有检查过它。",
       "where": {
@@ -3818,7 +3818,7 @@
       "screenRecording": "屏幕录制",
       "screenRecordingNote": "把画面传给你的手机。",
       "accessibility": "辅助功能",
-      "accessibilityNote": "替你移动鼠标和打字。",
+      "accessibilityNote": "移动鼠标和输入文字。",
       "foot": "原生插件不在沙盒里运行。卸载会一并删掉授权记录。"
     },
     "queue": {
@@ -4017,14 +4017,14 @@
     "revokedText": "已经发布的版本照常在架，只是不再从仓库出新版本。",
     "upToDate": "{{name}} 已经是分支上最新的 commit",
     "update": "从 GitHub 更新",
-    "waiting": "等你发布",
+    "waiting": "待发布",
     "fromRelease": "新 release",
     "fromBranch": "从 GitHub 更新",
     "dismiss": "不发这个",
     "privateDraft": "这台电脑还读不到私有仓库",
     "privateRepository": "私有仓库",
     "follows": {
-      "release": "跟着 release：每发一个，这里就等你发布一个新版本",
+      "release": "跟踪 release：每次发布 release 后，需手动发布对应的新版本",
       "branch": "跟着分支：要出新版本时点「从 GitHub 更新」"
     },
     "access": {
@@ -4051,7 +4051,7 @@
     "adviceKeys": "卸载它，再更换你给过它的：{{keys}}。",
     "adviceAndKeys": "{{advice}}你给过它：{{keys}}。",
     "leftover": "它启动过的程序可能躲过了 Kettu。请重启电脑，并检查开机启动项。",
-    "seeActivity": "看它做过什么",
+    "seeActivity": "查看操作记录",
     "view": "查看原因",
     "turnOn": "仍然打开",
     "installAnyway": "仍然安装",
@@ -4172,7 +4172,7 @@
     "kindLine": {
       "mcp": "连上你在用的服务，智能体就能直接读写里面的内容。",
       "skills": "教智能体一种做法，用得上的时候它自己会用。",
-      "workflow": "把一件事拆成几步按顺序做，关键的地方停下来等你。",
+      "workflow": "按步骤依次执行任务，在关键步骤暂停以供确认。",
       "plugins": "给 Kettu 加新功能，比如在 Telegram 里回你消息。",
       "themes": "换一套主题，或者给 Bot 换个头像。",
       "cards": "智能体在回复里能画的东西，用得上时它自己会画。"
@@ -4227,7 +4227,7 @@
       "installing": "正在安装",
       "updating": "正在更新",
       "expired": "登录过期了",
-      "stopped": "出错停下了",
+      "stopped": "因错误中止",
       "notConnected": "未连接",
       "updateReady": "{{version}} 可以更新",
       "newPermission": "要多一项权限",
@@ -4273,9 +4273,9 @@
     },
     "steps": {
       "alone_other": "{{value}} 步，全程自己跑",
-      "waitsOnce_other": "{{value}} 步，等你确认一次",
-      "waitsTwice_other": "{{value}} 步，等你确认两次",
-      "waitsMany_other": "{{value}} 步，等你确认 {{times}} 次"
+      "waitsOnce_other": "{{value}} 步，需确认一次",
+      "waitsTwice_other": "{{value}} 步，需确认两次",
+      "waitsMany_other": "{{value}} 步，需确认 {{times}} 次"
     },
     "mcp": {
       "registry": "没找到？搜索 MCP Registry 里的全部服务器。",
@@ -4381,19 +4381,19 @@
       "tabVersions": "更新记录",
       "token": "Bot token",
       "tokenPlaceholder": "粘贴 @BotFather 给你的 token",
-      "stoppedLine": "{{when}} 停的。重新启动一般就好；老是这样就告诉作者。",
-      "runningAgain": "{{name}} 又跑起来了",
+      "stoppedLine": "已于 {{when}} 停止。请尝试重启，若反复出现此问题，请联系作者。",
+      "runningAgain": "{{name}} 已恢复运行",
       "nBots_other": "{{value}} 个 Bot",
       "nTools_other": "{{value}} 个工具",
       "today": "今天 {{time}}",
-      "stoppedOften": "一分钟内崩了三次。重新启动一般就好；老是这样就告诉作者。",
+      "stoppedOften": "一分钟内崩溃三次。请尝试重启，若反复崩溃，请联系作者。",
       "goneTitle": "它不在这里了",
       "goneLine": "可能已经卸载了。",
       "chat": {
         "ask": "把 v2.4 的发布说明写完，写好发我链接",
         "start": "好的，正在写。",
         "look": "写好了，先看一眼：release-notes-2.4",
-        "yes": "可以，发吧"
+        "yes": "确认发送"
       },
       "projectsTitle": "{{name}} 给哪些项目用",
       "projectsLine": "新会话按这个来，开着的会话保持原样。",
@@ -4412,9 +4412,9 @@
     },
     "face": {
       "idle": "空闲",
-      "working": "在干活",
-      "needs": "等你",
-      "done": "做完了",
+      "working": "执行中",
+      "needs": "待处理",
+      "done": "已完成",
       "paused": "暂停"
     },
     "next": {
@@ -4435,15 +4435,15 @@
       "tokenLine": "存在钥匙串里。",
       "channel": "给 Bot 加上 {{name}} 渠道",
       "channelLine": "每个聊天由你选哪个 Bot 回复。",
-      "notices": "读取等你处理和已完成的事",
+      "notices": "读取待处理和已完成的事项",
       "noticesLine": "不读会话内容。",
       "page": "在侧边栏加一页",
       "pageLine": "可以在「设置 › 布局」里隐藏。",
       "pick": "新建需求时选它",
       "pickLine": "每一步可以用不同的智能体。",
-      "waits": "到「{{what}}」会停下来等你",
+      "waits": "执行到「{{what}}」时暂停，等待处理",
       "waitsLine": "你同意之前，后面的步骤不会开始。",
-      "noWait": "从头到尾自己跑完",
+      "noWait": "自动执行全部步骤",
       "noWaitLine": "任何一步都能停下。",
       "newVersion": "新版本要你再批准一次",
       "newVersionLine": "在那之前照旧用你批准过的步骤。",
@@ -4543,7 +4543,7 @@
       "address": "它连接这个地址",
       "canDo": "它能做什么",
       "steps": "你批准的是这些步骤",
-      "stepsLine": "它会按这些步骤自己往下走，到等你的地方停下。",
+      "stepsLine": "工作流将依次执行各步骤，在需要人工处理时暂停。",
       "installed": "已安装 {{name}}",
       "approved": "已安装并批准「{{name}}」",
       "connected": "已连接 {{name}}",
@@ -4580,7 +4580,7 @@
       "signOutLine": "登录信息会清掉，所有智能体立刻用不了 {{name}}，开着的会话也一样。它还留在「已安装」里，之后点「连接」就能重新登录。",
       "command": "它的命令和设置",
       "filesCopyLine": "Kettu 保管的那一份，你自己的文件夹不动。",
-      "flowLine": "正在跑的需求按各自的副本继续。",
+      "flowLine": "运行中的需求将继续使用各自的副本。",
       "flowFiles": "它的文件，和你给每一步选的智能体",
       "nativeFiles": "它的程序（{{size}}）",
       "nativeLine": "它会马上停下。",
@@ -4692,7 +4692,7 @@
       "how": "当时在做什么，结果怎样",
       "howPlaceholder": "写得越具体，作者越容易找到原因",
       "why": "用在什么地方",
-      "whyPlaceholder": "方便作者判断要不要做",
+      "whyPlaceholder": "便于作者评估是否采纳",
       "along": "一起发过去",
       "always": "作者靠它判断是哪一版的问题",
       "to": "发给 {{name}}",
@@ -4794,7 +4794,7 @@
       "openDraft": "打开草稿",
       "newVersions": "新版本",
       "followReleases": "跟着 release",
-      "followReleasesLine": "每发一个 release，就等你发布一个新版本。",
+      "followReleasesLine": "每次发布 release 后，需手动发布对应的新版本。",
       "followBranch": "跟着分支",
       "followBranchLine": "有新提交不会自动出，点更新才备好。",
       "who": "谁能看到",
@@ -5047,7 +5047,7 @@
   },
   "cards": {
     "own": "自己做一张",
-    "ownText": "说说想显示什么，智能体帮你做出来。",
+    "ownText": "描述要显示的内容，由智能体生成。",
     "ownPrompt": "帮我做一张回复里用的卡片，用来显示",
     "empty": "这里还没有卡片",
     "emptyText": "别人发布的卡片会出现在这里。",

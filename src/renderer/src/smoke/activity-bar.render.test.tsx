@@ -295,7 +295,7 @@ describe('ActivityBar Sessions button', () => {
       await settle()
       expect(sessionsBtn.querySelector('.kettu-ab-badge')).toBeNull()
       expect(sessionsBtn.querySelector('.kettu-ab-dot')?.getAttribute('data-tone')).toBe('fox')
-      expect(sessionsBtn.getAttribute('aria-label')).toContain('显示会话列表 · 2 件等你处理')
+      expect(sessionsBtn.getAttribute('aria-label')).toContain('显示会话列表 · 2 项待处理')
 
       // Clear waiting, set error + running + unread -> error danger dot wins.
       act(() => {

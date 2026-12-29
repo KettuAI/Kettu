@@ -55,7 +55,7 @@
     "unauthorized": "登录已失效，重新登录后再提交。",
     "signedOut": "这台电脑没有登录 Kettu 账号。先为它登录，或者存到本地。",
     "network": "连不上 Kettu。检查一下网络，再提交一次。",
-    "failed": "报告没能提交。存到本地附进 issue 吧。"
+    "failed": "报告提交失败。可先保存到本地，再作为附件添加到 issue。"
   },
   "submitted": {
     "title": "报告已提交",

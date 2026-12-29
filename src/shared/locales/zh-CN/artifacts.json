@@ -57,7 +57,7 @@
       "too_large": "超出了一个产物的上限：每个文件 20 MiB，合计 64 MiB；CSV 文件最多 10,000 行、256 列、200,000 个非空单元格。",
       "too_many": "文件超过 256 个，超出了一个产物的上限。",
       "no_index": "文件夹里既没有 index.html（产物打开时的页面），也没有 canvas.json（画布文档）。",
-      "bad_canvas": "它的 canvas.json 不是 Kettu 读得懂的画布文档，或者写到了文件夹里没有的页面文件。",
+      "bad_canvas": "canvas.json 格式无效，或引用了文件夹中不存在的页面文件。",
       "bad_name": "里面有产物不能用的文件名：带有 : 或 ? 这类字符、以 _kettu 开头，或两个名字只差大小写。",
       "not_utf8": "其中的 HTML 不是 UTF-8 文本。",
       "unreadable": "无法读取。",
@@ -92,7 +92,7 @@
     "status": "状态",
     "statuses": {
       "updated": "有改动",
-      "reply": "等你回复",
+      "reply": "待回复",
       "published": "已发布"
     },
     "changedLine_other": "上次打开后有 {{count}} 个产物改过",
@@ -101,7 +101,7 @@
     "showAll": "看全部",
     "matchCount_other": "{{count}} 个产物里有 {{shown}} 个匹配“{{query}}”",
     "askLabel": "让智能体做一份",
-    "askHint": "选一种，开一个带着它的会话。智能体在任何会话里做出的东西，都会出现在这里。",
+    "askHint": "选择产物类型以新建会话。所有会话中生成的产物都会显示在这里。",
     "askKinds": {
       "document": {
         "name": "文档",
@@ -169,7 +169,7 @@
     "versionNew": "v{{version}} · 新版",
     "versions": "v{{from}} → v{{to}}",
     "unseen": "上次打开后有改动",
-    "replies_other": "{{count}} 条评论等你回复",
+    "replies_other": "{{count}} 条评论待回复",
     "slideOf": "第 {{number}} 张，共 {{count}} 张"
   },
   "menu": {
@@ -276,9 +276,9 @@
     "openInBrowser": "在浏览器中打开",
     "dismiss": "关闭",
     "stoppedTitle": "页面已停止",
-    "stoppedDescription": "它崩溃了，或内存用完了。",
+    "stoppedDescription": "可能已崩溃或内存不足。",
     "errorTitle": "无法打开此产物",
-    "missingTitle": "这个版本的文件不见了",
+    "missingTitle": "找不到此版本的文件",
     "reportProblem": "报告问题",
     "retry": "重试",
     "more": "更多",
@@ -403,7 +403,7 @@
           "edit": "直接在单元格和公式里输入，设格式、排序，每次停顿都会存成一个版本。"
         },
         "diagram": {
-          "view": "浏览这张图；点一个步骤，看它从哪来、往哪去。",
+          "view": "点按步骤可查看上游和下游节点。",
           "comment": "点一个步骤，或拖出一片区域选中几个，来钉评论。",
           "edit": "添加、移动和连起步骤，停下来就存成新版本。"
         },
@@ -569,7 +569,7 @@
       "cannotDeleteWriting": "{{agent}} 正在写「{{name}}」",
       "cannotDeleteWritingMany": "{{agent}} 正在写选中的 {{count}} 个画框",
       "cannotDeleteWritingHint": "现在可以挪动它，等这轮写完后再删。",
-      "cannotDeleteWritingGeneric": "智能体正在写这个画框，现在可以挪动它，等这轮写完后再删。"
+      "cannotDeleteWritingGeneric": "智能体正在编辑此画框。当前可移动，待本轮结束后可删除。"
     },
     "props": {
       "title": "属性",
@@ -597,7 +597,7 @@
   },
   "unsaved": {
     "failed": "已停下：最新的改动没能保存。",
-    "no_answer": "已停下：一个打开的查看器里有没保存的改动，但它没有回应。",
+    "no_answer": "已停止。一个查看器存在未保存的更改且未响应。",
     "unknown": "已停下：最新的改动可能还没保存。",
     "olderHost": "它所在的电脑用的是旧版 Kettu，其他窗口里没保存的改动可能不在里面。"
   },
@@ -705,7 +705,7 @@
     },
     "publishedMeta": "v{{version}} · {{ago}}",
     "openInBrowser": "在浏览器中打开",
-    "copyFailed": "这里不允许写剪贴板，没有复制。",
+    "copyFailed": "无权写入剪贴板，复制失败。",
     "openShared": "分享：{{access}}",
     "changing": "正在改为{{to}}，确认前仍是{{from}}。",
     "changingUnsure": "正在改为{{to}}，确认前可能是{{from}}。",
@@ -866,7 +866,7 @@
     "savedEarlier": "已保存“{{text}}”，你继续编辑的内容保留在这里。",
     "threadLabel": "评论 {{n}}",
     "close": "关闭",
-    "goneText": "这条评论钉住的元素在最新版本里已经不在了。",
+    "goneText": "此评论关联的元素已从最新版本中移除。",
     "repin": "重新钉",
     "repinHint": "点一下这条评论该钉的地方。",
     "repinFailed": "没能重新钉这条评论。{{error}}",
@@ -874,7 +874,7 @@
     "state": {
       "notSent": "没发",
       "sent": "已发",
-      "waiting": "等着",
+      "waiting": "等待中",
       "changing": "在改",
       "needsReply": "要你回答",
       "changed": "改好了",
@@ -883,8 +883,8 @@
       "resolvedIn": "在 v{{version}} 解决"
     },
     "group": {
-      "asks": "等你回答",
-      "changed": "改好了，等你看",
+      "asks": "待回答",
+      "changed": "已修改，待查看",
       "working": "{{agent}} 在改",
       "draft": "还没发",
       "resolvedIn": "v{{version}} 里解决的",
@@ -910,7 +910,7 @@
     "reviewVersionDone": "v{{version}} 改完了",
     "reviewDone": "这一批改完了",
     "reviewChangedCount_other": "{{count}} 条改好",
-    "reviewAsksCount_other": "{{count}} 条等你回答",
+    "reviewAsksCount_other": "{{count}} 条待回答",
     "reviewSep": "，",
     "reviewAllDone": "这一轮都看完了",
     "reviewDoneWithDrafts_other": "看完了，{{count}} 条要再改一次",
@@ -926,7 +926,7 @@
     "chosenOf": "选了 {{chosen}} 条，共 {{total}} 条",
     "batchCount_other": "{{count}} 条",
     "deselectAll": "都不选",
-    "batchNotePlaceholder": "整体再说一句，可以不写",
+    "batchNotePlaceholder": "整体意见（可选）",
     "batchNoteLabel": "整体说明",
     "batchWorkingOn": "{{agent}} 在改 {{current}} / {{total}}",
     "batchWorkingProgress": "{{agent}} · 已改 {{done}} / {{total}}",
@@ -1095,7 +1095,7 @@
       "away": "离开了",
       "follow": "跟随 {{agent}}",
       "stopFollow": "停止跟随 {{agent}}",
-      "following": "正在跟随 {{agent}}：镜头跟着它走，别的指针淡下去",
+      "following": "正在跟随 {{agent}}：视图随指针移动，其他指针淡出",
       "openSession": "打开会话",
       "stop": "停止跟随"
     },
@@ -1383,7 +1383,7 @@
     },
     "offline": "离线 · {{time}}前在线",
     "offlineNever": "离线",
-    "waitsForHost": "{{host}} 不在线，等它上线后才能打开它的产物。",
+    "waitsForHost": "{{host}} 已离线，重新上线后才能打开该主机的产物。",
     "loading": "正在读取产物…",
     "noMatch": "没有匹配“{{query}}”的产物",
     "empty": {
@@ -1454,7 +1454,7 @@
     "dontAsk": "这个文件不再询问",
     "replace": "存回",
     "changedTitle": "存回「{{file}}」？",
-    "changedDescription": "Kettu 打开它或上次存回之后，它又被改过。用版本 {{version}} 替换会丢掉那些修改。",
+    "changedDescription": "文件自上次打开或保存后已更改。替换为版本 {{version}} 将丢失这些更改。",
     "replaceAnyway": "存回",
     "saved": "已存到 {{path}}",
     "syncing": "已存到 {{path}}，保持同步",
@@ -1630,7 +1630,7 @@
         "messages": {
           "too_long": "内容超过了 {{max}} 个字符",
           "empty": "内容为空，请以 flowchart LR 这类开头",
-          "not_flowchart": "这里应以 flowchart 或 graph 开头，读不懂「{{got}}」",
+          "not_flowchart": "无法识别「{{got}}」，此处应以 flowchart 或 graph 开头",
           "bad_direction": "方向 {{direction}} 无效，请用 LR、RL、TB、TD 或 BT",
           "too_many": "一页最多放 {{nodes}} 个步骤和 {{edges}} 条连线，请拆成多页",
           "unclosed_subgraph": "泳道 {{id}} 缺少对应的 end",
@@ -1645,7 +1645,7 @@
           "unclosed_quote": "{{id}} 里的引号没有闭合",
           "unclosed_bracket": "{{id}}{{open}} 缺少闭合符号 {{close}}",
           "expected_class": "::: 后面缺少样式名",
-          "bad_attrs": "读不懂 @{ {{body}} }，请写成 @{ shape: rect, label: \"…\" }",
+          "bad_attrs": "无法解析 @{ {{body}} }，请使用 @{ shape: rect, label: \"…\" }",
           "expected_arrow": "「{{seen}}」这里缺少连线箭头（如 -->）",
           "unclosed_arrow": "「{{seen}}」处的箭头不完整（如 -->）",
           "nested_subgraph": "暂不支持泳道里再套泳道",

@@ -821,9 +821,9 @@ export function createDynamicIslandManifestEntry(
       'zh-CN': {
         title: '灵动岛',
         summary:
-          '在 macOS 刘海屏、药丸屏或菜单栏顶部实时展示会话进度、卡住提醒、套餐额度与交互式审批卡。',
+          '在 macOS 屏幕顶部的刘海、药丸区域或菜单栏实时显示会话进度、停滞提醒和套餐额度，并提供审批卡片。',
         description:
-          '基于原生 Swift 编写的 macOS 顶部刘海与药丸屏扩展。无需切换窗口即可实时查看会话状态、处理授权审批、接收更新与套餐额度提醒；卸载后自动彻底清理二进制并恢复系统通知。',
+          '这款 Swift 原生扩展适用于 macOS 刘海屏和药丸屏。无需切换窗口即可查看实时会话状态、审批请求并接收更新和套餐额度提醒。卸载时会移除扩展程序并恢复系统通知。',
       },
     },
   }
@@ -875,7 +875,7 @@ function dynamicIslandWhere(
       description: 'Collapses completely into the notch when no session needs you.',
       descriptions: {
         en: 'Collapses completely into the notch when no session needs you.',
-        'zh-CN': '没有需要你处理的会话时自动缩回刘海，不遮挡菜单栏。',
+        'zh-CN': '没有待处理会话时自动收回到刘海区域，避免遮挡菜单栏。',
       },
       badge: active ? 'active' : 'off',
     },
@@ -890,7 +890,7 @@ function dynamicIslandWhere(
       description: 'Falls back cleanly to menu bar center on external monitors without a notch.',
       descriptions: {
         en: 'Falls back cleanly to menu bar center on external monitors without a notch.',
-        'zh-CN': '在无刘海屏幕或外接显示器上自动优雅回退至菜单栏顶部正中。',
+        'zh-CN': '使用无刘海屏幕或外接显示器时，自动改在菜单栏顶部居中显示。',
       },
       badge: 'automatic',
     },

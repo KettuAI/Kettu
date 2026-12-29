@@ -400,7 +400,7 @@ describe('Plan popover render smoke', () => {
     expect(body.dataset.tone).toBe('running')
     expect(segmentStates(body)).toEqual(['done', 'running', 'pending'])
     const factAfter = body.querySelector('[data-testid="plan-panel-fact"]')
-    expect(factAfter?.textContent).toBe('1 个等你确认')
+    expect(factAfter?.textContent).toBe('1 个待确认')
     expect(factAfter?.className).toContain('ks-plan-ask')
   })
 })

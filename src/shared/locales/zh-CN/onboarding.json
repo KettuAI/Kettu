@@ -5,19 +5,19 @@
   "continue": "继续",
   "welcome": {
     "title": "欢迎使用 Kettu",
-    "lead": "你已经在用的编码智能体的家：Claude Code、Codex、OpenCode 和 Pi 并排在一个窗口里。",
+    "lead": "在同一窗口中使用 Claude Code、Codex、OpenCode 和 Pi 等编码智能体。",
     "start": "开始",
     "fine": "免费、开源，你的工作留在这台电脑上",
-    "hello": "你好，我是 Kettu",
+    "hello": "欢迎使用 Kettu",
     "language": "语言"
   },
   "choose": {
     "title": "你想怎么用 Kettu？",
-    "lead": "两种方式下这台电脑上的功能都一样，以后能在设置里改。",
+    "lead": "两种方式的本机功能相同，可稍后在设置中切换。",
     "account": {
       "name": "使用 Kettu 账号",
       "badge": "免费",
-      "desc": "在任何地方连回这台电脑",
+      "desc": "远程连接此电脑",
       "network": "任何网络都能连",
       "notifications": "iPhone 上收通知",
       "web": "网页版 Kettu",
@@ -30,8 +30,8 @@
       "network": "同一 Wi-Fi 或 Tailscale",
       "ssh": "用 SSH 连接",
       "cloudflare": "页面发布到自己的 Cloudflare",
-      "account": "不要账号",
-      "note": "一切留在你自己的网络里"
+      "account": "无需账号",
+      "note": "仅使用自己的网络"
     }
   },
   "signIn": {
@@ -47,22 +47,22 @@
     "failed": "登录没有完成",
     "retry": "重试",
     "doneTitle": "已登录",
-    "doneLead": "这台电脑已经用上 Kettu 云服务，随时可以配对手机或打开网页版。",
+    "doneLead": "此电脑已启用 Kettu 云服务，可配对手机或打开网页版。",
     "devices": "设备",
     "devicesUsed": "{{used}} / {{max}}",
     "manage": "在 kettu.sh 管理账号",
     "open": "打开"
   },
   "agents": {
-    "title": "你的智能体准备好了",
-    "foundTitle": "找到了你的智能体",
+    "title": "智能体已就绪",
+    "foundTitle": "已检测到智能体",
     "unstartedTitle": "{{agent}} 没能启动",
-    "unstartedTitleAll": "你的智能体都没能启动",
-    "unstartedLead": "Kettu 在这台电脑上找到了它，但它没能启动。重试一下，或先跳过，稍后再到设置 › 智能体里查看。",
-    "unstartedLeadAll": "Kettu 在这台电脑上找到了它们，但都没能启动。重试一下，或先跳过，稍后再到设置 › 智能体里查看。",
-    "unstartedHint": "它没有给出原因。",
-    "lead": "Kettu 在这台电脑上找到了它们，沿用你在终端里已有的登录。",
-    "ready": "可以用了",
+    "unstartedTitleAll": "所有智能体均启动失败",
+    "unstartedLead": "已在本机检测到智能体，但启动失败。可重试或跳过，稍后在设置 › 智能体中查看。",
+    "unstartedLeadAll": "已在本机检测到多个智能体，但均启动失败。可重试或跳过，稍后在设置 › 智能体中查看。",
+    "unstartedHint": "未提供失败原因。",
+    "lead": "已检测到本机智能体，将沿用终端中的登录信息。",
+    "ready": "可用",
     "note": "在设置 › 智能体里随时添加或移除",
     "start": "开始使用 Kettu",
     "noneTitle": "添加第一个智能体",
@@ -76,8 +76,8 @@
     "loading": "正在这台电脑上找智能体…"
   },
   "stage": {
-    "noModels": "Kettu 自己不跑模型",
-    "noModelsHint": "它驱动你装的编码智能体，用你自己的账号。",
+    "noModels": "Kettu 不直接运行模型",
+    "noModelsHint": "通过你的账号调用已安装的编码智能体。",
     "phone": "iPhone",
     "phoneHint": "会话、通知",
     "browser": "任何浏览器",

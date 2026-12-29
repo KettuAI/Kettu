@@ -33,7 +33,7 @@ const SUMMARY_ZH = '让智能体使用 API 协议不同的模型服务商。首�
 const DESCRIPTION_EN =
   'Converts requests and responses between the protocol an agent speaks and the one its provider offers. Runs only while a session uses such a provider.'
 const DESCRIPTION_ZH =
-  '在智能体使用的协议与服务商提供的协议之间转换请求和响应。只在会话使用这类服务商时运行。'
+  '在智能体与服务商的两种协议之间转换请求和响应。仅在会话需要协议转换时运行。'
 
 /**
  * The entry the component host knows before the release's signed manifest is read. Its digest is
@@ -91,7 +91,7 @@ function bridgePermissions(
       'zh-CN': {
         title: '仅本机回环地址 · 无需系统权限',
         description:
-          '只在会话使用需要转换的服务商时启动，仅监听 127.0.0.1，把该会话的请求转发给对应的服务商。',
+          '仅在会话需要协议转换时启动。组件仅监听 127.0.0.1，将当前会话的请求转发至对应服务商。',
       },
     },
   }

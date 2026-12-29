@@ -5,7 +5,7 @@
   "pluginSettings": "插件设置",
   "setup": {
     "title": "设置好 {{plugin}} 才能在这里看到 {{view}}",
-    "text": "{{plugin}} 需要 {{missing}}，在插件的页上填好就行。",
+    "text": "{{plugin}} 需要 {{missing}}，请在插件页面填写。",
     "action": "设置 {{plugin}}"
   },
   "more": "更多操作",
@@ -38,7 +38,7 @@
   "custom": {
     "by": "插件 {{plugin}} 制作的页面",
     "frame": "{{view}}，{{plugin}} 制作的页面",
-    "standsIn": "这里显示不了插件自制的页面，下面是它的简版。在 Kettu 应用里能看到完整页面。",
+    "standsIn": "当前仅支持插件自定义页面的简版。请在 Kettu 应用中查看完整页面。",
     "reload": "重新加载页面",
     "noAnswer": "插件没能处理刚才的操作",
     "stopped": {
@@ -50,9 +50,9 @@
     },
     "stoppedText": {
       "failed": "可能是页面太大，也可能是被拦下了。",
-      "hung": "已把它关掉，免得拖慢 Kettu。",
-      "flood": "它发给插件的消息超过了 Kettu 允许的量。",
-      "focus": "你在别处打字时，它一直抢走键盘。",
+      "hung": "为避免影响 Kettu 的性能，已关闭此页面。",
+      "flood": "此页面发送给插件的消息量超过 Kettu 的限制。",
+      "focus": "你在其他位置输入时，此页面反复抢占键盘焦点。",
       "left": "插件的页面不能打开别的网址，也不能自己重新加载。"
     }
   },
@@ -67,7 +67,7 @@
     "timeout": "插件响应太慢",
     "unavailable": "插件现在没有运行",
     "failed": "插件没能显示这个视图",
-    "invalid": "插件给的内容 Kettu 显示不了",
+    "invalid": "Kettu 无法显示插件返回的内容",
     "request_failed": "没能加载这个视图"
   },
   "actionError": {
@@ -77,7 +77,7 @@
     "timeout": "“{{label}}”没有完成：插件响应太慢",
     "unavailable": "“{{label}}”没有执行：插件现在没有运行",
     "failed": "“{{label}}”没有成功",
-    "invalid": "“{{label}}”得到的回答 Kettu 用不了",
+    "invalid": "Kettu 无法处理“{{label}}”返回的结果",
     "request_failed": "“{{label}}”没有执行"
   },
   "slots": {
@@ -86,7 +86,7 @@
     "broken": "“{{plugin}}”没能显示在这里，点按打开它的页面",
     "more": "更多插件操作",
     "show": "查看",
-    "wantsView": "“{{plugin}}”有内容要给你看",
+    "wantsView": "“{{plugin}}”有新内容",
     "page": {
       "title": "插件页面",
       "computer": "电脑",
@@ -110,7 +110,7 @@
     "draftReplaced": "已替换草稿",
     "appendDraft": "追加",
     "insertDraft": "填入",
-    "composeDraftExists": "“{{plugin}}”想填入草稿",
+    "composeDraftExists": "“{{plugin}}”请求填入草稿",
     "composeDraftKept": "这个草稿里已有未发送的内容。",
     "composeProjectUnavailable": "这个项目在这台电脑上不可用",
     "composeWorkflowNeedsProject": "请先选择一个项目以使用该工作流"
@@ -123,8 +123,8 @@
     "queue": "第 {{current}} / {{total}} 项",
     "failed": "无法添加项目：{{error}}",
     "title": "添加为侧边栏项目？",
-    "description": "{{plugin}} 想把下面这个本地文件夹添加为侧边栏项目。",
-    "descriptionHost": "{{plugin}} 想把 {{host}} 上的下面这个文件夹添加为侧边栏项目。",
+    "description": "{{plugin}} 请求将下面这个本地文件夹添加为侧边栏项目。",
+    "descriptionHost": "{{plugin}} 请求将 {{host}} 上的以下文件夹添加为侧边栏项目。",
     "nameMeta": "项目名称：{{name}}"
   }
 }

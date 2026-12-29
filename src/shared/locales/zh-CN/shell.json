@@ -23,10 +23,10 @@
     "silentIdleNote": "没有会话在运行",
     "silentIdleNoteFor": "已 {{time}}，没有会话在运行",
     "interrupts_other": "重启会中断 {{count}} 个会话",
-    "interruptsNote": "已写的内容会保留，重启后点“继续执行”接着做。",
+    "interruptsNote": "已输入的内容将保留。重启后点击“继续执行”即可恢复。",
     "more_other": "另外 {{count}} 个",
     "restartNow": "重启后台",
-    "wait": "再等等",
+    "wait": "继续等待",
     "restarting": "正在重启后台…",
     "stopped": "后台已停止",
     "stoppedNote": "自动重启没有成功",
@@ -198,8 +198,8 @@
     "thisComputer": "这台电脑",
     "unknown": "另一台电脑",
     "away": "{{name}} 没有连上：{{state}}",
-    "lastRead": "这里是上次从它读到的内容，等它回来后会自动更新。",
-    "nothingRead": "还没有从它读到过内容，等它回来后会显示在这里。"
+    "lastRead": "当前显示上次读取的内容，重连后自动更新。",
+    "nothingRead": "暂无可显示的内容，重连后将自动读取。"
   },
   "surfaces": {
     "tabs": "侧边面板的标签",
@@ -262,7 +262,7 @@
     "uncommitted": "未提交的更改",
     "stopSharing": "收回 {{agent}} 的使用",
     "shared": "{{agent}} 能用",
-    "news": "有新动静",
+    "news": "有新动态",
     "swarmLive": "{{count}} 活跃中",
     "closeOthers": "关闭其他",
     "closeRight": "关闭右边的"
@@ -271,7 +271,7 @@
     "open": "打开",
     "dismissAll": "全部关闭",
     "finished_other": "{{count}} 个会话已结束",
-    "waiting_other": "{{count}} 个会话需要你看一下",
+    "waiting_other": "{{count}} 个会话待查看",
     "andMore_other": "{{names}} 等另外 {{count}} 个会话"
   }
 }

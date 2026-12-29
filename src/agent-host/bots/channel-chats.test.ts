@@ -914,7 +914,7 @@ describe('channel chats of a Bot', () => {
 
     it.each([
       ['en', 'The agent returned nothing.', 'Done.'],
-      ['zh-CN', '智能体没有返回内容。', '做完了。'],
+      ['zh-CN', '智能体没有返回内容。', '已完成。'],
     ] as const)('tells a private chat apart nothing and work in %s', async (locale, none, done) => {
       const { botId, say } = await botWithTelegram()
       await say('fix the build')

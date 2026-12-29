@@ -324,7 +324,7 @@ describe('#12341 two drafts in one reply', () => {
     act(() => screen.getAllByRole('button', { name: '发送' })[0]!.click())
     await settle()
     expect(prompts).toHaveLength(1)
-    expect(prompts[0]!.text).toBe('发出去吧（客户通知）')
+    expect(prompts[0]!.text).toBe('请发送这份草稿（客户通知）')
 
     view.unmount()
     useReplyCardsStore.setState({ byKey: {} })
@@ -334,6 +334,13 @@ describe('#12341 two drafts in one reply', () => {
     expect(cards[0]!.textContent).toContain('已发送')
     expect(cards[1]!.hasAttribute('data-folded')).toBe(false)
     reopened.unmount()
+
+    useReplyCardsStore.setState({ byKey: {} })
+    const oldNamed = await renderReply(zhDrafts, '发出去吧（客户通知）')
+    const oldCards = oldNamed.container.querySelectorAll('[data-card="draft"]')
+    expect(oldCards[0]!.textContent).toContain('已发送')
+    expect(oldCards[1]!.hasAttribute('data-folded')).toBe(false)
+    oldNamed.unmount()
 
     // Legacy unnamed Chinese prompt leaves both unmarked when two drafts exist.
     useReplyCardsStore.setState({ byKey: {} })

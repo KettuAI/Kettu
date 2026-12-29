@@ -129,9 +129,9 @@
   },
   "push": {
     "stillRunning_other": "本轮已回复，还有 {{count}} 个后台任务 · {{body}}",
-    "deviceRequestTitle": "{{device}} 想连接 {{host}}",
-    "deviceRequestBody": "打开核对验证码并添加。",
+    "deviceRequestTitle": "{{device}} 请求连接 {{host}}",
+    "deviceRequestBody": "请打开 Kettu，核对验证码后添加设备。",
     "deviceJoinedTitle": "{{device}} 已加入 {{host}}",
-    "deviceJoinedBody": "不是你加的就打开移除。"
+    "deviceJoinedBody": "如非本人添加，请在 Kettu 中移除该设备。"
   }
 }

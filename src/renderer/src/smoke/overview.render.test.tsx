@@ -604,14 +604,14 @@ describe('OverviewPage render smoke', () => {
     // Session row retains `3/5` and explains waiting command clearly.
     const flowRow = document.querySelector(`[data-overview-row="task:${flow.id}"]`)!
     expect(flowRow.querySelector('.k-ov-n')?.textContent).toBe('')
-    expect(flowRow.textContent).toContain('网页等你审阅，2 路还在做')
+    expect(flowRow.textContent).toContain('网页 待审阅，仍有 2 个分支在执行')
 
     const sessRow = document.querySelector('[data-overview-row="session:sess-perm"]')!
     expect(sessRow.querySelector('.k-ov-n')?.textContent).toBe('3/5')
-    expect(sessRow.textContent).toContain('等你同意运行 pnpm test:refund -- --reset-db')
+    expect(sessRow.textContent).toContain('请求运行 pnpm test:refund -- --reset-db')
 
     // "Handle one by one" switches to Inbox tab and opens the first waiting item directly!
-    fireEvent.click(screen.getByText('一件件处理'))
+    fireEvent.click(screen.getByText('逐项处理'))
     await settle()
     expect(useOverviewUiStore.getState().tab).toBe('inbox')
     expect(document.querySelector('[data-kettu-region="overview-inbox"]')).toBeTruthy()
@@ -2046,9 +2046,9 @@ describe('OverviewPage render smoke', () => {
       )
       await settle()
 
-      // 1. Sidebar badge = 4 AND RequestBar shows "4 件等你" with names from the same deduped list.
+      // 1. Sidebar badge = 4 AND RequestBar shows "4 项待处理" with names from the same deduped list.
       expect(badgeCount).toBe(4)
-      const bar = await screen.findByText('4 件等你')
+      const bar = await screen.findByText('4 项待处理')
       const barBtn = bar.closest('button')!
       expect(barBtn.textContent).toContain('订单表加退款字段')
       expect(barBtn.textContent).toContain('写发布说明')
