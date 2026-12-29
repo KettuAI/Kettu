@@ -12,6 +12,12 @@ let queue: ActionReport[] = []
 let timer: ReturnType<typeof setTimeout> | null = null
 // The place last recorded, kept across a remount so the same place is not recorded twice.
 let last = ''
+let lastActionName: string | undefined
+
+/** The most recent recorded user action name, used to tag renderer performance spikes. */
+export function lastRecordedAction(): string | undefined {
+  return lastActionName
+}
 
 function flush(): void {
   if (timer) clearTimeout(timer)
@@ -23,6 +29,7 @@ function flush(): void {
 }
 
 export function recordAction(name: string, data?: ActionReport['data']): void {
+  lastActionName = name
   queue.push({ at: Date.now(), name, ...(data && { data }) })
   if (queue.length >= FLUSH_COUNT) flush()
   else timer ??= setTimeout(flush, FLUSH_MS)

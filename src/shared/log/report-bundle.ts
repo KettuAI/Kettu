@@ -18,7 +18,8 @@ import {
 } from '../report'
 import type { SettingsFile } from '../settings'
 import { ensurePrivateFolder, PRIVATE_FILE_MODE, tightenFile } from './make-folder'
-import { VERBOSE_PREFIX } from './process-log'
+import { summarizePerfLogs } from './perf-summary'
+import { PERF_PREFIX, VERBOSE_PREFIX } from './process-log'
 
 export type ReportContent = string | Uint8Array
 
@@ -445,13 +446,23 @@ export async function buildReportFiles(parts: ReportParts): Promise<Map<string, 
     }
   }
   if (parts.logDir) {
+    const perfLines: string[] = []
     for (const [name, group] of await logFiles(parts.logDir)) {
       const verbose = name.startsWith(VERBOSE_PREFIX)
       if (verbose && !extras.has('verbose')) continue
       const lines = (await recordsInRange(group, from, to))
         .map(recordForReport)
         .map((line) => relays?.line(line) ?? line)
-      if (lines.length > 0) text(`logs/${name}.log`, `${lines.join('\n')}\n`)
+      if (lines.length > 0) {
+        text(`logs/${name}.log`, `${lines.join('\n')}\n`)
+        if (name.startsWith(PERF_PREFIX)) {
+          for (const line of lines) perfLines.push(line)
+        }
+      }
+    }
+    if (perfLines.length > 0) {
+      const summary = summarizePerfLogs(perfLines, { from, to })
+      if (summary) text('perf-summary.json', json(summary))
     }
   }
   if (extras.has('dumps') && parts.crashDir) {
