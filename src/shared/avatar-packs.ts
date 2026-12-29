@@ -708,10 +708,8 @@ export function validateAvatarAssetBytes(
   return { ok: true }
 }
 
-type PackEntry = AvatarPackFileEntry | { path: string; size: number }
-
 function validateImageEntry(
-  file: PackEntry,
+  file: AvatarPackFileEntry,
 ): { ok: true; mime: AvatarPackImageMime } | { ok: false; message: string } {
   const lower = file.path.toLowerCase()
   const mime: AvatarPackImageMime | null = lower.endsWith('.svg')
@@ -724,8 +722,6 @@ function validateImageEntry(
   if (!mime) {
     return { ok: false, message: 'Avatar assets must be .png, .webp, or .svg files.' }
   }
-  // Preview images are checked by the asset loader when their expression is shown.
-  if (!('bytes' in file)) return { ok: true, mime }
   const checked = validateAvatarAssetBytes(file.bytes, mime)
   return checked.ok ? { ok: true, mime } : checked
 }
@@ -784,15 +780,6 @@ export function validateAvatarPackFiles(
       ],
     }
   }
-  return readAvatarPackManifest(manifestFile, byPath, options, problems)
-}
-
-export function readAvatarPackManifest(
-  manifestFile: AvatarPackFileEntry,
-  byPath: ReadonlyMap<string, PackEntry>,
-  options: { expectedVersion?: string } = {},
-  problems: AvatarPackProblem[] = [],
-): AvatarPackValidationResult {
   if (manifestFile.bytes.byteLength > AVATAR_PACK_MAX_MANIFEST_BYTES) {
     return {
       ok: false,
