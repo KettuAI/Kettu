@@ -26,7 +26,7 @@ export const CARD_TEXT_PX = 13
 
 const NARROW = 480
 /** The padding of a framed card's two sides in its wide layout, `--rc-pad` twice. */
-const WIDE_PADDING = 40
+const WIDE_PADDING = 32
 
 /**
  * Judged by the box and the wide padding, never by the room inside: that grows as the narrow

@@ -19,7 +19,7 @@ import {
 // The charts with axes. Pointing at one opens nothing over it: the numbers it already shows change
 // to those of the point under the pointer.
 
-const HEIGHT = 196
+const HEIGHT = 172
 
 /** The height of a plot: what the card asks for, its usual one, or more of the dialog's room. */
 function heightOf(card: ReplyCard, usual: number, { large, width }: CardPlace): number {
@@ -188,7 +188,7 @@ export function Lines({ card }: { card: ReplyCard }) {
     ? { value: toNumber(card.set.ref), name: card.set.ref.replace(/^\S+\s*/, '') }
     : null
   const all = series.flatMap(({ values }) => values).filter(Number.isFinite)
-  const marks = ticks(Math.min(0, ...all), Math.max(...all, limit?.value ?? 0), 3.6)
+  const marks = ticks(Math.min(0, ...all), Math.max(...all, limit?.value ?? 0), 4.6)
   const [low, high] = [marks[0]!, marks.at(-1)!]
   const several = series.length > 1
   const top = mark ? 34 : 18
@@ -426,7 +426,7 @@ export function Columns({ card }: { card: ReplyCard }) {
   const lowest = stacked
     ? 0
     : Math.min(0, ...series.flatMap((_s, s) => names.map((_, i) => value(s, i))))
-  const marks = ticks(lowest, Math.max(0, ...sums), 3.6)
+  const marks = ticks(lowest, Math.max(0, ...sums), 4.6)
   const [low, high] = few
     ? [lowest, Math.max(...sums, lowest === 0 ? 1e-9 : 0)]
     : [marks[0]!, marks.at(-1)!]
@@ -599,7 +599,7 @@ export function Scatter({ card }: { card: ReplyCard }) {
   const place = useCard()
   const { width, measure } = place
   const [at, setAt] = useState<number | null>(null)
-  const height = heightOf(card, 226, place)
+  const height = heightOf(card, 200, place)
   const dots = card.rows
     .map((row) => ({
       name: (row[0] ?? '').replaceAll('`', ''),

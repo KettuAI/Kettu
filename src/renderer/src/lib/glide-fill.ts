@@ -30,6 +30,7 @@ const WATCH: MutationObserverInit = {
     'aria-selected',
     'data-active',
     'data-highlighted',
+    'data-open',
     'data-popup-open',
     'data-multi-selected',
     'disabled',
@@ -155,8 +156,13 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
       if (pointer) atPointer()
-      else if (current?.isConnected) place(current, container.hasAttribute('data-pointing'))
-      else place(options.rest?.() ?? null, false)
+      else if (current?.isConnected && container.hasAttribute('data-pointing')) {
+        const resolved = options.resolve(current)
+        if (resolved !== undefined) place(resolved ?? options.rest?.() ?? null, resolved !== null)
+        else place(current, true)
+      } else {
+        place(options.rest?.() ?? null, false)
+      }
     })
   }
   const observer = new MutationObserver(resync)

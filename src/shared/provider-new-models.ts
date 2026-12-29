@@ -1,7 +1,7 @@
 // Which of a provider's models go into the menu by themselves: the first ones of a large catalog,
 // and the ones the provider adds later.
 
-import type { ModelProvider, ProviderNewModels } from './providers'
+import { isModelMissingUpstream, type ModelProvider, type ProviderNewModels } from './providers'
 
 /** Up to this many models, everything a provider offers fits into the menu. */
 export const SMALL_CATALOG_MODELS = 30
@@ -21,7 +21,7 @@ export function newModelsPolicy(
 export function providerNewModels(
   provider: Pick<ModelProvider, 'models' | 'newModels'>,
 ): ProviderNewModels {
-  const listed = provider.models.filter((model) => !model.missingUpstream)
+  const listed = provider.models.filter((model) => !isModelMissingUpstream(model))
   return newModelsPolicy(provider.newModels, {
     size: listed.length,
     allTicked: listed.length > 0 && listed.every((model) => model.enabled),

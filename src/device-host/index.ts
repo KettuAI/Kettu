@@ -2,6 +2,7 @@
 // the host's channels. The only file of the host that uses Electron.
 
 import { startHostInspector } from '@shared/log/debug-inspector'
+import { startNodePerfMonitor } from '@shared/log/perf-node'
 import { startHostLog } from '@shared/log/process-log'
 import type { MessagePortMain } from 'electron'
 import type { MainToDeviceHost } from '@shared/host-control'
@@ -11,6 +12,7 @@ import { startDeviceHost } from './start'
 
 startHostLog('device-host')
 startHostInspector()
+startNodePerfMonitor({ name: 'device-host' })
 
 const parentPort = process.parentPort
 

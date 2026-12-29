@@ -117,6 +117,7 @@ import type { WebSettings } from './settings'
 import { followTabFront, noteTabAttention } from './tab-attention'
 import { REFUSED_HOSTS, refused as unsupported } from './refused-hosts'
 import { webReports } from './report'
+import { pushWebPerfRecords } from './perf-buffer'
 import { pickThemeFile, webThemes, type AdminCall } from './themes'
 import { createWebUpdateController } from './update-restart'
 
@@ -1029,8 +1030,17 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     }),
     diagnostics: {
       clearVerbose: () => done(admin('diagnostics.clearVerbose')),
-      // The host logs what a browser's requests do; the page itself keeps no log.
+      // The host logs what a browser's requests do; the page keeps recent perf metrics in memory.
       recordActions: () => undefined,
+      recordPerf: (records) => pushWebPerfRecords(records),
+      isPerfSampling: async () => {
+        const status = await readDiagnostics()
+        return Boolean(status && (status.debug.on || status.recording !== null))
+      },
+      onPerfSamplingChanged: (listener) =>
+        adminEvent('diagnostics.changed', (event) =>
+          listener(Boolean(event.status.debug.on || event.status.recording !== null)),
+        ),
     },
     storage: {
       scan: () => admin('storage.scan'),

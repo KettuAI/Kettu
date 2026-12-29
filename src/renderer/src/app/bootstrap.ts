@@ -1346,6 +1346,9 @@ export function bootstrap(): Promise<unknown> {
     reportWindowContent()
     reportPageLoad()
   }
+  void import('@renderer/lib/perf-monitor')
+    .then(({ startRendererPerfMonitor }) => startRendererPerfMonitor())
+    .catch((error: unknown) => console.warn('Could not start perf monitor', error))
   if (isHosted) void initAccount()
   initTerminals()
   // The terminal command exiting is the only signal a sign-in finished. Read the account again,

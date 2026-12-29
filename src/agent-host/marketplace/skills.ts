@@ -1394,7 +1394,10 @@ export class MarketSkillsService {
    */
   async checkSkillUpdates(ids?: readonly string[]): Promise<SkillUpdatesResult> {
     const kept = this.deps.settings()
-    const wanted = ids?.length ? kept.filter((skill) => ids.includes(skill.id)) : [...kept]
+    // Scheduled/batch checks skip disabled skills; explicit single-item checks still inspect them.
+    const wanted = ids?.length
+      ? kept.filter((skill) => ids.includes(skill.id))
+      : kept.filter((skill) => skill.on)
     const updates: Record<string, SkillUpdateInfo> = {}
     // 同一仓库只请求一次 GitHub HEAD，避免触发 API 限流。
     const repoHeads = new Map<string, Promise<{ commit: string | null; error?: string }>>()

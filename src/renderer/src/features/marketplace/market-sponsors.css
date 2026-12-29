@@ -15,12 +15,12 @@
   border: 0;
   border-radius: 14px;
   overflow: hidden;
-  background: #eef3fd;
-  color: #0d1328;
+  background: var(--brand-mkt-bg);
+  color: var(--brand-mkt-ink);
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: inset 0 0 0 1px rgba(40, 86, 210, 0.09);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-mkt-accent) 14%, transparent);
   transition:
     box-shadow 180ms ease,
     transform 180ms ease;
@@ -28,12 +28,12 @@
 
 .mkt-sp-banner:hover {
   box-shadow:
-    inset 0 0 0 1px rgba(40, 86, 210, 0.24),
-    0 6px 20px -12px rgba(24, 58, 160, 0.25);
+    inset 0 0 0 1px color-mix(in srgb, var(--brand-mkt-accent) 30%, transparent),
+    0 6px 20px -12px color-mix(in srgb, var(--brand-mkt-accent) 30%, transparent);
 }
 
 .mkt-sp-banner:focus-visible {
-  outline: 2px solid var(--focus, #2563eb);
+  outline: 2px solid var(--focus, var(--brand-mkt-accent));
   outline-offset: 2px;
 }
 
@@ -61,8 +61,8 @@
   flex: none;
   padding: 0 5px;
   border-radius: 4px;
-  background: rgba(13, 19, 40, 0.05);
-  color: #5d6785;
+  background: color-mix(in srgb, var(--brand-mkt-ink) 7%, transparent);
+  color: var(--brand-mkt-sub);
   font-size: 10.5px;
   font-weight: 500;
   line-height: 16px;
@@ -78,7 +78,7 @@
 }
 
 .mkt-sp-banner__title {
-  color: #0d1328;
+  color: var(--brand-mkt-ink);
   font-size: 12.8px;
   font-weight: 640;
   line-height: 18px;
@@ -86,12 +86,12 @@
 }
 
 .mkt-sp-banner__models {
-  color: #1c4ed8;
+  color: var(--brand-mkt-accent);
   font-weight: 650;
 }
 
 .mkt-sp-banner__sep {
-  color: rgba(13, 19, 40, 0.28);
+  color: color-mix(in srgb, var(--brand-mkt-ink) 28%, transparent);
   font-weight: 500;
 }
 
@@ -99,7 +99,7 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  color: #475372;
+  color: var(--brand-mkt-sub);
   font-size: 11px;
   line-height: 16px;
 }
@@ -117,7 +117,7 @@
   gap: 10px;
   margin-left: 12px;
   padding-left: 12px;
-  border-left: 1px solid rgba(13, 19, 40, 0.09);
+  border-left: 1px solid color-mix(in srgb, var(--brand-mkt-ink) 11%, transparent);
 }
 
 .mkt-sp-banner__offer {
@@ -128,7 +128,7 @@
 }
 
 .mkt-sp-banner__offer span {
-  color: #4d5775;
+  color: var(--brand-mkt-sub);
   font-size: 10.2px;
   font-weight: 500;
   line-height: 13.5px;
@@ -136,7 +136,7 @@
 }
 
 .mkt-sp-banner__offer b {
-  color: #0d1328;
+  color: var(--brand-mkt-ink);
   font-size: 21px;
   font-weight: 680;
   line-height: 1;
@@ -146,16 +146,16 @@
 
 .mkt-sp-banner__offer--ds {
   padding-right: 10px;
-  border-right: 1px solid rgba(13, 19, 40, 0.09);
+  border-right: 1px solid color-mix(in srgb, var(--brand-mkt-ink) 11%, transparent);
 }
 
 .mkt-sp-banner__offer--ds span {
-  color: #0f49bd;
+  color: var(--brand-mkt-accent);
 }
 
 .mkt-sp-banner__offer--ds b {
   font-size: 19.5px;
-  background: linear-gradient(120deg, #1d4ed8, #059669);
+  background: linear-gradient(120deg, var(--brand-mkt-accent), var(--brand-mkt-green));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -167,8 +167,8 @@
   align-self: stretch;
   margin: 0 -12px 0 10px;
   background: url('../../assets/providers/modelgo-chain.webp') left center / 610px 76px no-repeat;
-  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 28px);
-  mask-image: linear-gradient(90deg, transparent 0, #000 28px);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, var(--scrim) 28px);
+  mask-image: linear-gradient(90deg, transparent 0, var(--scrim) 28px);
 }
 
 .mkt-sp-banner__go {
@@ -183,13 +183,13 @@
   height: 31px;
   padding: 0 11px 0 13px;
   border-radius: 16px;
-  background: #ffffff;
-  color: #0d1328;
+  background: var(--brand-aurora-ink);
+  color: var(--brand-mkt-go-ink);
   font-size: 12px;
   font-weight: 640;
   box-shadow:
-    0 1px 2px rgba(13, 30, 80, 0.18),
-    0 6px 16px -4px rgba(13, 30, 80, 0.32);
+    0 1px 2px rgb(from var(--scrim) r g b / 18%),
+    0 6px 16px -4px rgb(from var(--scrim) r g b / 28%);
 }
 
 .mkt-sp-banner__go svg {
@@ -200,19 +200,7 @@
   transform: translateX(2px);
 }
 
-/* Dark theme */
-[data-theme='dark'] .mkt-sp-banner {
-  background: linear-gradient(90deg, #10172b 0%, #111a33 58%, #0f1b2e 100%);
-  color: #f3f6ff;
-  box-shadow: inset 0 0 0 1px rgba(120, 165, 255, 0.16);
-}
-
-[data-theme='dark'] .mkt-sp-banner:hover {
-  box-shadow:
-    inset 0 0 0 1px rgba(120, 165, 255, 0.34),
-    0 8px 24px -12px rgba(0, 0, 0, 0.6);
-}
-
+/* Dark theme asset swaps (colors switch via light-dark tokens in tokens.css). */
 [data-theme='dark'] .mkt-sp-banner__logo--light {
   display: none;
 }
@@ -221,66 +209,12 @@
   display: block;
 }
 
-[data-theme='dark'] .mkt-sp-banner__ad {
-  background: rgba(255, 255, 255, 0.08);
-  color: #94a3c8;
-}
-
-[data-theme='dark'] .mkt-sp-banner__title {
-  color: #f4f7ff;
-}
-
-[data-theme='dark'] .mkt-sp-banner__models {
-  color: #7cb3ff;
-}
-
-[data-theme='dark'] .mkt-sp-banner__sep {
-  color: rgba(255, 255, 255, 0.28);
-}
-
-[data-theme='dark'] .mkt-sp-banner__sub {
-  color: #9aa8c7;
-}
-
-[data-theme='dark'] .mkt-sp-banner__offers {
-  border-left-color: rgba(255, 255, 255, 0.12);
-}
-
-[data-theme='dark'] .mkt-sp-banner__offer span {
-  color: #9aa8c7;
-}
-
-[data-theme='dark'] .mkt-sp-banner__offer b {
-  color: #ffffff;
-}
-
-[data-theme='dark'] .mkt-sp-banner__offer--ds {
-  border-right-color: rgba(255, 255, 255, 0.12);
-}
-
-[data-theme='dark'] .mkt-sp-banner__offer--ds span {
-  color: #93c5fd;
-}
-
-[data-theme='dark'] .mkt-sp-banner__offer--ds b {
-  background: linear-gradient(120deg, #7cb3ff, #4ade80);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
 [data-theme='dark'] .mkt-sp-banner__art {
   background-image: url('../../assets/providers/modelgo-chain-dark.webp');
   background-size: 515px 76px;
   background-position: right center;
-  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 44px);
-  mask-image: linear-gradient(90deg, transparent 0, #000 44px);
-}
-
-[data-theme='dark'] .mkt-sp-banner__go {
-  background: #ffffff;
-  color: #0b1120;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, var(--scrim) 44px);
+  mask-image: linear-gradient(90deg, transparent 0, var(--scrim) 44px);
 }
 
 /* Partner cards row */
@@ -307,7 +241,7 @@
   padding: 0;
   border: 0;
   background: none;
-  color: #0060e2;
+  color: var(--brand-mkt-accent);
   font-size: calc(12.5px * var(--ui-scale, 1));
   font-weight: 560;
   cursor: pointer;
@@ -315,10 +249,6 @@
 
 .mkt-sp-head__link:hover {
   text-decoration: underline;
-}
-
-[data-theme='dark'] .mkt-sp-head__link {
-  color: #7cb3ff;
 }
 
 .mkt-sp-grid {
@@ -337,11 +267,11 @@
   padding: 0 12px;
   border: 0;
   border-radius: 12px;
-  background: var(--plate, #f7f7f8);
+  background: var(--plate);
   color: var(--ink, var(--text-primary));
   text-align: left;
   cursor: pointer;
-  box-shadow: inset 0 0 0 1px var(--border-subtle, rgba(15, 23, 42, 0.07));
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
   transition:
     background-color 150ms ease,
     box-shadow 150ms ease,
@@ -349,10 +279,10 @@
 }
 
 .mkt-sp-card:hover {
-  background: var(--bg-subtle, #f1f4fa);
+  background: var(--bg-subtle);
   box-shadow:
-    inset 0 0 0 1px rgba(0, 96, 226, 0.24),
-    0 6px 18px -12px rgba(15, 23, 42, 0.2);
+    inset 0 0 0 1px color-mix(in srgb, var(--brand-mkt-accent) 28%, transparent),
+    0 6px 18px -12px rgb(from var(--scrim) r g b / 22%);
   transform: translateY(-1px);
 }
 
@@ -362,9 +292,7 @@
   width: 36px;
   height: 36px;
   border-radius: 9px;
-  box-shadow:
-    0 0 0 0.5px rgba(15, 23, 42, 0.12),
-    0 1px 2px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 0 0 0.5px var(--border-default);
 }
 
 .mkt-sp-card__body {
@@ -396,8 +324,8 @@
   margin-left: auto;
   padding: 2px 6px;
   border-radius: 6px;
-  background: rgba(0, 96, 226, 0.09);
-  color: #0057c8;
+  background: color-mix(in srgb, var(--brand-mkt-accent) 12%, transparent);
+  color: var(--brand-mkt-accent);
   font-size: 10.8px;
   font-weight: 620;
   line-height: 1.35;
@@ -415,7 +343,7 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: var(--text-secondary, #64748b);
+  color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.35;
   text-overflow: ellipsis;
@@ -427,7 +355,7 @@
   flex: none;
   align-items: center;
   gap: 1px;
-  color: #0060e2;
+  color: var(--brand-mkt-accent);
   font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
@@ -440,10 +368,10 @@
   width: 100%;
   height: 62px;
   padding: 0 12px;
-  border: 1px dashed rgba(100, 116, 139, 0.28);
+  border: 1px dashed var(--border-default);
   border-radius: 12px;
-  background: rgba(100, 116, 139, 0.025);
-  color: var(--text-secondary, #64748b);
+  background: color-mix(in srgb, var(--bg-subtle) 45%, transparent);
+  color: var(--text-secondary);
   text-align: left;
   cursor: pointer;
   transition:
@@ -453,8 +381,8 @@
 }
 
 .mkt-sp-empty:hover {
-  border-color: rgba(0, 96, 226, 0.38);
-  background: rgba(0, 96, 226, 0.04);
+  border-color: color-mix(in srgb, var(--brand-mkt-accent) 40%, transparent);
+  background: color-mix(in srgb, var(--brand-mkt-accent) 6%, transparent);
 }
 
 .mkt-sp-empty__ic {
@@ -464,8 +392,8 @@
   width: 34px;
   height: 34px;
   border-radius: 9px;
-  background: rgba(100, 116, 139, 0.08);
-  color: var(--text-secondary, #64748b);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
 }
 
 .mkt-sp-empty__body {
@@ -476,7 +404,7 @@
 }
 
 .mkt-sp-empty__body b {
-  color: var(--text-secondary, #475569);
+  color: var(--text-secondary);
   font-size: 13px;
   font-weight: 600;
   line-height: 1.25;
@@ -484,7 +412,7 @@
 
 .mkt-sp-empty__body small {
   overflow: hidden;
-  color: var(--text-tertiary, #94a3b8);
+  color: var(--text-tertiary);
   font-size: 11.6px;
   line-height: 1.3;
   text-overflow: ellipsis;
@@ -496,46 +424,12 @@
   flex: none;
   place-items: center;
   opacity: 0.45;
-  color: var(--text-secondary, #64748b);
+  color: var(--text-secondary);
 }
 
 .mkt-sp-empty:hover .mkt-sp-empty__go {
   opacity: 0.9;
-  color: #0060e2;
-}
-
-[data-theme='dark'] .mkt-sp-card {
-  background: rgba(255, 255, 255, 0.045);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
-}
-
-[data-theme='dark'] .mkt-sp-card:hover {
-  background: rgba(255, 255, 255, 0.075);
-  box-shadow: inset 0 0 0 1px rgba(124, 179, 255, 0.34);
-}
-
-[data-theme='dark'] .mkt-sp-card__badge {
-  background: rgba(91, 154, 255, 0.18);
-  color: #8cc0ff;
-}
-
-[data-theme='dark'] .mkt-sp-card__cta,
-[data-theme='dark'] .mkt-sp-empty:hover .mkt-sp-empty__go {
-  color: #7cb3ff;
-}
-
-[data-theme='dark'] .mkt-sp-empty {
-  border-color: rgba(255, 255, 255, 0.13);
-  background: rgba(255, 255, 255, 0.02);
-}
-
-[data-theme='dark'] .mkt-sp-empty:hover {
-  border-color: rgba(124, 179, 255, 0.4);
-  background: rgba(91, 154, 255, 0.08);
-}
-
-[data-theme='dark'] .mkt-sp-empty__ic {
-  background: rgba(255, 255, 255, 0.06);
+  color: var(--brand-mkt-accent);
 }
 
 /* Container-responsive tightening so narrow desktop windows never clip or overlap. */

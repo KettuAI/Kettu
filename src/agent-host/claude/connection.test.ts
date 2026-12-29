@@ -10618,6 +10618,34 @@ describe('the connection', () => {
     const tempRead = await fresh.connection.readLimits?.()
     expect(tempRead?.length).toBeGreaterThan(0)
     expect(limitsResponseAt(tempRead!)).toBeGreaterThanOrEqual(beforeTemp)
+
+    // With { fresh: true }, readLimits bypasses open sessions and queries a temporary process.
+    const queriesBeforeFresh = s.sdk.queries.length
+    const freshRead = await s.connection.readLimits?.({ fresh: true })
+    expect(s.sdk.queries.length).toBe(queriesBeforeFresh + 1)
+    expect(freshRead).toBeDefined()
+  })
+
+  it('bounds claude auth logout with an AbortSignal timeout', async () => {
+    let seenSignal: AbortSignal | undefined
+    const s = await setup(
+      {},
+      {},
+      {
+        spawn: (options) => {
+          const child = new FakeChild()
+          if (options.args[0] === 'auth' && options.args[1] === 'logout') {
+            seenSignal = options.signal
+            queueMicrotask(() => child.emit('exit', 0))
+          } else {
+            queueMicrotask(() => child.emit('close', 0))
+          }
+          return child as never
+        },
+      },
+    )
+    await s.connection.logout()
+    expect(seenSignal).toBeInstanceOf(AbortSignal)
   })
 
   it('classifies auth status fallback as gateway when user settings.json configures ANTHROPIC_AUTH_TOKEN', async () => {

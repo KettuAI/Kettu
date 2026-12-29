@@ -31,6 +31,11 @@ export interface VendorUsage {
   autoModels?: string[]
   limits: PlanLimit[]
   balances: ProviderBalance[]
+  /**
+   * True when an empty `limits`/`balances` reply authoritatively confirms the account has no active
+   * quota windows (e.g. an unlimited plan, free tier, or API key) rather than a partial fallback.
+   */
+  authoritativeEmpty?: boolean
 }
 
 export function object(value: unknown): Record<string, unknown> | null {

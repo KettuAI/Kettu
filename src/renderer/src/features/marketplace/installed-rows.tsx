@@ -192,8 +192,8 @@ function useUpdateWord(): (update: HereUpdate) => string {
 }
 
 /**
- * A pending action comes first, then an update for an enabled item or either kind of plugin.
- * Otherwise show Off for disabled items and the kind's own status for enabled ones.
+ * A pending action comes first, then Off for disabled items, then a newer version, or what the
+ * kind itself has to say.
  */
 function useRowState(
   { thing, work }: RowOf,
@@ -210,15 +210,15 @@ function useRowState(
       fix: waits.action,
     }
   }
+  if (off) return { off, state: { tone: 'off', text: t('market.is.off') }, fix: null }
   const update = work.updates.get(thing.key)
-  if (update && (!off || thing.kind === 'plugins')) {
+  if (update) {
     return {
       off,
       state: { tone: 'new', text: updateWord(update) },
       fix: <UpdateButton update={update} work={work} />,
     }
   }
-  if (off) return { off, state: { tone: 'off', text: t('market.is.off') }, fix: null }
   return { off, state: fine.state, fix: fine.fix ?? null }
 }
 

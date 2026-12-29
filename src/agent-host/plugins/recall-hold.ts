@@ -202,7 +202,13 @@ export class RecallHold {
 
   /** The recall on a plugin as clients show it, one the user turned it on in spite of too. */
   view(record: PluginRecord): PluginRecallState | null {
-    if (record.recall) return { ...recallNotice(record.recall), stopped: true }
+    if (record.recall) {
+      return {
+        ...recallNotice(record.recall),
+        stopped: true,
+        wasEnabled: record.recall.wasEnabled,
+      }
+    }
     if (!record.recallsAccepted?.length) return null
     const known = recallsOf(this.list(), subjectOf(record))[0]
     return known ? { ...recallNotice(known), stopped: false } : null

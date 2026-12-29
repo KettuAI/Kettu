@@ -5,14 +5,41 @@ import { useCard } from './card-context'
 import { CardText, More, StateIcon, WaitRows } from './parts'
 import { countChecks, PARTS, readChecks, type Check } from './read-checks'
 
-/** What was checked: how many passed at a glance, what did not in full, the rest folded. */
+/**
+ * The counts, beside the title where there is room and over the rows where there is not; nothing
+ * while all passed, which the rows say already.
+ */
+export function ChecksSum({ card, beside = false }: { card: ReplyCard; beside?: boolean }) {
+  const { t } = useTranslation('session')
+  const { narrow } = useCard()
+  if (beside !== (!narrow && card.set.title !== undefined && card.done)) return null
+  const sum = countChecks(readChecks(card))
+  const parts = PARTS.filter((part) => sum[part] > 0)
+  const mixed = parts.some((part) => part !== 'ok')
+  if (!mixed && !card.set.time) return null
+  return (
+    <span className="rc-legend rc-sum">
+      {mixed &&
+        parts.map((part) => (
+          <span key={part} data-state={part}>
+            <i />
+            {t(`cards.checks.${part}`)}
+            <b>{sum[part]}</b>
+          </span>
+        ))}
+      {card.set.time && <em>{card.set.time}</em>}
+    </span>
+  )
+}
+
+/** What was checked, a line each: what did not pass first, and the rest folded under it. */
 export function Checks({ card }: { card: ReplyCard }) {
   const { t } = useTranslation('session')
   const { memory, remember } = useCard()
   const checks = readChecks(card)
   const sum = countChecks(checks)
   const parts = PARTS.filter((part) => sum[part] > 0)
-  const total = parts.reduce((all, part) => all + sum[part], 0)
+  const mixed = parts.some((part) => part !== 'ok')
   const loud = checks.filter(({ state }) => state !== 'ok')
   const quiet = checks.filter(({ state }) => state === 'ok')
   const folds = card.done && loud.length > 0 && quiet.length > 0 && card.set.open !== 'all'
@@ -20,29 +47,19 @@ export function Checks({ card }: { card: ReplyCard }) {
   const quietCount = quiet.reduce((all, { count, parts: of }) => all + (of ? 1 : count), 0)
   return (
     <>
-      <div className="rc-cells" data-bar={total > 90 || undefined} aria-hidden>
-        {/* A cell for each check while they can be told apart, else a bar. */}
-        {total > 90
-          ? parts.map((part) => <i key={part} data-state={part} style={{ flexGrow: sum[part] }} />)
-          : parts.flatMap((part) =>
-              Array.from({ length: sum[part] }, (_, i) => <i key={part + i} data-state={part} />),
-            )}
-      </div>
-      <div className="rc-legend rc-sum">
-        {parts.map((part) => (
-          <span key={part} data-state={part}>
-            <i />
-            {t(`cards.checks.${part}`)}
-            <b>{sum[part]}</b>
-          </span>
-        ))}
-        {card.set.time && <em>{card.set.time}</em>}
-      </div>
+      <ChecksSum card={card} />
+      {mixed && (
+        <div className="rc-cells" aria-hidden>
+          {parts.map((part) => (
+            <i key={part} data-state={part} style={{ flexGrow: sum[part] }} />
+          ))}
+        </div>
+      )}
       <GlideList rows=".rc-row" className="rc-checks">
         {shown.map((check, i) => (
           <CheckRow key={i} check={check} />
         ))}
-        {!card.done && <WaitRows count={1} height={40} />}
+        {!card.done && <WaitRows count={1} height={28} />}
       </GlideList>
       {folds && (
         <More
@@ -68,27 +85,25 @@ function CheckRow({ check }: { check: Check }) {
     .join(' · ')
   return (
     <div className="rc-row rc-check" data-state={check.state}>
-      <StateIcon state={check.state} size={16} />
-      <div>
-        <span className="rc-name">
-          <CardText>{check.name}</CardText>
+      <StateIcon state={check.state} size={15} />
+      <span className="rc-name" data-alone={first === '' || undefined}>
+        <CardText>{check.name}</CardText>
+      </span>
+      {first && (
+        <span className="rc-detail">
+          <CardText>{first}</CardText>
         </span>
-        {first && (
-          <p>
-            <CardText>{first}</CardText>
-          </p>
-        )}
-        {output.length > 0 && (
-          <div className="rc-output">
-            {output.map((line, i) => (
-              <p key={i} data-received={RECEIVED.test(line) || undefined}>
-                {line}
-              </p>
-            ))}
-          </div>
-        )}
-      </div>
+      )}
       {aside && <span className="rc-aside">{aside}</span>}
+      {output.length > 0 && (
+        <div className="rc-output">
+          {output.map((line, i) => (
+            <p key={i} data-received={RECEIVED.test(line) || undefined}>
+              {line}
+            </p>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

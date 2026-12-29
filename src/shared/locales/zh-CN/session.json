@@ -2362,7 +2362,8 @@
     "ended": {
       "cancelled": "用户已取消提问",
       "interrupted": "提问已中断：智能体或服务在回答前停止或重启",
-      "replaced": "提问已被新消息取代"
+      "replaced": "提问已被新消息取代",
+      "unavailable": "此回合不弹出提问卡片"
     },
     "secretHint": "输入时隐藏，也不留在对话里",
     "hint": {

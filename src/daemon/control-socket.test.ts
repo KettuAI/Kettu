@@ -123,6 +123,7 @@ function statusHandlers(pid: number, dataPath: string): ControlHandlers {
     'ssh.setup': stub,
     'report.build': stub,
     'verbose.set': stub,
+    'perf.set': stub,
     'account.reload': stub,
     'hosts.list': stub,
     'hosts.discover': stub,

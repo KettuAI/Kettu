@@ -13,8 +13,13 @@ import {
   type ThingState,
 } from '@shared/marketplace-computers'
 import type { MarketplaceTargetHost } from '@shared/marketplace-multi-host'
-import { communityUpdateVersion, settledVersion } from '@shared/marketplace-updates'
+import {
+  communityUpdateVersion,
+  mcpSignInAttention,
+  settledVersion,
+} from '@shared/marketplace-updates'
 import { nativePluginLocaleText, type NativePluginId } from '@shared/native-plugins'
+import { isActiveRecall } from '@shared/plugin-recalls'
 import {
   missingSettings,
   pluginState,
@@ -149,16 +154,17 @@ function readHost(
     const listingId = server.source === 'kettu' ? listingIdOf(server.id) : null
     const latest = listingId ? communityUpdateVersion(standings?.[listingId], server.version) : null
     let state: ThingState = 'ok'
-    if (!server.on) state = 'off'
-    if (latest) state = 'update'
-    if (server.on && toolsChanged) state = 'review'
-    if (server.on) {
+    if (!server.on) {
+      state = 'off'
+    } else {
+      if (latest) state = 'update'
+      if (toolsChanged) state = 'review'
       if (check?.state === 'error') state = 'failed'
-      else if (
-        check?.state === 'needs-sign-in' ||
-        (signsIn && connection && connection.state !== 'connected')
-      ) {
-        state = 'sign-in'
+      else {
+        const signIn = mcpSignInAttention(server, check, connection)
+        if (signIn === 'expired' || signIn === 'asks') {
+          state = 'sign-in'
+        }
       }
     }
     const entry = server.source === 'registry' ? catalogEntry(LOCAL_SCOPE, server.id) : null
@@ -211,9 +217,9 @@ function readHost(
         kind: 'skills',
         name: texts.skill(skill).name,
         meta: skillMeta(skill),
-        state: latest ? 'update' : skill.on ? 'ok' : 'off',
+        state: !skill.on ? 'off' : latest ? 'update' : 'ok',
         version: skill.version,
-        latest,
+        latest: skill.on ? latest : null,
         portable: source !== null,
       },
       tile: skillSubject(skill.name),
@@ -237,10 +243,13 @@ function readHost(
           ? (URL.parse(plugin.source.url)?.pathname.split('/')[1] ?? 'GitHub')
           : (plugin.contents.author ?? tm('computers.thing.addedByYou'))
     let shaped: ThingState = plugin.enabled ? 'ok' : 'off'
-    if (hasUpdate) shaped = plugin.held ? 'review' : 'update'
-    if (state === 'recalled') shaped = 'recalled'
-    else if ((plugin.enabled && state === 'error') || programDown(plugin)) shaped = 'failed'
-    else if (plugin.enabled && missingSettings(plugin).length > 0) shaped = 'setup'
+    if (isActiveRecall(plugin.recall)) {
+      shaped = 'recalled'
+    } else if (plugin.enabled) {
+      if (hasUpdate) shaped = plugin.held ? 'review' : 'update'
+      if (state === 'error' || programDown(plugin)) shaped = 'failed'
+      else if (missingSettings(plugin).length > 0) shaped = 'setup'
+    }
     reads.push({
       thing: {
         key: pluginKeyOf(plugin.source),
@@ -249,7 +258,7 @@ function readHost(
         meta: own ? tm('computers.thing.ownToken', { publisher }) : publisher,
         state: shaped,
         version: plugin.contents.version ?? plugin.revision,
-        latest: hasUpdate ? (latest ?? plugin.revision) : null,
+        latest: plugin.enabled && hasUpdate ? (latest ?? plugin.revision) : null,
         portable: plugin.source.kind !== 'local' && !plugin.development,
         ownToken: own,
         ask: 'consent',
@@ -271,9 +280,11 @@ function readHost(
       ? communityUpdateVersion(standings?.[origin.listingId], settledVersion(entry))
       : null
     let state: ThingState = entry.enabled === false ? 'off' : 'ok'
-    // Every new workflow version waits for the user's approval.
-    if (latest || entry.pending) state = 'review'
-    if (wfState !== 'ready') state = 'setup'
+    if (entry.enabled !== false) {
+      // Every new workflow version waits for the user's approval.
+      if (latest || entry.pending) state = 'review'
+      if (wfState !== 'ready') state = 'setup'
+    }
     reads.push({
       thing: {
         key: origin ? workflowListingKey(origin.listingId) : thingKey('workflows', entry.id),
@@ -284,7 +295,7 @@ function readHost(
           : tm('computers.thing.addedByYou'),
         state,
         version: origin?.version ?? null,
-        latest,
+        latest: entry.enabled === false ? null : latest,
         portable: origin !== null,
       },
       tile: workflowSubject(entry),
@@ -305,15 +316,24 @@ function readHost(
     for (const record of native) {
       if (record.installState === 'not-installed') continue
       const text = nativePluginLocaleText(record.manifest, locale)
-      const failed = record.runState.state === 'failed'
-      const update = record.installState === 'installed' && Boolean(record.updateAvailable)
+      const failed = record.enabled && record.runState.state === 'failed'
+      const update =
+        record.enabled && record.installState === 'installed' && Boolean(record.updateAvailable)
       reads.push({
         thing: {
           key: thingKey('native', record.id),
           kind: 'plugins',
           name: text.title,
           meta: tm('computers.thing.desktopApp', { system: record.platformLabel }),
-          state: record.recall?.stopped ? 'recalled' : failed ? 'failed' : update ? 'update' : 'ok',
+          state: isActiveRecall(record.recall)
+            ? 'recalled'
+            : !record.enabled
+              ? 'off'
+              : failed
+                ? 'failed'
+                : update
+                  ? 'update'
+                  : 'ok',
           version: record.installedVersion ?? record.manifest.version,
           latest: update ? (record.latestVersion ?? null) : null,
           portable: true,
