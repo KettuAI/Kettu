@@ -1,6 +1,8 @@
 // Permission mode preservation and fail-closed clamping across session handoffs and takeovers.
 
+import { modelHasNoLevels } from '@shared/effort'
 import { harnessOf, isFullAccessMode } from '@shared/agents'
+import { isSpeedOption, modelHasNoSpeeds } from '@shared/speed-option'
 import {
   botModeAllowedByCeiling,
   CODEX_COLLABORATION_OPTION_ID,
@@ -818,4 +820,109 @@ export async function enforceLiveCreateMaxRank(
     maxRank: live.createMaxRank,
     gone,
   })
+}
+
+/** Computes whether attaching or resuming `live` may launch with `fullAccess: true`. */
+export function resolveAttachFullAccess(params: {
+  live: Live
+  resumeMode: string | undefined
+  takeover: boolean
+  maxRank: ModeRank | undefined
+  hasOutside: boolean
+  settings: HostSettings
+  allowsAgentFullAccess: (agentId: AgentId) => boolean
+  sideAllowsFullAccess: boolean
+}): boolean {
+  const {
+    live,
+    resumeMode,
+    takeover,
+    maxRank,
+    hasOutside,
+    settings,
+    allowsAgentFullAccess,
+    sideAllowsFullAccess,
+  } = params
+  const { record } = live
+  const piModeAllowed =
+    harnessOf(record.agentId) !== 'pi' ||
+    record.origin === 'routine' ||
+    record.origin === 'task' ||
+    record.origin === 'bot_work' ||
+    piPermissionModesEnabled(settings)
+  return (
+    !hasOutside &&
+    !live.startedMode &&
+    live.routineMode === null &&
+    live.routineScope === null &&
+    sideAllowsFullAccess &&
+    !(takeover && maxRank !== undefined && maxRank < FULL_ACCESS_RANK) &&
+    piModeAllowed &&
+    allowsAgentFullAccess(record.agentId) &&
+    typeof resumeMode === 'string' &&
+    isFullAccessMode(resumeMode, record.agentId)
+  )
+}
+
+/**
+ * Reconciles per-model cached `levels`/`speeds` for a takeover preview config before applying
+ * takeover values.
+ */
+export function reconcileTakeoverPreviewConfig(
+  options: AgentOptionsStore | undefined,
+  agentId: AgentId,
+  baseConfig: readonly ConfigOption[],
+  merged: Readonly<Record<string, string | boolean>>,
+): ConfigOption[] {
+  const modelOpt = baseConfig.find(
+    (option) => option.category === 'model' && option.type === 'select',
+  )
+  let targetModel: string | null =
+    modelOpt && typeof modelOpt.value === 'string' ? modelOpt.value : null
+  if (modelOpt) {
+    for (const [id, raw] of Object.entries(merged)) {
+      const resolved = resolveStartOption([modelOpt], id, raw)
+      if (
+        resolved &&
+        typeof resolved.value === 'string' &&
+        isValueOf(resolved.option, resolved.value)
+      ) {
+        targetModel = resolved.value
+      }
+    }
+  }
+  const entry = options?.get(agentId)
+  let reconciled: ConfigOption[] = [...baseConfig]
+  if (entry && targetModel !== null) {
+    const noLevel = modelHasNoLevels(entry.noLevels, targetModel)
+    const hasLevel = reconciled.some((option) => option.category === 'thought_level')
+    const addedLevel = !hasLevel && !noLevel ? entry.levels[targetModel] : undefined
+    const noSpeed = modelHasNoSpeeds(entry.noSpeeds, targetModel)
+    const hasSpeed = reconciled.some(isSpeedOption)
+    const addedSpeed = !hasSpeed && !noSpeed ? entry.speeds?.[targetModel] : undefined
+    reconciled = reconciled.flatMap((option) => {
+      if (option.category === 'thought_level') {
+        if (noLevel) return []
+        return [entry.levels[targetModel] ?? option]
+      }
+      if (isSpeedOption(option)) {
+        if (noSpeed) return []
+        return [entry.speeds?.[targetModel] ?? option]
+      }
+      return [option]
+    })
+    if (addedLevel) {
+      const modelIndex = reconciled.findIndex((option) => option.category === 'model')
+      const insertAt = modelIndex >= 0 ? modelIndex + 1 : reconciled.length
+      reconciled.splice(insertAt, 0, addedLevel)
+    }
+    if (addedSpeed) {
+      const levelIndex = reconciled.findIndex((option) => option.category === 'thought_level')
+      const modelIndex = reconciled.findIndex((option) => option.category === 'model')
+      const anchor = levelIndex >= 0 ? levelIndex : modelIndex
+      const insertAt = anchor >= 0 ? anchor + 1 : reconciled.length
+      reconciled.splice(insertAt, 0, addedSpeed)
+    }
+  }
+  return reconciled
 }

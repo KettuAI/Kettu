@@ -351,6 +351,7 @@
   [data-kettu-slot='dialog'],
   [data-kettu-slot='toast'],
   .kettu-pop,
+  .kettu-computers-pop,
   .ui-as-menu,
   .ui-as-popover {
     backdrop-filter: blur(var(--blur-surface));
@@ -410,6 +411,7 @@
   [data-kettu-slot='popover'],
   [data-kettu-slot='dialog'],
   .kettu-pop,
+  .kettu-computers-pop,
   .ui-as-menu,
   .ui-as-popover:not(.ui-as-user-pop),
   .ui-as-user-pop :is(.ui-pmc__card, .kettu-plan-pop, [data-kc='menu.account']) {

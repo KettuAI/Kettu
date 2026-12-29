@@ -30,8 +30,7 @@ import {
   resolveNewSessionDraftAgent,
   shouldClearNewSessionDraftOnCreate,
 } from '@shared/new-session-draft'
-import { PLUGIN_ID } from '@shared/plugins'
-import { PLUGIN_VIEW_ID, type PluginViewParams } from '@shared/plugin-views'
+import type { PluginViewParams } from '@shared/plugin-views'
 import {
   isProjectSortMode,
   readProjectSortMode,
@@ -401,127 +400,55 @@ export const THIS_COMPUTER = 'this-computer'
 /** 仅展示当前在线的电脑（本机及 `connection.state === 'online'` 的远端主机，随上下线自动更新）。 */
 export const ONLINE_HOSTS = 'online-hosts'
 
-/**
- * What the side panel shows: the kind of its row's selected tab, or `surfaces`, the side panel's
- * list, while no tab is selected. A session has several terminals, browser pages and devices, and
- * one of each other kind.
- */
-export type SidePane =
-  | 'terminal'
-  | 'files'
-  | 'git'
-  | 'browser'
-  | 'devices'
-  | 'surfaces'
-  | 'computer'
-  | 'requests'
-  | 'artifacts'
-  | 'file'
-  | 'diff'
-  | 'artifact'
-  | 'plugin'
-  | 'board'
-  | 'swarm'
+import {
+  defaultFallbackExcluding,
+  docKey,
+  handNewTab,
+  isDocKind,
+  isSidePane,
+  isSingleTab,
+  NEW_TAB_KEY,
+  noteSelectedTab,
+  SIDE_NOTICE_KEY,
+  pluginPaneId,
+  RETIRED_PANES,
+  selectedTabKey,
+  setNewTabOpen,
+  undockKindFromSaved,
+  validDocTab,
+  withDocs,
+  withNewTabAppended,
+  withNewTabReplaced,
+  withOrderKeyAppended,
+  withoutOrderKey,
+  type DocKind,
+  type DocTab,
+  type DocTarget,
+  type FileDocTab,
+  type SideDocTab,
+  type SidePane,
+  type SidePanelFallback,
+  type SingleTab,
+} from './view-side-tabs'
 
-/**
- * The kinds opened from a list, each a tab of its own: files, their changes, artifacts and the
- * panes of plugins.
- */
-export type DocKind = 'file' | 'diff' | 'artifact' | 'plugin'
-
-/** The kinds a session has one tab of. */
-export type SingleTab = Exclude<SidePane, 'terminal' | 'browser' | 'devices' | 'surfaces' | DocKind>
-
-/** What a file, diff or artifact tab shows; `id` tells it from the others of its kind. */
-export type DocTarget =
-  | {
-      kind: 'file'
-      /** The file's path: relative to the project, encoded `root\0path` for another root, or absolute in the session agent's folder. */
-      id: string
-      /** Workspace root when opening a file from an added folder of a multi-folder project. */
-      root?: string
-      /** Path relative to `root` when `root` differs from the panel's primary projectPath. */
-      filePath?: string
-      /** For a file of that folder, the session it is read through. */
-      agent?: { sessionId: string; agentId: AgentId }
-    }
-  | {
-      kind: 'diff'
-      id: string
-      /** Relative to the repository root, as git names it. */
-      path: string
-      oldPath: string | null
-      /** The commit, or null for the working tree against HEAD. */
-      ref: string | null
-      /** When true with a non-null `ref`, compares `ref` against the working tree. */
-      toWorkingTree?: boolean
-      /** Optional base commit when comparing two refs (e.g. a PR merge-base to head). */
-      baseRef?: string | null
-      /** Pull/merge request URL when this diff belongs to a PR's changed files list. */
-      prUrl?: string
-      /** Target branch name of the PR/MR shown on the left side of split diffs. */
-      prBase?: string
-      /** Source branch name of the PR/MR shown on the right side of split diffs. */
-      prHead?: string
-      /** The same file as the project names it, or null when it lies outside the project. */
-      projectFile: string | null
-      /** Repository root when viewing a diff from a sub-repository or added repository folder. */
-      repoPath?: string
-    }
-  | { kind: 'artifact'; id: string }
-  | {
-      // A pane of a plugin, which draws one of its views; `id` joins the plugin's and the view's.
-      kind: 'plugin'
-      id: string
-      pluginId: string
-      viewId: string
-      params?: PluginViewParams
-    }
-
-/** A tab of those kinds; the preview tab is the one the next single click replaces. */
-export type DocTab = DocTarget & { preview: boolean }
-
-const DOC_KINDS: readonly SidePane[] = ['file', 'diff', 'artifact', 'plugin']
-
-export function isDocKind(pane: SidePane | null | undefined): pane is DocKind {
-  return !!pane && DOC_KINDS.includes(pane)
-}
-
-/** A tab's key in the row: its kind, then its id within the kind. */
-export function docKey(tab: Pick<DocTab, 'kind' | 'id'>): string {
-  return `${tab.kind}:${tab.id}`
-}
-
-/** Retired side-pane ids dropped when reading older persisted state. */
-const RETIRED_PANES: ReadonlySet<string> = new Set([
-  'botWork',
-  'botTasks',
-  'botMemory',
-  'botWorkspace',
-  'gitGraph',
-  'gitGraph:',
-  'sideChat',
-  'sideChat:',
-])
-
-const SINGLE_TABS: readonly SidePane[] = [
-  'files',
-  'git',
-  'board',
-  'swarm',
-  'requests',
-  'artifacts',
-  'computer',
-]
-
-export function isSingleTab(pane: SidePane | null | undefined): pane is SingleTab {
-  return !!pane && SINGLE_TABS.includes(pane)
-}
-
-const SURFACE_PANES: readonly SidePane[] = ['terminal', 'browser', 'devices', 'surfaces']
-
-function isSidePane(pane: SidePane): boolean {
-  return isDocKind(pane) || isSingleTab(pane) || SURFACE_PANES.includes(pane)
+export {
+  docKey,
+  isDocKind,
+  isSingleTab,
+  NEW_TAB_KEY,
+  noteSelectedTab,
+  SIDE_NOTICE_KEY,
+  pluginPaneId,
+  selectedTabKey,
+  setNewTabOpen,
+  type DocKind,
+  type DocTab,
+  type DocTarget,
+  type FileDocTab,
+  type SideDocTab,
+  type SidePane,
+  type SidePanelFallback,
+  type SingleTab,
 }
 
 /** How many sessions' open panes a restart brings back; the most recently used win. */
@@ -561,9 +488,6 @@ export {
   type BoardPlacement,
   type NewSessionBoardMode,
 }
-
-/** Fallback tab when moving the terminal out of a side panel that may still hold other tabs. */
-export type SidePanelFallback = SidePane | { docKey: string } | null
 
 interface ViewStore {
   /** The regular New session draft's choices, kept while another view replaces its pane. */
@@ -879,69 +803,6 @@ type SidePanels = Pick<
   | 'floatingBoardOpen'
 >
 
-/** Picks the nearest tab in `panel` other than `exclude`, or null when none remains. */
-function defaultFallbackExcluding(
-  s: Pick<ViewStore, 'sideOrder' | 'sideTabs' | 'sideDocs'>,
-  panel: string,
-  exclude: 'terminal' | 'board',
-): SidePanelFallback {
-  const order = s.sideOrder[panel] ?? []
-  const lastExcluded = order.findLastIndex((key) => key.startsWith(`${exclude}:`))
-  const singleTabs = new Set<string>(s.sideTabs[panel] ?? [])
-  const docKeys = new Set((s.sideDocs[panel] ?? []).map(docKey))
-  const others = order
-    .map((key, index) => ({
-      key,
-      kind: key.slice(0, key.indexOf(':')) as SidePane,
-      index,
-    }))
-    .filter((other) => {
-      if (other.kind === exclude) return false
-      if (isDocKind(other.kind)) return docKeys.has(other.key)
-      if (other.kind === 'browser' || other.kind === 'devices') return true
-      return singleTabs.has(other.kind)
-    })
-  const next = others.find((other) => other.index > lastExcluded) ?? others.at(-1)
-  if (next) return isDocKind(next.kind) ? { docKey: next.key } : next.kind
-  if (s.sideDocs[panel]?.[0]) return { docKey: docKey(s.sideDocs[panel][0]) }
-  const firstTab = (s.sideTabs[panel] ?? []).find((tab) => tab !== exclude)
-  if (firstTab) return firstTab
-  return null
-}
-
-/** Moves any active `paneKind` tab in `sidePane`/`sideLast` out when undocking it from the side panel. */
-function undockKindFromSaved(
-  panels: {
-    sidePane: Record<string, SidePane>
-    sideLast: Record<string, SidePane>
-    sideTabs: Record<string, SingleTab[]>
-    sideOrder: Record<string, string[]>
-    sideDocs: Record<string, DocTab[]>
-    sideDoc: Record<string, string>
-  },
-  kind: 'terminal' | 'board',
-  onShown?: (panel: string) => void,
-  shouldUndock?: (panel: string) => boolean,
-): void {
-  for (const [panel, pane] of Object.entries(panels.sidePane)) {
-    if (pane !== kind || (shouldUndock && !shouldUndock(panel))) continue
-    onShown?.(panel)
-    const fallback = defaultFallbackExcluding(panels, panel, kind)
-    if (!fallback) {
-      delete panels.sidePane[panel]
-    } else if (typeof fallback === 'object') {
-      const fallbackKind = fallback.docKey.slice(0, fallback.docKey.indexOf(':')) as SidePane
-      panels.sidePane[panel] = fallbackKind
-      panels.sideDoc[panel] = fallback.docKey
-    } else {
-      panels.sidePane[panel] = fallback
-    }
-  }
-  for (const [panel, pane] of Object.entries(panels.sideLast)) {
-    if (pane === kind && (!shouldUndock || shouldUndock(panel))) delete panels.sideLast[panel]
-  }
-}
-
 /**
  * The side panels as saved. A save from before every pane was a tab has no row, so the pane it
  * showed becomes its row's tab; one from before a panel held several artifacts has its one
@@ -992,7 +853,8 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   const migratePane = (pane: SidePane): SidePane =>
     pane === 'file' ? 'files' : (pane as string) === 'gitGraph' ? 'git' : pane
   // A Bot's work and memory moved from side panel tabs to the Bot page's own panel.
-  const retired = (pane: string) => RETIRED_PANES.has(pane)
+  const retired = (pane: string) =>
+    RETIRED_PANES.has(pane) || pane === NEW_TAB_KEY || pane === SIDE_NOTICE_KEY
   for (const [panel, order] of Object.entries(sideOrder)) {
     if (
       order.some((key) => retired(key) || (isNewSessionPanel(panel) && key.startsWith('browser:')))
@@ -1096,37 +958,6 @@ function savedStrings(value: unknown): Record<string, string> {
     Object.entries(value).filter(
       (entry): entry is [string, string] => typeof entry[1] === 'string',
     ),
-  )
-}
-
-/**
- * Whether a saved tab can be one: of a known kind with an id and the text fields its kind reads,
- * and for a plugin's, naming a plugin and its view.
- */
-function validDocTab(value: unknown): value is DocTab {
-  if (typeof value !== 'object' || value === null) return false
-  const tab = value as DocTab
-  if (!isDocKind(tab.kind) || typeof tab.id !== 'string') return false
-  const optionalText = (text: unknown) => text == null || typeof text === 'string'
-  if (tab.kind === 'file') {
-    return (
-      optionalText(tab.root) &&
-      optionalText(tab.filePath) &&
-      (tab.agent == null || typeof tab.agent.sessionId === 'string')
-    )
-  }
-  if (tab.kind === 'diff') {
-    return (
-      typeof tab.path === 'string' &&
-      [tab.oldPath, tab.ref, tab.projectFile, tab.repoPath].every(optionalText) &&
-      (tab.toWorkingTree == null || typeof tab.toWorkingTree === 'boolean')
-    )
-  }
-  if (tab.kind !== 'plugin') return true
-  return (
-    PLUGIN_ID.test(String(tab.pluginId)) &&
-    PLUGIN_VIEW_ID.test(String(tab.viewId)) &&
-    tab.id === pluginPaneId(tab.pluginId, tab.viewId)
   )
 }
 
@@ -1904,8 +1735,6 @@ export function shownDoc(state: ViewStore, panel: string | null): DocTab | undef
   return state.sideDocs[panel]?.find((tab) => docKey(tab) === key)
 }
 
-export type FileDocTab = Extract<DocTab, { kind: 'file' }>
-
 /** The open file tabs inside the panel's unified Files workspace, in tab-bar order. */
 export function fileDocsOf(state: ViewStore, panel: string | null): FileDocTab[] {
   if (!panel) return []
@@ -2394,6 +2223,7 @@ function handPanel(
     'floatingBoardAutoHidden' | 'narrowBoardPanels' | 'boardDraftChoice' | 'sidePaneMaximized'
   > {
   const sidePane = handed(s.sidePane, from, to)
+  handNewTab(from, to)
   const sideLast = handed(s.sideLast, from, to)
   const sideTabs = handed(s.sideTabs, from, to)
   const sideOrder = handed(s.sideOrder, from, to)
@@ -4376,10 +4206,43 @@ function boardManualChange(
 }
 
 /**
+ * Opens or focuses the panel's blank "New tab" (`surfaces`), keeping at most one per panel.
+ */
+export function openNewTab(panel: string): void {
+  setNewTabOpen(panel, true)
+  useViewStore.setState((s) => {
+    const sidePane = withPane(s.sidePane, panel, 'surfaces')
+    const sideOrder = withNewTabAppended(s.sideOrder, panel)
+    return {
+      sidePane,
+      ...(sideOrder !== s.sideOrder ? { sideOrder } : {}),
+      sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
+      ...clearedRetained(s, panel, true),
+      ...withFloatingBoardAutoHide(s, sidePane, { panels: [panel] }),
+    }
+  })
+}
+
+/** Closes an explicitly opened blank tab in `panel`, dropping its slot from `sideOrder`. */
+export function closeNewTab(panel: string): void {
+  setNewTabOpen(panel, false)
+  useViewStore.setState((s) => {
+    const sideOrder = withNewTabReplaced(s.sideOrder, panel)
+    return sideOrder === s.sideOrder ? s : { sideOrder }
+  })
+}
+
+/**
  * Shows a kind in a session's side panel, a one-per-session kind joining the row as its tab, or
  * closes the panel when it already shows that kind. The row and its tabs stay when it closes.
  */
-export function toggleSidePane(panel: string, pane: SidePane, open?: boolean): void {
+export function toggleSidePane(
+  panel: string,
+  pane: SidePane,
+  open?: boolean,
+  options?: { keepNewTab?: boolean },
+): void {
+  let consumedNewTab = false
   useViewStore.setState((s) => {
     const shown = s.sidePane[panel] === pane
     const next = open ?? !shown
@@ -4393,10 +4256,17 @@ export function toggleSidePane(panel: string, pane: SidePane, open?: boolean): v
     }
     const boardPatch = dockedBoard ? boardManualChange(s, panel, next) : {}
     if (shown) return { ...closedPanel(s, panel), ...boardPatch }
+    const replaceBlank =
+      s.sidePane[panel] === 'surfaces' && pane !== 'surfaces' && !options?.keepNewTab
+    if (replaceBlank) consumedNewTab = true
+    const sideOrder = replaceBlank
+      ? withNewTabReplaced(s.sideOrder, panel, isSingleTab(pane) ? `${pane}:` : undefined)
+      : s.sideOrder
     const sidePane = withPane(s.sidePane, panel, pane)
     return {
       sidePane,
       sideTabs: withTab(s.sideTabs, panel, pane),
+      ...(sideOrder !== s.sideOrder ? { sideOrder } : {}),
       // Changing tabs keeps a maximized panel as it is; opening it starts beside the thread.
       sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
       ...clearedRetained(s, panel, true),
@@ -4404,6 +4274,7 @@ export function toggleSidePane(panel: string, pane: SidePane, open?: boolean): v
       ...boardPatch,
     }
   })
+  if (consumedNewTab) setNewTabOpen(panel, false)
 }
 
 /** Folds a session's side panel away; its button opens it again on what it showed. */
@@ -4436,14 +4307,19 @@ export function openSingleTab(
   tab: SingleTab,
   { fromPanel = false }: { fromPanel?: boolean } = {},
 ): void {
+  let consumedNewTab = false
   useViewStore.setState((s) => {
     const alreadyOpen = !!s.sideTabs[panel]?.includes(tab)
     const key = `${tab}:`
+    const replaceBlank = s.sidePane[panel] === 'surfaces'
+    if (replaceBlank) consumedNewTab = true
     const order = s.sideOrder[panel] ?? []
-    const after = !alreadyOpen && fromPanel ? order.indexOf(selectedKeys.get(panel) ?? '') : -1
+    const after =
+      !alreadyOpen && !replaceBlank && fromPanel ? order.indexOf(selectedTabKey(panel) ?? '') : -1
     const dockedBoard =
       tab === 'board' && !isBoardFloatingNow(s, panel) && !isBotBoardPanel(s, panel)
     const sidePane = withPane(s.sidePane, panel, tab)
+    const replacedOrder = replaceBlank ? withNewTabReplaced(s.sideOrder, panel, key) : s.sideOrder
     return {
       sidePane,
       sideTabs: withTab(s.sideTabs, panel, tab),
@@ -4451,12 +4327,14 @@ export function openSingleTab(
       ...clearedRetained(s, panel, true),
       ...withFloatingBoardAutoHide(s, sidePane, { panels: [panel] }),
       ...(dockedBoard ? boardManualChange(s, panel, true) : {}),
-      ...(after >= 0 &&
-        !order.includes(key) && {
-          sideOrder: { ...s.sideOrder, [panel]: order.toSpliced(after + 1, 0, key) },
-        }),
+      ...(replacedOrder !== s.sideOrder
+        ? { sideOrder: replacedOrder }
+        : after >= 0 && !order.includes(key)
+          ? { sideOrder: { ...s.sideOrder, [panel]: order.toSpliced(after + 1, 0, key) } }
+          : {}),
     }
   })
+  if (consumedNewTab) setNewTabOpen(panel, false)
 }
 
 /** Takes a one-per-session tab off a panel's row; what it showed stays as it is. */
@@ -4545,14 +4423,65 @@ export interface ArtifactPageRequest {
 
 let pageRequests = 0
 
-// Per panel, the key of the tab its row shows as selected, which a tab opened from a list in the
-// panel goes after. The row says, since a terminal, page or device is chosen in its own store.
-const selectedKeys = new Map<string, string>()
+function applySideFallback(
+  s: ViewStore,
+  panel: string,
+  fallback: SidePanelFallback,
+  sideDoc: Record<string, string>,
+): Partial<ViewStore> {
+  if (!fallback) {
+    const sidePane = withPane(s.sidePane, panel, null)
+    return {
+      sidePane,
+      sidePaneMaximized: shownPanel(s) === panel ? false : s.sidePaneMaximized,
+      ...clearedRetained(s, panel, false),
+      ...withFloatingBoardAutoHide(s, sidePane, { panels: [panel] }),
+    }
+  }
+  if (typeof fallback === 'object') {
+    const kind = fallback.docKey.slice(0, fallback.docKey.indexOf(':')) as SidePane
+    return {
+      sidePane: withPane(s.sidePane, panel, kind),
+      sideDoc: { ...sideDoc, [panel]: fallback.docKey },
+    }
+  }
+  return { sidePane: withPane(s.sidePane, panel, fallback) }
+}
 
-/** The row's word on which of its tabs is selected. */
-export function noteSelectedTab(panel: string, key: string | null): void {
-  if (key) selectedKeys.set(panel, key)
-  else selectedKeys.delete(panel)
+/** Opens the ephemeral side-chat notice in `panel` when an agent cannot answer beside a session. */
+export function openSideNotice(panel: string): void {
+  let consumedNewTab = false
+  useViewStore.setState((s) => {
+    const replaceBlank = s.sidePane[panel] === 'surfaces'
+    if (replaceBlank) consumedNewTab = true
+    const sidePane = withPane(s.sidePane, panel, 'side')
+    const sideDoc = { ...s.sideDoc }
+    delete sideDoc[panel]
+    const sideOrder = replaceBlank
+      ? withNewTabReplaced(s.sideOrder, panel, SIDE_NOTICE_KEY)
+      : withOrderKeyAppended(s.sideOrder, panel, SIDE_NOTICE_KEY)
+    return {
+      sidePane,
+      sideDoc,
+      ...(sideOrder !== s.sideOrder ? { sideOrder } : {}),
+      sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
+      ...clearedRetained(s, panel, true),
+      ...withFloatingBoardAutoHide(s, sidePane, { panels: [panel] }),
+    }
+  })
+  if (consumedNewTab) setNewTabOpen(panel, false)
+}
+
+/** Closes the ephemeral side-chat notice in `panel`, switching to `fallback` or collapsing if shown. */
+export function closeSideNotice(panel: string, fallback: SidePanelFallback = null): void {
+  useViewStore.setState((s) => {
+    const sideOrder = withoutOrderKey(s.sideOrder, panel, SIDE_NOTICE_KEY)
+    const orderPatch = sideOrder !== s.sideOrder ? { sideOrder } : {}
+    if (s.sidePane[panel] !== 'side' || shownDoc(s, panel)) {
+      return sideOrder === s.sideOrder ? s : orderPatch
+    }
+    return { ...orderPatch, ...applySideFallback(s, panel, fallback, s.sideDoc) }
+  })
 }
 
 export interface OpenDocOptions {
@@ -4560,17 +4489,6 @@ export interface OpenDocOptions {
   preview?: boolean
   /** Opened from a list in the panel, so it goes right after the selected tab instead of last. */
   fromPanel?: boolean
-}
-
-function withDocs(
-  all: Record<string, DocTab[]>,
-  panel: string,
-  docs: DocTab[],
-): Record<string, DocTab[]> {
-  const next = { ...all }
-  delete next[panel]
-  if (docs.length > 0) next[panel] = docs
-  return next
 }
 
 /**
@@ -4584,9 +4502,12 @@ export function openDoc(
 ): DocTab | null {
   const key = docKey(target)
   let replaced: DocTab | null = null
+  let consumedNewTab = false
   useViewStore.setState((s) => {
     const docs = s.sideDocs[panel] ?? []
     const order = s.sideOrder[panel] ?? []
+    const replaceBlank = s.sidePane[panel] === 'surfaces'
+    if (replaceBlank) consumedNewTab = true
     const sidePane = withPane(s.sidePane, panel, target.kind)
     const shown = {
       sidePane,
@@ -4598,9 +4519,11 @@ export function openDoc(
     }
     const open = docs.find((tab) => docKey(tab) === key)
     if (open) {
-      if (!open.preview || preview) return shown
+      const cleanedOrder = replaceBlank ? withNewTabReplaced(s.sideOrder, panel) : s.sideOrder
+      const orderPatch = cleanedOrder !== s.sideOrder ? { sideOrder: cleanedOrder } : {}
+      if (!open.preview || preview) return { ...shown, ...orderPatch }
       const kept = docs.map((tab) => (tab === open ? { ...tab, preview: false } : tab))
-      return { ...shown, sideDocs: withDocs(s.sideDocs, panel, kept) }
+      return { ...shown, ...orderPatch, sideDocs: withDocs(s.sideDocs, panel, kept) }
     }
     const added: DocTab = { ...target, preview }
     const at = preview
@@ -4612,16 +4535,25 @@ export function openDoc(
     if (at >= 0) {
       replaced = docs[at]!
       const from = docKey(replaced)
+      const baseOrder = replaceBlank ? (withNewTabReplaced(s.sideOrder, panel)[panel] ?? []) : order
       return {
         ...shown,
         sideDocs: withDocs(s.sideDocs, panel, docs.with(at, added)),
         sideOrder: {
           ...s.sideOrder,
-          [panel]: order.map((other) => (other === from ? key : other)),
+          [panel]: baseOrder.map((other) => (other === from ? key : other)),
         },
       }
     }
-    const after = fromPanel ? order.indexOf(selectedKeys.get(panel) ?? '') : -1
+    if (replaceBlank) {
+      const nextOrder = withNewTabReplaced(s.sideOrder, panel, key)
+      return {
+        ...shown,
+        sideDocs: withDocs(s.sideDocs, panel, [...docs, added]),
+        ...(nextOrder !== s.sideOrder ? { sideOrder: nextOrder } : {}),
+      }
+    }
+    const after = fromPanel ? order.indexOf(selectedTabKey(panel) ?? '') : -1
     return {
       ...shown,
       sideDocs: withDocs(s.sideDocs, panel, [...docs, added]),
@@ -4631,23 +4563,30 @@ export function openDoc(
       }),
     }
   })
+  if (consumedNewTab) setNewTabOpen(panel, false)
   return replaced
 }
 
-/** Shows one of the panel's file, diff or artifact tabs. */
-export function selectDoc(panel: string, key: string): void {
+/** Shows one of the panel's file, diff, artifact, plugin or side chat tabs. */
+export function selectDoc(panel: string, key: string, options?: { keepNewTab?: boolean }): void {
+  let consumedNewTab = false
   useViewStore.setState((s) => {
     const tab = s.sideDocs[panel]?.find((other) => docKey(other) === key)
     if (!tab || (s.sidePane[panel] === tab.kind && s.sideDoc[panel] === key)) return s
+    const replaceBlank = s.sidePane[panel] === 'surfaces' && !options?.keepNewTab
+    if (replaceBlank) consumedNewTab = true
+    const sideOrder = replaceBlank ? withNewTabReplaced(s.sideOrder, panel) : s.sideOrder
     const sidePane = withPane(s.sidePane, panel, tab.kind)
     return {
       sidePane,
       sideDoc: { ...s.sideDoc, [panel]: key },
+      ...(sideOrder !== s.sideOrder ? { sideOrder } : {}),
       sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
       ...clearedRetained(s, panel, true),
       ...withFloatingBoardAutoHide(s, sidePane, { panels: [panel] }),
     }
   })
+  if (consumedNewTab) setNewTabOpen(panel, false)
 }
 
 /** Changes the panel's file, diff and artifact tabs, such as a file's path once it moved. */
@@ -4694,13 +4633,18 @@ export function openFileTab(
 ): FileDocTab | null {
   const key = docKey(target)
   let replaced: FileDocTab | null = null
+  let consumedNewTab = false
   useViewStore.setState((s) => {
     const docs = s.sideDocs[panel] ?? []
+    const replaceBlank = s.sidePane[panel] === 'surfaces'
+    if (replaceBlank) consumedNewTab = true
+    const sideOrder = replaceBlank ? withNewTabReplaced(s.sideOrder, panel, 'files:') : s.sideOrder
     const sidePane = withPane(s.sidePane, panel, 'files')
     const shown = {
       sidePane,
       sideTabs: withTab(s.sideTabs, panel, 'files'),
       sideFile: { ...s.sideFile, [panel]: key },
+      ...(sideOrder !== s.sideOrder ? { sideOrder } : {}),
       sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
       ...clearedRetained(s, panel, true),
       ...withFloatingBoardAutoHide(s, sidePane, { panels: [panel] }),
@@ -4725,6 +4669,7 @@ export function openFileTab(
       sideDocs: withDocs(s.sideDocs, panel, [...docs, added]),
     }
   })
+  if (consumedNewTab) setNewTabOpen(panel, false)
   return replaced
 }
 
@@ -4828,9 +4773,30 @@ export function closeDoc(panel: string, key: string): void {
   if (closedArtifactId) clearArtifactScrollForPanelArtifact(panel, closedArtifactId)
 }
 
-/** A plugin pane's id in the tab row: one tab per plugin and view. */
-export function pluginPaneId(pluginId: string, viewId: string): string {
-  return `${pluginId}/${viewId}`
+/**
+ * Removes a doc tab when it leaves the panel (such as popping a side chat to a floating window).
+ * Hands the panel to `fallback` when another tab remains, or collapses the panel when it was last.
+ */
+export function popDocTab(panel: string, key: string, fallback: SidePanelFallback): void {
+  useViewStore.setState((s) => {
+    const docs = s.sideDocs[panel]
+    const tab = docs?.find((other) => docKey(other) === key)
+    if (!docs || !tab) return s
+    const left = docs.filter((other) => other !== tab)
+    const sideDocs = withDocs(s.sideDocs, panel, left)
+    const sideOrder = withoutOrderKey(s.sideOrder, panel, key)
+    const orderPatch = sideOrder !== s.sideOrder ? { sideOrder } : {}
+    const wasSelected = s.sidePane[panel] === tab.kind && s.sideDoc[panel] === key
+    const sideDoc = { ...s.sideDoc }
+    if (sideDoc[panel] === key) delete sideDoc[panel]
+    const sideLast = { ...s.sideLast }
+    if (sideLast[panel] === tab.kind && !left.some((other) => other.kind === tab.kind)) {
+      delete sideLast[panel]
+    }
+    const base = { sideDocs, sideDoc, sideLast, ...orderPatch }
+    if (!wasSelected) return base
+    return { ...base, ...applySideFallback(s, panel, fallback, sideDoc) }
+  })
 }
 
 /**

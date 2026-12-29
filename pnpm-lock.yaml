@@ -15,7 +15,7 @@ patchedDependencies:
     hash: d90a228e5be2e3557e0678be807b0a4b5fe9169f8374f9ef440853c23612f343
     path: patches/@expo__serve-sim@0.15.2.patch
   '@shadcn/react@0.3.1':
-    hash: 3d45d03ded2ed21c8933906b1827be2f31d5abdebc924ced79ffb37d85a31d3d
+    hash: 24598b0bc386e087ec1e5f01de2bb46f1c37063b3e122d5e0839ed317a967f59
     path: patches/@shadcn__react@0.3.1.patch
   '@xterm/addon-webgl@0.19.0':
     hash: 6fea0f7d0df3faeff6baa557d4d369dbe7a45cce70629e4bbefe986e2617d1e2
@@ -33,7 +33,7 @@ patchedDependencies:
     hash: a9da5a210d9876d2244044840ee3c269a9825707ca0fa7fdbc54d2ffbff57c7d
     path: patches/react-resizable-panels@4.14.7.patch
   streamdown@2.8.3:
-    hash: 053f6b0ff046ab5a2797a41011720c3c51044270334d300f25b1147c549db7f1
+    hash: 96a70e605870702e91015852240b72f8c94884a6815b87eac2c9c9089eaf28f5
     path: patches/streamdown@2.8.3.patch
 
 importers:
@@ -142,7 +142,7 @@ importers:
         version: 1.7.3(@shikijs/themes@4.6.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@shadcn/react':
         specifier: ^0.3.1
-        version: 0.3.1(patch_hash=3d45d03ded2ed21c8933906b1827be2f31d5abdebc924ced79ffb37d85a31d3d)(@types/react@19.3.0)(react@19.3.1)
+        version: 0.3.1(patch_hash=24598b0bc386e087ec1e5f01de2bb46f1c37063b3e122d5e0839ed317a967f59)(@types/react@19.3.0)(react@19.3.1)
       '@streamdown/cjk':
         specifier: 1.0.7
         version: 1.0.7(@types/mdast@4.0.4)(mdast-util-to-markdown@2.2.0)(micromark-util-types@2.0.3)(micromark@4.0.3)(react@19.3.1)(unified@11.0.5)
@@ -382,7 +382,7 @@ importers:
         version: 1.17.0
       streamdown:
         specifier: 2.8.3
-        version: 2.8.3(patch_hash=053f6b0ff046ab5a2797a41011720c3c51044270334d300f25b1147c549db7f1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: 2.8.3(patch_hash=96a70e605870702e91015852240b72f8c94884a6815b87eac2c9c9089eaf28f5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       tailwindcss:
         specifier: ^4.3.3
         version: 4.3.3
@@ -8410,7 +8410,7 @@ snapshots:
 
   '@sec-ant/readable-stream@0.4.1': {}
 
-  '@shadcn/react@0.3.1(patch_hash=3d45d03ded2ed21c8933906b1827be2f31d5abdebc924ced79ffb37d85a31d3d)(@types/react@19.3.0)(react@19.3.1)':
+  '@shadcn/react@0.3.1(patch_hash=24598b0bc386e087ec1e5f01de2bb46f1c37063b3e122d5e0839ed317a967f59)(@types/react@19.3.0)(react@19.3.1)':
     optionalDependencies:
       '@types/react': 19.3.0
       react: 19.3.1
@@ -13642,7 +13642,7 @@ snapshots:
       es-errors: 1.3.0
       internal-slot: 1.1.0
 
-  streamdown@2.8.3(patch_hash=053f6b0ff046ab5a2797a41011720c3c51044270334d300f25b1147c549db7f1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+  streamdown@2.8.3(patch_hash=96a70e605870702e91015852240b72f8c94884a6815b87eac2c9c9089eaf28f5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
       clsx: 2.1.1
       decode-named-character-reference: 1.3.0

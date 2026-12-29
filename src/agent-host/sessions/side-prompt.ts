@@ -13,6 +13,11 @@ const ACCESS: Record<SideAccess, string> = {
     'This side chat may only look: read files, search, look things up on the web and run commands ' +
     'that change nothing. Every other tool is refused, for you and for your subagents. When ' +
     'something should be changed, say what and how instead of trying; the user can allow it.',
+  ask:
+    'This side chat is meant to answer questions rather than make unrequested edits. Ask the ' +
+    'user before modifying files or running commands that change state. The main conversation ' +
+    'works in the same folder at the same moment, so keep to what is asked here and leave its ' +
+    'unfinished changes alone.',
   follow:
     'You may use your tools here and change what the user asks you to change. The main ' +
     'conversation works in the same folder at the same moment, so keep to what is asked here and ' +

@@ -1978,6 +1978,8 @@
     "roleClearedCarried_other": "{{agent}} exited role “{{role}}” · with {{count}} earlier turns",
     "omitted_one": "What it was given. 1 earlier turn was left out; it can read it with the history tool.",
     "omitted_other": "What it was given. {{count}} earlier turns were left out; it can read them with the history tool.",
+    "omittedShort_one": "1 turn omitted",
+    "omittedShort_other": "{{count}} turns omitted",
     "whole": "What it was given.",
     "summarize": "Asked to summarize the conversation before carrying on",
     "atLimit": {
@@ -3228,18 +3230,35 @@
       "read": "Read only",
       "readNote": "Reads, searches, runs safe commands",
       "cannotHold": "{{agent}} cannot be held to reading",
+      "ask": "Ask before edits",
+      "askNote": "Asks before editing files or running commands",
+      "cannotAskNote": "Does not ask before using tools",
       "follow": "Match main chat",
       "followNote": "Now: {{mode}}"
     },
     "placeholder": {
       "first": "Ask anything",
       "more": "Ask a follow-up",
-      "running": "Queue a message · Esc to hide"
+      "running": "Queue a message · Esc to hide",
+      "runningPanel": "Queue a message"
     },
     "model": {
       "label": "Model: {{model}}",
-      "same": "It runs the main chat’s model, so it can read its cache.",
-      "keepToChange": "Turn into a session to change it"
+      "mainUsing": "Main chat",
+      "tooLong": "Too long for this chat",
+      "revert": "Switch back",
+      "costLead": "No cache — rereads",
+      "costAmount": "\u00a0~{{tokens}} tokens",
+      "costTail": ", once",
+      "costUnknown": "No cache — rereads the chat, once",
+      "costTip": "This question rereads the chat at {{model}}’s rate; follow-ups will read its cache. Switch back to {{back}} to reuse cache.",
+      "costTipNoBack": "This question rereads the chat at {{model}}’s rate; follow-ups will read its cache.",
+      "takeover": "{{agent}} takes over — rereads on its quota",
+      "takeoverTip": "The main chat and this side chat are sent to {{agent}} as text on its own quota.",
+      "roleChange": "Next question switches to role “{{role}}”",
+      "roleClear": "Next question exits role “{{role}}”",
+      "cannotHoldAsk": "Can’t hold read-only — asks before edits",
+      "cannotHoldNoAsk": "Can’t hold read-only — won’t ask before tools"
     },
     "read": "Main chat read up to {{time}}",
     "readOn_one": "Main chat moved on by {{count}} turn, read up to {{time}}",
@@ -3249,7 +3268,26 @@
     "heldBack": "Read only",
     "held": "This side chat only reads",
     "allow": "Let it edit",
-    "allowed": "It may edit now. Ask it again."
+    "allowed": "It may edit now. Ask it again.",
+    "addFloat": "Open another side chat",
+    "maxFloats": "Up to 4 floating windows at once",
+    "maxFloatsToast": "Up to 4 floating windows at once — hide one first",
+    "dockToPanel": "Move to side panel",
+    "popToFloat": "Pop out",
+    "dropToDock": "Drop to make a tab",
+    "notAsked": "Not asked yet",
+    "homeFloat": "Float",
+    "homePanel": "Side panel",
+    "openInLabel": "Open new side chats in",
+    "openGroup": "Open",
+    "earlierGroup": "Earlier",
+    "openAsFloat": "Open as float",
+    "openInPanel": "Open in side panel",
+    "openAsNewFloat": "Open in new float",
+    "addToCurrent": "Add to “{{name}}”",
+    "chooseSidePlace": "Choose where to open side chat",
+    "tidy": "Arrange windows",
+    "hideAll": "Hide all"
   },
   "sideChat": {
     "step": {

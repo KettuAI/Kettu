@@ -16,6 +16,7 @@ import {
 import DiffsWorker from '@pierre/diffs/worker/worker-portable.js?worker'
 import { THEME_MODES } from '@shared/themes'
 import { isWeb } from '@renderer/lib/platform'
+import { recordWorkerTask } from '@renderer/lib/perf-spans'
 import { followCustomCodeThemes } from '@renderer/lib/theme-code-registry'
 import { useThemesStore } from '@renderer/stores/themes'
 import { KETTU_CODE_THEMES, kettuCodeTheme, type CodeThemes } from './code-themes'
@@ -68,7 +69,10 @@ export interface DiffsPoolLike {
   getStats(): DiffsPoolStats
   setRenderOptions(options: { theme: CodeThemes }): Promise<void>
   subscribeToStatChanges(
-    callback: (stats: Pick<WorkerStats, 'fileCacheSize' | 'diffCacheSize'>) => unknown,
+    callback: (
+      stats: Pick<WorkerStats, 'fileCacheSize' | 'diffCacheSize'> &
+        Partial<Pick<WorkerStats, 'activeTasks' | 'queuedTasks'>>,
+    ) => unknown,
   ): () => void
   inspectCaches(): {
     fileCache: AstCacheLike<RenderFileResult>
@@ -426,8 +430,27 @@ export function createDiffsPoolController<TPool extends DiffsPoolLike>(
     const pool = options.createPool()
     generation += 1
     const handle: DiffsPoolHandle<TPool> = { pool, generation }
+    let busyStartedAt = 0
+    let queuedStartedAt = 0
+    let lastActiveTasks = 0
     const unsubscribeStats = pool.subscribeToStatChanges((stats) => {
       if (activeEntry?.handle !== handle) return
+      const activeTasks = stats.activeTasks
+      const queuedTasks = stats.queuedTasks
+      if (typeof activeTasks === 'number' && typeof queuedTasks === 'number') {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        if (queuedTasks > 0 && queuedStartedAt === 0) queuedStartedAt = now
+        if (activeTasks > 0 && busyStartedAt === 0) busyStartedAt = now
+        if (activeTasks < lastActiveTasks && busyStartedAt > 0) {
+          const finished = lastActiveTasks - activeTasks
+          const execMs = Math.max(0, now - busyStartedAt)
+          const queueMs = queuedStartedAt > 0 ? Math.max(0, now - queuedStartedAt) : 0
+          for (let i = 0; i < finished; i++) recordWorkerTask('diff', queueMs, execMs)
+        }
+        if (activeTasks === 0) busyStartedAt = 0
+        if (queuedTasks === 0) queuedStartedAt = 0
+        lastActiveTasks = activeTasks
+      }
       if (stats.diffCacheSize === 0 && stats.fileCacheSize === 0) return
       enforceAstCacheByteBudget(pool, maxAstCacheBytes)
     })

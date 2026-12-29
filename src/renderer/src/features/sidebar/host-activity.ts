@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { collectWorkflowStepSessions, hasWorkflowSessionWaiting } from '@shared/activity-workflow'
 import type { Project, SessionSummary } from '@shared/agent-host'
+import { waitingElsewhereCount as countWaitingElsewhere } from '@shared/computer-switcher'
 import { findProjectForPath } from '@shared/project-ownership'
 import { needsYou, userWaitingCount } from '@shared/session-groups'
 import type { TaskSummary } from '@shared/workflow'
@@ -145,13 +146,17 @@ export function activityOf(
   return map.get(hostActivityKey(hostId)) ?? NONE
 }
 
-/** Whether a computer other than `shownId` has something waiting; offline ones do not count. */
-export function waitingElsewhere(
+/** Count of waiting items on reachable computers not currently shown in `shownIds`. */
+export function waitingElsewhereCount(
   map: ReadonlyMap<string, HostActivity>,
   hosts: readonly OtherHost[],
-  shownId: string | null,
-): boolean {
-  const reachable = hosts.filter((host) => !isAway(host.connection))
-  const ids = [null, ...reachable.map((host) => host.id)]
-  return ids.some((id) => id !== shownId && activityOf(map, id).waiting > 0)
+  shownIds: readonly (string | null)[],
+  homeHostAway = false,
+): number {
+  return countWaitingElsewhere(
+    (id) => activityOf(map, id).waiting,
+    hosts.map((host) => ({ id: host.id, away: isAway(host.connection) })),
+    shownIds,
+    homeHostAway,
+  )
 }

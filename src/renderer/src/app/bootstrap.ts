@@ -924,10 +924,11 @@ function visibleFrontSessionIds(): string[] {
   )
 }
 
-/** With the side chats whose windows are open over them, as far as `sessions.show` takes them. */
+/** With the side chats currently visible over them, as far as `sessions.show` takes them. */
 function withSides(sessionIds: string[]): string[] {
   const sides = shownSides(sessionIds)
-  return sides.length > 0 ? [...sessionIds, ...sides].slice(0, MAX_PANES) : sessionIds
+  if (sides.length === 0) return sessionIds
+  return [...new Set([...sessionIds, ...sides])].slice(0, MAX_PANES)
 }
 
 /** The sessions and the task the user opened since the last call, which ends their unread marks. */
@@ -1345,10 +1346,10 @@ export function bootstrap(): Promise<unknown> {
     followWindowTitle()
     reportWindowContent()
     reportPageLoad()
-    void import('@renderer/lib/perf-monitor')
-      .then(({ startRendererPerfMonitor }) => startRendererPerfMonitor())
-      .catch((error: unknown) => console.warn('Could not start perf monitor', error))
   }
+  void import('@renderer/lib/perf-monitor')
+    .then(({ startRendererPerfMonitor }) => startRendererPerfMonitor())
+    .catch((error: unknown) => console.warn('Could not start perf monitor', error))
   if (isHosted) void initAccount()
   initTerminals()
   // The terminal command exiting is the only signal a sign-in finished. Read the account again,

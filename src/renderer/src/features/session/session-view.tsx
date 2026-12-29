@@ -8,7 +8,6 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
@@ -35,7 +34,7 @@ import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { useSideChat } from '@renderer/features/side-window/side-context'
 import { useLoadedSides } from '@renderer/features/side-window/use-sides'
-import { EachVisit } from '@renderer/features/split/each-visit'
+import { EachVisit, VisitPresence } from '@renderer/features/split/each-visit'
 import { PaneContext, usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
@@ -839,7 +838,7 @@ function SessionBody({
             </div>
           </FloatingBoardStage>
         </PaneContext>
-        <AnimatePresence>
+        <VisitPresence>
           {lit && (
             <SurfaceLight
               key="computer"
@@ -848,7 +847,7 @@ function SessionBody({
               radius={SHEET_INSIDE_RADIUS}
             />
           )}
-        </AnimatePresence>
+        </VisitPresence>
         <EachVisit>
           <Announcer summary={summary} name={name} />
         </EachVisit>
@@ -859,19 +858,21 @@ function SessionBody({
   )
 }
 
-const SideWindow = lazyPart(() => import('@renderer/features/side-window/side-window'))
+const SideFloats = lazyPart(() => import('@renderer/features/side-window/side-floats'))
 
-/** The side chats of the session on screen, and their window while it is open. */
+/** The side chats of the session on screen, and their floating windows while any are open. */
 function SideChats({ sessionId, connected }: { sessionId: string; connected: boolean }) {
   useLoadedSides(sessionId, connected)
-  const open = useSideWindow(sessionId, (window) => window.open)
-  if (!open) return null
+  const hasOpen = useSideWindow(
+    sessionId,
+    (window) =>
+      window.floats.length > 0 || window.pending.length > 0 || window.cannotAskHome === 'float',
+  )
+  if (!hasOpen) return null
   return (
-    <div className="ks-side-area">
-      <PartBoundary>
-        <SideWindow sessionId={sessionId} />
-      </PartBoundary>
-    </div>
+    <PartBoundary>
+      <SideFloats sessionId={sessionId} />
+    </PartBoundary>
   )
 }
 

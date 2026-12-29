@@ -50,7 +50,7 @@ import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
 import { useCommandQuestion } from '@renderer/features/updates/command-confirm-model'
 import { useInstallWindow } from '@renderer/features/settings/harness-install'
 import { useAccountShell } from '@renderer/features/account/account-row'
-import { HostFootBar } from '@renderer/features/account/host-foot-bar'
+import { HostScopeBar } from '@renderer/features/account/host-scope-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { CompletedSelectionBar } from '@renderer/features/sidebar/completed-pick'
 import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
@@ -700,6 +700,7 @@ const SIDEBAR_WIDTH_ACTIVITY = `${SIDEBAR_WIDTH_STORAGE_KEY}-activity`
 // Made once, so the frame's renders for its own props pass over them; each follows its stores.
 const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions place="drawer" />
 const HOST_SWITCHER = <HostSwitcher />
+const HOST_SCOPE_BAR = <HostScopeBar />
 const SIDEBAR_LIST = (
   <MenuLook value="kettu">
     <SidebarList />
@@ -710,7 +711,6 @@ const SIDEBAR_NOTICES = (
     <RequestBar variant="classic" />
     <CompletedSelectionBar />
     <SidebarNotices />
-    <HostFootBar />
   </>
 )
 const ACTIVITY_SIDEBAR_BODY = (
@@ -820,6 +820,7 @@ function WorkbenchFrame({
           userMenu={account?.userMenu}
           userAction={account?.userAction}
           userTools={account?.userTools}
+          listHead={isActivity ? undefined : HOST_SCOPE_BAR}
           list={SIDEBAR_LIST}
           footCards={SIDEBAR_NOTICES}
           sidebarActions={SIDEBAR_HEAD_ACTIONS}

@@ -138,6 +138,33 @@ export function resetWaitSegment(
     options?.spontaneous === true && (turn.waitReported?.size ?? 0) > 0 ? true : undefined
 }
 
+/** Captures the active model, provider, and agent when a turn dispatches its prompt. */
+export function noteTurnModel(
+  live: Live,
+  turn: Turn,
+  model: string | null,
+  codexModel: string | null,
+): void {
+  const activeModel = live.record.provider?.model ?? model ?? live.record.model ?? null
+  turn.ranModel = activeModel?.trim() ? activeModel : null
+  turn.ranProviderId = live.record.provider?.providerId ?? null
+  turn.ranAgentId = live.record.agentId
+  if (codexModel !== null) turn.codexModel = codexModel
+}
+
+/** Optional model/provider/agent fields persisted onto `turn_end` entries. */
+export function turnEndModelFields(turn: Pick<Turn, 'ranModel' | 'ranProviderId' | 'ranAgentId'>): {
+  model?: string
+  providerId?: string
+  agentId?: AgentId
+} {
+  return {
+    ...(turn.ranModel ? { model: turn.ranModel } : {}),
+    ...(turn.ranProviderId ? { providerId: turn.ranProviderId } : {}),
+    ...(turn.ranAgentId ? { agentId: turn.ranAgentId } : {}),
+  }
+}
+
 /** The level a message from outside runs at, with Kettu's gate for it and the one it replaced. */
 export interface OutsideTurn {
   level: BotGrantLevel
@@ -275,6 +302,10 @@ export interface Turn {
   providerTurnId: string | null
   /** Codex model active when this turn dispatched its prompt, for compaction recovery tracking. */
   codexModel?: string | null
+  /** Model, provider, and agent active when this turn dispatched its prompt. */
+  ranModel?: string | null
+  ranProviderId?: string | null
+  ranAgentId?: AgentId
   /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
   cacheCheck: TurnCacheCheck
   /** Kettu-initiated automatic `/compact` turn triggered to recover from context overflow. */

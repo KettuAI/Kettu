@@ -1,14 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, type PointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, type PointerEvent } from 'react'
 import {
-  SIDE_HOME,
+  placeWithin,
   SIDE_MARGIN,
   SIDE_MAX_HEIGHT,
   SIDE_MIN,
-  placeWithin,
-  setSidePlace,
-  useSidesStore,
   type SidePlace,
 } from '@renderer/stores/sides'
+import type { FloatPlacement } from './side-layout'
 
 /** The edges and corners it is resized by, named after the directions they face. */
 export const EDGES = ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'] as const
@@ -16,6 +14,9 @@ export type Edge = (typeof EDGES)[number]
 
 /** How far the pointer goes before a press on the title bar moves the window instead. */
 const SLOP = 4
+
+/** Pointer distance from the right edge of the main area that triggers panel docking. */
+const DOCK_EDGE_PX = 32
 
 /** Presses that are for what they are on, never for moving the window. */
 const TEXT = 'input, textarea, [contenteditable="true"]'
@@ -47,50 +48,144 @@ function resized(
 }
 
 /**
- * Keeps the window whole inside the area it lies in, at the place this computer remembers, and
- * lets the title bar move it and its edges size it. The style is written straight to the frame,
- * so a drag renders nothing.
+ * Positions one floating side chat window inside `.ks-side-area`:
+ * - narrow (`< 720 px`): full-screen via CSS, no drag or resize
+ * - stacked back: fixed stacked geometry peeking above its column's front float
+ * - auto front: laid out in its column, measuring live height for back floats behind it
+ * - free: clamped inside `.ks-side-area` as content grows or the area shrinks
+ * Dragging the title bar or resizing edges commits to `free`; double-clicking resets to auto.
  */
-export function useSideFrame() {
+export function useSideFrame({
+  placement,
+  freePlace,
+  isNarrow,
+  onHeightChange,
+  onCommitFree,
+  onResetFree,
+  onEdgeDragChange,
+  onEdgeDrop,
+}: {
+  placement: FloatPlacement | null
+  freePlace: SidePlace | null
+  isNarrow: boolean
+  onHeightChange?: (height: number) => void
+  onCommitFree: (place: SidePlace) => void
+  onResetFree: () => void
+  onEdgeDragChange?: (overEdge: boolean) => void
+  onEdgeDrop?: () => void
+}) {
   const frame = useRef<HTMLElement>(null)
-  const place = useSidesStore((s) => s.place)
   const dragging = useRef(false)
+  const latest = useRef({
+    placement,
+    freePlace,
+    isNarrow,
+    onHeightChange,
+    onCommitFree,
+    onResetFree,
+    onEdgeDragChange,
+    onEdgeDrop,
+  })
 
   const areaOf = (): HTMLElement | null => (frame.current?.offsetParent as HTMLElement) ?? null
 
-  const put = (next: SidePlace): SidePlace | null => {
+  const applyFree = useCallback((next: SidePlace, zIndex: number): SidePlace | null => {
     const el = frame.current
     const area = areaOf()
     if (!el || !area || area.clientWidth === 0) return null
     const size = { width: area.clientWidth, height: area.clientHeight }
-    el.style.width = `${Math.min(next.width, size.width - 2 * SIDE_MARGIN)}px`
-    el.style.height = next.height === null ? '' : `${next.height}px`
-    const most = size.height - 2 * SIDE_MARGIN
+    const maxW = Math.max(0, size.width - 2 * SIDE_MARGIN)
+    const maxH = Math.max(0, size.height - 2 * SIDE_MARGIN)
+    el.style.width = `${Math.min(next.width, maxW)}px`
+    el.style.height = next.height === null ? '' : `${Math.min(next.height, maxH)}px`
+    const most = Math.max(Math.min(SIDE_MIN.height, maxH), maxH)
     el.style.maxHeight = `${next.height === null ? Math.min(SIDE_MAX_HEIGHT, most) : most}px`
     const fit = placeWithin(next, size, el.offsetHeight)
     el.style.right = `${fit.right}px`
     el.style.bottom = `${fit.bottom}px`
+    el.style.zIndex = String(zIndex)
     return fit
-  }
+  }, [])
+
+  const applyCurrent = useCallback((): void => {
+    const el = frame.current
+    if (!el) return
+    const { placement: p, freePlace: free, isNarrow: narrow } = latest.current
+    if (narrow) {
+      el.style.width = ''
+      el.style.height = ''
+      el.style.maxHeight = ''
+      el.style.right = ''
+      el.style.bottom = ''
+      el.style.zIndex = ''
+      el.style.translate = ''
+      return
+    }
+    if (!p) return
+    if (free && !p.back) {
+      applyFree(free, p.zIndex)
+      return
+    }
+    el.style.width = `${p.width}px`
+    el.style.height = p.height === null ? '' : `${p.height}px`
+    el.style.maxHeight = p.maxHeight === null ? 'none' : `${p.maxHeight}px`
+    el.style.right = `${p.right}px`
+    el.style.bottom = `${p.bottom}px`
+    el.style.zIndex = String(p.zIndex)
+    if (!p.back) {
+      const h = el.offsetHeight
+      if (h > 0) latest.current.onHeightChange?.(h)
+    }
+  }, [applyFree])
 
   useLayoutEffect(() => {
-    put(place)
+    latest.current = {
+      placement,
+      freePlace,
+      isNarrow,
+      onHeightChange,
+      onCommitFree,
+      onResetFree,
+      onEdgeDragChange,
+      onEdgeDrop,
+    }
+    if (!dragging.current) applyCurrent()
+  }, [
+    placement,
+    freePlace,
+    isNarrow,
+    onHeightChange,
+    onCommitFree,
+    onResetFree,
+    onEdgeDragChange,
+    onEdgeDrop,
+    applyCurrent,
+  ])
+
+  useLayoutEffect(() => {
     const el = frame.current
     const area = areaOf()
     if (!el || !area) return
-    const sizes = new ResizeObserver(() => {
-      if (!dragging.current) put(useSidesStore.getState().place)
+    const observer = new ResizeObserver(() => {
+      if (dragging.current) return
+      const { placement: p, freePlace: free, isNarrow: narrow } = latest.current
+      if (narrow || !p) return
+      if (free && !p.back) {
+        applyFree(free, p.zIndex)
+      } else if (!p.back) {
+        const h = el.offsetHeight
+        if (h > 0) latest.current.onHeightChange?.(h)
+      }
     })
-    sizes.observe(el)
-    sizes.observe(area)
-    return () => sizes.disconnect()
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `put` reads only refs.
-  }, [place])
+    observer.observe(el)
+    observer.observe(area)
+    return () => observer.disconnect()
+  }, [applyFree])
 
   const stop = useRef<(() => void) | null>(null)
   useEffect(() => () => stop.current?.(), [])
 
-  /** Shows it at another place of the same size, without laying anything out. */
+  /** Shows it at another place of the same size via compositor translate during move drag. */
   const slide = (next: SidePlace): SidePlace | null => {
     const el = frame.current
     const area = areaOf()
@@ -98,22 +193,29 @@ export function useSideFrame() {
     const size = { width: area.clientWidth, height: area.clientHeight }
     const fit = placeWithin(next, size, el.offsetHeight)
     const { right, bottom } = el.style
-    el.style.translate = `${parseFloat(right) - fit.right}px ${parseFloat(bottom) - fit.bottom}px`
+    el.style.translate = `${(parseFloat(right) || 0) - fit.right}px ${(parseFloat(bottom) || 0) - fit.bottom}px`
     return fit
   }
 
-  /** Follows the pointer until it is let go; `step` gives the place for how far it went. */
+  /** Follows the pointer until release; `step` computes the place for `(dx, dy)`. */
   const follow = (
     event: PointerEvent<HTMLElement>,
     slop: number,
     step: (dx: number, dy: number) => SidePlace,
     show: (next: SidePlace) => SidePlace | null,
+    allowEdgeDock: boolean,
   ): void => {
     const el = frame.current
     if (event.button !== 0 || !el) return
     const { pointerId, clientX, clientY } = event
     let moved = slop === 0
     let last: SidePlace | null = null
+    let overEdge = false
+    const setOverEdge = (next: boolean): void => {
+      if (overEdge === next) return
+      overEdge = next
+      latest.current.onEdgeDragChange?.(next)
+    }
     const onMove = (e: globalThis.PointerEvent): void => {
       if (e.pointerId !== pointerId) return
       const dx = e.clientX - clientX
@@ -123,31 +225,48 @@ export function useSideFrame() {
         moved = true
         dragging.current = true
         el.dataset.dragging = ''
-        // From here on the button under the pointer gets no click.
         el.setPointerCapture(pointerId)
       }
       last = show(step(dx, dy)) ?? last
+      if (allowEdgeDock && latest.current.onEdgeDrop) {
+        const area = areaOf()
+        if (area) {
+          const rect = area.getBoundingClientRect()
+          setOverEdge(e.clientX > rect.right - DOCK_EDGE_PX)
+        }
+      }
     }
-    const end = (): void => {
+    const finish = (commit: boolean): void => {
       window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', end)
-      window.removeEventListener('pointercancel', end)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
       stop.current = null
       if (el.hasPointerCapture(pointerId)) el.releasePointerCapture(pointerId)
       delete el.dataset.dragging
       dragging.current = false
-      if (!last) return
+      const shouldDock = commit && overEdge && Boolean(latest.current.onEdgeDrop)
+      setOverEdge(false)
       el.style.translate = ''
-      put(last)
-      setSidePlace(last)
+      if (shouldDock) {
+        latest.current.onEdgeDrop?.()
+        return
+      }
+      if (!commit || !last) {
+        applyCurrent()
+        return
+      }
+      applyFree(last, latest.current.placement?.zIndex ?? 20)
+      latest.current.onCommitFree(last)
     }
+    const onUp = (): void => finish(true)
+    const onCancel = (): void => finish(false)
     window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', end)
-    window.addEventListener('pointercancel', end)
-    stop.current = end
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
+    stop.current = () => finish(false)
   }
 
-  /** Where it stands now, which the area may have moved it to from the place remembered. */
+  /** Where it stands now inside `.ks-side-area`. */
   const now = (): (SidePlace & { height: number }) | null => {
     const el = frame.current
     const area = areaOf()
@@ -162,32 +281,40 @@ export function useSideFrame() {
   }
 
   const onMoveStart = (event: PointerEvent<HTMLElement>): void => {
+    if (latest.current.isNarrow || latest.current.placement?.back) return
     if (event.target instanceof Element && event.target.closest(TEXT)) return
     const from = now()
     if (!from) return
-    const { height } = useSidesStore.getState().place
+    const fixedHeight = latest.current.freePlace?.height ?? null
     const at = (dx: number, dy: number): SidePlace => ({
       width: from.width,
-      height: height === null ? null : from.height,
+      height: fixedHeight === null ? null : from.height,
       right: from.right - dx,
       bottom: from.bottom - dy,
     })
-    follow(event, SLOP, at, slide)
+    follow(event, SLOP, at, slide, true)
   }
 
   const onResizeStart = (event: PointerEvent<HTMLElement>, edge: Edge): void => {
+    if (latest.current.isNarrow || latest.current.placement?.back) return
     const from = now()
     const area = areaOf()
     if (!from || !area) return
     event.preventDefault()
     const size = { width: area.clientWidth, height: area.clientHeight }
-    const { height } = useSidesStore.getState().place
+    const fixedHeight = latest.current.freePlace?.height ?? null
+    const zIndex = latest.current.placement?.zIndex ?? 20
     const at = (dx: number, dy: number): SidePlace => {
       const next = resized(from, edge, dx, dy, size)
-      return next.height === null && height !== null ? { ...next, height: from.height } : next
+      return next.height === null && fixedHeight !== null ? { ...next, height: from.height } : next
     }
-    follow(event, 0, at, put)
+    follow(event, 0, at, (next) => applyFree(next, zIndex), false)
   }
 
-  return { frame, onMoveStart, onResizeStart, onReset: () => setSidePlace(SIDE_HOME) }
+  const onReset = (): void => {
+    if (latest.current.isNarrow || latest.current.placement?.back) return
+    latest.current.onResetFree()
+  }
+
+  return { frame, onMoveStart, onResizeStart, onReset }
 }

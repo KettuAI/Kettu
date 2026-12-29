@@ -113,6 +113,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/daemon/daemon.test.ts',
   'src/daemon/forked-host.test.ts',
   'src/daemon/package-download.test.ts',
+  'src/daemon/perf.test.ts',
   // Sets the proxy of the whole process.
   'src/daemon/proxy.test.ts',
   'src/device-host/host.test.ts',
@@ -152,6 +153,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/onboarding-network.test.ts',
   'src/main/open-file.test.ts',
   'src/main/page-recovery.test.ts',
+  'src/main/perf.test.ts',
   'src/main/quit.test.ts',
   'src/main/remote-host.test.ts',
   'src/main/remote-update-flow.test.ts',

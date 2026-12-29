@@ -157,4 +157,82 @@ describe('parseRendererPerfBatch', () => {
     expect(res.records).toHaveLength(64)
     expect(res.rejected).toBe(16)
   })
+
+  it('validates span, patch, and worker records while stripping unsafe labels', () => {
+    const res = parseRendererPerfBatch(
+      [
+        {
+          cat: 'span',
+          at: now,
+          name: 'session.switch',
+          totalMs: 420.4,
+          rpcMs: 280.2,
+          applyMs: 18.6,
+          paintMs: 121.6,
+          cacheHit: 'miss',
+          count: 180,
+          streaming: true,
+          view: 'session',
+        },
+        {
+          cat: 'span',
+          at: now,
+          name: 'view.switch',
+          totalMs: 310,
+          paintMs: 310,
+          fromView: 'session',
+          view: 'settings',
+        },
+        {
+          cat: 'patch',
+          at: now,
+          winMs: 5000,
+          batches: 20,
+          patches: 140,
+          totalApplyMs: 85,
+          maxApplyMs: 36,
+          maxBatch: 18,
+          refetchCount: 1,
+          view: 'session',
+        },
+        {
+          cat: 'worker',
+          at: now,
+          winMs: 5000,
+          kind: 'highlight',
+          count: 12,
+          queueMaxMs: 45,
+          execP95Ms: 110,
+          execMaxMs: 230,
+          totalExecMs: 890,
+          cacheHits: 40,
+          view: 'session',
+        },
+        {
+          cat: 'span',
+          at: now,
+          name: 'bad name with spaces',
+          totalMs: 50,
+          view: 'session',
+        },
+      ],
+      now,
+    )
+
+    expect(res.rejected).toBe(1)
+    expect(res.records).toHaveLength(4)
+    expect(res.records[0]).toMatchObject({
+      cat: 'span',
+      name: 'session.switch',
+      totalMs: 420,
+      rpcMs: 280,
+      applyMs: 19,
+      paintMs: 122,
+      cacheHit: 'miss',
+      count: 180,
+      streaming: true,
+    })
+    expect(res.records[2]).toMatchObject({ cat: 'patch', maxApplyMs: 36, refetchCount: 1 })
+    expect(res.records[3]).toMatchObject({ cat: 'worker', kind: 'highlight', cacheHits: 40 })
+  })
 })

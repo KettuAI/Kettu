@@ -120,6 +120,7 @@ export type Command =
       follow: boolean
     }
   | { kind: 'verbose'; on: boolean }
+  | { kind: 'perf'; on: boolean; minutes?: number }
   /** `mcp connect`: the bridge's own command line, which `bin/kettu` hands it without Node.js. */
   | { kind: 'mcp'; args: string[] }
   /** `mcp` / `mcp status`: 查看对外开放的 Kettu 内置 MCP 状态与接入信息。 */
@@ -209,6 +210,8 @@ Commands:
   logs                         Show the logs, filtered by the options below
   verbose on                   Turn on detailed records for 24 hours; they hold prompts and code
   verbose off                  Turn detailed records off
+  perf on [--minutes <n>]      Turn on local performance logs (default 30 min, max 24h; no prompts)
+  perf off                     Turn local performance logs off
   ssh-setup [<request>]        Run by Kettu's desktop app when it adds this computer over SSH
   mcp connect <server>         Connect an MCP client that speaks stdio to a server Kettu runs
                                (pass "kettu" to connect to Kettu's own built-in MCP server)
@@ -350,6 +353,7 @@ const OPTIONS = {
   mode: { type: 'string' },
   name: { type: 'string' },
   'accept-reset': { type: 'boolean' },
+  minutes: { type: 'string' },
 } as const
 
 type OptionName = keyof typeof OPTIONS
@@ -379,6 +383,7 @@ const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
   mode: 'proxy-set',
   name: 'relay-add',
   'accept-reset': 'sync-now',
+  minutes: 'perf',
 }
 
 const RANGES: Record<string, ReportRangeName> = { hour: 'hour', today: 'today', '2d': 'twoDays' }
@@ -499,6 +504,20 @@ export function parseCommand(argv: readonly string[]): Command {
   }
   if (command.kind === 'sync-now') {
     return { ...command, acceptReset: given.has('accept-reset') }
+  }
+  if (command.kind === 'perf') {
+    const rawMinutes = given.get('minutes')?.value
+    if (rawMinutes !== undefined) {
+      if (!command.on) {
+        return { kind: 'usage', message: "'--minutes' is only for kettu perf on" }
+      }
+      const parsed = Number(rawMinutes)
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1440) {
+        return { kind: 'usage', message: '--minutes must be an integer from 1 to 1440' }
+      }
+      return { ...command, minutes: parsed }
+    }
+    return command
   }
   return command
 }
@@ -674,6 +693,15 @@ function parseWords(words: string[], yes: boolean): Command {
         }
       }
       return extra(1) ?? { kind: 'verbose', on: rest[0] === 'on' }
+    case 'perf':
+      if (rest[0] !== 'on' && rest[0] !== 'off') {
+        return {
+          kind: 'usage',
+          message:
+            rest[0] === undefined ? 'Name on or off' : `Unknown perf command ${quote(rest[0])}`,
+        }
+      }
+      return extra(1) ?? { kind: 'perf', on: rest[0] === 'on' }
     case 'devices':
       if (rest.length === 0) return { kind: 'devices' }
       if (rest[0] !== 'remove') {

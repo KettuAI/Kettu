@@ -1,14 +1,19 @@
 import { useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { sideChatsOf, useSessionsStore } from '@renderer/stores/sessions'
 import {
   askedAmong,
   hasSideChats,
+  panelSideIdsOf,
   sideNews,
+  useSideNarrow,
   useSidesStore,
   useSideWindow,
+  visibleSideIdsOf,
 } from '@renderer/stores/sides'
+import { useViewStore } from '@renderer/stores/view'
 import { loadSides, sideName } from './side-actions'
 
 /** The side chats of a session that were asked something, the one asked last first. */
@@ -31,20 +36,48 @@ export function useSideTool(sessionId: string | null) {
   const { t } = useTranslation('session')
   const has = useSessionsStore((s) => sessionId !== null && hasSideChats(s.byId[sessionId]))
   const sides = useAskedSides(sessionId ?? '')
-  const open = useSideWindow(sessionId ?? '', (window) => window.open)
-  const news = open ? null : sideNews(sides)
-  if (!has) return null
+  const floats = useSideWindow(sessionId ?? '', (window) => window.floats)
+  const pendingCount = useSideWindow(sessionId ?? '', (window) => window.pending.length)
+  const cannotAskOpen = useSideWindow(sessionId ?? '', (window) => window.cannotAskHome === 'float')
+  const freeCount = useSideWindow(sessionId ?? '', (window) => Object.keys(window.free).length)
+  const narrow = useSideNarrow()
+  const projects = useProjectsStore((s) => s.projects)
+  const viewState = useViewStore((s) => s)
+  const panelSideIds = useMemo(
+    () => (sessionId ? panelSideIdsOf(sessionId, viewState) : []),
+    [sessionId, viewState],
+  )
+  const visible = useMemo(() => {
+    void narrow
+    void floats
+    return new Set(sessionId ? visibleSideIdsOf(sessionId, viewState, projects) : [])
+  }, [sessionId, viewState, projects, floats, narrow])
+
+  if (!has || !sessionId) return null
+
+  const unseenSides = sides.filter((one) => !visible.has(one.id))
+  const news = sideNews(unseenSides)
+  const rawFloatCount = floats.length + pendingCount
+  const floatCount = narrow ? Math.min(1, rawFloatCount) : rawFloatCount
+  const openFloat = rawFloatCount > 0 || cannotAskOpen
+  const hasAny = openFloat || panelSideIds.length > 0 || sides.length > 0
   const said =
     news === 'needs'
       ? t('side.waiting')
       : news === 'running'
         ? t('side.replying')
         : news === 'news'
-          ? t('side.answered', { name: sideName(sides.find((one) => one.attention === 'unread')) })
+          ? t('side.answered', {
+              name: sideName(unseenSides.find((one) => one.attention === 'unread')),
+            })
           : null
+
   return {
     label: [t('side.title'), said].filter(Boolean).join(' \u00b7 '),
-    open,
+    open: openFloat,
+    floatCount,
+    hasAny,
+    canTidy: floatCount > 1 || freeCount > 0,
     running: news === 'running',
     ...(news === 'needs' || news === 'news' ? { dot: news } : {}),
   }

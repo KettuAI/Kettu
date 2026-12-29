@@ -1687,6 +1687,14 @@
       "recording": "录制中…",
       "stop": "结束并报告"
     },
+    "perfRecord": {
+      "name": "性能记录",
+      "description": "免重启在本地采样帧率、事件循环与切换耗时，最长 30 分钟；不开调试端口、不录对话和代码，绝不自动上报。",
+      "keywords": "性能 卡顿 慢 帧率 诊断 采样 performance perf stutter lag slow",
+      "start": "开始记录",
+      "stop": "结束并报告",
+      "includedInSteps": "已随复现步骤记录"
+    },
     "logs": {
       "name": "日志",
       "description": "Kettu 做过什么，保留 14 天，密钥已隐去，不含对话内容。",
@@ -6831,8 +6839,12 @@
         "description": "将键盘焦点切回会话消息输入框。"
       },
       "sideChat": {
-        "name": "开关侧聊",
-        "description": "打开侧聊小窗，已打开时收起。"
+        "name": "收起或放回侧聊浮窗",
+        "description": "收起全部侧聊浮窗，再按一次原样放回。"
+      },
+      "newSideChat": {
+        "name": "新侧聊",
+        "description": "在默认位置新开一段侧聊。"
       },
       "toggleTerminal": {
         "name": "显示或隐藏终端",

@@ -808,14 +808,43 @@ li[data-row-exit='dust'] > * {
 .ui-as-side__nav[data-scrolled] > .ui-as-side__group:first-child::after {
   background: var(--border-subtle);
 }
+/* When a single-computer or workspace scope row sits under the nav, move the scroll hairline beneath it. */
+.ui-as-side__nav:has(> .kettu-host-scope) > .ui-as-side__group:first-child::after {
+  background: transparent;
+}
+.ui-as-side__nav > .kettu-host-scope::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: -2px;
+  left: 0;
+  height: var(--hairline);
+  background: transparent;
+  pointer-events: none;
+}
+.ui-as-side__nav[data-scrolled] > .kettu-host-scope::after {
+  background: var(--border-subtle);
+}
 /* Scrolling together in a short window, the two are separated by the same hairline and vertical
    rhythm used between hosts. */
 @media (max-height: 560px) {
   .ui-as-side__nav > .ui-as-side__group:first-child {
     padding-bottom: 0;
   }
-  .ui-as-side__nav > .ui-as-side__group:first-child::after {
+  .ui-as-side__nav > .ui-as-side__group:first-child::after,
+  .ui-as-side__nav > .kettu-host-scope::after {
     content: none;
+  }
+  .ui-as-side__nav > .kettu-host-scope {
+    margin-top: 11px;
+    padding-top: 10px;
+    height: auto;
+    border-top: var(--hairline) solid var(--border-subtle);
+  }
+  .ui-as-side__nav > .kettu-host-scope + .ui-as-side__list > .kettu-side-list {
+    margin-top: 0;
+    padding-top: 4px;
+    border-top: 0;
   }
   .ui-as-side__list > .kettu-side-list {
     margin-top: 11px;
@@ -1004,14 +1033,6 @@ li[data-row-exit='dust'] > * {
 .kettu-projects-label.ui-as-side__label {
   justify-content: space-between;
   gap: var(--space-2);
-}
-/* 单选非在线远端主机时，Projects 标题右侧展示轻量连接态（不显示添加项目按钮）。 */
-.kettu-projects-state {
-  display: inline-flex;
-  align-items: center;
-  min-width: 0;
-  flex-shrink: 1;
-  font-weight: var(--weight-normal);
 }
 .kettu-projects-tools {
   display: inline-flex;

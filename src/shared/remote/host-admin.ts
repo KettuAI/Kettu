@@ -890,10 +890,14 @@ export interface RecordedSpan {
 export interface DiagnosticsStatus {
   /** Active reproduction recording, or null when idle. */
   recording: ReportRecording | null
+  /** Active independent performance recording (no verbose/debug ports), or null when idle. */
+  perfRecording?: ReportRecording | null
   /** Current debug mode status and open local debugging ports of this host. */
   debug: DebugStatus
   /** Whether this host supports starting and stopping a reproduction recording remotely. */
   canRecord: boolean
+  /** Whether this host supports independent performance recording without verbose/debug ports. */
+  canPerfRecord?: boolean
   /** Whether this host can delete detailed records while verbose logging is off. */
   canClearVerbose: boolean
   /** Whether this host can restart normally (exiting debug mode; never enabling it). */
@@ -1271,6 +1275,10 @@ export interface HostAdminContract {
   'diagnostics.startRecording': { params: undefined; result: DiagnosticsStatus }
   /** Stops recording steps to reproduce and returns the recorded span; desktop hosts only. */
   'diagnostics.stopRecording': { params: undefined; result: DiagnosticsStopRecordingResult }
+  /** Starts independent local performance recording (no verbose/debug ports) on desktop or daemon. */
+  'diagnostics.startPerfRecording': { params: undefined; result: DiagnosticsStatus }
+  /** Stops independent local performance recording and returns the recorded span. */
+  'diagnostics.stopPerfRecording': { params: undefined; result: DiagnosticsStopRecordingResult }
   /** Deletes detailed record log files on the host; refused while detailed records are on. */
   'diagnostics.clearVerbose': { params: undefined; result: null }
   /**
@@ -1491,6 +1499,8 @@ const METHODS: Record<HostAdminMethod, true> = {
   'diagnostics.status': true,
   'diagnostics.startRecording': true,
   'diagnostics.stopRecording': true,
+  'diagnostics.startPerfRecording': true,
+  'diagnostics.stopPerfRecording': true,
   'diagnostics.clearVerbose': true,
   'diagnostics.restartNormally': true,
   'themes.get': true,

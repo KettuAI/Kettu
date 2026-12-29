@@ -13,6 +13,7 @@ import { allowsTerminal } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { hasSideChats } from '@renderer/stores/sides'
 import {
   arrangeSurfaceKeys,
   isSurfaceKind,
@@ -27,6 +28,7 @@ import {
   terminalsOf,
   useTerminalsStore,
 } from '@renderer/stores/terminals'
+import { useNewTabStore } from '@renderer/stores/view-side-tabs'
 import {
   botOfPanel,
   closeSidePanel,
@@ -54,7 +56,7 @@ import {
   type SidePanelFallback,
   type TerminalPlacement,
 } from '@renderer/stores/view'
-import { requestSurfaceListFocus } from './surface-rows'
+import { requestSurfaceListFocus } from './surface-icons'
 
 /**
  * Opens a closed side panel on the tab it showed last when the row still has it, else on any tab
@@ -118,16 +120,23 @@ export function reopenSidePanel(panel: string, projectPath: string | null): bool
     if (kind === 'board' && !sessionId && !projectPath) return false
     if (
       !sessionId &&
-      (kind === 'devices' || kind === 'requests' || kind === 'computer' || kind === 'swarm')
+      (kind === 'devices' ||
+        kind === 'requests' ||
+        kind === 'computer' ||
+        kind === 'swarm' ||
+        kind === 'side')
     ) {
       return false
+    }
+    if (kind === 'side') {
+      return sessionId !== null && hasSideChats(useSessionsStore.getState().byId[sessionId])
     }
     return true
   }
   // Whether the row still has the tab; a kind of one has an empty id.
   const held = (key: string): boolean => {
     const kind = kindOfKey(key)
-    if (!canShowKind(kind)) return false
+    if (kind === 'surfaces' || !canShowKind(kind)) return false
     if (isDocKind(kind)) return docs.includes(key)
     if (kind === 'board' && boardFloating) return false
     return isSurfaceKind(kind) ? has[kind] : tabs.some((tab) => tab === kind)
@@ -269,14 +278,17 @@ export function revealSurface(
 
 /**
  * Picks the nearest live tab in `panel` other than `exclude` across single tabs, docs, terminals,
- * browser pages and devices so undocking keeps other previews open or closes an empty panel.
+ * browser pages and devices so undocking or popping keeps other tabs open or collapses an empty panel.
  */
-function liveFallbackExcluding(panel: string, exclude: 'terminal' | 'board'): SidePanelFallback {
+export function liveFallbackExcludingKey(
+  panel: string,
+  exclude: { kind?: 'terminal' | 'board'; key?: string },
+): SidePanelFallback {
   const view = useViewStore.getState()
   const sessionId = panelSession(panel)
   const browserSessionId = panelBrowserSession(panel)
   const hasTerminal =
-    exclude !== 'terminal' &&
+    exclude.kind !== 'terminal' &&
     view.terminalPlacement === 'side' &&
     terminalsOf(useTerminalsStore.getState().byId, panel).length > 0
   const browserState = browserSessionId ? useBrowserStore.getState() : null
@@ -291,13 +303,21 @@ function liveFallbackExcluding(panel: string, exclude: 'terminal' | 'board'): Si
   const hasDevices =
     !!sessionId && devicesOf(useDevicesStore.getState().devices, sessionId).length > 0
   const singleTabs = new Set<string>(view.sideTabs[panel] ?? [])
-  const docKeys = new Set((view.sideDocs[panel] ?? []).map(docKey))
+  const docs = (view.sideDocs[panel] ?? []).filter((tab) => tab.kind !== 'file')
+  const docKeys = new Set(docs.map(docKey))
   const order = view.sideOrder[panel] ?? []
-  const lastExcluded = order.findLastIndex((key) => kindOfKey(key) === exclude)
+  const lastExcluded = exclude.key
+    ? order.indexOf(exclude.key)
+    : exclude.kind
+      ? order.findLastIndex((key) => kindOfKey(key) === exclude.kind)
+      : -1
+  const hasNewTab = Boolean(exclude.key) && useNewTabStore.getState().byPanel[panel] === true
   const others = order
     .map((key, index) => ({ key, kind: kindOfKey(key), index }))
     .filter((other) => {
-      if (other.kind === exclude) return false
+      if (exclude.key && other.key === exclude.key) return false
+      if (exclude.kind && other.kind === exclude.kind) return false
+      if (other.kind === 'surfaces') return hasNewTab
       if (isDocKind(other.kind)) return docKeys.has(other.key)
       if (other.kind === 'terminal') return hasTerminal
       if (other.kind === 'browser') return hasBrowser
@@ -306,13 +326,19 @@ function liveFallbackExcluding(panel: string, exclude: 'terminal' | 'board'): Si
     })
   const next = others.find((other) => other.index > lastExcluded) ?? others.at(-1)
   if (next) return isDocKind(next.kind) ? { docKey: next.key } : (next.kind as SidePane)
-  if (view.sideDocs[panel]?.[0]) return { docKey: docKey(view.sideDocs[panel][0]) }
-  const firstTab = (view.sideTabs[panel] ?? []).find((tab) => tab !== exclude)
+  const firstDoc = docs.find((tab) => docKey(tab) !== exclude.key)
+  if (firstDoc) return { docKey: docKey(firstDoc) }
+  const firstTab = (view.sideTabs[panel] ?? []).find((tab) => tab !== exclude.kind)
   if (firstTab) return firstTab
   if (hasTerminal) return 'terminal'
   if (hasBrowser) return 'browser'
   if (hasDevices) return 'devices'
+  if (hasNewTab) return 'surfaces'
   return null
+}
+
+function liveFallbackExcluding(panel: string, exclude: 'terminal' | 'board'): SidePanelFallback {
+  return liveFallbackExcludingKey(panel, { kind: exclude })
 }
 
 /** Extracts each affected panel's current terminal order from the side panel before moving down. */
