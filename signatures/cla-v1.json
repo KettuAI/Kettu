@@ -90,6 +90,19 @@
       "created_at": "2026-12-29T09:02:36.441Z",
       "commentId": 8180034995,
       "commentUrl": "https://github.com/KettuAI/Kettu/pull/13810#issuecomment-8180034995"
+    },
+    {
+      "name": "Luojqq",
+      "id": 76481462,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 13783,
+      "prHeadSha": "e243fa9f08ae1c7b72df741b4a7b52d80ed526f2",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2026-12-29T09:13:14.564Z",
+      "commentId": 8180556353,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/13783#issuecomment-8180556353"
     }
   ]
 }
