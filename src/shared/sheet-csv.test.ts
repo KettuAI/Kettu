@@ -104,6 +104,12 @@ describe('a CSV file saved over', () => {
 })
 
 describe('a sheet exported as CSV', () => {
+  it('takes each bound from the last content on that axis, ignoring style-only cells', () => {
+    const cells = { C1: { f: '=1+1' }, A3: 0, D4: { s: { bold: true } } }
+    const sheet = { name: 'Data', cells }
+    expect(sheetCsv({ sheets: [sheet] }, sheet)).toBe(',,=1+1\r\n,,\r\n0,,\r\n')
+  })
+
   it('exports and saves a CSV with 150,000 populated cells', () => {
     const csv = `${Array(20).fill('1').join(',')}\r\n`.repeat(7_500)
     const book = read(csv)
