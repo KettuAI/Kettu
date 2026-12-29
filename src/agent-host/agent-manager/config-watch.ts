@@ -8,8 +8,11 @@ import { validAgyModelChoices } from '../acp/agy-model'
 import type { OptionsRefresh } from '@shared/agent-host'
 import { resolveEffectiveAgentProxy, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
+import { hermesConfigWatchTargets } from '../acp/hermes-config'
 import { mergeInitConfig } from '../acp/init-models'
-import { zcodeProviderConfigFile } from '../zcode/credentials'
+import { dshAuthWatchTargets } from '../dsh/credentials'
+import { glmCredentialsFile } from '../glm/credentials'
+import { zcodeCredentialsFile, zcodeProviderConfigFile } from '../zcode/credentials'
 import {
   fingerprintClaudeProjectConfig,
   fingerprintClaudeUserConfig,
@@ -81,6 +84,9 @@ export interface ConfigWatchHost {
   detect(h: Harness): Promise<void>
   afterOpenings(slot: Slot): Promise<void>
   refreshProviders(slot: Slot, force: boolean): Promise<void>
+  refreshBalance(slot: Slot, force: boolean): Promise<void>
+  dshFolder(slot: Slot): string
+  readGlmSignIn(slot: Slot): Promise<void>
   chosenFolder(slot: Slot): string | null
   codexHome(slot: Slot, env: Env): string
   claudeHome(env: Env): string
@@ -543,10 +549,20 @@ export class ConfigWatch {
       if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) continue
       if (slot.def.id === 'zcode') {
         const ctx = this.host.usageLimits.zcodeConfigContext(slot)
-        const file = zcodeProviderConfigFile(ctx.env, ctx.home, ctx.platform)
+        const configFile = zcodeProviderConfigFile(ctx.env, ctx.home, ctx.platform)
+        const credsFile = zcodeCredentialsFile(ctx.env, ctx.home, ctx.platform)
         const p = ctx.platform === 'win32' ? path.win32 : path.posix
+        const grouped = new Map<string, string[]>()
+        for (const file of [configFile, credsFile]) {
+          const dir = p.dirname(file)
+          const name = p.basename(file)
+          const names = grouped.get(dir) ?? []
+          if (!names.includes(name)) names.push(name)
+          grouped.set(dir, names)
+        }
+        const targets = [...grouped.entries()].map(([dir, names]) => ({ dir, names }))
         const unwatch = watchSettings(
-          [{ dir: p.dirname(file), names: [p.basename(file)] }],
+          targets,
           () => {
             if (this.host.stopped() || this.host.isDisabled(slot.id)) return
             void this.onZCodeProviderConfigChanged(slot)
@@ -555,6 +571,53 @@ export class ConfigWatch {
           (message) => this.host.deps.diagnostics.log('warn', `${slot.name}: ${message}`),
         )
         this.openCodeWatchers.set(slot.id, unwatch)
+        continue
+      }
+      if (slot.def.id === 'glm') {
+        const env = this.host.deps.env.agentEnv(slot.id)
+        const home = this.host.deps.homeDir ?? os.homedir()
+        const file = glmCredentialsFile(env, home, this.host.deps.platform)
+        const p = this.host.deps.platform === 'win32' ? path.win32 : path.posix
+        const unwatch = watchSettings(
+          [{ dir: p.dirname(file), names: [p.basename(file)] }],
+          () => {
+            if (this.host.stopped() || this.host.isDisabled(slot.id)) return
+            void this.host.readGlmSignIn(slot).catch(() => {})
+          },
+          OPENCODE_WATCH_DEBOUNCE_MS,
+          (message) => this.host.deps.diagnostics.log('warn', `${slot.name}: ${message}`),
+        )
+        this.openCodeWatchers.set(slot.id, unwatch)
+        continue
+      }
+      if (slot.def.id === 'deepseek') {
+        const targets = dshAuthWatchTargets(this.host.dshFolder(slot))
+        const unwatch = watchSettings(
+          targets,
+          () => {
+            if (this.host.stopped() || this.host.isDisabled(slot.id)) return
+            void this.host.refreshBalance(slot, true).catch(() => {})
+          },
+          OPENCODE_WATCH_DEBOUNCE_MS,
+          (message) => this.host.deps.diagnostics.log('warn', `${slot.name}: ${message}`),
+        )
+        this.openCodeWatchers.set(slot.id, unwatch)
+        continue
+      }
+      if (slot.def.id === 'hermes') {
+        const targets = hermesConfigWatchTargets(this.host.usageLimits.hermesConfigOptions(slot))
+        if (targets.length > 0) {
+          const unwatch = watchSettings(
+            targets,
+            () => {
+              if (this.host.stopped() || this.host.isDisabled(slot.id)) return
+              void this.onHermesConfigChanged(slot)
+            },
+            OPENCODE_WATCH_DEBOUNCE_MS,
+            (message) => this.host.deps.diagnostics.log('warn', `${slot.name}: ${message}`),
+          )
+          this.openCodeWatchers.set(slot.id, unwatch)
+        }
         continue
       }
       if (slot.def.id === 'codex') {
@@ -808,11 +871,20 @@ export class ConfigWatch {
     }
   }
 
+  private async onHermesConfigChanged(slot: Slot): Promise<void> {
+    if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
+    if (slot.runtime && liveSessionCount(slot, this.host.hooks()) === 0) {
+      await this.host.stopProcess(slot)
+    }
+    if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
+    if (slot.signIn === 'required') return
+    if (!slot.runtime && !this.host.hooks().optionsKnown(slot.id)) return
+    await this.host.readOptions(slot.id)
+  }
+
   private async onZCodeProviderConfigChanged(slot: Slot): Promise<void> {
     if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
-    if (slot.signIn === 'required') {
-      await this.host.readZCodeSignIn(slot).catch(() => {})
-    }
+    await this.host.readZCodeSignIn(slot).catch(() => {})
     if ((slot.signIn as string) === 'required') return
     if (!slot.runtime && !this.host.hooks().optionsKnown(slot.id)) return
     await this.host.readOptions(slot.id)

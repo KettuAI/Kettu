@@ -286,6 +286,10 @@ export class Slot {
   apiKey = false
   /** SHA-256 hash of the last observed GLM API key, to detect external key rotations and renewal. */
   glmCredentialHash: string | null = null
+  /** SHA-256 hash of the last observed DeepSeek Harness local credentials (`.credentials.yaml` + `.env`). */
+  dshCredentialHash: string | null = null
+  /** Non-sensitive fingerprint of the last observed ZCode sign-in state and credentials file. */
+  zcodeCredentialKey: string | null = null
   /** SHA-256 hash of the last observed Codebuddy CLI credential file + logout marker state. */
   codebuddyCredHash: string | null = null
   /** SHA-256 hash of the last observed isolated Antigravity token file, for same-email renewal detection. */

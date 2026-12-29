@@ -134,6 +134,7 @@ import {
 import { checkApiKey, clearCodebuddyKey, writeCodebuddyKey, type ApiKeyInput } from './api-key'
 import {
   clearApiKey as clearDshKey,
+  hashDshCredentials,
   readAccountToken as readDshAccountToken,
   readApiKey as readDshKey,
   readProvider as readDshProvider,
@@ -562,6 +563,9 @@ export class AgentManager {
       detect: (h) => this.detect(h),
       afterOpenings: (slot) => this.afterOpenings(slot),
       refreshProviders: (slot, force) => this.refreshProviders(slot, force),
+      refreshBalance: (slot, force) => this.refreshBalance(slot, force),
+      dshFolder: (slot) => this.dshFolder(slot),
+      readGlmSignIn: (slot) => this.readGlmSignIn(slot),
       chosenFolder: (slot) => this.chosenFolder(slot),
       codexHome: (slot, env) => this.codexHome(slot, env),
       claudeHome: (env) => this.claudeHome(env),
@@ -1147,6 +1151,12 @@ export class AgentManager {
       h.binaryVersion = answer.version
       h.binaryVersionFailure = null
       if (prevVersion !== answer.version) {
+        for (const slot of this.agentsOf(h)) {
+          if (slot.limitsUnsupported) {
+            slot.limitsUnsupported = false
+            slot.limitsReadAt = 0
+          }
+        }
         const hasCached = this.agentsOf(h).some(
           (slot) => this.has(slot.id) && this.hooks.optionsKnown(slot.id),
         )
@@ -1184,6 +1194,8 @@ export class AgentManager {
             return undefined
           }),
         )
+      } else if (slot.def.id === 'glm') {
+        configuredChecks.push(this.readGlmSignIn(slot).catch(() => {}))
       }
     }
     if (configuredChecks.length > 0) await Promise.all(configuredChecks)
@@ -1880,8 +1892,18 @@ export class AgentManager {
             beginHiddenSession: () =>
               trackHiddenSession(slot, runtime, () => this.sessionsChanged(slot.id)),
           }
+          const prevInitVersion = slot.init?.version ?? null
           started = runtime
           slot.init = init
+          if (
+            init.version &&
+            prevInitVersion &&
+            init.version !== prevInitVersion &&
+            slot.limitsUnsupported
+          ) {
+            slot.limitsUnsupported = false
+            slot.limitsReadAt = 0
+          }
           // The state file keeps booleans; how an agent titles its sessions comes with `initialize`.
           const remembered: Partial<AgentInit['capabilities']> = { ...init.capabilities }
           delete remembered.ownTitles
@@ -1943,7 +1965,7 @@ export class AgentManager {
               })
             await this.awaitAccount(slot, connection, reading, lost)
           }
-          if (slot.def.id === 'zcode') {
+          if (slot.def.id === 'zcode' && !init.capabilities.authStatus) {
             await this.readZCodeSignIn(slot)
           }
           await Promise.race([lost, this.signInWithKey(slot, connection, init, env)])
@@ -7035,9 +7057,11 @@ export class AgentManager {
     const agentId = slot.id
     if (slot.def.id === 'opencode') return this.refreshProviders(slot, force)
     if (slot.def.id === 'deepseek') {
-      // A model route set up in dsh's own pages tells Kettu nothing.
+      // Check dsh's credential file and balance first so rotated keys recycle the idle process
+      // once and verify directly; only probe a hidden session if a custom route may exist.
+      await this.refreshBalance(slot, force)
       if (force && slot.signIn === 'required') await this.checkSignIn(slot)
-      return this.refreshBalance(slot, force)
+      return
     }
     if (slot.def.id === 'glm') {
       await this.detectAll()
@@ -7057,6 +7081,13 @@ export class AgentManager {
     const hadAuthStatus = slot.runtime?.init.capabilities.authStatus === true
     let codexSync: CodexLocalSyncResult | null = null
     if (afterSignIn && shouldRestartIdleSlotAfterSignIn(slot, this.hooks.liveSessions(slot.id))) {
+      await this.stopProcess(slot)
+    } else if (
+      force &&
+      slot.def.id === 'gemini' &&
+      slot.runtime &&
+      liveSessionCount(slot, this.hooks) === 0
+    ) {
       await this.stopProcess(slot)
     } else if (slot.def.id === 'codex') {
       codexSync = await syncCodexBeforeAccountRefresh(this.codexAuthSyncHost(), slot, afterSignIn)
@@ -7608,11 +7639,31 @@ export class AgentManager {
     await this.detectAll()
     if (this.isOfficialDisabled(slot.id)) return
     const env = { ...this.deps.env.agentEnv(slot.id), DSH_HOME: this.dshFolder(slot) }
-    const route = await readDshProvider(env)
-    // A route that is gone is left to the next session: only dsh's model list tells whether
-    // another one still works.
-    if (route && (slot.account?.kind !== routeAccount(route).kind || slot.signIn !== 'signed-in')) {
-      this.setAccount(slot, routeAccount(route))
+    const [route, credHash] = await Promise.all([readDshProvider(env), hashDshCredentials(env)])
+    const prevHash = slot.dshCredentialHash
+    slot.dshCredentialHash = credHash
+    const credsChanged = prevHash !== null && prevHash !== credHash
+    if (credsChanged) {
+      if (route) slot.credentialExpired = false
+      await this.hooks.accountChanged(slot.id)
+      if (slot.runtime && liveSessionCount(slot, this.hooks) === 0) {
+        await this.stopProcess(slot)
+      }
+    }
+    if (route) {
+      if (slot.account?.kind !== routeAccount(route).kind || slot.signIn !== 'signed-in') {
+        this.setAccount(slot, routeAccount(route))
+      }
+    } else if (
+      (credsChanged || prevHash === null) &&
+      (slot.account?.kind === 'account' || slot.account?.kind === 'api_key')
+    ) {
+      // DeepSeek official/account credentials were removed; clear stale account and balance while
+      // leaving `unknown` so any custom route in dsh's model list can still run.
+      slot.account = null
+      slot.balance = null
+      slot.balanceRoute = null
+      if (slot.signIn === 'signed-in') slot.signIn = 'unknown'
     }
     const now = Date.now()
     const agentNet = this.network.fetchFor(slot.id)
@@ -7828,6 +7879,7 @@ export class AgentManager {
         if (slot.signIn === 'required' && slot.credentialExpired === nextExpired) return
         slot.signIn = 'required'
         slot.credentialExpired = nextExpired
+        if (slot.def.id === 'pi') slot.modelProviders = null
         this.usageLimits.clearAntigravityLimitsDeferred(slot)
         this.emit(slot)
       },
