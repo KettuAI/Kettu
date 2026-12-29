@@ -142,6 +142,19 @@
       "created_at": "2026-12-29T10:57:07.177Z",
       "commentId": 8183168236,
       "commentUrl": "https://github.com/KettuAI/Kettu/pull/13770#issuecomment-8183168236"
+    },
+    {
+      "name": "chiamsun",
+      "id": 77107215,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 13971,
+      "prHeadSha": "7424dd7d659fc57d75cd8712401636838973af3f",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2026-12-29T14:24:33.694Z",
+      "commentId": 8188643073,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/13971#issuecomment-8188643073"
     }
   ]
 }
