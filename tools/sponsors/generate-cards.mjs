@@ -84,34 +84,6 @@ const SPONSORS = [
       ].join('\n'),
   },
   {
-    slug: 'infistar',
-    name: { zh: '无限星河AI', en: 'Infistar.cc' },
-    tag: { zh: '0.1 折 · 送 ¥5', en: '99% off · ¥5' },
-    line1: {
-      zh: 'Claude / GPT / Gemini 等 200+ 官方模型',
-      en: '200+ official Claude, GPT & Gemini APIs',
-    },
-    line2: {
-      zh: '官方纯血可验真 · 上千线路自动切换',
-      en: 'Verifiable · 1,000+ routes · ¥5 credit',
-    },
-    icon: (idSuffix) =>
-      [
-        '  <svg x="12" y="12" width="24" height="24" viewBox="0 0 64 64">',
-        '    <defs>',
-        `      <linearGradient id="infi_${idSuffix}" x1="0%" y1="0%" x2="100%" y2="100%">`,
-        '        <stop offset="0%" stop-color="#2e68ff"/>',
-        '        <stop offset="52%" stop-color="#5b62fb"/>',
-        '        <stop offset="100%" stop-color="#8055ff"/>',
-        '      </linearGradient>',
-        '    </defs>',
-        `    <rect width="64" height="64" rx="16" fill="url(#infi_${idSuffix})"/>`,
-        '    <circle cx="32" cy="32" r="11.1" fill="none" stroke="#ffffff" stroke-width="5.2"/>',
-        '    <path d="M22.5 26.2A19.5 6.6 0 1 0 41.5 26.2" transform="rotate(-26 32 32)" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round"/>',
-        '  </svg>',
-      ].join('\n'),
-  },
-  {
     slug: 'hrouter',
     name: { zh: 'HRouter', en: 'HRouter' },
     tag: { zh: '零月费 · 可开票', en: 'PAYG · Invoice' },
@@ -161,6 +133,20 @@ const SPONSORS = [
         '    </g>',
         '  </svg>',
       ].join('\n'),
+  },
+  {
+    slug: 'lcayun',
+    name: { zh: '莱卡云', en: 'LCAYUN' },
+    tag: { zh: '就近部署', en: 'Deploy Nearby' },
+    line1: {
+      zh: '国内及境外多地区云服务器',
+      en: 'Mainland China & overseas cloud servers',
+    },
+    line2: {
+      zh: 'BGP 多线、CN2 优化线路可选',
+      en: 'Multi-carrier BGP & CN2 routing options',
+    },
+    icon: (idSuffix) => embedProviderIcon('lcayun.svg', idSuffix),
   },
   {
     slug: 'apophiscode',
@@ -240,6 +226,34 @@ const SPONSORS = [
       en: '4K Infinite Canvas · AI membership top-ups',
     },
     icon: (idSuffix) => embedProviderIcon('nexa.svg', idSuffix),
+  },
+  {
+    slug: 'infistar',
+    name: { zh: '无限星河AI', en: 'Infistar.cc' },
+    tag: { zh: '0.1 折 · 送 ¥5', en: '99% off · ¥5' },
+    line1: {
+      zh: 'Claude / GPT / Gemini 等 200+ 官方模型',
+      en: '200+ official Claude, GPT & Gemini APIs',
+    },
+    line2: {
+      zh: '官方纯血可验真 · 上千线路自动切换',
+      en: 'Verifiable · 1,000+ routes · ¥5 credit',
+    },
+    icon: (idSuffix) =>
+      [
+        '  <svg x="12" y="12" width="24" height="24" viewBox="0 0 64 64">',
+        '    <defs>',
+        `      <linearGradient id="infi_${idSuffix}" x1="0%" y1="0%" x2="100%" y2="100%">`,
+        '        <stop offset="0%" stop-color="#2e68ff"/>',
+        '        <stop offset="52%" stop-color="#5b62fb"/>',
+        '        <stop offset="100%" stop-color="#8055ff"/>',
+        '      </linearGradient>',
+        '    </defs>',
+        `    <rect width="64" height="64" rx="16" fill="url(#infi_${idSuffix})"/>`,
+        '    <circle cx="32" cy="32" r="11.1" fill="none" stroke="#ffffff" stroke-width="5.2"/>',
+        '    <path d="M22.5 26.2A19.5 6.6 0 1 0 41.5 26.2" transform="rotate(-26 32 32)" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round"/>',
+        '  </svg>',
+      ].join('\n'),
   },
 ]
 
