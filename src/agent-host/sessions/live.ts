@@ -18,6 +18,7 @@ import type { BotGrantLevel } from '@shared/bots'
 import type { PermissionScope } from '@shared/routines'
 import type {
   AgentId,
+  CompactionTrigger,
   ConfigOption,
   FromDevice,
   FromSession,
@@ -476,6 +477,12 @@ export interface Live {
   counter: number
   scope: TurnScope
   replaying: boolean
+  /**
+   * True while an external-sync replay runs over an already-cached thread: suppresses
+   * `status: 'starting'` and buffers `[thread.reset, ...]` patches until replay settles so
+   * watchers render the updated thread atomically without flashing an empty skeleton.
+   */
+  silentReplay: boolean
   turn: Turn | null
   /** For a subagent: whether its own work is running, from its last state. */
   childRunning: boolean
@@ -643,6 +650,10 @@ export interface Live {
   > | null
   /** Linked plan step session ids snapshotted before a replay reset so step-to-child links survive replay. */
   replayPlanItems: PlanItem[] | null
+  /** Compaction trigger/summary metadata snapshotted by user-turn index before a replay reset. */
+  replayCompactions: { turn: number; trigger?: CompactionTrigger; summary: string }[] | null
+  /** Count of non-shown user entries seen so far during the active replay. */
+  replayUserTurns: number
   checkpointTimer: ReturnType<typeof setTimeout> | null
   /** Something was sent or set since it went live; one only opened to read is let go sooner. */
   used: boolean

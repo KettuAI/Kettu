@@ -2063,7 +2063,7 @@
         "trigger": "Token count before {{harness}} compacts (Auto lets it decide). Project settings win; applies next session.",
         "percent": "Context share before {{harness}} compacts (Auto lets it decide). Project settings win; applies next session.",
         "reserve": "Tokens {{harness}} keeps free before compacting (Auto lets it decide). Project settings win; applies next session.",
-        "kettuThreshold": "Automatically send /compact after a turn once context reaches this share (default 85%)."
+        "kettuThreshold": "Optionally send /compact after a turn once context reaches this share (off by default; Antigravity manages compaction on its own)."
       },
       "off": "Off",
       "older": "{{host}} needs Kettu {{version}} or later to change this.",

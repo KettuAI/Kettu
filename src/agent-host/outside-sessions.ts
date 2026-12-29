@@ -318,10 +318,32 @@ export async function readCodexTail(
   }
 }
 
+/** Whether an Antigravity `USER_INPUT` line is a bare `/compact` command (no summarization args). */
+function isBareAgyCompactStep(record: Record<string, unknown>): boolean {
+  const raw = stringOr(record.content) ?? stringOr(record.text)
+  if (raw === null) return false
+  const match = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(raw)
+  const body = (match ? match[1]! : raw).trim()
+  return body === '/compact'
+}
+
+/**
+ * Whether an Antigravity `transcript.jsonl` line represents a conversational turn step that should
+ * advance the outside-sync baseline. Non-conversational records (`GENERIC`, `SYSTEM_MESSAGE`,
+ * `CHECKPOINT`, `ERROR_MESSAGE`) and bare `/compact` commands are ignored so background or native
+ * compactions and async internal log flushes never trigger spurious outside-write reloads.
+ */
+function isAgyConversationStep(record: Record<string, unknown>): boolean {
+  const type = stringOr(record.type)
+  if (type === 'PLANNER_RESPONSE') return true
+  if (type !== 'USER_INPUT') return false
+  return !isBareAgyCompactStep(record)
+}
+
 /**
  * Scans an Antigravity `transcript.jsonl` file backwards and returns a stable tail fingerprint
- * (`<endOffset>:<sha256-prefix>`) for the last valid JSON object line, skipping blank, partial,
- * or malformed trailing lines.
+ * (`<endOffset>:<sha256-prefix>`) for the last conversational turn line (`PLANNER_RESPONSE` or
+ * non-`/compact` `USER_INPUT`), skipping blank, partial, malformed, or non-conversational lines.
  */
 export async function readAgyTail(
   file: string,
@@ -339,7 +361,7 @@ export async function readAgyTail(
       } catch {
         return false
       }
-      if (!isRecord(json)) return false
+      if (!isRecord(json) || !isAgyConversationStep(json)) return false
       const digest = createHash('sha256').update(raw).digest('hex').slice(0, 16)
       uuid = `${endOffset}:${digest}`
       return true
