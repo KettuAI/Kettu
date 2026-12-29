@@ -691,6 +691,8 @@ export class PluginEnvironment {
     const call = this.finish(id)
     if (!call) return
     if (!ok) return call.reject(failure('failed', text.slice(0, PLUGIN_LOG_LINE_CHARS)))
+    // What the host kept stands, whatever the script made of its own list.
+    if (call.failures.length > 0) return call.resolve({ answers: [], errors: call.failures })
     if (text.length > call.maxChars) {
       return call.reject(failure('too_large', 'The answer is too large to pass'))
     }

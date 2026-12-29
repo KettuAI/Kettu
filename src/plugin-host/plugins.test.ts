@@ -857,7 +857,10 @@ describe('botChannel.reply listeners (#12949)', () => {
     expect(await code(hook(manager, 'botChannel.send'))).toBe('timeout')
   })
 
-  it('bounds the failures kept when the script replaces what bounds them', async () => {
+  it.each([
+    ['one never settles', `kettu.on('botChannel.reply', () => new Promise(() => {}))`],
+    ['all settle', ''],
+  ])('keeps bounded failures of a script that replaces its bounds when %s', async (_, hanging) => {
     const { manager, wake } = setup({}, { answerMs: 50 })
     await wake(
       'chat',
@@ -866,7 +869,7 @@ describe('botChannel.reply listeners (#12949)', () => {
       Array.prototype.push = function (item) {
         return typeof item === 'string' ? 0 : push.call(this, item)
       }
-      kettu.on('botChannel.reply', () => new Promise(() => {}))
+      ${hanging}
       for (let i = 0; i < 20; i++) {
         kettu.on('botChannel.reply', async () => { throw new Error('x'.repeat(10000)) })
       }`,
