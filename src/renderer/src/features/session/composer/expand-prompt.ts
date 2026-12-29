@@ -12,6 +12,7 @@ import { serializeHostMentionsPrompt, type HostMentionRef } from '@shared/host-m
 import { formatBotHandoffResources, type HandoffWorkspaceResource } from '@shared/mention-menu'
 import { serializeModelMentionsPrompt, type ModelMentionRef } from '@shared/model-mentions'
 import type { AttachedArtifact, DraftQuote } from '@shared/prompt-stash'
+import { parseSideChatCommand, SIDE_CHAT_COMMANDS, type SideChatCommandName } from '@shared/slash'
 import { formatAttachedArtifactsPrompt } from './artifact-attachments'
 import { formatBrowserAnnotationsPrompt } from './browser-annotations'
 import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
@@ -113,15 +114,21 @@ export function expandBotHandoffDraft(
   }
 }
 
-/** The question of a `/btw` draft, empty for the command alone; null for any other text. */
-export function sideQuestionOf(text: string): string | null {
-  const match = /^\/btw(?:\s+([\s\S]*))?$/.exec(text.trim())
-  return match ? (match[1] ?? '').trim() : null
+/** The question of a side-chat command draft, empty for the command alone; null for any other text. */
+export function sideQuestionOf(
+  text: string,
+  allowed: readonly SideChatCommandName[] = SIDE_CHAT_COMMANDS,
+): string | null {
+  return parseSideChatCommand(text, allowed)?.question ?? null
 }
 
-/** Parses a `/btw ...` side-chat draft and expands its question via `expandComposerPrompt`. */
-export function expandSideChatQuestion(raw: string, refs: ComposerInlineRefs): string | null {
-  const question = sideQuestionOf(raw)
+/** Parses a side-chat command draft and expands its question via `expandComposerPrompt`. */
+export function expandSideChatQuestion(
+  raw: string,
+  refs: ComposerInlineRefs,
+  allowed: readonly SideChatCommandName[] = SIDE_CHAT_COMMANDS,
+): string | null {
+  const question = sideQuestionOf(raw, allowed)
   if (question === null) return null
   return expandComposerPrompt({ text: question, ...refs }).trim()
 }

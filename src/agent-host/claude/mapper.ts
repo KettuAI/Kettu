@@ -3,6 +3,7 @@
 // session, which Kettu shows as a session of its own; everything else to the session it came on.
 
 import path from 'node:path'
+import { isAgentBuiltinSource } from '@shared/slash'
 import {
   cutToolOutput,
   type BackgroundTaskView,
@@ -154,11 +155,13 @@ export function mapCommands(
       : command.argumentHint
     const isSkill =
       command.source === 'skill' || command.type === 'skill' || (skills?.has(name) ?? false)
+    const agentBuiltin = !isSkill && isAgentBuiltinSource(command.source)
     out.push({
       name,
       description: command.description ?? '',
       ...(hint ? { inputHint: hint } : {}),
       ...(isSkill ? { kind: 'skill' as const } : {}),
+      ...(agentBuiltin ? { agentBuiltin: true } : {}),
     })
   }
   return out

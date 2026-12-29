@@ -9096,6 +9096,7 @@ describe('static model provider requests', () => {
     const apply = posix['migration.apply']
     expect(
       apply({
+        applyId: 'apply-1',
         plan: {
           schemaVersion: 1,
           migratorVersion: '0.1.0',
@@ -9117,6 +9118,7 @@ describe('static model provider requests', () => {
         },
       }),
     ).toMatchObject({
+      applyId: 'apply-1',
       options: {
         importProjects: true,
         importSessions: true,
@@ -9126,6 +9128,26 @@ describe('static model provider requests', () => {
       },
     })
     rejects(() => apply({ plan: { schemaVersion: 99 }, options: {} }))
+    rejects(() =>
+      apply({
+        applyId: '',
+        plan: {
+          schemaVersion: 1,
+          migratorVersion: '0.1.0',
+          generatedAt: '2026-12-21T00:00:00.000Z',
+          sources: [],
+          projects: [],
+          sessions: [],
+          bots: [],
+          repoInitScripts: [],
+          skipped: [],
+          warnings: [],
+        },
+        options: {},
+      }),
+    )
+    expect(posix['migration.cancelApply']({ applyId: 'apply-1' })).toEqual({ applyId: 'apply-1' })
+    rejects(() => posix['migration.cancelApply']({ applyId: '' }))
   })
 
   it('validates git.amendCommit parameters strictly', () => {

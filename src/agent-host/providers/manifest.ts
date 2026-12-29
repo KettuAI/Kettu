@@ -773,6 +773,7 @@ export function mergePresetIntoProvider(
       merged.push(withPreset(current, presetModel))
     } else {
       const { isNew, newSince, missingUpstream, missingSince } = current
+      const keepMissing = current.source !== 'custom'
       merged.push(
         withPublicContext({
           ...presetModel,
@@ -781,8 +782,8 @@ export function mergePresetIntoProvider(
           ...(current.priceCleared ? { price: null, priceCleared: true } : {}),
           ...(isNew !== undefined ? { isNew } : {}),
           ...(newSince !== undefined ? { newSince } : {}),
-          ...(missingUpstream !== undefined ? { missingUpstream } : {}),
-          ...(missingSince !== undefined ? { missingSince } : {}),
+          ...(keepMissing && missingUpstream !== undefined ? { missingUpstream } : {}),
+          ...(keepMissing && missingSince !== undefined ? { missingSince } : {}),
         }),
       )
     }

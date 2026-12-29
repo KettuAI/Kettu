@@ -1031,6 +1031,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       clearVerbose: () => done(admin('diagnostics.clearVerbose')),
       // The host logs what a browser's requests do; the page itself keeps no log.
       recordActions: () => undefined,
+      recordPerf: () => undefined,
+      isPerfSampling: async () => false,
+      onPerfSamplingChanged: () => () => undefined,
     },
     storage: {
       scan: () => admin('storage.scan'),

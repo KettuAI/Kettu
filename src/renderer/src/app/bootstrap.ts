@@ -329,6 +329,7 @@ import { openFailed } from './open-failed'
 import { showUnreadableNotices } from './unreadable-notices'
 import { watchUnreadFiles } from './unread-files'
 import { reportPageLoad } from './page-load'
+import { startRendererPerfMonitor } from '@renderer/lib/perf-monitor'
 import { reportWindowContent } from './window-content'
 import { followWindowTitle } from './window-title'
 import { followRunningBeat } from './running-beat'
@@ -1345,6 +1346,7 @@ export function bootstrap(): Promise<unknown> {
     followWindowTitle()
     reportWindowContent()
     reportPageLoad()
+    startRendererPerfMonitor()
   }
   if (isHosted) void initAccount()
   initTerminals()

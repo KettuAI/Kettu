@@ -1,11 +1,22 @@
 // agy's /compact as the compaction divider every agent gets. agy 1.5.9 compacts without saying
 // so over ACP: the turn that sent the command ends with a usage_update and `end_turn`, and no
-// compaction update comes in between. Because agy CLI has no built-in auto-compaction threshold,
-// Kettu applies a host-side post-turn threshold auto-compaction (separate from idle cache-expiry
-// compaction) once observed context usage crosses the configured threshold.
+// compaction update comes in between. Antigravity manages native auto-compaction on its own, so
+// Kettu's host-side post-turn threshold `/compact` is opt-in (off by default, separate from idle
+// cache-expiry compaction) and only runs when the user explicitly configures a threshold.
 
 import { AGY_AUTO_COMPACT_DEFAULT_PERCENT } from '@shared/auto-compact'
-import type { PromptBlock } from '../connection'
+import type { SessionUpdate as V1SessionUpdate } from '@agentclientprotocol/sdk/unstable'
+import { SessionUpdate as V2SessionUpdate } from '@agentclientprotocol/sdk/experimental/v2/unstable'
+import type { Patch } from '@shared/thread'
+import type { PromptBlock, SessionTarget } from '../connection'
+import {
+  addEntry,
+  findMessageEntryId,
+  lastEntry,
+  withoutAhead,
+  type MapperContext,
+  type MapperOutput,
+} from '../session-updates'
 import {
   isContextAtLeast,
   isKnownContextUsage,
@@ -68,6 +79,257 @@ export function compactsAgy(version: string | null): boolean {
 export function sentCompact(prompt: readonly PromptBlock[]): boolean {
   const first = prompt[0]
   return first?.type === 'text' && /^\/compact(?:\s|$)/.test(first.text)
+}
+
+/**
+ * Classifies a replayed Antigravity user message text (after stripping Kettu's ahead-context)
+ * as a bare `/compact` command, a `/compact <instructions>` command, or a normal user message.
+ */
+export function classifyAgyCompactText(text: string): 'bare' | 'with_args' | null {
+  const trimmed = text.trim()
+  if (trimmed === '/compact') return 'bare'
+  if (/^\/compact\s+\S/.test(trimmed)) return 'with_args'
+  return null
+}
+
+/** Builds the compaction divider + pending post-compact usage patches for an Antigravity compaction. */
+export function createAgyCompactionOutput(ctx: MapperContext): MapperOutput {
+  const out: MapperOutput = { patches: [], effects: [] }
+  addEntry(ctx, out, {
+    kind: 'compaction',
+    id: `c:${ctx.nextId()}`,
+    status: 'completed',
+    summary: '',
+  })
+  const previous = ctx.thread.session.usage
+  out.patches.push({
+    op: 'session.update',
+    changes: {
+      context: { key: '', breakdown: null, loading: false, error: null },
+      lastRequest: null,
+      ...(previous
+        ? {
+            usage: {
+              used: 0,
+              size: previous.size,
+              cost: previous.cost,
+              tokens: previous.tokens,
+              pending: true,
+            },
+          }
+        : {}),
+    },
+  })
+  return out
+}
+
+/** Rewrites any `session.update` usage patch to pending (`used: 0`) so stale pre-compact replay usage is hidden. */
+export function pendingCompactionUsagePatches(patches: readonly Patch[]): Patch[] {
+  return patches.map((patch) => {
+    if (patch.op !== 'session.update' || !patch.changes.usage) return patch
+    const u = patch.changes.usage
+    return {
+      ...patch,
+      changes: {
+        ...patch.changes,
+        usage: { used: 0, size: u.size, cost: u.cost, tokens: u.tokens, pending: true },
+      },
+    }
+  })
+}
+
+/**
+ * Tracks replayed Antigravity `/compact` user messages during `session/load` / `session/resume`
+ * across ACP v1 and v2 so bare `/compact` becomes a compaction divider (not a user bubble),
+ * `/compact <args>` appends a divider, and trailing pre-compact `usage_update` stays pending.
+ */
+export class AgyReplayCompactionState {
+  private readonly argsMsgIds = new Map<string, string>()
+  private readonly pendingUsage = new Set<string>()
+
+  reset(sessionId: string): void {
+    this.argsMsgIds.delete(sessionId)
+    this.pendingUsage.delete(sessionId)
+  }
+
+  clear(): void {
+    this.argsMsgIds.clear()
+    this.pendingUsage.clear()
+  }
+
+  isPendingUsage(sessionId: string): boolean {
+    return this.pendingUsage.has(sessionId)
+  }
+
+  noteContentUpdate(sessionId: string): void {
+    this.pendingUsage.delete(sessionId)
+  }
+
+  beforeUpdate(
+    sessionId: string,
+    continuesMessage: (messageId: string) => boolean,
+    emitCompaction: () => void,
+  ): void {
+    const msgId = this.argsMsgIds.get(sessionId)
+    if (msgId === undefined || continuesMessage(msgId)) return
+    this.argsMsgIds.delete(sessionId)
+    emitCompaction()
+    this.pendingUsage.add(sessionId)
+  }
+
+  handleUserChunk(
+    sessionId: string,
+    ctx: MapperContext,
+    content: { type: string; text?: string },
+    messageId: string | null | undefined,
+    onBare: () => void,
+  ): 'handled' | 'emit_after' | 'passthrough' {
+    if (content.type !== 'text' || typeof content.text !== 'string') {
+      this.pendingUsage.delete(sessionId)
+      return 'passthrough'
+    }
+    const existingId = findMessageEntryId(ctx, 'user', messageId)
+    const appendsExisting = Boolean(
+      existingId
+        ? ctx.thread.byId[existingId]?.kind === 'user'
+        : lastEntry(ctx.thread)?.kind === 'user' && !messageId,
+    )
+    return this.handleUserText(sessionId, content.text, { appendsExisting, messageId }, onBare)
+  }
+
+  handleUserBlocks(
+    sessionId: string,
+    blocks: readonly { type: string; text?: string }[],
+    onBare: () => void,
+  ): 'handled' | 'emit_after' | 'passthrough' {
+    if (blocks.length === 0) return 'passthrough'
+    const allText = blocks.every((b) => b.type === 'text' && typeof b.text === 'string')
+    if (!allText) {
+      this.pendingUsage.delete(sessionId)
+      return 'passthrough'
+    }
+    const combined = blocks
+      .map((b) => withoutAhead(b.text ?? ''))
+      .filter(Boolean)
+      .join('\n')
+    return this.handleUserText(sessionId, combined, { appendsExisting: false }, onBare)
+  }
+
+  handleUserText(
+    sessionId: string,
+    rawText: string,
+    opts: { appendsExisting: boolean; messageId?: string | null },
+    onBare: () => void,
+  ): 'handled' | 'emit_after' | 'passthrough' {
+    if (opts.appendsExisting) return 'passthrough'
+    const stripped = withoutAhead(rawText)
+    if (stripped === '' && rawText !== '') return 'passthrough'
+    const kind = classifyAgyCompactText(stripped)
+    if (kind === 'bare') {
+      onBare()
+      this.pendingUsage.add(sessionId)
+      return 'handled'
+    }
+    if (kind === 'with_args') {
+      if (opts.messageId) {
+        this.argsMsgIds.set(sessionId, opts.messageId)
+        return 'passthrough'
+      }
+      return 'emit_after'
+    }
+    this.pendingUsage.delete(sessionId)
+    return 'passthrough'
+  }
+
+  markEmittedAfter(sessionId: string, emitCompaction: () => void): void {
+    emitCompaction()
+    this.pendingUsage.add(sessionId)
+  }
+
+  /** Handles one replayed ACP v1 update for Antigravity, returning whether `/compact` consumed it. */
+  onV1Update(
+    sessionId: string,
+    update: V1SessionUpdate,
+    target: SessionTarget,
+    flushBeforeBare: () => void,
+  ): 'handled' | 'emit_after' | 'passthrough' {
+    const emit = () => target.apply(createAgyCompactionOutput(target.context()))
+    this.beforeUpdate(
+      sessionId,
+      (msgId) => update.sessionUpdate === 'user_message_chunk' && update.messageId === msgId,
+      emit,
+    )
+    if (update.sessionUpdate === 'user_message_chunk') {
+      return this.handleUserChunk(
+        sessionId,
+        target.context(),
+        update.content,
+        update.messageId,
+        () => {
+          flushBeforeBare()
+          emit()
+        },
+      )
+    }
+    if (
+      update.sessionUpdate === 'agent_message_chunk' ||
+      update.sessionUpdate === 'agent_thought_chunk' ||
+      update.sessionUpdate === 'tool_call' ||
+      update.sessionUpdate === 'tool_call_update'
+    ) {
+      this.noteContentUpdate(sessionId)
+    }
+    return 'passthrough'
+  }
+
+  /** Handles one replayed ACP v2 update for Antigravity, returning whether `/compact` consumed it. */
+  onV2Update(
+    sessionId: string,
+    update: V2SessionUpdate,
+    target: SessionTarget,
+    flushBeforeBare: () => void,
+  ): 'handled' | 'emit_after' | 'passthrough' {
+    const emit = () => target.apply(createAgyCompactionOutput(target.context()))
+    const onBare = () => {
+      flushBeforeBare()
+      emit()
+    }
+    this.beforeUpdate(
+      sessionId,
+      (msgId) => V2SessionUpdate.isUserMessageChunk(update) && update.messageId === msgId,
+      emit,
+    )
+    if (V2SessionUpdate.isUserMessageChunk(update)) {
+      return this.handleUserChunk(
+        sessionId,
+        target.context(),
+        update.content,
+        update.messageId,
+        onBare,
+      )
+    }
+    if (V2SessionUpdate.isUserMessage(update)) {
+      return this.handleUserBlocks(sessionId, update.content ?? [], onBare)
+    }
+    if (
+      V2SessionUpdate.isAgentMessageChunk(update) ||
+      V2SessionUpdate.isAgentMessage(update) ||
+      V2SessionUpdate.isAgentThoughtChunk(update) ||
+      V2SessionUpdate.isAgentThought(update) ||
+      V2SessionUpdate.isToolCallUpdate(update) ||
+      V2SessionUpdate.isToolCallContentChunk(update)
+    ) {
+      this.noteContentUpdate(sessionId)
+    }
+    return 'passthrough'
+  }
+
+  finish(sessionId: string, emitCompaction?: () => void): void {
+    if (this.argsMsgIds.delete(sessionId) && emitCompaction) {
+      emitCompaction()
+    }
+    this.pendingUsage.delete(sessionId)
+  }
 }
 
 export function createAgyAutoCompactState(): AgyAutoCompactState {
@@ -191,10 +453,9 @@ export function observeAgyAutoCompactUsage(
   }
   const last = state.lastAttempt
   if (last && last.baselineUsed === null) {
-    state.lastAttempt =
-      last.baselineSize !== usage.size
-        ? null
-        : { ...last, baselineUsed: usage.used, baselineSize: usage.size }
+    // Adopt the first real post-compact measurement even if ACP vs SQLite window sizes differ
+    // for the same model (real model switches reset `agyAutoCompact` state directly).
+    state.lastAttempt = { ...last, baselineUsed: usage.used, baselineSize: usage.size }
   }
 }
 
@@ -230,17 +491,24 @@ export function shouldTriggerAgyAutoCompact(
   // A previous attempt that merely yielded for user activity may retry on the next clean idle turn.
   if (last.outcome === 'aborted') return true
 
-  // A window-size change (e.g. model switch) establishes a fresh baseline.
-  if (last.baselineSize !== usage.size) return true
-
   // Previous attempt failed or did not reduce usage below threshold: require both new clean turns
-  // and meaningful token growth beyond the prior baseline to prevent retry loops.
+  // and meaningful share growth beyond the prior baseline to prevent retry loops. Compare by
+  // projected share when window denominators differ (e.g. ACP 1M vs SQLite 512K for the same
+  // model; real model switches reset `agyAutoCompact` state directly).
   if (turnsSinceAttempt < retryMinTurns) return false
   if (last.baselineUsed === null) return true
-  if (last.baselineUsed >= usage.size) return false
+  if (last.baselineUsed >= last.baselineSize) return false
+  const baselineInCurrentWindow =
+    last.baselineSize === usage.size
+      ? last.baselineUsed
+      : Math.round((last.baselineUsed / last.baselineSize) * usage.size)
+  if (baselineInCurrentWindow >= usage.size) return false
   const minGrowthTokens = Math.max(
     1,
-    Math.min(Math.ceil((usage.size * retryMinGrowthPercent) / 100), usage.size - last.baselineUsed),
+    Math.min(
+      Math.ceil((usage.size * retryMinGrowthPercent) / 100),
+      usage.size - baselineInCurrentWindow,
+    ),
   )
-  return usage.used >= last.baselineUsed + minGrowthTokens
+  return usage.used >= baselineInCurrentWindow + minGrowthTokens
 }

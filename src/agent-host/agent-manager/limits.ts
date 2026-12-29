@@ -14,10 +14,6 @@ import {
   grokSignInProvider,
   parseGrokAuthInfo,
   parseGrokBilling,
-  parseGrokCliIdentity,
-  parseGrokCliUsage,
-  type GrokCliIdentity,
-  type GrokCliUsageResult,
   type GrokSignIn,
 } from '../vendor-usage/grok'
 import { parseMistralAccount } from '../vendor-usage/mistral-vibe'
@@ -76,6 +72,7 @@ import {
 import {
   AGY_ISOLATION_MIN_VERSION,
   antigravityUsageProbeHome,
+  hashAgyTokenFile,
   isAgyTransientNetworkError,
   readAgyHomeTokenSummary,
   readAgyLogIdentity,
@@ -128,7 +125,15 @@ import {
   readStandaloneCliLimits,
   usesStandaloneCliLimitsProbe,
 } from './auth-refresh'
+import type { ClaudeConfiguredSyncOptions, ClaudeConfiguredSyncResult } from './claude-auth-sync'
 import { prepareCodexLimitsRead } from './codex-auth-sync'
+import {
+  applyCursorSignInResult,
+  readCodebuddyDiskState,
+  readGrokCliIdentity as readGrokCliIdentityHelper,
+  readGrokCliUsage as readGrokCliUsageHelper,
+  type GrokCliHost,
+} from './harness-auth-sync'
 import { liveSessionCount, runInHiddenSession, withHiddenSession } from './hidden-activity'
 import {
   accountMoved,
@@ -172,7 +177,10 @@ export interface UsageLimitsHost {
   sessionsChanged(agentId: AgentId): void
   stopProcess(slot: Slot): Promise<void>
   setAccount(slot: Slot, account: AgentAccount, options?: { skipClaudeProfile?: boolean }): void
-  syncClaudeConfiguredAccount(slot: Slot): Promise<AgentAccount | null>
+  syncClaudeConfiguredAccount(
+    slot: Slot,
+    options?: ClaudeConfiguredSyncOptions,
+  ): Promise<ClaudeConfiguredSyncResult>
   syncCodexLocalAccount(slot: Slot, options?: CodexLocalSyncOptions): Promise<CodexLocalSyncResult>
   readClaudeAuthStatus(
     slot: Slot,
@@ -277,6 +285,10 @@ export class UsageLimits {
     if (slot.def.id === 'claude-code' && slot.signIn === 'required') {
       // 外部重新启用第三方 API（如 Magpie 或编辑 settings.json/settings.local.json）后，先轻量同步配置以自愈。
       await this.host.syncClaudeConfiguredAccount(slot)
+    }
+    if (slot.def.id === 'antigravity' && slot.signIn === 'required') {
+      const sync = await this.syncAntigravityIdentity(slot)
+      if (sync.accountSwitched) await this.releaseAfterAntigravitySwitch(slot)
     }
     if (slot.def.id === 'codex' && !slot.limitsRun && (await this.prepareCodexRead(slot))) return
     if (!force && slot.signIn === 'required') {
@@ -533,7 +545,7 @@ export class UsageLimits {
     }
     if (slot.def.id === 'antigravity') return this.readAntigravityLimits(slot, force, probePlan)
     if (slot.def.id === 'claude-code') {
-      const configured = await this.host.syncClaudeConfiguredAccount(slot)
+      const { configured, cleared } = await this.host.syncClaudeConfiguredAccount(slot)
       if (configured) {
         // 自定义网关、API key 及第三方云厂商均无 Anthropic 订阅套餐配额，直接完成读取不拉起子进程。
         const now = Date.now()
@@ -562,10 +574,10 @@ export class UsageLimits {
         slot.limits.clear()
         this.host.emit(slot)
         return
-      } else if (!force && neverSignedIn) {
-        // 后台或配额浮层刷新到从未登录的闲置实例时，先做无副作用 CLI 探测：
+      } else if ((!force && neverSignedIn) || cleared) {
+        // 后台或配额浮层刷新到从未登录的闲置实例（或刚移除自定义网关）时，先做无副作用 CLI 探测：
         // 已登录订阅或配了自定义网关则自动补齐；未登录则静默跳过，避免拉起 SDK 并误弹侧边栏「需要登录」。
-        await this.host.readClaudeAuthStatus(slot, { force: false, reportSignedOut: false })
+        await this.host.readClaudeAuthStatus(slot, { force: cleared, reportSignedOut: false })
         if (claudeWithoutSubscription(slot)) {
           const now = Date.now()
           slot.limitsReadAt = now
@@ -598,10 +610,16 @@ export class UsageLimits {
       })
       return
     }
+    if (slot.def.id === 'grok' && force) {
+      slot.grokIdentityCache = null
+      if (slot.runtime && liveSessionCount(slot, this.host.hooks()) === 0) {
+        await this.host.stopProcess(slot)
+      }
+    }
     const wasRunning = Boolean(slot.runtime && !slot.runtime.connection.isClosed)
     const runtime = await this.host.ensureReady(slot.id)
     const { connection } = runtime
-    if (slot.def.id === 'grok') return this.readGrokLimits(slot, runtime, force)
+    if (slot.def.id === 'grok') return this.readGrokLimits(slot, runtime, force, wasRunning)
     if (connection.request && slot.def.id === 'mistral-vibe') {
       const now = Date.now()
       const version = runtime.init.version ?? slot.h.binaryVersion
@@ -686,7 +704,9 @@ export class UsageLimits {
     let limits: PlanLimit[]
     const epoch = slot.accountEpoch
     try {
-      limits = await withHiddenSession(runtime, () => connection.readLimits!())
+      const readOpts =
+        slot.def.id === 'claude-code' && runsOnOldAccount(slot) ? { fresh: true } : undefined
+      limits = await withHiddenSession(runtime, () => connection.readLimits!(readOpts))
     } catch (error) {
       if (readForOther(slot, epoch)) return
       throw this.limitsError(slot, error)
@@ -1166,16 +1186,29 @@ export class UsageLimits {
   }
 
   /** Cursor's sign-in, account and plan from its CLI's `about`; null when that cannot be read. */
-  private async readCursorSignIn(slot: Slot): Promise<CursorSignIn | null> {
+  async readCursorSignIn(slot: Slot): Promise<CursorSignIn | null> {
+    const beforeAccount = slot.account
     const run = await this.runCursorCli(slot, ['about', '--format', 'json'])
     const signIn = parseCursorAbout({
       code: run.code,
       stdout: run.stdout,
       stderr: run.output.toString(),
     })
-    if (!signIn) this.host.deps.diagnostics.ignored(slot.id, null, 'about with an unknown answer')
-    else if (signIn.account) this.host.setAccount(slot, signIn.account)
-    else this.signedOut(slot)
+    if (!signIn) {
+      this.host.deps.diagnostics.ignored(slot.id, null, 'about with an unknown answer')
+      return null
+    }
+    await applyCursorSignInResult(
+      {
+        hooks: () => this.host.hooks(),
+        setAccount: (s, acct) => this.host.setAccount(s, acct),
+        signedOut: (s, opts) => this.signedOut(s, opts),
+        stopProcess: (s) => this.host.stopProcess(s),
+      },
+      slot,
+      beforeAccount,
+      signIn,
+    )
     return signIn
   }
 
@@ -2062,53 +2095,101 @@ export class UsageLimits {
         // Live `auth/status` is authoritative when the process supports it; avoid clearing its
         // account or toggling sign-in state based on absent local token files.
       } else if (summary.usable) {
-        const label = summary.tierDisplayName ?? ''
-        const tier = tokenTier(summary)
-        if (slot.signIn !== 'signed-in') {
-          slot.signIn = 'signed-in'
-          changed = true
+        const tokenHash = await hashAgyTokenFile(summary.path)
+        if (slot.agyStateEpoch !== epoch) {
+          return { method: slot.signInMethod, accountSwitched: false }
         }
+        const prevTokenHash = slot.agyOwnHomeTokenHash
+        const tokenRenewed =
+          prevTokenHash !== null && tokenHash !== null && tokenHash !== prevTokenHash
         const switched = Boolean(beforeEmail && email && beforeEmail !== email)
-        if (switched && email) {
-          accountSwitched = true
-          slot.account = { kind: 'account', label, email, ...(tier ? { tier } : {}) }
-          accountMoved(slot)
-          this.resetLimitsBackoff(slot)
-          slot.answeredSignIn = null
-          slot.signInAnswered = false
-          slot.agyPlanNeedsRefresh = true
-          slot.agyStaleCatalogProbedSignature = null
-          method = this.decideSignIn(slot)
-          changed = true
-        } else if (slot.account) {
-          const nextEmail = email && slot.account.email !== email ? email : slot.account.email
-          const fillLabel = slot.account.kind === 'account' && !slot.account.label && Boolean(label)
-          const nextLabel = fillLabel ? label : slot.account.label
-          const nextTier = fillLabel && !slot.account.tier && tier ? tier : slot.account.tier
-          if (
-            nextEmail !== slot.account.email ||
-            nextLabel !== slot.account.label ||
-            nextTier !== slot.account.tier
-          ) {
-            slot.account = {
-              ...slot.account,
-              email: nextEmail,
-              label: nextLabel,
-              ...(nextTier ? { tier: nextTier } : {}),
-            }
+        if (slot.credentialExpired && !switched && !tokenRenewed) {
+          if (prevTokenHash === null && tokenHash !== null) slot.agyOwnHomeTokenHash = tokenHash
+        } else {
+          slot.agyOwnHomeTokenHash = tokenHash
+          const label = summary.tierDisplayName ?? ''
+          const tier = tokenTier(summary)
+          if (slot.credentialExpired) {
+            slot.credentialExpired = false
             changed = true
           }
-        } else if (!hasExplicitApiKey) {
-          slot.account = { kind: 'account', label, email, ...(tier ? { tier } : {}) }
-          changed = true
+          if (slot.signIn !== 'signed-in') {
+            slot.signIn = 'signed-in'
+            changed = true
+          }
+          const clearedBlock =
+            !switched &&
+            !tokenRenewed &&
+            beforeEmail === null &&
+            email !== null &&
+            (slot.limitsUnsupported || slot.agyLimitsReason !== null)
+          if (switched || tokenRenewed) {
+            accountSwitched = true
+            slot.account = {
+              kind: 'account',
+              label,
+              email: email ?? slot.account?.email ?? null,
+              ...(tier ? { tier } : {}),
+            }
+            accountMoved(slot)
+            this.resetLimitsBackoff(slot)
+            slot.answeredSignIn = null
+            slot.signInAnswered = false
+            slot.agyPlanNeedsRefresh = true
+            slot.agyStaleCatalogProbedSignature = null
+            method = this.decideSignIn(slot)
+            changed = true
+          } else {
+            if (clearedBlock) {
+              this.resetLimitsBackoff(slot)
+              slot.limitsReadAt = 0
+              changed = true
+            }
+            if (slot.account) {
+              const nextEmail = email && slot.account.email !== email ? email : slot.account.email
+              const fillLabel =
+                slot.account.kind === 'account' && !slot.account.label && Boolean(label)
+              const nextLabel = fillLabel ? label : slot.account.label
+              const nextTier = fillLabel && !slot.account.tier && tier ? tier : slot.account.tier
+              if (
+                nextEmail !== slot.account.email ||
+                nextLabel !== slot.account.label ||
+                nextTier !== slot.account.tier
+              ) {
+                slot.account = {
+                  ...slot.account,
+                  email: nextEmail,
+                  label: nextLabel,
+                  ...(nextTier ? { tier: nextTier } : {}),
+                }
+                changed = true
+              }
+            } else if (!hasExplicitApiKey) {
+              slot.account = { kind: 'account', label, email, ...(tier ? { tier } : {}) }
+              changed = true
+            }
+          }
         }
       } else if (!hasExplicitApiKey) {
+        const hadSignIn =
+          slot.signIn === 'signed-in' ||
+          slot.account?.kind === 'account' ||
+          slot.agyOwnHomeTokenHash !== null
+        slot.agyOwnHomeTokenHash = null
         if (slot.signIn !== 'required') {
           slot.signIn = 'required'
           changed = true
         }
         if (slot.account && slot.account.kind !== 'api_key') {
           slot.account = null
+          changed = true
+        }
+        if (hadSignIn) {
+          slot.credentialExpired = false
+          accountMoved(slot)
+          slot.limitsPending = false
+          this.resetLimitsBackoff(slot)
+          accountSwitched = true
           changed = true
         }
       }
@@ -2129,9 +2210,15 @@ export class UsageLimits {
       if (!slot.runtime?.init.capabilities.authStatus) {
         const stalePreLogout =
           observed.sourceKey !== null && observed.sourceKey === slot.agyClearedIdentityKey
+        const sameExpiredObservation =
+          slot.credentialExpired &&
+          observed.sourceKey !== null &&
+          observed.sourceKey === slot.agyIdentityKey
         if (!stalePreLogout && observed.email) {
+          const prevIdentityKey = slot.agyIdentityKey
+          const prevClearedKey = slot.agyClearedIdentityKey
           // The first identity seen after Kettu itself signed in or out is the user's own doing.
-          if (slot.agyClearedIdentityKey !== null) slot.agyAcceptedEmail = observed.email
+          if (prevClearedKey !== null) slot.agyAcceptedEmail = observed.email
           slot.agyClearedIdentityKey = null
           slot.agyIdentityKey = observed.sourceKey
           if (slot.agyEmail !== observed.email) {
@@ -2139,11 +2226,25 @@ export class UsageLimits {
             changed = true
           }
           const isApiKey = slot.account?.kind === 'api_key' || method === 'gemini-api-key'
-          if (slot.signIn !== 'required' && !isApiKey) {
+          const freshIdentity =
+            !sameExpiredObservation &&
+            (observed.tokenUsable === true ||
+              (beforeEmail !== null && beforeEmail !== observed.email) ||
+              (prevIdentityKey !== null &&
+                observed.sourceKey !== null &&
+                observed.sourceKey !== prevIdentityKey) ||
+              (prevClearedKey !== null && observed.sourceKey !== prevClearedKey))
+          if (!isApiKey && (slot.signIn !== 'required' || freshIdentity)) {
             const label = observed.tierDisplayName ?? ''
             const tier = tokenTier(observed)
-            const switched = Boolean(beforeEmail && beforeEmail !== observed.email)
+            const healedRequired = slot.signIn === 'required' && freshIdentity
+            const switched =
+              healedRequired || Boolean(beforeEmail && beforeEmail !== observed.email)
             if (switched) {
+              if (healedRequired) {
+                slot.signIn = 'signed-in'
+                slot.credentialExpired = false
+              }
               accountSwitched = true
               slot.account = {
                 kind: 'account',
@@ -2159,33 +2260,43 @@ export class UsageLimits {
               slot.agyStaleCatalogProbedSignature = null
               method = this.decideSignIn(slot)
               changed = true
-            } else if (slot.account?.kind === 'account') {
-              const nextEmail =
-                slot.account.email !== observed.email ? observed.email : slot.account.email
-              const fillLabel = !slot.account.label && Boolean(label)
-              const nextLabel = fillLabel ? label : slot.account.label
-              const nextTier = fillLabel && !slot.account.tier && tier ? tier : slot.account.tier
+            } else {
               if (
-                nextEmail !== slot.account.email ||
-                nextLabel !== slot.account.label ||
-                nextTier !== slot.account.tier
+                beforeEmail === null &&
+                (slot.limitsUnsupported || slot.agyLimitsReason !== null)
               ) {
+                this.resetLimitsBackoff(slot)
+                slot.limitsReadAt = 0
+                changed = true
+              }
+              if (slot.account?.kind === 'account') {
+                const nextEmail =
+                  slot.account.email !== observed.email ? observed.email : slot.account.email
+                const fillLabel = !slot.account.label && Boolean(label)
+                const nextLabel = fillLabel ? label : slot.account.label
+                const nextTier = fillLabel && !slot.account.tier && tier ? tier : slot.account.tier
+                if (
+                  nextEmail !== slot.account.email ||
+                  nextLabel !== slot.account.label ||
+                  nextTier !== slot.account.tier
+                ) {
+                  slot.account = {
+                    ...slot.account,
+                    email: nextEmail,
+                    label: nextLabel,
+                    ...(nextTier ? { tier: nextTier } : {}),
+                  }
+                  changed = true
+                }
+              } else if (!slot.account && slot.signIn === 'signed-in') {
                 slot.account = {
-                  ...slot.account,
-                  email: nextEmail,
-                  label: nextLabel,
-                  ...(nextTier ? { tier: nextTier } : {}),
+                  kind: 'account',
+                  label,
+                  email: observed.email,
+                  ...(tier ? { tier } : {}),
                 }
                 changed = true
               }
-            } else if (!slot.account && slot.signIn === 'signed-in') {
-              slot.account = {
-                kind: 'account',
-                label,
-                email: observed.email,
-                ...(tier ? { tier } : {}),
-              }
-              changed = true
             }
           }
         }
@@ -2232,12 +2343,11 @@ export class UsageLimits {
     const request = connection.request?.bind(connection)
     if (!request || !versionAtLeast(runningVersion(slot), GROK_READS_VERSION)) return null
     const ask = async () => parseGrokAuthInfo(await request<unknown>('_x.ai/auth/info', {}))
-    let signIn = await ask()
-    if (reload && signIn?.state === 'unauthenticated') {
+    if (reload) {
       // Without a cached token it ends within seconds and opens no browser (1.0.88).
       await connection.authenticate(GROK_CACHED_SIGN_IN).catch(() => {})
-      signIn = await ask()
     }
+    const signIn = await ask()
     if (!signIn)
       this.host.deps.diagnostics.ignored(slot.id, null, 'x.ai/auth/info with an unknown shape')
     return signIn
@@ -2256,6 +2366,14 @@ export class UsageLimits {
       throw error
     }
     const account = parseCodebuddyUserInfo(reply)
+    const disk = await readCodebuddyDiskState({
+      env: this.host.deps.env.agentEnv(slot.id),
+      home: this.host.deps.homeDir ?? os.homedir(),
+      platform: this.host.deps.platform,
+    })
+    if (slot.codebuddyCredHash === null) {
+      slot.codebuddyCredHash = disk.hash
+    }
     if (account) {
       const id = await readCodebuddyAccountId({
         env: this.host.deps.env.agentEnv(slot.id),
@@ -2289,7 +2407,14 @@ export class UsageLimits {
     reload: boolean,
   ): Promise<GrokSignIn | null> {
     const signIn = await this.queryGrokSignIn(slot, connection, reload)
+    if (!reload) {
+      slot.grokFreshSignIn = signIn ? { run: slot.launched, signIn } : null
+    }
     if (signIn?.account) {
+      if (isAccountIdentitySwitch(slot.account, signIn.account)) {
+        slot.grokIdentityCache = null
+        slot.limitsUnsupported = false
+      }
       if (signIn.account.kind === 'api_key') {
         slot.limits.clear()
         slot.balances = []
@@ -2319,6 +2444,16 @@ export class UsageLimits {
     })
   }
 
+  private grokCliHost(): GrokCliHost {
+    return {
+      platform: this.host.deps.platform,
+      runProgram: this.host.deps.runProgram,
+      agentEnv: (id) => this.host.deps.env.agentEnv(id),
+      display: (slot) => this.host.display(slot),
+      logWarn: (message) => this.host.deps.diagnostics.log('warn', message),
+    }
+  }
+
   /**
    * 当 `_x.ai/auth/info` 返回已登录但缺少真实邮箱（如 Sign in with Cursor）时，
    * 回退调用带缓存与超时保护的 `grok whoami` / `grok about` 补全邮箱与套餐等级。
@@ -2333,107 +2468,10 @@ export class UsageLimits {
     if (account.kind !== 'account' || account.email || throughGateway(slot)) {
       return this.grokAccountFor(slot, init, account, tier)
     }
-    const identity = await this.readGrokCliIdentity(slot, options)
+    const identity = await readGrokCliIdentityHelper(this.grokCliHost(), slot, options)
     const email = identity?.email ?? account.email
     const mergedTier = tier ?? identity?.tier ?? null
     return this.grokAccountFor(slot, init, { ...account, email }, mergedTier)
-  }
-
-  /** 解析当前 Grok CLI 去掉 ACP 启动参数后的命令、基础参数与环境变量。 */
-  private grokCliBase(slot: Slot): {
-    command: string
-    baseArgs: string[]
-    env: Record<string, string | undefined>
-  } {
-    const display = this.host.display(slot)
-    const launched = slot.def.launch.kind === 'package' ? (slot.def.launch.args ?? []) : []
-    const baseArgs =
-      launched.length > 0 &&
-      display.args.length >= launched.length &&
-      launched.every(
-        (arg, index) => display.args[display.args.length - launched.length + index] === arg,
-      )
-        ? display.args.slice(0, display.args.length - launched.length)
-        : display.args
-    const env = { ...this.host.deps.env.agentEnv(slot.id), ...display.env }
-    return { command: display.command, baseArgs, env }
-  }
-
-  /**
-   * 带缓存、在途去重与超时保护地调用 `grok whoami`（缺邮箱或套餐时回退 `grok about`），
-   * 用于在 `_x.ai/auth/info` 缺少邮箱时补全真实邮箱与订阅等级。
-   */
-  private async readGrokCliIdentity(
-    slot: Slot,
-    options: { force?: boolean } = {},
-  ): Promise<GrokCliIdentity | null> {
-    const CACHE_TTL_MS = 5 * 60_000
-    const RETRY_TTL_MS = 60_000
-    const RECENT_DEBOUNCE_MS = 5_000
-    const TIMEOUT_MS = 8_000
-
-    const cached = slot.grokIdentityCache
-    if (cached) {
-      const age = Date.now() - cached.at
-      if (options.force) {
-        if (age < RECENT_DEBOUNCE_MS) return cached.identity
-      } else if (age < (cached.failed ? RETRY_TTL_MS : CACHE_TTL_MS)) {
-        return cached.identity
-      }
-    }
-    if (slot.grokIdentityRun) return slot.grokIdentityRun
-
-    const run = (async (): Promise<GrokCliIdentity | null> => {
-      const { command, baseArgs, env } = this.grokCliBase(slot)
-      const exec = this.host.deps.runProgram ?? runProgram
-      const runSubcommand = async (
-        subcommand: 'whoami' | 'about',
-      ): Promise<GrokCliIdentity | null> => {
-        try {
-          const result = await exec({
-            program: command,
-            args: [...baseArgs, subcommand],
-            cwd: os.homedir(),
-            env,
-            platform: this.host.deps.platform,
-            timeoutMs: TIMEOUT_MS,
-          })
-          return parseGrokCliIdentity({
-            code: result.code,
-            stdout: result.stdout,
-            stderr: result.output.toString(),
-          })
-        } catch (error) {
-          this.host.deps.diagnostics.log(
-            'warn',
-            `${slot.name}: grok ${subcommand} failed: ${(error as Error).message}`,
-          )
-          return null
-        }
-      }
-
-      const whoami = await runSubcommand('whoami')
-      if (whoami?.email && whoami.tier) {
-        slot.grokIdentityCache = { at: Date.now(), identity: whoami, failed: false }
-        return whoami
-      }
-
-      const about = await runSubcommand('about')
-      const mergedEmail = whoami?.email ?? about?.email ?? null
-      const mergedTier = whoami?.tier ?? about?.tier ?? null
-      const identity = mergedEmail || mergedTier ? { email: mergedEmail, tier: mergedTier } : null
-      slot.grokIdentityCache = {
-        at: Date.now(),
-        identity,
-        failed: !identity?.email,
-      }
-      return identity
-    })().finally(() => {
-      if (slot.grokIdentityRun === run) slot.grokIdentityRun = null
-    })
-
-    slot.grokIdentityRun = run
-    return run
   }
 
   /** 判断 ACP RPC 错误是否为 JSON-RPC Method not found（-32601）。 */
@@ -2442,61 +2480,25 @@ export class UsageLimits {
     return error.code === -32601 || /\bmethod not found\b/i.test(error.message)
   }
 
-  /**
-   * 当新版 Grok（如 2.0 / 1.0.104 Cursor 统一构建）移除 `_x.ai/billing` 时，回退调用
-   * `grok usage --json`（并在必要时再试纯文本 `grok usage`）读取套餐与用量。
-   */
-  private async readGrokCliUsage(slot: Slot, now: number): Promise<GrokCliUsageResult> {
-    const { command, baseArgs, env } = this.grokCliBase(slot)
-    const exec = this.host.deps.runProgram ?? runProgram
-    const runUsage = async (extraArgs: string[]): Promise<ProgramRun | null> => {
-      try {
-        return await exec({
-          program: command,
-          args: [...baseArgs, 'usage', ...extraArgs],
-          cwd: os.homedir(),
-          env,
-          platform: this.host.deps.platform,
-          timeoutMs: 15_000,
-        })
-      } catch (error) {
-        this.host.deps.diagnostics.log(
-          'warn',
-          `${slot.name}: grok usage ${extraArgs.join(' ')} failed: ${(error as Error).message}`,
-        )
-        return null
-      }
-    }
-
-    const toUsageInput = (run: ProgramRun) => ({
-      code: run.code,
-      stdout: run.stdout,
-      stderr: run.output.toString(),
-    })
-
-    const jsonRun = await runUsage(['--json'])
-    if (jsonRun) {
-      const input = toUsageInput(jsonRun)
-      const parsed = parseGrokCliUsage(input, now)
-      if (parsed.kind !== 'unavailable') return parsed
-      // 若命令明确说明当前路由/后台不支持 `grok usage`，无需重复再跑一次纯文本命令。
-      if (
-        /can't show your plan's usage|can't report usage yet/i.test(
-          `${input.stdout}\n${input.stderr}`,
-        )
-      ) {
-        return parsed
-      }
-    }
-    const plainRun = await runUsage([])
-    return plainRun ? parseGrokCliUsage(toUsageInput(plainRun), now) : { kind: 'unavailable' }
-  }
-
   /** Grok's plan from `x.ai/billing`, with CLI `grok usage` fallback when billing RPC is absent. */
-  private async readGrokLimits(slot: Slot, runtime: AgentRuntime, force: boolean): Promise<void> {
+  private async readGrokLimits(
+    slot: Slot,
+    runtime: AgentRuntime,
+    force: boolean,
+    wasRunning = true,
+  ): Promise<void> {
     const { connection, init } = runtime
     if (!connection.request || !versionAtLeast(runningVersion(slot), GROK_READS_VERSION)) return
-    const signIn = await this.queryGrokSignIn(slot, connection, force)
+    const fresh =
+      !wasRunning && slot.grokFreshSignIn && slot.grokFreshSignIn.run === slot.launched
+        ? slot.grokFreshSignIn.signIn
+        : null
+    slot.grokFreshSignIn = null
+    const signIn = fresh ?? (await this.queryGrokSignIn(slot, connection, force))
+    if (signIn?.account && isAccountIdentitySwitch(slot.account, signIn.account)) {
+      slot.grokIdentityCache = null
+      slot.limitsUnsupported = false
+    }
     if (signIn?.state === 'unauthenticated') {
       this.signedOut(slot)
       return
@@ -2537,7 +2539,7 @@ export class UsageLimits {
         return
       }
       if (this.isMethodNotFoundError(error)) {
-        const cli = await this.readGrokCliUsage(slot, now)
+        const cli = await readGrokCliUsageHelper(this.grokCliHost(), slot, now)
         if (cli.kind === 'unauthenticated') {
           this.signedOut(slot)
           return

@@ -15,7 +15,7 @@ import type {
   ProviderBalance,
   ResetsError,
 } from '@shared/agent-host'
-import type { GrokCliIdentity } from '../vendor-usage/grok'
+import type { GrokCliIdentity, GrokSignIn } from '../vendor-usage/grok'
 import type { AddedAgent } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import type { AgentRun, ExitInfo } from '../agent-process'
@@ -286,6 +286,16 @@ export class Slot {
   apiKey = false
   /** SHA-256 hash of the last observed GLM API key, to detect external key rotations and renewal. */
   glmCredentialHash: string | null = null
+  /** SHA-256 hash of the last observed DeepSeek Harness local credentials (`.credentials.yaml` + `.env`). */
+  dshCredentialHash: string | null = null
+  /** Non-sensitive fingerprint of the last observed ZCode sign-in state and credentials file. */
+  zcodeCredentialKey: string | null = null
+  /** SHA-256 hash of the last observed Codebuddy CLI credential file + logout marker state. */
+  codebuddyCredHash: string | null = null
+  /** SHA-256 hash of the last observed isolated Antigravity token file, for same-email renewal detection. */
+  agyOwnHomeTokenHash: string | null = null
+  /** Fresh Grok sign-in captured during cold launch so immediate `readGrokLimits` avoids a duplicate RPC. */
+  grokFreshSignIn: { run: AgentRun | null; signIn: GrokSignIn } | null = null
   /** The capabilities of the last `initialize`, from this run or an earlier one. */
   initRecord: RememberedInit | null = null
   /** The account, limits and capabilities as last remembered, so only a change is written. */
@@ -327,6 +337,10 @@ export class Slot {
   claudeAuthStatusOAuthToken = false
   /** True when `slot.account.email` was observed live from auth status or SDK, not restored from disk. */
   claudeTokenIdentityAuthoritative = false
+  /** SHA-256 hash of Claude Code's effective auth-related env/settings values. */
+  claudeConfiguredAuthHash: string | null = null
+  /** Account kind last applied directly from Claude Code's settings/env overrides. */
+  claudeConfiguredKind: AgentAccount['kind'] | null = null
   /** Why the last limits read failed; null once one succeeds. */
   limitsError: string | null = null
   /** Structured recovery details paired with `limitsError`, such as account verification. */

@@ -171,6 +171,38 @@ export function antigravityTokenFiles(
   return [antigravityUnifiedTokenFile(home, platform), antigravityTokenFile(home, platform)]
 }
 
+/** Directories and filenames watched for external Antigravity token and auth-state changes. */
+export function antigravityAuthWatchTargets(
+  home: string,
+  platform: Platform = process.platform as Platform,
+): { dir: string; names: string[] }[] {
+  const p = pathMod(platform)
+  const cliDir = p.join(home, '.gemini', 'antigravity-cli')
+  return [
+    {
+      dir: cliDir,
+      names: [AGY_UNIFIED_TOKEN_FILENAME, AGY_TOKEN_FILENAME, AGY_LEGACY_TOKEN_FILENAME],
+    },
+    {
+      dir: p.join(cliDir, 'cache'),
+      names: ['acp-auth-state.json'],
+    },
+  ]
+}
+
+/** Computes a SHA-256 digest of a local Antigravity token file without exposing secrets. */
+export async function hashAgyTokenFile(tokenPath: string | null): Promise<string | null> {
+  if (!tokenPath) return null
+  try {
+    const info = await stat(tokenPath)
+    if (!info.isFile() || info.size > MAX_TOKEN_FILE_BYTES) return null
+    const raw = await readFile(tokenPath)
+    return createHash('sha256').update(raw).digest('hex')
+  } catch {
+    return null
+  }
+}
+
 /** Deletes an environment variable from `out`, matching case-insensitively on Windows. */
 function unsetEnvKey(out: Env, name: string, platform: Platform): void {
   if (platform !== 'win32') {

@@ -28,6 +28,7 @@ import { findPlaces, isBinary } from '@shared/remote/places'
 import type { DigestedThreadEntry, ThreadEntry } from '@shared/thread'
 import { HostError, isHostError } from './errors'
 import { t } from './i18n'
+import { recordHostPacerFlush, recordHostRpcTiming, rpcOpRing } from './perf'
 import { eventWithoutPluginAgents, resultWithoutPluginAgents } from './plugin-runtime/older-clients'
 
 export interface RequestContext {
@@ -363,9 +364,15 @@ export class PortHub {
       })
     } else if (typeof windowId === 'number' && Number.isSafeInteger(windowId) && windowId > 0) {
       this.windowIds.set(portId, windowId)
-      const pacer = new PatchPacer((event) => {
-        this.ports.get(portId)?.send({ type: 'event', event })
-      })
+      const pacer = new PatchPacer(
+        (event) => {
+          this.ports.get(portId)?.send({ type: 'event', event })
+        },
+        {
+          onEmit: ({ rawPatches, coalescedPatches, bytes }) =>
+            recordHostPacerFlush(rawPatches, coalescedPatches, bytes),
+        },
+      )
       const pace = this.windowPaces.get(windowId) ?? 0
       if (pace > 0) pacer.setPace(pace)
       this.pacers.set(portId, pacer)
@@ -621,6 +628,14 @@ export class PortHub {
     }
     const op = `${portId}.${id}`
     const ctx = { portId, device: device ?? null }
+    const clientLabel = device ? device.id : 'window'
+    const ringToken = rpcOpRing.start(method, clientLabel, op, arrived)
+    let finishedRing = false
+    const finishRing = (errorCode?: string): void => {
+      if (finishedRing) return
+      finishedRing = true
+      rpcOpRing.finish(ringToken, performance.now(), errorCode)
+    }
     this.activeRequests++
     this.deps.onRequestActivity?.(this.activeRequests)
     try {
@@ -641,18 +656,33 @@ export class PortHub {
           : { outcome: run(), shared: false }
       const answer = (response: FromPort<HostEvent>): void => {
         const sent = reply(response)
-        if (!sent || !device) return
         const done = performance.now()
-        withOperation(op, () =>
-          logDeviceAnswer(method, {
-            device: device.id,
-            ms: Math.round(done - arrived),
-            waitedMs: Math.round(ran - arrived),
-            bytes: responseBytes(sent),
-            shared,
-            ...(sent.type === 'error' ? { error: sent.error.code } : {}),
-          }),
-        )
+        const errorCode = sent && sent.type === 'error' ? sent.error.code : undefined
+        finishRing(errorCode)
+        if (!sent) return
+        const totalMs = done - arrived
+        const queueMs = Math.max(0, ran - arrived)
+        const bytes = device ? responseBytes(sent) : 0
+        withOperation(op, () => {
+          recordHostRpcTiming({
+            method,
+            client: clientLabel,
+            totalMs,
+            queueMs,
+            bytes,
+            ...(errorCode ? { error: errorCode } : {}),
+          })
+          if (device) {
+            logDeviceAnswer(method, {
+              device: device.id,
+              ms: Math.round(totalMs),
+              waitedMs: Math.round(queueMs),
+              bytes,
+              shared,
+              ...(errorCode ? { error: errorCode } : {}),
+            })
+          }
+        })
       }
       const settled = await outcome
       if (settled === 'busy') {
@@ -681,6 +711,7 @@ export class PortHub {
       }
       answer({ type: 'error', id, error: portError })
     } finally {
+      finishRing()
       this.activeRequests--
       this.deps.onRequestActivity?.(this.activeRequests)
     }

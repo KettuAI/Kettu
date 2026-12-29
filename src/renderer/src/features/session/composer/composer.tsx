@@ -50,6 +50,7 @@ import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/pro
 import { isUsableExistingWorktree, runningSessionsInWorktree } from '@shared/existing-worktree'
 import { visibleRewoundTurns } from '@shared/rewound-header'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { parseSideChatCommand, runRunningQueueAction, type RunningQueueAction } from '@shared/slash'
 import type { SwarmMemberInfo } from '@shared/swarm'
 import type { AgentAccount, KettuRole } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
@@ -191,7 +192,6 @@ import {
   expandComposerPrompt,
   expandCrossHostTask,
   expandSideChatQuestion,
-  sideQuestionOf,
 } from './expand-prompt'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { FoldedOptions, OptionMenus } from './control-row'
@@ -249,7 +249,7 @@ import { useOutOfCredit } from './use-out-of-credit'
 import { useSharedAccount } from './use-shared-account'
 import { pickScopeKey, type Select } from './use-pick'
 import { useBlockedEnter } from './use-blocked-enter'
-import { useSlashCommands } from './use-slash-commands'
+import { useSideChatCommands, useSlashCommands } from './use-slash-commands'
 import { BoxReads, useBoxText, usePromptBox, type BoxText, type Taken } from './use-prompt-box'
 import { useProviderDown } from './use-provider-down'
 import { useSessionFolder } from '@renderer/lib/session-folder'
@@ -1296,7 +1296,10 @@ function ComposerInner({
     () => builtinCommands(sideOn, t, { hasSwarm: swarmPaneAvailable && swarm.hasSwarm }),
     [sideOn, t, swarmPaneAvailable, swarm.hasSwarm],
   )
-  const commands = useSlashCommands(hostId, builtin, session.commands)
+  const commands = useSlashCommands(hostId, builtin, session.commands, {
+    omitSideChat: Boolean(side),
+  })
+  const activeSideNames = useSideChatCommands(hostId, session.commands)
   // Intercept `/swarm board` locally to open the Swarm pane without sending it to the model.
   const openSwarmBoardLocally = (): boolean => {
     if (!swarmPaneAvailable) return false
@@ -1312,19 +1315,25 @@ function ComposerInner({
     return true
   }
   const askBeside = (): boolean => {
-    if (!sideOn) return false
+    if (!sideOn && !side) return false
     const raw = box.editor.current?.text() ?? box.source.text
-    if (sideQuestionOf(raw) === null) return false
+    const parsed = parseSideChatCommand(raw, activeSideNames)
+    if (!parsed) return false
+    if (side) {
+      setError(t('attachments.alreadyInSideChat'))
+      return true
+    }
     if (attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0) {
-      setError(t('attachments.sideNoAttachments'))
+      setError(t('attachments.sideNoAttachments', { command: `/${parsed.command}` }))
       return true
     }
     const taken = box.take()
-    openSide(sessionId, {
-      question:
-        expandSideChatQuestion(taken.prompt, { ...taken, includeModelMode: !isBotMain }) ??
-        undefined,
-    })
+    const expanded = expandSideChatQuestion(
+      taken.prompt,
+      { ...taken, includeModelMode: !isBotMain },
+      activeSideNames,
+    )
+    openSide(sessionId, { question: expanded ?? undefined })
     return true
   }
   const stash = usePromptStash({
@@ -2952,6 +2961,18 @@ function ComposerInner({
     const { canDelegateSend, canSend, canQueue } = can(holds, blocked)
     const sendDisabledReason =
       blocked && holds ? blocked.message : !isSwarmBoardDraft ? pendingSwitchBlockedReason : null
+    const blockedByHandoff = () => {
+      if (providerSwitch?.mode !== 'handoff') return false
+      showStagedHandoffBlocked(providerSwitch)
+      return true
+    }
+    const triggerQueueAction = (action: RunningQueueAction) =>
+      runRunningQueueAction(action, {
+        interceptLocal: () => openSwarmBoardLocally() || askBeside(),
+        blockedByHandoff,
+        queue,
+        hasPendingModelSwitch,
+      })
     return activeDelegate ? (
       blocked && holds ? (
         <Tooltip>
@@ -2989,27 +3010,9 @@ function ComposerInner({
         }
         queueKey={queueKey}
         steerKey={steerKey}
-        onQueue={() => {
-          if (providerSwitch?.mode === 'handoff') {
-            showStagedHandoffBlocked(providerSwitch)
-            return
-          }
-          if (!openSwarmBoardLocally()) queue(false)
-        }}
-        onSteer={() => {
-          if (providerSwitch?.mode === 'handoff') {
-            showStagedHandoffBlocked(providerSwitch)
-            return
-          }
-          if (!openSwarmBoardLocally()) queue(!hasPendingModelSwitch)
-        }}
-        onQuickReply={() => {
-          if (providerSwitch?.mode === 'handoff') {
-            showStagedHandoffBlocked(providerSwitch)
-            return
-          }
-          if (!openSwarmBoardLocally()) queue(hasPendingModelSwitch ? false : 'quickReply')
-        }}
+        onQueue={() => triggerQueueAction('queue')}
+        onSteer={() => triggerQueueAction('steer')}
+        onQuickReply={() => triggerQueueAction('quickReply')}
       />
     ) : sendDisabledReason && (holds || waitingBackground) ? (
       // A disabled button takes no pointer, so the tooltip says why from around it.

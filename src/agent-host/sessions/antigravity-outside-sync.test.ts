@@ -2,7 +2,8 @@ import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentId, ConfigOption, StopReason, ThreadEntry } from '@shared/thread'
+import type { AgentId, ConfigOption, PatchBatch, StopReason, ThreadEntry } from '@shared/thread'
+import type { SessionSummary } from '@shared/agent-host'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, PromptBlock, SessionSetup, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -281,7 +282,23 @@ function buildManager(options: {
     onAccountChanged: () => () => {},
   } as unknown as AgentManager
 
-  const events = new Proxy({}, { get: () => () => {} }) as SessionEvents
+  const summaryEvents: SessionSummary[] = []
+  const patchBatches: PatchBatch[] = []
+  const events = new Proxy(
+    {
+      summary: (summary: SessionSummary) => {
+        summaryEvents.push(summary)
+      },
+      patches: (batch: PatchBatch) => {
+        patchBatches.push(batch)
+      },
+    } as Record<string, unknown>,
+    {
+      get(target, prop: string) {
+        return prop in target ? target[prop] : () => {}
+      },
+    },
+  ) as unknown as SessionEvents
   const outside =
     options.outside ??
     claudeOutside({
@@ -314,7 +331,7 @@ function buildManager(options: {
     outside,
   })
   managers.push(sessions)
-  return { sessions, file }
+  return { sessions, file, summaryEvents, patchBatches }
 }
 
 beforeEach(async () => {
@@ -467,5 +484,200 @@ describe('Antigravity outside-session tail-baseline sync (#12976)', () => {
 
     const snap = await sessions.open(imported.id)
     expect(snap.entries.map((e) => e.id)).toEqual(['u-1', 'a-1', 'u-2', 'a-2'])
+  })
+
+  it('resyncs external updates seamlessly via silentReplay without flashing starting status or empty reset batches', async () => {
+    let entries: ThreadEntry[] = makeTurnEntries(1, 'Turn 1', 'Reply 1')
+    let releaseLoad!: () => void
+    let loadStarted!: () => void
+    let holdLoad = false
+    const agy = createFakeAgyConnection({
+      getEntries: () => entries,
+      repo,
+      onLoad: async () => {
+        if (!holdLoad) return
+        loadStarted()
+        await new Promise<void>((resolve) => {
+          releaseLoad = resolve
+        })
+      },
+    })
+    const threads = createMemoryThreadStore()
+    const { sessions, summaryEvents, patchBatches } = buildManager({
+      connection: agy.connection,
+      threads: threads.store,
+      home: sourceHome,
+    })
+    await sessions.load()
+
+    const imported = await sessions.importSession({
+      agentId: 'antigravity',
+      projectPath: repo,
+      acpSessionId: AGY_SESSION_ID,
+    })
+    await sessions.open(imported.id)
+    sessions.watch(imported.id, 'port-1')
+    expect(agy.loadCalls).toHaveLength(1)
+
+    // Append an external turn and hold loadSession open to inspect mid-replay broadcasts.
+    entries = [...entries, ...makeTurnEntries(2, 'Turn 2 silent', 'Reply 2 silent')]
+    await appendAgyStep(2, 'Reply 2 silent')
+    summaryEvents.length = 0
+    patchBatches.length = 0
+    holdLoad = true
+    const started = new Promise<void>((resolve) => {
+      loadStarted = resolve
+    })
+
+    const resync = sessions.open(imported.id)
+    await started
+    await new Promise((resolve) => setTimeout(resolve, 40))
+
+    // Neither summaries nor patches may flash `status: 'starting'` or an isolated empty `thread.reset`.
+    expect(summaryEvents.some((s) => s.id === imported.id && s.status === 'starting')).toBe(false)
+    expect(
+      patchBatches.some((batch) =>
+        batch.patches.some(
+          (patch) =>
+            patch.op === 'thread.reset' ||
+            (patch.op === 'session.update' && patch.changes.status === 'starting'),
+        ),
+      ),
+    ).toBe(false)
+
+    // Release loadSession: watcher receives a single atomic batch with reset + all entries + ready.
+    releaseLoad()
+    const snap = await resync
+    expect(snap.session.status).toBe('ready')
+    expect(snap.entries.map((e) => e.id)).toEqual(['u-1', 'a-1', 'u-2', 'a-2'])
+    expect(summaryEvents.some((s) => s.id === imported.id && s.status === 'starting')).toBe(false)
+    const resetBatches = patchBatches.filter((batch) =>
+      batch.patches.some((patch) => patch.op === 'thread.reset'),
+    )
+    expect(resetBatches).toHaveLength(1)
+    const atomic = resetBatches[0]!.patches
+    expect(atomic[0]).toEqual({ op: 'thread.reset' })
+    expect(atomic.filter((p) => p.op === 'entry.add')).toHaveLength(4)
+    expect(atomic.some((p) => p.op === 'session.update' && p.changes.status === 'ready')).toBe(true)
+  })
+
+  it('ignores non-conversational transcript lines (CHECKPOINT, SYSTEM_MESSAGE, bare /compact) and absorbs async flush lag', async () => {
+    const entries: ThreadEntry[] = makeTurnEntries(1, 'Turn 1', 'Reply 1')
+    const agy = createFakeAgyConnection({
+      getEntries: () => entries,
+      repo,
+      onPrompt: async (_sessionId, text, target) => {
+        target?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: target.context().nextId(),
+                markdown: `Reply to ${text}`,
+                attachments: [],
+                streaming: false,
+              },
+            },
+          ],
+          effects: [],
+        })
+        // Simulate agy flushing its PLANNER_RESPONSE 50ms after ACP end_turn.
+        setTimeout(() => {
+          void appendAgyStep(2, `Reply to ${text}`)
+        }, 50)
+      },
+    })
+    const threads = createMemoryThreadStore()
+    const { sessions } = buildManager({
+      connection: agy.connection,
+      threads: threads.store,
+      home: sourceHome,
+    })
+    await sessions.load()
+
+    const imported = await sessions.importSession({
+      agentId: 'antigravity',
+      projectPath: repo,
+      acpSessionId: AGY_SESSION_ID,
+    })
+    await sessions.open(imported.id)
+    expect(agy.loadCalls).toHaveLength(1)
+
+    // Run a Kettu turn whose transcript write arrives 50ms after end_turn.
+    await sessions.prompt(imported.id, [{ type: 'text', text: 'Follow up' }])
+    await vi.waitFor(() => expect(sessions.summary(imported.id).status).toBe('ready'))
+
+    // Wait past the 200ms post-turn settle window, then also append bare /compact + CHECKPOINT.
+    await new Promise((resolve) => setTimeout(resolve, 260))
+    await appendFile(
+      transcriptFile,
+      [
+        JSON.stringify({
+          step_index: 3,
+          type: 'USER_INPUT',
+          content: '<USER_REQUEST>\n/compact\n</USER_REQUEST>',
+        }),
+        JSON.stringify({ step_index: 4, type: 'CHECKPOINT', content: '# Resuming' }),
+        JSON.stringify({ step_index: 5, type: 'SYSTEM_MESSAGE', content: 'note' }),
+        JSON.stringify({ step_index: 6, type: 'GENERIC', content: 'tool log' }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+
+    // Reopening or refocusing must NOT trigger a spurious replay.
+    await sessions.open(imported.id)
+    expect(agy.loadCalls).toHaveLength(1)
+  })
+
+  it('preserves compaction trigger metadata across replay without shifting turn_end entries', async () => {
+    let entries: ThreadEntry[] = makeTurnEntries(1, 'Turn 1', 'Reply 1')
+    const agy = createFakeAgyConnection({ getEntries: () => entries, repo })
+    const threads = createMemoryThreadStore()
+    const { sessions } = buildManager({
+      connection: agy.connection,
+      threads: threads.store,
+      home: sourceHome,
+    })
+    await sessions.load()
+
+    const imported = await sessions.importSession({
+      agentId: 'antigravity',
+      projectPath: repo,
+      acpSessionId: AGY_SESSION_ID,
+    })
+    await sessions.open(imported.id)
+
+    // Simulate a prior threshold compaction divider recorded after turn 1 in the stored thread.
+    const existing = threads.stored.get(imported.id)!
+    const turn1Compaction: ThreadEntry = {
+      kind: 'compaction',
+      id: 'c:prior-1',
+      status: 'completed',
+      summary: '',
+      trigger: 'threshold',
+    }
+    threads.stored.set(imported.id, {
+      ...existing,
+      entries: [...existing.entries, { pos: existing.entries.length, entry: turn1Compaction }],
+    })
+    await sessions.close(imported.id)
+
+    // External turn 2 arrives; replay sends the compaction divider without a trigger (like agy).
+    entries = [
+      ...makeTurnEntries(1, 'Turn 1', 'Reply 1'),
+      { kind: 'compaction', id: 'c:replayed-1', status: 'completed', summary: '' },
+      ...makeTurnEntries(2, 'Turn 2', 'Reply 2'),
+    ]
+    await appendAgyStep(2, 'Reply 2')
+
+    const snap = await sessions.open(imported.id)
+    const compactions = snap.entries.filter((e) => e.kind === 'compaction')
+    expect(compactions).toHaveLength(1)
+    expect(compactions[0]).toMatchObject({
+      kind: 'compaction',
+      status: 'completed',
+      trigger: 'threshold',
+    })
   })
 })

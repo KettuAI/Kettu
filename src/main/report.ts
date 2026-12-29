@@ -37,6 +37,7 @@ import { copyExportFileAtomic } from './export-write'
 import { t } from './i18n'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
+import { setPerfRecording } from './perf'
 
 const log = createLogger('report')
 
@@ -509,6 +510,7 @@ export class Reports {
     const endsAt = startedAt + RECORDING_MAX_MS
     if (verboseBefore === null || verboseBefore < endsAt) this.deps.setVerbose(endsAt)
     this.recording = { startedAt, endsAt, verboseBefore, source }
+    setPerfRecording(true)
     log.info('Recording steps to reproduce: started', { source })
     this.recordingTimer = setTimeout(() => {
       this.stopRecording('timeout')
@@ -531,6 +533,7 @@ export class Reports {
     if (this.recordingTimer) clearTimeout(this.recordingTimer)
     this.recordingTimer = null
     this.recording = null
+    setPerfRecording(false)
     const now = Date.now()
     log.info('Recording steps to reproduce: stopped', { source })
     const before = recording.verboseBefore

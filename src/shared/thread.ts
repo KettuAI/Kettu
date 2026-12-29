@@ -1246,6 +1246,13 @@ export interface SlashCommand {
    * together with others at the start of one message. Any other command stands alone.
    */
   stackable?: boolean
+  /** Alternate invocation names that share this menu row and highlight like `name`. */
+  aliases?: readonly string[]
+  /**
+   * Set when the command is known to be built into the agent itself rather than defined by the
+   * user, project, or a plugin. Omitted when unknown so user-defined commands win on ambiguity.
+   */
+  agentBuiltin?: boolean
   /** Set on Kettu's own commands; an agent's carry none. */
   source?: CommandSource
 }
@@ -1428,7 +1435,7 @@ export type ThreadEntry =
       dismissed?: boolean
       /** The user restarted the session here: a small line, its description how the tools differ. */
       restarted?: true
-      /** Background work ended here and set off the round below: a small line that opens it. */
+      /** Legacy persisted marker from a background-resumed round: hidden from display, kept for round boundaries. */
       backgroundEnded?: true
       /** The session's model provider changed here, null for the agent's own sign-in: a small line. */
       runsOn?: { providerId: string | null }

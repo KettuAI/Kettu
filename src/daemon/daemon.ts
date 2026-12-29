@@ -22,10 +22,12 @@ import {
   openInspector,
   removePortsFile,
 } from '@shared/log/debug-inspector'
+import { startNodePerfMonitor } from '@shared/log/perf-node'
 import {
   logEnvironment,
   logFolder,
   setLogLevel,
+  setPerfSampling,
   setVerboseRecords,
   VERBOSE_PREFIX,
   verboseRecords,
@@ -295,6 +297,7 @@ async function startDebugMode(
     return null
   }
   setLogLevel('debug')
+  setPerfSampling(true)
   const ports = new DebugPortsFile(file, { cdp: false, changed: onChanged })
   log.warn('Debug mode: inspectors without authentication are open on 127.0.0.1 for this run')
   try {
@@ -1866,17 +1869,20 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       const verbose = until !== null
       // A debug run logs at the debug level whether or not detailed records are on.
       const level = verbose || debugPorts ? 'debug' : 'info'
+      const perf = Boolean(debugPorts) || verbose
       if (verbose !== verboseRecords())
         log.info(verbose ? 'Detailed records on' : 'Detailed records off')
       setLogLevel(level)
       setVerboseRecords(verbose)
-      running.setLogLevel(level, verbose)
+      setPerfSampling(perf)
+      running.setLogLevel(level, verbose, perf)
       if (until !== null) {
         verboseTimer = setTimeout(applyVerbose, Math.min(until - now, MAX_TIMER_MS))
         verboseTimer.unref()
       }
     }
     applyVerbose()
+    const daemonPerf = startNodePerfMonitor({ name: 'daemon' })
     recovery.onChange((_, changed) => {
       if (changed.has('diagnostics')) applyVerbose()
       if (changed.has('remote')) void account?.syncClientName()
@@ -1937,6 +1943,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
             verboseTimer = null
           }
           clockJump.stop()
+          daemonPerf.stop()
           updater.stop()
           stopWatchingThemes()
           await runBoundedDaemonStop(

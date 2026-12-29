@@ -88,7 +88,6 @@ const KEEP_IDLE_AFTER_SIGN_IN: ReadonlySet<string> = new Set([
   'glm',
   'zcode',
   'antigravity',
-  'grok',
 ])
 
 /** Whether an idle process without live user sessions should be restarted after terminal sign-in. */
