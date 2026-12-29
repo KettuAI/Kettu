@@ -17,6 +17,7 @@ import {
   isConfirmationOutcomeSatisfied,
   isFleetChannelCompatible,
   isStaleRemoteUpdateStatus,
+  isTrackedFleetClientNode,
   needsRemoteUpdateCheck,
   shouldAutoConfirmRemote,
   type FleetNodeInput,
@@ -1436,5 +1437,40 @@ describe('mutually paired restart ordering: non-batch vs batch (#6738)', () => {
       selfHoldHosts: [],
       selfRestartBatchCompleted: false,
     })
+  })
+
+  it('does not treat checking nodes as active updates even inside a prior batch', () => {
+    const checkingInBatch = deriveFleetNode(
+      makeSelfInput({
+        inBatch: true,
+        status: makeStatus({
+          phase: 'checking',
+          state: { kind: 'checking', manual: true },
+        }),
+      }),
+    )
+    const checkingOnly = deriveFleetNode(
+      makeSelfInput({
+        status: makeStatus({
+          phase: 'checking',
+          state: { kind: 'checking', manual: true },
+        }),
+      }),
+    )
+
+    const duringCheckAll = deriveFleetSummary([checkingInBatch], {
+      checkingAll: true,
+      batchActive: true,
+    })
+    const duringSingleCheck = deriveFleetSummary([checkingInBatch], {
+      checkingAll: false,
+      batchActive: true,
+    })
+
+    expect(duringCheckAll.counts.active).toBe(0)
+    expect(duringCheckAll.overallPhase).toBe('checking')
+    expect(duringSingleCheck.counts.active).toBe(0)
+    expect(duringSingleCheck.overallPhase).toBe('idle')
+    expect(isTrackedFleetClientNode(checkingOnly)).toBe(false)
   })
 })

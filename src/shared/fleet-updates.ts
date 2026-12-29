@@ -675,7 +675,6 @@ export function blocksLocalRestart(phase: FleetNodePhase, restartTimedOut = fals
 export function isTrackedFleetClientNode(node: FleetNodeSnapshot): boolean {
   if (node.inBatch) return true
   switch (node.phase) {
-    case 'checking':
     case 'downloading':
     case 'ready_self_hold':
     case 'waiting_idle':
@@ -1576,7 +1575,7 @@ export function deriveFleetSummary(
 
   const triggerable = primaryNodes.filter((n) => n.canTrigger).length
   const active = primaryNodes.filter(
-    (n) => n.phase === 'downloading' || n.phase === 'restarting' || n.phase === 'checking',
+    (n) => n.phase === 'downloading' || n.phase === 'restarting',
   ).length
   const updated = primaryNodes.filter((n) => n.phase === 'updated').length
   const waitingIdle = primaryNodes.filter((n) => n.phase === 'waiting_idle').length
