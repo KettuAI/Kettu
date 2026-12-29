@@ -16,6 +16,7 @@ import type { McpCheck } from './mcp-discovery'
 import type { McpToolChanges } from './mcp-insight'
 import type { McpTerminalRow } from './mcp-terminal'
 import { nativePluginLocaleText, type NativePluginRecord } from './native-plugins'
+import { isActiveRecall } from './plugin-recalls'
 import { missingSettings, pluginState, pluginText, type InstalledKettuPlugin } from './plugins'
 import type { ThemeMarketplaceInstallResult } from './themes'
 import { workflowText, type WireWorkflowEntry } from './workflow'
@@ -79,8 +80,12 @@ export interface MarketplaceUpdateSummaryInput {
   workflows?: readonly WireWorkflowEntry[]
   standings?: Readonly<Record<string, CommunityStanding>> | null
   installedThemes?: readonly MarketplaceThemeUpdateItem[]
+  /** When provided, only themes in this set count toward `themesUpdates` (active theme / mix / packs). */
+  activeThemeIds?: ReadonlySet<string> | readonly string[] | null
   themeFailed?: boolean
   includeLocalThemes?: boolean
+  /** Map of canonical update keys (`native:<id>`, `skill:<id>`, `mcp:<id>`, `wf:<id>`, `theme:<id>`) to skipped target versions. */
+  skippedUpdates?: Readonly<Record<string, string>> | null
 }
 
 export interface MarketplaceUpdateSummary {
@@ -144,6 +149,52 @@ export function settledVersion(entry: Pick<WireWorkflowEntry, 'origin' | 'kept'>
   return kept && compareVersions(kept, version) > 0 ? kept : version
 }
 
+/**
+ * Classifies an MCP server's sign-in state consistently across Sidebar, Installed, and Inbox:
+ * - `'never'`: OAuth server that was never connected or was explicitly disconnected (not blocking)
+ * - `'expired'`: token expired and needs reconnect (attention)
+ * - `'asks'`: server refused auth / connection errored while not connected (attention)
+ * - `'fine'`: disabled, non-OAuth, or connected
+ */
+export function mcpSignInAttention(
+  server: Pick<MarketServer, 'on' | 'spec'>,
+  check: McpCheck | undefined,
+  connection: MarketConnection | undefined,
+): 'fine' | 'never' | 'expired' | 'asks' {
+  if (!server.on) return 'fine'
+  const hasOAuth = server.spec.type === 'http' && Boolean(server.spec.oauth)
+  const refused = check?.state === 'needs-sign-in' && connection?.state !== 'connected'
+  const lost = hasOAuth && connection !== undefined && connection.state !== 'connected'
+  if (!refused && !lost) return 'fine'
+  if (connection?.state === 'disconnected') return 'never'
+  return connection?.state === 'needs-reconnect' ? 'expired' : 'asks'
+}
+
+/** Resolves the target version/revision token for an available skill update, or null if up to date. */
+export function skillUpdateTargetVersion(
+  skill: Pick<MarketSkill, 'id' | 'source' | 'version'>,
+  skillUpdate: SkillUpdateInfo | undefined,
+  standings: Readonly<Record<string, CommunityStanding>> | undefined,
+): string | null {
+  const listingId = skill.source === 'kettu' ? listingIdOf(skill.id) : null
+  const communityVer = listingId
+    ? communityUpdateVersion(standings?.[listingId], skill.version)
+    : null
+  if (communityVer) return communityVer
+  if (skillUpdate?.hasUpdate) return skillUpdate.latest ?? '__update__'
+  return null
+}
+
+/** Returns true when the user has explicitly skipped this exact target update version. */
+export function isSkippedUpdateVersion(
+  skippedUpdates: Readonly<Record<string, string>> | null | undefined,
+  key: string,
+  version: string | null | undefined,
+): boolean {
+  if (!skippedUpdates || !version) return false
+  return skippedUpdates[key] === version
+}
+
 /** Aggregates blocking attention counts and routine update counts across all 6 extension kinds. */
 export function deriveMarketplaceUpdateSummary(
   input: MarketplaceUpdateSummaryInput,
@@ -161,25 +212,31 @@ export function deriveMarketplaceUpdateSummary(
   const nativePlugins = input.includeLocalNative ? (input.nativePlugins ?? []) : []
   const workflows = input.workflows ?? []
   const installedThemes = input.includeLocalThemes ? (input.installedThemes ?? []) : []
+  const activeThemeIds = input.activeThemeIds
+    ? input.activeThemeIds instanceof Set
+      ? input.activeThemeIds
+      : new Set(input.activeThemeIds)
+    : null
+  const skippedUpdates = input.skippedUpdates ?? null
 
   const updateNames: string[] = []
   const attentionNames: string[] = []
 
+  const enabledServers = new Map<string, MarketServer>()
   let mcpSignIn = 0
   let mcpError = 0
   let mcpUpdates = 0
   for (const server of servers) {
-    if (server.on) {
-      const check = mcpChecks[server.id]
-      const conn = connections?.[server.id]
-      const hasOAuth = server.spec.type === 'http' && Boolean(server.spec.oauth)
-      if (check?.state === 'error') {
-        mcpError++
-        attentionNames.push(server.title)
-      } else if (
-        check?.state === 'needs-sign-in' ||
-        (hasOAuth && conn && conn.state !== 'connected')
-      ) {
+    if (!server.on) continue
+    enabledServers.set(server.id, server)
+    const check = mcpChecks[server.id]
+    const conn = connections?.[server.id]
+    if (check?.state === 'error') {
+      mcpError++
+      attentionNames.push(server.title)
+    } else {
+      const signIn = mcpSignInAttention(server, check, conn)
+      if (signIn === 'expired' || signIn === 'asks') {
         mcpSignIn++
         attentionNames.push(server.title)
       }
@@ -189,27 +246,26 @@ export function deriveMarketplaceUpdateSummary(
       const nextVer = listingId
         ? communityUpdateVersion(standings?.[listingId], server.version)
         : null
-      if (nextVer) {
+      if (nextVer && !isSkippedUpdateVersion(skippedUpdates, `mcp:${server.id}`, nextVer)) {
         mcpUpdates++
         updateNames.push(server.title)
       }
     }
   }
-  const mcpToolChanges = Object.keys(toolChanges).length
+  let mcpToolChanges = 0
   for (const serverId of Object.keys(toolChanges)) {
-    const matched = servers.find((s) => s.id === serverId)
-    if (matched) attentionNames.push(matched.title)
+    const matched = enabledServers.get(serverId)
+    if (!matched) continue
+    mcpToolChanges++
+    attentionNames.push(matched.title)
   }
   const mcpDrift = (terminal ?? []).filter((row) => row.on && row.changed > 0).length
 
   let skillsUpdates = 0
   for (const skill of keptSkills) {
-    const hasSkillUpdate = Boolean(skillUpdates[skill.id]?.hasUpdate)
-    const listingId = skill.source === 'kettu' ? listingIdOf(skill.id) : null
-    const communityVer = listingId
-      ? communityUpdateVersion(standings?.[listingId], skill.version)
-      : null
-    if (hasSkillUpdate || communityVer) {
+    if (!skill.on) continue
+    const targetVer = skillUpdateTargetVersion(skill, skillUpdates[skill.id], standings)
+    if (targetVer && !isSkippedUpdateVersion(skippedUpdates, `skill:${skill.id}`, targetVer)) {
       skillsUpdates++
       updateNames.push(skillTitle(skill))
     }
@@ -221,12 +277,18 @@ export function deriveMarketplaceUpdateSummary(
   let pluginsError = 0
   for (const plugin of plugins) {
     const title = pluginText(plugin.contents.titles, plugin.contents.title, locale)
+    if (isActiveRecall(plugin.recall)) {
+      pluginsError++
+      attentionNames.push(title)
+    }
+    if (!plugin.enabled) continue
     const state = pluginState(plugin)
-    if (plugin.enabled && missingSettings(plugin).length > 0) {
+    const programFailed = plugin.program?.state === 'down' || plugin.program?.state === 'failed'
+    if (missingSettings(plugin).length > 0) {
       pluginsNeedsSetup++
       attentionNames.push(title)
     }
-    if (state === 'error' || state === 'recalled') {
+    if (state === 'error' || programFailed) {
       pluginsError++
       attentionNames.push(title)
     }
@@ -245,11 +307,20 @@ export function deriveMarketplaceUpdateSummary(
   for (const native of nativePlugins) {
     if (native.installState === 'not-installed') continue
     const title = nativePluginLocaleText(native.manifest, locale).title
-    if (native.runState.state === 'failed' || native.recall?.stopped) {
+    if (isActiveRecall(native.recall)) {
+      nativePluginsError++
+      attentionNames.push(title)
+    }
+    if (!native.enabled) continue
+    if (native.runState.state === 'failed') {
       nativePluginsError++
       attentionNames.push(title)
     }
     if (native.installState === 'installed' && native.updateAvailable) {
+      const targetVer = native.latestVersion ?? native.manifest.version
+      if (isSkippedUpdateVersion(skippedUpdates, `native:${native.id}`, targetVer)) {
+        continue
+      }
       if (native.updateDeferred) {
         deferredUpdateCount++
       } else {
@@ -262,6 +333,7 @@ export function deriveMarketplaceUpdateSummary(
   let workflowsAttention = 0
   let workflowsHeld = 0
   for (const entry of workflows) {
+    if (entry.enabled === false) continue
     const name = entry.workflow ? workflowText(entry.workflow, locale).name : entry.name
     const needsApprovalOrFix =
       !entry.workflow ||
@@ -279,7 +351,8 @@ export function deriveMarketplaceUpdateSummary(
         : null
     // A new version, waiting beside the approved one or still on its listing. The approved one goes
     // on working until the user has read the new one, so nothing is broken meanwhile.
-    if (entry.pending || nextVer) {
+    const targetVer = nextVer ?? entry.pending?.version ?? (entry.pending ? '__update__' : null)
+    if (targetVer && !isSkippedUpdateVersion(skippedUpdates, `wf:${entry.id}`, targetVer)) {
       workflowsHeld++
       updateNames.push(name)
     }
@@ -288,10 +361,11 @@ export function deriveMarketplaceUpdateSummary(
   const themesFailed = input.includeLocalThemes && input.themeFailed ? 1 : 0
   let themesUpdates = 0
   for (const theme of installedThemes) {
+    if (activeThemeIds !== null && !activeThemeIds.has(theme.id)) continue
     const listingId = theme.marketplace?.listingId
     if (!listingId) continue
     const nextVer = communityUpdateVersion(standings?.[listingId], theme.marketplace?.version)
-    if (nextVer) {
+    if (nextVer && !isSkippedUpdateVersion(skippedUpdates, `theme:${theme.id}`, nextVer)) {
       themesUpdates++
       updateNames.push(theme.name)
     }

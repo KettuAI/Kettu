@@ -44,6 +44,39 @@ export function haltPendingRunsForDelete<T extends DeletableLiveRun>(
   }
 }
 
+/**
+ * Synchronously dequeues queued runs and aborts pre-session starting runs for all routines in
+ * `boundIds`, returning the queued runs for the caller to settle as cancelled.
+ */
+export function haltPendingRunsForBot<T extends DeletableLiveRun>(
+  runs: Map<string, T>,
+  boundIds: ReadonlySet<string>,
+  actions: { dequeue: (runId: string) => void; stopClock: (live: T) => void },
+): T[] {
+  const queuedToCancel: T[] = []
+  for (const [runId, live] of [...runs]) {
+    if (!boundIds.has(live.run.routineId)) continue
+    if (live.run.status === 'queued') {
+      actions.dequeue(runId)
+      queuedToCancel.push(live)
+    } else if (live.run.status === 'starting' && !live.run.sessionId) {
+      live.intent = 'cancelled'
+      live.abort?.abort()
+      actions.stopClock(live)
+    }
+  }
+  return queuedToCancel
+}
+
+/** Best-effort clears unseen ended/failed runs for routines that were just turned off. */
+export async function clearUnseenForDisabledRoutines(
+  markSeen: ((routineId: string) => Promise<unknown>) | null,
+  routineIds: readonly string[],
+): Promise<void> {
+  if (!markSeen || routineIds.length === 0) return
+  await Promise.allSettled(routineIds.map((id) => markSeen(id).catch(() => {})))
+}
+
 /** Aborts and clears all live/queued run entries and session mappings belonging to `routineId`. */
 export function clearRunsForDelete<T extends DeletableLiveRun>(
   runs: Map<string, T>,

@@ -423,6 +423,7 @@ function MarketplaceShell({
           showPublishing={!cloudOff}
           disabled={chosenOffline}
           installedNeeds={summary.attentionCount}
+          installedUpdates={summary.updateCount}
           publishNeeds={signedIn ? listingsNeeds + (unanswered ?? 0) : 0}
           onAdd={() => addController.openAdd()}
           onPrefetchInstalled={prefetchInstalled}

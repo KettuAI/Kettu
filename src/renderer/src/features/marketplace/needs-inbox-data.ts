@@ -15,9 +15,10 @@ import {
   type InboxThing,
 } from '@shared/marketplace-inbox'
 import { resolveMarketplaceTargetHosts } from '@shared/marketplace-multi-host'
+import { mcpSignInAttention } from '@shared/marketplace-updates'
 import { MCP_TERMINAL_APPS, terminalApp } from '@shared/mcp-terminal'
 import { nativePluginLocaleText } from '@shared/native-plugins'
-import { recallText } from '@shared/plugin-recalls'
+import { isActiveRecall, recallText } from '@shared/plugin-recalls'
 import { missingSettings, pluginState } from '@shared/plugins'
 import type { AgentId } from '@shared/thread'
 import { showToast } from '@renderer/components/ui/toast'
@@ -125,15 +126,15 @@ function readCachedBlockingAndWaiting(
       const market = scope.useMarketplaceStore.getState()
 
       for (const server of settings.marketplace.mcp) {
-        if (server.source === 'plugin') continue
+        if (server.source === 'plugin' || !server.on) continue
         const key = `mcp:${server.id}`
         here.add(key)
         const check = market.mcpChecks[server.id]
         const connection = market.connections?.[server.id]
         const toolsChanged = Boolean(market.mcpToolChanges?.[server.id])
-        const hasOAuth = server.spec.type === 'http' && Boolean(server.spec.oauth)
+        const signIn = mcpSignInAttention(server, check, connection)
 
-        if (server.on && check?.state === 'error') {
+        if (check?.state === 'error') {
           occurrences.push({
             thingKey: key,
             hostId: computer.id,
@@ -146,11 +147,7 @@ function readCachedBlockingAndWaiting(
             notInstalled: false,
             reason: null,
           })
-        } else if (
-          server.on &&
-          (check?.state === 'needs-sign-in' ||
-            (hasOAuth && connection && connection.state !== 'connected'))
-        ) {
+        } else if (signIn === 'expired' || signIn === 'asks') {
           occurrences.push({
             thingKey: key,
             hostId: computer.id,
@@ -163,7 +160,7 @@ function readCachedBlockingAndWaiting(
             notInstalled: false,
             reason: null,
           })
-        } else if (server.on && toolsChanged) {
+        } else if (toolsChanged) {
           occurrences.push({
             thingKey: key,
             hostId: computer.id,
@@ -190,7 +187,7 @@ function readCachedBlockingAndWaiting(
         const pState = pluginState(plugin)
         const isError = (plugin.enabled && pState === 'error') || programDown(plugin)
         const missing = plugin.enabled && missingSettings(plugin).length > 0
-        if (plugin.recall?.stopped) {
+        if (isActiveRecall(plugin.recall)) {
           occurrences.push({
             thingKey: key,
             hostId: computer.id,
@@ -201,9 +198,11 @@ function readCachedBlockingAndWaiting(
             why: 'recalled',
             category: 'recalled',
             notInstalled: false,
-            reason: recallText(plugin.recall.reason, locale),
+            reason: recallText(plugin.recall!.reason, locale),
             item: itemKey({ kind: 'plugin', id: plugin.id }),
           })
+        } else if (!plugin.enabled) {
+          continue
         } else if (isError) {
           occurrences.push({
             thingKey: key,
@@ -267,6 +266,7 @@ function readCachedBlockingAndWaiting(
 
       const wfEntries = workflowsByHost[workflowsKey(computer.id)]?.entries ?? []
       for (const entry of wfEntries) {
+        if (entry.enabled === false) continue
         const listingId = entry.origin?.kind === 'community' ? entry.origin.listingId : null
         const key = listingId ? `workflows:${listingId}` : `workflows:${entry.id}`
         here.add(key)
@@ -322,7 +322,7 @@ function readCachedBlockingAndWaiting(
         if (record.installState === 'not-installed') continue
         const key = `native:${record.id}`
         here.add(key)
-        if (record.recall?.stopped) {
+        if (isActiveRecall(record.recall)) {
           occurrences.push({
             thingKey: key,
             hostId: computer.id,
@@ -333,10 +333,10 @@ function readCachedBlockingAndWaiting(
             why: 'recalled',
             category: 'recalled',
             notInstalled: false,
-            reason: recallText(record.recall.reason, locale),
+            reason: recallText(record.recall!.reason, locale),
             item: nativePluginItemKey(record.id),
           })
-        } else if (record.runState.state === 'failed') {
+        } else if (record.enabled && record.runState.state === 'failed') {
           occurrences.push({
             thingKey: key,
             hostId: computer.id,

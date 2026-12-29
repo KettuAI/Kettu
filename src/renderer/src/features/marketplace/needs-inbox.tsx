@@ -305,6 +305,7 @@ function Updates({
     if (read) readAnswers(scope, read.split(' '))
   }, [scope, read])
   const running = [...now.values()].some((item) => item.act !== 'review' && work.busy.has(item.key))
+  const [skipped, setSkipped] = useState<ReadonlySet<string>>(() => new Set())
   return (
     <Group
       title={t('market.installed.updates')}
@@ -325,6 +326,7 @@ function Updates({
       {items.map((item) => {
         const live = now.get(item.key)
         const thing = byKey.get(item.key) ?? item.thing
+        const wasSkipped = !live && skipped.has(item.key)
         return (
           <Need
             key={item.key}
@@ -340,10 +342,35 @@ function Updates({
             onOpen={go(thing.open)}
           >
             {live ? (
-              <UpdateButton update={live} work={work} />
+              <span className="inline-flex shrink-0 items-center gap-1">
+                {live.skip && (
+                  <MarketButton
+                    look="quiet"
+                    disabled={work.busy.has(item.key) || work.offline}
+                    title={t('market.update.skip')}
+                    aria-label={t('row.action', {
+                      action: t('market.update.skip'),
+                      name: thing.name,
+                    })}
+                    onClick={() => {
+                      setSkipped((prev) => new Set(prev).add(item.key))
+                      void live.skip?.()
+                    }}
+                  >
+                    {t('inbox.step.skip')}
+                  </MarketButton>
+                )}
+                <UpdateButton update={live} work={work} />
+              </span>
             ) : (
               <Settled>
-                {item.to ? t('market.is.updated', { version: item.to }) : t('market.is.upToDate')}
+                {wasSkipped
+                  ? item.to
+                    ? t('market.is.skipped', { version: item.to })
+                    : t('market.is.settled')
+                  : item.to
+                    ? t('market.is.updated', { version: item.to })
+                    : t('market.is.upToDate')}
               </Settled>
             )}
           </Need>

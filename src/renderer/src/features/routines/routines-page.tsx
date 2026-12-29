@@ -78,19 +78,20 @@ export default function RoutinesPage() {
   }, [])
 
   const otherHostsList = useOtherHosts()
+  const awayHostIds = useMemo(
+    () => new Set(otherHostsList.filter((item) => isAway(item.connection)).map((item) => item.id)),
+    [otherHostsList],
+  )
   const botHostsDep = useMemo(() => {
-    const offlineHosts = new Set(
-      otherHostsList.filter((item) => isAway(item.connection)).map((item) => item.id),
-    )
     const targets = routineBotHostsToLoad({
       windowHostId: hostId,
       windowHostAway: away,
       routines,
       hostOfRoutine: routineHost,
-      isHostOffline: (id) => offlineHosts.has(id),
+      isHostOffline: (id) => awayHostIds.has(id),
     })
     return targets.length === 0 ? null : targets.map((id) => id ?? '').join('\0')
-  }, [hostId, away, routines, otherHostsList])
+  }, [hostId, away, routines, awayHostIds])
 
   useEffect(() => {
     if (botHostsDep === null) return
@@ -131,13 +132,41 @@ export default function RoutinesPage() {
   const on = useMemo(() => onRoutines(filteredRoutines), [filteredRoutines])
   const off = useMemo(() => offRoutines(filteredRoutines), [filteredRoutines])
   const all = useMemo(() => [...on, ...off], [on, off])
-  const unreadIds = useMemo(
+  const onlineUnread = useMemo(
     () =>
-      routines
-        .filter((routine) => routineUnseenKind(routine) !== null)
-        .map((routine) => routine.id),
-    [routines],
+      routines.filter((routine) => {
+        if (routineUnseenKind(routine) === null) return false
+        const routineHostId = routineHost(routine.id)
+        return routineHostId === null || !awayHostIds.has(routineHostId)
+      }),
+    [routines, awayHostIds],
   )
+  const unreadIds = useMemo(() => onlineUnread.map((routine) => routine.id), [onlineUnread])
+  const seenAttemptedRef = useRef<Map<string, string>>(new Map())
+
+  // Opening the Routines page counts visible online routines' unseen runs as read so the sidebar
+  // dot clears immediately; cards still display their failed/ended last-run status.
+  useEffect(() => {
+    const activeIds = new Set(onlineUnread.map((routine) => routine.id))
+    for (const id of [...seenAttemptedRef.current.keys()]) {
+      if (!activeIds.has(id)) seenAttemptedRef.current.delete(id)
+    }
+    if (!loaded || away || onlineUnread.length === 0) return
+    const toMark: string[] = []
+    for (const routine of onlineUnread) {
+      const signature = `${routine.unseen.failed}:${routine.unseen.ended}`
+      if (seenAttemptedRef.current.get(routine.id) === signature) continue
+      seenAttemptedRef.current.set(routine.id, signature)
+      toMark.push(routine.id)
+    }
+    if (toMark.length === 0) return
+    useRoutinesStore
+      .getState()
+      .markAllSeen(toMark)
+      .catch((failure: unknown) => {
+        console.warn(`Could not mark routines seen: ${errorMessage(failure)}`)
+      })
+  }, [loaded, away, onlineUnread])
   const tabStop = active && all.some((routine) => routine.id === active) ? active : all[0]?.id
   // With nothing to list, the empty state holds the one New routine; with a notice, the header.
   const empty = loaded && routines.length === 0 && !problem && !loadError && !away
