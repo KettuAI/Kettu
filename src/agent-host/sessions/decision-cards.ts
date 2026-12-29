@@ -738,6 +738,7 @@ export class DecisionCards {
     this.host.touch(live.id)
     this.host.updateBadge()
 
+    if (live.turn && !live.turn.ended) live.turn.userInterrupted = true
     const undoText = formatDecisionUndoPrompt(entry)
     await this.host.queue(
       sessionId,
@@ -902,6 +903,7 @@ export class DecisionCards {
     ])
     this.host.persist(live)
 
+    if (live.turn && !live.turn.ended) live.turn.userInterrupted = true
     const waitResolve = this.host.decisionWaits.take(sessionId, entryId)
     if (waitResolve) {
       const picked =

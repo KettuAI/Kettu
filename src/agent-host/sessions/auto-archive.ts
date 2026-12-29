@@ -57,7 +57,9 @@ export interface AutoArchiveSessionHost {
 /** Whether a queued message is the user's own: typed in the session, or an answer to a card or an Inbox item. */
 function isUserFollowUp(item: QueuedPrompt): boolean {
   const event = item.from?.event?.kind
-  if (event === 'inbox_answer' || event === 'decision_answer') return true
+  if (event === 'inbox_answer' || event === 'decision_answer' || event === 'decision_undo') {
+    return true
+  }
   return !item.approval && !item.kettu && !item.from
 }
 

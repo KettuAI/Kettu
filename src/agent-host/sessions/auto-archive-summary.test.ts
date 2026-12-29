@@ -253,6 +253,7 @@ async function createAutoArchiveHarness(options?: {
         inboxStore.removeForSessions(sessionIds)
       },
     },
+    timings: { decisionUndoGraceMs: 0 },
     settings: () =>
       ({
         startModes: {},
@@ -466,6 +467,49 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     expect(fx.sessions.summary(created.id).archivedAt).toBeNull()
     expect(fx.promptCalls).toHaveLength(2)
     expect(fx.promptCalls[1]?.text).toContain('Fix hero image jitter too')
+  })
+
+  it('aborts archive on dispatched decision undo and committed answer (#13724)', async () => {
+    const end: PromptResult = { stopReason: 'end_turn', tokens: null, models: [] }
+    for (const mode of ['undo', 'blocking'] as const) {
+      const gate = deferred<PromptResult>()
+      let n = 0
+      const fx = await createAutoArchiveHarness({
+        onPrompt: async (_id, text, t) => (++n === 1 ? gate.promise : (fx.emitReply(t, text), end)),
+      })
+      const s = await fx.sessions.create({ agentId: 'claude-code', projectPath: fx.repoDir }, 'w')
+      const run = fx.sessions.prompt(s.id, [{ type: 'text', text: 'Work.' }], 'w')
+      await flushMicrotasks()
+      const d = fx.sessions.decisions
+      const c = d.decisionCreated(s.id, {
+        title: 'Pick',
+        context: 'Choose.',
+        compare: 'side',
+        blocking: true,
+        options: [{ id: 'a', label: 'A', summary: 'A', then: 'Go', preview: { kind: 'image' } }],
+        fallbackMarkdown: '',
+        fallbackImages: [],
+        blobs: [],
+      })!
+      const ans = { sessionId: s.id, entryId: c.entryId, kind: 'pick' as const, optionId: 'a' }
+      if (mode === 'undo') {
+        await d.answerDecision(ans, 'w')
+        await flushMicrotasks()
+      }
+      const tool = { sessionId: s.id, project: fx.repoDir }
+      await fx.tools.call(tool, 'archive_session', { summary: SAMPLE_SUMMARY })
+      if (mode === 'undo')
+        expect((await d.undoDecision(s.id, c.entryId, 'w')).dispatched).toBe(true)
+      else {
+        await d.answerDecision(ans, 'w')
+        await flushMicrotasks()
+      }
+      gate.resolve(end)
+      await run
+      await flushMicrotasks()
+      expect(fx.sessions.summary(s.id).archivedAt).toBeNull()
+      if (mode === 'undo') expect(fx.promptCalls[1]?.text).toContain('Hold on')
+    }
   })
 
   it('keeps session unarchived and leaves sessionArchived off when archive fails, and avoids duplicates after restart', async () => {
