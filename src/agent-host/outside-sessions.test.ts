@@ -357,6 +357,39 @@ describe('readAgyTail and outsideConfigDirOf', () => {
     const second = await readAgyTail(file)
     expect(second?.uuid).not.toBe(first?.uuid)
 
+    // Non-conversational trailing steps (GENERIC, SYSTEM_MESSAGE, CHECKPOINT, ERROR_MESSAGE) and
+    // bare `/compact` USER_INPUT lines do not advance the outside-sync tail fingerprint.
+    await appendFile(
+      file,
+      [
+        row({ step_index: 3, type: 'GENERIC', content: 'tool result' }),
+        row({ step_index: 4, type: 'SYSTEM_MESSAGE', content: 'background notice' }),
+        row({
+          step_index: 5,
+          type: 'USER_INPUT',
+          content:
+            '<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-30\n</ADDITIONAL_METADATA>',
+        }),
+        row({ step_index: 6, type: 'CHECKPOINT', content: '# Resuming from a compaction' }),
+        row({ step_index: 7, type: 'ERROR_MESSAGE', error: 'transient retry' }),
+        row({ step_index: 8, type: 'USER_INPUT', text: '  /compact  ' }),
+      ].join('\n') + '\n',
+    )
+    const afterInternal = await readAgyTail(file)
+    expect(afterInternal?.uuid).toBe(second?.uuid)
+
+    // A `/compact <instructions>` USER_INPUT still counts as a conversational user turn.
+    await appendFile(
+      file,
+      `${row({
+        step_index: 9,
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>\n/compact focus on auth\n</USER_REQUEST>',
+      })}\n`,
+    )
+    const afterCompactArgs = await readAgyTail(file)
+    expect(afterCompactArgs?.uuid).not.toBe(second?.uuid)
+
     // Empty or non-object-only files return null.
     const emptyFile = path.join(dir, 'empty.jsonl')
     await writeFile(emptyFile, '\n"not-an-object"\n123\n{broken\n')

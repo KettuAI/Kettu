@@ -2054,7 +2054,7 @@
         "trigger": "累积到多少 token 时由 {{harness}} 自动压缩；Auto 由其自定。项目设置优先，下个会话生效。",
         "percent": "上下文用到多少比例时由 {{harness}} 自动压缩；Auto 由其自定。项目设置优先，下个会话生效。",
         "reserve": "上下文中留出多少 token，不足时由 {{harness}} 自动压缩；Auto 由其自定。项目设置优先，下个会话生效。",
-        "kettuThreshold": "回合结束后上下文达到此比例时自动发送 /compact（默认 85%）。"
+        "kettuThreshold": "可选：回合结束后上下文达到此比例时自动发送 /compact（默认关闭，由 Antigravity 自行管理压缩）。"
       },
       "off": "关闭",
       "older": "{{host}} 需要升级到 Kettu {{version}} 或更高版本才能修改此项。",
