@@ -25,6 +25,14 @@ export const PERF_THRESHOLDS = {
   slowDbMs: 100,
   /** Slow Git subprocess execution threshold for L0 capture. */
   slowGitMs: 500,
+  /** Slow renderer session switch threshold for L0 capture. */
+  slowSessionSwitchMs: 300,
+  /** Slow renderer page/view switch threshold for L0 capture. */
+  slowViewSwitchMs: 300,
+  /** Slow single-frame streaming patch apply threshold for L0 capture. */
+  slowPatchApplyMs: 32,
+  /** Slow diff or code-highlight worker task threshold for L0 capture. */
+  slowWorkerTaskMs: 200,
   /** Aggregation window for L1 periodic summaries. */
   windowMs: 5_000,
   /** Interval for L1 renderer DOM and heap snapshots while visible. */
@@ -82,8 +90,56 @@ export interface RendererDomRecord {
   view: string
 }
 
+export interface RendererSpanRecord {
+  cat: 'span'
+  at: number
+  name: string
+  totalMs: number
+  rpcMs?: number
+  applyMs?: number
+  paintMs?: number
+  cacheHit?: string
+  count?: number
+  streaming?: boolean
+  fromView?: string
+  view: string
+}
+
+export interface RendererPatchRecord {
+  cat: 'patch'
+  at: number
+  winMs: number
+  batches: number
+  patches: number
+  totalApplyMs: number
+  maxApplyMs: number
+  maxBatch: number
+  refetchCount: number
+  view: string
+}
+
+export interface RendererWorkerRecord {
+  cat: 'worker'
+  at: number
+  winMs: number
+  kind: string
+  count: number
+  queueMaxMs: number
+  execP95Ms: number
+  execMaxMs: number
+  totalExecMs: number
+  cacheHits?: number
+  view: string
+}
+
 export type RendererPerfRecord =
-  RendererFrameRecord | RendererLoafRecord | RendererInteractionRecord | RendererDomRecord
+  | RendererFrameRecord
+  | RendererLoafRecord
+  | RendererInteractionRecord
+  | RendererDomRecord
+  | RendererSpanRecord
+  | RendererPatchRecord
+  | RendererWorkerRecord
 
 export interface PerfInvokes {
   /** Whether L1 performance sampling is active in this run. */
@@ -241,6 +297,108 @@ function parseRecord(raw: unknown, now: number): RendererPerfRecord | null {
         longestSession,
         images,
         canvases,
+        view,
+      }
+    }
+    case 'span': {
+      const name = safeLabel(item['name'])
+      const totalMs = safeNonNegInt(item['totalMs'])
+      const rpcMs = safeOptionalNonNegInt(item['rpcMs'])
+      const applyMs = safeOptionalNonNegInt(item['applyMs'])
+      const paintMs = safeOptionalNonNegInt(item['paintMs'])
+      const count = safeOptionalNonNegInt(item['count'])
+      if (
+        !name ||
+        totalMs === null ||
+        rpcMs === null ||
+        applyMs === null ||
+        paintMs === null ||
+        count === null
+      ) {
+        return null
+      }
+      const cacheHit = safeLabel(item['cacheHit'])
+      const fromView = safeLabel(item['fromView'])
+      const streaming = typeof item['streaming'] === 'boolean' ? item['streaming'] : undefined
+      return {
+        cat: 'span',
+        at,
+        name,
+        totalMs,
+        ...(rpcMs !== undefined ? { rpcMs } : {}),
+        ...(applyMs !== undefined ? { applyMs } : {}),
+        ...(paintMs !== undefined ? { paintMs } : {}),
+        ...(cacheHit ? { cacheHit } : {}),
+        ...(count !== undefined ? { count } : {}),
+        ...(streaming !== undefined ? { streaming } : {}),
+        ...(fromView ? { fromView } : {}),
+        view,
+      }
+    }
+    case 'patch': {
+      const winMs = safeNonNegInt(item['winMs'])
+      const batches = safeNonNegInt(item['batches'])
+      const patches = safeNonNegInt(item['patches'])
+      const totalApplyMs = safeNonNegInt(item['totalApplyMs'])
+      const maxApplyMs = safeNonNegInt(item['maxApplyMs'])
+      const maxBatch = safeNonNegInt(item['maxBatch'])
+      const refetchCount = safeNonNegInt(item['refetchCount'])
+      if (
+        winMs === null ||
+        batches === null ||
+        patches === null ||
+        totalApplyMs === null ||
+        maxApplyMs === null ||
+        maxBatch === null ||
+        refetchCount === null
+      ) {
+        return null
+      }
+      return {
+        cat: 'patch',
+        at,
+        winMs,
+        batches,
+        patches,
+        totalApplyMs,
+        maxApplyMs,
+        maxBatch,
+        refetchCount,
+        view,
+      }
+    }
+    case 'worker': {
+      const winMs = safeNonNegInt(item['winMs'])
+      const kind = safeLabel(item['kind'])
+      const count = safeNonNegInt(item['count'])
+      const queueMaxMs = safeNonNegInt(item['queueMaxMs'])
+      const execP95Ms = safeNonNegInt(item['execP95Ms'])
+      const execMaxMs = safeNonNegInt(item['execMaxMs'])
+      const totalExecMs = safeNonNegInt(item['totalExecMs'])
+      const cacheHits = safeOptionalNonNegInt(item['cacheHits'])
+      if (
+        winMs === null ||
+        !kind ||
+        count === null ||
+        queueMaxMs === null ||
+        execP95Ms === null ||
+        execMaxMs === null ||
+        totalExecMs === null ||
+        cacheHits === null
+      ) {
+        return null
+      }
+      return {
+        cat: 'worker',
+        at,
+        winMs,
+        kind,
+        count,
+        queueMaxMs,
+        execP95Ms,
+        execMaxMs,
+        totalExecMs,
+        ...(cacheHits !== undefined ? { cacheHits } : {}),
         view,
       }
     }

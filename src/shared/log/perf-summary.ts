@@ -70,6 +70,34 @@ export interface PerfIncident {
   detail?: Record<string, unknown>
 }
 
+export interface SessionSwitchSummary {
+  count: number
+  p50Ms: number
+  p95Ms: number
+  maxMs: number
+  avgRpcMs: number
+  avgApplyMs: number
+  avgPaintMs: number
+  byCacheHit: Record<string, { count: number; avgMs: number; maxMs: number }>
+}
+
+export interface ViewSwitchGroup {
+  fromView: string
+  toView: string
+  count: number
+  avgMs: number
+  maxMs: number
+}
+
+export interface WorkerSummary {
+  count: number
+  cacheHits: number
+  queueMaxMs: number
+  execP95Ms: number
+  execMaxMs: number
+  totalExecMs: number
+}
+
 export interface PerfSummary {
   version: 1
   recordCount: number
@@ -119,6 +147,23 @@ export interface PerfSummary {
       peakImages: number
       peakCanvases: number
     }
+    spans: {
+      sessionSwitch: SessionSwitchSummary
+      viewSwitch: {
+        count: number
+        maxMs: number
+        slowest: ViewSwitchGroup[]
+      }
+      patchApply: {
+        batches: number
+        patches: number
+        totalApplyMs: number
+        maxApplyMs: number
+        maxBatch: number
+        refetchCount: number
+      }
+      workers: Record<string, WorkerSummary>
+    }
   }
   hotPaths: {
     rpc: HotKeyRollup[]
@@ -157,6 +202,13 @@ function str(value: unknown): string | null {
 
 function round1(value: number): number {
   return Math.round(value * 10) / 10
+}
+
+function percentile(values: readonly number[], ratio: number): number {
+  if (values.length === 0) return 0
+  const sorted = [...values].sort((a, b) => a - b)
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * ratio) - 1))
+  return sorted[index]!
 }
 
 interface ProcAcc {
@@ -346,6 +398,30 @@ export function summarizePerfLogs(
   let pacerBytes = 0
   let pacerMaxBatchBytes = 0
 
+  const sessionSwitchTotals: number[] = []
+  let sessionSwitchRpcSum = 0
+  let sessionSwitchApplySum = 0
+  let sessionSwitchPaintSum = 0
+  let sessionSwitchMaxRpc = 0
+  let sessionSwitchMaxPaint = 0
+  const sessionSwitchByCache = new Map<string, { count: number; totalMs: number; maxMs: number }>()
+
+  let viewSwitchCount = 0
+  let viewSwitchMaxMs = 0
+  const viewSwitchGroups = new Map<
+    string,
+    { fromView: string; toView: string; count: number; totalMs: number; maxMs: number }
+  >()
+
+  let patchBatches = 0
+  let patchCount = 0
+  let patchTotalApplyMs = 0
+  let patchMaxApplyMs = 0
+  let patchMaxBatch = 0
+  let patchRefetches = 0
+
+  const workerMap = new Map<string, WorkerSummary>()
+
   for (const rawLine of lines) {
     if (!rawLine || rawLine[0] !== '{') continue
     let rec: unknown
@@ -490,6 +566,78 @@ export function summarizePerfLogs(
         if (sessions > peakSessions) peakSessions = sessions
         if (images > peakImages) peakImages = images
         if (canvases > peakCanvases) peakCanvases = canvases
+        break
+      }
+      case 'span': {
+        const name = str(rec['name'])
+        const totalMs = num(rec['totalMs']) ?? 0
+        if (name === 'session.switch') {
+          sessionSwitchTotals.push(totalMs)
+          const rpcMs = num(rec['rpcMs']) ?? 0
+          const applyMs = num(rec['applyMs']) ?? 0
+          const paintMs = num(rec['paintMs']) ?? 0
+          sessionSwitchRpcSum += rpcMs
+          sessionSwitchApplySum += applyMs
+          sessionSwitchPaintSum += paintMs
+          if (rpcMs > sessionSwitchMaxRpc) sessionSwitchMaxRpc = rpcMs
+          if (paintMs > sessionSwitchMaxPaint) sessionSwitchMaxPaint = paintMs
+          const hit = str(rec['cacheHit']) ?? 'unknown'
+          const cur = sessionSwitchByCache.get(hit) ?? { count: 0, totalMs: 0, maxMs: 0 }
+          cur.count++
+          cur.totalMs += totalMs
+          if (totalMs > cur.maxMs) cur.maxMs = totalMs
+          sessionSwitchByCache.set(hit, cur)
+        } else if (name === 'view.switch') {
+          viewSwitchCount++
+          if (totalMs > viewSwitchMaxMs) viewSwitchMaxMs = totalMs
+          const fromView = str(rec['fromView']) ?? 'unknown'
+          const toView = str(rec['view']) ?? 'unknown'
+          const gKey = `${fromView}->${toView}`
+          const cur = viewSwitchGroups.get(gKey) ?? {
+            fromView,
+            toView,
+            count: 0,
+            totalMs: 0,
+            maxMs: 0,
+          }
+          cur.count++
+          cur.totalMs += totalMs
+          if (totalMs > cur.maxMs) cur.maxMs = totalMs
+          viewSwitchGroups.set(gKey, cur)
+        }
+        break
+      }
+      case 'patch': {
+        patchBatches += num(rec['batches']) ?? 0
+        patchCount += num(rec['patches']) ?? 0
+        patchTotalApplyMs += num(rec['totalApplyMs']) ?? 0
+        const maxApply = num(rec['maxApplyMs']) ?? 0
+        if (maxApply > patchMaxApplyMs) patchMaxApplyMs = maxApply
+        const maxBatch = num(rec['maxBatch']) ?? 0
+        if (maxBatch > patchMaxBatch) patchMaxBatch = maxBatch
+        patchRefetches += num(rec['refetchCount']) ?? 0
+        break
+      }
+      case 'worker': {
+        const kind = str(rec['kind']) ?? 'worker'
+        const acc = workerMap.get(kind) ?? {
+          count: 0,
+          cacheHits: 0,
+          queueMaxMs: 0,
+          execP95Ms: 0,
+          execMaxMs: 0,
+          totalExecMs: 0,
+        }
+        acc.count += num(rec['count']) ?? 0
+        acc.cacheHits += num(rec['cacheHits']) ?? 0
+        const qMax = num(rec['queueMaxMs']) ?? 0
+        if (qMax > acc.queueMaxMs) acc.queueMaxMs = Math.round(qMax)
+        const p95 = num(rec['execP95Ms']) ?? 0
+        if (p95 > acc.execP95Ms) acc.execP95Ms = Math.round(p95)
+        const max = num(rec['execMaxMs']) ?? 0
+        if (max > acc.execMaxMs) acc.execMaxMs = Math.round(max)
+        acc.totalExecMs += Math.round(num(rec['totalExecMs']) ?? 0)
+        workerMap.set(kind, acc)
         break
       }
       case 'rpc.slow': {
@@ -697,6 +845,24 @@ export function summarizePerfLogs(
       score += 20
       ev.push(`renderer CPU peaked at ${tabProc.maxCpuPct}%`)
     }
+    if (sessionSwitchMaxPaint >= 250) {
+      score += 25
+      ev.push(`session switch paint peaked at ${Math.round(sessionSwitchMaxPaint)} ms`)
+    }
+    if (viewSwitchMaxMs >= 300) {
+      score += 15
+      ev.push(`view switch peaked at ${Math.round(viewSwitchMaxMs)} ms`)
+    }
+    if (patchMaxApplyMs >= 32) {
+      score += 20
+      ev.push(`streaming patch apply peaked at ${Math.round(patchMaxApplyMs)} ms/frame`)
+    }
+    for (const [kind, stat] of workerMap) {
+      if (stat.execMaxMs >= 250 || stat.queueMaxMs >= 200) {
+        score += 15
+        ev.push(`${kind} worker peaked at exec=${stat.execMaxMs} ms, queue=${stat.queueMaxMs} ms`)
+      }
+    }
     addSuspect('renderer_js', score, ev)
   }
 
@@ -765,6 +931,10 @@ export function summarizePerfLogs(
       score += 20
       ev.push(`slowest RPC ${rpcTop[0].key} (${rpcTop[0].maxMs} ms max, ${rpcTop[0].count} calls)`)
     }
+    if (sessionSwitchMaxRpc >= 300) {
+      score += 20
+      ev.push(`session switch waited up to ${Math.round(sessionSwitchMaxRpc)} ms for host snapshot`)
+    }
     if (gitTotalSpawns >= 30 || gitMaxMs >= 1_500) {
       score += 20
       ev.push(`${gitTotalSpawns} git spawn(s), max ${Math.round(gitMaxMs)} ms`)
@@ -829,6 +999,37 @@ export function summarizePerfLogs(
 
   suspects.sort((a, b) => b.score - a.score)
 
+  const sessionSwitchCount = sessionSwitchTotals.length
+  const sessionSwitchByCacheHit: SessionSwitchSummary['byCacheHit'] = {}
+  for (const [hit, acc] of sessionSwitchByCache) {
+    sessionSwitchByCacheHit[hit] = {
+      count: acc.count,
+      avgMs: Math.round(acc.totalMs / acc.count),
+      maxMs: Math.round(acc.maxMs),
+    }
+  }
+  const sessionSwitchSummary: SessionSwitchSummary = {
+    count: sessionSwitchCount,
+    p50Ms: Math.round(percentile(sessionSwitchTotals, 0.5)),
+    p95Ms: Math.round(percentile(sessionSwitchTotals, 0.95)),
+    maxMs: sessionSwitchCount > 0 ? Math.round(Math.max(...sessionSwitchTotals)) : 0,
+    avgRpcMs: sessionSwitchCount > 0 ? Math.round(sessionSwitchRpcSum / sessionSwitchCount) : 0,
+    avgApplyMs: sessionSwitchCount > 0 ? Math.round(sessionSwitchApplySum / sessionSwitchCount) : 0,
+    avgPaintMs: sessionSwitchCount > 0 ? Math.round(sessionSwitchPaintSum / sessionSwitchCount) : 0,
+    byCacheHit: sessionSwitchByCacheHit,
+  }
+  const slowestViewSwitches: ViewSwitchGroup[] = [...viewSwitchGroups.values()]
+    .sort((a, b) => b.maxMs - a.maxMs || b.totalMs - a.totalMs)
+    .slice(0, 5)
+    .map((g) => ({
+      fromView: g.fromView,
+      toView: g.toView,
+      count: g.count,
+      avgMs: Math.round(g.totalMs / g.count),
+      maxMs: Math.round(g.maxMs),
+    }))
+  const workersObj: Record<string, WorkerSummary> = Object.fromEntries(workerMap)
+
   return {
     version: 1,
     recordCount,
@@ -870,6 +1071,23 @@ export function summarizePerfLogs(
         peakSessions,
         peakImages,
         peakCanvases,
+      },
+      spans: {
+        sessionSwitch: sessionSwitchSummary,
+        viewSwitch: {
+          count: viewSwitchCount,
+          maxMs: Math.round(viewSwitchMaxMs),
+          slowest: slowestViewSwitches,
+        },
+        patchApply: {
+          batches: patchBatches,
+          patches: patchCount,
+          totalApplyMs: Math.round(patchTotalApplyMs),
+          maxApplyMs: Math.round(patchMaxApplyMs),
+          maxBatch: patchMaxBatch,
+          refetchCount: patchRefetches,
+        },
+        workers: workersObj,
       },
     },
     hotPaths: {
@@ -953,8 +1171,13 @@ export function formatPerfSummaryText(summary: PerfSummary): string {
     }
   }
 
-  const { frames, loaf, dom } = summary.renderer
-  if (frames.totalFrames > 0 || loaf.count > 0 || dom.peakNodes > 0) {
+  const { frames, loaf, dom, spans } = summary.renderer
+  const hasSpans =
+    spans.sessionSwitch.count > 0 ||
+    spans.viewSwitch.count > 0 ||
+    spans.patchApply.batches > 0 ||
+    Object.keys(spans.workers).length > 0
+  if (frames.totalFrames > 0 || loaf.count > 0 || dom.peakNodes > 0 || hasSpans) {
     lines.push('', 'Renderer:')
     if (frames.totalFrames > 0) {
       lines.push(
@@ -970,6 +1193,34 @@ export function formatPerfSummaryText(summary: PerfSummary): string {
           `    - ${g.view} / ${g.script}: ${g.count}x, max=${g.maxMs}ms, total=${g.totalMs}ms, layout=${g.totalLayoutMs}ms`,
         )
       }
+    }
+    if (spans.sessionSwitch.count > 0) {
+      const ss = spans.sessionSwitch
+      lines.push(
+        `  Session Switch: n=${ss.count}, p50=${ss.p50Ms}ms, p95=${ss.p95Ms}ms, max=${ss.maxMs}ms (avg rpc=${ss.avgRpcMs}ms, apply=${ss.avgApplyMs}ms, paint=${ss.avgPaintMs}ms)`,
+      )
+      for (const [hit, stat] of Object.entries(ss.byCacheHit)) {
+        lines.push(`    - cache=${hit}: n=${stat.count}, avg=${stat.avgMs}ms, max=${stat.maxMs}ms`)
+      }
+    }
+    if (spans.viewSwitch.count > 0) {
+      lines.push(`  View Switch: n=${spans.viewSwitch.count}, max=${spans.viewSwitch.maxMs}ms`)
+      for (const v of spans.viewSwitch.slowest) {
+        lines.push(
+          `    - ${v.fromView} -> ${v.toView}: n=${v.count}, avg=${v.avgMs}ms, max=${v.maxMs}ms`,
+        )
+      }
+    }
+    if (spans.patchApply.batches > 0) {
+      const pa = spans.patchApply
+      lines.push(
+        `  Patch Apply: batches=${pa.batches}, patches=${pa.patches}, total=${pa.totalApplyMs}ms, max=${pa.maxApplyMs}ms, maxBatch=${pa.maxBatch}, refetches=${pa.refetchCount}`,
+      )
+    }
+    for (const [kind, w] of Object.entries(spans.workers)) {
+      lines.push(
+        `  Worker (${kind}): n=${w.count}, cacheHits=${w.cacheHits}, queueMax=${w.queueMaxMs}ms, execP95=${w.execP95Ms}ms, execMax=${w.execMaxMs}ms, total=${w.totalExecMs}ms`,
+      )
     }
     if (dom.peakNodes > 0) {
       lines.push(

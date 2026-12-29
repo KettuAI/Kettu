@@ -8,6 +8,7 @@
 import { PERF_THRESHOLDS, type RendererPerfRecord } from '@shared/perf'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { lastRecordedAction } from '@renderer/lib/action-log'
+import { startPerfSpans } from '@renderer/lib/perf-navigation'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { placeOf, useViewStore } from '@renderer/stores/view'
 
@@ -337,10 +338,18 @@ export function startRendererPerfMonitor(): () => void {
   }
 
   const unsubVisibility = subscribePageVisibility(() => syncL1())
+  const spans = startPerfSpans({
+    emit: enqueue,
+    isSampling: () => sampling,
+    currentView: currentViewKind,
+  })
   const unsubSampling = window.kettu.diagnostics.onPerfSamplingChanged((next) => {
     sampling = next
     syncL1()
-    if (!next) flush()
+    if (!next) {
+      spans.flush()
+      flush()
+    }
   })
   void window.kettu.diagnostics
     .isPerfSampling()
@@ -351,13 +360,18 @@ export function startRendererPerfMonitor(): () => void {
     })
     .catch(() => undefined)
 
-  window.addEventListener('pagehide', flush)
+  const onPageHide = (): void => {
+    spans.flush()
+    flush()
+  }
+  window.addEventListener('pagehide', onPageHide)
 
   return () => {
     disposed = true
-    window.removeEventListener('pagehide', flush)
+    window.removeEventListener('pagehide', onPageHide)
     unsubVisibility()
     unsubSampling()
+    spans.stop()
     stopL1()
     if (loafObserver) {
       try {

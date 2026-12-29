@@ -241,6 +241,11 @@ export interface ControlCalls {
   'report.build': { params: { request: ReportRequest }; result: ReportBuildResult }
   /** Turns the detailed records on for 24 hours, or off; when they end, or null. */
   'verbose.set': { params: { on: boolean }; result: { until: number | null } }
+  /** Turns local-only performance logs on (default 30 min, max 24h) or off; no prompts/code. */
+  'perf.set': {
+    params: { on: boolean; minutes?: number }
+    result: { on: boolean; until: number | null; keptByDebugOrVerbose: boolean }
+  }
   /** Reads the account file again, as after `kettu login` or `kettu logout` changed it. */
   'account.reload': { params: undefined; result: null }
   /** 列出本 daemon 已配对的所有出向远端主机及其连接状态。 */
@@ -636,6 +641,21 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     const { on } = record(raw)
     if (typeof on !== 'boolean') throw new ControlError('invalid_params', 'on must be a boolean')
     return { on }
+  },
+  'perf.set': (raw) => {
+    const { on, minutes } = record(raw)
+    if (typeof on !== 'boolean') throw new ControlError('invalid_params', 'on must be a boolean')
+    if (minutes !== undefined) {
+      if (
+        typeof minutes !== 'number' ||
+        !Number.isInteger(minutes) ||
+        minutes < 1 ||
+        minutes > 1440
+      ) {
+        throw new ControlError('invalid_params', 'minutes must be an integer from 1 to 1440')
+      }
+    }
+    return { on, ...(minutes !== undefined ? { minutes } : {}) }
   },
   'hosts.list': none,
   'hosts.discover': none,

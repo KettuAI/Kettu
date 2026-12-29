@@ -171,4 +171,94 @@ describe('summarizePerfLogs', () => {
     expect(text).toContain('sessions.open')
     expect(text).toContain('accessibility_enabled')
   })
+
+  it('summarizes session switches, view switches, patch flushes, and worker pools', () => {
+    const t0 = Date.parse('2026-12-30T01:00:00.000Z')
+    const line = (offsetSec: number, cat: string, fields: Record<string, unknown>) =>
+      JSON.stringify({
+        time: new Date(t0 + offsetSec * 1000).toISOString(),
+        mono: offsetSec * 1000,
+        process: 'renderer',
+        cat,
+        ...fields,
+      })
+
+    const summary = summarizePerfLogs([
+      line(1, 'span', {
+        name: 'session.switch',
+        totalMs: 480,
+        rpcMs: 320,
+        applyMs: 20,
+        paintMs: 140,
+        cacheHit: 'miss',
+        count: 250,
+        streaming: false,
+        view: 'session',
+      }),
+      line(2, 'span', {
+        name: 'session.switch',
+        totalMs: 290,
+        rpcMs: 0,
+        applyMs: 0,
+        paintMs: 290,
+        cacheHit: 'replica',
+        count: 250,
+        streaming: true,
+        view: 'session',
+      }),
+      line(3, 'span', {
+        name: 'view.switch',
+        totalMs: 360,
+        paintMs: 360,
+        fromView: 'session',
+        view: 'settings',
+      }),
+      line(4, 'patch', {
+        winMs: 5000,
+        batches: 18,
+        patches: 120,
+        totalApplyMs: 92,
+        maxApplyMs: 42,
+        maxBatch: 15,
+        refetchCount: 2,
+        view: 'session',
+      }),
+      line(5, 'worker', {
+        winMs: 5000,
+        kind: 'highlight',
+        count: 10,
+        cacheHits: 24,
+        queueMaxMs: 30,
+        execP95Ms: 160,
+        execMaxMs: 280,
+        totalExecMs: 950,
+        view: 'session',
+      }),
+    ])
+
+    expect(summary).not.toBeNull()
+    const { spans } = summary!.renderer
+    expect(spans.sessionSwitch.count).toBe(2)
+    expect(spans.sessionSwitch.maxMs).toBe(480)
+    expect(spans.sessionSwitch.avgRpcMs).toBe(160)
+    expect(spans.sessionSwitch.byCacheHit['miss']).toEqual({ count: 1, avgMs: 480, maxMs: 480 })
+    expect(spans.sessionSwitch.byCacheHit['replica']).toEqual({ count: 1, avgMs: 290, maxMs: 290 })
+    expect(spans.viewSwitch.slowest[0]).toMatchObject({
+      fromView: 'session',
+      toView: 'settings',
+      maxMs: 360,
+    })
+    expect(spans.patchApply).toMatchObject({ batches: 18, maxApplyMs: 42, refetchCount: 2 })
+    expect(spans.workers['highlight']).toMatchObject({
+      count: 10,
+      cacheHits: 24,
+      execMaxMs: 280,
+    })
+
+    const text = formatPerfSummaryText(summary!)
+    expect(text).toContain('Session Switch:')
+    expect(text).toContain('session -> settings')
+    expect(text).toContain('Patch Apply:')
+    expect(text).toContain('Worker (highlight):')
+  })
 })
