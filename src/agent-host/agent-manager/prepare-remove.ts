@@ -100,6 +100,7 @@ export function shouldRestartIdleSlotAfterSignIn(slot: Slot, liveSessions: numbe
 export function clearUnverifiableSignInRequired(slot: Slot): boolean {
   if (slot.signIn !== 'required' || slot.storedSignInMissing) return false
   slot.signIn = 'unknown'
+  slot.credentialExpired = false
   slot.accountRefused = false
   if (slot.account?.kind === 'none') slot.account = null
   return true

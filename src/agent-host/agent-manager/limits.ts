@@ -22,12 +22,12 @@ import {
 } from '../vendor-usage/grok'
 import { parseMistralAccount } from '../vendor-usage/mistral-vibe'
 import { readCodebuddyAccountId } from '../vendor-usage/codebuddy'
-import { KeychainRefused, parseCursorAbout, type CursorSignIn } from '../vendor-usage/cursor'
-import { readAuggieAccount } from '../vendor-usage/auggie'
-import { readCopilotStatus, sanitizeCopilotStderr } from '../vendor-usage/copilot'
-import { readKiloProfile } from '../vendor-usage/kilo'
-import { readQoderStatus } from '../vendor-usage/qoder'
-import { StdioRpcError } from '../vendor-usage/stdio-rpc'
+import {
+  forgetKeychainRefusal,
+  KeychainRefused,
+  parseCursorAbout,
+  type CursorSignIn,
+} from '../vendor-usage/cursor'
 import { storedSignInReader } from '../vendor-usage/readers'
 import {
   readerOpen,
@@ -103,7 +103,14 @@ import { hasContextReport, limitsReport, runReport, type LimitsReport } from '..
 import { coverWithExtraUsage, mergeReadLimits } from '../session-updates'
 import { withHome } from '../shell-env'
 import { compareVersions, versionAtLeast } from '../versions'
-import { type Harness, type Slot, runningVersion, type ZCodeConfigCheck } from './slot'
+import {
+  type CodexLocalSyncOptions,
+  type CodexLocalSyncResult,
+  type Harness,
+  type Slot,
+  runningVersion,
+  type ZCodeConfigCheck,
+} from './slot'
 import type { AgentTimings, AgentSessionHooks, AgentManagerDeps, AgentRuntime } from './deps'
 import {
   throughGateway,
@@ -116,6 +123,12 @@ import {
   sameLimitsErrorAction,
   sameEmail,
 } from './accounts'
+import {
+  isAccountIdentitySwitch,
+  readStandaloneCliLimits,
+  usesStandaloneCliLimitsProbe,
+} from './auth-refresh'
+import { prepareCodexLimitsRead } from './codex-auth-sync'
 import { liveSessionCount, runInHiddenSession, withHiddenSession } from './hidden-activity'
 import {
   accountMoved,
@@ -160,10 +173,7 @@ export interface UsageLimitsHost {
   stopProcess(slot: Slot): Promise<void>
   setAccount(slot: Slot, account: AgentAccount, options?: { skipClaudeProfile?: boolean }): void
   syncClaudeConfiguredAccount(slot: Slot): Promise<AgentAccount | null>
-  syncCodexConfiguredAccount(
-    slot: Slot,
-    options?: { clearWhenRemoved?: boolean },
-  ): Promise<AgentAccount | null>
+  syncCodexLocalAccount(slot: Slot, options?: CodexLocalSyncOptions): Promise<CodexLocalSyncResult>
   readClaudeAuthStatus(
     slot: Slot,
     options?: { force?: boolean; reportSignedOut?: boolean },
@@ -258,16 +268,17 @@ export class UsageLimits {
     const force = options?.force === true
     const skipCooldown = options?.skipCooldown === true
     const probePlan = options?.probePlan ?? force
-    if (force) this.resetLimitsBackoff(slot)
+    if (force) {
+      this.resetLimitsBackoff(slot)
+      if (slot.def.id === 'cursor') forgetKeychainRefusal()
+    }
     // A forced read is how a finished sign-in clears "required": the last failure must not stick.
     if (!slot.runtime && slot.h.detection?.state !== 'available') return
     if (slot.def.id === 'claude-code' && slot.signIn === 'required') {
       // 外部重新启用第三方 API（如 Magpie 或编辑 settings.json/settings.local.json）后，先轻量同步配置以自愈。
       await this.host.syncClaudeConfiguredAccount(slot)
     }
-    if (slot.def.id === 'codex' && slot.signIn === 'required') {
-      await this.host.syncCodexConfiguredAccount(slot)
-    }
+    if (slot.def.id === 'codex' && !slot.limitsRun && (await this.prepareCodexRead(slot))) return
     if (!force && slot.signIn === 'required') {
       this.clearAntigravityLimitsDeferred(slot)
       return
@@ -287,6 +298,7 @@ export class UsageLimits {
       await slot.limitsRun.catch(() => {})
       if (this.host.stopped() || !this.host.has(agentId) || this.host.isDisabled(agentId)) return
       if (slot.limitsRun) return slot.limitsRun
+      if (slot.def.id === 'codex' && (await this.prepareCodexRead(slot))) return
     }
     let now = Date.now()
     let expired = this.hasExpiredLimits(slot, now)
@@ -568,25 +580,25 @@ export class UsageLimits {
         }
       }
     }
-    if (
-      slot.def.id === 'codex' &&
-      (!slot.runtime ||
-        slot.signIn === 'required' ||
-        slot.account === null ||
-        slot.account.kind === 'none' ||
-        slot.account.kind === 'gateway')
-    ) {
-      const configured = await this.host.syncCodexConfiguredAccount(slot)
-      if (configured) {
-        slot.limitsReadAt = Date.now()
-        this.clearLimitsError(slot)
-        slot.limits.clear()
-        slot.resets = null
-        slot.resetsError = null
-        this.host.emit(slot)
-        return
-      }
+    if (slot.def.id === 'codex' && (await this.prepareCodexRead(slot, true))) return
+    if (usesStandaloneCliLimitsProbe(slot.def.id)) {
+      await readStandaloneCliLimits(slot, {
+        platform: this.host.deps.platform,
+        appVersion: this.host.deps.appVersion,
+        runProgram: this.host.deps.runProgram,
+        agentEnv: (id) => this.host.deps.env.agentEnv(id),
+        display: (s) => this.host.display(s),
+        ensureReady: (id) => this.host.ensureReady(id),
+        logWarn: (message) => this.host.deps.diagnostics.log('warn', message),
+        clearLimitsError: (s) => this.clearLimitsError(s),
+        signedOut: (s, opts) => this.signedOut(s, opts),
+        setAccount: (s, acct) => this.host.setAccount(s, acct),
+        applyVendorUsage: (s, usage, now) => this.applyVendorUsage(s, usage, now),
+        limitsError: (s, err) => this.limitsError(s, err),
+      })
+      return
     }
+    const wasRunning = Boolean(slot.runtime && !slot.runtime.connection.isClosed)
     const runtime = await this.host.ensureReady(slot.id)
     const { connection } = runtime
     if (slot.def.id === 'grok') return this.readGrokLimits(slot, runtime, force)
@@ -596,8 +608,12 @@ export class UsageLimits {
       if (!version || compareVersions(version, '3.1.0') < 0) return
       let reply: unknown
       try {
-        reply = await runInHiddenSession(runtime, os.homedir(), 'limits', (sessionId) =>
-          connection.request!<unknown>('_account/read', { sessionId }),
+        reply = await runInHiddenSession(
+          runtime,
+          os.homedir(),
+          'limits',
+          (sessionId) => connection.request!<unknown>('_account/read', { sessionId }),
+          this.host.timings.accountReadMs,
         )
       } catch (error) {
         if (this.isMethodNotFoundError(error)) {
@@ -611,131 +627,6 @@ export class UsageLimits {
       }
       const usage = parseMistralAccount(reply, now)
       if (!usage) throw this.limitsError(slot, new Error(t('agent.unknownUsageReply')))
-      this.applyVendorUsage(slot, usage, now)
-      return
-    }
-    if (['copilot', 'qoder', 'qoder-cn', 'kilo', 'auggie'].includes(slot.def.id)) {
-      const version = runtime.init.version ?? slot.h.binaryVersion
-      if (slot.def.id === 'copilot' && !versionAtLeast(version, '1.0.112')) return
-      if (['qoder', 'qoder-cn'].includes(slot.def.id) && !versionAtLeast(version, '1.1.89')) return
-      if (slot.def.id === 'auggie' && !versionAtLeast(version, '0.36.0')) return
-      if (slot.def.id === 'kilo' && (!version || compareVersions(version, '7.8.28') < 0)) return
-      const command = this.host.display(slot)
-      const env = { ...this.host.deps.env.agentEnv(slot.id), ...command.env } as NodeJS.ProcessEnv
-      const args = command.args.filter((arg) => arg !== '--acp')
-      const now = Date.now()
-      let usage: VendorUsage | null
-      if (slot.def.id === 'copilot') {
-        let status: Awaited<ReturnType<typeof readCopilotStatus>>
-        try {
-          status = await readCopilotStatus(command.command, args, env, now, {
-            appVersion: this.host.deps.appVersion,
-          })
-        } catch (error) {
-          if (error instanceof StdioRpcError && error.stderr) {
-            this.host.deps.diagnostics.log(
-              'warn',
-              `${slot.name}: copilot RPC stderr: ${sanitizeCopilotStderr(error.stderr)}`,
-            )
-          }
-          throw error
-        }
-        if (status.stderr) {
-          this.host.deps.diagnostics.log(
-            'warn',
-            `${slot.name}: copilot RPC stderr: ${sanitizeCopilotStderr(status.stderr)}`,
-          )
-        }
-        if (status.signedOut && !status.usage) {
-          this.clearLimitsError(slot)
-          this.signedOut(slot)
-          return
-        }
-        // 先写入已读到的账号信息，即使后续配额接口失败也不至于账号区一直空白。
-        if (status.account && !throughGateway(slot)) {
-          this.host.setAccount(slot, status.account)
-        }
-        if (status.usage) {
-          this.applyVendorUsage(slot, status.usage, now)
-          return
-        }
-        if (status.quotaError) {
-          if (
-            !status.account &&
-            /\b(not authenticated|unauthenticated|not logged in|unauthorized|sign in)\b/i.test(
-              status.quotaError,
-            ) &&
-            !isTransientOrProxyNetworkError(status.quotaError)
-          ) {
-            this.clearLimitsError(slot)
-            this.signedOut(slot, { error: status.quotaError })
-            return
-          }
-          throw this.limitsError(slot, new Error(status.quotaError))
-        }
-        throw this.limitsError(
-          slot,
-          new Error(t('agent.unknownAccountReply', { agent: slot.name })),
-        )
-      } else if (slot.def.id === 'qoder' || slot.def.id === 'qoder-cn') {
-        const exec = this.host.deps.runProgram ?? runProgram
-        const status = await readQoderStatus(command.command, args, env, now, {
-          platform: this.host.deps.platform,
-          runStatus: async (prog, statusArgs, statusEnv, timeoutMs) => {
-            const run = await exec({
-              program: prog,
-              args: statusArgs,
-              cwd: os.homedir(),
-              env: statusEnv,
-              platform: this.host.deps.platform,
-              timeoutMs,
-            })
-            return { code: run.code, stdout: run.stdout, stderr: run.output.toString() }
-          },
-        })
-        if (status.signedOut && !status.usage) {
-          this.clearLimitsError(slot)
-          this.signedOut(slot)
-          return
-        }
-        // 先写入已读到的账号身份，即使后续配额接口失败或套餐无正数额度也不拖垮已登录状态。
-        if (status.account && !throughGateway(slot)) {
-          this.host.setAccount(slot, status.account)
-        }
-        if (status.usage) {
-          this.applyVendorUsage(slot, status.usage, now)
-          return
-        }
-        if (status.quotaError) {
-          if (
-            !status.account &&
-            /\b(not authenticated|unauthenticated|not logged in|not signed in|unauthorized|sign in|no credentials)\b/i.test(
-              status.quotaError,
-            ) &&
-            !isTransientOrProxyNetworkError(status.quotaError)
-          ) {
-            this.clearLimitsError(slot)
-            this.signedOut(slot, { error: status.quotaError })
-            return
-          }
-          throw this.limitsError(slot, new Error(status.quotaError))
-        }
-        throw this.limitsError(
-          slot,
-          new Error(t('agent.unknownAccountReply', { agent: slot.name })),
-        )
-      } else if (slot.def.id === 'kilo') {
-        usage = await readKiloProfile(command.command, args, env, {
-          platform: this.host.deps.platform,
-        })
-      } else {
-        usage = await readAuggieAccount(command.command, args, env, os.homedir(), now)
-      }
-      if (!usage)
-        throw this.limitsError(
-          slot,
-          new Error(t('agent.unknownAccountReply', { agent: slot.name })),
-        )
       this.applyVendorUsage(slot, usage, now)
       return
     }
@@ -758,8 +649,8 @@ export class UsageLimits {
       this.host.emit(slot)
       return
     }
-    if (slot.def.id === 'codex' && probePlan && connection.readAuthStatus) {
-      // 强制刷新限额时顺带主动刷新 Codex 账号令牌，确保订阅套餐变更后名称立即更新。
+    if (slot.def.id === 'codex' && probePlan && wasRunning && connection.readAuthStatus) {
+      // 强制刷新已运行实例时刷新令牌以同步套餐变更；冷启/重启实例已在 launch() 读取最新凭据。
       try {
         await connection.readAuthStatus({ force: true })
       } catch (error) {
@@ -824,6 +715,17 @@ export class UsageLimits {
         void this.readResets(slot)
       }
     }
+  }
+
+  private prepareCodexRead(slot: Slot, skipIdleApiKey = false): Promise<boolean> {
+    return prepareCodexLimitsRead(slot, {
+      syncCodexLocalAccount: (s, opts) => this.host.syncCodexLocalAccount(s, opts),
+      clearLimitsError: (s) => this.clearLimitsError(s),
+      resetCodexCreditsTracking: (s) => this.host.resetCodexCreditsTracking(s),
+      emit: (s) => this.host.emit(s),
+      runsOnOldAccount,
+      skipIdleApiKey,
+    })
   }
 
   /** Where Codex keeps its ChatGPT sign-in; null for another agent or an unchecked version. */
@@ -2702,14 +2604,13 @@ export class UsageLimits {
         slot.claudeTokenIdentityAuthoritative = false
         slot.claudeAuthStatusOAuthToken = false
         slot.grokIdentityCache = null
-        slot.limits.clear()
+        accountMoved(slot)
+        slot.limitsPending = false
+        this.resetLimitsBackoff(slot)
         this.host.resetCursorExtraUsage(slot)
         this.clearAntigravityLimitsDeferred(slot)
         slot.agyOptionsAllowShrink = false
         slot.agyStaleCatalogProbedSignature = null
-        slot.balances = []
-        slot.resets = null
-        slot.resetsError = null
         this.host.emit(slot)
         if (accountIdentityChanged(before, accountSnapshot(slot))) {
           void this.host.hooks().accountChanged(slot.id)
@@ -2759,11 +2660,20 @@ export class UsageLimits {
         id: usage.accountId,
       }
     }
-    settleLimitsOwner(slot)
+    const moved = settleLimitsOwner(slot)
+    if (!moved && isAccountIdentitySwitch(beforeAccount, slot.account)) {
+      accountMoved(slot)
+    }
     slot.limitsPending = false
-    // Keep previously valid balances when a read returns empty limits and empty balances.
-    if (options?.dropLimits || usage.balances.length > 0 || usage.limits.length > 0) {
-      slot.balances = usage.balances
+    const dropLimits =
+      options?.dropLimits === true ||
+      gateway ||
+      usage.authoritativeEmpty === true ||
+      (usage.account?.kind === 'api_key' && usage.limits.length === 0) ||
+      (usage.limits.length === 0 && usage.balances.length > 0)
+    // Keep previously valid balances only when a non-authoritative read returns empty limits and balances.
+    if (dropLimits || usage.balances.length > 0 || usage.limits.length > 0) {
+      slot.balances = gateway ? [] : usage.balances
     }
     // 成功读到厂商配额即证明当前凭据有效，需同步翻转登录态避免卡在「需要登录」。
     slot.proxyAuthGuardSeq++
@@ -2774,10 +2684,6 @@ export class UsageLimits {
     slot.limitsReadAt = now
     this.clearAntigravityLimitsDeferred(slot)
     this.clearLimitsError(slot)
-    const dropLimits =
-      options?.dropLimits === true ||
-      gateway ||
-      (usage.account?.kind === 'api_key' && usage.limits.length === 0)
     const nextLimits = dropLimits
       ? []
       : OWN_EXTRA_USAGE.has(slot.def.id) && usage.limits.length > 0

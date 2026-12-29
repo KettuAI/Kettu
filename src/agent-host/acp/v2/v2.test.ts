@@ -3604,9 +3604,10 @@ describe('DualAcpConnection protocol negotiation', () => {
     conn.close()
   })
 
-  it('rejects antigravity form elicitations with invalidParams over ACP v2 when unsupported (#7704)', async () => {
+  it('declines antigravity form elicitations cleanly over ACP v2 when unsupported (#11249)', async () => {
     const reason =
       'Interactive question cards are unavailable during unattended Bot turns; ask in plain text.'
+    let seenResponse: unknown = null
     let seenError: unknown = null
     const app = v2Agent({ name: 'Antigravity ACP Server' })
       .onRequest(v2Methods.agent.initialize, () => ({
@@ -3623,7 +3624,7 @@ describe('DualAcpConnection protocol negotiation', () => {
               update: { sessionUpdate: 'state_update', state: 'running' },
             })
             try {
-              await ctx.client.request(v2Methods.client.elicitation.create, {
+              seenResponse = await ctx.client.request(v2Methods.client.elicitation.create, {
                 sessionId: 's1',
                 mode: 'form',
                 toolCallId: 'ask-unsupported',
@@ -3665,10 +3666,8 @@ describe('DualAcpConnection protocol negotiation', () => {
 
     const result = await conn.prompt(sessionId, [{ type: 'text', text: 'ask me' }])
     expect(result.stopReason).toBe('end_turn')
-    expect(seenError).toMatchObject({
-      code: -32602,
-      message: expect.stringContaining(reason),
-    })
+    expect(seenError).toBeNull()
+    expect(seenResponse).toEqual({ action: 'decline' })
     conn.close()
   })
 

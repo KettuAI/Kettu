@@ -189,6 +189,8 @@ export interface CommitBox {
   writing: boolean
   /** Why the last draft or commit failed. */
   problem: string | null
+  /** The commit the box started and has not finished, also for a box remounted meanwhile. */
+  busy?: CommitAction | null
 }
 
 export const EMPTY_BOX: CommitBox = {

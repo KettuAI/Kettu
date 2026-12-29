@@ -172,6 +172,7 @@ export function routineDraft(value: unknown, platform: Platform): RoutineDraft {
       throw invalidParams('permissionMode must be ask, accept-edits, auto, full-access or null')
     }
   }
+  const enabled = optionalFlag(o, 'enabled')
   const allowSubsessions = optionalFlag(o, 'allowSubsessions')
   const keepAllRunSessions = optionalFlag(o, 'keepAllRunSessions')
   const reportPolicy =
@@ -193,6 +194,7 @@ export function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     options: routineOptions(o.options),
     trigger: routineTrigger(o.trigger),
     scope: routineScope(o.scope),
+    ...(enabled === undefined ? {} : { enabled }),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(allowSubsessions === undefined ? {} : { allowSubsessions }),
     ...(reportPolicy === undefined ? {} : { reportPolicy }),

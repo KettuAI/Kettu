@@ -649,6 +649,19 @@ describe('MarketSkillsService GitHub ref, subfolder, and HEAD updates (#6000, #6
         'https://codeload.github.com/example/kit/tar.gz/HEAD',
         'https://api.github.com/repos/example/kit/commits/HEAD',
       ])
+
+      // Batch checkSkillUpdates() skips disabled skills while single-skill checks still inspect them.
+      kept[0] = { ...installed, on: false }
+      const batchOff = await service.checkSkillUpdates()
+      expect(batchOff.updates).toEqual({})
+
+      const targetedOff = await service.checkSkillUpdates([installed.id])
+      expect(targetedOff.updates[installed.id]).toEqual({
+        id: installed.id,
+        current: COMMIT_A,
+        latest: COMMIT_B,
+        hasUpdate: true,
+      })
     }
   })
 })

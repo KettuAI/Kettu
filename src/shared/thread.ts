@@ -2943,9 +2943,9 @@ export type ToolKind =
 
 /**
  * Why a question ended before the user answered: the user stopped it, the agent or Kettu stopped or
- * restarted, or a new message took its place.
+ * restarted, a new message took its place, or interactive cards were unavailable in this turn.
  */
-export type QuestionEnd = 'cancelled' | 'interrupted' | 'replaced'
+export type QuestionEnd = 'cancelled' | 'interrupted' | 'replaced' | 'unavailable'
 
 export interface ToolEntry {
   kind: 'tool'

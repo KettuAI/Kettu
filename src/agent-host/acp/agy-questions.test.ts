@@ -679,17 +679,13 @@ describe("agy's questions in the question card", () => {
     expect(seen.responses).toEqual([{ action: 'decline' }])
   })
 
-  it('returns an invalidParams RPC error when the session rejects interactive questions as unsupported (#7704)', async () => {
+  it('declines cleanly when the session rejects interactive questions as unsupported so agy does not keep ask_question pending (#11249)', async () => {
     const reason =
       'Interactive question cards are unavailable during unattended Bot turns; ask in plain text.'
     const { seen, requests } = await ask('1.6.1', async () => ({ unsupported: reason }))
     expect(requests).toHaveLength(1)
-    expect(seen.responses).toEqual([])
-    expect(seen.errors).toHaveLength(1)
-    expect(seen.errors[0]).toMatchObject({
-      code: -32602,
-      message: expect.stringContaining(reason),
-    })
+    expect(seen.responses).toEqual([{ action: 'decline' }])
+    expect(seen.errors).toEqual([])
     expect(seen.logs).toContainEqual(
       expect.objectContaining({
         level: 'info',
@@ -699,17 +695,13 @@ describe("agy's questions in the question card", () => {
     )
   })
 
-  it('rejects agy form elicitations on hidden collector sessions with invalidParams instead of silently declining (#7704)', async () => {
+  it('declines agy form elicitations on hidden collector sessions cleanly instead of triggering chat fallback (#11249)', async () => {
     const { connection, seen } = connect('1.6.1', 'antigravity')
     await connection.initialize('1.0.0')
     const { sessionId } = await connection.newSession('/tmp/agy-probe')
     await connection.collect(sessionId, [{ type: 'text', text: 'hidden run' }])
-    expect(seen.responses).toEqual([])
-    expect(seen.errors).toHaveLength(1)
-    expect(seen.errors[0]).toMatchObject({
-      code: -32602,
-      message: expect.stringContaining('hidden sessions'),
-    })
+    expect(seen.responses).toEqual([{ action: 'decline' }])
+    expect(seen.errors).toEqual([])
     connection.close()
   })
 

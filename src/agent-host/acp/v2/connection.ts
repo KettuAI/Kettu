@@ -907,10 +907,8 @@ export class AcpV2Connection implements AgentConnection {
           this.collectors.has(sessionId) &&
           ctx.params.mode === 'form'
         ) {
-          const detail =
-            'Interactive question cards are unavailable in hidden sessions; ask in plain text instead.'
-          hooks.log('info', `agy hidden session ${sessionId} form elicitation rejected`)
-          throw RequestError.invalidParams(undefined, detail)
+          hooks.log('info', `agy hidden session ${sessionId} form elicitation declined`)
+          return { action: 'decline' as const }
         }
         if (this.omp && asked && typeof sessionId === 'string') {
           let ompResponse

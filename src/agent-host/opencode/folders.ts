@@ -33,6 +33,11 @@ export class OpenCodeFolders extends FolderConnections<OpenCodeConnection> {
     return this.held.stored
   }
 
+  /** Account requests never need a folder's project configuration. */
+  get accountApi(): OpenCodeConnection['accountApi'] {
+    return this.held.accountApi
+  }
+
   refreshModels(): Promise<void> {
     this.invalidateOffers()
     return Promise.resolve()

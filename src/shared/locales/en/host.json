@@ -3129,7 +3129,9 @@
     "fileTooLarge": "The file is larger than {{mb}} MB.",
     "scheduleUnsupported": "Kettu does not support its schedule: {{schedule}}",
     "scriptProjectMissing": "Its project is not in Kettu: {{path}}",
-    "scriptInvalid": "Kettu cannot save this script: {{reason}}"
+    "scriptInvalid": "Kettu cannot save this script: {{reason}}",
+    "memoryFull_one": "This Bot's memory is full, so “{{title}}” was not imported.",
+    "memoryFull_other": "This Bot's memory is full, so {{count}} entries were not imported, from “{{title}}” on."
   },
   "bot": {
     "external": {
