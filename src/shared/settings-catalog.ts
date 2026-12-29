@@ -1401,7 +1401,7 @@ const ENTRIES = {
       'appearance',
       'sidebarArrangement',
       (file) => file.appearance.sidebarArrangement,
-      choices(SIDEBAR_ARRANGEMENTS, (mode) => `appearance.sidebarArrangement.${mode}`),
+      choices(SIDEBAR_ARRANGEMENTS, (mode) => `appearance.sidebarArrangement.${mode}.name`),
     ),
   },
   'appearance.sidebar-overview': sidebarPage('overview'),

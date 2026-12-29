@@ -104,6 +104,22 @@ describe('a CSV file saved over', () => {
 })
 
 describe('a sheet exported as CSV', () => {
+  it('takes each bound from the last content on that axis, ignoring style-only cells', () => {
+    const cells = { C1: { f: '=1+1' }, A3: 0, D4: { s: { bold: true } } }
+    const sheet = { name: 'Data', cells }
+    expect(sheetCsv({ sheets: [sheet] }, sheet)).toBe(',,=1+1\r\n,,\r\n0,,\r\n')
+  })
+
+  it('exports and saves a CSV with 150,000 populated cells', () => {
+    const csv = `${Array(20).fill('1').join(',')}\r\n`.repeat(7_500)
+    const book = read(csv)
+    const sheet = book.sheets[0]!
+    expect(sheetCsv(book, sheet)).toBe(csv)
+
+    sheet.cells.A1 = 2
+    expect(csvOver(csv, csvCells(book, sheet))).toBe(csv.replace('1', '2'))
+  })
+
   it('leaves out hidden rows and columns, which saving back keeps', () => {
     const cells = { A1: 'n', B1: 'secret', C1: 'v', A2: 'x', B2: 1, C2: 2, A3: 'y', C3: 3 }
     const sheet = { name: 'S', cells, hiddenRows: ['2'], hiddenColumns: ['B'] }
