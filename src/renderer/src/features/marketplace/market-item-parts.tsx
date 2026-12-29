@@ -9,6 +9,7 @@ import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { errorCode, errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { openViewer } from '@renderer/stores/viewer'
 import { ComputerRail } from './computer-rail'
 import { languageName, type ReadmeVersion } from './item-page-facts'
 import { MarketButton, MarketChoice, MarketPick, Shelf } from './market-ui'
@@ -54,9 +55,32 @@ export function AskShelf({
 export function ShotsShelf({ images }: { images: readonly { src: string; alt: string }[] }) {
   if (images.length === 0) return null
   return (
-    <div className="mkt-shots" data-one={images.length === 1 || undefined}>
-      {images.map((image) => (
-        <img key={image.src} src={image.src} alt={image.alt} draggable={false} />
+    <div className="mkt-shots">
+      {images.map(({ src, alt }) => (
+        <button
+          key={alt}
+          type="button"
+          className="focus-ring"
+          onClick={(event) => {
+            const header = /^data:(image\/[^;]+);base64,/.exec(src)
+            if (!header) return
+            const data = src.slice(header[0].length)
+            openViewer({
+              sessionId: null,
+              projectPath: null,
+              draft: null,
+              from: event.currentTarget,
+              item: {
+                key: `market-shot:${alt}`,
+                name: null,
+                alt,
+                source: { kind: 'bytes', media: 'image', mimeType: header[1]!, data },
+              },
+            })
+          }}
+        >
+          <img src={src} alt={alt} draggable={false} />
+        </button>
       ))}
     </div>
   )
