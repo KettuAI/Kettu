@@ -98,6 +98,7 @@ export function ChipView({
         // instead of shifting it out of the line box with `-top-px`, so `Clamp` (`overflow-hidden`)
         // never clips the top edge and inset hairlines keep all four strokes inside the box.
         'relative inline-flex items-center align-middle text-ui leading-5 whitespace-nowrap text-primary transition-[background-color,border-color,box-shadow] duration-(--duration-fast)',
+        !surface && chip.kind === 'file' && !missing && 'cursor-pointer',
         chip.kind === 'command' && !chip.stackable
           ? 'max-w-65 gap-1.25 font-medium text-control-on'
           : chip.kind === 'quote'
