@@ -1,5 +1,3 @@
-// Boundary tests for WebSettings delegation under headless daemon webRemoteAdmin authorization.
-
 import { describe, expect, it, vi } from 'vitest'
 import {
   hostSettingsPart,
@@ -61,6 +59,26 @@ function createFakeSettingsLink(initialPart: HostSettingsPart) {
     },
   }
 }
+
+it('loads, saves, and clears the browser terminal font', async () => {
+  const storage = memoryStorage()
+  storage.setItem(
+    'kettu.settings',
+    JSON.stringify({ terminal: { fontFamily: 'Menlo', fontSize: 15 } }),
+  )
+  const settings = new WebSettings(storage)
+  expect(settings.current().terminal.fontFamily).toBe('Menlo')
+
+  const updated = await settings.update({ terminal: { fontFamily: 'JetBrains Mono' } })
+  expect(updated.terminal.fontFamily).toBe('JetBrains Mono')
+  const reloaded = new WebSettings(storage)
+  expect(reloaded.current().terminal.fontFamily).toBe('JetBrains Mono')
+
+  await reloaded.update({ terminal: { fontFamily: null } })
+  const terminal = new WebSettings(storage).current().terminal
+  expect(terminal.fontFamily).toBeUndefined()
+  expect(terminal.fontSize).toBe(15)
+})
 
 describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
   it('blocks relay, ownRelayEnabled, and discoverable writes while webRemoteAdmin is off', async () => {
