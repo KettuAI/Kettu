@@ -1627,11 +1627,14 @@ describe('a Bot memory too long for one entry (#12959)', () => {
     const gap = await importMemories({ 'MEMORY.md': `Before.${'\n'.repeat(20_000)}After.` })
     expect(gap.bodies).toEqual(['Before.', 'After.'])
     expect(gap.entries.map((entry) => entry.title)).toEqual(['MEMORY (1)', 'MEMORY (2)'])
+    const bare = await importMemories({ 'MEMORY.md': `# A\n${'\n'.repeat(8_000)}# B` })
+    expect(bare.receipt.warnings).toEqual([])
+    expect(bare.bodies).toEqual(['# A\u2026'])
   })
 
   it('takes no line break into a part, also a Windows one', async () => {
     const lines = ['a'.repeat(8_000), 'b'.repeat(8_000)]
-    for (const newline of ['\n', '\r\n']) {
+    for (const newline of ['\n', '\r\n', '\n\n']) {
       const { bodies } = await importMemories({ 'MEMORY.md': lines.join(newline) })
       expect(bodies).toEqual(lines)
     }
@@ -1658,6 +1661,8 @@ describe('a Bot memory too long for one entry (#12959)', () => {
   it('falls back to the file name under a heading of only control characters', async () => {
     const { entries } = await importMemories({ 'memory/notes.md': '# \u0001\nA fact.' })
     expect(entries.map((entry) => entry.title)).toEqual(['notes'])
+    const bare = await importMemories({ 'memory/notes.md': '\u0001\nA fact.' })
+    expect(bare.entries.map((entry) => entry.description)).toEqual(['A fact.'])
   })
 
   it("leaves a long file with Kettu's header as one entry", async () => {

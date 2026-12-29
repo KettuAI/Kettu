@@ -229,9 +229,9 @@ function buildRoleWithSkills(bot: MigratedBot): string {
 }
 
 // A part ends at a line break in its second half, or else at the limit, so that none is only
-// a few lines, such as a heading before one very long fact. The line break is not counted.
+// a few lines, such as a heading before one very long fact. Line breaks there are not counted.
 const MEMORY_PART = new RegExp(
-  `[^]{${MEMORY_BODY_CHARS / 2},${MEMORY_BODY_CHARS}}(?:\\n|$)|[^]{1,${MEMORY_BODY_CHARS}}`,
+  `[^]{${MEMORY_BODY_CHARS / 2},${MEMORY_BODY_CHARS}}(?:\\n+|$)|[^]{1,${MEMORY_BODY_CHARS}}`,
   'gu',
 )
 /** A part that is one heading and nothing under it. */
@@ -243,7 +243,7 @@ const NOT_A_DESCRIPTION = /^(#|One line per fact, newest first\.)/
 function firstFact(text: string): string | undefined {
   return text
     .split(/\r?\n/)
-    .map((line) => line.trim())
+    .map(oneLine)
     .find((line) => line && !NOT_A_DESCRIPTION.test(line))
 }
 
@@ -263,7 +263,8 @@ function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
   return {
     title,
     description: cut(oneLine(firstLine), MEMORY_DESCRIPTION_CHARS),
-    body: content.trim(),
+    // Cut for a file that is too long and has no part to keep, only headings and white space.
+    body: cut(content.trim(), MEMORY_BODY_CHARS),
   }
 }
 

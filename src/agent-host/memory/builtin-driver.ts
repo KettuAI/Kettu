@@ -482,7 +482,9 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       }
       const taken = await this.occupiedIds(layer)
       for (const other of entries) taken.add(other.id)
-      const dates = Number.isFinite(at) ? { createdAt: at, updatedAt: at } : undefined
+      // Past this range there is no such date to write.
+      const dated = at !== undefined && Math.abs(at) <= 8.64e15
+      const dates = dated ? { createdAt: at, updatedAt: at } : undefined
       const { entry, text } = await this.createEntryFile(layer, draft, source, taken, dates)
       try {
         await this.writeIndex(layer, [...entries, entry])
