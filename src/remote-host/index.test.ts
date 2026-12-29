@@ -11,6 +11,9 @@ vi.mock('./start', () => ({
 }))
 vi.mock('@shared/log/process-log', () => ({ startHostLog: () => {} }))
 vi.mock('@shared/log/debug-inspector', () => ({ startHostInspector: () => {} }))
+vi.mock('@shared/log/perf-node', () => ({
+  startNodePerfMonitor: () => ({ sampleNow: () => {}, stop: () => {} }),
+}))
 
 afterEach(() => {
   Reflect.deleteProperty(process, 'parentPort')
