@@ -76,8 +76,18 @@ const isLong = (model: ModelInfo): boolean =>
 export function claudeModelsOn(
   own: readonly ModelInfo[],
   gateway: GatewayModelList | null,
+  env?: (name: string) => string | null,
 ): ModelInfo[] {
   if (!gateway) return [...own]
+  const custom = env?.('ANTHROPIC_CUSTOM_MODEL_OPTION')
+  const configured = own.filter(({ value, displayName }) => {
+    if (value === custom) return displayName === env?.('ANTHROPIC_CUSTOM_MODEL_OPTION_NAME')
+    const alias = canonicalClaudeModel(value).toUpperCase()
+    return (
+      ['FABLE', 'OPUS', 'SONNET', 'HAIKU'].includes(alias) &&
+      displayName === env?.(`ANTHROPIC_DEFAULT_${alias}_MODEL_NAME`)
+    )
+  })
   const served = servedIds(gateway.known)
   const named = new Set([...gateway.named].map(canonicalClaudeModel))
   const offered = new Set(gateway.offered.map((model) => model.id))
@@ -109,7 +119,12 @@ export function claudeModelsOn(
     const both = long !== undefined && short !== undefined
     const head = short ?? long
     const words = (entry: ModelInfo | undefined) => {
-      const from = entry && spelled(entry) ? entry : first
+      const label = configured.find(
+        (one) =>
+          served(one.resolvedModel ?? one.value) === model.id &&
+          isLong(one) === (entry ? isLong(entry) : false),
+      )
+      const from = entry && spelled(entry) ? entry : (first ?? label)
       return {
         displayName: from?.displayName ?? nameOf(model),
         description: from?.description ?? '',

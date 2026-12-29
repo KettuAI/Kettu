@@ -76,6 +76,34 @@ describe('claudeModelsOn', () => {
     })
   })
 
+  it('keeps configured Claude names only on the matching gateway rows', () => {
+    const env: Record<string, string> = {
+      ANTHROPIC_DEFAULT_OPUS_MODEL_NAME: 'Team',
+      ANTHROPIC_CUSTOM_MODEL_OPTION: 'custom-id',
+      ANTHROPIC_CUSTOM_MODEL_OPTION_NAME: 'Extra',
+    }
+    const models = claudeModelsOn(
+      [
+        own('default', 'team-id[1m]'),
+        own('haiku', 'team-id[1m]'),
+        { ...own('opus', 'team-id[1m]'), displayName: 'Team' },
+        { ...own('sonnet', 'other-id'), displayName: 'Team' },
+        { ...own('custom-id'), displayName: 'Extra' },
+      ],
+      gateway([served('team-id'), served('other-id'), served('custom-id')]),
+      (name) => env[name] ?? null,
+    )
+    expect(rows(models).shown).toEqual([
+      ['haiku', 'Team'],
+      ['sonnet', 'other-id'],
+      ['custom-id', 'Extra'],
+    ])
+    expect(models.find((one) => one.value === 'custom-id')).toMatchObject({
+      supportsEffort: true,
+      description: 'Its own',
+    })
+  })
+
   it('keeps both context sizes of a model that has them', () => {
     const { shown, as, choices } = rows(
       claudeModelsOn(
