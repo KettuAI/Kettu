@@ -283,7 +283,8 @@ import { RefusedLightModels } from './light-refusals'
 import { installOffer, npmConfigKeys, parseNpmConfig, type NpmConfig } from './install-offer'
 import { CliVersions, type CliProbeOptions, type CliVersion } from './installed-cli'
 import { installManifestBinary, manifestUpdateCommand } from './manifest-binary-update'
-import { OpenCodeClient } from './opencode/client'
+import { openCodeClientFor } from './agent-manager/opencode'
+import type { OpenCodeClient } from './opencode/client'
 import { fingerprintOpenCodeUserConfig } from './opencode/config-fingerprint'
 import { OpenCodeFolders } from './opencode/folders'
 import type { OpenCodeSessions } from './model-requests/opencode'
@@ -7497,28 +7498,24 @@ export class AgentManager {
       : this.openCodeClient(slot)
   }
 
-  private openCodeProgram(slot: Slot): { command: string; env?: Env } {
-    const detection = slot.h.detection
-    if (detection?.state === 'available') {
-      const running = slot.state === 'ready' || slot.state === 'starting' ? slot.launchSpec : null
-      const spec = running ?? detection.spec
-      if (spec) return { command: spec.command, env: spec.env }
-      if (detection.cli?.path) return { command: detection.cli.path }
-    }
-    return { command: this.display(slot).command }
-  }
-
   private openCodeClient(slot: Slot): OpenCodeClient {
-    const { command, env } = this.openCodeProgram(slot)
-    const connection = slot.stopping ? null : slot.runtime?.connection
-    return new OpenCodeClient({
-      api: connection instanceof OpenCodeFolders ? connection.accountApi : undefined,
-      program: command,
-      env: { ...this.deps.env.agentEnv(slot.id), ...env },
-      platform: this.deps.platform,
-      fetch: this.network.fetchFor(slot.id),
-      ...(this.deps.runProgram ? { runProgram: this.deps.runProgram } : {}),
-    })
+    const protocol = preferredProtocol(
+      slot.def,
+      this.programVersion(slot.h),
+      this.programRule(slot.h),
+      slot.preferredFailed,
+    )
+    return openCodeClientFor(
+      slot,
+      {
+        program: this.display(slot).command,
+        env: this.deps.env.agentEnv(slot.id),
+        platform: this.deps.platform,
+        fetch: this.network.fetchFor(slot.id),
+        runProgram: this.deps.runProgram,
+      },
+      protocol === 'opencode-server' ? this.hostedHooks(slot) : null,
+    )
   }
 
   private async refreshProviders(slot: Slot, force: boolean): Promise<void> {

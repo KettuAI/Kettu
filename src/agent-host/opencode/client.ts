@@ -3,6 +3,7 @@
 
 import { randomBytes } from 'node:crypto'
 import os from 'node:os'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { AgentProvider, AgentProviderAction } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { runProgram, type ProgramOptions, type ProgramRun } from '../adapter-install'
@@ -17,7 +18,7 @@ import {
   unsupportedUsage,
   type ProviderUsage,
 } from './provider-usage'
-import { ServerError, type ServerApi } from './server'
+import { ServerError, type RunningServer, type ServerApi } from './server'
 
 const READ_TIMEOUT = 30_000
 const ACTION_TIMEOUT = 30_000
@@ -51,7 +52,10 @@ export interface OpenCodeClientOptions {
   program: string
   env: Env
   platform: Platform
+  /** Read on each request, as the private server can stop or restart between calls. */
   api?: Pick<ServerApi, 'request'>
+  /** A checked OpenCode version can serve the whole operation in one private process. */
+  startServer?(): Promise<RunningServer>
   runProgram?(options: ProgramOptions): Promise<ProgramRun>
   /** Injected by tests; the host's goes through the proxy `env` names. */
   fetch?: typeof globalThis.fetch
@@ -205,7 +209,7 @@ export class OpenCodeClient {
   ): Promise<{ messages: unknown[]; next: string | null } | null> {
     if (!SESSION_ID.test(sessionId) || (cursor !== null && !CURSOR.test(cursor))) return null
     const query = cursor === null ? '' : `?cursor=${cursor}`
-    const answer = await this.get(`/api/session/${sessionId}/message${query}`)
+    const answer = await this.request('GET', `/api/session/${sessionId}/message${query}`)
     if (answer.kind !== 'ok') return null
     const page = record(answer.value)
     if (!Array.isArray(page?.data)) return null
@@ -215,18 +219,37 @@ export class OpenCodeClient {
   /** One message of a session whole; null when OpenCode cannot answer. */
   async message(sessionId: string, messageId: string): Promise<unknown> {
     if (!SESSION_ID.test(sessionId) || !MESSAGE_ID.test(messageId)) return null
-    const answer = await this.get(`/api/session/${sessionId}/message/${messageId}`)
+    const answer = await this.request('GET', `/api/session/${sessionId}/message/${messageId}`)
     return answer.kind === 'ok' ? (record(answer.value)?.data ?? null) : null
   }
 
   /** A session with its totals; null when OpenCode cannot answer. */
   async session(sessionId: string): Promise<Record<string, unknown> | null> {
     if (!SESSION_ID.test(sessionId)) return null
-    const answer = await this.get(`/api/session/${sessionId}`)
+    const answer = await this.request('GET', `/api/session/${sessionId}`)
     return answer.kind === 'ok' ? record(record(answer.value)?.data) : null
   }
 
-  async providers(): Promise<AgentProvider[]> {
+  private async withAccountServer<T>(use: (client: OpenCodeClient) => Promise<T>): Promise<T> {
+    if (this.options.api || !this.options.startServer) return use(this)
+    const server = await this.options.startServer().catch(() => null)
+    if (!server) return use(this)
+    const options: OpenCodeClientOptions = { ...this.options, api: server.api }
+    void server.exited.then(() => {
+      options.api = undefined
+    })
+    try {
+      return await use(new OpenCodeClient(options))
+    } finally {
+      server.stop()
+    }
+  }
+
+  providers(): Promise<AgentProvider[]> {
+    return this.withAccountServer((client) => client.readProviders())
+  }
+
+  private async readProviders(): Promise<AgentProvider[]> {
     const integrations = (await this.listIntegrations()).filter(
       (integration) => !integration.id.startsWith('kettu_'),
     )
@@ -237,7 +260,11 @@ export class OpenCodeClient {
     )
   }
 
-  async action(input: Omit<AgentProviderAction, 'agentId'>): Promise<void> {
+  action(input: Omit<AgentProviderAction, 'agentId'>): Promise<void> {
+    return this.withAccountServer((client) => client.act(input))
+  }
+
+  private async act(input: Omit<AgentProviderAction, 'agentId'>): Promise<void> {
     const providerId = typeof input.providerId === 'string' ? input.providerId : ''
     if (!providerId) throw new Error(t('opencode.account.unknownProvider'))
     const integrations = await this.listIntegrations()
@@ -252,13 +279,13 @@ export class OpenCodeClient {
     this.assertOwned(provider, credentialId)
     const path = `/api/credential/${encodeURIComponent(credentialId)}`
     if (input.action === 'logout') {
-      const run = await this.runTool(['api', 'delete', path], undefined, ACTION_TIMEOUT)
-      if (failed(run)) throw new Error(t('opencode.account.removeFailed'))
+      const answer = await this.request('DELETE', path)
+      if (answer.kind !== 'ok') throw new Error(t('opencode.account.removeFailed'))
       return
     }
     if (input.action !== 'activate') throw new Error(t('opencode.account.unknownAction'))
-    const run = await this.runTool(['api', 'post', `${path}/activate`], undefined, ACTION_TIMEOUT)
-    if (failed(run)) throw new Error(t('opencode.account.activateFailed'))
+    const answer = await this.request('POST', `${path}/activate`)
+    if (answer.kind !== 'ok') throw new Error(t('opencode.account.activateFailed'))
   }
 
   private credentialId(value: unknown): string {
@@ -294,25 +321,34 @@ export class OpenCodeClient {
     ]
     const imported = await this.runTool(['auth', 'import'], JSON.stringify(entry), ACTION_TIMEOUT)
     if (failed(imported)) throw new Error(t('opencode.account.saveKeyFailed'))
-    const activated = await this.runTool(
-      ['api', 'post', `/api/credential/${encodeURIComponent(id)}/activate`],
-      undefined,
-      ACTION_TIMEOUT,
+    const activated = await this.request(
+      'POST',
+      `/api/credential/${encodeURIComponent(id)}/activate`,
     )
-    if (failed(activated)) {
+    if (activated.kind !== 'ok') {
       throw new Error(t('opencode.account.keySavedNotActivated'))
     }
   }
 
   private async listIntegrations(): Promise<Integration[]> {
-    const answer = await this.get('/api/integration')
-    if (answer.kind !== 'ok') throw new Error(t('opencode.account.listFailed'))
-    const root = record(answer.value)
-    const data = root ? list(root.data) : list(answer.value)
-    if (!data) throw new Error(t('opencode.account.listFailed'))
-    return data
-      .map(integrationOf)
-      .filter((integration): integration is Integration => integration !== null)
+    // A cold server can answer before it activates even the built-in integrations. Give
+    // that same process time to finish instead of clearing the user's saved accounts.
+    for (const wait of [0, 100, 200, 400, 800, 1600, 2000]) {
+      if (wait) await delay(wait)
+      const answer = await this.request('GET', '/api/integration')
+      if (answer.kind !== 'ok') break
+      const data = list(payloadOf(answer.value))
+      if (!data) break
+      if (data.length === 0) {
+        if (this.options.api) continue
+        // A failed server start left only a one-shot CLI. Repeating it starts cold again.
+        if (this.options.startServer) break
+      }
+      return data
+        .map(integrationOf)
+        .filter((integration): integration is Integration => integration !== null)
+    }
+    throw new Error(t('opencode.account.listFailed'))
   }
 
   private async readUsage(
@@ -396,7 +432,7 @@ export class OpenCodeClient {
     load: () => Promise<boolean>,
     saved: () => Map<string, StoredCredential> | null,
   ): Promise<ProviderUsage> {
-    const answer = await this.get('/api/experimental/usage/limits')
+    const answer = await this.request('GET', '/api/experimental/usage/limits')
     let nativeFallback: ProviderUsage | null = null
     if (answer.kind === 'ok') {
       const native = mapNativeUsage(payloadOf(answer.value), now)
@@ -494,7 +530,7 @@ export class OpenCodeClient {
   }
 
   private async listCredentials(): Promise<Map<string, StoredCredential>> {
-    const answer = await this.get('/api/credential')
+    const answer = await this.request('GET', '/api/credential')
     if (answer.kind !== 'ok') throw new Error(t('opencode.account.readCredentialsFailed'))
     const root = record(answer.value)
     const data = root ? list(root.data) : list(answer.value)
@@ -521,22 +557,27 @@ export class OpenCodeClient {
     return credentials
   }
 
-  private async get(path: string): Promise<Answer> {
-    if (this.options.api) {
+  private async request(method: 'GET' | 'POST' | 'DELETE', path: string): Promise<Answer> {
+    const timeoutMs = method === 'GET' ? READ_TIMEOUT : ACTION_TIMEOUT
+    const api = this.options.api
+    if (api) {
       try {
-        const signal = AbortSignal.timeout(READ_TIMEOUT)
-        const value = await this.options.api.request('GET', path, undefined, signal)
+        const value = await api.request(method, path, undefined, AbortSignal.timeout(timeoutMs))
         return { kind: 'ok', value }
       } catch (error) {
-        return { kind: error instanceof ServerError && error.status === 404 ? 'missing' : 'error' }
+        if (error instanceof ServerError) {
+          return { kind: error.status === 404 ? 'missing' : 'error' }
+        }
+        // Retry only a read whose server went away. A lost response can hide a completed write.
+        if (method !== 'GET' || this.options.api === api) return { kind: 'error' }
       }
     }
-    // The CLI otherwise starts a shared background service that survives the host.
-    const run = await this.runTool(['api', 'get', path, '--standalone'])
+    const run = await this.runTool(['api', method.toLowerCase(), path], undefined, timeoutMs)
     if (run.error !== undefined || run.timedOut || run.aborted) return { kind: 'error' }
     if (run.code !== 0) {
       return /HTTP 404\b/.test(run.output.toString()) ? { kind: 'missing' } : { kind: 'error' }
     }
+    if (method !== 'GET') return { kind: 'ok', value: undefined }
     try {
       return { kind: 'ok', value: JSON.parse(run.stdout.replace(/^\uFEFF/, '')) as unknown }
     } catch {
@@ -544,10 +585,15 @@ export class OpenCodeClient {
     }
   }
 
-  private runTool(args: string[], input?: string, timeoutMs = READ_TIMEOUT): Promise<ProgramRun> {
+  private runTool(
+    args: string[],
+    input: string | undefined,
+    timeoutMs: number,
+  ): Promise<ProgramRun> {
     return this.run({
       program: this.options.program,
-      args,
+      // The CLI otherwise starts a shared background service that survives the host.
+      args: [...args, '--standalone'],
       cwd: this.cwd,
       env: this.options.env,
       platform: this.options.platform,

@@ -100,7 +100,9 @@ describe('starting', () => {
       }),
     )
     open.push(connection)
+    expect(connection.accountApi).toBeUndefined()
     const init = await connection.initialize('0.0.0')
+    expect(connection.accountApi).toBe(server.api)
     expect(init).toMatchObject({ name: 'OpenCode', version: '2.3.2' })
     expect(init.capabilities).toMatchObject({
       loadSession: true,
@@ -116,6 +118,8 @@ describe('starting', () => {
     })
     // The stream is open before anything is sent, since it replays nothing.
     expect(server.streams).toBe(1)
+    connection.close()
+    expect(connection.accountApi).toBeUndefined()
   })
 
   it('closes once the server exits', async () => {
@@ -341,6 +345,7 @@ describe('starting', () => {
 
   it('releases OpenCodeFolders opening lock and recovers after trusted server early exit or timeout', async () => {
     let trustedAttempts = 0
+    const heldServer = new FakeServer()
     const stops: ReturnType<typeof vi.fn>[] = []
     const folders = new OpenCodeFolders(
       {
@@ -352,7 +357,6 @@ describe('starting', () => {
         const stop = vi.fn()
         stops.push(stop)
         if (given.env.OPENCODE_DISABLE_PROJECT_CONFIG === '1') {
-          const heldServer = new FakeServer()
           return {
             api: heldServer.api,
             version: '2.3.2',
@@ -399,6 +403,7 @@ describe('starting', () => {
 
     try {
       await folders.initialize('0.0.0')
+      expect(folders.accountApi).toBe(heldServer.api)
 
       // Attempt 1 (early exit): concurrent trusted callers both reject, held stays alive.
       const [firstA, firstB] = await Promise.all([
@@ -421,9 +426,11 @@ describe('starting', () => {
       const recovered = await folders.newSession(CWD, { projectTrusted: true })
       expect(recovered.sessionId).toBe('ses_1')
       expect(trustedAttempts).toBe(3)
+      expect(folders.accountApi).toBe(heldServer.api)
     } finally {
       folders.close()
     }
+    expect(folders.accountApi).toBeUndefined()
   })
 
   it('rejects a prompt waiting for a dropped event stream immediately when close() is called', async () => {
@@ -2834,7 +2841,11 @@ describe('a dropped event stream', () => {
     await settle()
 
     // Process exits first; the loopback SSE socket finishes delivering buffered text chunks 10ms later.
+    expect(connection.accountApi).toBe(drainingApi)
     resolveExit()
+    await Promise.resolve()
+    expect(connection.isClosed).toBe(false)
+    expect(connection.accountApi).toBeUndefined()
     setTimeout(() => {
       deliverTail()
       endStream()

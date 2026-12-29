@@ -14,7 +14,7 @@ import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentOptionsStore, hasModelOption, type AgentOptionsFile } from './agent-options'
 import { AgentManager } from './agents'
 import { agentError } from './agent-manager/errors'
-import { processLauncher, type AgentLauncher } from './agent-manager/deps'
+import { processLauncher, type AgentLauncher, type AgentManagerDeps } from './agent-manager/deps'
 import { signInCommandsIn } from './agent-manager/slot'
 import type { ExitInfo, SpawnedAgent, SpawnImpl } from './agent-process'
 import { sleepWithAbort } from './spawn-retry'
@@ -54,7 +54,9 @@ import {
   type DetectContext,
   type Detection,
 } from './catalog'
-import type { AgentDriver } from './driver'
+import type { AgentDriver, HostedContext } from './driver'
+import { OpenCodeFolders } from './opencode/folders'
+import { FakeServer } from './opencode/testing'
 import { preferredProtocol, type DriverOverrides } from './drivers'
 import { hostSettings, mergeSettings, withAgentBinary } from '../main/settings-schema'
 import { BUNDLED } from './harness-versions'
@@ -118,6 +120,7 @@ function availableBinaryDetection(program: string, args: string[] = ['acp']): De
 async function createManager(options: {
   catalog: readonly AgentDefinition[]
   settings: () => HostSettings
+  runProgram?: AgentManagerDeps['runProgram']
   detect: (def: AgentDefinition, ctx: DetectContext) => Promise<Detection>
   probeCli?: (
     program: string,
@@ -161,6 +164,7 @@ async function createManager(options: {
       },
     },
     settings: options.settings,
+    runProgram: options.runProgram,
     reportsDir: path.join(root, 'reports'),
     adaptersDir: root,
     detect: async (def, ctx) => options.detect(def, ctx),
@@ -3482,6 +3486,67 @@ describe('Harn retirement from active catalog (#7461)', () => {
         }),
       ).not.toThrow()
     } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('OpenCode account requests', () => {
+  it('skips a stopping or restarting server even when the client already exists', async () => {
+    const server = new FakeServer()
+    server.on('GET', /^\/api\/integration$/, () => ({ data: [{ id: 'anthropic' }] }))
+    const folders = new OpenCodeFolders(
+      { env: {}, hooks: {} } as unknown as HostedContext,
+      async () => ({
+        api: server.api,
+        version: '2.3.2',
+        exited: new Promise(() => {}),
+        stop: () => {},
+      }),
+    )
+    const runProgram = vi.fn(async () => ({
+      code: 0,
+      signal: null,
+      timedOut: false,
+      aborted: false,
+      output: new TextRing(4096),
+      stdout: '{"data":[]}',
+    }))
+    const { agents } = await createManager({
+      catalog: [OPENCODE],
+      settings: () => makeSettings({ agents: { opencode: { enabled: true } } }),
+      detect: async () => availableBinaryDetection('opencode'),
+      runProgram,
+    })
+    const slot = agents['slot']('opencode')
+    try {
+      const init = await folders.initialize('0.0.0')
+      slot.runtime = { agentId: slot.id, connection: folders, init, kettu: false }
+      const client = agents['openCodeClient'](slot)
+      await client.providers()
+      expect(runProgram).not.toHaveBeenCalled()
+      slot.stopping = Promise.resolve()
+      await client.providers()
+      slot.stopping = null
+      slot.openCodeRestartPending = true
+      await client.providers()
+      slot.openCodeRestartPending = false
+      slot.proxyRestartPending = true
+      await client.providers()
+      slot.proxyRestartPending = false
+      await client.providers()
+      expect(runProgram).toHaveBeenCalledTimes(3)
+      expect(runProgram).toHaveBeenCalledWith(
+        expect.objectContaining({
+          args: ['api', 'get', '/api/integration', '--standalone'],
+          env: expect.objectContaining({ OPENCODE_DISABLE_PROJECT_CONFIG: '1' }),
+        }),
+      )
+      expect(server.sent.filter(({ path }) => path === '/api/integration')).toHaveLength(2)
+    } finally {
+      slot.runtime = null
+      slot.stopping = null
+      folders.close()
       await agents.stopAll()
     }
   })
