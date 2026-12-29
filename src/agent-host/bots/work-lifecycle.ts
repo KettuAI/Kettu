@@ -56,6 +56,10 @@ export function clearWorkEscalationState(request: BotRequest): boolean {
  */
 export function settleClosedOrArchivedWaitingState(request: BotRequest, now: number): boolean {
   let changed = clearWorkEscalationState(request)
+  if (request.continuesAt !== undefined) {
+    delete request.continuesAt
+    changed = true
+  }
   if (request.status === 'waiting_user' || request.status === 'approval_timeout') {
     request.status = 'cancelled'
     request.endedAt = now

@@ -5991,6 +5991,7 @@ export class BotManager {
     if (req && !BOT_TERMINAL_STATUSES.has(req.status)) {
       req.status = 'cancelled'
       clearWorkEscalationState(req)
+      delete req.continuesAt
       req.endedAt = this.now()
       req.updatedAt = this.now()
       await this.persistRequests()
@@ -13209,6 +13210,7 @@ export class BotManager {
       void this.remoteHandoffs.detachOutboundForRequest(req.id, req.sessionId)
       this.releaseStartupAutoResumeSlot(req.id)
       delete req.cutAt
+      delete req.continuesAt
       delete req.reconnectedAt
       delete req.queuedSince
       delete req.queueAt
@@ -17199,7 +17201,7 @@ export class BotManager {
             request.status = 'running'
             if (prevStatus === 'waiting_user') request.error = null
           }
-        } else if (update.status === 'failed') {
+        } else if (update.status === 'failed' && prevStatus !== 'paused') {
           if (request.sessionId)
             this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
           request.waitingTitle = null
@@ -19028,6 +19030,7 @@ export class BotManager {
       const now = this.now()
       parent.archivedAt = archivedAt
       parent.status = 'cancelled'
+      delete parent.continuesAt
       parent.endedAt = now
       parent.updatedAt = now
       delete parent.cutAt
@@ -19067,6 +19070,7 @@ export class BotManager {
       parent.endedAt = now
     } else if (state?.lastTurnReason === 'cancelled') {
       parent.status = 'cancelled'
+      delete parent.continuesAt
       parent.error = null
       parent.summary = null
       parent.endedAt = now
@@ -19123,6 +19127,7 @@ export class BotManager {
       const now = this.now()
       parent.archivedAt = archivedAt
       parent.status = 'cancelled'
+      delete parent.continuesAt
       parent.endedAt = now
       parent.updatedAt = now
       delete parent.cutAt
@@ -19169,6 +19174,7 @@ export class BotManager {
       parent.endedAt = now
     } else if (state?.lastTurnReason === 'cancelled') {
       parent.status = 'cancelled'
+      delete parent.continuesAt
       parent.error = null
       parent.summary = null
       parent.endedAt = now

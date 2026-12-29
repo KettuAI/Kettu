@@ -82,6 +82,7 @@ beforeEach(async () => {
     deleteSession: vi.fn(async () => {}),
     stopSession: vi.fn(async () => {}),
     detachSession: vi.fn(async () => true),
+    copyBotWorkSession: vi.fn(async (id) => ({ id: `copy-${id}` }) as never),
     lowerBotWork: vi.fn(async (sessionId, level) => {
       loweredWorkCalls.push({ sessionId, level })
       return true
@@ -417,19 +418,74 @@ describe('Resumable stop_session(cascade: false) and in-place full-grant elevati
       const limit = { sessionId: sessionIds[0]!, status: 'failed', permissionCount: 0 }
       const turn = { lastTurnEndedAt: clock, lastTurnReason: 'limit' as const }
       await manager.onLocalSessionUpdate({ ...limit, ...turn, lastTurnContinuesAt: at })
-      const waiting = (await manager.workOf(bot.id, req.id))[0]!
+      const waiting = (await manager.workOf(bot.id, req.id)).find((r) => r.id === req.id)!
       expect(waiting.continuesAt).toBe(at)
       expect(isBotRequestWaitingLimit(waiting)).toBe(true)
       const params = { callerSessionId: mainId, targetHostId: null, sessionIds, cascade }
       await manager.finishSessionStop(params)
-      const stopped = (await manager.workOf(bot.id, req.id))[0]!
+      const stopped = (await manager.workOf(bot.id, req.id)).find((r) => r.id === req.id)!
       const status = cascade ? 'cancelled' : 'paused'
       const endedAt = cascade ? clock : null
       expect(stopped).toMatchObject({ status, endedAt })
       expect('continuesAt' in stopped).toBe(false)
       expect(isBotRequestWaitingLimit(stopped)).toBe(false)
+      if (!cascade) {
+        for (const lastTurnContinuesAt of [null, at]) {
+          await manager.onLocalSessionUpdate({ ...limit, ...turn, lastTurnContinuesAt })
+          const held = (await manager.workOf(bot.id, req.id)).find((r) => r.id === req.id)!
+          expect(held).toMatchObject({ status: 'paused', endedAt: null })
+          expect('continuesAt' in held).toBe(false)
+          expect(isBotRequestWaitingLimit(held)).toBe(false)
+        }
+      }
     }
   })
+
+  it.each(['detach', 'archive', 'cleanup', 'copy'] as const)(
+    'clears continuesAt on %s (#13417)',
+    async (kind) => {
+      const base = { targetHostId: null, projectPath: '/repo/app', prompt: 'Work' }
+      const at = clock + 3_600_000
+      const bot = await manager.create({
+        name: `Clear-${kind}`,
+        handle: `clear-${kind}`,
+        agentId: 'codex',
+        grants: [{ kind: 'project', hostId: null, path: '/repo/app', level: 'full' }],
+      })
+      const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Start' })
+      const source = { kind: 'main' as const, sessionId: mainId, hostId: null }
+      const req = await manager.dispatch({ botId: bot.id, ...base, title: kind, source })
+      const sessionId = req.sessionId!
+      expect(sessionId).toBeTruthy()
+      const turn = { lastTurnEndedAt: clock, lastTurnReason: 'limit' as const }
+      await manager.onLocalSessionUpdate({
+        sessionId,
+        status: 'failed',
+        permissionCount: 0,
+        ...turn,
+        lastTurnContinuesAt: at,
+      })
+      expect((await manager.workOf(bot.id, req.id)).find((r) => r.id === req.id)?.continuesAt).toBe(
+        at,
+      )
+      if (kind === 'detach') await manager.detachSession(sessionId)
+      else if (kind === 'archive') {
+        await manager.onLocalSessionUpdate({
+          sessionId,
+          status: 'closed',
+          permissionCount: 0,
+          archivedAt: clock + 1_000,
+        })
+      } else if (kind === 'cleanup') await manager.cleanupRequests([req.id])
+      else await manager.copyAsMySession(sessionId)
+      const after = (await manager.workOf(bot.id, req.id)).find((r) => r.id === req.id)!
+      const status = kind === 'detach' || kind === 'archive' ? 'running' : 'cancelled'
+      expect(after).toMatchObject({ title: kind, status })
+      expect('continuesAt' in after).toBe(false)
+      expect(isBotRequestWaitingLimit(after)).toBe(false)
+      if (kind === 'detach' || kind === 'archive') expect(after.archivedAt).not.toBeNull()
+    },
+  )
 
   it('elevates an in-flight read-only work order in place only when Bot holds an existing full grant', async () => {
     const fullBot = await manager.create({
