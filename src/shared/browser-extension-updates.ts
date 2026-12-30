@@ -76,7 +76,7 @@ export interface BrowserExtensionUpdateStatus {
   checkedAt: number | null
   hasOfflineExtension: boolean
   latest: BrowserExtensionReleaseInfo | null
-  /** Connected unpacked instances running exactly the advertised release. */
+  /** Connected unpacked instances running the cached release or newer. Empty until a release is known. */
   currentInstances: Pick<BrowserExtensionOutdatedInstance, 'instanceId' | 'target'>[]
   outdatedInstances: BrowserExtensionOutdatedInstance[]
   dismissedVersion: string | null

@@ -223,12 +223,11 @@ export class BrowserExtensionUpdater {
       checkedAt: this.checkedAt,
       hasOfflineExtension,
       currentInstances: instances
-        .filter(
-          (inst) =>
-            this.latest &&
-            isOfflineUnpackedExtension(inst.extensionId) &&
-            compareExtensionVersions(inst.extensionVersion, this.latest.version) === 0,
-        )
+        .filter((inst) => {
+          if (!this.latest || !isOfflineUnpackedExtension(inst.extensionId)) return false
+          const cmp = compareExtensionVersions(inst.extensionVersion, this.latest.version)
+          return Number.isFinite(cmp) && cmp >= 0
+        })
         .map((inst) => ({
           instanceId: inst.instanceId,
           target: inferExtensionDownloadTarget(inst.browserId, inst.browserName),
