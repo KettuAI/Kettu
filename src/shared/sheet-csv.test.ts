@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { parseCsv, readCsvWorkbook, type CellInput, type Workbook } from './artifact-sheet'
+import {
+  parseCsv,
+  readCsvWorkbook,
+  SHEET_LIMITS,
+  type CellInput,
+  type Workbook,
+} from './artifact-sheet'
 import { csvCells, csvOver, sheetCsv } from './sheet-csv'
 
 const read = (csv: string): Workbook => readCsvWorkbook(csv, 'Data').book
@@ -51,6 +57,7 @@ describe('a CSV file saved over', () => {
       '',
       '\n',
       '-0,007,+5,9007199254740993\n',
+      `=${'x'.repeat(SHEET_LIMITS.formula)}\n`,
     ]) {
       expect(saved(csv)).toBe(csv)
     }
@@ -163,11 +170,32 @@ describe('a sheet exported as CSV', () => {
     )
   })
 
-  it('keeps text cells with leading symbols unchanged when saving back with csvOver', () => {
+  it('guards only edited text when saving over existing CSV fields', () => {
     const csv = 'label,note\n+2+2,-2+2\n@SUM(A1),"\tindented"\n'
     expect(saved(csv)).toBe(csv)
     expect(saved(csv, { B2: { v: '=1+1' }, A3: '-foo' })).toBe(
-      'label,note\n+2+2,=1+1\n-foo,"\tindented"\n',
+      `label,note\n+2+2,'=1+1\n'-foo,"\tindented"\n`,
     )
+  })
+
+  it('guards new text and a formula replaced by identical text across saves', () => {
+    const edits = {
+      A1: { v: '=1+1' },
+      B1: '+1-202-555-0100',
+      C1: '-2+2',
+      D1: '@SUM(A1)',
+      A2: -42,
+      B2: '+12',
+      C2: { f: '=1+1' },
+      D2: "'=already",
+    }
+    const csv = saved('"=1+1"\n', edits)
+    expect(csv).toBe(`"'=1+1",'+1-202-555-0100,'-2+2,'@SUM(A1)\n-42,+12,=1+1,'=already\n`)
+    const book = read(csv)
+    const [texts, values] = csvCells(book, book.sheets[0]!)
+    expect(texts!.every((cell) => cell.isText && cell.formula === null)).toBe(true)
+    expect(values![2]!.formula).toBe('=1+1')
+    expect(saved(csv, edits)).toBe(csv)
+    expect(saved(csv)).toBe(csv)
   })
 })
