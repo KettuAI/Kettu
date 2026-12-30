@@ -212,6 +212,25 @@ describe('OpenCodeClient.providers', () => {
     ])
   })
 
+  it('returns null when a read is cancelled while waiting for the server to exit', async () => {
+    const cancel = new AbortController()
+    const request = vi.fn().mockRejectedValue(new TypeError('socket closed'))
+    const runProgram = vi.fn()
+    const options: OpenCodeClientOptions = {
+      ...cli,
+      api: { request },
+      signal: cancel.signal,
+      runProgram,
+    }
+    const read = new OpenCodeClient(options).session('ses_test')
+    await Promise.resolve()
+    options.api = undefined
+    cancel.abort()
+    await expect(read).resolves.toBeNull()
+    expect(request).toHaveBeenCalledOnce()
+    expect(runProgram).not.toHaveBeenCalled()
+  })
+
   it('cancels an account request on quit without starting a fallback CLI', async () => {
     const { startServer, request, stop } = privateServer()
     const quit = new AbortController()

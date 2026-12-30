@@ -12,12 +12,13 @@ import { HELD_ENV, OpenCodeFolders } from '../opencode/folders'
 import { startAccountServer } from '../opencode/server'
 import type { Slot } from './slot'
 
-function accountSignal(slot: Slot, options: OpenCodeClientOptions): AbortSignal {
+function updating(slot: Slot): boolean {
   const { task } = slot.h
-  if (
-    slot.removing ||
-    (options.platform === 'win32' && task?.kind === 'update' && task.state === 'running')
-  ) {
+  return task?.kind === 'update' && task.state === 'running'
+}
+
+function accountSignal(slot: Slot, options: OpenCodeClientOptions): AbortSignal {
+  if (slot.removing || (options.platform === 'win32' && updating(slot))) {
     return AbortSignal.abort()
   }
   const pending = (slot.openCodeAccountAbort ??= new AbortController())
@@ -42,22 +43,26 @@ async function waitForRelease(slot: Slot): Promise<void> {
   throw new HostError('busy', t('agent.stillRunning', { agent: slot.def.name }))
 }
 
-/** Invalidate the old clients first so a failed read cannot spawn a standalone process. */
+/** Invalidate clients before their server disappears, so reads cannot restart the CLI. */
+export function cancelOpenCodeAccounts(slots: readonly Slot[]): void {
+  for (const slot of slots) {
+    slot.openCodeAccountAbort?.abort()
+    slot.openCodeAccountAbort = null
+  }
+}
+
 export async function stopOpenCodeAccounts(
   slots: readonly Slot[],
   servers: ReadonlyMap<SpawnedAgent, Slot>,
   platform: Platform,
   stop: (slot: Slot, child: SpawnedAgent) => Promise<void>,
+  givenUp: (slot: Slot) => boolean,
 ): Promise<void> {
   const [owner] = slots
   if (owner?.def.id !== 'opencode') return
-  for (const slot of slots) {
-    slot.openCodeAccountAbort?.abort()
-    slot.openCodeAccountAbort = null
-  }
   const children = [...servers].filter(([, slot]) => slots.includes(slot))
   await Promise.all(children.map(([child, slot]) => stop(slot, child)))
-  if (platform === 'win32' && (children.length > 0 || owner.h.task?.kind === 'update')) {
+  if (platform === 'win32' && (children.length > 0 || updating(owner)) && !slots.some(givenUp)) {
     await waitForRelease(owner)
   }
 }

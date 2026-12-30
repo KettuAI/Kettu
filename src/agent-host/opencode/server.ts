@@ -304,9 +304,14 @@ async function launch(
     const settle = (result: string | Error): void => {
       clearTimeout(timer)
       child.stdout?.off('data', read)
+      signal?.removeEventListener('abort', onAbort)
       if (typeof result === 'string') resolve(result)
       else reject(result)
     }
+    const onAbort = (): void =>
+      settle(
+        signal?.reason instanceof Error ? signal.reason : new Error('OpenCode startup cancelled'),
+      )
     const read = (chunk: Buffer | string): void => {
       buffer += chunk.toString()
       let end: number
@@ -323,6 +328,8 @@ async function launch(
       if (temporary && !child.pid) removeLogSecret(password)
       settle(error)
     })
+    if (signal?.aborted) onAbort()
+    else signal?.addEventListener('abort', onAbort, { once: true })
   }).catch((error: unknown) => {
     abandon()
     throw error

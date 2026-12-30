@@ -499,6 +499,22 @@ describe('server startup and cleanup', () => {
     },
   )
 
+  it('stops waiting for the account server address on cancellation', async () => {
+    vi.useFakeTimers()
+    const { context, child, stopped } = stuckServer()
+    const cancel = new AbortController()
+    const starting = startAccountServer(context, cancel.signal).catch((error: unknown) => error)
+    expect(child.stdout!.listenerCount('data')).toBe(1)
+    cancel.abort()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(child.stdout!.listenerCount('data')).toBe(0)
+    expect(await starting).toBe(cancel.signal.reason)
+    expect(child.stdin!.writableEnded).toBe(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(stopped()).toBe(true)
+    child.emit('close', null, 'SIGTERM')
+  })
+
   it('aborts the account server version request during shutdown', async () => {
     vi.useFakeTimers()
     const { context, child, stopped } = stuckServer()

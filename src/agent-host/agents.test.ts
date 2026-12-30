@@ -3593,7 +3593,7 @@ describe('OpenCode account requests', () => {
       return exited
     })
     const kill = vi.fn(async () => exit())
-    const spawn = vi.spyOn(agentProcess, 'spawnAgent').mockReturnValue({
+    const launched: SpawnedAgent = {
       child: child as unknown as ChildProcess,
       pid: 123,
       startedAt: 456,
@@ -3604,8 +3604,9 @@ describe('OpenCode account requests', () => {
       stop,
       kill,
       transport: { kind: 'stdio', stdin: child.stdin, stdout: child.stdout },
-    })
-    return { agents, slot, spawn, stop, kill, exit, exited, runProgram }
+    }
+    const spawn = vi.spyOn(agentProcess, 'spawnAgent').mockReturnValue(launched)
+    return { agents, slot, spawn, launched, stop, kill, exit, exited, runProgram }
   }
 
   it.each([false, true])('owns a starting account server through quit (hung: %s)', async (hung) => {
@@ -3742,18 +3743,69 @@ describe('OpenCode account requests', () => {
     },
   )
 
+  function accountFolders(server: FakeServer) {
+    return new OpenCodeFolders({ env: {}, hooks: {} } as unknown as HostedContext, async () => ({
+      api: server.api,
+      version: '2.3.2',
+      exited: new Promise(() => {}),
+      stop: () => {},
+    }))
+  }
+
+  it.each(['before', 'during'])(
+    'cancels an account GET that fails %s a slow Windows update stop',
+    async (when) => {
+      const { agents, slot, spawn, launched, stop, exit, exited, runProgram } =
+        await startingAccountServer()
+      agents['deps'].platform = 'win32'
+      const server = new FakeServer()
+      const folders = accountFolders(server)
+      const response = Promise.withResolvers<never>()
+      server.on('GET', /^\/api\/integration$/, () => response.promise)
+      const stopping = Promise.withResolvers<void>()
+      stop.mockImplementation(() => {
+        stopping.resolve()
+        return exited
+      })
+      runProgram.mockResolvedValue(openCodeRun('{"data":[{"id":"anthropic"}]}'))
+      let update: Promise<void> | undefined
+      try {
+        const init = await folders.initialize('0.0.0')
+        slot.runtime = { agentId: slot.id, connection: folders, init, kettu: false }
+        slot.launched = launched
+        slot.state = 'ready'
+        slot.providersError = 'previous error'
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const reading = agents['readProviders'](slot)
+        expect(server.sent.some(({ path }) => path === '/api/integration')).toBe(true)
+        if (when === 'before') {
+          response.reject(new TypeError('socket closed'))
+          await vi.advanceTimersByTimeAsync(0)
+        }
+        update = agents['stopRunningForWindowsCliUpdate'](slot.h)
+        await stopping.promise
+        if (when === 'during') response.reject(new TypeError('socket closed'))
+        await vi.advanceTimersByTimeAsync(150)
+        await reading
+        expect(runProgram).not.toHaveBeenCalled()
+        expect(slot.providersError).toBe('previous error')
+      } finally {
+        vi.useRealTimers()
+        exit()
+        await update
+        slot.launched = null
+        slot.runtime = null
+        folders.close()
+        spawn.mockRestore()
+        await agents.stopAll()
+      }
+    },
+  )
+
   it.each([false, true])('skips retiring servers (known version: %s)', async (known) => {
     const server = new FakeServer()
     server.on('GET', /^\/api\/integration$/, () => ({ data: [{ id: 'anthropic' }] }))
-    const folders = new OpenCodeFolders(
-      { env: {}, hooks: {} } as unknown as HostedContext,
-      async () => ({
-        api: server.api,
-        version: '2.3.2',
-        exited: new Promise(() => {}),
-        stop: () => {},
-      }),
-    )
+    const folders = accountFolders(server)
     const runProgram = vi.fn(async () => openCodeRun('{"data":[{"id":"anthropic"}]}'))
     const { agents } = await createManager({
       catalog: [OPENCODE],

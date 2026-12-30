@@ -10,6 +10,7 @@ import { runProgram, type ProgramOptions, type ProgramRun } from '../adapter-ins
 import { getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
 import { fetchThrough } from '../network'
+import { sleepWithAbort } from '../spawn-retry'
 import {
   failedUsage,
   hasUsageEndpoint,
@@ -202,6 +203,10 @@ export class OpenCodeClient {
     this.fetchImpl = options.fetch ?? fetchThrough(() => options.env, options.platform)
     this.now = options.now ?? Date.now
     this.cwd = options.cwd ?? os.homedir()
+  }
+
+  get cancelled(): boolean {
+    return this.options.signal?.aborted ?? false
   }
 
   /**
@@ -583,9 +588,9 @@ export class OpenCodeClient {
         if (method !== 'GET' || signal?.aborted) return { kind: 'error' }
         // A socket can close just before the child reports its exit.
         if (error instanceof TypeError && this.options.api === api) {
-          await delay(EXIT_GRACE_MS, undefined, { signal })
+          await sleepWithAbort(EXIT_GRACE_MS, signal)
         }
-        if (this.options.api === api) return { kind: 'error' }
+        if (signal?.aborted || this.options.api === api) return { kind: 'error' }
       }
     }
     const run = await this.runTool(['api', method.toLowerCase(), path], undefined, timeoutMs)

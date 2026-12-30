@@ -258,7 +258,11 @@ import { RefusedLightModels } from './light-refusals'
 import { installOffer, npmConfigKeys, parseNpmConfig, type NpmConfig } from './install-offer'
 import { CliVersions, type CliProbeOptions, type CliVersion } from './installed-cli'
 import { installManifestBinary, manifestUpdateCommand } from './manifest-binary-update'
-import { openCodeClientFor, stopOpenCodeAccounts } from './agent-manager/opencode'
+import {
+  cancelOpenCodeAccounts,
+  openCodeClientFor,
+  stopOpenCodeAccounts,
+} from './agent-manager/opencode'
 import type { OpenCodeClient } from './opencode/client'
 import { fingerprintOpenCodeUserConfig } from './opencode/config-fingerprint'
 import { OpenCodeFolders } from './opencode/folders'
@@ -635,6 +639,7 @@ export class AgentManager {
   }
 
   private stopSlotForRemoval(slot: Slot): Promise<void> {
+    cancelOpenCodeAccounts([slot])
     return prepareSlotForRemoval(
       {
         cancelAgyLogin: (id) => this.agyLogin.cancel(id),
@@ -2405,8 +2410,12 @@ export class AgentManager {
   }
 
   private stopAccountServers(slots: Slot[]): Promise<void> {
-    return stopOpenCodeAccounts(slots, this.accountServers, this.deps.platform, (slot, child) =>
-      this.stopChild(slot, child, this.tools()),
+    return stopOpenCodeAccounts(
+      slots,
+      this.accountServers,
+      this.deps.platform,
+      (slot, child) => this.stopChild(slot, child, this.tools()),
+      (slot) => this.givenUpRuns(slot),
     )
   }
 
@@ -4238,23 +4247,27 @@ export class AgentManager {
     const hasRunning = agents.some((slot) =>
       Boolean(slot.launched || slot.starting || accounts.has(slot) || this.givenUpRuns(slot)),
     )
-    if (!hasRunning) return this.stopAccountServers(agents)
-    if (agents.some((slot) => busySessionCount(slot, this.hooks) > 0)) {
-      throw new HostError('busy', t('agent.closeSessionsFirst', { agent: h.def.name }))
-    }
-    for (const slot of agents) {
-      if (this.hooks.liveSessions(slot.id) > 0) {
-        await this.hooks.accountChanged(slot.id)
+    if (hasRunning) {
+      if (agents.some((slot) => busySessionCount(slot, this.hooks) > 0)) {
+        throw new HostError('busy', t('agent.closeSessionsFirst', { agent: h.def.name }))
       }
-      if (this.hooks.liveSessions(slot.id) > 0 && this.hooks.dropPrepared) {
-        await this.hooks.dropPrepared(slot.id)
+      for (const slot of agents) {
+        if (this.hooks.liveSessions(slot.id) > 0) {
+          await this.hooks.accountChanged(slot.id)
+        }
+        if (this.hooks.liveSessions(slot.id) > 0 && this.hooks.dropPrepared) {
+          await this.hooks.dropPrepared(slot.id)
+        }
+      }
+      if (this.liveSessionsOf(h) > 0) {
+        throw new HostError('busy', t('agent.closeSessionsFirst', { agent: h.def.name }))
       }
     }
-    if (this.liveSessionsOf(h) > 0) {
-      throw new HostError('busy', t('agent.closeSessionsFirst', { agent: h.def.name }))
+    cancelOpenCodeAccounts(agents)
+    if (hasRunning) {
+      await this.stopAutoUpdate(h)
+      await Promise.all(agents.map((slot) => this.stopProcess(slot)))
     }
-    await this.stopAutoUpdate(h)
-    await Promise.all(agents.map((slot) => this.stopProcess(slot)))
     await this.stopAccountServers(agents)
     if (agents.some((slot) => this.givenUpRuns(slot))) {
       throw new HostError('busy', t('agent.stillRunning', { agent: h.def.name }))
@@ -7475,10 +7488,14 @@ export class AgentManager {
   private async readProviders(slot: Slot, force = false): Promise<void> {
     const before = accountSnapshot(slot)
     const beforeConnectedKey = openCodeConnectedAccountsKey(slot.providers)
+    let client: OpenCodeClient | undefined
     try {
       const display = this.display(slot)
       const coldStart = slot.providersReadAt === 0
-      const providers = (await this.openCodeClient(slot).providers()).map((provider) => {
+      client = this.openCodeClient(slot)
+      const current = await client.providers()
+      if (client.cancelled) return
+      const providers = current.map((provider) => {
         const previous = slot.providers.find((p) => p.id === provider.id)
         const sameAccounts = previous
           ? sameOpenCodeAccounts(previous.accounts, provider.accounts)
@@ -7589,6 +7606,7 @@ export class AgentManager {
       }
       if (wasRequired && connected.length > 0) this.hooks.signedIn(slot.id)
     } catch {
+      if (client?.cancelled) return
       slot.providersError = t('agent.providersFailed')
       throw new HostError('agent_unavailable', slot.providersError)
     } finally {
