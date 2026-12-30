@@ -1562,6 +1562,15 @@ function roleOf(value: unknown): { role?: SessionRole } {
   return name !== '' && instructions.trim() !== '' ? { role: { name, title, instructions } } : {}
 }
 
+function heldMcpNoticesOf(value: unknown): Pick<SessionRecord, 'heldMcpNotices'> {
+  if (!isRecord(value) || Array.isArray(value)) return {}
+  const valid = Object.entries(value).filter(
+    (pair): pair is [string, string] =>
+      pair[0] !== '' && isString(pair[1]) && /^[a-f0-9]{64}$/.test(pair[1]),
+  )
+  return valid.length ? { heldMcpNotices: Object.fromEntries(valid) } : {}
+}
+
 function commandToolsOf(value: unknown): { commandTools?: SessionRecord['commandTools'] } {
   if (!isRecord(value)) return {}
   const names = (list: unknown): string[] =>
@@ -2270,9 +2279,7 @@ export function parseSessionsFile(
       ...rewoundOf(item.rewound),
       ...carriedOf(item.carried),
       ...commandToolsOf(item.commandTools),
-      ...(isRecord(item.heldMcpNotices) && Object.values(item.heldMcpNotices).every(isString)
-        ? { heldMcpNotices: item.heldMcpNotices as Record<string, string> }
-        : {}),
+      ...heldMcpNoticesOf(item.heldMcpNotices),
       ...roleOf(item.role),
       ...(isString(item.memorySentAt) && item.memorySentAt !== ''
         ? { memorySentAt: item.memorySentAt }

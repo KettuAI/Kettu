@@ -33111,7 +33111,17 @@ export class SessionManager {
       void this.dropPreparedFor(live.record.agentId)
     }
     const fellBackToStdio = this.mcpBridgeFallback.didSessionFallBack(live.id)
-    for (const notice of mcpNotices(live, stopReason, this.deps, { fellBackToStdio })) {
+    const previous = live.record.heldMcpNotices
+    const notices = mcpNotices(live, stopReason, this.deps, { fellBackToStdio })
+    if (
+      live.record.heldMcpNotices !== previous &&
+      live.saved &&
+      !live.removing &&
+      this.records.has(live.id)
+    ) {
+      this.saveIndex(live.id)
+    }
+    for (const notice of notices) {
       const entry = { kind: 'notice' as const, id: this.nextId(live), ...notice }
       this.emit(live, [
         { op: 'entry.add', entry: { ...entry, after: agentEntryBefore(live.thread) } },

@@ -2,11 +2,12 @@
 
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
-import type { AgentConnection } from '../connection'
+import type { Live } from '../sessions/live'
+import { parseSessionsFile } from '../storage'
 import type { McpRouter } from '../mcp-router/router'
 import { withoutAhead } from '../session-updates'
 import { startTestHost } from '../testing/harness'
@@ -69,7 +70,11 @@ it('names each server the agent does not have, once, and tells the agent of held
   const inner = host.host as unknown as {
     settings: Parameters<typeof host.host.updateSettings>[0]
     mcpRouter: McpRouter
-    sessions: { live: Map<string, { connection: AgentConnection }> }
+    sessions: {
+      live: Map<string, Live>
+      flush(): Promise<void>
+      noticeMcp(live: Live, stopReason: null): void
+    }
   }
   const settings = structuredClone(inner.settings)
   settings.marketplace.mcp = [
@@ -100,7 +105,7 @@ it('names each server the agent does not have, once, and tells the agent of held
   await window.open(id)
   await window.untilStatus(id, 'ready')
   const sent: string[] = []
-  const connection = inner.sessions.live.get(id)!.connection
+  const connection = inner.sessions.live.get(id)!.connection!
   const prompt = connection.prompt.bind(connection)
   connection.prompt = (sessionId, content, ...rest) => {
     sent.push(content.map((block) => ('text' in block ? block.text : '')).join(''))
@@ -153,6 +158,21 @@ it('names each server the agent does not have, once, and tells the agent of held
 
   state.description = 'Searches and uploads files.'
   await check('changed')
+  // Force the previous revision into the serialization cache. No later turn should
+  // be needed to persist a notice on a session that already has messages.
+  const reload = async () => {
+    await inner.sessions.flush()
+    const raw = await readFile(path.join(host.dir, 'state', 'sessions.json'), 'utf8')
+    const data = parseSessionsFile(JSON.parse(raw))
+    if (typeof data === 'string') throw new Error(data)
+    return data.sessions.find((session) => session.id === id)?.heldMcpNotices
+  }
+  const before = await reload()
+  expect(before?.['manual:changed']).toMatch(/^[a-f0-9]{64}$/)
+  const live = inner.sessions.live.get(id)!
+  inner.sessions.noticeMcp(live, null)
+  expect(live.record.heldMcpNotices).not.toEqual(before)
+  expect(await reload()).toEqual(live.record.heldMcpNotices)
   await send('new revision')
   expect(held()).toHaveLength(2)
   await send('same revision')

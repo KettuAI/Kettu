@@ -126,7 +126,7 @@ export function mcpNotices(
     if (problem.why === 'held') {
       const { serverId, batch } = problem
       const seen = live.record.heldMcpNotices
-      if (seen?.[serverId] === batch) continue
+      if (seen && Object.hasOwn(seen, serverId) && seen[serverId] === batch) continue
       live.record.heldMcpNotices = { ...seen, [serverId]: batch }
     } else {
       const key = problemKey(problem)
