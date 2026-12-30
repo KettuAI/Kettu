@@ -1252,6 +1252,7 @@ export class AgentManager {
         const home = this.home(h)
         if (!this.has(home.id)) continue
         await releaseSlotRemoval(home)
+        if (!this.has(home.id)) continue
         if (h.def.id === 'glm') await this.readGlmSignIn(home)
         if (h.def.id === 'zcode') await this.readZCodeSignIn(home)
         if (h.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(home)

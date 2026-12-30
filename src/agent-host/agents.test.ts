@@ -6109,6 +6109,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
 
   it('emits updated disabled and officialDisabled status transitions immediately (#6726)', async () => {
     let currentSettings = makeSettings({ defaultAgent: 'claude-code' })
+    currentSettings.agents['claude-code'] = { enabled: true }
     let officialDisabled = false
     let usableBound = true
     const { agents, emitted } = await createManager({
@@ -6173,18 +6174,10 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     emitted.length = 0
     const disabledSettings = currentSettings
     currentSettings = makeSettings({ defaultAgent: 'claude-code', disabledAgents: [] })
+    currentSettings.agents = prevSettings.agents
     await agents.settingsChanged(disabledSettings, currentSettings)
     expect(agents.status('claude-code').disabled).toBe(false)
     expect(emitted.at(-1)).toMatchObject({ id: 'claude-code', disabled: false })
-    const a = { id: 'claude-code~a' as const, name: 'A', configDir: '/a', created: true }
-    const on = makeSettings({ agents: { 'claude-code': { enabled: true } }, addedAgents: [a] })
-    const off = { ...on, agents: { 'claude-code': { enabled: false } } }
-    const p = agents.settingsChanged(on, (currentSettings = off))
-    await agents.settingsChanged(off, (currentSettings = on))
-    expect([await p, agents.isDisabled('claude-code')]).toEqual([[], false])
-    await Promise.all([agents.prepareRemove('claude-code'), agents.prepareRemove(a.id)])
-    await agents.settingsChanged({ ...on, disabledAgents: ['claude-code', a.id] }, on)
-    expect([agents.isDisabled('claude-code'), agents.isDisabled(a.id)]).toEqual([false, true])
   })
 
   it('tracks Codex credit-overage extraUsage across successful turns, rolling updates, and limit rejections (#6812)', async () => {

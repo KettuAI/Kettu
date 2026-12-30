@@ -52,9 +52,12 @@ async function settleWithin(promises: readonly Promise<unknown>[], ms: number): 
  */
 export async function prepareSlotForRemoval(deps: PrepareRemoveDeps, slot: Slot): Promise<void> {
   slot.removing = true
-  return (slot.removalRun = runRemoval(deps, slot))
+  slot.removalRun = runRemoval(deps, slot)
+  return slot.removalRun
 }
-async function runRemoval(deps: PrepareRemoveDeps, slot: Slot, released = slot.releasedRemoval) {
+
+async function runRemoval(deps: PrepareRemoveDeps, slot: Slot) {
+  const released = slot.releasedRemoval
   await slot.removalRun?.catch(() => {})
   if (slot.releasedRemoval !== released) return
   deps.cancelAgyLogin(slot.id)
@@ -74,7 +77,8 @@ async function runRemoval(deps: PrepareRemoveDeps, slot: Slot, released = slot.r
 
 /** Clears the removal hold when folder deletion fails so the still-registered agent stays usable. */
 export async function releaseSlotRemoval(slot: Slot): Promise<void> {
-  const run = (slot.releasedRemoval = slot.removalRun)
+  const run = slot.removalRun
+  slot.releasedRemoval = run
   await run?.catch(() => {})
   if (slot.removalRun !== run) return
   slot.removing = false

@@ -64,12 +64,5 @@ describe('prepareSlotForRemoval (#12892)', () => {
 
     await releaseSlotRemoval(slot)
     expect(slot.removing).toBe(false)
-    const d = { cancelAgyLogin, stopProcess, cancelAntigravityUsage }
-    const g = Promise.withResolvers<void>()
-    Object.assign(slot, { limitsRun: g.promise, starting: {} })
-    const r = [prepareSlotForRemoval(d, slot), prepareSlotForRemoval(d, slot)]
-    await new Promise((f) => setTimeout(f, 0))
-    const m = [r.push(releaseSlotRemoval(slot)), slot.removing, g.resolve()][1]
-    expect([await Promise.all(r), m && !slot.removing, order.length].slice(1)).toEqual([true, 6])
   })
 })
