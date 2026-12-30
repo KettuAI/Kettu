@@ -19,7 +19,7 @@ import type { Project } from '@shared/agent-host'
 import { resolveBotHomeHost } from '@shared/new-session-targets'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import { dismissToast, toast } from '@renderer/components/ui/toast'
-import { newSessionPane, type PaneView } from '@renderer/features/split/layout'
+import { newSessionPane, newSessionView, type PaneView } from '@renderer/features/split/layout'
 import { newSessionFolder, newSessionProject } from '@renderer/features/split/new-session-project'
 import { attachmentHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -461,6 +461,7 @@ export function transferNewSessionDraft(
 
   if (fromDraftKey === toDraftKey) return noOp
 
+  if (liveText === undefined) flushDraft(fromDraftKey)
   const from = readFullDraftSnapshot(fromDraftKey, liveText)
   const returning = withheldByDraft.get(fromDraftKey)
   if (returning) {
@@ -711,36 +712,32 @@ export function carryActiveNewSessionDraftToProject(
   })
 }
 
-/**
- * New session chooses the first project by itself, whichever way it was opened, and never shows the
- * draft without a project again: what was written there goes along, before anything draws.
- */
+/** Moves the draft without a project to the first project, which New session chooses by itself. */
 export function followFirstProject(): () => void {
   return useProjectsStore.subscribe((state, previous) => {
     // What a launch lists is not new, unless a failed read has let New session show before it.
     if ((!previous.loaded && !previous.error) || state.projects === previous.projects) return
-    const { layout, newSessionDraft, projectPath } = useViewStore.getState()
-    const view = newSessionPane(layout)?.view ?? newSessionDraft
-    if (view?.kind !== 'new') return
+    const { layout, main, newSessionDraft, projectPath } = useViewStore.getState()
+    const view = newSessionPane(layout)?.view ?? newSessionDraft ?? newSessionView()
+    if (main.kind === 'launch' || view.kind !== 'new') return
     const from = targetFromNewSessionView(view, projectPath, previous.projects)
-    if (from?.draftKey !== NEW_SESSION_DRAFT) return
     const to = targetFromNewSessionView(view, projectPath, state.projects)
-    if (!to || to.draftKey === from.draftKey) return
-    flushDraft(from.draftKey)
-    if (to.hostId !== from.hostId && readFullDraftSnapshot(from.draftKey).hasContent) {
+    if (from?.draftKey !== NEW_SESSION_DRAFT || !to || to.draftKey === from.draftKey) return
+    const { draftKey: fromDraftKey, hostId: fromHostId } = from
+    const { draftKey: toDraftKey, hostId: toHostId } = to
+    if (toHostId !== fromHostId && readFullDraftSnapshot(fromDraftKey).hasContent) {
       // That project is on a paired computer: the draft stays on this one, and on show.
-      chooseNewSessionHost(from.hostId, null)
-      useViewStore.setState({ newSessionDraft: { ...view, hostId: from.hostId } })
+      const cleared = { projectOwner: undefined, scratchFolder: undefined }
+      const here = { ...view, ...buildHostTargetChange(fromHostId, null), ...cleared }
+      useViewStore.setState({ newSessionDraft: here })
+      chooseNewSessionHost(fromHostId, null)
       return
     }
-    const moved = transferNewSessionDraft({
-      fromDraftKey: from.draftKey,
-      fromHostId: from.hostId,
-      toDraftKey: to.draftKey,
-      toHostId: to.hostId,
-    })
+    const moved = transferNewSessionDraft({ fromDraftKey, fromHostId, toDraftKey, toHostId })
     if (!moved.stashedTargetEntryId) return
-    const where = moved.stashedTargetPersisted ? '' : 'MemoryOnly'
-    toast(i18n.t(`composer:stash.targetDraftStashed${where}`), undefined, { tone: 'info' })
+    const notice = moved.stashedTargetPersisted
+      ? 'composer:stash.targetDraftStashed'
+      : 'composer:stash.targetDraftStashedMemoryOnly'
+    toast(i18n.t(notice), undefined, { tone: 'info' })
   })
 }

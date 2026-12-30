@@ -1820,7 +1820,8 @@ function DraftComposer({
         displaced: displacedRef.current,
       })
       displacedRef.current = result.displaced
-      if (!shown) emitAppEvent({ kind: 'draft-written', draft: nextTarget.draftKey })
+      if (!shown && result.transferred)
+        emitAppEvent({ kind: 'draft-written', draft: nextTarget.draftKey })
     }
     applyTarget()
     if (result) {
