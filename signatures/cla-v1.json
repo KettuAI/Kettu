@@ -246,6 +246,19 @@
       "created_at": "2026-12-30T01:28:34.799Z",
       "commentId": 8206113755,
       "commentUrl": "https://github.com/KettuAI/Kettu/pull/13886#issuecomment-8206113755"
+    },
+    {
+      "name": "Sunshow",
+      "id": 870517,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 14124,
+      "prHeadSha": "eb22138dac788f7b05b056257d3bff03f15edaee",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2026-12-30T01:35:57.697Z",
+      "commentId": 8206271833,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/14124#issuecomment-8206271833"
     }
   ]
 }
