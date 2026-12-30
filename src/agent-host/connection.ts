@@ -46,8 +46,8 @@ export interface PermissionRequest {
   /** The card shows all of `questions` at once, instead of one at a time. */
   questionsTogether?: true
   /**
-   * Only the user may answer this request, whatever the session's mode, its scope or a Bot would
-   * allow. No saved allow answers it either, and the card offers none.
+   * Only the user may answer this: no mode, scope or Bot does, no saved allow either, and the card
+   * offers none.
    */
   mustAsk?: true
   /** A plan to approve, as Markdown; the host numbers it among the session's plans. */

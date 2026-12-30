@@ -4330,7 +4330,7 @@ export class ClaudeConnection implements AgentConnection {
     const targetId = own ? permission.agentID! : session.id
     const target = this.targets.get(targetId)
     if (!target) return permissionResult(null, input, permission)
-    if (session.stepApprovedTools.delete(permission.toolUseID)) {
+    if (session.stepApprovedTools.delete(permission.toolUseID) && !permission.autoModeUnchecked) {
       if (!isClaudeRowlessCall(toolName)) {
         target.apply(
           session.mapper.toolStatus(target.context(), permission.toolUseID, 'in_progress'),
