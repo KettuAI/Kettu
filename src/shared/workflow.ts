@@ -602,6 +602,12 @@ export function isHeldByUser(value: unknown): value is HeldByUser {
   return value === 'stopped' || value === 'talking'
 }
 
+/** Normalizes a step or round's `heldByUser` value; unrecognized values are treated as `talking`. */
+export function normalizeHeldByUser(value: unknown): HeldByUser | null {
+  if (value === undefined || value === null) return null
+  return value === 'stopped' ? 'stopped' : 'talking'
+}
+
 export type StuckReason =
   | 'send_back_limit' // an arrow back was taken as often as it may be
   | 'no_report' // the session stopped without reporting: after a reminder, non-user cancel, or error

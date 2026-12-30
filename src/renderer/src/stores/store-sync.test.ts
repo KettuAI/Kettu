@@ -2332,6 +2332,141 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    it('treats stopped workflows as folded by default in both visibleOrder and sidebarTabStop', async () => {
+      const { sidebarTabStop, visibleOrder } = await import('./sessions')
+      const project: Project = {
+        path: '/proj',
+        name: 'Proj',
+        missing: false,
+        lastOpenedAt: 100,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const byId: Record<string, SessionSummary> = {
+        origin: {
+          id: 'origin',
+          agentId: 'claude-code',
+          projectPath: '/proj',
+          scratch: false,
+          title: 'Origin chat',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 100,
+          updatedAt: 100,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+        },
+        'step-1': {
+          id: 'step-1',
+          agentId: 'claude-code',
+          projectPath: '/proj',
+          scratch: false,
+          title: '01 Build',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 200,
+          updatedAt: 200,
+          parentId: null,
+          origin: 'task',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+          task: {
+            taskId: 'stopped-task',
+            taskTitle: 'Stopped WF',
+            stepId: 'build',
+            stepName: 'Build',
+            roundId: 'r-1',
+          },
+        },
+      }
+      const tasks: Record<string, TaskSummary> = {
+        'stopped-task': {
+          id: 'stopped-task',
+          workflowId: 'wf',
+          workflowName: 'WF',
+          projectPath: '/proj',
+          title: 'Stopped WF',
+          status: 'cancelled',
+          end: null,
+          running: false,
+          needsYou: false,
+          needKinds: [],
+          error: false,
+          at: null,
+          branch: null,
+          worktreePath: null,
+          agents: ['claude-code'],
+          pinnedAt: null,
+          archivedAt: null,
+          steps: [
+            {
+              id: 'build',
+              name: 'Build',
+              state: 'not_reached',
+              rounds: 1,
+              agentId: 'claude-code',
+              sessionId: 'step-1',
+              startedAt: 200,
+              endedAt: 250,
+            },
+          ],
+          unread: false,
+          createdAt: 200,
+          updatedAt: 250,
+          from: { sessionId: 'origin' },
+        },
+      }
+
+      const collapsedView = {
+        main: { kind: 'session' as const, sessionId: 'step-1' },
+        collapsedProjects: {},
+        expandedParents: {},
+        hosts: null,
+      }
+      expect(visibleOrder(collapsedView, byId, [project], tasks)).toEqual([
+        'origin',
+        'stopped-task',
+      ])
+      expect(sidebarTabStop(collapsedView, byId, [project], tasks)).toEqual({
+        kind: 'group',
+        key: '/proj',
+      })
+
+      const expandedView = {
+        ...collapsedView,
+        expandedParents: { 'stopped-task': true },
+      }
+      expect(visibleOrder(expandedView, byId, [project], tasks)).toEqual([
+        'origin',
+        'stopped-task',
+        'step-1',
+      ])
+      expect(sidebarTabStop(expandedView, byId, [project], tasks)).toEqual({
+        kind: 'session',
+        id: 'step-1',
+      })
+    })
+
     it('keeps scratch and foreign sessions out of a single-folder project group (#8473)', async () => {
       const sessionsMod = await import('./sessions')
       const project = (path: string, folders?: string[]): Project => ({

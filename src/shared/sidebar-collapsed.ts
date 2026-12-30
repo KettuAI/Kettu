@@ -55,7 +55,7 @@ export interface CollapsedSessionNode<
 
 /** Structural sidebar row shape compatible with `SidebarRow` in the renderer store. */
 export type CollapsedSidebarRow<TNode extends CollapsedSessionNode = CollapsedSessionNode> =
-  | { kind: 'session'; id: string; node: TNode }
+  | { kind: 'session'; id: string; node: TNode; stoppedTasks?: readonly TaskSummary[] }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
   | { kind: 'bot-work'; id: string; nodes: readonly TNode[] }
 
@@ -457,6 +457,18 @@ export interface VisibleOrderSources<
 }
 
 /**
+ * Whether a stopped workflow's steps are expanded in the sidebar. Defaults to collapsed (`false`)
+ * whenever `expandedParents[taskId]` has not been explicitly toggled so that workflows stopped
+ * from another device stay folded consistently across DOM, keyboard order, and visibility checks.
+ */
+export function isStoppedWorkflowStepsExpanded(
+  expandedParents: Readonly<Record<string, boolean>>,
+  taskId: string,
+): boolean {
+  return expandedParents[taskId] === true
+}
+
+/**
  * Computes the deduplicated visible sidebar row ID order across Pinned and each host's
  * No project, named project groups, and projects. With host headings and `flat` off, each
  * host lists its own pins under its heading and there is no top-level Pinned group; with
@@ -497,6 +509,14 @@ export function collectVisibleSidebarOrder<
     for (const row of rows) {
       if (row.kind === 'session') {
         pushTree(row.node, open)
+        if (open && row.stoppedTasks) {
+          for (const task of row.stoppedTasks) {
+            push(task.id)
+            if (isStoppedWorkflowStepsExpanded(view.expandedParents, task.id)) {
+              for (const step of buildWorkflowStepRows(task)) push(step.id)
+            }
+          }
+        }
       } else if (row.kind === 'bot-work') {
         // A Bot's folded row is no session of its own: its sessions show once it opens.
         if (open && expanded(row.id)) for (const node of row.nodes) pushTree(node, true)

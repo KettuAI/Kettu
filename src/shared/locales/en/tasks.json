@@ -9,6 +9,7 @@
   "and": " and ",
   "row": {
     "startedHere": "Started here",
+    "stoppedWorkflow": "Workflow",
     "collapse": "Collapse steps",
     "expand": "Expand steps",
     "stepOf": "Step {{at}} of {{total}}",
@@ -35,14 +36,15 @@
     "running": "Running",
     "done": "Done",
     "dropped": "Not worth doing",
-    "cancelled": "Cancelled"
+    "cancelled": "Stopped"
   },
   "menu": {
-    "cancel": "Stop task…",
-    "cancelTitle": "Stop task “{{title}}”?",
-    "cancelBody": "Running steps stop; each step’s session stays so you can review what was done.",
-    "cancelBodyBranch": "Running steps stop; each step’s session, worktree, and branch stay.",
-    "cancelConfirm": "Stop",
+    "cancel": "Stop workflow…",
+    "cancelTitle": "Stop workflow “{{title}}”?",
+    "cancelBodyStep": "“{{step}}” stops, and the steps after it are not done. The changed files and every step's session stay.",
+    "cancelBody": "Running steps stop, and the steps after them are not done. The changed files and every step's session stay.",
+    "cancelBodyBranch": "Running steps stop, and the steps after them are not done. The changed files and every step's session stay.",
+    "cancelConfirm": "Stop workflow",
     "keepRunning": "Keep running",
     "deleteBody": "The task and its steps’ sessions will be deleted and can’t be recovered. Archive keeps them.",
     "deleteBodyBranch": "The task and its steps’ sessions will be deleted and can’t be recovered. Branch {{branch}} and its worktree stay.",
@@ -55,6 +57,17 @@
   },
   "crumb": {
     "back": "Back to {{title}}"
+  },
+  "stepTray": {
+    "stoppedTitle": "“{{step}}” has stopped",
+    "stoppedNote": "Its changes are kept. Stop the whole workflow too?",
+    "talkingTitle": "“{{step}}” is waiting for you",
+    "talkingNote": "Let it go on when you are done.",
+    "workflowStoppedTitle": "Workflow stopped",
+    "workflowStoppedNote": "You can still chat here",
+    "keepGoing": "Keep going",
+    "stopWorkflow": "Stop workflow",
+    "backToOrigin": "Back to the conversation"
   },
   "sentBack": {
     "byYou": "Sent back by you",
@@ -214,7 +227,7 @@
     "extendRounds": "+{{count}} rounds & continue",
     "extendDuration": "+{{count}} min & continue",
     "removeLimit": "Remove limit & continue",
-    "cancelTask": "Cancel task",
+    "cancelTask": "Stop workflow",
     "notePlaceholder": "Optional note for resumed steps",
     "badgeLabel": "Circuit breaker",
     "roundsShort": "{{count}} rounds",
@@ -283,7 +296,7 @@
     "doneOn": "Task done · {{branch}}",
     "doneMerged": "Task done · {{branch}} merged",
     "droppedLine": "Task ended as not worth doing",
-    "cancelledLine": "Task cancelled"
+    "cancelledLine": "Workflow stopped"
   },
   "deliverables": {
     "version": "Version {{version}}"

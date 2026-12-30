@@ -20,6 +20,7 @@ import {
   ArrowRight01Icon,
   BubbleChatIcon,
   Copy01Icon,
+  Delete02Icon,
   LinkSquare02Icon,
   MoreHorizontalIcon,
   PinIcon,
@@ -30,6 +31,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionPullRequest, SessionSummary } from '@shared/agent-host'
 import { isGloballyPinned, isProjectPinned, sessionPinScope } from '@shared/session-pin'
+import { isStoppedWorkflowStepsExpanded } from '@shared/sidebar-collapsed'
 import { planPinMenu } from '@shared/sidebar-pin-model'
 import { nodeHasDraft } from '@shared/sidebar-drafts'
 import type { TaskSummary, TaskView } from '@shared/workflow'
@@ -71,6 +73,7 @@ import { archiveTask } from '@renderer/features/tasks/actions'
 import { CancelTaskDialog, TaskMenuItems, TaskTitleField } from '@renderer/features/tasks/task-menu'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { useTaskSessions, useTaskView } from '@renderer/features/tasks/use-task'
+import { navigateToWorkflowOrigin } from '@renderer/features/tasks/workflow-stop'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -209,7 +212,10 @@ export const TaskRow = memo(function TaskRow({
   const userExpanded = useViewStore((s) => s.expandedParents[task.id])
   const steps = useMemo(() => startedSteps(task), [task])
   const hasSteps = (steps.length > 0 || originId !== undefined) && !flat
-  const expanded = hasSteps && !selecting && (userExpanded ?? inFront)
+  const expanded =
+    hasSteps &&
+    !selecting &&
+    (task.status === 'cancelled' ? userExpanded === true : (userExpanded ?? inFront))
   const setExpanded = (value: boolean) =>
     useViewStore.setState((s) => ({ expandedParents: { ...s.expandedParents, [task.id]: value } }))
 
@@ -795,6 +801,290 @@ export const TaskRow = memo(function TaskRow({
           <DeleteTasksDialog tasks={[task]} open={deleting} onOpenChange={setDeleting} />
         </PartBoundary>
       )}
+    </motion.li>
+  )
+})
+
+/**
+ * Folded "Workflow · Stopped" row nested directly under the conversation a stopped workflow
+ * started from: steps start collapsed, expand on click, and the row can be deleted directly.
+ */
+export const StoppedWorkflowRow = memo(function StoppedWorkflowRow({
+  task,
+  parentPad,
+  indent = false,
+  last,
+  tabStopDisabled = false,
+  selecting = false,
+}: {
+  task: TaskSummary
+  parentPad: number
+  indent?: boolean
+  last: boolean
+  tabStopDisabled?: boolean
+  selecting?: boolean
+}) {
+  const { t } = useTranslation(['tasks', 'sidebar'])
+  const hostId = hostOfPath(task.projectPath)
+  const away = isAway(useOtherHost(hostId)?.connection ?? null)
+  const steps = useMemo(() => startedSteps(task), [task])
+  const hasSteps = steps.length > 0
+  const currentTask = useViewStore(
+    (s) => !s.settings.open && s.main.kind === 'task' && s.main.taskId === task.id,
+  )
+  const expanded = useViewStore(
+    (s) => hasSteps && !selecting && isStoppedWorkflowStepsExpanded(s.expandedParents, task.id),
+  )
+  const setExpanded = (value: boolean) =>
+    useViewStore.setState((s) => ({ expandedParents: { ...s.expandedParents, [task.id]: value } }))
+
+  const sessionIds = steps.flatMap((row) => (row.sessionId ? [row.sessionId] : []))
+  const sessions = useSessionsStore(useShallow((s) => sessionIds.map((id) => s.byId[id])))
+  const missing = steps
+    .flatMap((row) => {
+      if (row.hostId || !row.sessionId) return []
+      const idx = sessionIds.indexOf(row.sessionId)
+      return idx >= 0 && sessions[idx] ? [] : [row.sessionId]
+    })
+    .join(',')
+  useTaskSessions(task.id, missing, expanded && !away)
+
+  const [cardOpen, setCardOpen] = useState(false)
+  const [cardMounted, setCardMounted] = useState(false)
+  if (cardOpen && !cardMounted) setCardMounted(true)
+  const { view } = useTaskView(task.id, (expanded || cardOpen) && !away)
+
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [moreMounted, setMoreMounted] = useState(false)
+  if (moreOpen && !moreMounted) setMoreMounted(true)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [menuMounted, setMenuMounted] = useState(false)
+  if (menuOpen && !menuMounted) setMenuMounted(true)
+  const [deleting, setDeleting] = useState(false)
+
+  const tabStop = useIsSessionTabStop(task.id, !tabStopDisabled)
+  const variants = useMemo(() => rowVariants(task.id), [task.id])
+  const pad = parentPad + NESTED_STEP
+  const canDelete = !away && !selecting
+
+  const menuItems =
+    menuMounted || moreMounted ? (
+      <>
+        <MenuWhat name={task.title} hostId={hostId} />
+        <DropdownMenuItem onClick={() => openTask(task.id)}>
+          <MenuGlyph icon={LinkSquare02Icon} />
+          {t('sidebar:row.open')}
+        </DropdownMenuItem>
+        {!away && task.archivedAt == null && (
+          <DropdownMenuItem onClick={() => archiveTask(task)}>
+            <MenuGlyph icon={Archive03Icon} />
+            {t('sidebar:row.archive')}
+          </DropdownMenuItem>
+        )}
+        {!away && (
+          <DropdownMenuItem variant="destructive" onClick={() => setDeleting(true)}>
+            <Glyph icon={Delete02Icon} size={15} />
+            {t('sidebar:row.deleteMenu')}
+          </DropdownMenuItem>
+        )}
+      </>
+    ) : null
+
+  const rowButton = (
+    <button
+      type="button"
+      className={cn('ui-as-side__item ui-as-chat-row__link select-none', away && 'text-(--faint)!')}
+      data-kettu-slot="sidebar-item"
+      data-sidebar-row=""
+      data-stopped-workflow-row=""
+      data-task-id={task.id}
+      data-row-stop={tabStopDisabled ? undefined : task.id}
+      tabIndex={tabStop ? 0 : -1}
+      aria-current={currentTask ? 'page' : undefined}
+      aria-expanded={hasSteps && !selecting ? expanded : undefined}
+      onClick={() => {
+        if (hasSteps) setExpanded(!expanded)
+        else openTask(task.id)
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          event.preventDefault()
+          setMoreOpen(true)
+          return
+        }
+        if (!hasSteps || selecting) return
+        if (event.key === 'ArrowRight' && !expanded) {
+          event.preventDefault()
+          setExpanded(true)
+        } else if (event.key === 'ArrowLeft' && expanded) {
+          event.preventDefault()
+          setExpanded(false)
+        }
+      }}
+      style={{ paddingLeft: pad }}
+    >
+      <RowBody>
+        <span className="ui-as-chat-row__logo relative text-(--faint)">
+          <TaskRing task={task} size={14} />
+        </span>
+        <span className="ui-as-side__text text-(--muted)">{t('row.stoppedWorkflow')}</span>
+        <RowEnd empty={false}>
+          {hasSteps && (
+            <span
+              aria-label={expanded ? t('row.collapse') : t('row.expand')}
+              className="kettu-row-fold-toggle inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-[calc(11.5px*var(--ui-scale))] font-normal text-(--faint) tabular-nums"
+            >
+              <span>{steps.length}</span>
+              <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={11} />
+            </span>
+          )}
+          <span className="text-[calc(12px*var(--ui-scale))] font-normal whitespace-nowrap text-(--faint)">
+            {t('ended.cancelled')}
+          </span>
+        </RowEnd>
+      </RowBody>
+    </button>
+  )
+
+  return (
+    <motion.li
+      className="relative flex flex-col"
+      variants={variants}
+      initial={false}
+      animate="shown"
+      exit="exit"
+    >
+      <div
+        data-kettu-slot="session-row"
+        className="ui-as-chat-row"
+        data-indent={indent || undefined}
+        data-menu={menuOpen || moreOpen || undefined}
+        data-has-tools={selecting ? undefined : canDelete ? '2' : '1'}
+      >
+        <ContextMenu
+          open={menuOpen}
+          onOpenChange={(open) => {
+            if (open) setCardOpen(false)
+            setMenuOpen(open)
+          }}
+          onOpenChangeComplete={(open) => {
+            if (!open) setMenuMounted(false)
+          }}
+        >
+          <HoverCard
+            open={cardOpen}
+            onOpenChange={(open) => setCardOpen(open && !menuOpen && !moreOpen)}
+            onOpenChangeComplete={(open) => {
+              if (!open) setCardMounted(false)
+            }}
+          >
+            <HoverCardTrigger
+              delay={600}
+              closeDelay={0}
+              render={<ContextMenuTrigger render={rowButton} />}
+            />
+            {cardMounted && (
+              <HoverCardContent
+                side="right"
+                align="start"
+                sideOffset={10}
+                alignOffset={-4}
+                className="pointer-events-none w-[calc(272px*var(--ui-scale))] px-3.5 py-3"
+              >
+                <TaskCard task={task} view={view} />
+              </HoverCardContent>
+            )}
+          </HoverCard>
+          {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
+        </ContextMenu>
+        {!selecting && (
+          <span className="ui-as-chat-row__tools">
+            <DropdownMenu
+              open={moreOpen}
+              onOpenChange={(open) => {
+                if (open) setCardOpen(false)
+                setMoreOpen(open)
+              }}
+              onOpenChangeComplete={(open) => {
+                if (!open) setMoreMounted(false)
+              }}
+            >
+              <RowToolTooltip label={t('sidebar:row.more')}>
+                <DropdownMenuTrigger
+                  render={
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={t('sidebar:row.moreFor', { title: task.title })}
+                      className="ui-as-chat-row__tool"
+                    />
+                  }
+                >
+                  <Glyph icon={MoreHorizontalIcon} size={15} />
+                </DropdownMenuTrigger>
+              </RowToolTooltip>
+              {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
+            </DropdownMenu>
+            {canDelete && (
+              <RowToolTooltip label={t('sidebar:row.delete')}>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={t('sidebar:row.delete')}
+                  onClick={() => {
+                    setCardOpen(false)
+                    setDeleting(true)
+                  }}
+                  className="ui-as-chat-row__tool"
+                >
+                  <Glyph icon={Delete02Icon} size={14} />
+                </button>
+              </RowToolTooltip>
+            )}
+          </span>
+        )}
+      </div>
+      {hasSteps && (
+        <SidebarFold open={expanded}>
+          <ul className="flex flex-col">
+            <AnimatePresence initial={false}>
+              {steps.map((step, i) => (
+                <StepRowItem
+                  key={step.id}
+                  task={task}
+                  view={view}
+                  row={step}
+                  summary={
+                    step.sessionId ? sessions[sessionIds.indexOf(step.sessionId)] : undefined
+                  }
+                  tabStopDisabled={tabStopDisabled}
+                  base={pad}
+                  indent={indent}
+                  last={i === steps.length - 1}
+                  away={away}
+                />
+              ))}
+            </AnimatePresence>
+          </ul>
+        </SidebarFold>
+      )}
+      <TreeLine last={last} left={parentPad + TREE_LINE_OFFSET} />
+      <PartBoundary>
+        <DeleteTasksDialog
+          tasks={[task]}
+          open={deleting}
+          onOpenChange={setDeleting}
+          onDeleted={() => {
+            const view = useViewStore.getState()
+            const viewingOwnStep =
+              !view.settings.open &&
+              view.main.kind === 'session' &&
+              (useSessionsStore.getState().byId[view.main.sessionId]?.task?.taskId === task.id ||
+                allTaskStepSessionIds(task).includes(view.main.sessionId))
+            if (currentTask || viewingOwnStep) navigateToWorkflowOrigin(task)
+          }}
+        />
+      </PartBoundary>
     </motion.li>
   )
 })

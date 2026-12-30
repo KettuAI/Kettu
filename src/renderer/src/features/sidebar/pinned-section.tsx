@@ -470,6 +470,7 @@ export const PinnedSectionBody = memo(function PinnedSectionBody({
                   <SessionRow
                     key={row.id}
                     node={row.node}
+                    stoppedTasks={row.stoppedTasks}
                     sortGroupKey={
                       canSortSess && !hasStatusFilters && model.rows.length > 1
                         ? PINNED_GROUP

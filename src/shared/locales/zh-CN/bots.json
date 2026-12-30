@@ -1820,7 +1820,7 @@
     "startedAt": "开始于 {{time}}",
     "workflow": "工作流",
     "openTask": "打开需求",
-    "stop": "停止",
+    "stop": "停止工作流",
     "stepWaits": "还没开始"
   },
   "record": {

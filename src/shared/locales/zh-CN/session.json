@@ -2867,10 +2867,21 @@
       "showDetails": "Kettu 的回复",
       "hideDetails": "收起"
     },
+    "origin": {
+      "title": "工作流",
+      "stoppedTitle": "工作流已停止",
+      "running": "正在做第 {{at}} 步，共 {{total}} 步：{{step}}",
+      "held": "第 {{at}} 步「{{step}}」已停下",
+      "stoppedDone": "做完了{{steps}}",
+      "stoppedDoneChanges_other": "做完了{{steps}}，改了 {{count}} 个文件，还没提交",
+      "stoppedChanges_other": "改了 {{count}} 个文件，还没提交",
+      "openStep": "打开这一步",
+      "viewChanges": "看改动"
+    },
     "delivery": {
       "done_other": "需求完成 · {{count}} 步 · {{time}}",
       "dropped_other": "需求结束：不值得做 · {{count}} 步 · {{time}}",
-      "cancelled_other": "需求已取消 · {{count}} 步 · {{time}}",
+      "cancelled_other": "工作流已停止 · {{count}} 步 · {{time}}",
       "openTask": "打开需求",
       "written": "这个工作流是 {{agent}} 为这次需求写的，已经跑通：",
       "save": "存为我的工作流",

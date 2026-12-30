@@ -1898,7 +1898,7 @@
     "startedAt": "Started at {{time}}",
     "workflow": "Workflow",
     "openTask": "Open task",
-    "stop": "Stop",
+    "stop": "Stop workflow",
     "stepWaits": "Not started yet"
   },
   "record": {

@@ -83,7 +83,7 @@ import {
   useModelText,
   whoPicksText,
 } from './model'
-import { NeedCards, StepNeedCards } from './needs'
+import { NeedCards, StepNeedCards, StopWorkflowButton } from './needs'
 import { PinEditor } from './pin-editor'
 import { StepTitleDisplay } from './step-title'
 import { useStepTitleParts } from './use-step-title'
@@ -438,7 +438,8 @@ function CollabCompleteBar({
           {error}
         </p>
       )}
-      <div className="flex flex-wrap justify-end gap-1.5">
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
+        <StopWorkflowButton view={view} disabled={busy} className="mr-auto" />
         {multiOutcome ? (
           step.outcomes.map((outcome, idx) => (
             <Button
