@@ -22,7 +22,7 @@ import { readJson, writeJson } from '@renderer/lib/storage'
 import { cachedHostScopeOf, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { openMarketplace, setMarketplaceTab, useViewStore } from '@renderer/stores/view'
-import { currentMarketplaceComputerId } from './marketplace-computer'
+import { currentMarketplaceComputerId, selectMarketplaceComputer } from './marketplace-computer'
 
 const MODE_KEY = 'kettu.marketplace.inbox.mode'
 const SNOOZED_KEY = 'kettu.marketplace.inbox.snoozed'
@@ -406,6 +406,35 @@ export function openMarketInbox(): void {
     setMarketplaceTab('installed')
   }
   useMarketInboxStore.setState({ open: true, source: 'toast' })
+}
+
+/**
+ * Opens this computer's Marketplace › Installed view with the Todo/Updates panel expanded.
+ * Used when clicking the sidebar Marketplace entry while it carries a local attention/update
+ * signal so the user always lands on the exact host and list responsible for that indicator.
+ */
+export function openLocalMarketplaceInbox(): void {
+  const main = useViewStore.getState().main
+  const pinned = main.kind === 'marketplace' ? main.hostId : undefined
+  const activeComputer = currentMarketplaceComputerId(pinned)
+  for (const hostId of new Set([null, pinned ?? null, activeComputer])) {
+    const scope = hostId === null ? LOCAL_SCOPE : cachedHostScopeOf(hostId)
+    if (scope?.useMarketplaceStore.getState().query) {
+      scope.useMarketplaceStore.setState({ query: '' })
+    }
+  }
+  if (activeComputer !== null) {
+    selectMarketplaceComputer(null)
+  }
+  if (
+    main.kind !== 'marketplace' ||
+    main.item !== null ||
+    main.tab !== 'installed' ||
+    main.hostId
+  ) {
+    openMarketplace({ tab: 'installed', hostId: null })
+  }
+  useMarketInboxStore.setState({ open: true, source: 'rail' })
 }
 
 /** Closes the Needs you inbox panel and clears transient highlight markers. */

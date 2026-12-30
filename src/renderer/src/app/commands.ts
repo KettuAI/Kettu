@@ -482,9 +482,9 @@ export function useAppCommands(): void {
           void openReport(
             command.span
               ? {
-                  origin: 'recording',
+                  origin: command.perf ? 'perf' : 'recording',
                   range: { kind: 'span', ...command.span },
-                  extras: ['verbose'],
+                  extras: command.perf ? [] : ['verbose'],
                 }
               : {},
           )

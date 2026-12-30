@@ -13,6 +13,38 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const OUT_DIR = join(ROOT, 'assets', 'sponsors')
 const PROVIDER_ASSETS = join(ROOT, 'src', 'renderer', 'src', 'assets', 'providers')
 
+/** @param {string} raw @param {string} placementAttrs */
+function rewriteEmbeddedSvgTag(raw, placementAttrs) {
+  if (!raw.startsWith('<svg')) {
+    throw new Error('Expected embedded SVG asset to start with <svg')
+  }
+  return raw.replace(/^<svg\b([^>]*)>/, (_match, rawAttrs) => {
+    const preserved = rawAttrs
+      .replace(/\s+(?:xmlns|x|y|width|height)=(?:"[^"]*"|'[^']*')/g, '')
+      .trim()
+    return `<svg ${placementAttrs}${preserved ? ` ${preserved}` : ''}>`
+  })
+}
+
+/** @param {string} svg @param {string} filename */
+function assertNoDuplicateTagAttributes(svg, filename) {
+  for (const tagMatch of svg.matchAll(/<([a-zA-Z][\w:-]*)(\s[^>]*?)\/?>/g)) {
+    const tagName = tagMatch[1]
+    const attrs = tagMatch[2]
+    if (!tagName || !attrs) continue
+    /** @type {Set<string>} */
+    const seen = new Set()
+    for (const attrMatch of attrs.matchAll(/\s([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"[^"]*"|'[^']*')/g)) {
+      const name = attrMatch[1]
+      if (!name) continue
+      if (seen.has(name)) {
+        throw new Error(`${filename}: duplicate attribute "${name}" on <${tagName}>`)
+      }
+      seen.add(name)
+    }
+  }
+}
+
 /** @param {string} filename @param {string} idSuffix */
 function embedProviderIcon(filename, idSuffix) {
   let raw = readFileSync(join(PROVIDER_ASSETS, filename), 'utf8').trim()
@@ -22,10 +54,7 @@ function embedProviderIcon(filename, idSuffix) {
       .replaceAll(`id="${id}"`, `id="${id}_${idSuffix}"`)
       .replaceAll(`url(#${id})`, `url(#${id}_${idSuffix})`)
   }
-  return raw.replace(
-    '<svg xmlns="http://www.w3.org/2000/svg"',
-    '  <svg x="12" y="12" width="24" height="24"',
-  )
+  return `  ${rewriteEmbeddedSvgTag(raw, 'x="12" y="12" width="24" height="24"')}`
 }
 const CARD_W = 260
 const CARD_H = 84
@@ -84,34 +113,6 @@ const SPONSORS = [
       ].join('\n'),
   },
   {
-    slug: 'infistar',
-    name: { zh: '无限星河AI', en: 'Infistar.cc' },
-    tag: { zh: '0.1 折 · 送 ¥5', en: '99% off · ¥5' },
-    line1: {
-      zh: 'Claude / GPT / Gemini 等 200+ 官方模型',
-      en: '200+ official Claude, GPT & Gemini APIs',
-    },
-    line2: {
-      zh: '官方纯血可验真 · 上千线路自动切换',
-      en: 'Verifiable · 1,000+ routes · ¥5 credit',
-    },
-    icon: (idSuffix) =>
-      [
-        '  <svg x="12" y="12" width="24" height="24" viewBox="0 0 64 64">',
-        '    <defs>',
-        `      <linearGradient id="infi_${idSuffix}" x1="0%" y1="0%" x2="100%" y2="100%">`,
-        '        <stop offset="0%" stop-color="#2e68ff"/>',
-        '        <stop offset="52%" stop-color="#5b62fb"/>',
-        '        <stop offset="100%" stop-color="#8055ff"/>',
-        '      </linearGradient>',
-        '    </defs>',
-        `    <rect width="64" height="64" rx="16" fill="url(#infi_${idSuffix})"/>`,
-        '    <circle cx="32" cy="32" r="11.1" fill="none" stroke="#ffffff" stroke-width="5.2"/>',
-        '    <path d="M22.5 26.2A19.5 6.6 0 1 0 41.5 26.2" transform="rotate(-26 32 32)" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round"/>',
-        '  </svg>',
-      ].join('\n'),
-  },
-  {
     slug: 'hrouter',
     name: { zh: 'HRouter', en: 'HRouter' },
     tag: { zh: '零月费 · 可开票', en: 'PAYG · Invoice' },
@@ -161,6 +162,20 @@ const SPONSORS = [
         '    </g>',
         '  </svg>',
       ].join('\n'),
+  },
+  {
+    slug: 'lcayun',
+    name: { zh: '莱卡云', en: 'LCAYUN' },
+    tag: { zh: '就近部署', en: 'Deploy Nearby' },
+    line1: {
+      zh: '国内及境外多地区云服务器',
+      en: 'Mainland China & overseas cloud servers',
+    },
+    line2: {
+      zh: 'BGP 多线、CN2 优化线路可选',
+      en: 'Multi-carrier BGP & CN2 routing options',
+    },
+    icon: (idSuffix) => embedProviderIcon('lcayun.svg', idSuffix),
   },
   {
     slug: 'apophiscode',
@@ -240,6 +255,34 @@ const SPONSORS = [
       en: '4K Infinite Canvas · AI membership top-ups',
     },
     icon: (idSuffix) => embedProviderIcon('nexa.svg', idSuffix),
+  },
+  {
+    slug: 'infistar',
+    name: { zh: '无限星河AI', en: 'Infistar.cc' },
+    tag: { zh: '0.1 折 · 送 ¥5', en: '99% off · ¥5' },
+    line1: {
+      zh: 'Claude / GPT / Gemini 等 200+ 官方模型',
+      en: '200+ official Claude, GPT & Gemini APIs',
+    },
+    line2: {
+      zh: '官方纯血可验真 · 上千线路自动切换',
+      en: 'Verifiable · 1,000+ routes · ¥5 credit',
+    },
+    icon: (idSuffix) =>
+      [
+        '  <svg x="12" y="12" width="24" height="24" viewBox="0 0 64 64">',
+        '    <defs>',
+        `      <linearGradient id="infi_${idSuffix}" x1="0%" y1="0%" x2="100%" y2="100%">`,
+        '        <stop offset="0%" stop-color="#2e68ff"/>',
+        '        <stop offset="52%" stop-color="#5b62fb"/>',
+        '        <stop offset="100%" stop-color="#8055ff"/>',
+        '      </linearGradient>',
+        '    </defs>',
+        `    <rect width="64" height="64" rx="16" fill="url(#infi_${idSuffix})"/>`,
+        '    <circle cx="32" cy="32" r="11.1" fill="none" stroke="#ffffff" stroke-width="5.2"/>',
+        '    <path d="M22.5 26.2A19.5 6.6 0 1 0 41.5 26.2" transform="rotate(-26 32 32)" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round"/>',
+        '  </svg>',
+      ].join('\n'),
   },
 ]
 
@@ -386,7 +429,7 @@ function renderStripSvg(sponsor, locale, narrow) {
     `      <rect width="${w}" height="${h}" fill="#04161d"/>`,
     `      <image x="${w - skyW}" width="${skyW}" height="${h}" href="data:image/webp;base64,${SKY}"/>`,
     '    </g>',
-    `    ${lockup.replace('<svg ', `<svg x="${lockupX}" y="${lockupY}" width="${lockupW}" height="${lockupH}" `)}`,
+    `    ${rewriteEmbeddedSvgTag(lockup, `x="${lockupX}" y="${lockupY}" width="${lockupW}" height="${lockupH}"`)}`,
     ...(narrow
       ? []
       : [`    <rect x="${textX - 21}" y="16" width="1" height="36" fill="#ffffff" opacity=".2"/>`]),
@@ -417,12 +460,18 @@ const LOCALES = ['zh', 'en']
 /** @type {readonly Theme[]} */
 const THEMES = ['light', 'dark']
 
+/** @param {string} filename @param {string} svg */
+function writeValidatedSvg(filename, svg) {
+  assertNoDuplicateTagAttributes(svg, filename)
+  writeFileSync(join(OUT_DIR, filename), svg, 'utf8')
+}
+
 let count = 0
 for (const sponsor of SPONSORS) {
   for (const locale of LOCALES) {
     for (const theme of THEMES) {
       const filename = `${sponsor.slug}-card-${locale}-${theme}.svg`
-      writeFileSync(join(OUT_DIR, filename), renderCardSvg(sponsor, locale, theme), 'utf8')
+      writeValidatedSvg(filename, renderCardSvg(sponsor, locale, theme))
       count += 1
     }
   }
@@ -431,7 +480,7 @@ for (const sponsor of STRIPS) {
   for (const locale of LOCALES) {
     for (const narrow of [false, true]) {
       const filename = `${sponsor.slug}-strip-${locale}${narrow ? '-narrow' : ''}.svg`
-      writeFileSync(join(OUT_DIR, filename), renderStripSvg(sponsor, locale, narrow), 'utf8')
+      writeValidatedSvg(filename, renderStripSvg(sponsor, locale, narrow))
       count += 1
     }
   }

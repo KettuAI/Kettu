@@ -1895,6 +1895,7 @@
     "roleClearedTitle": "{{agent}} 退出角色「{{role}}」",
     "roleClearedCarried_other": "{{agent}} 退出角色「{{role}}」· 带上前面 {{count}} 轮",
     "omitted_other": "带过去的内容。还有 {{count}} 轮没带，它能用读历史的工具取回。",
+    "omittedShort_other": "省掉了 {{count}} 轮",
     "whole": "带过去的内容。",
     "summarize": "已要求它先总结前面的对话再接着做",
     "atLimit": {
@@ -2362,7 +2363,8 @@
     "ended": {
       "cancelled": "用户已取消提问",
       "interrupted": "提问已中断：智能体或服务在回答前停止或重启",
-      "replaced": "提问已被新消息取代"
+      "replaced": "提问已被新消息取代",
+      "unavailable": "此回合不弹出提问卡片"
     },
     "secretHint": "输入时隐藏，也不留在对话里",
     "hint": {
@@ -3089,18 +3091,35 @@
       "read": "只看不改",
       "readNote": "能读文件、搜索、跑只读命令",
       "cannotHold": "{{agent}} 不能限制成只看不改",
+      "ask": "改动前先问",
+      "askNote": "动文件或跑命令前会先问你",
+      "cannotAskNote": "用工具前不会先问你",
       "follow": "跟随主对话",
       "followNote": "现在：{{mode}}"
     },
     "placeholder": {
       "first": "问点什么",
       "more": "接着问",
-      "running": "排队一条 · Esc 收起"
+      "running": "排队一条 · Esc 收起",
+      "runningPanel": "排队一条"
     },
     "model": {
       "label": "模型：{{model}}",
-      "same": "模型跟主对话一样，才用得上它的缓存。",
-      "keepToChange": "转为独立会话再换模型"
+      "mainUsing": "主对话在用",
+      "tooLong": "放不下这段对话",
+      "revert": "换回",
+      "costLead": "用不上缓存，这一问重读",
+      "costAmount": "约 {{tokens}} token",
+      "costTail": "，只这一次",
+      "costUnknown": "用不上缓存，这一问重读整段对话，只这一次",
+      "costTip": "换成 {{model}} 以后，这一问按它的价钱把对话重读一遍，追问就读得到缓存了。换回 {{back}} 就不用重读。",
+      "costTipNoBack": "换成 {{model}} 以后，这一问按它的价钱把对话重读一遍，追问就读得到缓存了。",
+      "takeover": "由 {{agent}} 接手，用它的额度重读一遍",
+      "takeoverTip": "主对话和这段侧聊会以文字带给 {{agent}}，它从头读一遍，用的是它自己的额度。",
+      "roleChange": "从下一问起切换为角色「{{role}}」",
+      "roleClear": "从下一问起退出角色「{{role}}」",
+      "cannotHoldAsk": "它不能限制成只看不改，动文件前会先问你",
+      "cannotHoldNoAsk": "它不能限制成只看不改，用工具前也不会问你"
     },
     "read": "已读到主对话 {{time}}",
     "readOn_other": "主对话多了 {{count}} 轮，已读到 {{time}}",
@@ -3109,7 +3128,26 @@
     "heldBack": "只看不改",
     "held": "这段侧聊只看不改",
     "allow": "允许修改",
-    "allowed": "现在可以改了，再说一次就行。"
+    "allowed": "现在可以改了，再说一次就行。",
+    "addFloat": "再开一个侧聊",
+    "maxFloats": "最多同时开 4 个浮窗",
+    "maxFloatsToast": "最多同时开 4 个浮窗，先收起一个",
+    "dockToPanel": "移到侧边面板",
+    "popToFloat": "变成浮窗",
+    "dropToDock": "松手，变成标签",
+    "notAsked": "还没问过",
+    "homeFloat": "浮窗",
+    "homePanel": "侧边面板",
+    "openInLabel": "新侧聊打开在",
+    "openGroup": "打开着",
+    "earlierGroup": "之前的",
+    "openAsFloat": "开成浮窗",
+    "openInPanel": "放到侧边面板",
+    "openAsNewFloat": "开成新浮窗",
+    "addToCurrent": "接到「{{name}}」",
+    "chooseSidePlace": "选择侧聊打开位置",
+    "tidy": "排整齐",
+    "hideAll": "全部收起"
   },
   "sideChat": {
     "step": {

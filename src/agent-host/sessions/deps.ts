@@ -748,6 +748,8 @@ export interface SessionManagerDeps {
   botMainHasActiveWork?(sessionId: string): boolean
   /** Whether `sessionId` is currently answering a cross-Bot or `@handle` hand-off turn. */
   botMainServingHandoff?(sessionId: string): boolean
+  /** Whether `sessionId` is a Bot chat bound to an external channel (group or direct DM). */
+  botMainChannelChat?(sessionId: string): boolean
   /**
    * Local `bot_work` session IDs whose work belonged to `sessionId` (or was handed off from it)
    * and has settled/reported back, so user continuation can resolve residual auto inbox cards.

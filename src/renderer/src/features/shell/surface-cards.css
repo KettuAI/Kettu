@@ -1,19 +1,15 @@
-/* The side panel with no tab: a card for each kind most sessions use, then the rest as rows. */
+/* The blank tab of the side panel: up to eight cards in a fixed two-column grid, then the rest
+   as rows and recently closed side chats below. */
 .ksc {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
-  padding: 24px 20px;
+  padding: calc(20px * var(--ui-scale)) 20px 14px;
   container-type: inline-size;
   font-size: var(--ui-size);
   color: var(--shell-row);
-}
-/* The cards start at one height whatever is listed under them. A low pane takes this room first. */
-.ksc::before {
-  flex: 0 1 calc(96px * var(--ui-scale));
-  content: '';
 }
 .ksc-list {
   flex: none;
@@ -29,7 +25,7 @@
 .ksc-rows {
   position: relative;
   isolation: isolate;
-  margin-top: 12px;
+  margin-top: 8px;
   --glide-fill-bg: var(--bg-hover);
 }
 .ksc-rows:first-child {
@@ -43,13 +39,25 @@
   font-size: var(--text-caption);
   color: var(--text-disabled);
 }
-@container (min-width: 560px) {
-  .ksc-list {
-    max-width: calc(640px * var(--ui-scale));
-  }
-  .ksc-cards {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
+.ksc-lab {
+  padding: 12px 9px 4px;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.ksc-side-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--attention-dot);
+}
+.ksc-side-note {
+  flex: none;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ksc-side-note--wait {
+  color: var(--attention);
 }
 
 .ksc-card {
@@ -72,7 +80,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: calc(36px * var(--ui-scale));
+  height: calc(34px * var(--ui-scale));
   padding: 0 11px;
   color: var(--shell-ink);
   transition: background-color var(--duration-fast) ease-out;
@@ -80,11 +88,17 @@
 .ksc-foot > svg {
   color: var(--icon-default);
 }
+.ksc-foot kbd {
+  margin-left: auto;
+  font-size: var(--text-caption);
+  color: var(--text-disabled);
+}
 .ksc-foot__name {
-  flex: 1 0 auto;
+  flex: none;
 }
 .ksc-foot__why {
   min-width: 0;
+  margin-left: auto;
   overflow: hidden;
   font-size: var(--text-small);
   color: var(--text-tertiary);
@@ -115,9 +129,11 @@
   /* Each kind's hue, which its picture is drawn in, and how much of it washes the ground. */
   --launch-terminal: var(--project-icon-slate);
   --launch-browser: var(--project-icon-blue);
+  --launch-side: var(--project-icon-pink);
   --launch-files: var(--limit-warn);
   --launch-git: var(--project-icon-purple);
   --launch-artifacts: var(--attention-dot);
+  --launch-requests: var(--project-icon-red);
   --launch-devices: var(--context-3);
   --wash: 20%;
   --hue: var(--launch-terminal);
@@ -127,7 +143,7 @@
 
   position: relative;
   display: block;
-  height: calc(96px * var(--ui-scale));
+  height: calc(86px * var(--ui-scale));
   overflow: hidden;
   background: color-mix(in srgb, var(--hue) var(--wash), var(--bg-app));
   font-family: var(--font-mono);
@@ -141,6 +157,9 @@
 .ksc-picture[data-kind='browser'] {
   --hue: var(--launch-browser);
 }
+.ksc-picture[data-kind='side'] {
+  --hue: var(--launch-side);
+}
 .ksc-picture[data-kind='files'] {
   --hue: var(--launch-files);
 }
@@ -149,6 +168,9 @@
 }
 .ksc-picture[data-kind='artifacts'] {
   --hue: var(--launch-artifacts);
+}
+.ksc-picture[data-kind='requests'] {
+  --hue: var(--launch-requests);
 }
 .ksc-picture[data-kind='devices'] {
   --hue: var(--launch-devices);
@@ -360,6 +382,83 @@
   gap: 6px;
   padding: 12px 10px;
   box-shadow: none;
+}
+
+/* Side chat illustration: main thread lines behind a small floating side-chat card. */
+.ksc-main {
+  gap: 7px;
+  padding-top: 12px;
+}
+.ksc-main > i {
+  flex: none;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--rule);
+}
+.ksc-mini {
+  position: absolute;
+  right: 22px;
+  bottom: -6px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 46%;
+  height: calc(60px * var(--ui-scale));
+  padding: 9px;
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: var(--lift);
+}
+.ksc-mini > i {
+  flex: none;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--rule);
+}
+.ksc-mini > i:first-child {
+  align-self: flex-end;
+  width: 58%;
+  height: 11px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--launch-side) 45%, var(--paper));
+}
+
+/* Requests card: session token bar and last three requests with cache hit rates. */
+.ksc-req {
+  gap: 1px;
+}
+.ksc-req > .ksc-req__bar {
+  gap: 2px;
+  height: 6px;
+  margin: 1px 0 4px;
+}
+.ksc-req__bar > i {
+  height: 6px;
+  border-radius: 2px;
+  background: var(--context-2);
+}
+.ksc-req__bar > i[data-seg='read'] {
+  background: var(--context-3);
+}
+.ksc-req__bar > i[data-seg='write'] {
+  background: var(--context-1);
+}
+.ksc-req em {
+  flex: none;
+  margin-left: auto;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+.ksc-req em[data-tone='good'] {
+  color: var(--success);
+}
+.ksc-req em[data-tone='warn'] {
+  color: var(--warning);
+}
+.ksc-req em[data-tone='bad'] {
+  color: var(--danger);
 }
 
 .ksc-devices > span {

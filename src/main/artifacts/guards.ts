@@ -108,6 +108,7 @@ export function forwardedKey(
       def.id === 'toggleSwarm' ||
       def.id === 'jumpToMessage' ||
       def.id === 'sideChat' ||
+      def.id === 'newSideChat' ||
       def.id === 'searchSessions'
     ) {
       // 这几项仅在自定义覆写或原转发规则放行时转发，避免无故拦截第三方网页默认按键。

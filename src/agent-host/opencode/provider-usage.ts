@@ -347,6 +347,7 @@ export interface UsageQuery {
   key: string
   now: number
   fetch?: typeof globalThis.fetch
+  signal?: AbortSignal
   timeoutMs?: number
   /** Extra request headers, such as the Console workspace. */
   headers?: Record<string, string>
@@ -371,7 +372,7 @@ export async function readProviderUsage(query: UsageQuery): Promise<ProviderUsag
         ...query.headers,
       },
       redirect: 'error',
-      signal: controller.signal,
+      signal: query.signal ? AbortSignal.any([query.signal, controller.signal]) : controller.signal,
     })
     if (response.status === 403 && query.forbidden === 'unsupported') {
       return unsupportedUsage(query.now)

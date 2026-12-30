@@ -10,11 +10,7 @@ import {
 import { DEFAULT_CLI_SETTINGS, type CliAgentsSettings, type CliSettings } from './cli-agents'
 import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './external-mcp'
 import { AUTOFIX_MAX_FAILURES } from './autofix'
-import {
-  AGY_AUTO_COMPACT_DEFAULT_PERCENT,
-  AGY_AUTO_COMPACT_SPEC,
-  inCompactRange,
-} from './auto-compact'
+import { AGY_AUTO_COMPACT_SPEC, inCompactRange } from './auto-compact'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleArchiveDays } from './idle-archive'
 import {
@@ -498,7 +494,7 @@ export interface SettingsFile {
   // configDir: 历史遗留的默认 Agent 自定义配置目录。
   // autoUpdate: 设为 false 时不再自动跟随 Registry 更新内置安装。
   // permissionModes: when true, inject Kettu-managed permission modes into interactive Pi sessions (off by default).
-  // autoCompactThreshold: Antigravity only — context share (%) at which Kettu sends `/compact` while idle, or false to disable (defaults to 85 when omitted).
+  // autoCompactThreshold: Antigravity only — optional context share (%) at which Kettu sends `/compact` after a turn (off by default when omitted or false).
   agents: Partial<
     Record<
       HarnessId,
@@ -1945,17 +1941,16 @@ export function piPermissionModesEnabled(
 
 /**
  * Context-window share (%) at which Kettu automatically sends `/compact` after a completed
- * Antigravity turn. Returns `null` when explicitly disabled (`false`), or the default `85` when
- * omitted.
+ * Antigravity turn. Returns `null` (off) when omitted or `false`, because Antigravity manages
+ * auto-compaction natively, or the configured whole percent (`10..100`) when opted in.
  */
 export function antigravityAutoCompactThreshold(
   settings:
     Partial<Pick<SettingsFile, 'agents'>> | Partial<Pick<HostSettings, 'agents'>> | undefined,
 ): number | null {
   const raw = settings?.agents?.antigravity?.autoCompactThreshold
-  if (raw === false) return null
   if (typeof raw === 'number' && inCompactRange(AGY_AUTO_COMPACT_SPEC, raw)) return raw
-  return AGY_AUTO_COMPACT_DEFAULT_PERCENT
+  return null
 }
 
 /** The part of the settings the terminal host receives. */

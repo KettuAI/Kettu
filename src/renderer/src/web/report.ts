@@ -4,8 +4,14 @@
 import type { KettuApi, ReportPrepareResult } from '@shared/ipc'
 import { randomId } from '@shared/random-id'
 import type { DiagnosticsStatus, RecordedSpan } from '@shared/remote/host-admin'
-import { reportSubmitResult, type ReportFileInfo, type ReportFileView } from '@shared/report'
+import {
+  rangeBounds,
+  reportSubmitResult,
+  type ReportFileInfo,
+  type ReportFileView,
+} from '@shared/report'
 import { downloadFile } from './media'
+import { webPerfLinesInRange } from './perf-buffer'
 import type { AdminCall } from './themes'
 
 const VIEW_CHARS = 2 * 1024 * 1024
@@ -44,13 +50,42 @@ export function webReports(admin: AdminCall, options?: WebReportOptions): KettuA
       const answer = await admin('host.report', { request })
       if (!answer.ok) return { ok: false, reason: answer.reason }
       const id = randomId()
+      let bytes = Uint8Array.from(atob(answer.zip), (char) => char.charCodeAt(0))
+      let files = answer.files
+      let size = answer.size
+      let loadedZip: import('jszip') | null = null
+      const { from, to } = rangeBounds(request.range, Date.now())
+      const webPerfLines = webPerfLinesInRange(from, to)
+      if (webPerfLines.length > 0) {
+        try {
+          const { default: JSZip } = await import('jszip')
+          const zip = await JSZip.loadAsync(bytes)
+          const content = `${webPerfLines.join('\n')}\n`
+          const webPath = 'logs/perf-web.log'
+          zip.file(webPath, content)
+          const updated = await zip.generateAsync({
+            type: 'uint8array',
+            compression: 'DEFLATE',
+            compressionOptions: { level: 6 },
+          })
+          bytes = new Uint8Array(updated)
+          loadedZip = zip
+          size = bytes.byteLength
+          files = [
+            ...files.filter((f) => f.path !== webPath),
+            { path: webPath, size: new TextEncoder().encode(content).byteLength, kind: 'text' },
+          ]
+        } catch {
+          // Keep the host's original bundle if local zip augmentation fails.
+        }
+      }
       kept.set(id, {
-        bytes: Uint8Array.from(atob(answer.zip), (char) => char.charCodeAt(0)),
-        files: answer.files,
-        zip: null,
+        bytes,
+        files,
+        zip: loadedZip,
         ref: answer.ref,
       })
-      return { ok: true, report: { id, files: answer.files, size: answer.size } }
+      return { ok: true, report: { id, files, size } }
     },
     adopt: async () => ({ ok: false, reason: 'failed' }),
     view: async (id, path): Promise<ReportFileView> => {

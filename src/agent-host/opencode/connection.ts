@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import type { TaskLogResult } from '@shared/agent-host'
 import { carriedEffort } from '@shared/effort'
 import type { Platform } from '@shared/platform'
-import { mentionedSkills } from '@shared/slash'
+import { isAgentBuiltinSource, mentionedSkills } from '@shared/slash'
 import type {
   ConfigOption,
   FormField,
@@ -658,6 +658,10 @@ export class OpenCodeConnection implements AgentConnection {
     return this.done
   }
 
+  get accountApi(): ServerApi | undefined {
+    return this.done || this.exiting ? undefined : this.server?.api
+  }
+
   /** Whether this server runs the session, a subagent's included. */
   has(sessionId: string): boolean {
     return this.sessions.has(sessionId)
@@ -1152,10 +1156,13 @@ export class OpenCodeConnection implements AgentConnection {
     const listed = new Map<string, SlashCommand>()
     for (const command of offer.commands) {
       if (command.name === COMPACT || listed.has(command.name)) continue
+      const isSkill = command.source === 'skill'
+      const agentBuiltin = !isSkill && isAgentBuiltinSource(command.source)
       listed.set(command.name, {
         name: command.name,
         description: command.description ?? '',
-        ...(command.source === 'skill' ? { kind: 'skill' as const } : {}),
+        ...(isSkill ? { kind: 'skill' as const } : {}),
+        ...(agentBuiltin ? { agentBuiltin: true } : {}),
       })
     }
     listed.set(COMPACT, { name: COMPACT, description: t('opencode.command.compact') })

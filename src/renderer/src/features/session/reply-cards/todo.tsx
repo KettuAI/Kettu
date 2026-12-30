@@ -63,7 +63,7 @@ export function Todo({ card }: { card: ReplyCard }) {
         })}
         {!card.done && total < 3 && (
           <li>
-            <WaitRows count={3 - total} height={48} />
+            <WaitRows count={3 - total} height={36} />
           </li>
         )}
       </ul>

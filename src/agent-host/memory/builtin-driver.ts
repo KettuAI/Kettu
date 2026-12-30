@@ -460,6 +460,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     id: string | null,
     draft: MemoryDraft,
     source: MemorySource,
+    at?: number,
   ): Promise<{ entry: MemoryEntry; existing: boolean; before: string | null; after: string }> {
     return inLayerTurn(layer, async () => {
       const { entries, existing, before } = await this.checkWrite(layer, id, draft)
@@ -481,8 +482,20 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       }
       const taken = await this.occupiedIds(layer)
       for (const other of entries) taken.add(other.id)
-      const { entry, text } = await this.createEntryFile(layer, draft, source, taken)
-      await this.writeIndex(layer, [...entries, entry])
+      // Past this range there is no such date to write.
+      const dated = at !== undefined && Math.abs(at) <= 8.64e15
+      const dates = dated ? { createdAt: at, updatedAt: at } : undefined
+      const { entry, text } = await this.createEntryFile(layer, draft, source, taken, dates)
+      try {
+        await this.writeIndex(layer, [...entries, entry])
+      } catch (error) {
+        // The save is reported as failed, so the entry must not stay listed.
+        const file = path.join(layer.dir, `${entry.id}.md`)
+        await this.unlinkEntry(file).catch((left: unknown) => {
+          this.deps.log('warn', `Could not remove ${file}: ${(left as Error).message}`)
+        })
+        throw error
+      }
       return { entry, existing: false, before: null, after: text }
     })
   }

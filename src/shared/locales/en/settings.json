@@ -1690,6 +1690,14 @@
       "recording": "Recording…",
       "stop": "Stop and report"
     },
+    "perfRecord": {
+      "name": "Record performance",
+      "description": "Samples frame rate, event loop, and switching latency locally for up to 30 minutes; no restart, no debug ports, no prompts or code, and never uploaded automatically.",
+      "keywords": "performance perf stutter lag slow freeze profile frame latency",
+      "start": "Start recording",
+      "stop": "Stop and report",
+      "includedInSteps": "Included with step recording"
+    },
     "logs": {
       "name": "Logs",
       "description": "What Kettu did, kept for 14 days, with keys masked and no conversation content.",
@@ -2063,7 +2071,7 @@
         "trigger": "Token count before {{harness}} compacts (Auto lets it decide). Project settings win; applies next session.",
         "percent": "Context share before {{harness}} compacts (Auto lets it decide). Project settings win; applies next session.",
         "reserve": "Tokens {{harness}} keeps free before compacting (Auto lets it decide). Project settings win; applies next session.",
-        "kettuThreshold": "Automatically send /compact after a turn once context reaches this share (default 85%)."
+        "kettuThreshold": "Optionally send /compact after a turn once context reaches this share (off by default; Antigravity manages compaction on its own)."
       },
       "off": "Off",
       "older": "{{host}} needs Kettu {{version}} or later to change this.",
@@ -6964,8 +6972,12 @@
         "description": "Move keyboard focus back to the message input."
       },
       "sideChat": {
-        "name": "Toggle side chat",
-        "description": "Open the side chat window, or hide it."
+        "name": "Hide or restore side chat windows",
+        "description": "Hide all floating side chats, or bring them back."
+      },
+      "newSideChat": {
+        "name": "New side chat",
+        "description": "Open a new side chat in your default placement."
       },
       "toggleTerminal": {
         "name": "Show or hide terminal",
@@ -7185,6 +7197,24 @@
       "autoClearFooterWithSize": "Migrator cache is cleared automatically when finished ({{size}})",
       "confirmMigration": "Confirm migration",
       "applyFailedTitle": "Migration failed",
+      "applyingTitle": "Migrating from {{tool}}",
+      "applyingSubtitle": "Importing selected items into Kettu. Source folders stay untouched.",
+      "cancellingSubtitle": "Stopping migration after the current item finishes…",
+      "applyingPhaseProjects": "Adding projects…",
+      "applyingPhaseSessions": "Importing sessions…",
+      "applyingPhaseBots": "Creating standalone Bots…",
+      "applyingPhaseScripts": "Saving repo init scripts…",
+      "applyingPhaseCleanup": "Finishing up…",
+      "cancellingPhase": "Stopping remaining queue…",
+      "applyCounter": "{{processed}} / {{total}}",
+      "applyingImportedLabel": "Imported",
+      "applyingSkippedLabel": "Already in Kettu",
+      "applyingFailedLabel": "Could not import",
+      "applyingFooterNote": "Items already imported are kept if you cancel",
+      "cancellingFooterNote": "Stopping after current item…",
+      "cancellingButton": "Stopping…",
+      "cancelledTitle": "Migration from {{tool}} stopped",
+      "cancelledSubtitle": "Stopped before finishing. Items already imported were kept.",
       "doneTitle": "Migration from {{tool}} complete",
       "doneSubtitle": "Selected data has been imported into Kettu.",
       "doneSubtitleCacheCleared": "Selected data imported and local migrator cache cleared.",

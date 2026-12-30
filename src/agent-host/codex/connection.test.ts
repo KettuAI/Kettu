@@ -8442,6 +8442,45 @@ describe('inter-session notifications', () => {
     })
   })
 
+  it('falls back to cached account/read when forced refreshToken hangs past accountReadTimeoutMs', async () => {
+    const server = new FakeAppServer()
+    const seenRefreshFlags: boolean[] = []
+    server.on('account/read', (params) => {
+      const refreshToken = Boolean((params as { refreshToken?: boolean } | undefined)?.refreshToken)
+      seenRefreshFlags.push(refreshToken)
+      if (refreshToken) {
+        return new Promise(() => {})
+      }
+      return {
+        account: { type: 'chatgpt', email: 'timeout@example.com', planType: 'plus' },
+        requiresOpenaiAuth: true,
+      }
+    })
+
+    const h = hooks()
+    const connection = new CodexConnection(
+      server.transport,
+      h.value,
+      {
+        spec: SPEC,
+        env: { HOME: '/home' },
+        platform: 'darwin',
+      },
+      { accountReadTimeoutMs: 40 },
+    )
+    await connection.initialize('1.2.3')
+    await connection.readAuthStatus()
+    expect(seenRefreshFlags).toEqual([false])
+
+    await connection.readAuthStatus({ force: true })
+    expect(seenRefreshFlags).toEqual([false, true, false])
+    expect(h.accounts.at(-1)).toEqual({
+      kind: 'account',
+      label: 'ChatGPT Plus',
+      email: 'timeout@example.com',
+    })
+  })
+
   it('syncs updated planType from rateLimits reads and notifications without regressing on stale JWT', async () => {
     const server = new FakeAppServer()
     const refreshFlags: boolean[] = []

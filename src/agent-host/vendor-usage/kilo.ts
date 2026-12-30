@@ -60,7 +60,14 @@ async function freePort(): Promise<number> {
 }
 
 /** A final answer, unlike a failed connection while the server is still starting. */
-class ProfileRefused extends Error {}
+export class KiloProfileRefused extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+  }
+}
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   if (ms <= 0 || signal.aborted) return Promise.resolve()
@@ -150,11 +157,20 @@ export async function readKiloProfile(
           signal: AbortSignal.any([stop.signal, AbortSignal.timeout(Math.min(1000, remaining))]),
         })
         if (!response.ok) {
-          throw new ProfileRefused(t('usageRead.kilo.refused', { status: response.status }))
+          throw new KiloProfileRefused(
+            t('usageRead.kilo.refused', { status: response.status }),
+            response.status,
+          )
         }
-        return parseKiloProfile(await response.json())
+        let body: unknown
+        try {
+          body = await response.json()
+        } catch {
+          return null
+        }
+        return parseKiloProfile(body)
       } catch (error) {
-        if (error instanceof ProfileRefused) throw error
+        if (error instanceof KiloProfileRefused) throw error
         checkServer()
         await sleep(Math.min(200, deadline - Date.now()), stop.signal)
       }

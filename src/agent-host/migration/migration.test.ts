@@ -19,6 +19,7 @@ import { botExportZip } from '../bots/export'
 import { HostError } from '../errors'
 import { BuiltinMarkdownDriver } from '../memory/builtin-driver'
 import { MEMORY_INDEX_NOTE } from '../memory/entry-file'
+import { MemoryService } from '../memory/service'
 import { tempFolder } from '../testing/temp'
 import { detectExternalWorkbenches } from './detect'
 import {
@@ -1539,6 +1540,178 @@ describe('memories of a Bot export (#8872)', () => {
   })
 })
 
+describe('a Bot memory too long for one entry (#12959)', () => {
+  const note = 'One line per fact, newest first. Longer notes go in memory/<topic>.md.'
+  const facts = (count: number) =>
+    Array.from({ length: count }, (_, i) => `- Made-up fact ${i}: ${'x'.repeat(80)}`).join('\n')
+  const scope = { layer: 'bot' as const, botId: 'bot-1' }
+
+  /** Imports these files of a Bot into the real store, under a clock that stands still. */
+  async function importMemories(
+    files: Record<string, string>,
+    { held = 0, refuse = 0, noIndex = false } = {},
+  ) {
+    const folder = await botFolder(await realpath(await makeTempDir()), 'long', {})
+    await mkdir(path.join(folder, 'memory'))
+    for (const [name, text] of Object.entries(files)) {
+      await writeFile(path.join(folder, name), text)
+    }
+    const now = () => 1_800_000_000_000
+    const memory = new MemoryService({
+      root: path.join(folder, 'store'),
+      log: () => {},
+      projects: () => [],
+      claudeAgents: () => [],
+      now,
+    })
+    const layer = path.join(folder, 'store', 'bots', 'bot-1')
+    await mkdir(layer, { recursive: true })
+    for (let i = 0; i < held; i++) await writeFile(path.join(layer, `held-${i}.md`), 'Held.')
+    // A folder where the index goes, so that writing the index fails after the entry's file.
+    if (noIndex) await mkdir(path.join(layer, 'MEMORY.md'))
+    let tried = 0
+    const { service } = testService(folder, {
+      now,
+      saveBotMemory: async (at, id, draft, source, time) => {
+        if (++tried === refuse) throw new Error('disk trouble')
+        return memory.save(at, id, draft, source, time)
+      },
+    })
+    const { plan } = await service.inspectOffline({ scanId: 'long', targetPath: folder })
+    const receipt = await service.apply({ plan, options: BOTS_ONLY })
+    const all = await memory.list(scope)
+    const entries = all.filter((entry) => !entry.title.startsWith('Held '))
+    return { receipt, entries, tried, bodies: entries.map((entry) => entry.body) }
+  }
+
+  it('lists every part in order, under titles of their own', async () => {
+    const heading = `# ${'A made-up heading that runs long. '.repeat(3)}`
+    const main = `${heading}\n${facts(900)}`
+    const copy = `${heading}\n${facts(100)}`
+    const { receipt, entries, bodies } = await importMemories({
+      'MEMORY.md': main,
+      'memory/copy.md': copy,
+    })
+    expect(entries.length).toBeGreaterThanOrEqual(12)
+    expect(bodies.join('\n')).toBe(`${main}\n${copy}`)
+    expect(entries.map((entry) => Number(/\((\d+)\)$/.exec(entry.title)?.[1]))).toEqual(
+      entries.map((_, i) => i + 1),
+    )
+    expect(Math.max(...entries.map((entry) => entry.title.length))).toBeLessThanOrEqual(80)
+    expect(receipt.botMemoriesImported).toBe(entries.length)
+    expect(receipt.warnings).toEqual([])
+  })
+
+  it("describes an Orca MEMORY.md by its first fact, not by Orca's instruction line", async () => {
+    const { entries } = await importMemories({
+      'MEMORY.md': `# Memory\n${note}\n- First fact.\n- Second fact.`,
+    })
+    expect(entries.map(({ title, description }) => [title, description])).toEqual([
+      ['Memory', '- First fact.'],
+    ])
+  })
+
+  it('splits past 8,000 characters, also a single line', async () => {
+    const whole = await importMemories({ 'MEMORY.md': 'y'.repeat(8_000) })
+    expect(whole.entries.map((entry) => entry.title)).toEqual(['MEMORY'])
+    const split = await importMemories({ 'MEMORY.md': 'y'.repeat(8_001) })
+    expect(split.bodies).toEqual(['y'.repeat(8_000), 'y'])
+  })
+
+  it('makes no part of only a heading, or of only white space', async () => {
+    const long = await importMemories({
+      'MEMORY.md': `# Memory\n${note}\n- ${'z'.repeat(9_000)}`,
+    })
+    expect(long.bodies).toHaveLength(2)
+    expect(long.bodies[0]).toContain('- zzz')
+    const gap = await importMemories({ 'MEMORY.md': `Before.${'\n'.repeat(20_000)}After.` })
+    expect(gap.bodies).toEqual(['Before.', 'After.'])
+    expect(gap.entries.map((entry) => entry.title)).toEqual(['MEMORY (1)', 'MEMORY (2)'])
+    const bare = await importMemories({ 'MEMORY.md': `# A\n${'\n'.repeat(8_000)}# B` })
+    expect(bare.receipt.warnings).toEqual([])
+    expect(bare.bodies).toEqual(['# A\u2026'])
+  })
+
+  it('takes no line break into a part, also a Windows one', async () => {
+    const lines = ['a'.repeat(8_000), 'b'.repeat(8_000)]
+    for (const newline of ['\n', '\r\n', '\n\n']) {
+      const { bodies } = await importMemories({ 'MEMORY.md': lines.join(newline) })
+      expect(bodies).toEqual(lines)
+    }
+  })
+
+  it('drops a heading with nothing under it at a split', async () => {
+    const fact = `- ${'z'.repeat(7_998)}`
+    const { bodies } = await importMemories({ 'MEMORY.md': `${fact}\n## Empty section` })
+    expect(bodies).toEqual([fact])
+  })
+
+  it('keeps what only looks like a heading after a split within a line', async () => {
+    const parts = ['a'.repeat(8_000), '# Keep this fact.']
+    const { bodies } = await importMemories({ 'MEMORY.md': parts.join('') })
+    expect(bodies).toEqual(parts)
+  })
+
+  it('describes a later part by its first fact, not by a heading', async () => {
+    const text = `${'y'.repeat(7_990)}\n## Made-up section\n- Later fact.\n- Another.`
+    const { entries } = await importMemories({ 'MEMORY.md': text })
+    expect(entries[1]?.description).toBe('- Later fact.')
+  })
+
+  it('falls back to the file name under a heading of only control characters', async () => {
+    const { entries } = await importMemories({ 'memory/notes.md': '# \u0001\nA fact.' })
+    expect(entries.map((entry) => entry.title)).toEqual(['notes'])
+    const bare = await importMemories({ 'memory/notes.md': '\u0001\nA fact.' })
+    expect(bare.entries.map((entry) => entry.description)).toEqual(['A fact.'])
+  })
+
+  it("leaves a long file with Kettu's header as one entry", async () => {
+    const header = '---\ntitle: Kept\ndescription: As it was\nagent: null\nsession: null\n---\n'
+    const { entries } = await importMemories({ 'memory/kept.md': header + facts(100) })
+    expect(entries.map(({ title, description }) => [title, description])).toEqual([
+      ['Kept', 'As it was'],
+    ])
+  })
+
+  it('takes no part of a file whose secret lies across a split', async () => {
+    const text = `${'y'.repeat(7_980)} ${FAKE_GITHUB_TOKEN} ${'y'.repeat(500)}`
+    const { receipt, entries } = await importMemories({ 'MEMORY.md': text })
+    expect(entries).toEqual([])
+    expect(receipt.skippedItems.map((item) => item.category)).toEqual(['secret-memory'])
+  })
+
+  it('keeps the leading parts of a full memory, stops there and says what is missing', async () => {
+    const text = facts(900)
+    const files = { 'MEMORY.md': text, 'memory/after.md': 'A later note.' }
+    const total = (await importMemories(files)).entries.length
+    const { receipt, bodies, tried } = await importMemories(files, { held: 295 })
+    expect(bodies).toHaveLength(5)
+    expect(text.startsWith(bodies.join('\n'))).toBe(true)
+    expect(tried).toBe(6)
+    expect(receipt.warnings.map((warning) => warning.code)).toEqual(['bot_memory_full'])
+    expect(receipt.warnings[0]?.message).toContain(`${total - 5} entries`)
+    expect(receipt.warnings[0]?.message).toContain('MEMORY (6)')
+  })
+
+  it('leaves nothing behind of a part whose index could not be written', async () => {
+    const { receipt, entries } = await importMemories(
+      { 'MEMORY.md': facts(300) },
+      { noIndex: true },
+    )
+    expect(entries).toEqual([])
+    expect(receipt.botMemoriesImported).toBe(0)
+    expect(new Set(receipt.warnings.map((warning) => warning.code))).toEqual(
+      new Set(['bot_memory_skipped']),
+    )
+  })
+
+  it('names the part that could not be saved, and goes on', async () => {
+    const { receipt, entries } = await importMemories({ 'MEMORY.md': facts(300) }, { refuse: 2 })
+    expect(entries.map((entry) => entry.title)).toEqual(['MEMORY (1)', 'MEMORY (3)', 'MEMORY (4)'])
+    expect(receipt.warnings.map((warning) => warning.message)).toEqual(['MEMORY (2): disk trouble'])
+  })
+})
+
 describe('what a migration could not import (#8873)', () => {
   it('counts and names every project and session left out, with the reason', async () => {
     const dir = await realpath(await makeTempDir())
@@ -2222,5 +2395,144 @@ describe('offline Bot preview contract limits (#11969)', () => {
     expect(receipt.errors).toEqual([])
     expect(addedPaths).toEqual(['D:\\'])
     expect(importedSessions).toEqual([{ projectPath: 'D:\\', overrideCwd: 'D:\\' }])
+  })
+
+  it('emits throttled apply progress events and supports cancelling the remaining queue (#13927)', async () => {
+    const dir = await makeTempDir()
+    const repoDir = path.join(dir, 'repo')
+    await mkdir(repoDir, { recursive: true })
+
+    const events: MigrationProgressEvent[] = []
+    let nowMs = 1_000
+    let imported = 0
+    let clearCacheCalled = false
+    let serviceRef: MigrationService | null = null
+
+    const { service } = testService(dir, {
+      now: () => nowMs,
+      onProgress: (event) => events.push(event),
+      runner: {
+        clearCache: async () => {
+          clearCacheCalled = true
+          return true
+        },
+        cancelScan: () => false,
+        dispose: () => {},
+        getCacheStatus: async () => ({
+          cached: true,
+          version: '0.1.1',
+          sizeBytes: 1000,
+          sha256: 'a'.repeat(64),
+          verified: true,
+          updatedAt: null,
+        }),
+        canMigrate: () => true,
+      } as unknown as MigratorRunner,
+      importSession: async (params) => {
+        nowMs += 200
+        imported += 1
+        if (imported === 2) {
+          expect(serviceRef?.cancelApply('apply-cancel-1')).toEqual({ cancelled: true })
+        }
+        return {
+          id: `sess-${imported}`,
+          agentId: params.agentId,
+          projectPath: params.projectPath ?? repoDir,
+        } as unknown as SessionSummary
+      },
+    })
+    serviceRef = service
+
+    const makePlan = (count: number): MigrationPlanV1 => ({
+      schemaVersion: 1,
+      migratorVersion: '0.1.1',
+      generatedAt: '2026-12-29T00:00:00.000Z',
+      sources: [
+        {
+          source: 't3',
+          label: 'T3 Code',
+          detected: true,
+          inspectedPaths: [dir],
+          foundPaths: [dir],
+        },
+      ],
+      projects: [],
+      sessions: Array.from({ length: count }, (_, i) => ({
+        dedupeKey: `codex\0\0sess-${i + 1}`,
+        source: 't3' as const,
+        harnessId: 'codex',
+        canonicalConfigDir: null,
+        nativeSessionId: `sess-${i + 1}`,
+        title: `Session ${i + 1}`,
+        cwd: repoDir,
+        projectRoot: repoDir,
+        externalWorktree: false,
+        tier: 'C' as const,
+        transcript: [{ role: 'user' as const, text: `hello ${i + 1}` }],
+      })),
+      bots: [],
+      repoInitScripts: [],
+      skipped: [],
+      warnings: [],
+    })
+
+    // 1. Cancelling mid-apply stops after the active item, preserves earlier imports, and keeps cache.
+    const cancelledReceipt = await service.apply({
+      applyId: 'apply-cancel-1',
+      plan: makePlan(5),
+      options: {
+        importProjects: false,
+        importSessions: true,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: true,
+      },
+    })
+    expect(cancelledReceipt.cancelled).toBe(true)
+    expect(cancelledReceipt.sessionsImported).toBe(2)
+    expect(cancelledReceipt.sessionsFailed).toBe(0)
+    expect(cancelledReceipt.cacheCleared).toBe(false)
+    expect(clearCacheCalled).toBe(false)
+    expect(events[0]).toMatchObject({
+      scanId: 'apply-cancel-1',
+      stage: 'applying',
+      phase: 'sessions',
+      processed: 0,
+      total: 5,
+    })
+    expect(events.at(-1)).toMatchObject({
+      scanId: 'apply-cancel-1',
+      stage: 'cancelled',
+      processed: 2,
+      total: 5,
+      succeeded: 2,
+    })
+    expect(service.cancelApply('apply-cancel-1')).toEqual({ cancelled: false })
+
+    // 2. Completing a full apply emits done progress at 100% and clears cache.
+    events.length = 0
+    imported = 10
+    const completed = await service.apply({
+      applyId: 'apply-done-1',
+      plan: makePlan(2),
+      options: {
+        importProjects: false,
+        importSessions: true,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: true,
+      },
+    })
+    expect(completed.cancelled).toBeUndefined()
+    expect(completed.sessionsImported).toBe(2)
+    expect(completed.cacheCleared).toBe(true)
+    expect(events.at(-1)).toMatchObject({
+      scanId: 'apply-done-1',
+      stage: 'done',
+      percent: 100,
+      processed: 2,
+      total: 2,
+      succeeded: 2,
+    })
   })
 })

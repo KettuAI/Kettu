@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import type { ProgramOptions, ProgramRun } from '../adapter-install'
 import { TextRing } from '../ring'
-import { OpenCodeClient } from './client'
+import { OpenCodeClient, type OpenCodeClientOptions } from './client'
+import { ServerError } from './server'
 
 function run(stdout = '', code: number | null = 0, stderr = ''): ProgramRun {
   const output = new TextRing(4096)
@@ -36,8 +37,8 @@ function runner(routes: Routes): {
   return {
     calls,
     run: async (options) => {
-      calls.push(options)
       const [command, method, path] = options.args
+      calls.push(options)
       if (command === 'api' && method === 'get' && path === '/api/integration') {
         return run(list(routes.integrations))
       }
@@ -51,6 +52,7 @@ function runner(routes: Routes): {
       if (command === 'auth' && method === 'import') {
         return routes.import ?? run('', 0, 'Imported 1 credential\n')
       }
+      if (command === 'api' && method === 'delete') return run()
       if (command === 'api' && method === 'post' && path?.endsWith('/activate')) {
         return run()
       }
@@ -106,7 +108,197 @@ const OPENROUTER = {
   connections: [{ type: 'credential', id: 'cred_or', label: 'Work', method: 'key' }],
 }
 
+const cli = { program: 'opencode', env: {}, platform: 'win32', now: () => 100 } as const
+
+function privateServer() {
+  const request = vi.fn()
+  const stop = vi.fn()
+  const startServer = vi.fn(async () => ({
+    api: { request, events: vi.fn() },
+    version: '2.6.7',
+    exited: new Promise<void>(() => {}),
+    stop,
+  }))
+  return { startServer, request, stop }
+}
+
 describe('OpenCodeClient.providers', () => {
+  it('reads providers, limits and credentials on the running server without starting a CLI', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ data: [OPENCODE] })
+      .mockRejectedValueOnce(new ServerError(404, null, 'missing'))
+      .mockResolvedValueOnce({ data: [] })
+    const runProgram = vi.fn()
+    const startServer = vi.fn()
+    const providers = await new OpenCodeClient({
+      ...cli,
+      api: { request },
+      runProgram,
+      startServer,
+    }).providers()
+    expect(startServer).not.toHaveBeenCalled()
+    expect(providers).toMatchObject([
+      {
+        id: 'opencode',
+        accounts: [{ id: 'cred_oc', label: 'Personal', method: 'oauth', needsAuth: false }],
+        usage: { state: 'unsupported', observedAt: 100 },
+      },
+    ])
+    expect(request.mock.calls).toEqual([
+      ['GET', '/api/integration', undefined, expect.any(AbortSignal)],
+      ['GET', '/api/experimental/usage/limits', undefined, expect.any(AbortSignal)],
+      ['GET', '/api/credential', undefined, expect.any(AbortSignal)],
+    ])
+    expect(runProgram).not.toHaveBeenCalled()
+  })
+
+  it('uses native limits from the private server without reading credentials', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ data: [OPENCODE] })
+      .mockResolvedValueOnce({
+        data: {
+          workspace: { id: 'ws_1' },
+          go: { rolling: { percent: 15, resetsAt: '2026-11-03T12:00:00Z' } },
+        },
+      })
+    const runProgram = vi.fn()
+    const providers = await new OpenCodeClient({ ...cli, api: { request }, runProgram }).providers()
+    expect(providers[0]?.usage).toMatchObject({
+      state: 'ready',
+      limits: [{ window: 'rolling', usedPercent: 15 }],
+      observedAt: 100,
+    })
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(runProgram).not.toHaveBeenCalled()
+  })
+
+  it.each([new ServerError(500, null, 'failed'), new TypeError('offline')])(
+    'reports failed usage without reading credentials or retrying a live server on %s',
+    async (error) => {
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce({ data: [OPENCODE] })
+        .mockRejectedValueOnce(error)
+      const runProgram = vi.fn()
+      const providers = await new OpenCodeClient({
+        ...cli,
+        api: { request },
+        runProgram,
+      }).providers()
+      expect(providers[0]?.usage).toMatchObject({ state: 'error', observedAt: 100 })
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(runProgram).not.toHaveBeenCalled()
+    },
+  )
+
+  it('retries a read in standalone mode when its server exits during the request', async () => {
+    const routes = runner({ integrations: [{ id: 'anthropic', connections: [] }] })
+    const request = vi.fn()
+    const options: OpenCodeClientOptions = { ...cli, api: { request }, runProgram: routes.run }
+    const client = new OpenCodeClient(options)
+    request.mockImplementationOnce(async () => {
+      options.api = undefined
+      throw new TypeError('closed')
+    })
+    await expect(client.providers()).resolves.toMatchObject([{ id: 'anthropic', accounts: [] }])
+    expect(routes.calls.map((call) => call.args)).toEqual([
+      ['api', 'get', '/api/integration', '--standalone'],
+    ])
+  })
+
+  it('cancels an account request on quit without starting a fallback CLI', async () => {
+    const { startServer, request, stop } = privateServer()
+    const quit = new AbortController()
+    const runProgram = vi.fn()
+    request.mockImplementation(async (_method, _path, _body, signal: AbortSignal) => {
+      quit.abort()
+      signal.throwIfAborted()
+      return { data: [{ id: 'anthropic' }] }
+    })
+    const client = new OpenCodeClient({ ...cli, startServer, runProgram, signal: quit.signal })
+    await expect(client.providers()).rejects.toThrow()
+    expect(stop).toHaveBeenCalledOnce()
+    expect(runProgram).not.toHaveBeenCalled()
+  })
+
+  it('stops a server that finishes starting during quit without using it', async () => {
+    const { startServer, request, stop } = privateServer()
+    const quit = new AbortController()
+    const runProgram = vi.fn()
+    const client = new OpenCodeClient({ ...cli, startServer, runProgram, signal: quit.signal })
+    const pending = client.providers()
+    quit.abort(new Error('quitting'))
+    await expect(pending).rejects.toThrow('quitting')
+    expect(request).not.toHaveBeenCalled()
+    expect(runProgram).not.toHaveBeenCalled()
+    expect(stop).toHaveBeenCalledOnce()
+  })
+
+  it('releases the temporary server before external usage requests and cancels them at quit', async () => {
+    const { startServer, request, stop } = privateServer()
+    request
+      .mockResolvedValueOnce({ data: [DEEPSEEK, { ...OPENCODE_GO, id: 'opencode' }] })
+      .mockResolvedValueOnce({ data: null })
+    const quit = new AbortController()
+    const fetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      if (fetch.mock.calls.length === 2) quit.abort()
+      init?.signal?.throwIfAborted()
+      return json({})
+    })
+    const client = new OpenCodeClient({
+      ...cli,
+      env: { DEEPSEEK_API_KEY: 'test', OPENCODE_API_KEY: 'test' },
+      fetch,
+      startServer,
+      signal: quit.signal,
+    })
+    await client.providers()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch.mock.calls.every(([, init]) => init?.signal?.aborted)).toBe(true)
+    expect(stop).toHaveBeenCalledBefore(fetch)
+    expect(stop).toHaveBeenCalledOnce()
+  })
+
+  it('waits for cold integrations and batches a refresh on one short-lived server', async () => {
+    const { startServer, request, stop } = privateServer()
+    request
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValueOnce({ data: [OPENCODE] })
+      .mockRejectedValueOnce(new ServerError(404, null, 'missing'))
+      .mockResolvedValueOnce({ data: [] })
+    const runProgram = vi.fn()
+    const providers = await new OpenCodeClient({ ...cli, startServer, runProgram }).providers()
+    expect(providers).toMatchObject([{ id: 'opencode', accounts: [{ id: 'cred_oc' }] }])
+    expect(request.mock.calls.map(([, path]) => path)).toEqual([
+      '/api/integration',
+      '/api/integration',
+      '/api/experimental/usage/limits',
+      '/api/credential',
+    ])
+    expect(startServer).toHaveBeenCalledOnce()
+    expect(stop).toHaveBeenCalledOnce()
+    expect(runProgram).not.toHaveBeenCalled()
+  })
+
+  it('keeps CLI requests standalone when a private server cannot start', async () => {
+    const routes = runner({ integrations: [OPENROUTER] })
+    const startServer = vi.fn().mockRejectedValue(new Error('unsupported'))
+    const client = new OpenCodeClient({ ...cli, startServer, runProgram: routes.run })
+    await expect(client.providers()).resolves.toMatchObject([{ id: 'openrouter' }])
+    expect(startServer).toHaveBeenCalledOnce()
+    expect(routes.calls.every((call) => call.args.at(-1) === '--standalone')).toBe(true)
+  })
+
+  it('does not treat a cold standalone fallback as a signed-out account', async () => {
+    const routes = runner({ integrations: [] })
+    const startServer = vi.fn().mockRejectedValue(new Error('unavailable'))
+    const client = new OpenCodeClient({ ...cli, startServer, runProgram: routes.run })
+    await expect(client.providers()).rejects.toThrow('OpenCode could not list its providers.')
+    expect(routes.calls).toHaveLength(1)
+  })
+
   it('lists integrations with their methods and safe connections', async () => {
     const routes = runner({
       integrations: [
@@ -211,16 +403,23 @@ describe('OpenCodeClient.providers', () => {
     expect(providers[4]?.usage).toBeNull()
     expect(JSON.stringify(providers)).not.toContain('go-secret')
     expect(JSON.stringify(providers)).not.toContain('deep-secret')
-    expect(routes.calls.map((call) => call.args)).toContainEqual(['api', 'get', '/api/integration'])
+    expect(routes.calls.map((call) => call.args)).toContainEqual([
+      'api',
+      'get',
+      '/api/integration',
+      '--standalone',
+    ])
     expect(routes.calls.map((call) => call.args)).toContainEqual([
       'api',
       'get',
       '/api/experimental/usage/limits',
+      '--standalone',
     ])
     expect(routes.calls.map((call) => call.args)).not.toContainEqual([
       'api',
       'get',
       '/api/credential',
+      '--standalone',
     ])
   })
 
@@ -269,7 +468,12 @@ describe('OpenCodeClient.providers', () => {
       active: true,
     })
     expect(calls[0]?.init.headers).toMatchObject({ authorization: 'Bearer sk-active-secret' })
-    expect(routes.calls.map((call) => call.args)).toContainEqual(['api', 'get', '/api/credential'])
+    expect(routes.calls.map((call) => call.args)).toContainEqual([
+      'api',
+      'get',
+      '/api/credential',
+      '--standalone',
+    ])
     expect(JSON.stringify(providers)).not.toContain('sk-active-secret')
     expect(JSON.stringify(providers)).not.toContain('sk-old-secret')
   })
@@ -291,6 +495,7 @@ describe('OpenCodeClient.providers', () => {
       'api',
       'get',
       '/api/credential',
+      '--standalone',
     ])
   })
 
@@ -423,6 +628,7 @@ describe('OpenCodeClient.providers', () => {
       'api',
       'get',
       '/api/credential',
+      '--standalone',
     ])
   })
 
@@ -615,7 +821,89 @@ describe('OpenCodeClient.action', () => {
     await expect(
       client.action({ providerId: 'anthropic', action: 'logout', credentialId: 'cred_other' }),
     ).rejects.toThrow('The credential does not belong to this provider.')
-    expect(routes.calls.map((call) => call.args)).toEqual([['api', 'get', '/api/integration']])
+    expect(routes.calls.map((call) => call.args)).toEqual([
+      ['api', 'get', '/api/integration', '--standalone'],
+    ])
+  })
+
+  it.each([
+    ['logout', 'DELETE', '/api/credential/cred_a'],
+    ['activate', 'POST', '/api/credential/cred_a/activate'],
+  ] as const)(
+    'uses the same isolated route for validation and %s',
+    async (action, method, path) => {
+      const input = { providerId: 'anthropic', action, credentialId: 'cred_a' }
+      const routes = runner({ integrations: [ANTHROPIC] })
+      const request = vi.fn().mockResolvedValueOnce({ data: [ANTHROPIC] })
+      await new OpenCodeClient({ ...cli, api: { request }, runProgram: routes.run }).action(input)
+      expect(request.mock.calls).toEqual([
+        ['GET', '/api/integration', undefined, expect.any(AbortSignal)],
+        [method, path, undefined, expect.any(AbortSignal)],
+      ])
+      expect(routes.calls).toEqual([])
+      await new OpenCodeClient({ ...cli, runProgram: routes.run }).action(input)
+      expect(routes.calls.map((call) => call.args)).toEqual([
+        ['api', 'get', '/api/integration', '--standalone'],
+        ['api', method.toLowerCase(), path, '--standalone'],
+      ])
+    },
+  )
+
+  it('never repeats a write after losing the response from the private server', async () => {
+    const runProgram = vi.fn()
+    const request = vi.fn().mockResolvedValueOnce({ data: [ANTHROPIC] })
+    const options: OpenCodeClientOptions = { ...cli, api: { request }, runProgram }
+    request.mockImplementationOnce(async () => {
+      options.api = undefined
+      throw new TypeError('closed')
+    })
+    await expect(
+      new OpenCodeClient(options).action({
+        providerId: 'anthropic',
+        action: 'logout',
+        credentialId: 'cred_a',
+      }),
+    ).rejects.toThrow()
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(runProgram).not.toHaveBeenCalled()
+  })
+
+  it('releases its temporary server even when activation fails', async () => {
+    const { startServer, request, stop } = privateServer()
+    request
+      .mockResolvedValueOnce({ data: [ANTHROPIC] })
+      .mockRejectedValueOnce(new ServerError(500, null, 'failed'))
+    const runProgram = vi.fn()
+    const client = new OpenCodeClient({ ...cli, startServer, runProgram })
+    await expect(
+      client.action({
+        providerId: 'anthropic',
+        action: 'activate',
+        credentialId: 'cred_a',
+      }),
+    ).rejects.toThrow()
+    expect(request.mock.calls[1]?.slice(0, 2)).toEqual(['POST', '/api/credential/cred_a/activate'])
+    expect(stop).toHaveBeenCalledOnce()
+    expect(runProgram).not.toHaveBeenCalled()
+  })
+
+  it('imports a key on stdin and activates it through the running server', async () => {
+    const routes = runner({ integrations: [ANTHROPIC] })
+    const request = vi.fn().mockResolvedValueOnce({ data: [ANTHROPIC] })
+    await new OpenCodeClient({ ...cli, api: { request }, runProgram: routes.run }).action({
+      providerId: 'anthropic',
+      action: 'set-key',
+      key: 'test-key',
+    })
+    expect(routes.calls.map((call) => call.args)).toEqual([['auth', 'import', '--standalone']])
+    const [entry] = JSON.parse(routes.calls[0]!.input!) as { id: string; value: { key: string } }[]
+    expect(entry!.value.key).toBe('test-key')
+    expect(request.mock.calls[1]).toEqual([
+      'POST',
+      `/api/credential/${entry!.id}/activate`,
+      undefined,
+      expect.any(AbortSignal),
+    ])
   })
 
   it('saves a key through stdin and never in the arguments', async () => {
@@ -626,8 +914,9 @@ describe('OpenCodeClient.action', () => {
       platform: 'darwin',
       runProgram: routes.run,
     }).action({ providerId: 'anthropic', action: 'set-key', key: 'sk-new-secret' })
-    const imported = routes.calls.find((call) => call.args.join(' ') === 'auth import')
+    const imported = routes.calls.find((call) => call.args[0] === 'auth')
     expect(imported).toBeDefined()
+    expect(imported?.args).toEqual(['auth', 'import', '--standalone'])
     expect(imported?.input).toEqual(expect.any(String))
     expect(imported?.args.join(' ')).not.toContain('sk-new-secret')
     for (const call of routes.calls) {
@@ -647,6 +936,7 @@ describe('OpenCodeClient.action', () => {
       'api',
       'post',
       `/api/credential/${id}/activate`,
+      '--standalone',
     ])
   })
 

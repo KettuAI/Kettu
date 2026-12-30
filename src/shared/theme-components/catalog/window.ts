@@ -115,6 +115,7 @@ export const WINDOW_COMPONENTS = {
       items: [
         'terminal',
         'browser',
+        'side',
         'devices',
         'files',
         'git',

@@ -127,6 +127,7 @@ describe('signatureOf Kettu divider events and multi-round tool accumulation', (
     expect(lastSent(state.order, signature)).toBe('u1')
 
     const items = buildItems(state.order, signature, false, true)
+    expect(items.some((item) => item.type === 'entry' && item.id === 'n-bg')).toBe(false)
     const replies = items.filter(
       (item): item is Extract<typeof item, { type: 'reply' }> => item.type === 'reply',
     )

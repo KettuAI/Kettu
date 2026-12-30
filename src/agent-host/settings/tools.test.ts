@@ -974,6 +974,36 @@ describe('SettingsTools for a plugin, which asks nobody', () => {
       changes: [{ id: 'agents.antigravity-auto-compact:antigravity', value: false }],
     })
     expect(offRes.isError).toBeUndefined()
-    expect(file.agents.antigravity?.autoCompactThreshold).toBe(false)
+    expect(file.agents.antigravity?.autoCompactThreshold).toBeUndefined()
+  })
+
+  it('resolves sidebar-arrangement choices to strings (#13362)', async () => {
+    const readKey = (catalog: object) => (key: string) => {
+      const value = key
+        .split('.')
+        .reduce<unknown>((at, part) => (at as Record<string, unknown> | undefined)?.[part], catalog)
+      if (value !== null && typeof value === 'object') {
+        throw new Error(`key '${key}' returned an object instead of string.`)
+      }
+      return typeof value === 'string' ? value : key
+    }
+    expect(() => readKey(enSettings)('appearance.sidebarArrangement.byHost')).toThrow('object')
+    expect(() => readKey(zhSettings)('appearance.sidebarArrangement.flat')).toThrow('object')
+    for (const [catalog, expected] of [
+      [enSettings, ['By computer', 'Flat']],
+      [zhSettings, ['按电脑', '平铺']],
+    ] as const) {
+      const { tools } = makeTools({}, { words: readKey(catalog), english: readKey(enSettings) })
+      const res = await tools.call({ sessionId: 's1', project: '/project' }, FIND_SETTINGS, {
+        query: 'sidebar arrangement',
+      })
+      expect(res.isError).not.toBe(true)
+      const { rows } = res.structuredContent as {
+        rows: { id: string; valueText?: string; values?: { label: string }[] }[]
+      }
+      const row = rows.find((item) => item.id === 'appearance.sidebar-arrangement')
+      expect(row?.valueText).toBe(expected[0])
+      expect(row?.values?.map((option) => option.label)).toEqual(expected)
+    }
   })
 })

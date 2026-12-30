@@ -95,6 +95,13 @@
   flex: 0 1 auto;
   min-width: auto;
 }
+.ks-plan-chip__text {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  text-align: left;
+}
 .ks-plan-chip__count {
   flex: none;
 }

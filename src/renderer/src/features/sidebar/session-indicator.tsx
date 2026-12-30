@@ -1,7 +1,7 @@
 import {
   Alert02Icon,
   AlertCircleIcon,
-  BubbleChatQuestionIcon,
+  Chatting01Icon,
   Clock01Icon,
 } from '@hugeicons/core-free-icons'
 import type { ReactNode } from 'react'
@@ -206,7 +206,7 @@ export function SessionIndicator({
           data-side-chat-source=""
           className="kettu-side-status-source grid size-3.5 shrink-0 place-items-center"
         >
-          <Glyph icon={BubbleChatQuestionIcon} size={11} />
+          <Glyph icon={Chatting01Icon} size={11} />
         </span>
         <span className="grid size-4 shrink-0 place-items-center">{mark}</span>
       </span>

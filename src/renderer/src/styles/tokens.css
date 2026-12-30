@@ -488,6 +488,12 @@
   --brand-aurora-ink: #ffffff;
   --brand-aurora-ticket: #00cc77;
   --brand-aurora-ticket-ink: #04150d;
+  --brand-mkt-bg: light-dark(#eef3fd, #10172b);
+  --brand-mkt-ink: light-dark(#0d1328, #f4f7ff);
+  --brand-mkt-sub: light-dark(#475372, #9aa8c7);
+  --brand-mkt-accent: light-dark(#1c4ed8, #7cb3ff);
+  --brand-mkt-green: light-dark(#059669, #4ade80);
+  --brand-mkt-go-ink: #0d1328;
   --brand-opencode-fill: #e6e5e6;
   /* Pi keeps its three colors in both variants. */
   --brand-pi-coral: #f09082;

@@ -7,7 +7,7 @@ export const WINDOWED_STEPS = 64
 export const BLOCK_STEPS = 16
 
 // Steps are drawn from half a window away, so a scroll meets them already drawn.
-const NEAR_WINDOWS = 0.5
+export const NEAR_WINDOWS = 0.5
 
 type Listener = (near: boolean) => void
 

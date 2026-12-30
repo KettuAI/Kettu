@@ -15,6 +15,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   MIGRATION_SOURCE_LABELS,
+  type MigrationApplyPhase,
   type MigrationApplyResult,
   type MigrationPlanPreview,
   type MigrationProgressEvent,
@@ -47,12 +48,24 @@ import {
   type MigrationWizardState,
 } from '@renderer/stores/migration'
 
-type WizardStage = 'scanning' | 'review' | 'done'
+type WizardStage = 'scanning' | 'review' | 'applying' | 'done'
 type StepState = 'pending' | 'active' | 'done' | 'error'
 
 function newScanId(): string {
   return `mig-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
+
+function newApplyId(): string {
+  return `mig-apply-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+const APPLY_PHASE_LABELS = {
+  projects: 'settings:migration.wizard.applyingPhaseProjects',
+  sessions: 'settings:migration.wizard.applyingPhaseSessions',
+  bots: 'settings:migration.wizard.applyingPhaseBots',
+  scripts: 'settings:migration.wizard.applyingPhaseScripts',
+  cleanup: 'settings:migration.wizard.applyingPhaseCleanup',
+} as const satisfies Record<MigrationApplyPhase, string>
 
 /** Why an item was skipped, in the app's language; only `unsupported` needs its own reason. */
 const SKIP_REASONS = {
@@ -93,6 +106,8 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
   const [importRepoInitScripts, setImportRepoInitScripts] = useState(false)
 
   const [applying, setApplying] = useState(false)
+  const [applyId, setApplyId] = useState<string | null>(null)
+  const [cancellingApply, setCancellingApply] = useState(false)
   const [applyError, setApplyError] = useState<string | null>(null)
   const [receipt, setReceipt] = useState<MigrationApplyResult | null>(null)
   const [showSkippedDetails, setShowSkippedDetails] = useState(false)
@@ -127,11 +142,16 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
       'unavailable' || request.kind === 'offline'
 
   const activeScanRef = useRef<string | null>(null)
+  const activeApplyRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
 
   const progressKey = migrationProgressKey(hostId, scanId)
   const progress: MigrationProgressEvent | undefined = useMigrationStore(
     (s) => s.progressByKey[progressKey],
+  )
+  const applyProgressKey = applyId ? migrationProgressKey(hostId, applyId) : null
+  const applyProgress: MigrationProgressEvent | undefined = useMigrationStore((s) =>
+    applyProgressKey ? s.progressByKey[applyProgressKey] : undefined,
   )
 
   const toolLabel = useMemo(() => {
@@ -188,6 +208,16 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
     }
   }, [hostId, request, scanId])
 
+  useEffect(() => {
+    return () => {
+      if (activeApplyRef.current) {
+        const id = activeApplyRef.current
+        activeApplyRef.current = null
+        clearMigrationProgress(hostId, id)
+      }
+    }
+  }, [hostId])
+
   const handleCancel = useCallback(() => {
     if (activeScanRef.current) {
       const toCancel = activeScanRef.current
@@ -197,11 +227,49 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
     closeMigrationWizard()
   }, [hostId])
 
+  const handleCancelApply = useCallback(() => {
+    const id = activeApplyRef.current
+    if (!id) {
+      closeMigrationWizard()
+      return
+    }
+    if (cancellingApply) {
+      activeApplyRef.current = null
+      clearMigrationProgress(hostId, id)
+      closeMigrationWizard()
+      return
+    }
+    setCancellingApply(true)
+    void hostAt(hostId, 'migration.cancelApply', { applyId: id }).then(
+      (res) => {
+        if (!mountedRef.current || activeApplyRef.current !== id) return
+        if (!res.cancelled) {
+          activeApplyRef.current = null
+          clearMigrationProgress(hostId, id)
+          closeMigrationWizard()
+        }
+      },
+      () => {
+        // Older remote hosts without migration.cancelApply: close so the user is never trapped.
+        if (!mountedRef.current || activeApplyRef.current !== id) return
+        activeApplyRef.current = null
+        clearMigrationProgress(hostId, id)
+        closeMigrationWizard()
+      },
+    )
+  }, [cancellingApply, hostId])
+
   const handleRetry = useCallback(() => {
     clearMigrationProgress(hostId, scanId)
+    if (activeApplyRef.current) {
+      clearMigrationProgress(hostId, activeApplyRef.current)
+      activeApplyRef.current = null
+    }
     setStage('scanning')
     setScanError(null)
     setPreview(null)
+    setApplyId(null)
+    setCancellingApply(false)
     setApplyError(null)
     setReceipt(null)
     setShowSkippedDetails(false)
@@ -210,10 +278,16 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
 
   const handleConfirm = useCallback(async () => {
     if (!preview || applying) return
+    const nextApplyId = newApplyId()
+    activeApplyRef.current = nextApplyId
+    setApplyId(nextApplyId)
     setApplying(true)
+    setCancellingApply(false)
     setApplyError(null)
+    setStage('applying')
     try {
       const result = await hostAt(hostId, 'migration.apply', {
+        applyId: nextApplyId,
         plan: preview.plan,
         ...(preview.offlineHandle ? { offlineHandle: preview.offlineHandle } : {}),
         options: {
@@ -224,15 +298,21 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
           clearCacheAfter: true,
         },
       })
-      if (!mountedRef.current) return
+      if (!mountedRef.current || activeApplyRef.current !== nextApplyId) return
       setReceipt(result)
       setStage('done')
       void detectMigration(hostId, true)
     } catch (error) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || activeApplyRef.current !== nextApplyId) return
       setApplyError(errorMessage(error))
+      setStage('review')
     } finally {
-      if (mountedRef.current) setApplying(false)
+      clearMigrationProgress(hostId, nextApplyId)
+      if (activeApplyRef.current === nextApplyId) activeApplyRef.current = null
+      if (mountedRef.current) {
+        setApplying(false)
+        setCancellingApply(false)
+      }
     }
   }, [applying, hostId, importBots, importProjects, importRepoInitScripts, importSessions, preview])
 
@@ -293,11 +373,46 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
     return { download: 'done', verify: 'done', scan: 'active', percent: progress?.percent ?? 82 }
   }, [progress, request.kind, scanError])
 
+  const expectedApplyTotal = useMemo(() => {
+    if (!preview) return 0
+    return (
+      (importProjects ? preview.plan.projects.length : 0) +
+      (importSessions ? preview.plan.sessions.length : 0) +
+      (importBots ? preview.plan.bots.length : 0) +
+      (importRepoInitScripts ? preview.plan.repoInitScripts.length : 0)
+    )
+  }, [importBots, importProjects, importRepoInitScripts, importSessions, preview])
+
+  const applyPhase: MigrationApplyPhase =
+    applyProgress?.phase ??
+    (importProjects && (preview?.plan.projects.length ?? 0) > 0
+      ? 'projects'
+      : importSessions && (preview?.plan.sessions.length ?? 0) > 0
+        ? 'sessions'
+        : importBots && (preview?.plan.bots.length ?? 0) > 0
+          ? 'bots'
+          : importRepoInitScripts && (preview?.plan.repoInitScripts.length ?? 0) > 0
+            ? 'scripts'
+            : 'cleanup')
+  const applyTotal = applyProgress?.total ?? expectedApplyTotal
+  const applyProcessed = applyProgress?.processed ?? 0
+  const applySucceeded = applyProgress?.succeeded ?? 0
+  const applySkipped = applyProgress?.skipped ?? 0
+  const applyFailed = applyProgress?.failed ?? 0
+  const applyPercent =
+    applyProgress?.percent ??
+    (applyTotal > 0 ? Math.min(99, Math.round((applyProcessed / applyTotal) * 100)) : 5)
+
   return (
     <Dialog
       open={wizard.open}
       onOpenChange={(next) => {
-        if (!next && !applying) handleCancel()
+        if (next) return
+        if (applying) {
+          handleCancelApply()
+          return
+        }
+        handleCancel()
       }}
     >
       <SettingsDialogContent className="k-mig-wizard" data-testid="migration-wizard">
@@ -668,21 +783,148 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
           </>
         )}
 
+        {stage === 'applying' && preview && (
+          <>
+            <SettingsDialogHeader
+              title={t('settings:migration.wizard.applyingTitle', { tool: toolLabel })}
+              showCloseButton
+              actions={
+                preview.migrator ? (
+                  <span className="k-mig-pill" data-tone="verified">
+                    <Icon icon={SecurityCheckIcon} size={13} />
+                    {`v${preview.migrator.version} · ${storageBytes(preview.migrator.sizeBytes)}`}
+                  </span>
+                ) : (
+                  <span className="k-mig-pill" data-tone="verified">
+                    <Icon icon={SecurityCheckIcon} size={13} />
+                    {t('settings:migration.wizard.offlineBadge')}
+                  </span>
+                )
+              }
+            >
+              {cancellingApply
+                ? t('settings:migration.wizard.cancellingSubtitle')
+                : t('settings:migration.wizard.applyingSubtitle', { tool: toolLabel })}
+            </SettingsDialogHeader>
+
+            <SettingsDialogBody>
+              <Bar
+                className="k-mig-progress"
+                value={applyPercent}
+                label={t('settings:migration.wizard.applyingTitle', { tool: toolLabel })}
+              />
+
+              <div className="k-mig-apply-status">
+                <span className="k-mig-apply-status__phase">
+                  <RingSpinner />
+                  <span>
+                    {cancellingApply
+                      ? t('settings:migration.wizard.cancellingPhase')
+                      : t(APPLY_PHASE_LABELS[applyPhase])}
+                  </span>
+                </span>
+                {applyTotal > 0 && (
+                  <span className="k-mig-apply-status__count">
+                    {t('settings:migration.wizard.applyCounter', {
+                      processed: applyProcessed,
+                      total: applyTotal,
+                    })}
+                  </span>
+                )}
+              </div>
+
+              <RowGroup>
+                <div className="k-mig-receipt-row">
+                  <span className="k-mig-receipt-label">
+                    {t('settings:migration.wizard.applyingImportedLabel')}
+                  </span>
+                  <span
+                    className={
+                      applySucceeded > 0
+                        ? 'k-mig-receipt-value k-mig-num'
+                        : 'k-mig-receipt-value k-mig-receipt-value--muted k-mig-num'
+                    }
+                  >
+                    {applySucceeded}
+                  </span>
+                </div>
+                <div className="k-mig-receipt-row">
+                  <span className="k-mig-receipt-label">
+                    {t('settings:migration.wizard.applyingSkippedLabel')}
+                  </span>
+                  <span className="k-mig-receipt-value k-mig-receipt-value--muted k-mig-num">
+                    {applySkipped}
+                  </span>
+                </div>
+                <div className="k-mig-receipt-row">
+                  <span className="k-mig-receipt-label">
+                    {t('settings:migration.wizard.applyingFailedLabel')}
+                  </span>
+                  <span className="k-mig-receipt-value k-mig-receipt-value--muted k-mig-num">
+                    {applyFailed}
+                  </span>
+                </div>
+              </RowGroup>
+            </SettingsDialogBody>
+
+            <SettingsDialogFooter
+              start={t(
+                cancellingApply
+                  ? 'settings:migration.wizard.cancellingFooterNote'
+                  : 'settings:migration.wizard.applyingFooterNote',
+              )}
+            >
+              <SetButton
+                variant="secondary"
+                loading={cancellingApply}
+                disabled={cancellingApply}
+                onClick={handleCancelApply}
+                data-testid="migration-cancel-apply"
+              >
+                {t(
+                  cancellingApply
+                    ? 'settings:migration.wizard.cancellingButton'
+                    : 'common:actions.cancel',
+                )}
+              </SetButton>
+            </SettingsDialogFooter>
+          </>
+        )}
+
         {stage === 'done' && receipt && (
           <>
             <SettingsDialogHeader
               title={
                 <span className="k-mig-done-title">
-                  <span className="k-mig-done-icon" aria-hidden>
-                    <Icon icon={CheckmarkCircle02Icon} size={20} />
+                  <span
+                    className={
+                      receipt.cancelled
+                        ? 'k-mig-done-icon k-mig-done-icon--stopped'
+                        : 'k-mig-done-icon'
+                    }
+                    aria-hidden
+                  >
+                    <Icon
+                      icon={receipt.cancelled ? AlertCircleIcon : CheckmarkCircle02Icon}
+                      size={20}
+                    />
                   </span>
-                  <span>{t('settings:migration.wizard.doneTitle', { tool: toolLabel })}</span>
+                  <span>
+                    {t(
+                      receipt.cancelled
+                        ? 'settings:migration.wizard.cancelledTitle'
+                        : 'settings:migration.wizard.doneTitle',
+                      { tool: toolLabel },
+                    )}
+                  </span>
                 </span>
               }
             >
-              {receipt.cacheCleared
-                ? t('settings:migration.wizard.doneSubtitleCacheCleared')
-                : t('settings:migration.wizard.doneSubtitle')}
+              {receipt.cancelled
+                ? t('settings:migration.wizard.cancelledSubtitle')
+                : receipt.cacheCleared
+                  ? t('settings:migration.wizard.doneSubtitleCacheCleared')
+                  : t('settings:migration.wizard.doneSubtitle')}
             </SettingsDialogHeader>
 
             <SettingsDialogBody>

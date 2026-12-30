@@ -1049,9 +1049,8 @@ export class CodexConnection implements AgentConnection {
   }
 
   /**
-   * 主动向运行中的 app-server 读取最新认证状态：外部终端运行 `codex login` 写入 auth.json 后
-   * app-server 不会主动推送 `account/updated`，必须显式发一次 `account/read` 重载凭据；
-   * 显式强制刷新时传 `refreshToken: true` 以同步订阅套餐变更。
+   * 主动向运行中的 app-server 读取当前认证状态：显式强制刷新时传 `refreshToken: true`
+   * 以同步同账号的订阅套餐变更（注：外部直接改写 `auth.json` 需重启 app-server 才能重载）。
    */
   async readAuthStatus(options?: { force?: boolean }): Promise<void> {
     if (options?.force) {
@@ -1070,13 +1069,43 @@ export class CodexConnection implements AgentConnection {
     await this.refreshAccount()
   }
 
-  /** 执行 `account/read`；开启令牌刷新失败时自动回退到缓存凭据，避免断网或外置凭据时丢失账号态。 */
+  /** 带超时保护地发起 `account/read`，防止慢代理或 OAuth 刷新挂起拖慢账号与限额刷新。 */
+  private async requestAccountRead(
+    refreshToken: boolean,
+    timeoutMs: number,
+  ): Promise<GetAccountResponse> {
+    if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+    if (!this.initialized)
+      throw new AgentRequestError('closed', 'The agent connection is not initialized')
+    if (timeoutMs <= 0) return this.call<GetAccountResponse>('account/read', { refreshToken })
+    const abort = new AbortController()
+    const timer = setTimeout(() => {
+      abort.abort(new Error(`Codex account/read timed out after ${timeoutMs}ms`))
+    }, timeoutMs)
+    timer.unref?.()
+    this.stallTimers.add(timer)
+    try {
+      return await this.rpc.request<GetAccountResponse>(
+        'account/read',
+        { refreshToken },
+        undefined,
+        abort.signal,
+      )
+    } catch (error) {
+      throw this.toError(error)
+    } finally {
+      clearTimeout(timer)
+      this.stallTimers.delete(timer)
+    }
+  }
+
+  /** 执行 `account/read`；开启令牌刷新失败或超时时自动回退到缓存凭据，避免断网、慢代理或外置凭据时卡死或丢失账号态。 */
   private async readAccountRpc(refreshToken: boolean): Promise<GetAccountResponse> {
     if (!refreshToken) {
       return this.call<GetAccountResponse>('account/read', { refreshToken: false })
     }
     try {
-      return await this.call<GetAccountResponse>('account/read', { refreshToken: true })
+      return await this.requestAccountRead(true, this.accountReadTimeoutMs)
     } catch (error) {
       if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
         throw error

@@ -224,6 +224,36 @@
   background: var(--line-strong);
 }
 
+/* Stage 2.5 applying live progress */
+
+.k-mig-apply-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(12px * var(--spacing-scale));
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text);
+}
+
+.k-mig-apply-status__phase {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  color: var(--strong);
+}
+
+.k-mig-apply-status__count,
+.k-mig-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.k-mig-apply-status__count {
+  flex: none;
+  color: var(--muted);
+}
+
 /* Stage 3 completion receipt */
 
 .k-mig-done-title {
@@ -235,6 +265,10 @@
 .k-mig-done-icon {
   display: inline-flex;
   color: var(--success);
+}
+
+.k-mig-done-icon--stopped {
+  color: var(--muted);
 }
 
 .k-mig-receipt-row {

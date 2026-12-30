@@ -57,6 +57,7 @@ import {
 import { recentFillIds, resolveModelPickerFillList } from '@shared/model-picker-fill'
 import {
   defaultProviderModelId,
+  isModelMissingUpstream,
   providerModelsCleared,
   type ModelProvider,
   type ProviderProtocol,
@@ -346,6 +347,21 @@ export interface AgentModelPickerProps {
   onConfirmPick?: (next: BotAgentChoice) => void
   /** Optional footer idle caption override. */
   idleCaptionOverride?: string
+  /** Whether picking a model persists as the agent's global default (false in side chats). */
+  rememberSelection?: boolean
+  /** Optional "Main chat" tag shown beside the main conversation's active model. */
+  mainModelTag?: {
+    agentId: AgentId
+    modelId: string
+    providerId: string | null
+    label: string
+  } | null
+  /** Optional context-too-long disabling for models of the same agent whose window is known. */
+  tooLongContext?: {
+    agentId: AgentId
+    used: number
+    label: string
+  } | null
 }
 
 const isModelOption = (o: ConfigOption): o is SelectOption => o.category === 'model' && isSelect(o)
@@ -452,6 +468,9 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   onEscape,
   onConfirmPick,
   idleCaptionOverride,
+  rememberSelection = true,
+  mainModelTag = null,
+  tooLongContext = null,
 }: AgentModelPickerProps) {
   const { t, i18n } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
@@ -1557,7 +1576,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         const displayName = resolveProviderModelName(entry.id, entry.name, shownLists.all)
         const rating = isRouterAuto ? null : modelRating({ value: entry.id, name: displayName })
         const ctx = providerModelEnds(entry, shownHarnessId) || null
-        const gone = !trouble && entry.missingUpstream === true
+        const gone = !trouble && isModelMissingUpstream(entry)
         const reason = trouble?.label ?? (gone ? tSettings('providers.models.gone') : null)
         const caption = isDown
           ? entry.id
@@ -1794,8 +1813,55 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     changeOpen,
   })
 
-  const groupedModels = groupedSplit.direct
-  const groupedMore = groupedSplit.more
+  const decorateRow = useCallback(
+    (row: PickerModel): PickerModel => {
+      let next = row
+      if (mainModelTag && shownId === mainModelTag.agentId) {
+        const expectedId = mainModelTag.providerId
+          ? encodeProviderModelChoice(mainModelTag.providerId, mainModelTag.modelId)
+          : mainModelTag.modelId
+        if (next.id === expectedId) {
+          next = { ...next, tag: mainModelTag.label }
+        }
+      }
+      if (
+        tooLongContext &&
+        shownId === tooLongContext.agentId &&
+        tooLongContext.used > 0 &&
+        !next.disabled
+      ) {
+        const decoded = decodeProviderModelChoice(next.id)
+        const cw = decoded
+          ? hostProviders
+              .find((p) => p.id === decoded.providerId)
+              ?.models.find((m) => m.id === decoded.modelId)?.contextWindow
+          : basePicker.byValue.get(next.id)?.choice.contextWindow
+        if (typeof cw === 'number' && cw > 0 && cw < tooLongContext.used) {
+          next = {
+            ...next,
+            disabled: true,
+            description: tooLongContext.label,
+            caption: tooLongContext.label,
+            speed: undefined,
+            quality: undefined,
+            cost: undefined,
+            hideUnratedLabel: true,
+          }
+        }
+      }
+      return next
+    },
+    [mainModelTag, tooLongContext, shownId, hostProviders, basePicker.byValue],
+  )
+  const groupedModels = useMemo(
+    () =>
+      mainModelTag || tooLongContext ? groupedSplit.direct.map(decorateRow) : groupedSplit.direct,
+    [groupedSplit.direct, mainModelTag, tooLongContext, decorateRow],
+  )
+  const groupedMore = useMemo(
+    () => (mainModelTag || tooLongContext ? groupedSplit.more.map(decorateRow) : groupedSplit.more),
+    [groupedSplit.more, mainModelTag, tooLongContext, decorateRow],
+  )
   const rowSources = groupedSplit.sources
   // Room the favorites leave goes to the models used last, never to ones the user has not picked.
   const showsPins = Boolean(shownPins.some((id) => groupedModels.some((row) => row.id === id)))
@@ -2435,11 +2501,13 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         currentHasReasoning: currentReasoning,
       })
       const modelEntry = provider.models.find((m) => m.id === decoded.modelId)
-      void rememberAgentModelSelection(hostId, shownId, {
-        kind: 'provider',
-        providerId: provider.id,
-        model: decoded.modelId,
-      })
+      if (rememberSelection) {
+        void rememberAgentModelSelection(hostId, shownId, {
+          kind: 'provider',
+          providerId: provider.id,
+          model: decoded.modelId,
+        })
+      }
       onPickProvider?.(
         shownId,
         {
@@ -2455,8 +2523,9 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     }
     // Remember switching back to official only when this agent already uses providers (preserves zero-intrusion passthrough).
     if (
-      shownProviderConfig.defaultSelection?.kind === 'provider' ||
-      shownProviderConfig.bindings.length > 0
+      rememberSelection &&
+      (shownProviderConfig.defaultSelection?.kind === 'provider' ||
+        shownProviderConfig.bindings.length > 0)
     ) {
       void rememberAgentModelSelection(hostId, shownId, {
         kind: 'official',

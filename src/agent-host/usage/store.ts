@@ -7,6 +7,7 @@ import type { AgentId, TurnUsage } from '@shared/thread'
 import type { ClockRequest, ScanProgress, TokenParts } from '@shared/usage'
 import { isDiskFullText } from '../disk-full'
 import { t } from '../i18n'
+import { recordHostDbTiming } from '../perf'
 import { notifyStorageWrite, type LogFn } from '../storage'
 import type {
   BucketPage,
@@ -72,7 +73,13 @@ export interface UsageStoreOptions {
   idleTimeoutMs?: number | null
 }
 
-type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void }
+type Pending = {
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+  op: string
+  enqueuedAt: number
+  sentAt: number
+}
 
 /** How many times a worker that stopped on its own is started again. */
 const RESTARTS = 2
@@ -152,12 +159,12 @@ export class UsageStore {
           options.onChanged()
           break
         case 'result':
-          this.settle(reply.id)?.resolve(reply.value)
+          this.settle(reply.id, true)?.resolve(reply.value)
           break
         case 'error': {
           const error = new Error(reply.message)
           if (isDiskFullText(reply.message)) notifyStorageWrite(options.file, false, error)
-          this.settle(reply.id)?.reject(error)
+          this.settle(reply.id, false)?.reject(error)
           break
         }
       }
@@ -291,9 +298,19 @@ export class UsageStore {
     return this.spawning
   }
 
-  private settle(id: number): Pending | undefined {
+  private settle(id: number, ok: boolean): Pending | undefined {
     const pending = this.pending.get(id)
     this.pending.delete(id)
+    if (pending) {
+      const now = performance.now()
+      recordHostDbTiming(
+        'usage',
+        pending.op,
+        now - pending.enqueuedAt,
+        Math.max(0, pending.sentAt - pending.enqueuedAt),
+        ok,
+      )
+    }
     if (this.pending.size === 0) this.scheduleIdle(this.idleDeadline === null)
     return pending
   }
@@ -320,19 +337,28 @@ export class UsageStore {
     if (options?.resetIdle !== false) this.idleDeadline = null
     this.clearIdleTimer()
     const id = this.nextId++
+    const enqueuedAt = performance.now()
     const promise = new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject })
+      this.pending.set(id, {
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        op: request.op,
+        enqueuedAt,
+        sentAt: enqueuedAt,
+      })
     })
     if (this.worker && !this.suspending) {
       this.worker.postMessage({ ...request, id } as UsageRequest)
     } else {
       void this.ensureWorker().then(
         (worker) => {
-          if (!this.pending.has(id)) return
+          const entry = this.pending.get(id)
+          if (!entry) return
+          entry.sentAt = performance.now()
           worker.postMessage({ ...request, id } as UsageRequest)
         },
         (error: unknown) => {
-          this.settle(id)?.reject(error instanceof Error ? error : new Error(String(error)))
+          this.settle(id, false)?.reject(error instanceof Error ? error : new Error(String(error)))
         },
       )
     }

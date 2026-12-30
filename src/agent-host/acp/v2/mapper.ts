@@ -68,6 +68,7 @@ import {
 import {
   CARRIED_DATA_LIMIT,
   cachedInInput,
+  isAcpCommandBuiltin,
   isAcpCommandSkill,
   markStackable,
   normalizeUsageCost,
@@ -892,10 +893,13 @@ export function mapV2Commands(
   for (const command of commands ?? []) {
     if (acp.AvailableCommand.isCommand(command)) {
       const isSkill = isAcpCommandSkill(command, skills)
+      const agentBuiltin = !isSkill && isAcpCommandBuiltin(command)
       const existing = listed.get(command.name)
       if (existing) {
         if (isSkill && existing.kind !== 'skill') {
-          listed.set(command.name, { ...existing, kind: 'skill' })
+          const next: SlashCommand = { ...existing, kind: 'skill' }
+          delete next.agentBuiltin
+          listed.set(command.name, next)
         }
         continue
       }
@@ -908,12 +912,15 @@ export function mapV2Commands(
         description: command.description,
         ...(hint ? { inputHint: hint } : {}),
         ...(isSkill ? { kind: 'skill' as const } : {}),
+        ...(agentBuiltin ? { agentBuiltin: true } : {}),
       })
     } else if (acp.AvailableCommand.isSkill(command)) {
       const existing = listed.get(command.name)
       if (existing) {
         if (existing.kind !== 'skill') {
-          listed.set(command.name, { ...existing, kind: 'skill' })
+          const next: SlashCommand = { ...existing, kind: 'skill' }
+          delete next.agentBuiltin
+          listed.set(command.name, next)
         }
         continue
       }

@@ -3,7 +3,12 @@
 import type { ReactNode } from 'react'
 import { ArrowRight01Icon, File01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { DiscoveredConfigProvider, ModelProvider, ProviderPreset } from '@shared/providers'
+import {
+  isModelMissingUpstream,
+  type DiscoveredConfigProvider,
+  type ModelProvider,
+  type ProviderPreset,
+} from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { agentName } from '@renderer/stores/agents'
@@ -64,9 +69,9 @@ function MenuModels({ provider }: { provider: ModelProvider }) {
   const inMenu = provider.models.filter((model) => model.enabled)
   if (inMenu.length === 0)
     return <span className="kmp-faint">{t('providers.list.noneInMenu')}</span>
-  const first = inMenu.find((model) => !model.missingUpstream) ?? inMenu[0]!
+  const first = inMenu.find((model) => !isModelMissingUpstream(model)) ?? inMenu[0]!
   const name = first.name || first.id
-  const gone = inMenu.filter((model) => model.missingUpstream).length
+  const gone = inMenu.filter((model) => isModelMissingUpstream(model)).length
   const added = provider.models.filter((model) => model.isNew).length
   return (
     <>

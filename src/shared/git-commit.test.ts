@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { GitLabRepository, GitStatus, GitTools, PullRequest } from './git'
-import { isCommitAction, isHeadPushed, planCommitActions, resolveGlabState } from './git-commit'
+import {
+  isCommitAction,
+  isHeadPushed,
+  keptCommitBox,
+  planCommitActions,
+  resolveGlabState,
+} from './git-commit'
 
 const HEAD_OID = 'a'.repeat(40)
 
@@ -167,6 +173,23 @@ describe('isHeadPushed', () => {
         }),
       ),
     ).toBe(false)
+  })
+})
+
+describe('keptCommitBox', () => {
+  const kept = { amendHead: null, drafted: false, edited: true }
+
+  it('empties a box left as it was committed, typed or filled for Amend', () => {
+    expect(keptCommitBox('fix: retry\n\nbody', 'fix: retry\n\nbody')).toBeNull()
+    expect(keptCommitBox('fix: retry', undefined)).toBeNull()
+    expect(keptCommitBox(' fix ', ' fix ')).toBeNull()
+  })
+
+  it('keeps what was written or emptied while the commit ran', () => {
+    expect(keptCommitBox('fix: retry', 'fix: retry, then log')).toEqual(kept)
+    expect(keptCommitBox('fix: retry', 'fix: retry ')).toEqual(kept)
+    expect(keptCommitBox('fix: retry', '')).toEqual(kept)
+    expect(keptCommitBox('fix: retry', '  \n')).toEqual(kept)
   })
 })
 

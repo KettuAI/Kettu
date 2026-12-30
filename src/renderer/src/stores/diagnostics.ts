@@ -11,10 +11,13 @@ export interface DiagnosticsStore {
 }
 
 function localDesktopStatus(): DiagnosticsStatus {
+  const report = useReportStore.getState()
   return {
-    recording: useReportStore.getState().recording,
+    recording: report.recording,
+    perfRecording: report.perfRecording,
     debug: useDebugStore.getState().status,
     canRecord: true,
+    canPerfRecord: true,
     canClearVerbose: true,
     canRestartNormally: true,
   }
@@ -40,5 +43,8 @@ if (!isWeb) {
 export function receiveWebDiagnostics(status: DiagnosticsStatus | null): void {
   useLocalDiagnosticsStore.setState({ status })
   useDebugStore.setState({ status: status?.debug ?? DEBUG_OFF })
-  useReportStore.setState({ recording: status?.recording ?? null })
+  useReportStore.setState({
+    recording: status?.recording ?? null,
+    perfRecording: status?.perfRecording ?? null,
+  })
 }

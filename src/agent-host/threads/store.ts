@@ -13,6 +13,7 @@ import type { ArtifactState } from '@shared/artifacts'
 import type { ArtifactCall, ArtifactCallName, ArtifactCalls } from '../artifacts/model'
 import type { RuntimeCall, RuntimeCallName, RuntimeCalls } from '../artifacts/runtime/calls'
 import { translate, type HostMessage } from '../i18n'
+import { recordHostDbTiming } from '../perf'
 import type { RoutineCall, RoutineCallName, RoutineCalls } from '../routines/calls'
 import type { TaskCall, TaskCallName, TaskCalls } from '../workflow/model'
 import type { AutoFixCall, AutoFixCallName, AutoFixCalls } from '../autofix/calls'
@@ -107,7 +108,13 @@ export interface ThreadStoreOptions {
   storage?: ThreadWorkerStorageOptions
 }
 
-type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void }
+type Pending = {
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+  op: string
+  enqueuedAt: number
+  sentAt: number
+}
 
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 type Request = WithoutId<ThreadRequest>
@@ -203,6 +210,7 @@ type SlotKind = 'writer' | 'reader'
 
 interface QueuedRead {
   request: Request
+  enqueuedAt: number
   resolve: (value: unknown) => void
   reject: (error: Error) => void
 }
@@ -310,7 +318,7 @@ export class ThreadStore {
           this.options.log(reply.level, `Thread database: ${reply.message}`)
           break
         case 'result': {
-          const pending = this.settle(slot, reply.id)
+          const pending = this.settle(slot, reply.id, true)
           if (reply.encoding === 'thread-load') {
             decodeThreadLoad(reply.value as EncodedThreadLoad, this.options.log).then(
               (thread) => pending?.resolve(thread),
@@ -322,7 +330,7 @@ export class ThreadStore {
           break
         }
         case 'error':
-          this.settle(slot, reply.id)?.reject(
+          this.settle(slot, reply.id, false)?.reject(
             new ThreadStoreError(reply.message, reply.code, reply.data, reply.text),
           )
           break
@@ -449,9 +457,19 @@ export class ThreadStore {
     }
   }
 
-  private settle(slot: Slot, id: number): Pending | undefined {
+  private settle(slot: Slot, id: number, ok: boolean): Pending | undefined {
     const pending = slot.pending.get(id)
     slot.pending.delete(id)
+    if (pending) {
+      const now = performance.now()
+      recordHostDbTiming(
+        'threads',
+        `${slot.kind}.${pending.op}`,
+        now - pending.enqueuedAt,
+        Math.max(0, pending.sentAt - pending.enqueuedAt),
+        ok,
+      )
+    }
     if (slot.kind === 'reader') this.drainReaderQueue()
     return pending
   }
@@ -486,7 +504,7 @@ export class ThreadStore {
     while (this.reader === reader && reader.pending.size === 0) {
       const next = this.readerHighQueue.shift() ?? this.shiftReadyNormalRead()
       if (!next) return
-      this.send(reader, next.request).then(next.resolve, next.reject)
+      this.send(reader, next.request, next.enqueuedAt).then(next.resolve, next.reject)
     }
   }
 
@@ -512,7 +530,12 @@ export class ThreadStore {
         ? this.readerHighQueue
         : this.readerNormalQueue
     return new Promise<T>((resolve, reject) => {
-      queue.push({ request, resolve: resolve as (value: unknown) => void, reject })
+      queue.push({
+        request,
+        enqueuedAt: performance.now(),
+        resolve: resolve as (value: unknown) => void,
+        reject,
+      })
       this.drainReaderQueue()
     })
   }
@@ -534,11 +557,18 @@ export class ThreadStore {
     return promise
   }
 
-  private send<T>(slot: Slot, request: Request): Promise<T> {
+  private send<T>(slot: Slot, request: Request, enqueuedAt = performance.now()): Promise<T> {
     if (this.stopped) return Promise.reject(new ThreadStoreError(this.stopped, 'unavailable'))
     const id = this.nextId++
+    const sentAt = performance.now()
     const promise = new Promise<T>((resolve, reject) => {
-      slot.pending.set(id, { resolve: resolve as (value: unknown) => void, reject })
+      slot.pending.set(id, {
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        op: request.op,
+        enqueuedAt,
+        sentAt,
+      })
     })
     slot.worker.postMessage({ ...request, id } as ThreadRequest)
     return promise

@@ -41,7 +41,7 @@ export function Steps({ card }: { card: ReplyCard }) {
               {states[i] === 'run' && writing ? (
                 <TurnDots phase="working" />
               ) : (
-                <StateIcon state={states[i]!} size={17} />
+                <StateIcon state={states[i]!} size={15} />
               )}
             </span>
             <div>
@@ -61,7 +61,7 @@ export function Steps({ card }: { card: ReplyCard }) {
             {timed && <time />}
             <span className="rc-rail">
               <span className="rc-state-icon" data-state="wait">
-                <Icon icon={CircleIcon} size={17} />
+                <Icon icon={CircleIcon} size={15} />
               </span>
             </span>
             <Wait width="140px" />

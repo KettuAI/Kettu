@@ -1,5 +1,5 @@
-/* Several computers: Flat's hover line, tag and card; the computer bar at the foot and its menu;
-   the "Only X" bar when one computer is shown. */
+/* Several computers: Flat's hover line, tag and card; the unified computer button, its panel,
+   and the sticky scope row when narrowed to one computer or a workspace. */
 .kettu-host-hover {
   display: contents;
 }
@@ -251,236 +251,383 @@
   margin: 0 -4px;
 }
 
-/* The computer bar: the switcher at the panel's foot, its menu opening upward. */
-/* What follows, the account row or the panel's end, is 8 px away; the bar sits 2 px from it. */
-.kettu-host-foot {
+/* Unified computer button, its hover/click panel, and the single-computer/workspace scope row. */
+.kettu-computers-anchor {
   position: relative;
+  display: inline-flex;
+}
+/* Classic account row: wrapper lays out no box so the panel anchors to `.ui-as-user-menu`. */
+.kettu-computers-anchor--classic {
+  display: contents;
+}
+.kettu-computers-anchor .kettu-ab-btn > .kettu-computers-ic,
+.ui-as-user-action > .kettu-computers-ic {
+  display: grid;
+  grid-area: 1 / 1;
+  place-items: center;
+}
+.kettu-computers-ic[data-in] {
+  animation: kettu-computers-swap var(--duration-slow) var(--ease-out-expo);
+}
+@keyframes kettu-computers-swap {
+  from {
+    opacity: 0;
+    transform: scale(0.82);
+  }
+}
+.kettu-computers-ic[data-off] {
+  opacity: 0.5;
+}
+/* Clear of Apple's leaf on solid single-computer marks. */
+.kettu-computers-ic[data-one] ~ .kettu-ab-dot {
+  top: calc(50% - 14px);
+  right: calc(50% - 15px);
+}
+.ui-as-user-action[data-open] {
+  background: var(--hover);
+  color: var(--ink);
+}
+.ui-as-user-action > .kettu-computers-ic[data-one] ~ .ui-as-user-action__dot[data-tone='fox'] {
+  top: 3px;
+  right: 3px;
+}
+
+.kettu-computers-pop {
+  position: fixed;
+  inset: auto;
+  z-index: var(--layer-menu);
+  display: flex;
+  flex-direction: column;
+  width: min(calc(304px * var(--ui-scale)), var(--as-popover-max-w, calc(100vw - 16px)));
+  max-width: var(--as-popover-max-w, calc(100vw - 16px));
+  max-height: var(--as-popover-max-h, calc(100dvh - 80px));
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-card);
+  overflow: visible;
+  background: var(--shell-card);
+  box-shadow:
+    0 0 0 0.5px var(--border-subtle),
+    var(--elevation-popover);
+  color: var(--text-primary);
+  font-size: var(--ui-size);
+  line-height: calc(18px * var(--ui-scale));
+  text-align: left;
+  -webkit-app-region: no-drag;
+  transform-origin: 0 calc(100% - 18px);
+  animation: kettu-computers-in var(--duration-base) var(--ease-out-expo);
+}
+.kettu-computers-pop[data-side='top'] {
+  transform-origin: min(200px, 70%) 100%;
+  animation-name: kettu-computers-up;
+}
+.kettu-computers-pop[data-side='bottom'] {
+  transform-origin: 0 0;
+  animation-name: kettu-computers-down;
+}
+.kettu-computers-pop[data-out] {
+  opacity: 0;
+  transition: opacity calc(90ms * var(--motion-scale)) ease;
+  pointer-events: none;
+}
+@keyframes kettu-computers-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px) scale(0.98);
+  }
+}
+@keyframes kettu-computers-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+@keyframes kettu-computers-down {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+/* Invisible hover bridge across the gap between the icon button and the panel. */
+.kettu-computers-pop::before {
+  content: '';
+  position: absolute;
+}
+.kettu-computers-pop[data-side='right']::before {
+  top: 0;
+  bottom: 0;
+  left: -12px;
+  width: 12px;
+}
+.kettu-computers-pop[data-side='top']::before {
+  top: 100%;
+  right: 0;
+  bottom: -8px;
+  left: 0;
+}
+.kettu-computers-pop[data-side='bottom']::before {
+  top: -8px;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+}
+
+.kettu-computers-head {
+  display: flex;
   flex: none;
-  margin-bottom: -6px;
-  padding: 5px 0 0;
+  align-items: baseline;
+  gap: 6px;
+  padding: 11px 14px 9px;
+}
+.kettu-computers-head > b {
+  font-weight: var(--weight-medium);
+}
+.kettu-computers-head > small {
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-computers-head > span {
+  margin-left: auto;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-computers-head > span[data-wait] {
+  color: var(--attention);
+}
+
+.kettu-computers-body {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  --glide-fill-bg: var(--bg-hover);
+}
+.kettu-computers-list,
+.kettu-computers-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px;
   border-top: var(--hairline) solid var(--border-subtle);
 }
-.kettu-host-bar {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  height: 30px;
-  padding: 0 6px;
-  border-radius: var(--radius-card);
-  font-size: calc(13px * var(--type-scale-small) * var(--ui-scale));
-  color: var(--ink);
-  text-align: left;
-  transition: background-color var(--duration-fast) ease;
+.kettu-computers-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
 }
-.kettu-host-bar:hover,
-.kettu-host-bar[data-popup-open] {
-  background: var(--shell-hover);
+.kettu-computers-list::-webkit-scrollbar {
+  display: none;
 }
-.kettu-host-bar:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-.kettu-host-bar__icon {
-  display: grid;
+.kettu-computers-foot {
   flex: none;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  color: var(--muted);
 }
-.kettu-host-bar__name {
+.kettu-computers-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
   min-width: 0;
+  min-height: calc(44px * var(--ui-scale));
+  padding: 0 10px 0 8px;
+  border: 0;
+  border-radius: var(--sidebar-item-radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+  outline: none;
+}
+.kettu-computers-row--line {
+  min-height: calc(36px * var(--ui-scale));
+}
+.kettu-computers-row:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--shell-accent);
+}
+.kettu-computers-row:disabled {
+  opacity: 0.45;
+}
+.kettu-computers-row[aria-checked='true'] {
+  background: var(--bg-selected);
+}
+.kettu-computers-row[aria-checked='true'] .kettu-computers-row__n {
+  font-weight: var(--weight-medium);
+}
+.kettu-computers-row[aria-checked='true'] .kettu-computers-row__ic {
+  color: var(--text-primary);
+}
+.kettu-computers-row[data-off] .kettu-computers-row__ic {
+  opacity: 0.45;
+}
+.kettu-computers-row[data-off] .kettu-computers-row__n {
+  color: var(--text-tertiary);
+}
+.kettu-computers-row__ic {
+  display: grid;
+  flex: 0 0 22px;
+  height: 22px;
+  place-items: center;
+  color: var(--text-secondary);
+}
+.kettu-computers-row__t {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+.kettu-computers-row__n {
   overflow: hidden;
-  font-weight: 400;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.kettu-host-bar__state {
-  display: inline-flex;
-  flex: 0 1 auto;
+.kettu-computers-row__s {
+  display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
-  margin-left: auto;
-  overflow: hidden;
   font-size: var(--text-small);
-  color: var(--faint);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-tertiary);
   white-space: nowrap;
 }
-.kettu-host-bar__route {
-  display: inherit;
-  align-items: center;
-  min-width: 0;
-}
-/* Beside Show all the route takes only what the name leaves. When it does not fit, it wraps after
-   the empty box to a second line, which is cut off, so it is shown whole or not at all. */
-.kettu-host-bar[data-only-one] .kettu-host-bar__state {
-  flex: 1 1 0;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  justify-content: flex-end;
-  gap: 0;
-  height: 1lh;
-}
-.kettu-host-bar[data-only-one] .kettu-host-bar__state::before {
-  content: '';
-  height: 100%;
-}
-.kettu-host-bar[data-only-one] .kettu-host-bar__route {
+.kettu-computers-dot {
   flex: none;
-}
-.kettu-host-bar__all {
-  display: grid;
-  flex: none;
-  place-items: center;
-  height: calc(20px * var(--ui-scale));
-  padding: 0 6px;
-  border-radius: calc(var(--radius-card) * 0.75);
-  font-size: var(--text-small);
-  color: var(--accent);
-  white-space: nowrap;
-}
-.kettu-host-bar > .kettu-host-bar__all {
-  visibility: hidden;
-}
-/* The button over the place the bar keeps for it: past the bar's padding, arrows and gap, and
-   centered on its 30 px under the foot's own 5. */
-.kettu-host-foot > .kettu-host-bar__all {
-  position: absolute;
-  top: 10px;
-  right: 27px;
-  transition: background-color var(--duration-fast) ease;
-}
-.kettu-host-foot > .kettu-host-bar__all:hover {
-  background: var(--shell-hover);
-}
-.kettu-host-foot > .kettu-host-bar__all:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-.kettu-host-bar__chev {
-  position: relative;
-  display: grid;
-  flex: none;
-  place-items: center;
-  color: var(--faint);
-}
-.kettu-host-bar__nudge {
-  position: absolute;
-  top: -3px;
-  right: -4px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--attention-dot);
-  box-shadow: 0 0 0 2px var(--bg-sidebar-opaque);
+  background: var(--success);
 }
-.kettu-host-menu {
-  position: relative;
+.kettu-computers-row__e {
   display: flex;
-  flex-direction: column;
-  isolation: isolate;
-  padding: 5px;
-  outline: none;
-}
-.kettu-host-menu__item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  min-width: 0;
-  overflow: hidden;
-  height: calc(30px * var(--ui-scale));
-  padding: 0 8px;
-  border-radius: var(--radius-card);
-  font-size: calc(13px * var(--type-scale-small) * var(--ui-scale));
-  color: var(--popover-foreground);
-  text-align: left;
-  outline: none;
-}
-.kettu-host-menu__item:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--ring);
-}
-.kettu-host-menu__item[aria-checked='true'] .kettu-host-menu__name {
-  font-weight: var(--weight-medium);
-}
-.kettu-host-menu__item[data-away] .kettu-host-menu__name,
-.kettu-host-menu__item[data-faint] .kettu-host-menu__name {
-  color: var(--text-tertiary);
-}
-.kettu-host-menu__item[data-away] .kettu-host-menu__icon {
-  opacity: 0.5;
-}
-.kettu-host-menu__item:disabled {
-  opacity: 0.5;
-}
-.kettu-host-menu__icon {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  color: var(--text-secondary);
-}
-.kettu-host-menu__name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.kettu-host-menu__end {
-  display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
-  margin-left: auto;
-  padding-left: 12px;
+  gap: 10px;
+  max-width: 55%;
   font-size: var(--text-small);
   color: var(--text-tertiary);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
-.kettu-host-menu__end--truncate {
-  display: block;
-  max-width: 50%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  text-align: right;
-}
-.kettu-host-menu__route,
-.kettu-host-menu__acts,
-.kettu-host-menu__act {
+.kettu-computers-act {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
 }
-.kettu-host-menu__acts {
-  gap: 8px;
+.kettu-computers-act[data-tone='wait'] {
+  color: var(--attention);
 }
-.kettu-host-menu__act[data-tone='wait']::before {
+.kettu-computers-act[data-tone='wait']::before {
   content: '';
+  flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--attention-dot);
 }
-.kettu-host-menu__conn {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-tertiary);
-}
-.kettu-host-menu__sep {
+.kettu-computers-row__go {
+  display: grid;
   flex: none;
-  height: var(--hairline);
-  margin: 5px 8px;
-  background: var(--border-subtle);
+  margin: 0 -4px;
+  color: var(--text-disabled);
 }
-.kettu-host-menu__label {
-  padding: 7px 8px 3px;
+.kettu-computers-label {
+  padding: 9px 8px 3px;
   font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
   color: var(--text-tertiary);
+}
+
+/* Sticky scope line above the session list while narrowed to one computer or a workspace. */
+.kettu-host-scope {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: calc(30px * var(--ui-scale));
+  min-width: 0;
+  margin: 0 0 4px;
+  padding: 0 0 0 6px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--ink);
+  white-space: nowrap;
+}
+.ui-as-side__nav > .kettu-host-scope {
+  margin: 0 var(--scrollbar-gutter-size, 8px) 2px 0;
+}
+.kettu-host-scope__ic {
+  display: grid;
+  flex: 0 0 16px;
+  place-items: center;
+  font-style: normal;
+}
+.kettu-host-scope__name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+}
+.kettu-host-scope__note {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-small);
+  color: var(--faint);
+}
+.kettu-host-scope__all {
+  flex: none;
+  margin-left: auto;
+  height: calc(22px * var(--ui-scale));
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--text-small);
+  cursor: default;
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-host-scope__all:hover {
+  background: var(--shell-hover);
+}
+.kettu-host-scope__all:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--shell-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kettu-computers-ic[data-in],
+  .kettu-computers-pop {
+    animation: none !important;
+  }
+  .kettu-computers-pop[data-out],
+  .kettu-host-scope__all {
+    transition: none !important;
+  }
+}
+:root[data-reduce-motion='always'] .kettu-computers-ic[data-in],
+:root[data-reduce-motion='always'] .kettu-computers-pop {
+  animation: none !important;
+}
+:root[data-reduce-motion='always'] .kettu-computers-pop[data-out],
+:root[data-reduce-motion='always'] .kettu-host-scope__all {
+  transition: none !important;
 }

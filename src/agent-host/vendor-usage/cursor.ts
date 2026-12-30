@@ -125,6 +125,15 @@ function dpapiFile(place: SignInPlace): string {
   return path.join(authFolder(place), 'auth.dpapi')
 }
 
+/** Directories and filenames watched for external Cursor CLI credential changes. */
+export function cursorAuthWatchTargets(place: Pick<SignInPlace, 'env' | 'home' | 'platform'>): {
+  dir: string
+  names: string[]
+}[] {
+  const dir = authFolder({ ...place, now: 0 })
+  return [{ dir, names: ['auth.json', 'auth.dpapi'] }]
+}
+
 function tokenFromRecord(record: Record<string, unknown> | null): string | null {
   if (!record || record.signedOut === true) return null
   const token = record.accessToken

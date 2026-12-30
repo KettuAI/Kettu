@@ -11,6 +11,8 @@ export interface GlideFillOptions {
   resolve: (target: Element) => Element | null | undefined
   /** Elements that paint their own fill, such as the current row: the glide fill steps aside. */
   ownsFill?: (element: Element) => boolean
+  /** The scroller that cuts an element off, when it is only a part of the container. */
+  clip?: (element: Element) => Element | null
   /** Where the fill rests while nothing is pointed at, such as a menu's chosen row. */
   rest?: () => Element | null
   /** Follow keyboard focus as well, as a menu's arrow keys move it. */
@@ -30,6 +32,7 @@ const WATCH: MutationObserverInit = {
     'aria-selected',
     'data-active',
     'data-highlighted',
+    'data-open',
     'data-popup-open',
     'data-multi-selected',
     'disabled',
@@ -43,6 +46,15 @@ export function supportsFineHover(): boolean {
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(hover: hover) and (pointer: fine)').matches
   )
+}
+
+/** The part of an element its scroller leaves in view. */
+function visiblePart(rect: DOMRect, scroller: Element | null | undefined) {
+  if (!scroller) return rect
+  const view = scroller.getBoundingClientRect()
+  const top = Math.max(rect.top, view.top)
+  const bottom = Math.max(top, Math.min(rect.bottom, view.bottom))
+  return { left: rect.left, width: rect.width, top, height: bottom - top }
 }
 
 /**
@@ -113,7 +125,11 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     const covered = !options.ownsFill?.(target)
     mark(target, pointing, covered)
     const rect = measuredRect ?? target.getBoundingClientRect()
-    const box = glideFillBox(rect, container.getBoundingClientRect(), container)
+    const box = glideFillBox(
+      visiblePart(rect, options.clip?.(target)),
+      container.getBoundingClientRect(),
+      container,
+    )
     fill.dataset.glide = String(shown && !prefersReducedMotionDom())
     fill.style.transform = `translate(${box.x}px, ${box.y}px)`
     fill.style.width = `${box.width}px`
@@ -155,8 +171,13 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
       if (pointer) atPointer()
-      else if (current?.isConnected) place(current, container.hasAttribute('data-pointing'))
-      else place(options.rest?.() ?? null, false)
+      else if (current?.isConnected && container.hasAttribute('data-pointing')) {
+        const resolved = options.resolve(current)
+        if (resolved !== undefined) place(resolved ?? options.rest?.() ?? null, resolved !== null)
+        else place(current, true)
+      } else {
+        place(options.rest?.() ?? null, false)
+      }
     })
   }
   const observer = new MutationObserver(resync)
@@ -213,6 +234,11 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     dirty = true
     if (pointer) resync()
   }
+  // A list inside the container moves its rows without the fill, as focusing one with a key does.
+  const onInnerScroll = (event: Event) => {
+    dirty = true
+    if (pointer || (current && event.target !== container)) resync()
+  }
   // A list with no scroller of its own, such as a table on a page, moves with what is around it.
   const root = container.getRootNode()
   const onOuterScroll = (event: Event) => {
@@ -241,7 +267,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
 
   container.addEventListener('pointermove', onMove, { passive: true })
   container.addEventListener('pointerleave', onLeave)
-  container.addEventListener('scroll', onScroll, { passive: true, capture: true })
+  container.addEventListener('scroll', onInnerScroll, { passive: true, capture: true })
   root.addEventListener('scroll', onOuterScroll, { passive: true, capture: true })
   page?.addEventListener('scroll', onScroll, { passive: true, capture: true })
   // Scrolling moves the pointer into a list without a pointermove.
@@ -265,7 +291,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     resizeObserver?.disconnect()
     container.removeEventListener('pointermove', onMove)
     container.removeEventListener('pointerleave', onLeave)
-    container.removeEventListener('scroll', onScroll, { capture: true })
+    container.removeEventListener('scroll', onInnerScroll, { capture: true })
     root.removeEventListener('scroll', onOuterScroll, { capture: true })
     page?.removeEventListener('scroll', onScroll, { capture: true })
     container.removeEventListener('pointerenter', onMove)

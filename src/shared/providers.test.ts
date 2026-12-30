@@ -5,6 +5,7 @@ import {
   isLocalEndpoints,
   isLoopbackHost,
   isLoopbackUrl,
+  isModelMissingUpstream,
   maskKeyLast4,
   modelProtocols,
   normalizeProtocolEndpointUrl,
@@ -296,5 +297,22 @@ describe('provider shared helpers', () => {
 
     // A provider without a catalog has nothing to untick.
     expect(providerModelsCleared({ models: [], modelsPicked: true })).toBe(false)
+
+    // Manually added custom models remain offered even if an older host sent missingUpstream.
+    const customOnly: ProviderModelSelection = {
+      modelsPicked: true,
+      models: [
+        model('cn:deepseek-v4.1-flash', {
+          source: 'custom',
+          enabled: true,
+          missingUpstream: true,
+        }),
+        model('gone-synced', { source: 'synced', enabled: true, missingUpstream: true }),
+      ],
+    }
+    expect(isModelMissingUpstream(customOnly.models[0]!)).toBe(false)
+    expect(isModelMissingUpstream(customOnly.models[1]!)).toBe(true)
+    expect(ids(customOnly)).toEqual(['cn:deepseek-v4.1-flash'])
+    expect(defaultProviderModelId(customOnly)).toBe('cn:deepseek-v4.1-flash')
   })
 })

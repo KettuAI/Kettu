@@ -70,13 +70,44 @@ export function runInHiddenSession<T>(
   cwd: string,
   kind: 'limits' | 'options',
   work: (sessionId: string) => Promise<T>,
+  timeoutMs?: number,
 ): Promise<T> {
   return withHiddenSession(runtime, async () => {
-    const { sessionId } = await runtime.connection.newSession(cwd, { hidden: kind })
-    try {
+    let openedSessionId: string | null = null
+    let timedOut = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const run = async (): Promise<T> => {
+      const { sessionId } = await runtime.connection.newSession(cwd, { hidden: kind })
+      if (timedOut) {
+        void runtime.connection.closeSession(sessionId).catch(() => {})
+        throw new Error(`Hidden ${kind} session timed out`)
+      }
+      openedSessionId = sessionId
       return await work(sessionId)
+    }
+
+    const active = run()
+    try {
+      if (!timeoutMs || timeoutMs <= 0) return await active
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          active.catch(() => {})
+          reject(new Error(`Hidden ${kind} session timed out after ${timeoutMs}ms`))
+        }, timeoutMs)
+        timer.unref?.()
+      })
+      return await Promise.race([active, timeout])
     } finally {
-      await runtime.connection.closeSession(sessionId).catch(() => {})
+      if (timer) clearTimeout(timer)
+      if (openedSessionId !== null) {
+        if (timedOut) {
+          void runtime.connection.closeSession(openedSessionId).catch(() => {})
+        } else {
+          await runtime.connection.closeSession(openedSessionId).catch(() => {})
+        }
+      }
     }
   })
 }

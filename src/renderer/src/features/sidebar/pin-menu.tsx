@@ -1,6 +1,6 @@
 // One shared Pin menu used by row `...`, right-click menus, and the hover pin popover.
 // Places always appear in fixed order: Pin in project, Pin on this computer, Pin globally;
-// the checked row carries its tick at the row's end with no shortcut and nothing in front.
+// each row carries its leading icon, and the checked row carries its tick at the row's end.
 
 import { PinIcon, PinOffIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -16,20 +16,8 @@ import {
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { formatShortcut, isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { placeIcon, placeLabelKey } from './pin-menu-meta'
 import { runSessionMenuAccelerator } from './session-menu-model'
-
-function placeLabelKey(
-  place: PinPlace,
-): 'pinned.pinInProject' | 'pinned.pinOnComputer' | 'pinned.pinGlobally' {
-  switch (place) {
-    case 'project':
-      return 'pinned.pinInProject'
-    case 'host':
-      return 'pinned.pinOnComputer'
-    case 'sidebar':
-      return 'pinned.pinGlobally'
-  }
-}
 
 /**
  * The list of pin places inside the `Pin ›` submenu (DropdownMenu items), also used as the
@@ -62,6 +50,11 @@ export function PinSubMenuItems({
             className={cn(showReason && 'h-auto items-start py-1.5')}
             onClick={() => onChoose(opt.place)}
           >
+            <Glyph
+              icon={placeIcon(opt.place)}
+              size={15}
+              className={cn('shrink-0 text-icon', showReason && 'mt-0.5')}
+            />
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate">{t(placeLabelKey(opt.place))}</span>
               {showReason && (
@@ -91,6 +84,7 @@ export function PinSubMenuItems({
             data-accelerator={plan.unpinShortcut}
             onClick={() => onChoose(null)}
           >
+            <MenuGlyph icon={PinOffIcon} />
             <span className="min-w-0 flex-1 truncate">{t('pinned.unpin')}</span>
             {plan.unpinShortcut && (
               <DropdownMenuShortcut>{formatShortcut(plan.unpinShortcut)}</DropdownMenuShortcut>

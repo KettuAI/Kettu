@@ -12,7 +12,12 @@ import {
   applyProviderModelsBatchSet,
 } from '@shared/provider-mutation-queue'
 import { providerNewModels, seriesSuccessor } from '@shared/provider-new-models'
-import type { ModelProvider, ProviderModel, ProviderPreset } from '@shared/providers'
+import {
+  isModelMissingUpstream,
+  type ModelProvider,
+  type ProviderModel,
+  type ProviderPreset,
+} from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { RefreshIcon } from '@renderer/components/refresh-icon'
@@ -44,10 +49,10 @@ function GoneRow({
   onReplace: (goneIds: readonly string[], successorId: string | null) => void
 }) {
   const { t } = useTranslation('settings')
-  const gone = provider.models.filter((model) => model.enabled && model.missingUpstream)
+  const gone = provider.models.filter((model) => model.enabled && isModelMissingUpstream(model))
   if (gone.length === 0) return null
   const [first] = gone
-  const listed = provider.models.filter((model) => !model.missingUpstream)
+  const listed = provider.models.filter((model) => !isModelMissingUpstream(model))
   const successorId =
     gone.length === 1
       ? seriesSuccessor(
