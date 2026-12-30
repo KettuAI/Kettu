@@ -485,7 +485,7 @@ describe('readBranchGraph', () => {
     expect(buildPathspecArg('--all')).toBe(':(icase)*--all*')
     expect(buildPathspecArg('*.ts')).toBe(':(icase)*\\*.ts*')
     expect(buildPathspecArg('src/a[1]/wild*name?.ts')).toBe(
-      ':(icase)*src/a\\[1\\]/wild\\*name\\?.ts*',
+      ':(icase)*src/a[[]1[]]/wild\\*name\\?.ts*',
     )
     expect(buildPathspecArg(':(exclude)src')).toBe(':(icase)*:(exclude)src*')
     expect(buildPathspecArg(':!src')).toBe(':(icase)*:!src*')
