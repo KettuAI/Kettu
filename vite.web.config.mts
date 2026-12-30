@@ -15,6 +15,7 @@ import { pageRuntime } from './tools/build/page-runtime'
 import { pluginFrame, sandboxShim } from './tools/build/sandbox-shim'
 import { webSandbox } from './tools/build/web-sandbox'
 import { integrity } from './tools/build/integrity'
+import { mermaidCore } from './tools/build/mermaid-core'
 import { pdfjsData } from './tools/build/pdfjs-data'
 import { iconSet } from './tools/build/icon-set'
 import { themeIcons } from './tools/build/theme-icons'
@@ -110,6 +111,7 @@ export default defineConfig(({ mode }) => {
       pageRuntime(source('src/shared/artifact-runtime/runtime.ts')),
       sandboxShim(source('src/renderer/src/web/sandbox-shim.ts')),
       pluginFrame(source('src/renderer/src/lib/plugin-frame/runtime.ts')),
+      mermaidCore(),
       ...(hosted || relay
         ? [
             webSandbox({
