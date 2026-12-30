@@ -4,13 +4,17 @@
 
 import { ServerStack02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { openSettingsItem } from '@renderer/stores/view'
 import type { SectionDef } from '../model'
-import { SshAuditPage } from './ssh-audit-page'
 import { SshMasterSwitch, SshServersBody } from './ssh-servers-workbench'
 import './ssh-servers.css'
+
+const SshAuditPage = lazyPart(() =>
+  import('./ssh-audit-page').then((m) => ({ default: m.SshAuditPage })),
+)
 
 export function useSshServersSection(): SectionDef {
   const { t } = useTranslation('settings')

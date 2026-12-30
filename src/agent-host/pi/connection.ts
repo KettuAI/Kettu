@@ -59,17 +59,17 @@ import {
   type MapperOutput,
 } from '../session-updates'
 import { compareVersions } from '../versions'
+import {
+  createPiAutoCompactState,
+  loadPiAutoCompactPolicy,
+  runPiAutoCompactCommand,
+  syncPiAutoCompact,
+  type PiAutoCompactState,
+} from './auto-compact'
 import { raceAbort } from '../race-abort'
 import { paced, ReplayGate } from '../replay-pace'
 import { ChildOutputDecoder } from '../stderr-decode'
-import {
-  autoCompactWord,
-  commandList,
-  parseCommand,
-  queueMode,
-  statsMessage,
-  type ParsedCommand,
-} from './commands'
+import { commandList, parseCommand, queueMode, statsMessage, type ParsedCommand } from './commands'
 import { readBefore, writtenBefore, type Before } from './before'
 import { buildPiBranches, readPiSessionEntries, resolveEffectiveLeaf } from './branches'
 import { dialogOf } from './dialogs'
@@ -354,6 +354,7 @@ interface Session {
   level: string
   models: PiModel[]
   levels: string[]
+  autoCompact: PiAutoCompactState
   scope: ReadonlySet<string> | null
   turn: Turn | null
   /** Per-prompt cancellation token while awaiting `ready()` before creating `turn` or `busy`. */
@@ -799,6 +800,7 @@ export class PiConnection implements AgentConnection {
       level: 'off',
       models: [],
       levels: [],
+      autoCompact: createPiAutoCompactState(),
       scope: null,
       turn: null,
       pendingPrompt: null,
@@ -827,6 +829,9 @@ export class PiConnection implements AgentConnection {
   /** Starts a session's process and takes the session in, once pi named it and has a model. */
   private async open(session: Session, start: Start, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted()
+    const { env, spec } = this.context
+    session.autoCompact.policy = await loadPiAutoCompactPolicy(env, spec.env, this.platform)
+    syncPiAutoCompact(session)
     const proc = await this.launch(session, start)
     if (this.done || session.closed) {
       void this.stop(session, proc)
@@ -1061,6 +1066,7 @@ export class PiConnection implements AgentConnection {
     const { proc } = session
     session.mapper = this.createSessionMapper(session)
     session.mapper.setContextWindow(session.model?.contextWindow)
+    syncPiAutoCompact(session)
     await this.gate.run(session.id, () =>
       paced(
         activeBranch(entries, leafId),
@@ -2128,7 +2134,10 @@ export class PiConnection implements AgentConnection {
   private took(session: Session, state: PiState): void {
     session.model = hasModel(state.model) ? state.model : null
     session.level = state.thinkingLevel
+    if (typeof state.autoCompactionEnabled === 'boolean')
+      session.autoCompact.enabled = state.autoCompactionEnabled
     session.mapper.setContextWindow(session.model?.contextWindow)
+    syncPiAutoCompact(session)
   }
 
   private harness(): { harnessVersion?: string } {
@@ -4507,13 +4516,18 @@ export class PiConnection implements AgentConnection {
             session.compacting = false
           }
           break
-        case 'autocompact': {
-          const state = await rpc.request<PiState>({ type: 'get_state' })
-          const enabled = autoCompactWord(command.rest) ?? !state.autoCompactionEnabled
-          await rpc.request({ type: 'set_auto_compaction', enabled })
-          this.say(session, t(enabled ? 'pi.autocompact.on' : 'pi.autocompact.off'))
+        case 'autocompact':
+          this.say(
+            session,
+            await runPiAutoCompactCommand(
+              rpc,
+              command.rest,
+              session.autoCompact,
+              () => syncPiAutoCompact(session),
+              (fn) => this.deliver(session.id, fn),
+            ),
+          )
           break
-        }
         case 'export': {
           const state = await rpc.request<PiState>({ type: 'get_state' })
           if (!state.sessionFile || !state.messageCount || !(await isFile(state.sessionFile))) {

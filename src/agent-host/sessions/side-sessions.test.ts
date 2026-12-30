@@ -300,6 +300,12 @@ describe('side chats', () => {
     const { signal } = new AbortController()
     const answer = await target.requestPermission(request({}), signal)
     expect(answer).toMatchObject({ optionId: 'no' })
+    // A look at the web needs no answer, unless the user must be asked (#13979).
+    const look = { kind: 'tool', id: 'tool-call-1', title: 'Fetch', toolKind: 'fetch' } as const
+    const entry = { ...look, content: [], locations: [] } as never
+    const web = request({ output: { patches: [{ op: 'entry.add', entry }], effects: [] } })
+    void target.requestPermission({ ...web, mustAsk: true }, signal)
+    expect(h.sessions.summary(side.id).permissionCount).toBe(1)
     question.end()
   })
 
@@ -335,7 +341,7 @@ describe('side chats', () => {
     expect(h.sessions.has(side.id)).toBe(false)
   })
 
-  it('lists one that was kept as a session of its own', async () => {
+  it('lists one that was kept as a session of its own and sends a one-shot standalone notice', async () => {
     const h = harness()
     const main = await h.running()
     const side = await h.sessions.sides.open(main.id)
@@ -347,7 +353,60 @@ describe('side chats', () => {
     expect(h.sessions.list().map(({ id }) => id)).toContain(side.id)
     expect(h.sessions.sides.list(main.id).sides).toEqual([])
     const next = await h.ask(side.id, 'Go on')
-    expect(next.text).toBe('Go on')
+    expect(next.text).toContain('no longer a side chat')
+    expect(next.text).toContain('earlier read-only and side-chat restrictions no longer apply')
+    expect(next.text.endsWith('Go on')).toBe(true)
+    next.end()
+    await h.idle(side.id)
+    const later = await h.ask(side.id, 'Follow up')
+    expect(later.text).toBe('Follow up')
+  })
+
+  it('still sends the standalone notice when setAccess(follow) precedes keep() before any turn', async () => {
+    const h = harness()
+    const main = await h.running()
+    const side = await h.sessions.sides.open(main.id)
+    ;(await h.ask(side.id, 'Read only turn')).end()
+    await h.idle(side.id)
+    await h.sessions.sides.setAccess(side.id, 'follow')
+    await h.sessions.sides.keep(side.id)
+    const next = await h.ask(side.id, 'Edit now')
+    expect(next.text).toContain('no longer a side chat')
+    expect(next.text.endsWith('Edit now')).toBe(true)
+  })
+
+  it('sends no standalone notice when keeping a blank side chat before its first turn', async () => {
+    const h = harness()
+    const main = await h.running()
+    const side = await h.sessions.sides.open(main.id)
+    await h.sessions.sides.keep(side.id)
+    const first = await h.ask(side.id, 'Fresh start')
+    expect(first.text).toBe('Fresh start')
+  })
+
+  it('persists sideKept across restarts and preserves it past slash commands', async () => {
+    const h = harness()
+    const main = await h.running()
+    const side = await h.sessions.sides.open(main.id)
+    ;(await h.ask(side.id, 'Look first')).end()
+    await h.idle(side.id)
+    await h.sessions.sides.keep(side.id)
+    await h.sessions.flush()
+    const stored = (await h.file.load()).sessions.find(({ id }) => id === side.id)
+    expect(stored?.side).toBeUndefined()
+    expect(stored?.sideKept).toBe(true)
+
+    const slash = await h.ask(side.id, '/status')
+    expect(slash.text).toBe('/status')
+    slash.end()
+    await h.idle(side.id)
+
+    const real = await h.ask(side.id, 'Now apply it')
+    expect(real.text).toContain('no longer a side chat')
+    expect(real.text.endsWith('Now apply it')).toBe(true)
+    await h.sessions.flush()
+    const after = (await h.file.load()).sessions.find(({ id }) => id === side.id)
+    expect(after?.sideKept).toBeUndefined()
   })
 
   it('starts a listed session with the conversation for an agent that cannot fork', async () => {
@@ -998,5 +1057,71 @@ describe('side chats', () => {
     })
     q2.end('Back on official.')
     await h.idle(side.id)
+  })
+
+  it('drops sideKept when switching to a fresh agent and restores it when returning to the prior native session', async () => {
+    const h = multiHarness([
+      {
+        id: 'claude-code',
+        name: 'Claude',
+        forks: true,
+        models: ['claude-sonnet'],
+        modes: ['default', 'bypassPermissions'],
+        defaultMode: 'bypassPermissions',
+      },
+      {
+        id: 'codex',
+        name: 'Codex',
+        forks: true,
+        models: ['gpt-5'],
+        modes: ['read-only', 'default', 'agent-full-access'],
+        defaultMode: 'default',
+      },
+    ])
+    const main = await h.sessions.create({ agentId: 'claude-code', projectPath: projectDir })
+    ;(await h.ask(main.id, 'Main work')).end()
+    await h.idle(main.id)
+
+    const side = await h.sessions.sides.open(main.id)
+    ;(await h.ask(side.id, 'Side question')).end()
+    await h.idle(side.id)
+    await h.sessions.sides.keep(side.id)
+
+    // Switch to a brand new Codex session before sending: Codex never saw sideInstructions.
+    const onCodex = await h.switchAndAsk(side.id, 'codex', 'Continue on Codex')
+    expect(onCodex.text).not.toContain('no longer a side chat')
+    onCodex.end('Done on Codex.')
+    await h.idle(side.id)
+
+    // Returning to Claude's earlier native session must still tell Claude it left the side chat.
+    const backOnClaude = await h.switchAndAsk(side.id, 'claude-code', 'Continue on Claude')
+    expect(backOnClaude.text).toContain('no longer a side chat')
+    backOnClaude.end('Done on Claude.')
+    await h.idle(side.id)
+  })
+
+  it('rolls back side access if syncMode fails during keep()', async () => {
+    const h = multiHarness([
+      {
+        id: 'antigravity',
+        name: 'Antigravity',
+        forks: true,
+        models: ['gemini'],
+        modes: ['default', 'dangerously-skip-permissions'],
+        defaultMode: 'dangerously-skip-permissions',
+      },
+    ])
+    const main = await h.sessions.create({ agentId: 'antigravity', projectPath: projectDir })
+    ;(await h.ask(main.id, 'Main work')).end()
+    await h.idle(main.id)
+    const side = await h.sessions.sides.open(main.id)
+    ;(await h.ask(side.id, 'Look around')).end()
+    await h.idle(side.id)
+    const runtime = h.sessions['deps'].agents.runtime('antigravity')!
+    vi.spyOn(runtime.connection, 'setConfigOption').mockRejectedValueOnce(
+      new Error('restart failed'),
+    )
+    await expect(h.sessions.sides.keep(side.id)).rejects.toThrow('restart failed')
+    expect(h.sessions.summary(side.id).side?.access).toBe('read')
   })
 })

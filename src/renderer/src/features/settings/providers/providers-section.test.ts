@@ -584,6 +584,25 @@ const ProviderListTableStub = vi.fn(() => null)
 const EmptyProvidersCatalogStub = vi.fn(() => null)
 const SetButtonStub = vi.fn(() => null)
 
+const { lazyPartTargets, lazyPartLoads } = vi.hoisted(() => ({
+  lazyPartTargets: new WeakMap<object, unknown>(),
+  lazyPartLoads: [] as Promise<void>[],
+}))
+
+vi.mock('@renderer/components/lazy-part', () => ({
+  Placeholder: {},
+  lazyPart: (load: () => Promise<{ default: unknown }>) => {
+    function LazyPartStub(): null {
+      return null
+    }
+    const ready = load().then((mod) => {
+      lazyPartTargets.set(LazyPartStub, mod.default)
+    })
+    lazyPartLoads.push(ready)
+    return Object.assign(LazyPartStub, { preload: () => ready })
+  },
+}))
+
 vi.mock('./add-provider-dialog', () => ({
   AddProviderDialog: AddProviderDialogStub,
 }))
@@ -675,7 +694,14 @@ function findElements(
 }
 
 function findOne(node: ReactNode, type: unknown): ReactElement<Record<string, unknown>> | null {
-  return findElements(node, (el) => el.type === type)[0] ?? null
+  return (
+    findElements(
+      node,
+      (el) =>
+        el.type === type ||
+        (typeof el.type === 'function' && lazyPartTargets.get(el.type) === type),
+    )[0] ?? null
+  )
 }
 
 // ---- Test suite ----
@@ -773,6 +799,7 @@ describe('useProvidersSection cross-host isolation', () => {
   beforeAll(async () => {
     ;({ useProvidersSection } = await import('./providers-section'))
     ;({ ImportConfigProviderDialog } = await import('../agent-model-providers'))
+    await Promise.all(lazyPartLoads)
   })
 
   beforeEach(() => {
@@ -843,7 +870,7 @@ describe('useProvidersSection cross-host isolation', () => {
     const footerB = hook.current.footer
     expect(findOne(listElB, DiscoveredStripStub)?.props.entries).toEqual([])
     expect(findOne(listElB, ProviderListTableStub)?.props.retryingId).toBeNull()
-    expect(findOne(footerB, AddProviderDialogStub)?.props.open).toBe(false)
+    expect(findOne(footerB, AddProviderDialogStub)).toBeNull()
     expect(findOne(footerB, UpdateKeyDialogStub)).toBeNull()
     expect(findOne(footerB, ImportConfigProviderDialog)).toBeNull()
 
@@ -1085,7 +1112,7 @@ describe('useProvidersSection cross-host isolation', () => {
     hook.rerender()
 
     // All remote-a dialogs are immediately closed on fallback.
-    expect(findOne(hook.current.footer, AddProviderDialogStub)?.props.open).toBe(false)
+    expect(findOne(hook.current.footer, AddProviderDialogStub)).toBeNull()
     expect(findOne(hook.current.footer, UpdateKeyDialogStub)).toBeNull()
     expect(findOne(hook.current.footer, ImportConfigProviderDialog)).toBeNull()
 
@@ -1139,7 +1166,7 @@ describe('useProvidersSection cross-host isolation', () => {
     pendingImportState = null
     currentHost = remoteHost
     hook.rerender()
-    expect(findOne(hook.current.footer, AddProviderDialogStub)?.props.open).toBe(false)
+    expect(findOne(hook.current.footer, AddProviderDialogStub)).toBeNull()
     expect(findOne(hook.current.footer, UpdateKeyDialogStub)).toBeNull()
     expect(findOne(hook.current.footer, ImportConfigProviderDialog)).toBeNull()
 

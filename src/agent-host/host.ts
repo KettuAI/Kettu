@@ -570,7 +570,6 @@ import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionToolSets, toolProject } from './sessions/session-tool-sets'
-import { atLimitSettingsChanged } from './sessions/at-limit'
 import { SessionManager } from './sessions'
 import type { SessionMcp } from './sessions/deps'
 import {
@@ -6242,9 +6241,7 @@ export class AgentHost {
     ) {
       this.tasks.recheck()
     }
-    if (atLimitSettingsChanged(previous, next)) {
-      this.sessions.atLimitSettingChanged()
-    }
+    this.sessions.settingsChanged(previous, next)
     if (previous.autoResumeAfterUpdate !== next.autoResumeAfterUpdate) {
       this.sessions.autoResumeAfterUpdateSettingChanged(
         next.autoResumeAfterUpdate ?? DEFAULT_SETTINGS.general.autoResumeAfterUpdate,

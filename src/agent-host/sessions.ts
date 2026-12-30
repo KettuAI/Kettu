@@ -257,6 +257,7 @@ import {
   antigravityAutoCompactThreshold,
   DEFAULT_SETTINGS,
   piPermissionModesEnabled,
+  type HostSettings,
 } from '@shared/settings'
 import {
   MEMORY_PROPOSALS_WAITING,
@@ -607,6 +608,13 @@ import {
   snapshotCompactionMeta,
 } from './sessions/outside-tail'
 import {
+  applySessionSettingsChanged,
+  enrichAutoCompactPatches,
+  enrichBreakdownAutoCompact,
+  enrichUsageAutoCompact,
+  syncAttachedAutoCompact,
+} from './sessions/auto-compact-sync'
+import {
   isCompactCommand,
   isContextOverflowError,
   isContextWindowFull,
@@ -934,9 +942,13 @@ import {
   UNUSABLE_STATES,
   MODELS_FRESH_MS,
   PAUSED,
-  DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY,
   DROPPED_CALLS_KEPT,
 } from './sessions/constants'
+import {
+  isActiveUpdateAutoResume,
+  isEligibleForUpdateAutoResume,
+  updateAutoResumeConcurrency,
+} from './sessions/update-auto-resume'
 import {
   sanitizedTitle,
   fallbackTitle,
@@ -11552,6 +11564,12 @@ export class SessionManager {
     connection.register(live.record.acpSessionId, live.target)
     this.kimiGoals.onAttach(live)
     this.syncPromptSuggestionsPaused(live)
+    void syncAttachedAutoCompact(
+      this.deps,
+      live,
+      () => this.live.get(live.id) === live,
+      (c) => this.update(live, c),
+    )
     // An agent that reports background tasks says so with a list, empty until it has any.
     if (
       reportsTasks(connection) &&
@@ -13287,7 +13305,7 @@ export class SessionManager {
         }
       }
     }
-    const patches =
+    const basePatches =
       this.deps.toolSkills || keepTitle || hasPendingModel || isCodex || isDroid
         ? output.patches.flatMap((patch): Patch[] => {
             if (patch.op !== 'session.update') return [patch]
@@ -13309,20 +13327,15 @@ export class SessionManager {
               changes = rest
             }
             if (this.deps.toolSkills && changes.commands) {
-              changes = {
-                ...changes,
-                commands: this.withToolSkills(live, changes.commands),
-              }
+              changes = { ...changes, commands: this.withToolSkills(live, changes.commands) }
             }
             if (hasPendingModel && changes.config) {
-              changes = {
-                ...changes,
-                config: this.withPendingModel(live, changes.config),
-              }
+              changes = { ...changes, config: this.withPendingModel(live, changes.config) }
             }
             return changes === patch.changes ? [patch] : [{ ...patch, changes }]
           })
         : output.patches
+    const patches = enrichAutoCompactPatches(live, basePatches, this.deps.settings())
     const finished = this.deps.plugins ? this.finishedTools(live, patches) : []
     const usageBefore = live.thread.session.usage
     const hadUsagePatch =
@@ -13428,10 +13441,13 @@ export class SessionManager {
       live.contextOverflowNoticeShown = false
       live.agyAutoCompact = createAgyAutoCompactState()
       const { context, usage } = contextAfterSwitch(this.deps, live)
+      const nextUsage = usage
+        ? enrichUsageAutoCompact(live, usage, this.deps.settings())
+        : undefined
       this.update(live, {
         context,
         // A count that came with the change is the new model's own.
-        ...(usage && !hadUsagePatch ? { usage } : {}),
+        ...(nextUsage && !hadUsagePatch ? { usage: nextUsage } : {}),
         ...(syncedProvider ? { provider: syncedProvider } : {}),
       })
       if (syncedProvider && live.saved && !hadConfigPatch) this.persist(live)
@@ -25956,11 +25972,12 @@ export class SessionManager {
    */
   private applyContextUsage(
     live: Live | undefined,
-    breakdown: ContextBreakdown,
+    rawBreakdown: ContextBreakdown,
     revision?: number,
     usageVersionAtStart?: number,
   ): void {
-    if (!live || breakdown.size <= 0 || !this.contextCurrent(live)) return
+    if (!live || rawBreakdown.size <= 0 || !this.contextCurrent(live)) return
+    const breakdown = enrichBreakdownAutoCompact(live, rawBreakdown, this.deps.settings())
     live.contextFailures = 0
     if (revision !== undefined && live.contextRevision !== revision) {
       // Remember the pre-step snapshot without advancing contextUsageVersion so later un-flushed reads stay flagged stale.
@@ -26014,7 +26031,7 @@ export class SessionManager {
     }
     this.update(live, changes)
     if (harnessOf(live.record.agentId) === 'antigravity' && live.proactiveCompact === null) {
-      const thresholdPercent = this.agyAutoCompactThreshold()
+      const thresholdPercent = antigravityAutoCompactThreshold(this.deps.settings())
       observeAgyAutoCompactUsage(live.agyAutoCompact, breakdown, thresholdPercent)
       if (thresholdPercent !== null && live.agyAutoCompact.eligibleTurn !== null) {
         this.maybeStartProactiveAgyAutoCompact(live)
@@ -32075,15 +32092,10 @@ export class SessionManager {
     return this.agentSupportsCompact(live)
   }
 
-  /** Configured Kettu post-turn threshold (%) for Antigravity `/compact`, or null when turned off. */
-  private agyAutoCompactThreshold(): number | null {
-    return antigravityAutoCompactThreshold(this.deps.settings())
-  }
-
   /** Triggers a post-turn threshold `/compact` for Antigravity if all gates and guards pass. */
   private maybeStartProactiveAgyAutoCompact(live: Live): boolean {
     if (harnessOf(live.record.agentId) !== 'antigravity') return false
-    const thresholdPercent = this.agyAutoCompactThreshold()
+    const thresholdPercent = antigravityAutoCompactThreshold(this.deps.settings())
     if (thresholdPercent === null) return false
     if (!this.canStartBackgroundCompact(live)) return false
     const usage = effectiveAgyContextUsage(
@@ -32110,7 +32122,7 @@ export class SessionManager {
               live.thread.session.usage,
               live.thread.session.context?.breakdown,
             ),
-            thresholdPercent: this.agyAutoCompactThreshold(),
+            thresholdPercent: antigravityAutoCompactThreshold(this.deps.settings()),
           }),
       },
     )
@@ -33098,7 +33110,17 @@ export class SessionManager {
       void this.dropPreparedFor(live.record.agentId)
     }
     const fellBackToStdio = this.mcpBridgeFallback.didSessionFallBack(live.id)
-    for (const notice of mcpNotices(live, stopReason, this.deps, { fellBackToStdio })) {
+    const previous = live.record.heldMcpNotices
+    const notices = mcpNotices(live, stopReason, this.deps, { fellBackToStdio })
+    if (
+      live.record.heldMcpNotices !== previous &&
+      live.saved &&
+      !live.removing &&
+      this.records.has(live.id)
+    ) {
+      this.saveIndex(live.id)
+    }
+    for (const notice of notices) {
       const entry = { kind: 'notice' as const, id: this.nextId(live), ...notice }
       this.emit(live, [
         { op: 'entry.add', entry: { ...entry, after: agentEntryBefore(live.thread) } },
@@ -33184,6 +33206,17 @@ export class SessionManager {
   /** Reverse of `cancelContinue`: schedules continuation at reset for one stopped session. */
   async planContinueNow(sessionId: string): Promise<void> {
     await this.atLimit.resumeContinue(sessionId)
+  }
+
+  /** Reconciles live sessions after host settings change. */
+  settingsChanged(previous: HostSettings, next: HostSettings): void {
+    applySessionSettingsChanged(
+      previous,
+      next,
+      this.live.values(),
+      () => this.atLimit.settingChanged(),
+      (live, changes) => this.update(live, changes),
+    )
   }
 
   /** Reconciles waiting and stopped sessions after per-agent atLimit settings change. */
@@ -33578,7 +33611,7 @@ export class SessionManager {
     this.followAgentTurn(live)
     let startedProactiveCompact = false
     if (harnessOf(live.record.agentId) === 'antigravity') {
-      const thresholdPercent = this.agyAutoCompactThreshold()
+      const thresholdPercent = antigravityAutoCompactThreshold(this.deps.settings())
       const observedUsage = effectiveAgyContextUsage(
         effectiveUsage,
         live.thread.session.context?.breakdown,
@@ -36770,6 +36803,7 @@ export class SessionManager {
   ): string | null {
     // A plan, user question and an MCP server's request are the user's to answer, whatever the scope.
     if (request.plan !== undefined || request.elicitation || request.questions) return null
+    if (request.mustAsk) return null
     const entry = live.thread.byId[request.toolEntryId]
     if (entry?.kind !== 'tool') return null
     if (live.record.origin === 'bot_work' && request.risk === 'destructive') {
@@ -36833,6 +36867,7 @@ export class SessionManager {
       request.plan !== undefined ||
       request.elicitation ||
       request.questions ||
+      request.mustAsk ||
       request.nonBlocking
     ) {
       return null
@@ -37039,6 +37074,7 @@ export class SessionManager {
     const blockedByStepPaths = this.isOutsideStepAllowedPaths(live, gateEntry)
     const isPlainToolGate =
       !blockedByStepPaths &&
+      !request.mustAsk &&
       request.plan === undefined &&
       !request.elicitation &&
       !request.questions &&
@@ -37138,6 +37174,7 @@ export class SessionManager {
     // 绝不绕过工作区内部原有的敏感文件或用户 ask 规则。
     if (
       !blockedByStepPaths &&
+      !request.mustAsk &&
       live.record.bot &&
       live.routineScope === null &&
       request.plan === undefined &&
@@ -39250,6 +39287,7 @@ export class SessionManager {
     const entry = target.thread.byId[pending.toolEntryId]
     if (entry?.kind === 'tool' && entry.question !== undefined) return null
     if (entry?.kind === 'tool' && entry.permission?.risk === 'destructive') return null
+    if (entry?.kind !== 'tool' || entry.permission?.mustAsk) return null
     if (this.isOutsideStepAllowedPaths(target, entry)) return null
     return pending.options.find((o) => o.kind === 'allow_once') ?? null
   }
@@ -46178,94 +46216,25 @@ export class SessionManager {
     )
   }
 
-  /** Configured max concurrent sessions auto-resumed after an update restart. */
-  private updateAutoResumeConcurrency(): number {
-    const configured = this.deps.updateAutoResumeConcurrency
-    if (typeof configured === 'number' && Number.isFinite(configured) && configured >= 1) {
-      return Math.floor(configured)
-    }
-    return DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY
-  }
-
   /** Removes a session from the pending post-update auto-resume queue if present. */
   private dropFromUpdateAutoResumeQueue(sessionId: string): void {
     const at = this.updateAutoResumeQueue.indexOf(sessionId)
     if (at >= 0) this.updateAutoResumeQueue.splice(at, 1)
   }
 
-  /**
-   * Walks `parentId` and `startedBy` ancestors to detect child sessions owned by a workflow step,
-   * routine, Bot work session, or paused Bot so startup auto-resume never re-triggers managed or
-   * already-completed step work.
-   */
-  private hasManagedNonAutoResumeAncestor(record: SessionRecord): boolean {
-    const seen = new Set<string>([record.id])
-    const queue: string[] = []
-    if (record.parentId) queue.push(record.parentId)
-    if (record.startedBy) queue.push(record.startedBy)
-    while (queue.length > 0) {
-      const id = queue.pop()!
-      if (seen.has(id)) continue
-      seen.add(id)
-      const ancestor = this.live.get(id)?.record ?? this.records.get(id)
-      if (!ancestor) continue
-      if (
-        ancestor.origin === 'task' ||
-        ancestor.origin === 'routine' ||
-        ancestor.origin === 'bot_work'
-      ) {
-        return true
-      }
-      if (
-        ancestor.origin === 'bot_main' &&
-        ancestor.bot?.botId &&
-        this.deps.botPaused?.(ancestor.bot.botId)
-      ) {
-        return true
-      }
-      if (ancestor.parentId) queue.push(ancestor.parentId)
-      if (ancestor.startedBy) queue.push(ancestor.startedBy)
-    }
-    return false
-  }
-
-  /**
-   * Whether a session is eligible for post-update auto-resume right now.
-   * Only `user` and non-paused `bot_main` sessions interrupted by an update (`reason === 'update'`)
-   * without `waitingForUser` qualify; `bot_work` is managed by `BotManager`, and workflow/routine
-   * sessions or child sessions owned by them are never auto-resumed here.
-   */
   private isEligibleForUpdateAutoResume(sessionId: string): boolean {
-    const record = this.records.get(sessionId)
-    if (!record) return false
-    if (record.origin !== 'user' && record.origin !== 'bot_main') return false
-    if (this.isArchived(record) || this.isProjectArchived(record)) return false
-    if (
-      record.origin === 'bot_main' &&
-      record.bot?.botId &&
-      this.deps.botPaused?.(record.bot.botId)
-    ) {
-      return false
-    }
-    if (this.hasManagedNonAutoResumeAncestor(record)) return false
-    const interrupted = record.interrupted
-    if (!interrupted || interrupted.reason !== 'update' || interrupted.waitingForUser === true) {
-      return false
-    }
-    if (record.worktree && record.worktree.removed !== undefined) return false
-    return true
+    return isEligibleForUpdateAutoResume(this.records.get(sessionId), {
+      isArchived: (record) => this.isArchived(record),
+      isProjectArchived: (record) => this.isProjectArchived(record),
+      lookup: (id) => this.live.get(id)?.record ?? this.records.get(id),
+      botPaused: this.deps.botPaused,
+    })
   }
 
-  /** Whether a tracked session still occupies an active foreground post-update auto-resume slot. */
   private isActiveUpdateAutoResume(sessionId: string): boolean {
-    if (this.updateAutoResumeLaunching.has(sessionId)) return true
-    const live = this.live.get(sessionId)
-    if (!live || live.closing || live.removing) return false
-    return (
-      live.turn !== null &&
-      !live.turn.ended &&
-      live.thread.session.status === 'running' &&
-      live.thread.session.waitingBackground !== true
+    return isActiveUpdateAutoResume(
+      this.live.get(sessionId),
+      this.updateAutoResumeLaunching.has(sessionId),
     )
   }
 
@@ -46369,7 +46338,7 @@ export class SessionManager {
           return
         }
         this.pruneUpdateAutoResuming()
-        const limit = this.updateAutoResumeConcurrency()
+        const limit = updateAutoResumeConcurrency(this.deps.updateAutoResumeConcurrency)
         const wave: Promise<void>[] = []
         while (
           !this.stopped &&

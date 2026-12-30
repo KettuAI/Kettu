@@ -792,6 +792,10 @@
 .kbs .kbs-toc__nav .ui-as-side__item:hover:not([aria-current='page']) {
   background: none;
 }
+/* The nav shares Settings' rows and scrolls horizontally in narrow views, so focus rings stay inside. */
+.kbs .kbs-toc__nav :is(button, [href], [tabindex]):focus-visible {
+  outline-offset: -2px;
+}
 .kbs-content {
   min-width: 0;
   display: flex;
@@ -4594,6 +4598,10 @@ button.kbs-crumb:hover {
 }
 .kbp-browser__tabs::-webkit-scrollbar {
   display: none;
+}
+/* The tab strip clips at its scroll edges, so focus rings stay inside the tabs. */
+.kbp-browser__tabs :is(button, [href], [tabindex]):focus-visible {
+  outline-offset: -2px;
 }
 .kbp-browser__tab {
   display: inline-flex;

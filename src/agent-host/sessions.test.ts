@@ -31566,6 +31566,24 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
     }
   })
 
+  it('asks the user even in Full access when it must (#13979)', async ({ onTestFinished }) => {
+    const { sessions, targets, repo, makeToolReq, cleanup } = await createRoutinePermFixture()
+    onTestFinished(cleanup)
+    const routine = { routineId: 'r', runId: 'run', trigger: 'manual', scheduledFor: null } as const
+    const scope = { level: 'commands', web: false } as const
+    const run = { projectPath: repo, options: {}, prompt: 'Go', routine, scope, mode: null }
+    for (const agentId of ['claude-code', 'opencode'] as const) {
+      const permissionMode = agentId === 'opencode' ? 'full-access' : null
+      const { id, acpSessionId } = await sessions.createRun({ ...run, agentId, permissionMode })
+      for (const kind of ['read', 'edit', 'search'] as const) {
+        const request = { ...makeToolReq(kind, kind, [repo]), mustAsk: true as const }
+        void targets.get(acpSessionId!)!.requestPermission(request, new AbortController().signal)
+        if (!permissionMode) await sessions.setConfigOption(id, 'mode', 'bypassPermissions')
+      }
+      expect(sessions.summary(id).permissionCount).toBe(3)
+    }
+  })
+
   it('honors readRoots alongside explicit permissionMode auto without allowing writes', async () => {
     const f = await createRoutinePermFixture()
     try {

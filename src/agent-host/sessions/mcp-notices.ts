@@ -123,9 +123,16 @@ export function mcpNotices(
   const saysFailed = harnessOf(live.record.agentId) === 'pi'
   for (const problem of deps.mcp?.problems?.(live.id) ?? []) {
     if (problem.why === 'failed' && saysFailed) continue
-    const key = problemKey(problem)
-    if (live.mcpNoticed.has(key)) continue
-    live.mcpNoticed.add(key)
+    if (problem.why === 'held') {
+      const { serverId, batch } = problem
+      const seen = live.record.heldMcpNotices
+      if (seen && Object.hasOwn(seen, serverId) && seen[serverId] === batch) continue
+      live.record.heldMcpNotices = { ...seen, [serverId]: batch }
+    } else {
+      const key = problemKey(problem)
+      if (live.mcpNoticed.has(key)) continue
+      live.mcpNoticed.add(key)
+    }
     out.push(problemNotice(problem, deps.agents.name(live.record.agentId)))
   }
   const workflowFallback = workflowFallbackNotice(live, stopReason, deps, options?.fellBackToStdio)

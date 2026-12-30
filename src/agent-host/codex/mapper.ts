@@ -532,6 +532,8 @@ export class ThreadMapper {
   private reasoned = false
   /** Whether the last completed agent message was a final answer rather than commentary. */
   private answered = false
+  /** Configured `model_auto_compact_token_limit` for this thread, or null when unset. */
+  private autoCompactLimit: number | null = null
 
   constructor(
     configContext: CodexConfigWarningContext = {},
@@ -564,6 +566,12 @@ export class ThreadMapper {
   /** Updates the `codexHome` and `cwd` metadata used when formatting config warnings. */
   setConfigContext(configContext: CodexConfigWarningContext): void {
     this.configContext = { ...this.configContext, ...configContext }
+  }
+
+  /** Sets Codex's configured `model_auto_compact_token_limit` for this thread. */
+  setAutoCompactLimit(limit: number | null): void {
+    this.autoCompactLimit =
+      typeof limit === 'number' && Number.isFinite(limit) && limit > 0 ? Math.round(limit) : null
   }
 
   private addConfigWarning(
@@ -1574,12 +1582,18 @@ export class ThreadMapper {
     const cache = request
       ? { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null }
       : previous?.cache
+    const size = usage.modelContextWindow ?? previous?.size ?? 0
+    const autoCompactWindow =
+      this.autoCompactLimit !== null && size > 0 && this.autoCompactLimit < size
+        ? this.autoCompactLimit
+        : undefined
     out.patches.push({
       op: 'session.update',
       changes: {
         usage: {
           used,
-          size: usage.modelContextWindow ?? previous?.size ?? 0,
+          size,
+          ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
           cost: previous?.cost ?? null,
           tokens: previous?.tokens ?? null,
           ...(cache ? { cache } : {}),

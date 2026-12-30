@@ -34,6 +34,21 @@ afterEach(async () => {
 })
 
 describe('AgentInboxStore', () => {
+  it.each(['page', 'limit'] as const)('rejects invalid %s values on direct reads', async (key) => {
+    const file = agentInboxFile(await makeTempDir(), () => {})
+    const store = new AgentInboxStore({ file })
+    await store.load()
+    store.add({ sessionId: 's1', kind: 'report', title: 'A', taskTitle: 'T' })
+    await store.flush()
+
+    for (const value of [0, -1, 1.5, NaN, Infinity]) {
+      expect(() => store.read({ [key]: value })).toThrow(
+        expect.objectContaining({ code: 'invalid_params' }),
+      )
+    }
+    expect(store.read({ [key]: 1 }).items).toHaveLength(1)
+  })
+
   it('persists open and done items across restarts and emits agentInbox.changed events', async () => {
     const dir = await makeTempDir()
     let now = 10_000
