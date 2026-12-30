@@ -6,11 +6,9 @@ import modelgoLockupWhite from '@renderer/assets/providers/modelgo-lockup-white.
 import { Icon } from '@renderer/components/affect/app-shell'
 import { openExternalUrl, PARTNER_APPLY_URL } from '@renderer/features/settings/providers/helpers'
 
-export const MARKET_MODELGO_URL =
-  'https://modelgo.ai/zh?utm_source=kettu&utm_medium=sponsorship&utm_campaign=app&utm_adgroup=market&aff=U3ECPBGB'
+export const MARKET_MODELGO_URL = 'https://www.kettu.sh/go/modelgo/market-desktop'
 
-export const MARKET_LCAYUN_URL =
-  'https://www.lcayun.com/?utm_source=kettu&utm_medium=referral&utm_campaign=multiregion_cloud&utm_content=marketplace'
+export const MARKET_LCAYUN_URL = 'https://www.kettu.sh/go/lcayun/market-desktop'
 
 const PLACEHOLDER_SLOTS = [2, 3] as const
 
