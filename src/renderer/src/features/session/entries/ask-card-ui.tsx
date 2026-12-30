@@ -121,7 +121,7 @@ export function AskOptionRow({
       <span className="ks-ask__text">
         <span className="ks-ask__label" dir="auto">
           {label}
-          {tag && <em className="ks-ask__tag">{tag}</em>}
+          {tag && <em className="ks-ask__tag"> {tag}</em>}
         </span>
         {description && (
           <span className="ks-ask__desc" dir="auto">

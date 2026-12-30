@@ -225,7 +225,7 @@
   font-style: normal;
   font-size: calc(12px * var(--type-scale-small) * var(--ui-scale));
   color: var(--text-tertiary);
-  margin-inline-start: 8px;
+  margin-inline-start: 5px;
   white-space: nowrap;
 }
 .ks-ask__desc {
