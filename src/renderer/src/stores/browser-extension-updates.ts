@@ -60,6 +60,14 @@ function resolveDialog(
         ? offer.primaryTarget
         : (instances[0]?.target ?? dialogTarget)
   }
+  // Freeze a late target's profiles on first selection, even if they later disconnect.
+  const initial = state.dialogInitialInstances
+  if (target && targets.has(target) && !initial.some((inst) => inst.target === target)) {
+    state = {
+      ...state,
+      dialogInitialInstances: [...initial, ...instances.filter((inst) => inst.target === target)],
+    }
+  }
   return {
     ...state,
     dialogTarget: target,
