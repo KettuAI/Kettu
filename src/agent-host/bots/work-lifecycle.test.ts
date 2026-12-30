@@ -22,6 +22,7 @@ let tmpDir: string
 let manager: BotManager
 let clock: number
 let nextSessionSeq: number
+let bridge: BotSessionBridge
 let createdWorkSessions: Parameters<BotSessionBridge['createWorkSession']>[0][]
 let settledEntries: { mainSessionId: string; requestId: string; result: unknown }[]
 let autoInboxResolved: string[][]
@@ -69,7 +70,7 @@ beforeEach(async () => {
   loweredWorkCalls = []
   cachedAgentOptions = {}
 
-  const bridge: BotSessionBridge = {
+  bridge = {
     createMainSession: vi.fn(async () => ({ sessionId: `main-${++nextSessionSeq}` })),
     createWorkSession: vi.fn(async (params) => {
       createdWorkSessions.push(params)
@@ -472,8 +473,10 @@ describe('Resumable stop_session(cascade: false) and in-place full-grant elevati
       else if (kind === 'archive') {
         await manager.onLocalSessionUpdate({
           sessionId,
-          status: 'closed',
+          status: 'failed',
           permissionCount: 0,
+          ...turn,
+          lastTurnContinuesAt: at,
           archivedAt: clock + 1_000,
         })
       } else if (kind === 'cleanup') await manager.cleanupRequests([req.id])
@@ -486,6 +489,169 @@ describe('Resumable stop_session(cascade: false) and in-place full-grant elevati
       if (kind === 'detach' || kind === 'archive') expect(after.archivedAt).not.toBeNull()
     },
   )
+
+  it('re-arms paused remote work only when resumedAt advances (#13417)', async () => {
+    const remoteDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-work-lifecycle-remote-'))
+    let remoteSeq = 0
+    const remoteManager = new BotManager({
+      userDataPath: remoteDir,
+      platform: 'darwin',
+      hostName: () => 'Desk',
+      settings: () => DEFAULT_SETTINGS,
+      projects: () => [],
+      agents: () => [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          registered: true,
+          disabled: false,
+          found: true,
+          state: 'ready',
+          kettuServer: { runs: true },
+          signIn: 'signed-in',
+          capabilities: { mcp: true, resumeSession: true },
+        },
+      ],
+      agentOptions: () => null,
+      sessions: bridge,
+      remote: async ({ kind }: { kind: string }) => {
+        if (kind === 'list_targets') {
+          const projects = [{ path: '/srv/app', name: 'app' }]
+          const target = { hostId: 'box', name: 'Box', platform: 'linux', online: true }
+          return { ok: true, data: [{ ...target, self: false, projects }] }
+        }
+        if (kind === 'dispatch_session') {
+          const sessionId = `far-${++remoteSeq}`
+          return { ok: true, data: { sessionId, branch: null, worktree: false } }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+      reportDebounceMs: 10,
+    } as unknown as BotManagerDeps)
+    try {
+      await remoteManager.load()
+      const bot = await remoteManager.create({
+        name: 'RemotePauseBot',
+        handle: 'remotepausebot',
+        agentId: 'codex',
+        grants: [{ kind: 'project', hostId: 'box', path: '/srv/app', level: 'full' }],
+      })
+      const { sessionId: mainId } = await remoteManager.sendMain({ botId: bot.id, text: 'Start' })
+      const source = { kind: 'main' as const, sessionId: mainId, hostId: null }
+      const base = { targetHostId: 'box', projectPath: '/srv/app', prompt: 'Work', source }
+      const work = async (id: string) =>
+        (await remoteManager.workOf(bot.id, id)).find((r) => r.id === id)!
+      const staleAt = clock + 3_600_000
+      const nextAt = clock + 7_200_000
+
+      // Case 1: passive failed/limit updates stay paused; newer resumedAt settles plain failure.
+      const req1 = await remoteManager.dispatch({ botId: bot.id, ...base, title: 'plain-fail' })
+      const s1 = req1.sessionId!
+      await remoteManager.finishSessionStop({
+        callerSessionId: mainId,
+        targetHostId: 'box',
+        sessionIds: [s1],
+        cascade: false,
+      })
+      expect(await work(req1.id)).toMatchObject({ status: 'paused', endedAt: null })
+      const update1 = {
+        kind: 'session_update' as const,
+        hostId: 'box',
+        sessionId: s1,
+        permissionCount: 0,
+      }
+      for (const lastTurnContinuesAt of [null, staleAt]) {
+        await remoteManager.onRemoteEvent({
+          ...update1,
+          status: 'failed',
+          error: 'Stale failure',
+          lastTurnEndedAt: clock,
+          lastTurnReason: 'limit',
+          lastTurnContinuesAt,
+        })
+        const held = await work(req1.id)
+        expect(held).toMatchObject({ status: 'paused', endedAt: null, error: null })
+        expect('continuesAt' in held).toBe(false)
+        expect(isBotRequestWaitingLimit(held)).toBe(false)
+      }
+      const resumed1 = clock + 500
+      await remoteManager.onRemoteEvent({
+        ...update1,
+        status: 'failed',
+        error: 'Remote boom',
+        resumedAt: resumed1,
+        lastTurnEndedAt: resumed1 + 500,
+      })
+      const failed = await work(req1.id)
+      expect(failed).toMatchObject({
+        status: 'failed',
+        error: 'Remote boom',
+        remoteResumedAt: resumed1,
+      })
+      expect(failed.endedAt).not.toBeNull()
+      expect('continuesAt' in failed).toBe(false)
+
+      // Case 2: equal resumedAt stays paused; newer resumedAt enters a new limit wait.
+      const req2 = await remoteManager.dispatch({ botId: bot.id, ...base, title: 'limit-wait' })
+      const s2 = req2.sessionId!
+      const update2 = {
+        kind: 'session_update' as const,
+        hostId: 'box',
+        sessionId: s2,
+        permissionCount: 0,
+      }
+      const priorResumed = clock + 200
+      await remoteManager.onRemoteEvent({ ...update2, status: 'running', resumedAt: priorResumed })
+      await remoteManager.finishSessionStop({
+        callerSessionId: mainId,
+        targetHostId: 'box',
+        sessionIds: [s2],
+        cascade: false,
+      })
+      await remoteManager.onRemoteEvent({
+        ...update2,
+        status: 'failed',
+        resumedAt: priorResumed,
+        lastTurnEndedAt: priorResumed + 100,
+        lastTurnReason: 'limit',
+        lastTurnContinuesAt: staleAt,
+      })
+      const stillPaused = await work(req2.id)
+      expect(stillPaused).toMatchObject({
+        status: 'paused',
+        endedAt: null,
+        remoteResumedAt: priorResumed,
+      })
+      expect('continuesAt' in stillPaused).toBe(false)
+      expect(isBotRequestWaitingLimit(stillPaused)).toBe(false)
+
+      const resumed2 = clock + 1_000
+      await remoteManager.onRemoteEvent({
+        ...update2,
+        status: 'failed',
+        resumedAt: resumed2,
+        lastTurnEndedAt: resumed2 + 500,
+        lastTurnReason: 'limit',
+        lastTurnContinuesAt: nextAt,
+      })
+      const waitingAgain = await work(req2.id)
+      expect(waitingAgain).toMatchObject({
+        status: 'running',
+        continuesAt: nextAt,
+        error: null,
+        remoteResumedAt: resumed2,
+      })
+      expect(isBotRequestWaitingLimit(waitingAgain)).toBe(true)
+    } finally {
+      await remoteManager.dispose()
+      await rm(remoteDir, { recursive: true, force: true, maxRetries: 5 })
+    }
+  })
 
   it('elevates an in-flight read-only work order in place only when Bot holds an existing full grant', async () => {
     const fullBot = await manager.create({

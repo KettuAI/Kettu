@@ -15369,7 +15369,11 @@ export class BotManager {
     const { resumedAt, lastTurnEndedAt } = event
     if (resumedAt === undefined || resumedAt <= (request.remoteResumedAt ?? 0)) return
     request.remoteResumedAt = resumedAt
-    if (!BOT_TERMINAL_STATUSES.has(request.status) && request.archivedAt === null) {
+    if (
+      !BOT_TERMINAL_STATUSES.has(request.status) &&
+      request.status !== 'paused' &&
+      request.archivedAt === null
+    ) {
       await this.persistRequests()
       return
     }
@@ -16926,6 +16930,7 @@ export class BotManager {
       this.wakeBoundaries.delete(request.id)
       this.lastWaitingProbeFailure.delete(request.id)
       delete request.cutAt
+      delete request.continuesAt
       delete request.reconnectedAt
       if (newlyArchived) {
         this.clearWorkStallMonitor(request.id)
