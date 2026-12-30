@@ -198,6 +198,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'thread.autoTranslateThoughts',
   'thread.promptCacheExpiryNotice',
   'thread.promptCacheDropNotice',
+  'thread.questionLayout',
   'thread.guidedQuestions',
   'thread.autoHideFloatingBoard',
   'thread.restorePromptOnCancel',

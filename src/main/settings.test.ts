@@ -32,6 +32,7 @@ import {
   INBOX_MIN_FREE_BYTES_MAX,
   isOnboardingModeSelected,
   normalizeCustomProxyUrl,
+  questionLayoutOf,
   resolveEffectiveAgentProxy,
   stepZoom,
   TERMINAL_FONT_SIZE_PRESETS,
@@ -4139,6 +4140,45 @@ describe('thread auto-expand settings', () => {
     expect(() => validateSettingsPatch({ thread: { autoExpandTools: 'some' } })).toThrow()
     expect(() => validateSettingsPatch({ thread: { autoExpandDepth: 'all' } })).toThrow()
     expect(() => validateSettingsPatch({ thread: { thoughtExpand: true } })).toThrow()
+  })
+})
+
+describe('question layout setting', () => {
+  it('defaults to steps, loads valid values, and falls back to steps on unknown or invalid values', async () => {
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('steps')
+    expect(questionLayoutOf(undefined)).toBe('steps')
+    expect(questionLayoutOf('unknown')).toBe('steps')
+    expect(questionLayoutOf('all')).toBe('all')
+
+    await save({ version: 1, thread: { questionLayout: 'all' } })
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('all')
+    await save({ version: 1, thread: { questionLayout: 'steps' } })
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('steps')
+    for (const bad of ['tiled', 'one', 1, true, null, {}]) {
+      await save({ version: 1, thread: { questionLayout: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('steps')
+    }
+  })
+
+  it('validates, merges, persists, stays client-side, and syncs as a portable setting', async () => {
+    const patch = validateSettingsPatch({ thread: { questionLayout: 'all' } })
+    expect(patch).toEqual({ thread: { questionLayout: 'all' } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.thread.questionLayout).toBe('all')
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).thread.questionLayout).toBe(
+      'all',
+    )
+    expect(PORTABLE_SETTINGS_KEYS).toContain('thread.questionLayout')
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('all')
+
+    for (const bad of ['tiled', '', 1, true, null, []]) {
+      expect(() => validateSettingsPatch({ thread: { questionLayout: bad } })).toThrow()
+    }
   })
 })
 
