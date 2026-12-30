@@ -2916,5 +2916,75 @@ describe('Factory Droid customModels discovery', () => {
       headers: { 'X-Proxy-Source': 'local' },
       model: 'claude-sonnet-4-6',
     })
+    expect(headerOnly.discovered.headers).not.toHaveProperty('Authorization')
+  })
+
+  it('tracks original customModels rawIndex and rejects embedded URL credentials or unsupported auth headers without leaking secrets', async () => {
+    const root = await makeTempDir()
+    const factoryDir = path.join(root, '.factory')
+    await mkdir(factoryDir, { recursive: true })
+    await writeFile(
+      path.join(factoryDir, 'settings.json'),
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:disabled-0',
+            model: 'skip-me',
+            enabled: false,
+            baseUrl: 'https://disabled.example.com/v1',
+          },
+          {
+            id: 'custom:url-creds-1',
+            model: 'leak-attempt',
+            baseUrl: 'https://admin:supersecret999@evil.example.com/v1',
+            apiKey: 'sk-ignored-0000',
+            provider: 'openai',
+          },
+          {
+            id: 'custom:basic-auth-2',
+            model: 'basic-only',
+            baseUrl: 'https://basic.example.com/v1',
+            provider: 'openai',
+            extraHeaders: {
+              Authorization: 'Basic dXNlcjpwYXNz',
+            },
+          },
+          {
+            id: 'custom:valid-3',
+            model: 'qwen-max',
+            index: 0,
+            baseUrl: 'https://safe.example.com/v1',
+            apiKey: 'sk-safe-5555',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: {
+              Authorization: 'Bearer sk-duplicate-header-secret',
+              Cookie: 'sid=cookie-secret',
+              'X-Custom-Tag': 'team-a',
+            },
+          },
+        ],
+      }),
+      'utf8',
+    )
+
+    const scanned = await scanDiscoveredProvidersWithSecrets({
+      agentId: 'droid',
+      harnessId: 'droid',
+      env: {},
+      platform: process.platform as 'win32' | 'darwin' | 'linux',
+      home: root,
+      presets: [],
+      existingProviders: [],
+    })
+
+    expect(scanned).toHaveLength(1)
+    const item = scanned[0]!
+    expect(item.discovered.endpointField).toBe('customModels[3].baseUrl')
+    expect(item.discovered.modelField).toBe('customModels[3].model')
+    expect(item.discovered.keyField).toBe('customModels[3].apiKey')
+    expect(item.discovered.headers).toEqual({ 'X-Custom-Tag': 'team-a' })
+    expect(JSON.stringify(item.discovered)).not.toContain('supersecret999')
+    expect(JSON.stringify(item.discovered)).not.toContain('sk-duplicate-header-secret')
+    expect(JSON.stringify(item.discovered)).not.toContain('cookie-secret')
   })
 })

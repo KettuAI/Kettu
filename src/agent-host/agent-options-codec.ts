@@ -25,6 +25,8 @@ export interface AgentOptionsFile {
   programs?: Partial<Record<AgentId, string>>
   /** Last observed agent-native slash commands per agent and folder (host-only, never broadcast). */
   commands?: Partial<Record<AgentId, CachedAgentCommands>>
+  /** Agents whose initial pinned models have already been seeded or modified by the user (host-only). */
+  pinsSeeded?: Partial<Record<AgentId, true>>
 }
 
 // Models whose levels and per-model remembered efforts are kept per agent; OpenCode lists dozens.
@@ -297,6 +299,15 @@ function stringsByAgent(data: unknown): Partial<Record<AgentId, string>> {
   return found
 }
 
+function flagsByAgent(data: unknown): Partial<Record<AgentId, true>> {
+  const found: Partial<Record<AgentId, true>> = {}
+  if (!isRecord(data)) return found
+  for (const agentId of Object.keys(data).filter(isAgentId)) {
+    if (data[agentId] === true) found[agentId] = true
+  }
+  return found
+}
+
 // A cache of what the agents offered: an entry that does not parse is dropped, not the file.
 export function parseAgentOptionsFileWith(
   data: Record<string, unknown>,
@@ -380,6 +391,7 @@ export function parseAgentOptionsFileWith(
   }
   const configFingerprints = stringsByAgent(data.configFingerprints)
   const programs = stringsByAgent(data.programs)
+  const pinsSeeded = flagsByAgent(data.pinsSeeded)
   const commands: Partial<Record<AgentId, CachedAgentCommands>> = {}
   if (isRecord(data.commands)) {
     for (const agentId of Object.keys(data.commands).filter(isAgentId)) {
@@ -410,5 +422,6 @@ export function parseAgentOptionsFileWith(
     ...(Object.keys(configFingerprints).length > 0 ? { configFingerprints } : {}),
     ...(Object.keys(programs).length > 0 ? { programs } : {}),
     ...(Object.keys(commands).length > 0 ? { commands } : {}),
+    ...(Object.keys(pinsSeeded).length > 0 ? { pinsSeeded } : {}),
   }
 }

@@ -894,6 +894,7 @@ export class AgentOptionsStore {
   private readonly fingerprints = new Map<AgentId, string>()
   private readonly programs = new Map<AgentId, string>()
   private readonly commands = new Map<AgentId, CachedAgentCommands>()
+  private readonly pinsSeeded = new Set<AgentId>()
 
   constructor(
     private readonly deps: {
@@ -909,7 +910,13 @@ export class AgentOptionsStore {
     for (const [agentId, entry] of Object.entries(file.agents) as [AgentId, AgentOptions][]) {
       const cleaned = sanitizeAgentOptionsEntry(entry)
       if (cleaned.changed) sanitized = true
-      if (cleaned.entry) this.byAgent.set(agentId, cleaned.entry)
+      if (cleaned.entry) {
+        this.byAgent.set(agentId, cleaned.entry)
+        if (cleaned.entry.pinned && cleaned.entry.pinned.length > 0) this.pinsSeeded.add(agentId)
+      }
+    }
+    for (const [agentId, seeded] of Object.entries(file.pinsSeeded ?? {}) as [AgentId, true][]) {
+      if (seeded === true) this.pinsSeeded.add(agentId)
     }
     for (const [agentId, fingerprint] of Object.entries(file.configFingerprints ?? {}) as [
       AgentId,
@@ -1513,6 +1520,7 @@ export class AgentOptionsStore {
     if (pinned && !has && before.length >= MAX_PINNED_MODELS) {
       throw new HostError('conflict', t('agent.pinsFull', { count: MAX_PINNED_MODELS }))
     }
+    this.pinsSeeded.add(agentId)
     const next = pinned ? (has ? before : [...before, model]) : before.filter((v) => v !== model)
     this.put(withList(current, 'pinned', next))
   }
@@ -1528,8 +1536,13 @@ export class AgentOptionsStore {
     if (models.length > MAX_PINNED_MODELS || unique.length > MAX_PINNED_MODELS) {
       throw new HostError('conflict', t('agent.pinsFull', { count: MAX_PINNED_MODELS }))
     }
+    const hadSeeded = this.pinsSeeded.has(agentId)
+    this.pinsSeeded.add(agentId)
     if (!current) {
-      if (unique.length === 0) return
+      if (unique.length === 0) {
+        if (!hadSeeded) this.saveFile()
+        return
+      }
       this.put({
         agentId,
         config: [],
@@ -1542,7 +1555,9 @@ export class AgentOptionsStore {
       })
       return
     }
-    this.put(withList(current, 'pinned', unique))
+    const updated = withList(current, 'pinned', unique)
+    if (!hadSeeded && contentOf(current) === contentOf(updated)) this.saveFile()
+    this.put(updated)
   }
 
   /** Puts the agent's pins in the order `models` names them, adding and dropping none. */
@@ -1552,11 +1567,14 @@ export class AgentOptionsStore {
     this.put(withList(current, 'pinned', reorderPinnedModels(current.pinned, models)))
   }
 
-  /** Seeds initial pinned models from an external harness config when the user has none pinned. */
+  /** Seeds initial pinned models from an external harness config once before any user pin edits. */
   seedPinned(agentId: AgentId, models: readonly string[]): void {
-    if (models.length === 0) return
+    if (models.length === 0 || this.pinsSeeded.has(agentId)) return
     const current = this.byAgent.get(agentId)
-    if (current?.pinned && current.pinned.length > 0) return
+    if (current?.pinned && current.pinned.length > 0) {
+      this.pinsSeeded.add(agentId)
+      return
+    }
     const unique = [...new Set(models.filter((m) => m.trim() !== ''))].slice(0, MAX_PINNED_MODELS)
     if (unique.length > 0) this.setPinned(agentId, unique)
   }
@@ -1629,6 +1647,9 @@ export class AgentOptionsStore {
         : {}),
       ...(this.programs.size > 0 ? { programs: Object.fromEntries(this.programs) } : {}),
       ...(this.commands.size > 0 ? { commands: Object.fromEntries(this.commands) } : {}),
+      ...(this.pinsSeeded.size > 0
+        ? { pinsSeeded: Object.fromEntries([...this.pinsSeeded].map((id) => [id, true as const])) }
+        : {}),
     })
   }
 

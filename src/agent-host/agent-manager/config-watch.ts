@@ -114,6 +114,7 @@ export class ConfigWatch {
   readonly cursor: CursorModels
   /** Agents whose stale options are read once their turn comes. */
   private readonly staleSlots = new Set<Slot>()
+  private readonly droidConfigSync = new Map<AgentId, Promise<void>>()
   private staleReads = 0
   private listTimer: ReturnType<typeof setInterval> | null = null
 
@@ -899,13 +900,25 @@ export class ConfigWatch {
     await this.host.readOptions(slot.id)
   }
 
-  private async onDroidConfigChanged(slot: Slot): Promise<void> {
-    if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
-    await this.host.usageLimits.syncDroidLocalConfig(slot, { stopIdleOnChange: true })
-    if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
-    if ((slot.signIn as string) === 'required') return
-    if (!slot.runtime && !this.host.hooks().optionsKnown(slot.id)) return
-    await this.host.readOptions(slot.id)
+  private onDroidConfigChanged(slot: Slot): Promise<void> {
+    const prev = this.droidConfigSync.get(slot.id) ?? Promise.resolve()
+    const run = prev
+      .catch(() => {})
+      .then(async () => {
+        if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
+        await this.host.usageLimits.syncDroidLocalConfig(slot, { stopIdleOnChange: true })
+        if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
+        if ((slot.signIn as string) === 'required') return
+        if (!slot.runtime && !this.host.hooks().optionsKnown(slot.id)) return
+        await this.host.readOptions(slot.id)
+      })
+      .finally(() => {
+        if (this.droidConfigSync.get(slot.id) === run) {
+          this.droidConfigSync.delete(slot.id)
+        }
+      })
+    this.droidConfigSync.set(slot.id, run)
+    return run
   }
 
   private async onZCodeProviderConfigChanged(slot: Slot): Promise<void> {

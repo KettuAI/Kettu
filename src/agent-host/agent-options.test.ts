@@ -1515,4 +1515,30 @@ describe('AgentOptionsStore per-(agent, model) rememberedEfforts (#10227)', () =
       'ambig-a': 'high',
     })
   })
+
+  it('seeds external pinned models once and never re-pins after the user clears all pins', async () => {
+    const root = await tempFolder('kettu-agent-options-seed-pins-')
+    const open = () =>
+      new AgentOptionsStore({ file: agentOptionsFile(root, () => {}), changed: () => {} })
+
+    const store = open()
+    store.started('droid', [MODE_OPTION, AGY_MODEL_OPTION], '/repo')
+    store.seedPinned('droid', ['gemini-3.1-pro'])
+    expect(store.get('droid')?.pinned).toEqual(['gemini-3.1-pro'])
+
+    // User explicitly unpins the last model; subsequent seedPinned calls must not re-pin it.
+    store.pin('droid', 'gemini-3.1-pro', false)
+    expect(store.get('droid')?.pinned).toBeUndefined()
+    store.seedPinned('droid', ['gemini-3.1-pro'])
+    expect(store.get('droid')?.pinned).toBeUndefined()
+
+    // Persists across store reload and clearCachedConfig transitions.
+    store.clearCachedConfig('droid')
+    await store.flush()
+    const reloaded = open()
+    await reloaded.load()
+    reloaded.started('droid', [MODE_OPTION, AGY_MODEL_OPTION], '/repo')
+    reloaded.seedPinned('droid', ['gemini-3.1-pro'])
+    expect(reloaded.get('droid')?.pinned).toBeUndefined()
+  })
 })

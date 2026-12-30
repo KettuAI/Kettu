@@ -952,7 +952,7 @@ export class AgentManager {
         if (this.has(slot.id)) await this.readZCodeSignIn(slot)
       }
     }
-    if (!uninstalled && h.def.id === 'droid') {
+    if (!uninstalled && h.def.id === 'droid' && effective.state === 'available') {
       for (const slot of this.agentsOf(h)) {
         if (this.has(slot.id)) await this.usageLimits.syncDroidLocalConfig(slot)
       }

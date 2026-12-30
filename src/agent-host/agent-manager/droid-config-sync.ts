@@ -2,10 +2,12 @@
 // import, and sign-in reconciliation for `AgentManager` and `UsageLimits`.
 
 import type { AgentAccount } from '@shared/agent-host'
+import { isKettuManagedModelChoice } from '@shared/agent-providers'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import {
   buildDroidCustomModelsOptions,
   droidSettingsState,
+  mergeDroidCustomModelsIntoConfig,
   readDroidSettings,
   type DroidConfigLocateOptions,
 } from '../acp/droid-config'
@@ -24,6 +26,7 @@ export interface DroidConfigCheck {
   fingerprint: string
   mtimeMs: number
   exists: boolean
+  available: boolean
   hasCustomModels: boolean
   planState: DroidPlanState
   stale: boolean
@@ -49,6 +52,31 @@ export interface DroidConfigSyncHost {
 
 function isCustomModelsAccount(account: AgentAccount | null): boolean {
   return account?.kind === 'api_key' && account.label === CUSTOM_MODELS_ACCOUNT_LABEL
+}
+
+/** True when Droid is installed and runnable (or already has an active runtime connection). */
+export function isDroidAvailable(slot: Slot): boolean {
+  if (slot.runtime && !slot.runtime.connection.isClosed) return true
+  return slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
+}
+
+/** True when cached options already list non-custom official Factory models. */
+export function hasCachedOfficialDroidModels(
+  host: Pick<DroidConfigSyncHost, 'hooks'>,
+  slot: Slot,
+): boolean {
+  const config = host.hooks().optionsMeta?.(slot.id)?.config
+  if (!config) return false
+  const modelOpt = config.find(
+    (opt) => opt.type === 'select' && (opt.category === 'model' || opt.id === 'model'),
+  )
+  return Boolean(
+    modelOpt?.choices?.some(
+      (choice) =>
+        !isKettuManagedModelChoice(choice) &&
+        !choice.value.trim().toLowerCase().startsWith('custom:'),
+    ),
+  )
 }
 
 /** True when `FACTORY_API_KEY` is configured in Kettu's secret store or `slot`'s environment. */
@@ -77,12 +105,14 @@ export function hasDroidPlan(slot: Slot): boolean {
 }
 
 /**
- * Classifies `slot`'s Factory plan access into `'has-plan'`, confirmed `'no-plan'`, or `'unknown'`.
- * An unprobed fresh slot or unqueried `FACTORY_API_KEY` stays `'unknown'` so existing plan options
- * and session selections are never overwritten before no-plan status is established.
+ * Classifies `slot`'s Factory plan access for cached options management:
+ * - `'has-plan'`: active limits/balances, stored Factory account, or OAuth-authenticated runtime;
+ * - `'unknown'`: unqueried `FACTORY_API_KEY` or pre-existing official Factory model catalog whose
+ *   no-plan status has not been confirmed;
+ * - `'no-plan'`: confirmed no-plan, signed-out, or cold slot with no Factory key/account/catalog.
  */
 export function droidPlanState(
-  host: Pick<DroidConfigSyncHost, 'deps' | 'openCodeEnv'>,
+  host: Pick<DroidConfigSyncHost, 'deps' | 'openCodeEnv' | 'hooks'>,
   slot: Slot,
 ): DroidPlanState {
   if (hasDroidPlan(slot)) return 'has-plan'
@@ -97,19 +127,30 @@ export function droidPlanState(
   ) {
     return 'no-plan'
   }
-  if (slot.limitsReadAt > 0 && slot.limits.size === 0 && slot.balances.length === 0) {
-    return 'no-plan'
+  if (hasCachedOfficialDroidModels(host, slot)) {
+    return 'unknown'
   }
-  return 'unknown'
+  return 'no-plan'
 }
 
-/** Tri-state hook flag for ACP connections: `true` = plan, `false` = confirmed no-plan, `null` = unknown. */
+/**
+ * Tri-state hook flag for live ACP connections:
+ * - `true`: active plan or OAuth-authenticated run (enrich custom models, keep official models);
+ * - `false`: confirmed no-plan (`droidNoPlanConfirmed` or signed out without `FACTORY_API_KEY`);
+ * - `null`: unknown (leave live session models untouched).
+ */
 export function droidPlanFlag(
   host: Pick<DroidConfigSyncHost, 'deps' | 'openCodeEnv'>,
   slot: Slot,
 ): boolean | null {
-  const state = droidPlanState(host, slot)
-  return state === 'has-plan' ? true : state === 'no-plan' ? false : null
+  if (hasDroidPlan(slot)) return true
+  if (
+    slot.droidNoPlanConfirmed ||
+    (slot.signIn === 'required' && !hasDroidFactoryEnvKey(host, slot))
+  ) {
+    return false
+  }
+  return null
 }
 
 /** Resolves the locate context for `slot`'s `.factory/settings.json`. */
@@ -152,13 +193,26 @@ export async function inspectDroidConfig(
   host: DroidConfigSyncHost,
   slot: Slot,
 ): Promise<DroidConfigCheck> {
+  const available = isDroidAvailable(slot)
   const locate = droidConfigOptions(host, slot)
   const state = await droidSettingsState(locate)
-  const read = state.exists ? await readDroidSettings(locate) : null
+  const read = available && state.exists ? await readDroidSettings(locate) : null
   const customCount = read?.settings.customModels.length ?? 0
   slot.droidCustomModelsCount = customCount
   const hasCustomModels = customCount > 0
   const planState = droidPlanState(host, slot)
+
+  if (!available) {
+    return {
+      fingerprint: state.fingerprint,
+      mtimeMs: state.mtimeMs,
+      exists: state.exists,
+      available: false,
+      hasCustomModels: false,
+      planState,
+      stale: false,
+    }
+  }
 
   const known = host.hooks().optionsKnown(slot.id)
   const meta = host.hooks().optionsMeta?.(slot.id) ?? null
@@ -174,19 +228,19 @@ export async function inspectDroidConfig(
       fingerprint: expectedCustomFp,
       mtimeMs: state.mtimeMs,
       exists: state.exists,
+      available: true,
       hasCustomModels,
       planState,
       stale,
     }
   }
 
-  // Normal plan-backed or non-custom path: invalidate any leftover custom-only catalog immediately,
-  // and preserve generic runtime/binary + `optionsStaleMs` expiry checks alongside settings changes.
   if (!known) {
     return {
       fingerprint: state.fingerprint,
       mtimeMs: state.mtimeMs,
       exists: state.exists,
+      available: true,
       hasCustomModels,
       planState,
       stale: false,
@@ -198,6 +252,7 @@ export async function inspectDroidConfig(
       fingerprint: state.fingerprint,
       mtimeMs: state.mtimeMs,
       exists: state.exists,
+      available: true,
       hasCustomModels,
       planState,
       stale: true,
@@ -224,6 +279,7 @@ export async function inspectDroidConfig(
       fingerprint: expectedLiveFp,
       mtimeMs: state.mtimeMs,
       exists: state.exists,
+      available: true,
       hasCustomModels,
       planState,
       stale,
@@ -246,6 +302,7 @@ export async function inspectDroidConfig(
       fingerprint: expectedLiveFp,
       mtimeMs: state.mtimeMs,
       exists: state.exists,
+      available: true,
       hasCustomModels,
       planState,
       stale,
@@ -266,6 +323,7 @@ export async function inspectDroidConfig(
       fingerprint: expectedLiveFp,
       mtimeMs: state.mtimeMs,
       exists: state.exists,
+      available: true,
       hasCustomModels,
       planState,
       stale: true,
@@ -278,6 +336,7 @@ export async function inspectDroidConfig(
     fingerprint: expectedLiveFp,
     mtimeMs: state.mtimeMs,
     exists: state.exists,
+    available: true,
     hasCustomModels,
     planState,
     stale: false,
@@ -285,9 +344,8 @@ export async function inspectDroidConfig(
 }
 
 function markCustomModelsReady(host: DroidConfigSyncHost, slot: Slot): void {
-  if (host.isOfficialDisabled(slot.id)) return
+  if (host.isOfficialDisabled(slot.id) || !isDroidAvailable(slot)) return
   slot.storedSignInMissing = false
-  slot.droidNoPlanConfirmed = true
   if (slot.limitsError !== null && !hasDroidPlan(slot)) {
     slot.limitsError = null
     slot.limitsErrorAction = null
@@ -300,14 +358,15 @@ function markCustomModelsReady(host: DroidConfigSyncHost, slot: Slot): void {
 }
 
 /**
- * Reads `.factory/settings.json` and imports `customModels` into Kettu's cached options when
- * confirmed no Factory plan is active, seeding `modelFavorites` as initial pins.
+ * Reads `.factory/settings.json` and imports `customModels` into Kettu's cached options when no
+ * Factory plan is active, delegating one-time `modelFavorites` seeding to `AgentOptionsStore`.
  */
 export async function importDroidCustomModels(
   host: DroidConfigSyncHost,
   slot: Slot,
   log: (message: string) => void,
 ): Promise<ConfigOption[] | null> {
+  if (!isDroidAvailable(slot)) return null
   const read = await readDroidSettings(droidConfigOptions(host, slot))
   slot.droidCustomModelsCount = read.settings.customModels.length
   const planState = droidPlanState(host, slot)
@@ -340,11 +399,21 @@ export async function importDroidCustomModels(
   return built.config
 }
 
+async function stopIdleDroidIfChanged(
+  host: DroidConfigSyncHost,
+  slot: Slot,
+  shouldStop: boolean,
+): Promise<void> {
+  if (!shouldStop || !slot.runtime) return
+  if (liveSessionCount(slot, host.hooks()) === 0) {
+    await host.stopProcess(slot)
+  }
+}
+
 /**
  * Reconciles Factory Droid's local `.factory/settings.json` against `slot`'s sign-in and cached
- * options without launching a subprocess. Leaves existing catalogs untouched while plan access is
- * still `'unknown'`, invalidates custom-only catalogs when plan access appears, and clears removed
- * custom models before recording removal.
+ * options without launching a subprocess. Skips uninstalled Droid slots, preserves official models
+ * for subscribed/OAuth accounts, and clears removed custom models before recording removal.
  */
 export async function syncDroidLocalConfig(
   host: DroidConfigSyncHost,
@@ -353,6 +422,15 @@ export async function syncDroidLocalConfig(
 ): Promise<{ hasCustomModels: boolean; changed: boolean }> {
   if (slot.def.id !== 'droid') return { hasCustomModels: false, changed: false }
 
+  if (!isDroidAvailable(slot)) {
+    slot.droidCustomModelsCount = 0
+    if (slot.h.detection !== null && isCustomModelsAccount(slot.account)) {
+      slot.account = null
+      host.emit(slot)
+    }
+    return { hasCustomModels: false, changed: false }
+  }
+
   const read = await readDroidSettings(droidConfigOptions(host, slot))
   const prevFp =
     slot.droidConfigFingerprint ?? host.hooks().optionsMeta?.(slot.id)?.configFingerprint ?? null
@@ -360,6 +438,7 @@ export async function syncDroidLocalConfig(
   const nextCount = read.settings.customModels.length
   slot.droidCustomModelsCount = nextCount
   const planState = droidPlanState(host, slot)
+  const settingsChanged = prevFp !== null && !prevFp.includes(read.fingerprint)
 
   if (planState === 'has-plan') {
     slot.droidNoPlanConfirmed = false
@@ -372,15 +451,47 @@ export async function syncDroidLocalConfig(
     if (isCustomOnlyFingerprint(prevFp)) {
       clearCustomOnlyCatalog(host, slot)
       invalidated = true
+    } else if (settingsChanged) {
+      const existing = host.hooks().optionsMeta?.(slot.id)?.config
+      if (existing && existing.length > 0) {
+        const merged = mergeDroidCustomModelsIntoConfig(existing, read.settings)
+        const built = buildDroidCustomModelsOptions(read.settings)
+        host
+          .hooks()
+          .optionsSeen(slot.id, merged, host.deps.reportsDir, built?.modelLevels, undefined, {
+            keepChoices: true,
+          })
+      }
     }
-    return { hasCustomModels: nextCount > 0, changed: invalidated || prevCount !== nextCount }
+    await stopIdleDroidIfChanged(
+      host,
+      slot,
+      Boolean(options?.stopIdleOnChange && (settingsChanged || invalidated)),
+    )
+    return {
+      hasCustomModels: nextCount > 0,
+      changed: invalidated || settingsChanged || prevCount !== nextCount,
+    }
   }
 
   if (planState === 'unknown') {
-    return { hasCustomModels: nextCount > 0, changed: prevCount !== nextCount }
+    if (settingsChanged && hasCachedOfficialDroidModels(host, slot)) {
+      const existing = host.hooks().optionsMeta?.(slot.id)?.config
+      if (existing && existing.length > 0) {
+        const merged = mergeDroidCustomModelsIntoConfig(existing, read.settings)
+        const built = buildDroidCustomModelsOptions(read.settings)
+        host
+          .hooks()
+          .optionsSeen(slot.id, merged, host.deps.reportsDir, built?.modelLevels, undefined, {
+            keepChoices: true,
+          })
+      }
+    }
+    await stopIdleDroidIfChanged(host, slot, Boolean(options?.stopIdleOnChange && settingsChanged))
+    return { hasCustomModels: nextCount > 0, changed: settingsChanged || prevCount !== nextCount }
   }
 
-  // Confirmed `'no-plan'` branch.
+  // Confirmed `'no-plan'` or cold customModels-only branch.
   if (nextCount > 0) {
     const customFp = formatDroidCustomFingerprint(read.fingerprint)
     const fpChanged = prevFp !== null && prevFp !== customFp
@@ -405,11 +516,7 @@ export async function syncDroidLocalConfig(
         host.hooks().optionsFingerprintSeen?.(slot.id, customFp)
       }
     }
-    if (options?.stopIdleOnChange && fpChanged && slot.runtime) {
-      if (liveSessionCount(slot, host.hooks()) === 0) {
-        await host.stopProcess(slot)
-      }
-    }
+    await stopIdleDroidIfChanged(host, slot, Boolean(options?.stopIdleOnChange && fpChanged))
     return { hasCustomModels: true, changed: fpChanged || prevCount !== nextCount }
   }
 
@@ -417,9 +524,7 @@ export async function syncDroidLocalConfig(
   const hadCustomCatalog = isCustomOnlyFingerprint(prevFp)
   if (wasCustomAccount || hadCustomCatalog) {
     clearCustomOnlyCatalog(host, slot)
-    if (slot.runtime && liveSessionCount(slot, host.hooks()) === 0) {
-      await host.stopProcess(slot)
-    }
+    await stopIdleDroidIfChanged(host, slot, true)
     const hasFactoryKey = hasDroidFactoryEnvKey(host, slot)
     if (!hasFactoryKey && slot.authenticatedRun === null) {
       host.signedOut(slot, { localOnly: true })
@@ -455,7 +560,7 @@ export function noteDroidRuntimeAuthState(
     slot.authenticatedRun = null
     if (!hasDroidPlan(slot)) {
       slot.droidNoPlanConfirmed = true
-      if (slot.droidCustomModelsCount > 0) {
+      if (isDroidAvailable(slot) && slot.droidCustomModelsCount > 0) {
         void syncDroidLocalConfig(host, slot)
         return true
       }
@@ -491,7 +596,7 @@ export async function probeDroidRuntimeOptions(
         : Promise.resolve({ fingerprint: null, binaryMtimeMs: 0 }),
     ])
     const fp =
-      droidPlanState(host, slot) === 'no-plan' && slot.droidCustomModelsCount > 0
+      droidPlanFlag(host, slot) === false && slot.droidCustomModelsCount > 0
         ? formatDroidCustomFingerprint(state.fingerprint)
         : formatDroidLiveFingerprint(state.fingerprint, runtimeInfo.fingerprint)
     slot.droidConfigFingerprint = fp

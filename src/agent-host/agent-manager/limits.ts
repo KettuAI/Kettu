@@ -138,7 +138,7 @@ import {
 import {
   droidConfigOptions as resolveDroidConfigOptions,
   droidPlanFlag as resolveDroidPlanFlag,
-  droidPlanState as resolveDroidPlanState,
+  hasCachedOfficialDroidModels,
   hasDroidFactoryEnvKey,
   hasDroidPlan as slotHasDroidPlan,
   importDroidCustomModels as runImportDroidCustomModels,
@@ -955,7 +955,9 @@ export class UsageLimits {
         platform: this.host.deps.platform,
         now,
         ...(slot.def.id === 'droid'
-          ? { hasKnownPlan: resolveDroidPlanState(this.host, slot) !== 'no-plan' }
+          ? {
+              hasKnownPlan: slotHasDroidPlan(slot) || hasCachedOfficialDroidModels(this.host, slot),
+            }
           : {}),
         ...(slot.def.id === 'cursor'
           ? {
@@ -2776,7 +2778,10 @@ export class UsageLimits {
     if (slot.def.id === 'cursor') this.syncCursorExtraUsage(slot, usage, now)
     if (slot.def.id === 'droid') {
       slot.droidNoPlanConfirmed =
-        usage.authoritativeEmpty === true && nextLimits.length === 0 && slot.balances.length === 0
+        usage.authoritativeEmpty === true &&
+        nextLimits.length === 0 &&
+        slot.balances.length === 0 &&
+        hasDroidFactoryEnvKey(this.host, slot)
       void this.syncDroidLocalConfig(slot)
     }
     this.host.emit(slot)

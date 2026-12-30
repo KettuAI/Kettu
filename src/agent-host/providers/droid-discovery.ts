@@ -2,6 +2,7 @@
 // Droid's `.factory/settings.json` (`customModels`).
 
 import path from 'node:path'
+import { addLogSecret } from '@shared/log/process-log'
 import {
   isLoopbackUrl,
   type DiscoveredConfigProvider,
@@ -22,6 +23,7 @@ import {
   redactKeyLast4,
   sanitizeCustomHeaders,
 } from './backup'
+import { withoutSensitiveHeaders } from './library'
 import type { ImportProviderPayload } from './port'
 
 function protocolOfDroidProvider(provider: DroidCustomProvider): ProviderProtocol {
@@ -41,18 +43,6 @@ function findHeaderEntryInsensitive(
   return null
 }
 
-function withoutHeaderInsensitive(
-  headers: Record<string, string>,
-  target: string,
-): Record<string, string> {
-  const lower = target.toLowerCase()
-  const out: Record<string, string> = {}
-  for (const [key, val] of Object.entries(headers)) {
-    if (key.toLowerCase() !== lower) out[key] = val
-  }
-  return out
-}
-
 interface ResolvedDroidAuth {
   authKind: ProviderAuthKind
   apiKey: string | null
@@ -65,10 +55,12 @@ function resolveDroidEntryAuth(
   entry: DroidDiscoveredModelEntry,
   protocol: ProviderProtocol,
   fieldPrefix: string,
-): ResolvedDroidAuth {
+): ResolvedDroidAuth | null {
   const cleanHeaders = sanitizeCustomHeaders(entry.headers)
   const authHeader = findHeaderEntryInsensitive(cleanHeaders, 'authorization')
   const xApiKeyHeader = findHeaderEntryInsensitive(cleanHeaders, 'x-api-key')
+  // Never expose raw sensitive auth headers to the renderer or save them unencrypted on import.
+  const safeHeaders = withoutSensitiveHeaders(cleanHeaders)
 
   if (entry.apiKey !== null) {
     const authKind: ProviderAuthKind =
@@ -86,45 +78,39 @@ function resolveDroidEntryAuth(
       authKind,
       apiKey: entry.apiKey,
       keyField,
-      headers: cleanHeaders,
+      headers: safeHeaders,
       keyDiscriminator: entry.apiKey,
     }
   }
 
-  // Extract header-only Bearer or x-api-key credentials into the provider's stored key so the
-  // imported provider passes launch-time credential checks; keep custom non-Bearer auth headers
-  // verbatim with `authKind: 'none'` so Kettu does not demand a missing separate API key.
   if (authHeader) {
-    const bearerMatch = /^Bearer\s+(\S+)$/i.exec(authHeader.value.trim())
-    if (bearerMatch) {
-      const token = bearerMatch[1]!
-      return {
-        authKind: 'bearer',
-        apiKey: token,
-        keyField: `${fieldPrefix}.extraHeaders.${authHeader.name}`,
-        headers: withoutHeaderInsensitive(cleanHeaders, 'authorization'),
-        keyDiscriminator: token,
-      }
+    const trimmed = authHeader.value.trim()
+    const bearerMatch = /^Bearer\s+(\S+)$/i.exec(trimmed)
+    const bareToken = !bearerMatch && /^\S+$/.test(trimmed) ? trimmed : null
+    const token = bearerMatch?.[1] ?? bareToken
+    if (!token) {
+      // Unsupported multi-word auth scheme (e.g. Basic/Digest) cannot be represented safely without
+      // leaking raw credentials in `headers`; skip this entry rather than exposing or breaking it.
+      return null
     }
     return {
-      authKind: 'none',
-      apiKey: null,
-      keyField: null,
-      headers: cleanHeaders,
-      keyDiscriminator: `hdr:${authHeader.value}`,
+      authKind: 'bearer',
+      apiKey: token,
+      keyField: `${fieldPrefix}.extraHeaders.${authHeader.name}`,
+      headers: safeHeaders,
+      keyDiscriminator: token,
     }
   }
 
   if (xApiKeyHeader) {
     const token = xApiKeyHeader.value.trim()
-    if (token !== '') {
-      return {
-        authKind: 'x-api-key',
-        apiKey: token,
-        keyField: `${fieldPrefix}.extraHeaders.${xApiKeyHeader.name}`,
-        headers: withoutHeaderInsensitive(cleanHeaders, 'x-api-key'),
-        keyDiscriminator: token,
-      }
+    if (token === '' || !/^\S+$/.test(token)) return null
+    return {
+      authKind: 'x-api-key',
+      apiKey: token,
+      keyField: `${fieldPrefix}.extraHeaders.${xApiKeyHeader.name}`,
+      headers: safeHeaders,
+      keyDiscriminator: token,
     }
   }
 
@@ -132,7 +118,7 @@ function resolveDroidEntryAuth(
     authKind: 'none',
     apiKey: null,
     keyField: entry.apiKeyEnvVar ? `${entry.apiKeyEnvVar} (${fieldPrefix}.apiKey)` : null,
-    headers: cleanHeaders,
+    headers: safeHeaders,
     keyDiscriminator: entry.apiKeyEnvVar ? `$${entry.apiKeyEnvVar}` : '',
   }
 }
@@ -173,8 +159,7 @@ export async function scanDroidDiscoveredProviders(
   const sourceFileName = pathApi.basename(sourceFile)
   const groups = new Map<string, GroupedDroidProvider>()
 
-  for (let i = 0; i < read.entries.length; i++) {
-    const entry = read.entries[i]!
+  for (const entry of read.entries) {
     const rawUrl = entry.baseUrl?.trim() ?? ''
     if (!rawUrl || isOfficialFactoryEndpoint(rawUrl)) continue
     let parsedUrl: URL
@@ -184,11 +169,24 @@ export async function scanDroidDiscoveredProviders(
       continue
     }
     if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') continue
+    // Reject URLs embedding plaintext username/password credentials so secrets never leak via baseUrl.
+    if (entry.hasUrlCredentials || parsedUrl.username !== '' || parsedUrl.password !== '') {
+      if (parsedUrl.password) addLogSecret(decodeURIComponent(parsedUrl.password))
+      if (parsedUrl.username) addLogSecret(decodeURIComponent(parsedUrl.username))
+      continue
+    }
 
     const baseUrl = rawUrl.replace(/\/+$/, '')
     const protocol = protocolOfDroidProvider(entry.provider)
-    const fieldPrefix = `customModels[${i}]`
-    const auth = resolveDroidEntryAuth(entry, protocol, fieldPrefix)
+    const fieldPrefix = `customModels[${entry.rawIndex}]`
+    let auth: ResolvedDroidAuth | null
+    try {
+      auth = resolveDroidEntryAuth(entry, protocol, fieldPrefix)
+    } catch {
+      continue
+    }
+    if (!auth) continue
+
     const headerSignature = JSON.stringify(
       Object.entries(auth.headers).sort(([a], [b]) => a.localeCompare(b)),
     )
@@ -224,7 +222,7 @@ export async function scanDroidDiscoveredProviders(
       const aDefault = defaultModel !== null && (a.id === defaultModel || a.model === defaultModel)
       const bDefault = defaultModel !== null && (b.id === defaultModel || b.model === defaultModel)
       if (aDefault !== bDefault) return aDefault ? -1 : 1
-      return a.index - b.index
+      return a.index - b.index || a.rawIndex - b.rawIndex
     })
 
     const seenModels = new Set<string>()

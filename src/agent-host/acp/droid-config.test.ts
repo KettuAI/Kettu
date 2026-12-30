@@ -3,16 +3,19 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount } from '@shared/agent-host'
+import { redactLogText } from '@shared/log/process-log'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption } from '@shared/thread'
 import { configLocations } from '../agent-details'
 import type { AgentSessionHooks } from '../agent-manager/deps'
 import {
+  droidPlanFlag,
   droidPlanState,
   formatDroidLiveFingerprint,
   hasDroidPlan,
   importDroidCustomModels,
   inspectDroidConfig,
+  noteDroidRuntimeAuthState,
   syncDroidLocalConfig,
   type DroidConfigSyncHost,
 } from '../agent-manager/droid-config-sync'
@@ -24,6 +27,7 @@ import {
   DroidSessionConfig,
   extractDroidFactoryModelLevels,
   isOfficialFactoryEndpoint,
+  mergeDroidCustomModelsIntoConfig,
   parseDroidSettingsContent,
   readDroidSettings,
   reconcileDroidNoPlanSessionConfig,
@@ -218,7 +222,7 @@ describe('parseDroidSettingsContent and readDroidSettings', () => {
     expect(built!.modelLevels['custom:claude-sonnet-2']?.value).toBe('max')
   })
 
-  it('degrades cleanly on missing or malformed settings.json', async () => {
+  it('degrades cleanly on missing or malformed settings.json and restricts log redaction to auth secrets', async () => {
     const root = await makeTempDir()
     const missing = await readDroidSettings({ home: root, env: {}, platform: HOST_PLATFORM })
     expect(missing.exists).toBe(false)
@@ -228,6 +232,58 @@ describe('parseDroidSettingsContent and readDroidSettings', () => {
     expect(parseDroidSettingsContent('{ broken json').customModels).toEqual([])
     expect(isOfficialFactoryEndpoint('https://api.factory.ai/v1')).toBe(true)
     expect(isOfficialFactoryEndpoint('https://relay.example.com/v1')).toBe(false)
+
+    const parsed = parseDroidSettingsContent(
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:',
+            baseUrl: 'https://ignored.example.com/v1',
+          },
+          {
+            id: 'custom:chat-plain',
+            model: 'plain-chat-v1',
+            index: 0,
+            baseUrl: 'https://urluser:urlpass-secret-7788@proxy.example.com/v1',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: {
+              Authorization: 'Bearer hdr-token-secret-9911',
+              'X-Client-Mode': 'local',
+              'Content-Type': 'application/json',
+            },
+          },
+          {
+            id: 'custom:oai-default',
+            model: 'gpt-custom',
+            provider: 'openai',
+          },
+        ],
+      }),
+    )
+
+    expect(parsed.customModels.map((m) => m.id)).toEqual([
+      'custom:chat-plain',
+      'custom:oai-default',
+    ])
+    // Embedded URL credentials are stripped from public settings and registered for log redaction.
+    expect(parsed.customModels[0]?.baseUrl).toBe('https://proxy.example.com/v1')
+    expect(parsed.customModels[0]?.hostLabel).toBe('proxy.example.com')
+    expect(redactLogText('leaked urlpass-secret-7788')).not.toContain('urlpass-secret-7788')
+    // Auth header bare token is redacted, while non-auth header values like 'local' are untouched.
+    expect(redactLogText('token=hdr-token-secret-9911')).not.toContain('hdr-token-secret-9911')
+    expect(redactLogText('mode=local type=application/json')).toBe(
+      'mode=local type=application/json',
+    )
+
+    // Generic chat-completion models without reasoning config get null modelLevels; OpenAI gets base levels without xhigh/max.
+    const built = buildDroidCustomModelsOptions(parsed)!
+    expect(built.modelLevels['custom:chat-plain']).toBeNull()
+    expect(built.modelLevels['custom:oai-default']?.choices?.map((c) => c.value)).toEqual([
+      'none',
+      'low',
+      'medium',
+      'high',
+    ])
   })
 })
 
@@ -392,23 +448,70 @@ describe('extractDroidFactoryModelLevels and reconcileDroidNoPlanSessionConfig',
     )
     expect(ignoredOpen.find((o) => o.category === 'model')?.value).toBe('claude-opus-4-6')
 
-    // When plan state is unknown (`null`) or active (`true`), live models remain untouched.
-    for (const flag of [null, true] as const) {
-      const inactive = new DroidSessionConfig(() => ({
-        hasDroidPlan: () => flag,
-        droidConfigOptions: () => ({ home: root, env: {}, platform: HOST_PLATFORM }),
-        log: () => {},
-      }))
-      expect(await inactive.onSessionOpened('s-plan', liveConfig, {}, setModel)).toEqual(liveConfig)
-    }
+    // When plan state is unknown (`null`), live models remain untouched; when active (`true`),
+    // official Factory models are preserved and customModels are merged/enriched alongside them.
+    const unknownSession = new DroidSessionConfig(() => ({
+      hasDroidPlan: () => null,
+      droidConfigOptions: () => ({ home: root, env: {}, platform: HOST_PLATFORM }),
+      log: () => {},
+    }))
+    expect(await unknownSession.onSessionOpened('s-unknown', liveConfig, {}, setModel)).toEqual(
+      liveConfig,
+    )
+
+    const planSession = new DroidSessionConfig(() => ({
+      hasDroidPlan: () => true,
+      droidConfigOptions: () => ({ home: root, env: {}, platform: HOST_PLATFORM }),
+      log: () => {},
+    }))
+    const planOpened = await planSession.onSessionOpened('s-plan', liveConfig, {}, setModel)
+    const planModelOpt = planOpened.find((o) => o.category === 'model')
+    expect(planModelOpt?.value).toBe('claude-opus-4-6')
+    expect(planModelOpt?.choices?.map((c) => c.value)).toEqual([
+      'claude-opus-4-6',
+      'gpt-5.2',
+      'custom:alpha-1',
+      'custom:beta-2',
+    ])
+
+    // Partial config_option_update without `model` or `thought_level` does NOT synthesize defaults.
+    const partialAutonomyOnly: ConfigOption[] = [liveConfig[0]!]
+    expect(sessionConfig.filter(partialAutonomyOnly, 's-1')).toEqual(partialAutonomyOnly)
+
+    // `providerLaunch` sessions are completely isolated from host customModels filtering & modelLevels.
+    sessionConfig.noteSessionOptions('s-provider', {
+      providerLaunch: {
+        providerId: 'p1',
+        providerName: 'Managed',
+        protocol: 'openai',
+        baseUrl: 'https://managed.example.com/v1',
+        model: 'managed-model',
+      } as never,
+    })
+    expect(sessionConfig.filter(liveConfig, 's-provider')).toEqual(liveConfig)
+    expect(sessionConfig.modelLevels([], 's-provider')).toEqual({})
+    sessionConfig.forgetSession('s-provider')
+    expect(
+      sessionConfig.filter(liveConfig, 's-provider').find((o) => o.category === 'model')?.choices,
+    ).toHaveLength(2)
+    sessionConfig.clear()
+    expect(sessionConfig.filter(liveConfig, 's-1')).toEqual(liveConfig)
   })
 })
 
 describe('syncDroidLocalConfig, plan state transitions, and cache invalidation', () => {
-  function makeSlot(): Slot {
+  function makeSlot(available = true): Slot {
     const harness = {
       def: DROID,
-      detection: null,
+      detection: available
+        ? {
+            state: 'available',
+            spec: { display: { command: 'droid', args: [] } },
+          }
+        : {
+            state: 'not-installed',
+            spec: null,
+          },
       installing: null,
       checkedAt: null,
       attemptedAt: null,
@@ -606,5 +709,134 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     expect(cachedConfig).toBeUndefined()
     expect(slot.droidConfigFingerprint).toBeNull()
     expect(slot.signIn).toBe('required')
+  })
+
+  it('skips uninstalled Droid slots, imports cold no-plan slots without spawning Droid, and preserves OAuth official models', async () => {
+    const root = await makeTempDir()
+    const factoryDir = path.join(root, '.factory')
+    await mkdir(factoryDir, { recursive: true })
+    const settingsFile = path.join(factoryDir, 'settings.json')
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:cold-1',
+            model: 'deepseek-r1',
+            displayName: 'DeepSeek R1',
+            baseUrl: 'https://cold.example.com/v1',
+            provider: 'openai',
+          },
+        ],
+      }),
+      'utf8',
+    )
+
+    let cachedConfig: ConfigOption[] | undefined
+    let cachedFingerprint: string | null = null
+    let stoppedIdle = 0
+
+    const sessionHooks: Partial<AgentSessionHooks> = {
+      optionsKnown: () => Boolean(cachedConfig && cachedConfig.length > 0),
+      optionsMeta: () =>
+        cachedConfig
+          ? {
+              observedAt: Date.now(),
+              configFingerprint: cachedFingerprint,
+              program: null,
+              hasModelOption: true,
+              config: cachedConfig,
+            }
+          : null,
+      optionsSeen: (_id, cfg) => {
+        cachedConfig = cfg
+      },
+      optionsFingerprintSeen: (_id, fp) => {
+        cachedFingerprint = fp
+      },
+      clearCachedOptions: () => {
+        cachedConfig = undefined
+        cachedFingerprint = null
+      },
+      liveSessions: () => 0,
+    }
+
+    const host: DroidConfigSyncHost = {
+      deps: { platform: HOST_PLATFORM, reportsDir: root },
+      hooks: () => sessionHooks as AgentSessionHooks,
+      openCodeEnv: () => ({ [HOST_HOME_VAR]: root }),
+      openCodeHome: () => root,
+      chosenFolder: () => null,
+      isOfficialDisabled: () => false,
+      stopProcess: async () => {
+        stoppedIdle++
+      },
+      setAccount: (s, acct) => {
+        s.account = acct
+        s.signIn = 'signed-in'
+      },
+      signedIn: () => {},
+      signedOut: (s) => {
+        s.signIn = 'required'
+        s.account = null
+      },
+      emit: () => {},
+    }
+
+    // 1. Uninstalled Droid with leftover ~/.factory/settings.json is never marked signed-in or stale.
+    const uninstalled = makeSlot(false)
+    expect((await inspectDroidConfig(host, uninstalled)).stale).toBe(false)
+    await syncDroidLocalConfig(host, uninstalled)
+    expect(uninstalled.signIn).toBe('unknown')
+    expect(uninstalled.account).toBeNull()
+    expect(cachedConfig).toBeUndefined()
+
+    // 2. Installed cold slot without FACTORY_API_KEY imports customModels directly while keeping
+    //    live ACP `droidPlanFlag` neutral (`null`) until `auth/status` confirms auth state.
+    const cold = makeSlot(true)
+    expect(droidPlanState(host, cold)).toBe('no-plan')
+    expect(droidPlanFlag(host, cold)).toBeNull()
+    await syncDroidLocalConfig(host, cold)
+    expect(cachedConfig?.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual(
+      ['custom:cold-1'],
+    )
+    expect(droidPlanFlag(host, cold)).toBeNull()
+
+    // 3. When OAuth / device-pairing runtime authenticates, custom-only catalog clears, official
+    //    models stay intact, and subsequent customModels edits/removals merge cleanly & recycle idle runtime.
+    cold.launched = { pid: 123 } as never
+    cold.runtime = { connection: { isClosed: false } } as never
+    noteDroidRuntimeAuthState(host, cold, 'authenticated')
+    cold.account = { kind: 'account', label: 'Factory', email: 'dev@example.com' }
+    expect(hasDroidPlan(cold)).toBe(true)
+    expect(droidPlanFlag(host, cold)).toBe(true)
+    expect(cachedConfig).toBeUndefined()
+
+    const initCheck = await inspectDroidConfig(host, cold)
+    cachedConfig = mergeDroidCustomModelsIntoConfig(
+      [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'claude-opus-4-6',
+          choices: [{ value: 'claude-opus-4-6', name: 'Claude Opus 4.6' }],
+        },
+      ],
+      (await readDroidSettings({ home: root, env: {}, platform: HOST_PLATFORM })).settings,
+    )
+    cachedFingerprint = formatDroidLiveFingerprint(initCheck.fingerprint, null)
+    cold.droidConfigFingerprint = cachedFingerprint
+    expect(cachedConfig[0]?.choices?.map((c) => c.value)).toEqual([
+      'claude-opus-4-6',
+      'custom:cold-1',
+    ])
+
+    // Removing all customModels strips `custom:cold-1` while keeping official `claude-opus-4-6` and stops idle runtime.
+    await writeFile(settingsFile, JSON.stringify({ customModels: [] }), 'utf8')
+    await syncDroidLocalConfig(host, cold, { stopIdleOnChange: true })
+    expect(stoppedIdle).toBe(1)
+    expect(cachedConfig[0]?.choices?.map((c) => c.value)).toEqual(['claude-opus-4-6'])
   })
 })

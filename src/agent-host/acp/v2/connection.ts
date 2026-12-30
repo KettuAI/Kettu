@@ -1068,12 +1068,19 @@ export class AcpV2Connection implements AgentConnection {
     })
   }
 
-  private mapConfig(options: Parameters<typeof mapV2Config>[0]): ConfigOption[] {
+  private mapConfig(
+    options: Parameters<typeof mapV2Config>[0],
+    sid?: string,
+    opts?: SessionOptions,
+  ): ConfigOption[] {
     const mapped = mapV2Config(options)
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
     if (this.devin) return nameDevinModels(mapped, this.devinEfforts)
-    if (this.droid) return this.droidConfig.filter(mapped)
+    if (this.droid) {
+      if (sid && opts) this.droidConfig.noteSessionOptions(sid, opts)
+      return this.droidConfig.filter(mapped, sid)
+    }
     return mapped
   }
 
@@ -1084,7 +1091,7 @@ export class AcpV2Connection implements AgentConnection {
     run: SessionRunState,
   ) {
     if (SessionUpdate.isConfigOptionUpdate(update)) {
-      const mapped = this.mapConfig(update.configOptions)
+      const mapped = this.mapConfig(update.configOptions, sessionId)
       if (!this.isReplayInProgress(sessionId, run)) {
         this.syncFullAccessState(sessionId, mapped, 'preserve')
       }
@@ -1970,6 +1977,7 @@ export class AcpV2Connection implements AgentConnection {
     this.codebuddyUnsyncedModels.delete(sessionId)
     this.codebuddySyncedModels.delete(sessionId)
     this.codebuddySyncInFlight.delete(sessionId)
+    this.droidConfig.forgetSession(sessionId)
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_SESSIONS) {
       this.unregistered.delete(this.unregistered.values().next().value!)
@@ -2021,6 +2029,7 @@ export class AcpV2Connection implements AgentConnection {
     this.codebuddyUnsyncedModels.clear()
     this.codebuddySyncedModels.clear()
     this.codebuddySyncInFlight.clear()
+    this.droidConfig.clear()
     this.acpMetrics.stop()
     this.terminals.clearAll()
     this.connection.close()
@@ -2985,7 +2994,7 @@ export class AcpV2Connection implements AgentConnection {
     this.recordAndApplySetupCommands(response.sessionId, response.availableCommands)
     const ensuredConfig = await this.ensureAgyModelForSession(
       response.sessionId,
-      this.mapConfig(response.configOptions),
+      this.mapConfig(response.configOptions, response.sessionId, options),
       {
         applyRemote: options.hidden !== 'options' && options.hidden !== 'limits',
         requireModelOption: !options.hidden,
@@ -3004,7 +3013,7 @@ export class AcpV2Connection implements AgentConnection {
     return {
       sessionId: response.sessionId,
       config,
-      ...(this.droid ? this.droidConfig.modelLevels(response.configOptions) : {}),
+      ...this.droidConfig.levelsFor(this.droid, response.configOptions, response.sessionId),
     }
   }
 
@@ -3073,7 +3082,7 @@ export class AcpV2Connection implements AgentConnection {
     this.recordAndApplySetupCommands(sessionId, response.availableCommands)
     const ensuredConfig = await this.ensureAgyModelForSession(
       sessionId,
-      this.mapConfig(response.configOptions),
+      this.mapConfig(response.configOptions, sessionId, options),
       { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
     )
     const config = await this.openedProviderModel(sessionId, ensuredConfig, options)
@@ -3141,7 +3150,7 @@ export class AcpV2Connection implements AgentConnection {
       : undefined
     const ensuredConfig = await this.ensureAgyModelForSession(
       sessionId,
-      this.mapConfig(response.configOptions),
+      this.mapConfig(response.configOptions, sessionId, options),
       {
         applyRemote: options.hidden !== 'options' && options.hidden !== 'limits',
         preferredModel: previousModel,
@@ -3271,7 +3280,7 @@ export class AcpV2Connection implements AgentConnection {
       response.sessionId,
       await this.ensureAgyModelForSession(
         response.sessionId,
-        this.mapConfig(response.configOptions),
+        this.mapConfig(response.configOptions, response.sessionId, options),
         {
           applyRemote: options.hidden !== 'options' && options.hidden !== 'limits',
           preferredModel: sourceModel,
@@ -3301,7 +3310,7 @@ export class AcpV2Connection implements AgentConnection {
     return {
       sessionId: response.sessionId,
       config,
-      ...(this.droid ? this.droidConfig.modelLevels(response.configOptions) : {}),
+      ...this.droidConfig.levelsFor(this.droid, response.configOptions, response.sessionId),
     }
   }
 
@@ -3405,6 +3414,7 @@ export class AcpV2Connection implements AgentConnection {
     this.codebuddyUnsyncedModels.delete(sessionId)
     this.codebuddySyncedModels.delete(sessionId)
     this.codebuddySyncInFlight.delete(sessionId)
+    this.droidConfig.forgetSession(sessionId)
     this.terminals.clearSession(sessionId)
     this.clearChildrenOf(sessionId)
     this.gooseCalls.delete(sessionId)
@@ -3952,7 +3962,7 @@ export class AcpV2Connection implements AgentConnection {
     if (isCodebuddyModelSwitch) {
       this.markCodebuddyModelSynced(sessionId)
     }
-    let mapped = this.mapConfig(response.configOptions)
+    let mapped = this.mapConfig(response.configOptions, sessionId)
     if (this.agy) {
       if (isAgyModelSwitch) {
         const { config: clampedConfig, clamped } = clampConfigThoughtLevel(mapped)

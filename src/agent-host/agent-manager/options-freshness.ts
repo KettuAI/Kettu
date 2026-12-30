@@ -454,11 +454,13 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
   refreshAfterAccountCheck: true,
   manualRefreshRead: ({ host }, slot) => host.hooks().optionsKnown(slot.id),
   async readFirst({ watch, host }, slot, { force, known, log }) {
+    if (slot.h.detection === null) await host.detectAll()
     await host.afterOpenings(slot)
     await slot.limitsRun?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
     const computeRuntime = (s: Slot) => watch.computeGenericOptionsFingerprint(s)
     let check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
+    if (!check.available) return
     if (check.planState === 'unknown' && host.usageLimits.hasDroidFactoryKey(slot)) {
       await host.usageLimits.refreshLimits(slot.id).catch(() => {})
       check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
@@ -470,6 +472,7 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     }
     if (slot.signIn === 'required') return
     if (!force && known() && !check.stale) return
+    if (!slot.runtime && !force) return
     const runtime = slot.runtime ?? (await host.ensureReady(slot.id).catch(() => null))
     const afterStart = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
     if (afterStart.planState === 'no-plan' && afterStart.hasCustomModels) {
@@ -481,8 +484,10 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     await host.usageLimits.probeDroidOptions(slot, runtime, log, afterStart.stale, computeRuntime)
   },
   async readBackground({ watch, host }, slot, { start, log }) {
+    if (slot.h.detection === null) await host.detectAll()
     const computeRuntime = (s: Slot) => watch.computeGenericOptionsFingerprint(s)
     let check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
+    if (!check.available) return null
     if (check.planState === 'unknown' && host.usageLimits.hasDroidFactoryKey(slot)) {
       await host.usageLimits.refreshLimits(slot.id).catch(() => {})
       check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
@@ -510,16 +515,17 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     )
   },
   async isStale({ watch, host }, slot) {
+    if (slot.h.detection === null) await host.detectAll()
     const check = await host.usageLimits.inspectDroidConfig(slot, (s) =>
       watch.computeGenericOptionsFingerprint(s),
     )
-    return check.stale
+    return check.available && check.stale
   },
   async syncExternal({ watch, host }, slot) {
     const check = await host.usageLimits.inspectDroidConfig(slot, (s) =>
       watch.computeGenericOptionsFingerprint(s),
     )
-    if (!check.stale) return false
+    if (!check.available || !check.stale) return false
     const log = (message: string): void =>
       host.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
     if (check.planState === 'no-plan' && check.hasCustomModels) {

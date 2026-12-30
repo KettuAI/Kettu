@@ -11864,7 +11864,9 @@ export class AgentHost {
           if (status.officialDisabled === true || status.signIn === 'required') continue
           const missing =
             (agentId !== undefined ||
-              ['cursor', 'droid', 'hermes', 'zcode'].includes(status.harnessId)) &&
+              status.harnessId === 'cursor' ||
+              status.harnessId === 'hermes' ||
+              status.harnessId === 'zcode') &&
             !this.agentOptions.withConfig(status.id)
           const stale = !missing && (await this.agents.hasStaleConfigOptions(status.id))
           if (missing || stale) {
