@@ -6509,7 +6509,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     expect(recovered?.extraUsage).toBeUndefined()
   })
 
-  it('covers used-up Cursor windows by on-demand spending until Cursor refuses a turn (#9071)', async () => {
+  async function cursorSpending() {
     const { agents } = await createManager({
       catalog: [CURSOR],
       settings: () => makeSettings(),
@@ -6544,6 +6544,11 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
         .status('cursor')
         .limits.filter((limit) => limit.extraUsage)
         .map((limit) => limit.window)
+    return { agents, start, read, covered }
+  }
+
+  it('covers used-up Cursor windows by on-demand spending until Cursor refuses a turn (#9071)', async () => {
+    const { agents, start, read, covered } = await cursorSpending()
     const turn = (value: string, turnStartedAt: number) =>
       agents.noteCursorTurnSucceeded('cursor', {
         model: { id: 'model', name: 'Model', category: 'model', type: 'select', value },
@@ -6551,7 +6556,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
         now: turnStartedAt + 500,
       })
 
-    // Zero and missing budgets say nothing, nor does a turn that began before the limit was hit.
+    // A turn that began before the limit was hit cannot prove paid coverage.
     read(start)
     read(start + 1, { individualLimit: 0, pooledLimit: '0', pooledRemaining: '0' })
     read(start + 2, { individualLimit: 5000, individualUsed: 5000 })
@@ -6604,6 +6609,27 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     expect(cursorTurnOutcome('\n\nPlease sign in to continue')).toBe('unclear')
     expect(cursorTurnOutcome(null)).toBe('unclear')
   })
+
+  it('clears Cursor coverage when the API omits a zero balance', async () => {
+    const { start, read, covered } = await cursorSpending()
+    read(start, { individualLimit: 5000, individualRemaining: 900 })
+    expect(covered()).toEqual(['auto', 'other_models'])
+    read(start + 1, { individualLimit: 5000, individualUsed: 5000 })
+    expect(covered()).toEqual([])
+  })
+
+  it.each([900, null])(
+    'restores Cursor coverage after a refusal at %s cents and a refill',
+    async (left) => {
+      const { agents, start, read, covered } = await cursorSpending()
+      read(start, left === null ? undefined : { individualLimit: 5000, individualRemaining: left })
+      agents.noteLimitRejected('cursor', start + 1)
+      read(start + 2, { individualLimit: 5000, individualRemaining: 0 })
+      expect(covered()).toEqual([])
+      read(start + 3, { individualLimit: 5000, individualRemaining: 500 })
+      expect(covered()).toEqual(['auto', 'other_models'])
+    },
+  )
 
   it('detects Homebrew claude-code@latest cask for version check, update, and uninstall (#6829)', async () => {
     if (process.platform === 'win32') return

@@ -157,16 +157,26 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
   function read(
     options: {
       secret?: string
+      renewedToken?: string
       period?: object
       plan?: object
       summary?: object
       status?: number
     } = {},
   ) {
-    const renew = vi.fn(async () => {})
-    const fetch = vi.fn<typeof globalThis.fetch>(async (url) => {
+    let secret = options.secret ?? token
+    const renew = vi.fn(async () => {
+      secret = options.renewedToken ?? secret
+    })
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
       if (url === api + 'GetPlanInfo') return Response.json(options.plan ?? {})
-      if (url === api + 'GetCurrentPeriodUsage') return Response.json(options.period ?? period)
+      if (url === api + 'GetCurrentPeriodUsage') {
+        const auth = new Headers(init?.headers).get('authorization')
+        if (options.renewedToken && auth !== `Bearer ${options.renewedToken}`) {
+          return new Response(null, { status: 401 })
+        }
+        return Response.json(options.period ?? period)
+      }
       if (url === web)
         return Response.json(options.summary ?? summary, { status: options.status ?? 200 })
       throw new Error('Unexpected endpoint')
@@ -174,7 +184,7 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
     const usage = readCursorUsage({
       ...place(fetch),
       platform: 'darwin',
-      keychain: async () => ({ secret: options.secret ?? token }),
+      keychain: async () => ({ secret }),
       renew,
     })
     return { usage, fetch, renew }
@@ -221,6 +231,26 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
     })
   })
 
+  it('uses only the renewed SAML session for an Enterprise web lookup after an API 401', async () => {
+    const renewedToken = jwt('samlp|org|user_123')
+    const { usage, fetch, renew } = read({
+      renewedToken,
+      plan: { planInfo: { planName: 'Enterprise' } },
+    })
+    expect((await usage).tier).toBe('Enterprise')
+    expect(renew).toHaveBeenCalledTimes(1)
+    const requests = fetch.mock.calls.filter(([url]) => url === web)
+    expect(requests).toHaveLength(1)
+    expect(new Headers(requests[0]?.[1]?.headers).get('cookie')).toBe(
+      `WorkosCursorSessionToken=user_123%3A%3A${renewedToken}`,
+    )
+  })
+
+  it('requires Enterprise membership when the API does not identify the plan', async () => {
+    const { usage } = read({ plan: {}, summary: { ...summary, membershipType: 'pro' } })
+    await expect(usage).rejects.toThrow('Cursor sent no plan usage')
+  })
+
   it('ignores disabled or invalid member allowances', async () => {
     for (const invalid of [
       { enabled: false },
@@ -238,6 +268,41 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
 
   const exhausted = { ...overall, used: overall.limit }
   const team = { enabled: true, limit: 500, used: 200 }
+
+  it.each([
+    [undefined, 300],
+    [{}, undefined],
+    [{ enabled: false, limit: null, used: 0, remaining: null }, 0],
+  ] as const)(
+    'distinguishes missing, unknown and disabled member spending (%j)',
+    async (onDemand, left) => {
+      const individualUsage = { overall, onDemand }
+      const teamUsage = { onDemand: team }
+      const { usage } = read({ summary: { ...summary, individualUsage, teamUsage } })
+      expect((await usage).extraUsageLeft).toBe(left)
+    },
+  )
+
+  it.each([
+    [{ individualLimit: 500, individualUsed: 500 }, 0],
+    [{ individualLimit: 500, individualUsed: 375 }, 125],
+    [{ pooledLimit: '500', pooledUsed: '600' }, 0],
+    [{ pooledLimit: '500', pooledUsed: '400' }, 100],
+    [{ individualLimit: 500, individualUsed: 0, individualRemaining: 0 }, 0],
+    [{ individualLimit: 500, individualUsed: -1 }, undefined],
+  ] as const)('combines API spending with the team budget (%j)', async (spendLimitUsage, left) => {
+    const { usage } = read({
+      period: { spendLimitUsage },
+      summary: { ...summary, teamUsage: { onDemand: team } },
+    })
+    expect((await usage).extraUsageLeft).toBe(left)
+  })
+
+  it.each([200, undefined])('clamps a negative website balance with used = %s', async (used) => {
+    const teamUsage = { onDemand: { ...team, used, remaining: -1 } }
+    expect((await read({ summary: { ...summary, teamUsage } }).usage).extraUsageLeft).toBe(0)
+  })
+
   it.each([
     [500, 300],
     [null, Infinity],

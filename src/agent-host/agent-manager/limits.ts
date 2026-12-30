@@ -248,6 +248,8 @@ export class UsageLimits {
     if (usedUp.length === 0) slot.cursorRefused = null
     if (left === null) return
     if (left === 0) {
+      // The next positive balance is a refill, even if it is below the pre-refusal reading.
+      slot.cursorRefused = null
       const uncovered = endExtraUsage([...slot.limits.values()], now)
       slot.limits = new Map(uncovered.map((limit) => [limit.window, limit]))
       return

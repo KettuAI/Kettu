@@ -258,16 +258,22 @@ function cents(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 }
 
-/** Only an explicit null limit means unlimited on-demand spending. */
+/** Proto3 can omit a zero remaining balance. Never infer room if neither reading is present. */
+function budgetLeft(limit: number, used: number | null, remaining: number | null): number | null {
+  const inferred = used !== null && used >= 0 ? limit - used : null
+  if (remaining === null && inferred === null) return null
+  return Math.max(0, Math.min(remaining ?? limit, inferred ?? limit))
+}
+
+/** The web summary uses JSON numbers. Only an explicit null limit means unlimited spending. */
 function summaryLeft(spend: Record<string, unknown> | null): number | null {
   if (!spend) return null
   if (spend.enabled === false || spend.limit === 0) return 0
+  const remaining = typeof spend.remaining === 'number' ? number(spend.remaining) : null
+  if (remaining !== null && remaining < 0) return 0
   if (spend.limit === null) return Infinity
   const limit = cents(spend.limit)
-  const used = cents(spend.used)
-  const remaining = cents(spend.remaining)
-  if (limit === null || (used === null && remaining === null)) return null
-  return Math.max(0, Math.min(remaining ?? limit, limit - (used ?? 0)))
+  return limit === null ? null : budgetLeft(limit, cents(spend.used), remaining)
 }
 
 /** Team funds can cover a spent allowance only up to the member's own spending cap. */
@@ -330,11 +336,14 @@ function percent(value: unknown): number | null {
  */
 function onDemandLeft(value: unknown, ...budgets: (number | null)[]): number | null {
   const spend = object(value)
-  for (const [limit, remaining] of [
-    [spend?.individualLimit, spend?.individualRemaining],
-    [spend?.pooledLimit, spend?.pooledRemaining],
+  for (const [cap, used, remaining] of [
+    [spend?.individualLimit, spend?.individualUsed, spend?.individualRemaining],
+    [spend?.pooledLimit, spend?.pooledUsed, spend?.pooledRemaining],
   ]) {
-    if ((number(limit) ?? 0) > 0) budgets.push(number(remaining))
+    const limit = number(cap)
+    if (limit !== null && limit > 0) {
+      budgets.push(budgetLeft(limit, number(used), number(remaining)))
+    }
   }
   // One exhausted budget is decisive. Otherwise every applicable cap must report room.
   if (budgets.some((left) => left !== null && left <= 0)) return 0
