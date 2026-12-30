@@ -42,6 +42,7 @@ import { cn } from '@renderer/lib/utils'
 import {
   closeBrowserExtensionUpdateDialog,
   downloadBrowserExtensionUpdate,
+  extensionDialogInstances,
   revealBrowserExtensionDownload,
   setBrowserExtensionDialogTarget,
   useBrowserExtensionUpdatesStore,
@@ -119,11 +120,7 @@ export function BrowserExtensionUpdateDialog() {
   const release = status?.latest ?? null
   const displayVersion =
     completedVersion ?? release?.version ?? offer?.version ?? initialVersion ?? ''
-  const instancesById = new Map(initialInstances.map((inst) => [inst.instanceId, inst]))
-  for (const inst of offer?.instances ?? []) {
-    if (!instancesById.has(inst.instanceId)) instancesById.set(inst.instanceId, inst)
-  }
-  const instances = [...instancesById.values()]
+  const instances = extensionDialogInstances(initialInstances, offer?.instances ?? [])
   const availableTargets = [...new Set(instances.map((inst) => inst.target))]
   const activeTarget: BrowserExtensionDownloadTarget =
     dialogTarget ?? offer?.primaryTarget ?? availableTargets[0] ?? 'chrome'

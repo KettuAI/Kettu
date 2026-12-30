@@ -4,7 +4,9 @@
 
 import { create } from 'zustand'
 import {
+  deriveBrowserExtensionUpdateOffer,
   getExtensionDialogCompletedVersion,
+  type BrowserExtensionOutdatedInstance,
   type BrowserExtensionUpdateDialogState,
   type BrowserExtensionDownloadTarget,
   type BrowserExtensionUpdateStatus,
@@ -22,11 +24,51 @@ export const useBrowserExtensionUpdatesStore = create<BrowserExtensionUpdateDial
 
 let initialized = false
 
+export function extensionDialogInstances(
+  initialInstances: BrowserExtensionOutdatedInstance[],
+  outdated: BrowserExtensionOutdatedInstance[],
+): BrowserExtensionOutdatedInstance[] {
+  const instancesById = new Map(initialInstances.map((inst) => [inst.instanceId, inst]))
+  for (const inst of outdated) {
+    if (!instancesById.has(inst.instanceId)) instancesById.set(inst.instanceId, inst)
+  }
+  return [...instancesById.values()]
+}
+
+function resolveDialog(
+  state: BrowserExtensionUpdateDialogState,
+): BrowserExtensionUpdateDialogState {
+  const { status, dialogTarget } = state
+  if (!state.dialogOpen || state.dialogCompletedVersion !== null) return state
+  const offer = deriveBrowserExtensionUpdateOffer(status)
+  // The dialog can open before the first release check returns.
+  if (offer && state.dialogInitialInstances.length === 0) {
+    state = {
+      ...state,
+      dialogInitialInstances: offer.instances,
+      dialogInitialVersion: offer.version,
+    }
+  }
+  const instances = extensionDialogInstances(state.dialogInitialInstances, offer?.instances ?? [])
+  const targets = new Set(instances.map((inst) => inst.target))
+  let target = dialogTarget
+  if (status?.download.state === 'downloading') {
+    target = status.download.target ?? dialogTarget
+  } else if (!dialogTarget || !targets.has(dialogTarget)) {
+    target =
+      offer && targets.has(offer.primaryTarget)
+        ? offer.primaryTarget
+        : (instances[0]?.target ?? dialogTarget)
+  }
+  return {
+    ...state,
+    dialogTarget: target,
+    dialogCompletedVersion: getExtensionDialogCompletedVersion(state, target),
+  }
+}
+
 function applyExtensionUpdateStatus(next: BrowserExtensionUpdateStatus): void {
-  useBrowserExtensionUpdatesStore.setState((state) => ({
-    status: next,
-    dialogCompletedVersion: getExtensionDialogCompletedVersion({ ...state, status: next }),
-  }))
+  useBrowserExtensionUpdatesStore.setState((state) => resolveDialog({ ...state, status: next }))
 }
 
 /** Loads the current extension update snapshot and binds main-process IPC listeners (once). */
@@ -54,13 +96,16 @@ export function openBrowserExtensionUpdateDialog(target?: BrowserExtensionDownlo
   if (isWeb) return
   const current = useBrowserExtensionUpdatesStore.getState().status
   const resolvedTarget = target ?? current?.outdatedInstances[0]?.target ?? 'chrome'
-  useBrowserExtensionUpdatesStore.setState({
-    dialogOpen: true,
-    dialogTarget: resolvedTarget,
-    dialogInitialVersion: current?.latest?.version ?? null,
-    dialogInitialInstances: current?.outdatedInstances ?? [],
-    dialogCompletedVersion: null,
-  })
+  useBrowserExtensionUpdatesStore.setState(
+    resolveDialog({
+      status: current,
+      dialogOpen: true,
+      dialogTarget: resolvedTarget,
+      dialogInitialVersion: current?.latest?.version ?? null,
+      dialogInitialInstances: current?.outdatedInstances ?? [],
+      dialogCompletedVersion: null,
+    }),
+  )
   if (current && current.hasOfflineExtension && !current.latest && !current.checking) {
     void checkBrowserExtensionUpdates()
   }
@@ -76,10 +121,11 @@ export function closeBrowserExtensionUpdateDialog(): void {
 
 /** Switches which browser package (`chrome` / `edge`) the open dialog downloads and guides for. */
 export function setBrowserExtensionDialogTarget(target: BrowserExtensionDownloadTarget): void {
-  useBrowserExtensionUpdatesStore.setState((state) => ({
-    dialogTarget: target,
-    dialogCompletedVersion: getExtensionDialogCompletedVersion(state, target),
-  }))
+  useBrowserExtensionUpdatesStore.setState((state) => {
+    if (state.status?.download.state === 'downloading' || state.dialogTarget === target)
+      return state
+    return resolveDialog({ ...state, dialogTarget: target, dialogCompletedVersion: null })
+  })
 }
 
 /** Triggers a manual check for the latest browser extension release. */
