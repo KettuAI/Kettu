@@ -339,6 +339,35 @@ describe('MuseClient reading', () => {
     }
   })
 
+  it('settles an ended thread whose last streaming answer shows nothing, once it stops changing', async () => {
+    const read = async (metadata: object) => {
+      const { client } = clientOf({
+        muse_history: {
+          ok: true,
+          events: [
+            ...asked,
+            {
+              seq: 2,
+              event_name: 'message.assistant',
+              payload: { message_id: 'a1', content: '[[hatch_widget:gone]]', metadata },
+            },
+          ],
+        },
+        muse_threads: { ok: true, threads: [{ session_id: 's1', status: 'completed' }] },
+        muse_raw: { ok: true, result: { approvals: [] } },
+      })
+      const reads = [await client.read('s1', 10), await client.read('s1', 10)]
+      client.close()
+      return reads
+    }
+    const [first, second] = await read({ streaming: true })
+    // The status may still be the one of the turn before.
+    expect(first!.working).toBe(true)
+    expect(second).toMatchObject({ working: false, messages: [{ kind: 'user' }] })
+    const own = await read({ streaming: true, proactive: true })
+    expect(own.map((item) => item.working)).toEqual([true, true])
+  })
+
   it('checks thread status only when a growing message stops changing and settles interrupted streaming', async () => {
     let text = 'Part 1'
     let status = 'running'

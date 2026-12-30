@@ -331,6 +331,36 @@ describe('readEvents', () => {
       agent(2, 'a1', '[[hatch_widget:w-missing]]', { metadata: { streaming: true } }),
     ])
     expect(live.working).toBe(true)
+    expect(live.unshown).toHaveLength(1)
+  })
+
+  it('leaves the state of a turn alone when a stripped message came by itself', () => {
+    const stream = { metadata: { streaming: true, proactive: true } }
+    const own = agent(3, 'p1', '[[hatch_widget:w-missing]]', stream)
+    expect(readEvents([own])).toMatchObject({ working: null, unshown: [] })
+    const answered = [user(1, 'u1', 'Hello'), agent(2, 'a1', 'Hi', { status: 'completed' })]
+    expect(readEvents([...answered, own])).toMatchObject({ working: false, unshown: [] })
+  })
+
+  it.each([
+    ['a list item', ['- ```text', '  [[hatch_widget:w]]', '  ```']],
+    ['further down in a list item', ['1. Run', '', '   ```', '   [[hatch_widget:w]]', '   ```']],
+    ['a nested list', ['- a', '  - b', '    ~~~', '    [[hatch_widget:w]]', '    ~~~']],
+    ['a quote', ['> ```', '> [[hatch_widget:w]]', '> ```']],
+    ['a list item that ends without closing it', ['- ```', '  [[hatch_widget:w]]', '']],
+    ['a fence that shows a shorter one', ['````', '```', '[[hatch_widget:w]]', '````']],
+  ])('keeps a widget shown as code in %s, and draws the one after it', (_, code) => {
+    const widgets = [{ widget_id: 'w', kind: 'card', fallback_text: 'Drawn' }]
+    const content = [...code, '[[hatch_widget:w]]'].join('\n')
+    const { messages } = readEvents([agent(1, 'a1', content, { widgets })])
+    expect(messages).toMatchObject([{ text: [...code, 'Drawn'].join('\n') }])
+  })
+
+  it('does not take an indented line of backticks for a fence', () => {
+    const widgets = [{ widget_id: 'w', kind: 'card', fallback_text: 'Drawn' }]
+    const content = 'Type\n\n    ```\n\n[[hatch_widget:w]]'
+    const { messages } = readEvents([agent(1, 'a1', content, { widgets })])
+    expect(messages).toMatchObject([{ text: 'Type\n\n    ```\n\nDrawn' }])
   })
 })
 

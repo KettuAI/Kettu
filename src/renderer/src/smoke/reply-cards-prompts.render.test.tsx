@@ -1042,4 +1042,20 @@ describe('#14219 literal choice card preserves URL and colon labels', () => {
     expect(cardEl.hasAttribute('data-folded')).toBe(true)
     expect(cardEl.textContent).toContain('Plan A: keep `v1`')
   })
+
+  it('folds to the one option picked when its label holds another (#14219)', async () => {
+    const card = (more: string) =>
+      `\`\`\`ui choice\nliteral: true\n${more}| Option |\n| --- |\n| Yes |\n| Yes, and deploy |\n| No |\n\`\`\``
+    const folded = async (more: string, said: string) => {
+      const view = await renderReply(card(more), said)
+      const text = view.container.querySelector('[data-card="choice"]')!.textContent
+      view.unmount()
+      useReplyCardsStore.setState({ byKey: {} })
+      return text
+    }
+    const one = await folded('', 'Yes, and deploy')
+    expect(one).toContain('Yes, and deploy')
+    expect(one).not.toContain('Yes, Yes')
+    expect(await folded('pick: many\n', 'Yes, No')).toContain('Yes, No')
+  })
 })

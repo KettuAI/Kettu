@@ -45,6 +45,10 @@ const ASKS: ReadonlySet<string> = new Set(['choice', 'ask'])
 /** The cards that wait for the user, and so carry buttons. */
 export const WAITS: ReadonlySet<string> = new Set(['choice', 'ask', 'form', 'todo', 'draft'])
 
+/** Whether a choice card lets the user pick more than one. */
+export const manyOf = (card: ReplyCard): boolean =>
+  /^(?:many|multi|multiple|多选|yes|true)$/i.test(card.set.pick ?? '')
+
 /**
  * The answer a card folds to, given what the user said next: null while it still stands open, and
  * empty when the conversation went on without an answer to it.
@@ -69,6 +73,8 @@ function answered(
   const names = card.rows.map((row) => (literal ? (row[0] ?? '') : plainCell(row[0] ?? '')))
   switch (card.type) {
     case 'choice': {
+      // Its one option may hold a separator, and part of it may be another option.
+      if (literal && !manyOf(card) && names.includes(said)) return said
       const parts = new Set([said, ...said.split(/\s*[、,，;；\n]\s*/)])
       const picked = names.filter((name) => parts.has(name))
       return picked.length > 0 ? picked.join(t('cards.listSeparator')) : null

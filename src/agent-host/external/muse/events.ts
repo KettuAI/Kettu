@@ -36,7 +36,40 @@ const IMAGE_NAMES: Readonly<Record<string, string>> = {
 /** Where mused puts the paths of images it uploaded with a message. */
 const UPLOADED = /\n*\[Attached (?:image|file): [^\]\n]*\]\s*$/
 const WIDGET_LINE = /^[ \t]*\[\[hatch_widget:([^\]\r\n]+)\]\][ \t]*$/
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/
+/** A code fence's first line: the list and quote marks before it, its indent, and the fence. */
+const FENCE_OPEN = /^((?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])[ \t]))*)([ \t]*)(`{3,}|~{3,})/
+const LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]/
+
+interface Fence {
+  mark: string
+  /** The list and quote marks it stands behind. */
+  inside: string
+  /** Where its mark starts in the line. */
+  column: number
+}
+
+const indentOf = (line: string): number => /^[ \t]*/.exec(line)![0].replaceAll('\t', '    ').length
+
+function fenceOpenedBy(line: string, inList: boolean): Fence | null {
+  const [all, inside = '', indent = '', mark = ''] = FENCE_OPEN.exec(line) ?? []
+  if (all === undefined) return null
+  // Four spaces make a line code by itself, except further down in a list item.
+  if (!inside && !inList && indentOf(indent) > 3) return null
+  if (mark.startsWith('`') && line.slice(all.length).includes('`')) return null
+  return { mark, inside, column: all.length - mark.length }
+}
+
+/** Whether `line` lies past the list item or quote the fence stands in, which ends it unclosed. */
+function leavesFence(line: string, { inside }: Fence): boolean {
+  if (!inside || !line.trim()) return false
+  return inside.includes('>') ? !/^[ \t]*>/.test(line) : indentOf(line) < inside.length
+}
+
+function closesFence(line: string, { mark, inside, column }: Fence): boolean {
+  const body = inside.includes('>') ? line.replace(/^[ \t>]*/, '') : line
+  const close = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(body)?.[1]
+  return close?.startsWith(mark) === true && indentOf(body) <= column + 3
+}
 
 function isOptionWidget(widget: Json): boolean {
   const kind = (text(widget.kind) ?? text(widget.type))?.trim().toLowerCase()
@@ -84,18 +117,19 @@ function resolveWidgets(raw: string, event: Json, payload: Json): string {
   }
   const lines = raw.split(/\r?\n/)
   const out: string[] = []
-  let fence: { char: string; len: number } | null = null
+  let fence: Fence | null = null
+  let inList = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
-    if (fence) {
+    if (fence && !leavesFence(line, fence)) {
       out.push(line)
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1]
-      if (close && close[0] === fence.char && close.length >= fence.len) fence = null
+      if (closesFence(line, fence)) fence = null
       continue
     }
-    const open = FENCE_OPEN.exec(line)
-    if (open && (open[1]![0] !== '`' || !line.slice(open[0].length).includes('`'))) {
-      fence = { char: open[1]![0]!, len: open[1]!.length }
+    if (LIST_ITEM.test(line)) inList = true
+    else if (/^\S/.test(line)) inList = false
+    fence = fenceOpenedBy(line, inList)
+    if (fence) {
       out.push(line)
       continue
     }
@@ -242,11 +276,21 @@ function dedupeFiles(files: readonly ExternalFile[], seen: Set<string>): Externa
   })
 }
 
+export interface MuseRead extends ExternalRead {
+  /**
+   * Replies to the user's last message that show nothing, since all they said was a widget there
+   * is no text for: no messages, but they tell that the assistant answered, and whether it still
+   * writes.
+   */
+  unshown: string[]
+}
+
 /** The messages in `events`, the oldest first, and whether the last one is still answered. */
-export function readEvents(events: readonly Json[]): ExternalRead {
+export function readEvents(events: readonly Json[]): MuseRead {
   const ordered = [...events].sort((a, b) => seqOf(a) - seqOf(b))
   const messages: ExternalMessage[] = []
   const seenSources = new Set<string>()
+  let unshown: string[] = []
   // Null until the user's last message is in sight: an older one may lie before these events.
   let working: boolean | null = null
   for (const event of ordered) {
@@ -257,6 +301,7 @@ export function readEvents(events: readonly Json[]): ExternalRead {
       .reduce((first, value) => first ?? value)
     if (name === 'message.user') {
       seenSources.clear()
+      unshown = []
       const words = eventText(event).replace(UPLOADED, '')
       const ref = text(payload.request_id) ?? text(payload.client_message_id)
       const own = eventFiles(event)
@@ -288,8 +333,10 @@ export function readEvents(events: readonly Json[]): ExternalRead {
     const rawFiles = eventFiles(event)
     const own = dedupeFiles(rawFiles, seenSources)
     if (!words.trim() && own.length === 0) {
+      if (proactive) continue
+      if (rawWords.trim()) unshown.push(`${eventId(event)}\0${rawWords}`)
       if (streaming) working = true
-      else if ((rawFiles.length > 0 || rawWords.trim() !== '') && !proactive) working = false
+      else if (rawFiles.length > 0 || rawWords.trim()) working = false
       continue
     }
     if (!proactive) working = streaming
@@ -303,5 +350,5 @@ export function readEvents(events: readonly Json[]): ExternalRead {
       proactive,
     })
   }
-  return { messages, working, asks: [] }
+  return { messages, working, asks: [], unshown }
 }
