@@ -16,7 +16,12 @@ import {
   resolvePushTarget,
   type ParseGitlabRemoteOptions,
 } from './parse'
-import { GIT_CONFIG_PATTERN, globalConfigFiles, readRemoteBranchUpstream } from './status'
+import {
+  GIT_CONFIG_PATTERN,
+  globalConfigFiles,
+  readRemoteBranchUpstream,
+  UNTRACKED_LIST_MAX_BUFFER,
+} from './status'
 
 export interface RepositoryTarget {
   root: string
@@ -105,11 +110,13 @@ async function run(
   root: string,
   args: string[],
   priority?: ExecPriority,
+  maxBuffer?: number,
 ): Promise<ExecResult | null> {
   try {
     return await exec('git', args, {
       cwd: root,
       timeoutMs: GIT_TIMEOUT_MS,
+      maxBuffer,
       ...(priority !== undefined ? { priority } : {}),
     })
   } catch {
@@ -147,6 +154,17 @@ async function readRepositorySummaryDetailed(
   }
   const parsed = parsePorcelainStatus(status.stdout)
   const entries = parsePorcelainEntries(status.stdout)
+  const changed = new Set([...entries.paths, ...entries.untrackedPaths, ...entries.folders])
+  const overlap = entries.folders.filter((dir) => entries.paths.some((p) => p.startsWith(dir)))
+  if (overlap.length) {
+    const flags = ['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--']
+    const args = [...flags, ...overlap]
+    const listed = await run(exec, root, args, options.priority, UNTRACKED_LIST_MAX_BUFFER)
+    if (listed?.failure === null && listed.code === 0 && listed.stdout) {
+      for (const dir of overlap) changed.delete(dir)
+      for (const file of listed.stdout.split('\0').filter(Boolean)) changed.add(file)
+    }
+  }
   // Keep the branch name git reports even on an unborn repository (oid === null).
   const unborn = parsed.oid === null
   const branch = parsed.branch
@@ -180,7 +198,7 @@ async function readRepositorySummaryDetailed(
       upstream: upstreamName,
       ahead,
       behind,
-      changed: new Set([...entries.paths, ...entries.untrackedPaths, ...entries.folders]).size,
+      changed: changed.size,
       github: remote ? parseGithubRemote(remote.url) : null,
       gitlab: remote ? parseGitlabRemote(remote.url, gitlabOptions) : null,
       ...(unborn ? { unborn: true as const } : {}),
