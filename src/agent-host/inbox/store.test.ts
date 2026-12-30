@@ -1849,8 +1849,13 @@ describe('AgentInboxStore', () => {
     expect(store.get(first.id)?.sessionArchived).toBeUndefined()
   })
 
-  it('does not reuse answered same-turn items in add or upsertAutoArchiveSummary (#14130)', async () => {
-    const store = new AgentInboxStore({ file: agentInboxFile(await makeTempDir(), () => {}) })
+  it('skips closed same-turn items in add and upsertAutoArchiveSummary (#14130)', async () => {
+    let now = 1_000
+    const store = new AgentInboxStore({
+      file: agentInboxFile(await makeTempDir(), () => {}),
+      now: () => ++now,
+    })
+    const done = (text: string) => ({ status: 'done', done: { answer: { text } } })
     const base = {
       sessionId: 's-1',
       kind: 'report' as const,
@@ -1862,20 +1867,28 @@ describe('AgentInboxStore', () => {
     store.markAnswered(first.id, { text: 'First reply' })
     const second = store.add({ ...base, title: 'R2' })
     expect(second.id).not.toBe(first.id)
-    expect(store.get(first.id)).toMatchObject({
-      status: 'done',
-      done: { answer: { text: 'First reply' } },
-    })
+    expect(store.get(first.id)).toMatchObject(done('First reply'))
     store.markAnswered(second.id, { text: 'Second reply' })
     const third = await store.upsertAutoArchiveSummary({
       ...base,
       title: 'R3',
       autoArchiveSummary: true,
     })
+    expect(third.id).not.toBe(first.id)
     expect(third.id).not.toBe(second.id)
-    expect(store.get(second.id)).toMatchObject({
-      status: 'done',
-      done: { answer: { text: 'Second reply' } },
+    expect(third.status).toBe('open')
+    expect(store.get(first.id)).toMatchObject(done('First reply'))
+    expect(store.get(second.id)).toMatchObject(done('Second reply'))
+    expect(store.list()).toHaveLength(3)
+    const fourth = await store.upsertAutoArchiveSummary({
+      ...base,
+      title: 'R4',
+      autoArchiveSummary: true,
     })
+    expect(fourth.id).toBe(third.id)
+    store.archive(third.id)
+    const fifth = store.add(base)
+    expect(fifth.id).not.toBe(third.id)
+    expect(store.list()).toHaveLength(4)
   })
 })
