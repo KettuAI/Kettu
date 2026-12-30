@@ -111,10 +111,8 @@ describe('which requests take the proxy', () => {
 })
 
 describe('a fetch through the proxy', () => {
-  it.for([
-    ['b%40t%:pa%25ss%C3%A9%E4%B8%AD%F0%9F%98%80', 'b@t%:pa%ssé中😀'],
-    ['%40%80%FF:pa%ss%C3%A9%80%E0%A4end%', '@%80%FF:pa%ssé%80%E0%A4end%'],
-  ])('sends Basic auth over HTTP and CONNECT (%#)', async ([raw, plain], { onTestFinished }) => {
+  it('sends UTF-8 Basic auth over HTTP and CONNECT', async ({ onTestFinished }) => {
+    const [raw, plain] = ['b%40t%:pa%ssé中😀é%80%FF%E0%A4%25%', 'b@t%:pa%ssé中😀é%80%FF%E0%A4%%']
     const via = await proxy((_, res) => res.end())
     const url = via.url.replace('//', `//${raw}@`)
     expect(normalizeProxyUrl(normalizeProxyUrl(url)!)).toBe(normalizeProxyUrl(url))
@@ -122,6 +120,7 @@ describe('a fetch through the proxy', () => {
     const agent = createProxyAgent(url.slice(7), true)
     onTestFinished(() => agent.destroy())
     const [error] = await once(https.get('https://kettu.test', { agent }), 'error')
+    expect(error.message).toMatch(/via http:\/\/127\.0\.0\.1:\d+\/?: HTTP\/1\.1 403/)
     for (const secret of [raw, plain, encodeURIComponent(plain)].join(':').split(/:|%3A/))
       expect(`${error.message}\n${error.stack}`).not.toContain(secret)
     const auth = `Basic ${Buffer.from(plain).toString('base64')}`

@@ -99,9 +99,10 @@ describe('proxy URL normalization and redaction', () => {
   })
 
   it('strips credentials from proxy URLs and arbitrary error messages', () => {
-    for (const auth of [' alice:secret', 'alice:p://w', '123user:p://w', 'alice:p/w'])
-      expect(redactProxyUrl(`${auth}@bad host:8080`)).toBe('bad host:8080')
-    expect(redactProxyUrl('not a url')).toBe('not a url')
+    expect(redactProxyUrl(' alice:secret@127.0.0.1:0')).toBe('http://127.0.0.1:0')
+    expect(redactProxyUrl('alice:p://w@127.0.0.1:0')).toBe('127.0.0.1:0')
+    for (const raw of ['123user:p://w@bad host:8080', 'alice:p/w@bad host:8080', 'not a url'])
+      expect(redactProxyUrl(raw)).toBe(raw.slice(raw.lastIndexOf('@') + 1))
     expect(redactProxyUrl('http://alice:secret@127.0.0.1:7890')).toBe('http://127.0.0.1:7890')
     expect(redactProxyUrl('socks5://user:p%40ss@127.0.0.1:10808')).toBe('socks5://127.0.0.1:10808')
     expect(
