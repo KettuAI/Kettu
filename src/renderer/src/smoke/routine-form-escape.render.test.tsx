@@ -6,9 +6,11 @@ import type { Schedule } from '@shared/routines'
 import { nextRuns } from '@shared/schedule'
 import type { AgentId } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { duplicateRoutineDraft } from '@renderer/features/routines/model'
 import RoutinePage from '@renderer/features/routines/routine-page'
 import { ScheduleField } from '@renderer/features/routines/schedule-field'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { useBotsStore } from '@renderer/stores/bots'
 import { dropFormDrafts } from '@renderer/stores/form-drafts'
 import { getNewRoutineDraft, useRoutinesStore } from '@renderer/stores/routines'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -262,5 +264,57 @@ describe('schedule field Escape after invalid time (#11483)', () => {
     expect(timeInput.value).toBe('09:00')
     expect(screen.queryByRole('alert')).toBeNull()
     expect(onSchedule).toHaveBeenCalledTimes(0)
+  })
+})
+
+describe('a copy of a routine that follows its Bot (#12551)', () => {
+  const copyOf = async (bots: 'loading' | 'there' | 'gone') => {
+    const source = useRoutinesStore.getState().byId['r-000000000001']!
+    const create = vi.fn().mockResolvedValue(source)
+    useRoutinesStore.setState({ create })
+    const bot = { ...useBotsStore.getState().byId['release-bot']!, agentId: 'codex' as AgentId }
+    useBotsStore.setState({
+      byId: bots === 'there' ? { [bot.id]: bot } : {},
+      loadedHosts: bots === 'loading' ? {} : { '': true },
+      loadingHosts: bots === 'loading' ? { '': true } : {},
+    })
+    const draft = {
+      ...duplicateRoutineDraft(source),
+      agentId: 'claude-code' as AgentId,
+      projectPath: null,
+      botId: bot.id,
+      inheritBotAgent: true,
+      reportPolicy: 'on_error' as const,
+    }
+    render(
+      <TooltipProvider>
+        <RoutinePage
+          routineId={null}
+          example={null}
+          duplicate={{ sourceId: source.id, hostId: null, draft }}
+        />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    guard.expectNoCrash('routine copy')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create routine' }))
+    })
+    return create.mock.calls[0]?.[0]
+  }
+
+  it('sends the follow with the agent of the Bot, also before the Bots are read', async () => {
+    const follow = { inheritBotAgent: true, options: [], reportPolicy: 'on_error' }
+    expect(await copyOf('there')).toMatchObject({ ...follow, agentId: 'codex' })
+    cleanup()
+    dropFormDrafts()
+    expect(await copyOf('loading')).toMatchObject(follow)
+  })
+
+  it('does not follow a Bot that is gone', async () => {
+    const sent = await copyOf('gone')
+    expect(sent).toMatchObject({ agentId: 'claude-code' })
+    expect(sent).not.toHaveProperty('inheritBotAgent')
   })
 })

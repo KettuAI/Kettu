@@ -31,7 +31,7 @@ import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
 import { resolveCreateCompletion } from '@shared/form-draft-match'
 import { keptRunsFields, type KeptRuns } from '@shared/kept-runs'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
-import { resolveRoutineBot } from '@shared/routine-bot'
+import { resolveRoutineBot, scopedRoutineBotId } from '@shared/routine-bot'
 import { hostSendsRoutineResults, type RoutineDelivery } from '@shared/routine-delivery'
 import {
   activeRoutineEditingError,
@@ -759,10 +759,18 @@ function NewRoutineForm({
   const [values, setValues] = useState<OptionValues>(initial.form.values)
   const [carried, setCarried] = useState(initial.form.carried)
   const unfollow = () => setCarried((kept) => kept && { ...kept, inheritBotAgent: false })
+  const [botId, setBotId] = useState<string | null>(initial.form.botId)
+  // Until it is sent, a copy that follows its Bot shows the agent, model and effort the Bot has.
+  const followedId = carried?.inheritBotAgent ? scopedRoutineBotId(hostId, botId) : null
+  const followed = useBotsStore((s) => (followedId === null ? undefined : s.byId[followedId]))
+  // Once its computer's Bots are read, a Bot that is not among them has nothing to follow.
+  const follows = useBotsStore(
+    (s) => followedId !== null && (!!followed || !((hostId ?? '') in s.loadedHosts)),
+  )
   const agentAvailability = useAgentsStore((s) =>
     agentId === null ? true : checkHostAgentAvailability(s, agentId, hostId),
   )
-  if (!carried?.inheritBotAgent && agentId !== null && agentAvailability === false) {
+  if (!followed && agentId !== null && agentAvailability === false) {
     const nextAgent = resolvedDefaultAgent === agentId ? null : resolvedDefaultAgent
     setUserPickedAgent(false)
     setAgentId(nextAgent)
@@ -780,10 +788,6 @@ function NewRoutineForm({
     initial.form.permissionMode,
   )
   const [allowSubsessions, setAllowSubsessions] = useState(initial.form.allowSubsessions)
-  const [botId, setBotId] = useState<string | null>(initial.form.botId)
-  // Until it is sent, a copy that follows its Bot shows the agent, model and effort the Bot has.
-  const follows = carried?.inheritBotAgent === true && botId !== null
-  const followed = useBotsStore((s) => (follows ? s.byId[botId] : undefined))
   const followedEntry = useAgentOptionsStore(
     (s) => followed && optionsOn(s, hostId)[followed.agentId],
   )
@@ -801,7 +805,7 @@ function NewRoutineForm({
       fallbackOption: botPickerLevelsOn(followedEntry, model ?? undefined),
       pickedValue: followed.effort ?? undefined,
     })
-    const seed = level ? { [level.id]: followed.effort ?? level.value } : {}
+    const seed = level ? { [level.id]: (custom ? null : followed.effort) ?? level.value } : {}
     const shown = applyMenuModelChoice(followedEntry, own, seed, model)
     if (agentId !== own || JSON.stringify(values) !== JSON.stringify(shown)) {
       setAgentId(own)
@@ -985,7 +989,7 @@ function NewRoutineForm({
           ...(readRoots.length > 0 ? { readRoots } : {}),
           options: follows ? [] : routineOptions(entry, values, agentId),
           ...(follows ? { inheritBotAgent: true } : {}),
-          ...(carried?.reportPolicy ? { reportPolicy: carried.reportPolicy } : {}),
+          ...(botId && carried?.reportPolicy ? { reportPolicy: carried.reportPolicy } : {}),
           trigger: { kind: 'schedule', schedule },
           scope,
           ...(permissionMode !== null ? { permissionMode } : {}),
