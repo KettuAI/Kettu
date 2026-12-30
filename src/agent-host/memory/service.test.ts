@@ -284,6 +284,21 @@ describe('MemoryService store', () => {
     expect(await readFile(path.join(dir, 'secret.md'), 'utf8')).toContain('Outside')
   })
 
+  it.each([
+    ['secret', `sk-ant-api03-${'aB3'.repeat(10)}`],
+    ['invalid', 'x'.repeat(MEMORY_BODY_CHARS + 1)],
+  ])('rejects a hand-edited project entry on move to global (%s)', async (expected, body) => {
+    const memory = service()
+    const { entry } = await memory.save(scopeOf(), null, draft('Notes', ''), BY)
+    const file = path.join(root, 'projects', projectDirName(project), `${entry.id}.md`)
+    const edited = `${await readFile(file, 'utf8')}${body}\n`
+    await writeFile(file, edited)
+
+    expect(await code(memory.moveToGlobal(project, entry.id))).toBe(expected)
+    expect(await readFile(file, 'utf8')).toBe(edited)
+    expect(await readdir(root)).not.toContain('global')
+  })
+
   it('moves a project entry to global memory', async () => {
     const memory = service()
     await memory.save(GLOBAL, null, draft('Tabs'), USER)
