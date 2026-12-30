@@ -64,7 +64,7 @@ afterEach(() => {
 // Each render of a mark names its gradients anew.
 const drawing = (node: Element | null) => node?.innerHTML.replace(/_r_\w+?_/g, '')
 const drawnMarkPath = (agent: string) =>
-  /<path[^>]* d="([^"]+)"/.exec(drawnMark(agent, 12) ?? '')?.[1] ?? 'none'
+  /<path[^>]* d="([^"]+)"/.exec(drawnMark(agent, 12) ?? '')?.[1] ?? `no mark of ${agent}`
 const drawnMark = (agent: string, size: number) =>
   drawing(render(<AgentMark agent={agent as AgentId} size={size} />).container)
 
@@ -76,8 +76,14 @@ describe('Bot row icon', () => {
     const agent = () => list.querySelector('.kettu-bot-row__agent')
     expect(agent()?.getAttribute('title')).toBe('opus')
     expect(agent()?.innerHTML).toContain(drawnMarkPath('claude-code'))
+    // Archived, and with no session yet: both show the Bot's own.
+    act(() => patchSession('bot-main', { archivedAt: 1 }))
+    expect(agent()?.innerHTML).toContain(drawnMarkPath('codex'))
+    act(() => patchSession('bot-main', { archivedAt: null }))
+    expect(agent()?.innerHTML).not.toContain(drawnMarkPath('codex'))
     act(() => patchBot({ chats: [chat('main', null, 'main')], mainSessionId: null }))
     expect(agent()?.innerHTML).toContain(drawnMarkPath('codex'))
+    expect(agent()?.getAttribute('title')).not.toBe('opus')
   })
 })
 

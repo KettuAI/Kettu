@@ -317,7 +317,7 @@ export function botShownAgent(
   sessionsById: Readonly<Record<string, SessionSummary>>,
 ): Pick<BotView, 'agentId' | 'model'> {
   const session = sessionsById[botDefaultChat(bot)?.sessionId ?? '']
-  if (!session) return { agentId: bot.agentId, model: bot.model }
+  if (!session || session.archivedAt != null) return { agentId: bot.agentId, model: bot.model }
   const { agentId, provider } = session
   const model = provider
     ? encodeProviderModelChoice(provider.providerId, provider.model)

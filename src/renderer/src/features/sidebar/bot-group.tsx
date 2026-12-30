@@ -668,14 +668,15 @@ export const BotRow = memo(function BotRow({
   const channels = useBotChannels(bot.id)
 
   const { providers: hostProviders } = useHostModelProviders(home)
-  const { agentId, model } = botShownAgent(bot, chatSummaries)
+  const { agentId, model } = useSessionsStore(useShallow((s) => botShownAgent(bot, s.byId)))
   const modelChoices = useAgentOptionsStore(
     (s) =>
       optionsOn(s, home)[agentId]?.config?.find((option) => option.category === 'model')?.choices,
   )
   const modelShort = useMemo(
-    () => formatBotModelShort(agentId, model, agentName(agentId), modelChoices, hostProviders),
-    [agentId, model, modelChoices, hostProviders],
+    () =>
+      formatBotModelShort(agentId, model, agentName(agentId, home), modelChoices, hostProviders),
+    [agentId, model, home, modelChoices, hostProviders],
   )
 
   const liveState = useMemo(
