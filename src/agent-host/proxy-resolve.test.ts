@@ -487,7 +487,7 @@ describe('SOCKS5 proxy agent', () => {
     await expect(fetcher('https://example.test/')).rejects.toMatchObject({
       message: 'SOCKS5 tunnel to example.test:443 failed: connection refused',
     })
-    const agent = createProxyAgent(url, false)
+    const agent = createProxyAgent(url.replace('socks5:', 'socks5h:'), false)
     try {
       const req = http.request('http://example.test/', { agent })
       const failure = new Promise<Error>((resolve) => req.on('error', resolve))
