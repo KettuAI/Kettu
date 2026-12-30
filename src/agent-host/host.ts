@@ -2484,7 +2484,7 @@ export class AgentHost {
       comments: (portIds, id) => this.hub.send(portIds, { type: 'artifacts.comments', id }),
       commentBatch: (id, batch) =>
         this.hub.broadcast({ type: 'artifacts.commentBatch', id, batch }),
-      cancelSession: (sessionId) => this.sessions.cancel(sessionId),
+      cancelSession: (sessionId) => this.sessions.cancel(sessionId, { byUser: false }),
       removeQueuedCommentBatch: (sessionId, batchId) =>
         this.sessions.removeQueuedCommentBatch(sessionId, batchId),
       isSessionRunning: (sessionId) => this.sessions.runningTurn(sessionId) !== null,
@@ -4600,7 +4600,7 @@ export class AgentHost {
           await this.sessions.delete(sessionId)
           this.options.send({ type: 'host:media-revoke', sessionId })
         },
-        cancelSession: (sessionId) => this.sessions.cancel(sessionId),
+        cancelSession: (sessionId) => this.sessions.cancel(sessionId, { byUser: false }),
         cancelContinue: async (sessionId) => {
           if (this.sessions.has(sessionId)) await this.sessions.cancelContinue(sessionId)
         },
@@ -4939,7 +4939,7 @@ export class AgentHost {
           this.sessions.sendFromKettu(sessionId, text, due, options),
         cancel: async (sessionId) => {
           await this.sessions.cancelContinue(sessionId).catch(() => {})
-          await this.sessions.cancel(sessionId)
+          await this.sessions.cancel(sessionId, { byUser: false })
         },
         withdrawPending: (sessionId) => this.sessions.withdrawPending(sessionId),
         hasPending: (sessionId) => this.sessions.hasPending(sessionId),

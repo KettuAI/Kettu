@@ -545,4 +545,71 @@ describe('workflow abandoned round reconciliation (#12888)', () => {
     expect(view.rounds[0]?.stuck?.reason).toBe('session_gone')
     expect(view.rounds[0]?.endedAt).toBe(20_000)
   })
+
+  it('preserves heldByUser rounds across periodic reconcile and boot without marking no_report or waking them', async () => {
+    const h1 = await createEngineHarness()
+    const heldTask = await h1.engine.start({
+      workflowId: 'ship-fix',
+      projectPath: '/repo',
+      text: 'Held by user task',
+      agentId: 'claude-code',
+      options: {},
+    })
+    await h1.settle()
+    const sid = h1.engine.get(heldTask.id).rounds[0]!.sessionId!
+    h1.engine.turnEnded(sid, { byUser: false, cancelled: true, cancelledByUser: true })
+    await h1.settle()
+    expect(h1.engine.get(heldTask.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // Even if the step session is ready/closed with an older failed turn, reconcile keeps it held.
+    const idleSummary: SessionSummary = {
+      ...h1.summaries.get(sid)!,
+      status: 'closed',
+      lastTurn: { reason: 'failed', endedAt: 3_000, error: 'Old transient error' },
+    }
+    h1.summaries.set(sid, idleSummary)
+    h1.setNow(10_000)
+    await h1.engine.reconcileAbandonedRounds()
+    expect(h1.engine.get(heldTask.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // Reboot with the held round persisted: stays held and receives no resume prompt.
+    const persisted = h1.store.get(heldTask.id)!
+    const wtPath = persisted.lanes[0]!.worktree!.path
+    h1.engine.close()
+
+    const h2 = await createEngineHarness({
+      now: () => 20_000,
+      storeInitial: [persisted],
+      liveSessions: new Set([sid]),
+      summaries: new Map([[sid, idleSummary]]),
+      existingWorktrees: new Set([wtPath]),
+    })
+    await h2.settle()
+    expect(h2.sent).toEqual([])
+    const afterBoot = h2.engine.get(heldTask.id)
+    expect(afterBoot.running).toBe(false)
+    expect(afterBoot.needsYou).toBe(false)
+    expect(afterBoot.rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // Fatal disappearance (archived session) still reconciles to session_gone.
+    h2.summaries.set(sid, { ...idleSummary, archivedAt: 21_000 })
+    h2.setNow(22_000)
+    await h2.engine.reconcileAbandonedRounds()
+    expect(h2.engine.get(heldTask.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'session_gone' },
+    })
+  })
 })

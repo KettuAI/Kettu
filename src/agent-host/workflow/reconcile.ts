@@ -163,7 +163,7 @@ export async function findAbandonedLocalRounds(
           : null
       const finding = inspectLocalRoundSession(round, summary, sessionExists, now, {
         worktreeGone,
-        onlyFatal: Boolean(round.limited),
+        onlyFatal: Boolean(round.limited || round.heldByUser),
       })
       if (!finding) continue
       out.push({
@@ -280,7 +280,7 @@ export function reconcileBootLocalRound(
       : null
   const finding = inspectLocalRoundSession(round, summary, sessionExists, host.now(), {
     worktreeGone,
-    onlyFatal: Boolean(round.limited),
+    onlyFatal: Boolean(round.limited || round.heldByUser),
   })
   if (!finding) return false
   return applyAbandonedLocalRound(host, task, round, finding)
