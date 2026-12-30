@@ -230,7 +230,7 @@ export class GenUiCards {
       return
     }
 
-    if (entry.interaction === 'blocking') {
+    if (entry.interaction === 'blocking' || entry.status !== 'active') {
       throw new HostError('not_found', t('session.waiting.genui.answered'), {
         reason: ALREADY_ANSWERED,
         device: entry.device ?? null,
