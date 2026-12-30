@@ -249,6 +249,8 @@ async function harness(
     stored?: TaskRecord[]
     /** Loads with the running tasks paused. */
     hold?: boolean
+    /** Defers remote discovery/reconciliation until `engine.startRemote()`. */
+    deferRemote?: boolean
     titleTask?: TaskEngineDeps['titleTask']
     titleStep?: TaskEngineDeps['titleStep']
     createWorktree?: NonNullable<TaskEngineDeps['worktrees']>['create']
@@ -502,7 +504,7 @@ async function harness(
     random: () => (++ids).toString(16).padStart(12, '0'),
   }
   const engine = new TaskEngine(deps)
-  await engine.load({ hold: options.hold })
+  await engine.load({ deferRemote: options.deferRemote, hold: options.hold })
   const start = async (
     workflow: string,
     values: Record<string, string> = { model: 'opus' },
@@ -1739,6 +1741,30 @@ steps:
     const accepted = await h.engine.report(session, done)
     expect(accepted.accepted).toBe(true)
     expect(accepted.checks.some((c) => c.check === 'answered')).toBe(false)
+  })
+
+  it('includes the unanswered waiting_for_user question when refusing report_step (#14109)', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const session = h.sessionOf(task.id, 'split')
+
+    const asked = await h.engine.report(session, {
+      outcome: null,
+      note: null,
+      artifactId: null,
+      question: 'Approve deploying the hotfix?',
+    })
+    expect(asked.accepted).toBe(true)
+
+    // Inter-session turn (byUser: false) does not answer the question, and report_step names the open question.
+    h.engine.turnStarted(session, { byUser: false })
+    const refused = await h.engine.report(session, done)
+    expect(refused.accepted).toBe(false)
+    expect(refused.checks).toContainEqual({
+      check: 'answered',
+      ok: false,
+      detail: expect.stringContaining('Approve deploying the hotfix?'),
+    })
   })
 
   it('pauses turnEnded reminders while an async question awaits the user', async () => {
@@ -9113,6 +9139,130 @@ steps:
     await h.engine.delete(toCancel.id)
     expect(inbox.get(cancelFail.id)).toBeNull()
 
+    // 2b. Cancelling a task with a remote step resolves local hand_off items keyed by the remote
+    // step session even when the paired host is unreachable (#13817).
+    const remoteFlow = `format: 1
+name: Remote Cancel Inbox Flow
+steps:
+  - id: remote-step
+    name: Remote Step
+    host: mac-mini
+    project: /remote/repo
+    prompt: Run remotely.
+    outcomes:
+      - name: Done
+        end: done
+`
+    let remoteOnline = true
+    const remoteHarness = await harness({
+      workflows: { remoteFlow },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      remote: {
+        selfHostId: () => 'host-local',
+        selfHostName: () => 'Local',
+        call: async (call): Promise<HostBridgeAnswer> => {
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-mini',
+                  name: 'mac-mini',
+                  platform: 'darwin',
+                  online: true,
+                  self: false,
+                  projects: [{ path: '/remote/repo', name: 'repo' }],
+                  agents: [
+                    {
+                      id: 'codex',
+                      name: 'Codex',
+                      harnessId: 'codex',
+                      harnessName: 'Codex',
+                      ready: true,
+                      status: 'ready',
+                      mcp: true,
+                    },
+                  ],
+                  load: null,
+                },
+              ],
+            }
+          }
+          if (call.kind === 'list_agents') {
+            return {
+              ok: true,
+              data: {
+                agents: [
+                  {
+                    id: 'codex',
+                    name: 'Codex',
+                    harnessId: 'codex',
+                    harnessName: 'Codex',
+                    status: 'ready',
+                    offersFullAccess: true,
+                    models: [{ id: 'gpt', name: 'GPT', efforts: null }],
+                    efforts: null,
+                  },
+                ],
+                roles: [],
+              },
+            }
+          }
+          if (call.kind === 'create_session') {
+            return {
+              ok: true,
+              data: {
+                id: 'remote-inbox-s1',
+                status: 'running',
+                permissionCount: 0,
+                projectPath: '/remote/repo',
+              },
+            }
+          }
+          if (call.kind === 'stop_session' && !remoteOnline) {
+            return { ok: false, code: 'offline', message: 'Host offline' }
+          }
+          return { ok: true, data: null }
+        },
+      },
+      agentInbox: {
+        resolveOpenForTask: (taskId, sessionIds, options) => {
+          inbox.resolveOpenForTasks([taskId], { ...options, sessionIds })
+        },
+        resolveOpenForSessions: (sessionIds, options) => {
+          inbox.resolveOpenForSessions(sessionIds, options)
+        },
+        removeForTask: (taskId) => {
+          inbox.removeForTasks([taskId])
+        },
+      },
+    })
+    const remoteTask = await remoteHarness.start('remoteFlow')
+    await remoteHarness.settle()
+    const qualifiedHandOff = inbox.add({
+      sessionId: 'kettu-host:host-mini:remote-inbox-s1',
+      kind: 'hand_off',
+      title: 'Remote step handoff (qualified)',
+      taskTitle: remoteTask.title,
+    })
+    const rawHandOff = inbox.add({
+      sessionId: 'remote-inbox-s1',
+      kind: 'hand_off',
+      title: 'Remote step handoff (raw)',
+      taskTitle: remoteTask.title,
+    })
+    remoteOnline = false
+    await remoteHarness.engine.cancel(remoteTask.id)
+    expect(inbox.get(qualifiedHandOff.id)).toMatchObject({
+      status: 'done',
+      done: { label: 'Cancelled', outcome: 'Task cancelled' },
+    })
+    expect(inbox.get(rawHandOff.id)).toMatchObject({
+      status: 'done',
+      done: { label: 'Cancelled', outcome: 'Task cancelled' },
+    })
+    remoteHarness.engine.close()
+
     // 3. Completing a task (`done`) resolves residual auto-generated `failed` items while keeping
     // explicit `hand_off` cards open; retrying a failed stuck step resolves its old round failure.
     const toFinish = await h.start('reviewed')
@@ -14970,6 +15120,238 @@ describe('a start that leaves the running tasks paused (#12815)', () => {
     expect(again.sent.map((s) => s.sessionId)).toEqual([working])
     expect(again.created).toHaveLength(1)
     again.engine.close()
+  })
+
+  it('maps sessionless or missing-session rounds to start_failed/session_gone on hold and opens a fresh round on Retry (#12914)', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const liveSid = h.sessionOf(task.id, 'split')
+    h.engine.close()
+
+    const base = [...h.store.values()][0]!
+    const noSession = structuredClone(base)
+    noSession.id = 't-000000000001'
+    Object.assign(noSession.rounds[0]!, { state: 'working', sessionId: null })
+
+    const missingSession = structuredClone(base)
+    missingSession.id = 't-000000000002'
+    Object.assign(missingSession.rounds[0]!, { state: 'working', sessionId: 'gone-session-id' })
+
+    const legacyZombie = structuredClone(base)
+    legacyZombie.id = 't-000000000003'
+    Object.assign(legacyZombie.rounds[0]!, {
+      state: 'stuck',
+      sessionId: null,
+      stuck: { reason: 'no_report', detail: 'Paused while Kettu recovered.' },
+    })
+
+    const userEndMerge = structuredClone(base)
+    userEndMerge.id = 't-000000000004'
+    userEndMerge.ending = {
+      roundId: userEndMerge.rounds[0]!.id,
+      end: 'done',
+      lane: 'main',
+      conflicts: ['src/app.ts'],
+      error: null,
+    }
+
+    const again = await harness({
+      stored: [noSession, missingSession, legacyZombie, userEndMerge],
+      live: [liveSid],
+      hold: true,
+    })
+    await again.settle()
+    expect(again.created).toEqual([])
+    expect(again.sent).toEqual([])
+
+    expect(again.store.get(noSession.id)!.rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'start_failed' },
+    })
+    expect(again.store.get(missingSession.id)!.rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'session_gone' },
+    })
+    // User-owned end-merge must NOT be overwritten as no_report by hold: true.
+    expect(again.store.get(userEndMerge.id)!.rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+    })
+
+    // Retrying sessionless, missing-session, and legacy sessionless no_report rounds opens fresh rounds instead of zombifying.
+    await again.engine.retry(noSession.id, 'split', null)
+    await again.engine.retry(missingSession.id, 'split', null)
+    await again.engine.retry(legacyZombie.id, 'split', null)
+    await again.settle()
+    expect(again.created).toHaveLength(3)
+    for (const id of [noSession.id, missingSession.id, legacyZombie.id]) {
+      const rounds = again.store.get(id)!.rounds
+      expect(rounds).toHaveLength(2)
+      expect(rounds[1]!.state).toBe('working')
+      expect(rounds[1]!.sessionId).not.toBeNull()
+    }
+    again.engine.close()
+  })
+
+  it('holds remote rounds and task.waiting entries across startRemote and recheck until Retry (#12914)', async () => {
+    const remoteFlow = `format: 1
+name: Remote Hold Flow
+steps:
+  - id: remote-step
+    name: Remote Step
+    host: mac-mini
+    project: /remote/repo
+    prompt: Run remotely.
+    outcomes:
+      - name: Done
+        end: done
+`
+    const inspectCalls: string[] = []
+    const createCalls: string[] = []
+    const sendCalls: string[] = []
+    const remoteTarget = {
+      hostId: 'host-mini',
+      name: 'mac-mini',
+      platform: 'darwin' as const,
+      online: true,
+      self: false,
+      projects: [{ path: '/remote/repo', name: 'repo' }],
+      agents: [
+        {
+          id: 'codex' as const,
+          name: 'Codex',
+          harnessId: 'codex' as const,
+          harnessName: 'Codex',
+          ready: true,
+          status: 'ready' as const,
+          mcp: true,
+        },
+      ],
+      load: null,
+    }
+    const makeRemote = () => ({
+      selfHostId: () => 'host-local',
+      selfHostName: () => 'Local',
+      call: async (call: { kind: string }): Promise<HostBridgeAnswer> => {
+        if (call.kind === 'list_targets') return { ok: true, data: [remoteTarget] }
+        if (call.kind === 'list_agents') {
+          return {
+            ok: true,
+            data: {
+              agents: [
+                {
+                  id: 'codex',
+                  name: 'Codex',
+                  harnessId: 'codex',
+                  harnessName: 'Codex',
+                  status: 'ready',
+                  offersFullAccess: true,
+                  models: [{ id: 'gpt', name: 'GPT', efforts: null }],
+                  efforts: null,
+                },
+              ],
+              roles: [],
+            },
+          }
+        }
+        if (call.kind === 'create_session') {
+          createCalls.push('create')
+          return {
+            ok: true,
+            data: {
+              id: 'remote-new-s1',
+              status: 'running',
+              permissionCount: 0,
+              projectPath: '/remote/repo',
+            },
+          }
+        }
+        if (call.kind === 'inspect_session') {
+          inspectCalls.push('inspect')
+          return {
+            ok: true,
+            data: {
+              summary: {
+                id: 'remote-s1',
+                status: 'running',
+                permissionCount: 0,
+                projectPath: '/remote/repo',
+              },
+              lastReply: null,
+              mode: null,
+              choices: [],
+            },
+          }
+        }
+        if (call.kind === 'send_session') {
+          sendCalls.push('send')
+          return { ok: true, data: { delivered: 'sent' } }
+        }
+        return { ok: true, data: null }
+      },
+    })
+
+    const h1 = await harness({
+      workflows: { remoteFlow },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      remote: makeRemote(),
+    })
+    const remoteRunningTask = await h1.start('remoteFlow')
+    await h1.settle()
+    const persistedRemote = structuredClone(h1.store.get(remoteRunningTask.id)!)
+    persistedRemote.rounds[0]!.sessionId = 'remote-s1'
+    h1.engine.close()
+
+    const persistedWaiting = structuredClone(persistedRemote)
+    persistedWaiting.id = 't-000000000099'
+    persistedWaiting.rounds = []
+    persistedWaiting.waiting = [
+      {
+        stepId: 'remote-step',
+        since: 1_000,
+        arrivals: ['main'],
+        sentBack: null,
+        retryNote: null,
+        blocked: { kind: 'host_offline', host: 'mac-mini', hostId: 'host-mini' },
+        picker: null,
+      },
+    ]
+
+    inspectCalls.length = 0
+    createCalls.length = 0
+    sendCalls.length = 0
+
+    const h2 = await harness({
+      workflows: { remoteFlow },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      stored: [persistedRemote, persistedWaiting],
+      remote: makeRemote(),
+      deferRemote: true,
+      hold: true,
+    })
+    h2.engine.startRemote()
+    await h2.settle()
+    h2.engine.recheck()
+    await h2.settle()
+
+    // Neither remote reconciliation nor task.waiting advance may run while held.
+    expect(inspectCalls).toEqual([])
+    expect(createCalls).toEqual([])
+    expect(h2.store.get(persistedRemote.id)!.rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+    expect(h2.store.get(persistedWaiting.id)!.rounds).toEqual([])
+    expect(h2.store.get(persistedWaiting.id)!.waiting).toHaveLength(1)
+
+    // Explicit Retry resumes both the held remote round and the held waiting step.
+    await h2.engine.retry(persistedRemote.id, 'remote-step', null)
+    await h2.engine.retry(persistedWaiting.id, 'remote-step', null)
+    await h2.settle()
+    expect(sendCalls).toEqual(['send'])
+    expect(createCalls).toEqual(['create'])
+    expect(h2.store.get(persistedWaiting.id)!.rounds[0]).toMatchObject({ state: 'working' })
+    h2.engine.close()
   })
 })
 

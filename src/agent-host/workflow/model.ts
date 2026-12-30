@@ -114,6 +114,8 @@ export interface RoundRecord {
   lane: string
   queuedAt: number
   startedAt: number | null
+  /** Epoch ms when a stuck/held round was resumed in-session, used to ignore prior failed turns. */
+  resumedAt?: number | null
   endedAt: number | null
   outcome: string | null
   note: string | null
@@ -191,6 +193,8 @@ export interface WaitingRecord {
   /** Optional structured user input carried from a retrigger into the next round. */
   userInput?: StepUserInput | null
   blocked: BlockedReason | null
+  /** True when `load({ hold: true })` paused this waiting step until the user explicitly retries. */
+  heldAtStart?: boolean
   /** The start of its last round on a paired computer, which got no answer and may have arrived. */
   launch?: RemoteLaunch
   /** The round whose agent picks who does it, while it has not. */
@@ -463,6 +467,7 @@ function isRound(value: unknown): value is RoundRecord {
     isString(value.lane) &&
     isTime(value.queuedAt) &&
     isNullableTime(value.startedAt) &&
+    (value.resumedAt === undefined || isNullableTime(value.resumedAt)) &&
     isNullableTime(value.endedAt) &&
     isNullableString(value.outcome) &&
     isNullableString(value.note) &&
@@ -534,6 +539,7 @@ function isWaiting(value: unknown): value is WaitingRecord {
       value.userInput === null ||
       isStepUserInput(value.userInput)) &&
     (value.blocked === null || isBlocked(value.blocked)) &&
+    (value.heldAtStart === undefined || typeof value.heldAtStart === 'boolean') &&
     (value.launch === undefined || isRemoteLaunch(value.launch)) &&
     isNullableString(value.picker)
   )
