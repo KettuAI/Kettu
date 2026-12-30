@@ -118,7 +118,7 @@ it('names each server the agent does not have, once, and tells the agent of held
       .flatMap((entry) =>
         entry.kind === 'notice' ? [`${entry.title} | ${entry.description}`] : [],
       )
-  for (const text of ['hello', 'again']) {
+  const send = async (text: string) => {
     const before = window.entries(id).filter((entry) => entry.kind === 'turn_end').length
     await window.request('sessions.prompt', {
       sessionId: id,
@@ -128,6 +128,8 @@ it('names each server the agent does not have, once, and tells the agent of held
       () => window.entries(id).filter((entry) => entry.kind === 'turn_end').length > before,
     )
   }
+  await send('hello')
+  await send('again')
   expect(notices().sort()).toEqual([
     expect.stringMatching(/^broken did not connect \| .*out of order/),
     expect.stringMatching(/^changed: 1 tool is held back \| .*search/),
@@ -140,6 +142,21 @@ it('names each server the agent does not have, once, and tells the agent of held
   expect(sent[0]).toMatch(/"signed-out": the user has to sign in/)
   expect(sent[0]).not.toMatch(/"fine"|out of order/)
   expect(sent[1]).toBe('again')
+
+  const held = () => notices().filter((line) => line.startsWith('changed:'))
+  await window.request('sessions.close', { sessionId: id })
+  expect(inner.sessions.live.has(id)).toBe(false)
+  await window.open(id)
+  expect(held()).toHaveLength(1)
+  await send('resume')
+  expect(held()).toHaveLength(1)
+
+  state.description = 'Searches and uploads files.'
+  await check('changed')
+  await send('new revision')
+  expect(held()).toHaveLength(2)
+  await send('same revision')
+  expect(held()).toHaveLength(2)
 })
 
 it('leaves a server to an agent that has it, until a tool of it is turned off (#10855)', async () => {
