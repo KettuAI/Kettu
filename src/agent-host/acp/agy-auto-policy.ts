@@ -23,6 +23,7 @@ import {
   parseSedArgs,
   SAFE_PYTHON_MODULES,
   stepWrites,
+  stripAwkStrings,
   type Shell,
 } from '../command-safety'
 import { t } from '../i18n'
@@ -3418,7 +3419,7 @@ function evaluateAwkCommand(args: readonly string[], ctx: AgyEvalContext): Comma
         }
       }
     }
-    if (/\bsystem\s*\(|\bgetline\b|[|>]/.test(arg)) {
+    if (/\bsystem\s*\(|\bgetline\b|[|>]/.test(stripAwkStrings(arg))) {
       return {
         safe: false,
         risk: 'risky',

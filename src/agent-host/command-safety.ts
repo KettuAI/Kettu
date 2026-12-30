@@ -860,11 +860,7 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
     case 'gawk':
     case 'mawk':
     case 'nawk':
-      return (
-        open ||
-        args.some((arg) => /system|getline|[|>]/.test(stripAwkStrings(arg))) ||
-        awkWrites(args)
-      )
+      return open || awkWrites(args) || args.some((a) => /[|>]/.test(stripAwkStrings(a)))
     case 'sed':
       return open || unsafeSed(args)
     case 'npx':
@@ -1236,10 +1232,33 @@ const AWK_VALUE_OPTIONS = new Set(['--assign', '--field-separator', '--source'])
 const AWK_WRITES =
   /system|getline|print[\s\S]*(?:>|(?<!\|)\|(?!\|))|@\s*(?:load|include)|@\s*[A-Za-z_][\w:]*\s*\(/
 
-// Mask double-quoted strings and `#` comments in one pass so an unmatched `"` inside a
-// comment or earlier line cannot swallow a later redirect or pipe; regex literals stay intact.
-function stripAwkStrings(source: string): string {
-  return source.replace(/"(?:\\[\s\S]|[^"\\\n])*"|#[^\n]*/g, (m) => (m[0] === '"' ? '""' : ''))
+const AWK_RE_WORD = /^(?:case|do|else|exit|print|printf|return)$/
+const AWK_STR = /"(?:\\[^\r\n]|[^"\\\r\n])*"/y
+const AWK_RE = /\/(?:\\[^\r\n]|[^/\\[\r\n]|\[(?:\^?[^\]\\/"[\r\n])[^\]\\/"[\r\n]*\])*\//y
+const AWK_TOK = /[ \t\r]+|\n|#[^\n]*|[A-Za-z_]\w*|\d+(?:\.\d*)?|\+\+|--|[\s\S]/y
+// Mask double-quoted strings while preserving regex and # boundaries; fail closed on ambiguity.
+export function stripAwkStrings(source: string): string {
+  let out = ''
+  let prev: 'op' | 'val' | 'ambig' = 'op'
+  for (let i = 0; i < source.length;) {
+    const ch = source[i]!
+    if (ch === '\\' || (ch === '/' && prev === 'ambig')) return source
+    const re: RegExp = ch === '"' ? AWK_STR : ch === '/' && prev === 'op' ? AWK_RE : AWK_TOK
+    re.lastIndex = i
+    const m = re.exec(source)
+    if (!m) return source
+    const tok = m[0]
+    out += re === AWK_STR ? '""' : tok
+    i = re.lastIndex
+    if (re === AWK_STR) prev = 'val'
+    else if (re === AWK_RE) prev = 'ambig'
+    else if (!/[ \t\r#]/.test(tok[0]!)) {
+      if (tok === ')') prev = 'ambig'
+      else if (/^[A-Za-z_]/.test(tok)) prev = AWK_RE_WORD.test(tok) ? 'op' : 'val'
+      else prev = /^[\d\]]|^\+\+$|^--$/.test(tok) ? 'val' : 'op'
+    }
+  }
+  return out
 }
 
 /**
