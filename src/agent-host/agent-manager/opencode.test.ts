@@ -11,7 +11,7 @@ import type { Detection } from '../catalog'
 import { Diagnostics } from '../diagnostics'
 import { EnvironmentService } from '../shell-env'
 import { tempFolder } from '../testing/temp'
-import { stopOpenCodeAccounts, waitForOpenCodeRelease } from './opencode'
+import { waitForOpenCodeRelease } from './opencode'
 import { Harness, Slot } from './slot'
 
 const open = vi.hoisted(() => vi.fn())
@@ -220,21 +220,69 @@ describe('OpenCode executable release on Windows', () => {
     expect(open).not.toHaveBeenCalled()
   })
 
-  it('stops the removed account without probing the executable used by a sibling', async () => {
-    const h = new Harness(OPENCODE)
-    h.detection = detected(command)
-    const slot = new Slot('opencode~removed', h, null)
-    slot.removing = true
-    const sibling = new Slot('opencode', h, null)
+  async function removingAccount() {
+    const { agents, binary } = await shimManager()
+    await agents.detectAll()
+    const slot = agents['slot']('opencode')
+    const servers = agents['accountServers']
     const child = {} as SpawnedAgent
-    const servers = new Map([
-      [child, slot],
-      [{} as SpawnedAgent, sibling],
-    ])
-    const stop = vi.fn()
-    await stopOpenCodeAccounts([slot], servers, stop)
-    expect(stop).toHaveBeenCalledOnce()
-    expect(stop).toHaveBeenCalledWith(slot, child)
+    servers.set(child, slot)
+    agents['stopChild'] = async (_slot, stopped) => {
+      servers.delete(stopped)
+    }
+    return { agents, binary, slot, servers, child }
+  }
+
+  it('waits for a removed account to release the last executable handle', async () => {
+    const { agents, binary, slot, servers } = await removingAccount()
+    const close = vi.fn()
+    open.mockRejectedValueOnce({ code: 'EBUSY' }).mockResolvedValue({ close })
+    await agents.prepareRemove(slot.id)
+    expect(servers.size).toBe(0)
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(open).toHaveBeenCalledWith(binary, 'r+')
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('stops the removed account without probing the executable used by a sibling', async () => {
+    const { agents, slot, servers, child } = await removingAccount()
+    const sibling = new Slot('opencode~other', slot.h, null)
+    agents['slots'].set(sibling.id, sibling)
+    const other = {} as SpawnedAgent
+    servers.set(other, sibling)
+    await agents.prepareRemove(slot.id)
+    expect(servers.has(child)).toBe(false)
+    expect(servers.get(other)).toBe(sibling)
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('stops retrying the lock when another account starts a provider action', async () => {
+    const { agents, slot } = await removingAccount()
+    const sibling = new Slot('opencode~other', slot.h, null)
+    agents['slots'].set(sibling.id, sibling)
+    open.mockImplementation(async () => {
+      sibling.providerActionRun = Promise.resolve()
+      throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+    })
+    await agents.prepareRemove(slot.id)
+    expect(open).toHaveBeenCalledOnce()
+  })
+
+  it('allows removal when an external process keeps the executable locked', async () => {
+    const { agents, slot } = await removingAccount()
+    slot.h.cliInstallTarget = command
+    open.mockRejectedValue({ code: 'EBUSY' })
+    fakeTimeouts()
+    const removing = agents.prepareRemove(slot.id)
+    await vi.runAllTimersAsync()
+    await removing
+    expect(open.mock.calls.length).toBeGreaterThan(1)
+  })
+
+  it('does not probe when the removed account was idle', async () => {
+    const { agents } = await shimManager()
+    await agents.detectAll()
+    await agents.prepareRemove('opencode')
     expect(open).not.toHaveBeenCalled()
   })
 })

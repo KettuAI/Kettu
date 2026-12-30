@@ -263,8 +263,10 @@ import {
   openCodeAccountsBlocked,
   openCodeAccountSignal,
   openCodeClientFor,
+  openCodeInUse,
   stopOpenCodeAccounts,
   waitForOpenCodeRelease,
+  waitForOpenCodeUnlock,
 } from './agent-manager/opencode'
 import type { OpenCodeClient } from './opencode/client'
 import { fingerprintOpenCodeUserConfig } from './opencode/config-fingerprint'
@@ -641,9 +643,13 @@ export class AgentManager {
     else await this.stopSlotForRemoval(slot)
   }
 
-  private stopSlotForRemoval(slot: Slot): Promise<void> {
+  private async stopSlotForRemoval(slot: Slot): Promise<void> {
+    const waitForUnlock =
+      this.deps.platform === 'win32' &&
+      slot.def.id === 'opencode' &&
+      openCodeInUse([slot], this.accountServers)
     cancelOpenCodeAccounts([slot])
-    return prepareSlotForRemoval(
+    await prepareSlotForRemoval(
       {
         cancelAgyLogin: (id) => this.agyLogin.cancel(id),
         stopProcess: (target) => this.stopProcess(target),
@@ -652,6 +658,12 @@ export class AgentManager {
       },
       slot,
     )
+    if (waitForUnlock && !this.givenUpRuns(slot)) {
+      await waitForOpenCodeUnlock(slot, () => {
+        const agents = this.agentsOf(slot.h)
+        return openCodeInUse(agents, this.accountServers) || agents.some((s) => this.givenUpRuns(s))
+      })
+    }
   }
 
   /** Rejects with `agent_unavailable` while the agent is turned off. */

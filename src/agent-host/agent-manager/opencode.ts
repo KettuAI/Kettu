@@ -29,7 +29,23 @@ export function openCodeAccountSignal(slot: Slot, platform: Platform): AbortSign
   return (slot.openCodeAccountAbort ??= new AbortController()).signal
 }
 
-/** Only updates replace the shared executable. Removing one account must leave siblings running. */
+export function openCodeInUse(
+  slots: readonly Slot[],
+  servers: ReadonlyMap<SpawnedAgent, Slot>,
+): boolean {
+  const owners = new Set(servers.values())
+  return slots.some(
+    (s) =>
+      s.launched ||
+      s.starting ||
+      s.stopping ||
+      s.providersRun ||
+      s.providerActionRun ||
+      owners.has(s),
+  )
+}
+
+/** An update must refuse to replace a locked executable, even after all known processes exit. */
 export async function waitForOpenCodeRelease(
   slots: readonly Slot[],
   platform: Platform,
@@ -39,23 +55,34 @@ export async function waitForOpenCodeRelease(
   // Standalone CLI children are not in the account server map.
   const runs = slots.flatMap((s) => [s.providersRun, s.providerActionRun])
   await settleRefreshes(runs.filter((run) => run !== null))
+  if (!(await waitForOpenCodeUnlock(slot))) {
+    throw new HostError('busy', t('agent.stillRunning', { agent: slot.def.name }))
+  }
+}
+
+/** Removal only waits while no other account needs the executable. */
+export async function waitForOpenCodeUnlock(slot: Slot, inUse?: () => boolean): Promise<boolean> {
+  if (inUse?.()) return false
   const command = slot.h.cliInstallTarget ?? binaryProgramOf(slot.def, slot.h.detection)
-  if (!command || !path.win32.isAbsolute(command)) return
+  if (!command || !path.win32.isAbsolute(command)) return true
   const program = await unwrapDelegatedCommand(command)
-  if (!/\.exe$/i.test(program) || isNodeBinary(program, 'win32')) return
+  if (!/\.exe$/i.test(program) || isNodeBinary(program, 'win32')) return true
   // Windows can keep the file locked briefly after the child reports both exit and close.
   for (const wait of [0, 25, 50, 100, 200, 400]) {
-    if (wait) await sleepWithAbort(wait)
+    if (wait) {
+      await sleepWithAbort(wait)
+      if (inUse?.()) return false
+    }
     try {
       const handle = await open(program, 'r+')
       await handle.close()
-      return
+      return true
     } catch (error) {
       // Leave access checks for read-only installations to the installer.
-      if ((error as NodeJS.ErrnoException).code !== 'EBUSY') return
+      if ((error as NodeJS.ErrnoException).code !== 'EBUSY') return true
     }
   }
-  throw new HostError('busy', t('agent.stillRunning', { agent: slot.def.name }))
+  return false
 }
 
 /** Invalidate clients before their server disappears, so reads cannot restart the CLI. */
