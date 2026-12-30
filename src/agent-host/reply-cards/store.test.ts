@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { CardFileEntry, CardSource } from '@shared/market-cards'
-import { previewCardFolder, ReplyCardStore } from './store'
+import { CardStaleError, previewCardFolder, ReplyCardStore } from './store'
 
 let data: string
 let store: ReplyCardStore
@@ -149,6 +149,28 @@ describe('ReplyCardStore', () => {
     ])
     expect(first.ok).toBe(true)
     expect(second).toMatchObject({ ok: false, conflict: true })
+
+    // Expected card state guards remove and setEnabled inside the serialized mutation queue.
+    const installed = (first as { ok: true; card: { ref: string; installedAt: number } }).card
+    await expect(
+      store.setEnabled(installed.ref, false, {
+        installedAt: installed.installedAt + 1,
+        enabled: true,
+      }),
+    ).rejects.toBeInstanceOf(CardStaleError)
+    await expect(
+      store.remove(installed.ref, { installedAt: installed.installedAt + 1, enabled: true }),
+    ).rejects.toBeInstanceOf(CardStaleError)
+    expect((await store.list()).some((card) => card.ref === installed.ref)).toBe(true)
+
+    // Failed initial load clears the cached promise so a subsequent call can recover.
+    const badPath = path.join(data, 'not-a-dir')
+    await writeFile(badPath, 'file')
+    const broken = new ReplyCardStore(badPath)
+    await expect(broken.list()).rejects.toThrow()
+    await rm(badPath)
+    await mkdir(badPath, { recursive: true })
+    expect(await broken.list()).toEqual([])
   })
 
   it('tells agents of the cards that are on, the ones drawn last when there are many', async () => {

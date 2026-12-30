@@ -2162,6 +2162,19 @@ describe('ExtensionTools: reply cards', () => {
     )
     expect(hGh.getCards().map((c) => c.ref)).toEqual(['me/gh-heatmap'])
 
+    // GitHub owner/repo comparison is case-insensitive, while ref and folder path preserve case.
+    const ghDupCase = await hGh.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: 'https://github.com/ACME/Cards/tree/main/heatmap',
+    })
+    expect(ghDupCase.isError).toBe(true)
+
+    const ghDistinctPathCase = await hGh.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: 'https://github.com/acme/cards/tree/main/Heatmap',
+    })
+    expect(ghDistinctPathCase.isError).toBeUndefined()
+
     // Auto mode installs folder/GitHub cards directly
     const hAuto = createHarness({ directAccess: false, tier: 'auto' })
     const autoRes = await hAuto.tools.call(CALLER, INSTALL_EXTENSION, {

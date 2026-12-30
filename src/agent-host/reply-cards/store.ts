@@ -48,6 +48,20 @@ export type CardOutcome =
 export type CardPreviewOutcome =
   { ok: true; manifest: CardManifest } | { ok: false; problems: CardProblem[] }
 
+/** Expected card state for atomic Undo checks inside the store's mutation queue. */
+export interface ExpectedCardState {
+  installedAt: number
+  enabled?: boolean
+}
+
+/** Thrown when an expected card state no longer matches at mutation time. */
+export class CardStaleError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'CardStaleError'
+  }
+}
+
 /** Reads and checks a local card folder without writing anything to disk. */
 export async function previewCardFolder(folder: string): Promise<CardPreviewOutcome> {
   let files: CardFileEntry[]
@@ -191,7 +205,11 @@ export class ReplyCardStore {
 
   /** The installed cards, read from disk once and again after each change. */
   async list(): Promise<InstalledCard[]> {
-    await (this.loading ??= this.load())
+    const loading = (this.loading ??= this.load().catch((error: unknown) => {
+      if (this.loading === loading) this.loading = null
+      throw error
+    }))
+    await loading
     return this.cards
   }
 
@@ -339,9 +357,23 @@ export class ReplyCardStore {
     })
   }
 
-  async remove(ref: string): Promise<void> {
+  async remove(ref: string, expected?: ExpectedCardState): Promise<void> {
     await this.serialize(async () => {
       await this.list()
+      if (expected) {
+        const current = this.cards.find((card) => card.ref === ref)
+        if (!current) {
+          throw new CardStaleError('The installed card is no longer present.')
+        }
+        if (
+          current.installedAt !== expected.installedAt ||
+          (expected.enabled !== undefined && current.enabled !== expected.enabled)
+        ) {
+          throw new CardStaleError(
+            `${current.name} was changed since it was installed, so nothing was undone.`,
+          )
+        }
+      }
       await removeFolder(this.folder(ref))
       const used = Object.fromEntries(Object.entries(this.state.used).filter(([at]) => at !== ref))
       await this.writeState({ off: this.state.off.filter((other) => other !== ref), used })
@@ -349,9 +381,23 @@ export class ReplyCardStore {
     })
   }
 
-  async setEnabled(ref: string, enabled: boolean): Promise<void> {
+  async setEnabled(ref: string, enabled: boolean, expected?: ExpectedCardState): Promise<void> {
     await this.serialize(async () => {
       await this.list()
+      if (expected) {
+        const current = this.cards.find((card) => card.ref === ref)
+        if (!current) {
+          throw new CardStaleError('A card this change switched is no longer installed.')
+        }
+        if (
+          current.installedAt !== expected.installedAt ||
+          (expected.enabled !== undefined && current.enabled !== expected.enabled)
+        ) {
+          throw new CardStaleError(
+            `${current.name} was changed again since, so nothing was undone.`,
+          )
+        }
+      }
       const off = this.state.off.filter((other) => other !== ref)
       await this.writeState({ ...this.state, off: enabled ? off : [...off, ref] })
       this.cards = this.cards.map((card) => (card.ref === ref ? { ...card, enabled } : card))

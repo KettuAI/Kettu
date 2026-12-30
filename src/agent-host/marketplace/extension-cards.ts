@@ -19,7 +19,17 @@ import type {
   ExtensionRestore,
   ExtensionSwitchItem,
 } from '@shared/thread'
-import { githubOriginUrl, githubSource } from './tarball'
+import type { ExpectedCardState } from '../reply-cards/store'
+import { DEFAULT_GITHUB_REF, githubSource, type GithubSource } from './tarball'
+
+function sameGithubSource(a: GithubSource, b: GithubSource): boolean {
+  return (
+    a.owner.toLowerCase() === b.owner.toLowerCase() &&
+    a.repo.toLowerCase() === b.repo.toLowerCase() &&
+    (a.ref ?? DEFAULT_GITHUB_REF) === (b.ref ?? DEFAULT_GITHUB_REF) &&
+    a.path === b.path
+  )
+}
 
 export interface CardExtensionDeps {
   /** Lists installed cards for replies. */
@@ -35,9 +45,9 @@ export interface CardExtensionDeps {
   /** Installs a card from a GitHub repository or subfolder URL. */
   installGithubCard(url: string): Promise<InstalledCard>
   /** Removes an installed card by ref (used only by Undo of a newly installed card). */
-  removeCard(ref: string): Promise<void>
+  removeCard(ref: string, expected?: ExpectedCardState): Promise<void>
   /** Enables or disables an installed card by ref. */
-  setCardEnabled(ref: string, enabled: boolean): Promise<void>
+  setCardEnabled(ref: string, enabled: boolean, expected?: ExpectedCardState): Promise<void>
 }
 
 export interface CardInstallPlan {
@@ -192,10 +202,11 @@ export async function planCardInstall(args: {
       )
     }
     if (gh) {
-      const originUrl = githubOriginUrl(gh)
-      const existing = installedCards.find(
-        (c) => c.source.kind === 'github' && c.source.url.toLowerCase() === originUrl.toLowerCase(),
-      )
+      const existing = installedCards.find((c) => {
+        if (c.source.kind !== 'github') return false
+        const installedGh = githubSource(c.source.url)
+        return installedGh ? sameGithubSource(installedGh, gh) : c.source.url === source
+      })
       if (existing) {
         throw refuse(
           `Nothing was done: card "${existing.name}" is already installed (id ${existing.ref}). ` +

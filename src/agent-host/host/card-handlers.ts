@@ -108,8 +108,8 @@ export function cardExtensionDeps(
       return outcome.card
     },
     installGithubCard: (url) => installGithubCard(cards, url),
-    removeCard: (ref) => cards.remove(ref),
-    setCardEnabled: (ref, enabled) => cards.setEnabled(ref, enabled),
+    removeCard: (ref, expected) => cards.remove(ref, expected),
+    setCardEnabled: (ref, enabled, expected) => cards.setEnabled(ref, enabled, expected),
   }
 }
 

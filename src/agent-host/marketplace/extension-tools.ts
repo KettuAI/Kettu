@@ -10,6 +10,7 @@ import type { HostThemeSummary } from '@shared/host-control'
 import type { CommunityDirectory, CommunityItem, CommunityListing } from '@shared/market-community'
 import { kettuId, listingIdOf } from '@shared/market-community'
 import type { InstalledCard } from '@shared/market-cards'
+import { CardStaleError } from '../reply-cards/store'
 import { LISTING_ID, type ListingVisibility, type PublishableKind } from '@shared/market-publish'
 import {
   catalogSkillId,
@@ -584,7 +585,15 @@ export class ExtensionTools {
           await this.deps.removeTheme(item.themeId)
           break
         case 'uninstall_card':
-          await this.deps.removeCard(item.ref)
+          try {
+            await this.deps.removeCard(item.ref, {
+              installedAt: item.installedAt,
+              enabled: true,
+            })
+          } catch (error) {
+            if (error instanceof CardStaleError) throw new ExtensionStaleUndo(error.message)
+            throw error
+          }
           break
         case 'plugin_enabled':
           await this.deps.setPluginEnabled(item.pluginId, item.from)
@@ -603,7 +612,15 @@ export class ExtensionTools {
           await this.deps.setActiveTheme(item.from)
           break
         case 'card_enabled':
-          await this.deps.setCardEnabled(item.ref, item.from)
+          try {
+            await this.deps.setCardEnabled(item.ref, item.from, {
+              installedAt: item.installedAt,
+              enabled: item.to,
+            })
+          } catch (error) {
+            if (error instanceof CardStaleError) throw new ExtensionStaleUndo(error.message)
+            throw error
+          }
           break
       }
     }
