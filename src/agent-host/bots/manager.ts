@@ -15829,7 +15829,10 @@ export class BotManager {
           this.shouldScheduleRoutineReport(item)
         if (valid) {
           kept.push(item)
-        } else if (bot) {
+          continue
+        }
+        this.routineReportGeneration.delete(item)
+        if (bot) {
           const chatSessionId = this.chatSessionOfRequest(bot, item)
           if (chatSessionId) droppedChats.add(chatSessionId)
         }
@@ -17987,6 +17990,7 @@ export class BotManager {
         item.archivedAt !== null ||
         !this.shouldScheduleRoutineReport(item)
       ) {
+        this.routineReportGeneration.delete(item)
         if (item.status === 'delivered' && item.archivedAt === null && item.delivery?.triaging) {
           droppedTriaging.push(item.id)
         } else {

@@ -3089,8 +3089,11 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
   }
 
   describe('Routine timeout reports (#14229)', () => {
-    async function start(policy: RoutineReportPolicy) {
-      const manager = h.makeManager({ reportDebounceMs: 60_000 })
+    async function start(
+      policy: RoutineReportPolicy,
+      routineReportPolicy?: BotManagerDeps['routineReportPolicy'],
+    ) {
+      const manager = h.makeManager({ reportDebounceMs: 60_000, routineReportPolicy })
       const bot = await manager.create({ name: 'Timer', handle: 'timer', agentId: 'claude-code' })
       const main = await manager.ensureMainSession(bot.id)
       const routine = makeRoutineStub('r-000000000050', 'Daily', policy)
@@ -3124,7 +3127,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
       const finish = (status: RoutineRun['status'] = 'timed_out') =>
         manager.notifyRoutineRunEnded(bot.id, routine, { ...run, status, endedAt: Date.now() })
       const flush = () => inside.flushMainReports(bot.id)
-      return { inside, bot, main, routine, turn, finish, flush }
+      return { manager, inside, bot, main, routine, turn, finish, flush }
     }
 
     it.each([
@@ -3186,6 +3189,29 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
       expect(h.sentMessages.map((m) => m.sessionId)).toEqual([main])
       if (policy === 'on_error') expect(h.sentMessages[0]!.text).toContain('timed_out')
     })
+
+    it.each(['flush', 'reconciliation'] as const)(
+      'reports a timeout after %s drops a queued success on switching to on_error',
+      async (discard) => {
+        let policy: RoutineReportPolicy = 'always'
+        const { manager, inside, bot, main, turn, finish, flush } = await start(
+          policy,
+          () => policy,
+        )
+        await turn('end_turn')
+        expect(inside.pendingReports.get(bot.id)).toHaveLength(1)
+        policy = 'on_error'
+        if (discard === 'flush') await flush()
+        else await manager.list()
+        expect(inside.pendingReports.has(bot.id)).toBe(false)
+        expect(h.sentMessages).toHaveLength(0)
+        await finish()
+        await flush()
+        expect(h.sentMessages).toMatchObject([
+          { sessionId: main, text: expect.stringContaining('timed_out') },
+        ])
+      },
+    )
 
     it('reports to main chat independently of the external destination', async () => {
       const { bot, routine, main, finish, flush } = await start('on_error')
