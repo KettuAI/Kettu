@@ -65,6 +65,7 @@ import {
 } from '@shared/worktree-workspace'
 import { limitsForModel } from '@shared/plan-limits'
 import { startNewSession } from '@renderer/app/actions'
+import { emitAppEvent } from '@renderer/app/events'
 import { MissingProjectNote } from '@renderer/features/session/new-session/missing-project-note'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
@@ -215,6 +216,7 @@ import {
   buildBotTargetChange,
   buildHostTargetChange,
   buildProjectTargetChange,
+  currentActiveNewSessionTarget,
   predictNextNewSessionTarget,
   transferNewSessionDraft,
   type DisplacedTargetDraft,
@@ -1807,6 +1809,8 @@ function DraftComposer({
   const projects = useProjectsStore((s) => s.projects)
   const switchTarget = (change: NewSessionTargetChange, applyTarget: () => void) => {
     const nextTarget = predictNextNewSessionTarget(change)
+    // The menu may have opened a project since this was drawn, and the box then shows its draft.
+    const shown = currentActiveNewSessionTarget()?.draftKey === draftKey
     let result: TransferNewSessionDraftResult | null = null
     if (nextTarget && nextTarget.draftKey !== draftKey) {
       result = transferNewSessionDraft({
@@ -1815,10 +1819,12 @@ function DraftComposer({
         toDraftKey: nextTarget.draftKey,
         toHostId: nextTarget.hostId,
         toBotId: change.botId ?? null,
-        liveText: editor.current?.text() ?? box.source.text,
+        liveText: shown ? (editor.current?.text() ?? box.source.text) : undefined,
         displaced: displacedRef.current,
       })
       displacedRef.current = result.displaced
+      if (!shown && result.transferred)
+        emitAppEvent({ kind: 'draft-written', draft: nextTarget.draftKey })
     }
     applyTarget()
     if (result) {
