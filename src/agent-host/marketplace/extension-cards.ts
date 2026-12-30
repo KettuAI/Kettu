@@ -28,10 +28,10 @@ export interface CardExtensionDeps {
   previewLocalCard(
     folder: string,
   ): Promise<{ ok: true; manifest: CardManifest } | { ok: false; problems: CardProblem[] }>
-  /** Installs a Marketplace card listing by id. */
-  installMarketplaceCard(listingId: string): Promise<InstalledCard>
-  /** Installs a card from a local folder on this host. */
-  installLocalCard(folder: string): Promise<InstalledCard>
+  /** Installs a Marketplace card listing by id, failing if it differs from `expectedRef` or already exists. */
+  installMarketplaceCard(listingId: string, expectedRef?: string): Promise<InstalledCard>
+  /** Installs a card from a local folder on this host, verifying its ref matches `expectedRef`. */
+  installLocalCard(folder: string, expectedRef?: string): Promise<InstalledCard>
   /** Installs a card from a GitHub repository or subfolder URL. */
   installGithubCard(url: string): Promise<InstalledCard>
   /** Removes an installed card by ref (used only by Undo of a newly installed card). */
@@ -176,7 +176,8 @@ export async function planCardInstall(args: {
       sourceLabel: `@${found.listing.handle}/${found.listing.slug}`,
       risk: 'low',
     }
-    installCard = () => deps.installMarketplaceCard(listingId)
+    const targetRef = expectedRef
+    installCard = () => deps.installMarketplaceCard(listingId, targetRef)
   } else {
     const gh = githubSource(source!)
     if (!gh && /^https?:\/\//i.test(source!.trim())) {
@@ -241,7 +242,8 @@ export async function planCardInstall(args: {
         sourceLabel: source!,
         risk: 'caution',
       }
-      installCard = () => deps.installLocalCard(source!)
+      const targetRef = expectedRef
+      installCard = () => deps.installLocalCard(source!, targetRef)
     }
   }
 
@@ -347,7 +349,7 @@ export function verifyCardUndo(
     return
   }
   if (!card) throw stale('A card this change switched is no longer installed.')
-  if (card.enabled !== item.to) {
+  if (card.enabled !== item.to || card.installedAt !== item.installedAt) {
     throw stale(`${card.name} was changed again since, so nothing was undone.`)
   }
 }

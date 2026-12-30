@@ -22,6 +22,7 @@ export const OWN_CARDS = 'me'
 export const CARD_LIMITS = {
   files: 60,
   bytes: 1536 * 1024,
+  depth: 6,
   manifestBytes: 32 * 1024,
   pageBytes: 512 * 1024,
   sampleBytes: 16 * 1024,
@@ -310,6 +311,10 @@ export function validateCardFiles(
     })
   }
   for (const [path, bytes] of byPath) {
+    if (path.split('/').length - 1 > CARD_LIMITS.depth) {
+      problems.push({ path, message: 'The folders of a card are nested too deep.' })
+      continue
+    }
     if ([CARD_MANIFEST, CARD_PAGE, CARD_SAMPLE, LISTING_FILE].includes(path)) continue
     if (isReadmeFile(path) || /^licen[sc]e(?:\.(?:txt|md))?$/i.test(path)) continue
     if (!cardAssetType(path)) {

@@ -2439,7 +2439,7 @@ export type ExtensionRestore =
   | { kind: 'skill_agents'; skillId: string; from: 'all' | AgentId[]; to: 'all' | AgentId[] }
   | { kind: 'builtin_skill_enabled'; skillName: string; from: boolean; to: boolean }
   | { kind: 'theme_active'; from: string; to: string }
-  | { kind: 'card_enabled'; ref: string; from: boolean; to: boolean }
+  | { kind: 'card_enabled'; ref: string; from: boolean; to: boolean; installedAt: number }
 
 /** What became of an extension install or switch entry. */
 export type ExtensionChangeOutcome =
@@ -5405,7 +5405,8 @@ function isExtensionRestore(value: unknown): value is ExtensionRestore {
       return (
         typeof value.ref === 'string' &&
         typeof value.from === 'boolean' &&
-        typeof value.to === 'boolean'
+        typeof value.to === 'boolean' &&
+        typeof value.installedAt === 'number'
       )
     default:
       return false

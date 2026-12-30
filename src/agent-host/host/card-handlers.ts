@@ -3,7 +3,6 @@
 import type { HostMethod } from '@shared/agent-host'
 import {
   CARD_LIMITS,
-  OWN_CARDS,
   validateCardFiles,
   type CardFileEntry,
   type InstalledCard,
@@ -36,6 +35,7 @@ export async function installMarketplaceCard(
   cards: ReplyCardStore,
   market: MarketCommunityService,
   id: string,
+  options: { expectedRef?: string; noReplace?: boolean } = {},
 ): Promise<InstalledCard> {
   const { listing, files } = await market.download(id, 'card')
   const outcome = await cards.install(
@@ -47,10 +47,13 @@ export async function installMarketplaceCard(
       slug: listing.slug,
       version: listing.version,
     },
-    { version: listing.version },
+    { version: listing.version, ...options },
   )
   if (!outcome.ok) {
-    throw new HostError('invalid_params', outcome.problems[0]?.message ?? 'Not a card.')
+    throw new HostError(
+      outcome.conflict ? 'conflict' : 'invalid_params',
+      outcome.problems[0]?.message ?? 'Not a card.',
+    )
   }
   await market.count(listing.id, listing.version, 'install')
   return outcome.card
@@ -73,24 +76,16 @@ export async function installGithubCard(
   const files = rawFiles
     .filter((file) => !file.path.split('/').some((part) => GITHUB_JUNK.has(part.toLowerCase())))
     .map(entryOf)
-  const checked = validateCardFiles(files)
-  if (!checked.ok) {
-    throw new HostError(
-      'invalid_params',
-      checked.problems.map((p) => `${p.path}: ${p.message}`).join('; '),
-    )
-  }
-  const ref = `${OWN_CARDS}/${checked.manifest.id}`
-  const existing = (await cards.list()).find((card) => card.ref === ref)
-  if (existing) {
-    throw new HostError(
-      'conflict',
-      `Card "${existing.name}" is already installed (id ${existing.ref}).`,
-    )
-  }
-  const outcome = await cards.install(files, { kind: 'github', url: githubOriginUrl(gh) })
+  const outcome = await cards.install(
+    files,
+    { kind: 'github', url: githubOriginUrl(gh) },
+    { noReplace: true },
+  )
   if (!outcome.ok) {
-    throw new HostError('invalid_params', outcome.problems[0]?.message ?? 'Not a card.')
+    throw new HostError(
+      outcome.conflict ? 'conflict' : 'invalid_params',
+      outcome.problems.map((p) => `${p.path}: ${p.message}`).join('; ') || 'Not a card.',
+    )
   }
   return outcome.card
 }
@@ -103,9 +98,10 @@ export function cardExtensionDeps(
   return {
     listCards: () => cards.list(),
     previewLocalCard: (folder) => previewCardFolder(folder),
-    installMarketplaceCard: (listingId) => installMarketplaceCard(cards, market(), listingId),
-    installLocalCard: async (folder) => {
-      const outcome = await cards.installFolder(folder)
+    installMarketplaceCard: (listingId, expectedRef) =>
+      installMarketplaceCard(cards, market(), listingId, { expectedRef, noReplace: true }),
+    installLocalCard: async (folder, expectedRef) => {
+      const outcome = await cards.installFolder(folder, { expectedRef, noReplace: true })
       if (!outcome.ok) {
         throw new Error(outcome.problems.map((p) => `${p.path}: ${p.message}`).join('; '))
       }

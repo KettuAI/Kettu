@@ -209,7 +209,11 @@ function useStands(
         }
         case 'card_enabled': {
           const found = hostCards.cards.find((c) => c.ref === item.ref)
-          return found !== undefined && found.enabled === item.to
+          return (
+            found !== undefined &&
+            found.installedAt === item.installedAt &&
+            found.enabled === item.to
+          )
         }
         default:
           return true

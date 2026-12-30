@@ -2218,7 +2218,10 @@ export class ExtensionTools {
                 break
               }
               case 'card_enabled': {
-                const live = liveCards.get(op.card.ref)!
+                const live = (await this.deps.listCards()).find((c) => c.ref === op.card.ref)
+                if (!live) {
+                  throw new Error(`Card "${op.card.name}" is no longer installed.`)
+                }
                 const prev = live.enabled
                 if (prev === op.to) break
                 await this.deps.setCardEnabled(live.ref, op.to)
@@ -2227,6 +2230,7 @@ export class ExtensionTools {
                   ref: live.ref,
                   from: prev,
                   to: op.to,
+                  installedAt: live.installedAt,
                 }
                 restore.push(entry)
                 appliedItems.push({

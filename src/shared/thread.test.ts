@@ -1001,7 +1001,13 @@ describe('isThreadEntry', () => {
       ],
       restore: [
         { kind: 'theme_active', from: 'kettu', to: 'nord' },
-        { kind: 'card_enabled', ref: 'kettu-labs/heatmap', from: true, to: false },
+        {
+          kind: 'card_enabled',
+          ref: 'kettu-labs/heatmap',
+          from: true,
+          to: false,
+          installedAt: 2_000,
+        },
       ],
       expiresAt: 0,
       outcome: { kind: 'done' },

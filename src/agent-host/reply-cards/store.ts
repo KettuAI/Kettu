@@ -29,7 +29,6 @@ const SOURCE_FILE = '.kettu-source.json'
 const STATE_FILE = 'state.json'
 const STAGING = '.staging-'
 const JUNK = new Set(['.git', '.ds_store', 'thumbs.db', SOURCE_FILE])
-const MAX_DEPTH = 6
 
 interface SourceNote {
   source: CardSource
@@ -44,7 +43,8 @@ interface CardsState {
   used: Record<string, number>
 }
 
-export type CardOutcome = { ok: true; card: InstalledCard } | { ok: false; problems: CardProblem[] }
+export type CardOutcome =
+  { ok: true; card: InstalledCard } | { ok: false; problems: CardProblem[]; conflict?: true }
 export type CardPreviewOutcome =
   { ok: true; manifest: CardManifest } | { ok: false; problems: CardProblem[] }
 
@@ -65,7 +65,7 @@ export async function readCardFiles(root: string): Promise<CardFileEntry[]> {
   const files: CardFileEntry[] = []
   let total = 0
   const walk = async (folder: string, prefix: string, depth: number): Promise<void> => {
-    if (depth > MAX_DEPTH) throw new Error('The folders of a card are nested too deep.')
+    if (depth > CARD_LIMITS.depth) throw new Error('The folders of a card are nested too deep.')
     for (const name of await readdir(folder)) {
       if (JUNK.has(name.toLowerCase())) continue
       const at = path.join(folder, name)
@@ -163,6 +163,13 @@ export class ReplyCardStore {
   private state: CardsState = { off: [], used: {} }
   private loading: Promise<void> | null = null
   private writing: Promise<unknown> = Promise.resolve()
+  private mutating: Promise<unknown> = Promise.resolve()
+
+  private serialize<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.mutating.then(work, work)
+    this.mutating = run.catch(() => {})
+    return run
+  }
 
   constructor(dataPath: string) {
     this.root = path.join(dataPath, 'reply-cards')
@@ -255,21 +262,29 @@ export class ReplyCardStore {
   }
 
   /** Installs a folder as one of the user's own cards. */
-  async installFolder(folder: string): Promise<CardOutcome> {
+  async installFolder(
+    folder: string,
+    options: { expectedRef?: string; noReplace?: boolean } = {},
+  ): Promise<CardOutcome> {
     let files: CardFileEntry[]
     try {
       files = await readCardFiles(folder)
     } catch (error) {
       return { ok: false, problems: [{ path: CARD_MANIFEST, message: (error as Error).message }] }
     }
-    return this.install(files, { kind: 'local', path: folder })
+    return this.install(files, { kind: 'local', path: folder }, options)
   }
 
-  /** Checks and writes a card in one step, over an earlier version of it. */
+  /** Checks and writes a card in one step, over an earlier version of it unless `noReplace` is set. */
   async install(
     files: readonly CardFileEntry[],
     source: CardSource,
-    options: { version?: string; sha256?: Readonly<Record<string, string>> } = {},
+    options: {
+      version?: string
+      sha256?: Readonly<Record<string, string>>
+      expectedRef?: string
+      noReplace?: boolean
+    } = {},
   ): Promise<CardOutcome> {
     const changed = files.filter(({ path: at, bytes }) => {
       const expected = options.sha256?.[at]
@@ -288,27 +303,60 @@ export class ReplyCardStore {
       return { ok: false, problems: [{ path: CARD_MANIFEST, message: 'The card has no name.' }] }
     }
     const ref = `${author}/${id}`
-    await writeCard(this.folder(ref), files, { source, installedAt: Date.now() })
-    await this.reload()
-    const card = this.cards.find((installed) => installed.ref === ref)
-    if (!card) throw new Error('The card could not be read after it was installed.')
-    return { ok: true, card }
+    if (options.expectedRef !== undefined && ref !== options.expectedRef) {
+      return {
+        ok: false,
+        problems: [
+          {
+            path: CARD_MANIFEST,
+            message: `card.json changed to ${ref}, not the approved ${options.expectedRef}.`,
+          },
+        ],
+      }
+    }
+    return this.serialize(async () => {
+      await this.list()
+      if (options.noReplace) {
+        const existing = this.cards.find((installed) => installed.ref === ref)
+        if (existing) {
+          return {
+            ok: false,
+            conflict: true,
+            problems: [
+              {
+                path: CARD_MANIFEST,
+                message: `Card "${existing.name}" is already installed (id ${existing.ref}).`,
+              },
+            ],
+          }
+        }
+      }
+      await writeCard(this.folder(ref), files, { source, installedAt: Date.now() })
+      await this.reload()
+      const card = this.cards.find((installed) => installed.ref === ref)
+      if (!card) throw new Error('The card could not be read after it was installed.')
+      return { ok: true, card }
+    })
   }
 
   async remove(ref: string): Promise<void> {
-    await this.list()
-    await removeFolder(this.folder(ref))
-    const used = Object.fromEntries(Object.entries(this.state.used).filter(([at]) => at !== ref))
-    await this.writeState({ off: this.state.off.filter((other) => other !== ref), used })
-    await this.reload()
+    await this.serialize(async () => {
+      await this.list()
+      await removeFolder(this.folder(ref))
+      const used = Object.fromEntries(Object.entries(this.state.used).filter(([at]) => at !== ref))
+      await this.writeState({ off: this.state.off.filter((other) => other !== ref), used })
+      await this.reload()
+    })
   }
 
   async setEnabled(ref: string, enabled: boolean): Promise<void> {
-    await this.list()
-    const off = this.state.off.filter((other) => other !== ref)
-    await this.writeState({ ...this.state, off: enabled ? off : [...off, ref] })
-    this.cards = this.cards.map((card) => (card.ref === ref ? { ...card, enabled } : card))
-    this.onChange()
+    await this.serialize(async () => {
+      await this.list()
+      const off = this.state.off.filter((other) => other !== ref)
+      await this.writeState({ ...this.state, off: enabled ? off : [...off, ref] })
+      this.cards = this.cards.map((card) => (card.ref === ref ? { ...card, enabled } : card))
+      this.onChange()
+    })
   }
 
   /** The page of a card, with its files in it, and a note that it was drawn. */

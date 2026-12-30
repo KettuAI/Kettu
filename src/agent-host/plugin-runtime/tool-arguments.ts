@@ -78,7 +78,7 @@ export async function checkArguments(
     case 'switch_extension':
       for (const change of entries(input.changes)) {
         refuseKind(change.kind)
-        refuseItem(deps.kept().skills, change.id)
+        if (change.kind === 'skill') refuseItem(deps.kept().skills, change.id)
       }
       return input
     case 'switch_mcp_servers':

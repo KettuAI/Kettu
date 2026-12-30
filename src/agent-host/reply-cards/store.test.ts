@@ -120,6 +120,37 @@ describe('ReplyCardStore', () => {
     })
   })
 
+  it('rejects overly deep asset paths before writing, enforces expectedRef, and serializes noReplace installs', async () => {
+    const tooDeep = { ...files('deep'), 'assets/a/b/c/d/e/f/dot.png': 'dot' }
+    expect((await store.install(entries(tooDeep), listing('deep'))).ok).toBe(false)
+    expect(await readdir(data)).not.toContain('reply-cards')
+
+    const okDepth = { ...files('okdepth'), 'assets/a/b/c/d/e/dot.png': 'dot' }
+    expect((await store.install(entries(okDepth), listing('okdepth'))).ok).toBe(true)
+
+    const wrongRef = await store.install(
+      entries(files('swapped')),
+      { kind: 'local', path: '/tmp/swapped' },
+      { expectedRef: 'me/original', noReplace: true },
+    )
+    expect(wrongRef.ok).toBe(false)
+
+    const [first, second] = await Promise.all([
+      store.install(
+        entries(files('race')),
+        { kind: 'github', url: 'https://github.com/a/r' },
+        { noReplace: true },
+      ),
+      store.install(
+        entries(files('race')),
+        { kind: 'github', url: 'https://github.com/b/r' },
+        { noReplace: true },
+      ),
+    ])
+    expect(first.ok).toBe(true)
+    expect(second).toMatchObject({ ok: false, conflict: true })
+  })
+
   it('tells agents of the cards that are on, the ones drawn last when there are many', async () => {
     for (let i = 0; i < 12; i++) await store.install(entries(files(`c${i}`)), listing(`c${i}`))
     await store.setEnabled('someone/c3', false)

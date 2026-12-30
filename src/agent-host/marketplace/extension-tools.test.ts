@@ -2208,5 +2208,44 @@ describe('ExtensionTools: reply cards', () => {
       changes: [{ kind: 'card', id: 'kettu-labs/heatmap', enabled: true }],
     })
     await expect(h.tools.undo(restore)).rejects.toBeInstanceOf(ExtensionStaleUndo)
+
+    // Undo also rejects a toggle receipt if the card was removed and reinstalled with a new installedAt.
+    const replacedRestore = h.recorded[2]!.restore
+    await h.tools.undo(replacedRestore) // turns off again cleanly first
+    const reenabled = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: 'kettu-labs/heatmap', enabled: true }],
+    })
+    expect(reenabled.isError).toBeUndefined()
+    const freshRestore = h.recorded[3]!.restore
+    h.getCards()[0]!.installedAt = 9_999
+    await expect(h.tools.undo(freshRestore)).rejects.toBeInstanceOf(ExtensionStaleUndo)
+  })
+
+  it('refreshes card state right before toggling in a batch so mid-batch user changes produce no restore', async () => {
+    const p1 = makeInstalledPlugin({ id: 'p111111111111', enabled: true })
+    const h = createHarness({
+      directAccess: true,
+      plugins: [p1],
+      cards: [makeInstalledCard({ enabled: true })],
+    })
+    const deps = (h.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    const realSetPluginEnabled = deps.setPluginEnabled
+    deps.setPluginEnabled = async (id, enabled) => {
+      const result = await realSetPluginEnabled(id, enabled)
+      // Simulate user disabling the card while the earlier plugin switch was awaiting.
+      await deps.setCardEnabled('kettu-labs/heatmap', false)
+      return result
+    }
+
+    const res = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [
+        { kind: 'plugin', id: p1.id, enabled: false },
+        { kind: 'card', id: 'kettu-labs/heatmap', enabled: false },
+      ],
+    })
+    expect(res.isError).toBeUndefined()
+    expect(h.recorded[0]!.restore).toEqual([
+      { kind: 'plugin_enabled', pluginId: p1.id, from: true, to: false },
+    ])
   })
 })

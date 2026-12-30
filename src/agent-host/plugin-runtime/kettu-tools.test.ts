@@ -327,7 +327,11 @@ describe('what a tool may not be used for', () => {
     await call(all, 'switch_extension', {
       changes: [{ kind: 'card', id: 'kettu-labs/heatmap', enabled: false }],
     })
-    expect(runs).toHaveLength(2)
+    // A bare card id matching a plugin-owned skill name must not trip the skill ownership check.
+    await call(all, 'switch_extension', {
+      changes: [{ kind: 'card', id: 'own', enabled: false }],
+    })
+    expect(runs).toHaveLength(3)
   })
 
   it('is answering for the user: a setting that keeps them safe', async () => {
