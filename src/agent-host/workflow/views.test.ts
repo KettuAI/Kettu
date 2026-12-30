@@ -342,4 +342,93 @@ describe('summaryOf workflow edges and step metadata', () => {
     expect(canPinStep(mixed, 'front')).toBe(true)
     expect(canPinStep(mixed, 'back')).toBe(false)
   })
+
+  it('preserves rounds, startedAt, endedAt, and sessionId on stopped steps after cancellation (#13818)', () => {
+    const workflow: Workflow = {
+      format: WORKFLOW_FORMAT,
+      name: 'Stopped Summary',
+      description: '',
+      locales: {},
+      sendBackLimit: 3,
+      steps: [
+        {
+          id: 'front',
+          name: 'Frontend',
+          prompt: '',
+          by: 'agent',
+          handIn: 'note',
+          youReview: false,
+          outcomes: [{ name: 'Done', to: ['back'], end: null, limit: null }],
+          hint: null,
+          reviewOf: [],
+          tools: { mcp: [], skills: [] },
+        },
+        {
+          id: 'back',
+          name: 'Backend',
+          prompt: '',
+          by: 'agent',
+          handIn: 'note',
+          youReview: false,
+          outcomes: [{ name: 'Done', to: [], end: 'done', limit: null }],
+          hint: null,
+          reviewOf: [],
+          tools: { mcp: [], skills: [] },
+        },
+      ],
+    }
+    const cancelled = makeTask(workflow, {
+      status: 'cancelled',
+      endedAt: 5_000,
+      rounds: [
+        {
+          id: 'r1',
+          stepId: 'front',
+          n: 1,
+          state: 'stopped',
+          by: { agentId: 'claude-code', model: null, effort: null },
+          pickedBy: { kind: 'first' },
+          reason: null,
+          sessionId: 's-front',
+          lane: 'main',
+          queuedAt: 1_000,
+          startedAt: 2_000,
+          endedAt: 5_000,
+          outcome: null,
+          note: null,
+          document: null,
+          sentBack: null,
+          retryNote: null,
+          stuck: null,
+          asking: false,
+          merge: null,
+          reminded: false,
+          turned: true,
+          picks: null,
+          reviewShared: false,
+        },
+      ],
+    })
+    const summary = summaryOf(cancelled)
+    // Protocol StepState stays 'not_reached' for stopped rounds, while round metadata stays intact
+    // so desktop and mobile clients can distinguish a stopped step from an unstarted one.
+    expect(summary.steps[0]).toMatchObject({
+      id: 'front',
+      state: 'not_reached',
+      rounds: 1,
+      startedAt: 2_000,
+      endedAt: 5_000,
+      sessionId: 's-front',
+      agentId: 'claude-code',
+      roundSessions: [{ roundId: 'r1', n: 1, sessionId: 's-front', agentId: 'claude-code' }],
+    })
+    expect(summary.steps[1]).toMatchObject({
+      id: 'back',
+      state: 'not_reached',
+      rounds: 0,
+      startedAt: null,
+      endedAt: null,
+      sessionId: null,
+    })
+  })
 })
