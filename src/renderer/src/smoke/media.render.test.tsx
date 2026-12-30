@@ -135,7 +135,12 @@ describe('Pictures in the viewer', () => {
     expect(new Set(initial).size).toBe(2)
     rerender(galleries({ ...image }))
     expect(keys()).toEqual(initial)
-    const changed = { src: 'data:image/jpeg;base64,AQI=', alt: 'Updated caption' }
+    const translated = { ...image, alt: 'Translated caption' }
+    rerender(galleries(translated))
+    expect(screen.getByAltText(translated.alt).getAttribute('src')).toBe(image.src)
+    expect(screen.getAllByAltText(image.alt)).toHaveLength(1)
+    expect(keys()).toEqual(initial)
+    const changed = { ...translated, src: 'data:image/jpeg;base64,AQI=' }
     rerender(galleries(changed))
     expect(screen.getByAltText(changed.alt).getAttribute('src')).toBe(changed.src)
     expect(keys()).toEqual(initial)
@@ -186,6 +191,10 @@ describe('Pictures in the viewer', () => {
         ).toEqual([src]),
       )
     }
+    await expectImage(2, png.src)
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await expectImage(3, webp.src)
+    fireEvent.click(screen.getByRole('button', { name: 'Previous' }))
     await expectImage(2, png.src)
     for (const [key, position, image] of [
       ['ArrowRight', 3, webp],
