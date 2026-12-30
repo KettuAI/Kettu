@@ -225,6 +225,16 @@ describe("a Bot's chat rows", () => {
     expect(mainRow?.hasAttribute('data-open-work')).toBe(true)
     expect(row('second')?.hasAttribute('data-open-work')).toBe(false)
 
+    const setSource = (source: BotRequest['source']) =>
+      act(() =>
+        useBotsStore.setState((s) => ({
+          requestsById: { 'req-running': { ...s.requestsById['req-running']!, source } },
+        })),
+      )
+    setSource({ kind: 'routine' })
+    expect(row('Main chat')?.hasAttribute('data-open-work')).toBe(false)
+    setSource({ kind: 'main', sessionId: 'bot-main', hostId: null })
+
     // An escalated approval still surfaces the waiting dot on the owning chat row.
     act(() =>
       useBotsStore.setState((s) => ({

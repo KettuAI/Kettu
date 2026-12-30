@@ -30,7 +30,6 @@ import {
   botChats,
   botDefaultChat,
   botRequestChatSession,
-  botRequestSourceChat,
   isBotDefaultChat,
   isBotPrivate,
   type BotChannelView,
@@ -1491,9 +1490,15 @@ function BotSubChats({
     return waiting
   }, [bot, openChats, requests])
 
-  const openWorkChatIds = useMemo(
-    () => new Set(allWork.map(({ request }) => request && botRequestSourceChat(bot, request)?.id)),
-    [allWork, bot],
+  // Only the chat that sent the work: a routine's work reports to the main chat but is not from it.
+  const openWorkSenders = useMemo(
+    () =>
+      new Set(
+        allWork.flatMap(({ request }) =>
+          request?.source.kind === 'main' ? (request.source.sessionId ?? []) : [],
+        ),
+      ),
+    [allWork],
   )
 
   const renderChat = (
@@ -1540,7 +1545,7 @@ function BotSubChats({
         isWaiting={isWaiting}
         isWorking={isPending}
         isUnread={!selected && unreadChatIds.has(chat.id)}
-        hasOpenWork={openWorkChatIds.has(chat.id)}
+        hasOpenWork={chat.sessionId !== null && openWorkSenders.has(chat.sessionId)}
         at={at}
         channelView={channelView}
         onRename={setRenameTarget}
