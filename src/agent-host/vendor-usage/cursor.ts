@@ -9,7 +9,7 @@ import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import { isCodexLimitRejectionError } from '../codex/account'
 import { stripAnsi } from '../exit-reason'
 import { t } from '../i18n'
-import { number, object, percentLimit, time, type VendorUsage } from './common'
+import { amountLimit, number, object, percentLimit, time, type VendorUsage } from './common'
 import {
   askVendor,
   parseSignIn,
@@ -21,6 +21,7 @@ import {
 
 const VENDOR = 'Cursor'
 const ORIGIN = 'https://api2.cursor.sh'
+const WEBSITE = 'https://cursor.com'
 export const CURSOR_ORIGINS = [ORIGIN] as const
 
 /** The keychain item the CLI keeps its access token in: `<app>-access-token` for `<app>-user`. */
@@ -237,6 +238,48 @@ function dashboard(method: string, token: string, place: SignInPlace): Promise<u
   )
 }
 
+/** Enterprise can return only the billing cycle. The web dashboard has the member's allowance. */
+async function enterpriseUsage(token: string, place: SignInPlace, cycleEnd: unknown) {
+  const payload = /^[\w-]+\.([\w-]+)\.[\w-]+$/.exec(token)?.[1]
+  if (!payload) return null
+  const subject = object(parseSignIn(Buffer.from(payload, 'base64url').toString()))?.sub
+  const user = typeof subject === 'string' && subject.slice(subject.lastIndexOf('|') + 1)
+  if (!user || !/^[\w.-]+$/.test(user)) return null
+
+  const cookie = 'WorkosCursorSessionToken=' + encodeURIComponent(`${user}::${token}`)
+  const summary = await askVendor(
+    {
+      vendor: VENDOR,
+      origins: [WEBSITE],
+      url: `${WEBSITE}/api/usage-summary`,
+      headers: { origin: WEBSITE, cookie },
+    },
+    place,
+  )
+  const data = object(summary)
+  const tier = data?.membershipType
+  if (!data || typeof tier !== 'string' || tier.toLowerCase() !== 'enterprise') return null
+  const overall = object(object(data.individualUsage)?.overall)
+  if (overall?.enabled !== true) return null
+  const cents = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null)
+  const used = cents(overall.used)
+  const cap = cents(overall.limit)
+  if (used === null || !cap) return null
+  const end = time(data.billingCycleEnd) ?? time(cycleEnd)
+  const limit = amountLimit('monthly', 'Monthly', used / 100, cap / 100, 'USD', place.now, end)
+
+  // Only an explicit null limit means unlimited on-demand spending.
+  const extra = object(object(data.teamUsage)?.onDemand)
+  let extraUsageLeft: number | undefined
+  if (extra?.enabled === true) {
+    const budget = cents(extra.limit)
+    const spent = cents(extra.used)
+    if (extra.limit === null) extraUsageLeft = Infinity
+    else if (budget && spent !== null && spent < budget) extraUsageLeft = budget - spent
+  }
+  return { tier: 'Enterprise', limits: [limit], balances: [], extraUsageLeft }
+}
+
 /** A percent proto3 JSON leaves out when it is zero. */
 function percent(value: unknown): number | null {
   return value === undefined ? 0 : number(value)
@@ -356,6 +399,10 @@ export async function readCursorUsage(place: CursorPlace): Promise<VendorUsage> 
       dashboard('GetCurrentPeriodUsage', access, place),
       dashboard('GetPlanInfo', access, place),
     ])
+    const period = object(usage)
+    if (period && period.planUsage == null) {
+      return enterpriseUsage(access, place, period.billingCycleEnd)
+    }
     return parseCursorUsage(usage, plan, place.now)
   }
   let usage: VendorUsage | null
