@@ -15,7 +15,8 @@ import { RemoveProjectDialog } from '@renderer/features/sidebar/remove-project'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
-import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { hostAt } from '@renderer/lib/host'
+import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { hostScope, HostScopeContext, LOCAL_SCOPE, useHostScope } from '@renderer/stores/host-scope'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { compactDisplayPath, isProjectRepository } from '@renderer/stores/project-repos'
@@ -123,9 +124,23 @@ function Pages({
   onRemove: () => void
 }) {
   const { t } = useTranslation('sidebar')
+  const hostId = hostOfPath(project.path)
+  const [home, setHome] = useState<string>()
+  useEffect(() => {
+    let live = true
+    void hostAt(hostId, 'fs.roots', undefined)
+      .then(({ home }) => {
+        if (live && home) setHome(onHost(hostId, home))
+      })
+      .catch(() => {}) // Keep the absolute path when the host is unavailable.
+    return () => {
+      live = false
+    }
+  }, [hostId])
+  const displayPath = compactDisplayPath(project.path, home)
   const hasWorktrees = useProjectWorktreeSettings(project) && !project.missing
   // A paired device changes these only while the host lets it use the terminal.
-  const worktreesAllowed = useTerminalAllowed(project.path) || hostOfPath(project.path) === null
+  const worktreesAllowed = useTerminalAllowed(project.path) || hostId === null
   // The catalog has the marks of the servers, and what is known of the skills.
   const { useMarketplaceStore } = useHostScope()
   useEffect(() => useMarketplaceStore.getState().visit(), [useMarketplaceStore])
@@ -164,7 +179,7 @@ function Pages({
           <ProjectMark icon={project.icon} repo={isProjectRepository(project)} size={26} />
           <div>
             <b title={project.name}>{project.name}</b>
-            <span title={hostPath(project.path)}>{compactDisplayPath(project.path)}</span>
+            <span title={hostPath(project.path)}>{displayPath}</span>
           </div>
         </div>
         <div
@@ -198,6 +213,7 @@ function Pages({
       </nav>
       {current === 'general' && (
         <GeneralPage
+          displayPath={displayPath}
           project={project}
           worktrees={hasWorktrees ? worktrees : null}
           worktreesAllowed={worktreesAllowed}

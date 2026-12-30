@@ -15,19 +15,21 @@ import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { changeProjectFolder } from '@renderer/stores/project-folder'
-import { compactDisplayPath, isProjectRepository } from '@renderer/stores/project-repos'
+import { isProjectRepository } from '@renderer/stores/project-repos'
 import { ErrorLine, Page, Setting } from './parts'
 import { changeProjectIcon, renameProject } from './project-changes'
 import { useTextSetting } from './use-text-setting'
 import type { WorktreeSettingsState } from './use-worktree-settings'
 
 export function GeneralPage({
+  displayPath,
   project,
   worktrees,
   worktreesAllowed,
   onRemove,
 }: {
   project: Project
+  displayPath: string
   /** Null for a project without worktrees, whose sessions always start in its folder. */
   worktrees: WorktreeSettingsState | null
   worktreesAllowed: boolean
@@ -102,7 +104,7 @@ export function GeneralPage({
             data-missing={project.missing ? '' : undefined}
             title={folder}
           >
-            {project.missing ? t('projectSettings.missing') : compactDisplayPath(project.path)}
+            {project.missing ? t('projectSettings.missing') : displayPath}
           </span>
           <Button
             type="button"

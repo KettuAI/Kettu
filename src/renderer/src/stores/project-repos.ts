@@ -49,14 +49,21 @@ export function repoPathBasename(value: string): string {
   return slash >= 0 ? trimmed.slice(slash + 1) : trimmed
 }
 
-/** Formats an external absolute path compactly, collapsing standard user home prefixes to `~`. */
-export function compactDisplayPath(value: string): string {
+/** Only shorten paths under a known home on the same host. */
+export function compactDisplayPath(value: string, home?: string): string {
   const raw = hostPath(value)
-  const unixHome = /^\/(?:Users|home)\/[^/]+(\/.*)?$/.exec(raw)
-  if (unixHome) return `~${unixHome[1] ?? ''}`
-  const winHome = /^[A-Za-z]:\\Users\\[^\\]+(\\.*)?$/i.exec(raw)
-  if (winHome) return `~${(winHome[1] ?? '').replace(/\\/g, '/')}`
-  return raw
+  if (!home || hostOfPath(value) !== hostOfPath(home)) return raw
+  const root = hostPath(home)
+  const windows = /^(?:[A-Za-z]:[\\/]|\\\\|\/\/)/.test(root)
+  if (!windows && !root.startsWith('/')) return raw
+  const path = windows ? raw.replace(/\\/g, '/') : raw
+  if (path.split('/').includes('..')) return raw
+  const prefix = (windows ? root.replace(/\\/g, '/') : root).replace(/\/+$/, '')
+  const target = path.replace(/\/+$/, '')
+  const key = windows ? target.toLowerCase() : target
+  const base = windows ? prefix.toLowerCase() : prefix
+  if (key === base) return '~'
+  return key.startsWith(base + '/') ? '~' + target.slice(prefix.length) : raw
 }
 
 export type RepoLocationKind = 'root' | 'relative' | 'external'
