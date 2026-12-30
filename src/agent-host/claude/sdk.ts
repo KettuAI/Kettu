@@ -237,6 +237,8 @@ export interface QueryOptions {
   spawnClaudeCodeProcess: (options: SpawnOptions) => ChildProcess
   abortController?: AbortController
   includePartialMessages?: boolean
+  /** Sends the `hook_*` messages of every hook, not just those of SessionStart and Setup. */
+  includeHookEvents?: boolean
   forwardSubagentText?: boolean
   perTaskStopAffordance?: boolean
   /** The level the session starts at, until its flag settings name another. */
