@@ -1130,6 +1130,39 @@ describe('MemoryService store', () => {
 })
 
 describe('MemoryService undo', () => {
+  it.each([
+    ['secret', `sk-ant-api03-${'aB3'.repeat(10)}`],
+    ['secret', `---\n# sk-ant-api03-${'aB3'.repeat(10)}\n---\nClean.`],
+    ['secret', `---\nextra: sk-ant-api03-${'aB3'.repeat(10)}\n---\nClean.`],
+    ['invalid', 'x'.repeat(MEMORY_BODY_CHARS + 1)],
+    ['invalid', `---\ntitle: ${'x'.repeat(81)}\n---\nClean.`],
+    ['invalid', `---\ndescription: ${'x'.repeat(201)}\n---\nClean.`],
+  ])('rejects unsafe hand-edited undo content (%s, %#)', async (expected, edited) => {
+    const memory = service()
+    const { entry } = await memory.save(scopeOf(), null, draft('Notes'), BY)
+    const file = path.join(root, 'projects', projectDirName(project), `${entry.id}.md`)
+    for (const operation of ['update', 'delete']) {
+      await writeFile(file, edited)
+      const { undo } =
+        operation === 'update'
+          ? await memory.save(scopeOf(), entry.id, draft('Notes'), BY)
+          : await memory.remove(scopeOf(), entry.id, BY)
+      const after = await readFile(file, 'utf8').catch(() => null)
+      const indexFile = path.join(path.dirname(file), 'MEMORY.md')
+      const index = await readFile(indexFile, 'utf8')
+      const undoFile = path.join(root, 'undo', `${undo}.json`)
+      const record = await readFile(undoFile, 'utf8')
+      let changes = 0
+      const unsubscribe = memory.onChange(() => changes++)
+      expect(await code(memory.undo(undo))).toBe(expected)
+      expect(await readFile(file, 'utf8').catch(() => null)).toBe(after)
+      expect(await readFile(indexFile, 'utf8')).toBe(index)
+      expect(await readFile(undoFile, 'utf8')).toBe(record)
+      expect(changes).toBe(0)
+      unsubscribe()
+    }
+  })
+
   it('undoes a new entry, then reports the record gone', async () => {
     const memory = service()
     const { undo } = await memory.save(scopeOf(), null, draft('Ports'), BY)
