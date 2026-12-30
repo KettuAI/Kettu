@@ -18,11 +18,12 @@ import { browserAnnotationKey } from '@shared/browser'
 import type { Project } from '@shared/agent-host'
 import { resolveBotHomeHost } from '@shared/new-session-targets'
 import type { ToastId } from '@renderer/components/affect/toaster'
-import { dismissToast } from '@renderer/components/ui/toast'
+import { dismissToast, toast } from '@renderer/components/ui/toast'
 import { newSessionPane, type PaneView } from '@renderer/features/split/layout'
 import { newSessionFolder, newSessionProject } from '@renderer/features/split/new-session-project'
 import { attachmentHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { i18n } from '@renderer/lib/i18n'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import {
   setDraftAttachments,
@@ -723,12 +724,18 @@ export function followFirstProject(): () => void {
     const from = targetFromNewSessionView(view, projectPath, previous.projects)
     if (from?.draftKey !== NEW_SESSION_DRAFT) return
     const to = targetFromNewSessionView(view, projectPath, state.projects)
-    if (!to) return
-    transferNewSessionDraft({
+    if (!to || to.draftKey === from.draftKey) return
+    flushDraft(from.draftKey)
+    const moved = transferNewSessionDraft({
       fromDraftKey: from.draftKey,
       fromHostId: from.hostId,
       toDraftKey: to.draftKey,
       toHostId: to.hostId,
     })
+    // The first project may be on a paired computer, where files of this one cannot go.
+    const count = moved.skippedOtherHostCount
+    if (count === 0) return
+    const left = moved.keptInOriginForOtherHost ? 'crossHostKeptInOrigin' : 'crossHostSkipped'
+    toast(i18n.t(`composer:stash.${left}`, { count }), undefined, { tone: 'warning' })
   })
 }

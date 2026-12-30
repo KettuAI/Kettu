@@ -1807,7 +1807,7 @@ function DraftComposer({
   const switchTarget = (change: NewSessionTargetChange, applyTarget: () => void) => {
     const nextTarget = predictNextNewSessionTarget(change)
     // As it is now: the menu that calls this may have opened the first project since it was drawn,
-    // and the draft has moved there.
+    // and the draft has moved there. The editor's text is only that of the draft it was drawn with.
     const target = currentActiveNewSessionTarget()
     let result: TransferNewSessionDraftResult | null = null
     if (nextTarget && target && nextTarget.draftKey !== target.draftKey) {
@@ -1817,7 +1817,8 @@ function DraftComposer({
         toDraftKey: nextTarget.draftKey,
         toHostId: nextTarget.hostId,
         toBotId: change.botId ?? null,
-        liveText: editor.current?.text() ?? box.source.text,
+        liveText:
+          target.draftKey === draftKey ? (editor.current?.text() ?? box.source.text) : undefined,
         displaced: displacedRef.current,
       })
       displacedRef.current = result.displaced
