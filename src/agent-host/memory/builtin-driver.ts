@@ -486,18 +486,26 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       const dated = at !== undefined && Math.abs(at) <= 8.64e15
       const dates = dated ? { createdAt: at, updatedAt: at } : undefined
       const { entry, text } = await this.createEntryFile(layer, draft, source, taken, dates)
-      try {
-        await this.writeIndex(layer, [...entries, entry])
-      } catch (error) {
-        // The save is reported as failed, so the entry must not stay listed.
-        const file = path.join(layer.dir, `${entry.id}.md`)
-        await this.unlinkEntry(file).catch((left: unknown) => {
-          this.deps.log('warn', `Could not remove ${file}: ${(left as Error).message}`)
-        })
-        throw error
-      }
+      await this.indexNewEntry(layer, entries, entry)
       return { entry, existing: false, before: null, after: text }
     })
+  }
+
+  private async indexNewEntry(
+    layer: BuiltinLayer,
+    entries: readonly MemoryEntry[],
+    entry: MemoryEntry,
+  ): Promise<void> {
+    try {
+      await this.writeIndex(layer, [...entries, entry])
+    } catch (error) {
+      // readLayer lists files directly, so a retry would duplicate even an unindexed entry.
+      const file = path.join(layer.dir, `${entry.id}.md`)
+      await this.unlinkEntry(file).catch((left: unknown) => {
+        this.deps.log('warn', `Could not remove ${file}: ${(left as Error).message}`)
+      })
+      throw error
+    }
   }
 
   private unlinkEntry(file: string): Promise<void> {
@@ -570,7 +578,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
         createdAt: timestamps?.createdAt,
         updatedAt: timestamps?.updatedAt,
       })
-      await this.writeIndex(layer, [...entries, entry])
+      await this.indexNewEntry(layer, entries, entry)
       return entry
     })
   }

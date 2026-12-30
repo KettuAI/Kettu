@@ -329,6 +329,26 @@ describe('MemoryService store', () => {
     expect(index).toContain('(tabs-2.md)')
   })
 
+  it('removes only the new copy if a move cannot write the global index', async () => {
+    const memory = service()
+    const { entry: existing } = await memory.save(GLOBAL, null, draft('Tabs'), USER)
+    const { entry } = await memory.save(scopeOf(), null, draft('Tabs', 'Project copy.'), BY)
+    const index = path.join(root, 'global', 'MEMORY.md')
+    await rm(index)
+    await mkdir(index)
+
+    await expect(memory.moveToGlobal(project, entry.id)).rejects.toHaveProperty('syscall', 'rename')
+    expect(await memory.list(scopeOf())).toEqual([entry])
+    expect(await memory.list(GLOBAL)).toEqual([existing])
+
+    await rm(index, { recursive: true })
+    const moved = await memory.moveToGlobal(project, entry.id)
+    expect(moved).toEqual({ ...entry, id: 'tabs-2' })
+    expect(await memory.list(scopeOf())).toEqual([])
+    expect((await memory.list(GLOBAL)).map((item) => item.id).sort()).toEqual(['tabs', 'tabs-2'])
+    expect(await readFile(index, 'utf8')).toContain('(tabs-2.md)')
+  })
+
   it('allows body/description edits and undo on duplicate-titled entries while rejecting new title conflicts (#7563)', async () => {
     const memory = service()
     await memory.save(GLOBAL, null, draft('Ideas', 'Global ideas.'), USER)
