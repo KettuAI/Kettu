@@ -4345,12 +4345,11 @@ export class ClaudeConnection implements AgentConnection {
       }
       return { behavior: 'allow', updatedInput: input, toolUseID: permission.toolUseID }
     }
-    const userOnly =
-      permission.autoModeUnchecked || this.isOutsideStepAllowedPaths(session, toolName, input)
-    const mcpAutoAllow = this.isAutoAllowedMcpTool(session, toolName, input)
+    const blockedByStepPaths = this.isOutsideStepAllowedPaths(session, toolName, input)
+    const userOnly = blockedByStepPaths || permission.autoModeUnchecked
     if (
       !userOnly &&
-      (mcpAutoAllow ||
+      (this.isAutoAllowedMcpTool(session, toolName, input) ||
         (session.choices.mode === 'bypassPermissions' &&
           toolName !== 'AskUserQuestion' &&
           toolName !== 'ExitPlanMode'))

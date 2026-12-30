@@ -5929,7 +5929,6 @@ describe('permissions', () => {
     s.connection.register(sessionId, target)
     s.connection.register('child', child)
     Reflect.get(s.connection, 'children').set('child', sessionId)
-    // As after a step's path check, which a plugin may have answered.
     Reflect.get(s.connection, 'sessions').get(sessionId).stepApprovedTools.add('t1')
     const suggestions = [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' } as const]
     const unchecked = { signal: new AbortController().signal, autoModeUnchecked: true, suggestions }
