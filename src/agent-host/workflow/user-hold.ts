@@ -11,9 +11,11 @@ import {
 import { questionIn, takeAnswer } from './ask-user'
 import type { RoundRecord, TaskRecord } from './model'
 import {
+  carryOnPrompt,
   continueHeldPrompt,
   holdsWholeReport,
   parseRemoteStepReport,
+  structuredCarryOnPrompt,
   structuredContinueHeldPrompt,
 } from './prompts'
 import { isInteractiveStep, isPathsStuck, isReportStuck } from './round-state'
@@ -35,6 +37,21 @@ export function continueHeldMessage(
     round.hostId || round.structuredReport
       ? structuredContinueHeldPrompt(interactive)
       : continueHeldPrompt(round.state === 'picking', interactive)
+  return [note, body].filter(Boolean).join('\n\n')
+}
+
+/** Builds the continuation message sent when `tasks.retry` resumes a user-held or limit-held round. */
+export function resumableRetryMessage(
+  task: TaskRecord,
+  round: RoundRecord,
+  wasUserHeld: boolean,
+  note: string | null,
+): string {
+  if (wasUserHeld) return continueHeldMessage(task, round, note)
+  const interactive = round.state === 'working' && isInteractiveStep(task, round.stepId)
+  const body = round.structuredReport
+    ? structuredCarryOnPrompt(interactive)
+    : carryOnPrompt(round.state === 'picking', interactive)
   return [note, body].filter(Boolean).join('\n\n')
 }
 
@@ -172,7 +189,7 @@ export function settleUserTurnEnd(
     }
   }
   if (interactiveWorking) {
-    if (round.heldByUser === 'stopped' && isStopIntent(userText)) {
+    if (isStopIntent(userText)) {
       host.holdByUser(round, 'stopped')
     } else {
       host.pausedByQuestion.delete(round.id)
@@ -219,6 +236,30 @@ export function settleOwnTurnEnd(
     host.resumedFromStuck.delete(round.id)
     return
   }
+  const structured = round.structuredReport === true || turn.structuredReport === true
+  if (round.heldByUser !== undefined && !joined) {
+    host.pausedByQuestion.delete(round.id)
+    host.resumedFromStuck.delete(round.id)
+    if (turn.cancelledByUser) {
+      round.asking = false
+      host.holdByUser(round, 'stopped')
+      host.save(task)
+      host.pump()
+      return
+    }
+    if (
+      structured &&
+      round.state === 'working' &&
+      !turn.cancelled &&
+      !turn.error &&
+      !turn.mcpDisconnected &&
+      parseRemoteStepReport(turn.output ?? '').ok
+    ) {
+      round.structuredReport = true
+      host.settleLocalStructuredTurn(task.id, round.id, sessionId, turn.output ?? '')
+    }
+    return
+  }
   if (turn.cancelled) {
     if (turn.cancelledByUser) {
       round.asking = false
@@ -233,7 +274,6 @@ export function settleOwnTurnEnd(
     return
   }
   const interactiveWorking = round.state === 'working' && isInteractiveStep(task, round.stepId)
-  const structured = round.structuredReport === true || turn.structuredReport === true
   if (turn.mcpDisconnected && !structured) {
     host.stickMcpDisconnected(task, round, turn.error)
     return
@@ -260,7 +300,7 @@ export function settleOwnTurnEnd(
     const parsed = parseRemoteStepReport(turn.output ?? '')
     if (joined && questionIn(turn.output) === null && !parsed.ok) {
       if (interactiveWorking) {
-        if (round.heldByUser === 'stopped' && isStopIntent(joinedText)) {
+        if (isStopIntent(joinedText)) {
           host.holdByUser(round, 'stopped')
         } else {
           delete round.heldByUser
@@ -289,7 +329,7 @@ export function settleOwnTurnEnd(
     host.maybeGenerateStepTitle(task, round, turn.output)
   }
   if (interactiveWorking) {
-    if (round.heldByUser === 'stopped' && joined && isStopIntent(joinedText)) {
+    if (joined && isStopIntent(joinedText)) {
       host.holdByUser(round, 'stopped')
     } else {
       delete round.heldByUser
@@ -332,6 +372,8 @@ export function evaluateRemoteInspectHold(
 ): 'held' | 'stuck' | 'continue' {
   const { round, inspect, parsedOk, documentError, question, remoteInteractive } = input
   const summary = inspect.summary
+  const alreadyHeld = round.heldByUser !== undefined
+  const newUserTurn = hasNewRemoteUserTurn(round, summary)
   if (summary.lastTurn?.reason === 'cancelled') {
     if (summary.lastTurn.cancelledByUser === true) {
       round.asking = false
@@ -339,6 +381,7 @@ export function evaluateRemoteInspectHold(
       recordRemoteUserTurnHandled(round, summary)
       return 'held'
     }
+    if (alreadyHeld && !newUserTurn) return 'held'
     host.stick(round, 'no_report', null)
     return 'stuck'
   }
@@ -346,6 +389,7 @@ export function evaluateRemoteInspectHold(
     !holdsWholeReport(inspect.lastReply, remoteInteractive) &&
     (summary.status === 'failed' || summary.lastTurn?.reason === 'failed')
   ) {
+    if (alreadyHeld && !newUserTurn) return 'held'
     const detail = summary.lastTurn?.error ?? 'Remote step failed'
     host.stick(round, 'no_report', detail)
     return 'stuck'
@@ -360,10 +404,10 @@ export function evaluateRemoteInspectHold(
     }
     return 'continue'
   }
-  if (!question && (!parsedOk || documentError !== null) && hasNewRemoteUserTurn(round, summary)) {
+  if (!question && (!parsedOk || documentError !== null) && newUserTurn) {
     recordRemoteUserTurnHandled(round, summary)
     if (remoteInteractive) {
-      if (round.heldByUser === 'stopped' && isStopIntent(inspect.lastUserText)) {
+      if (isStopIntent(inspect.lastUserText)) {
         host.holdByUser(round, 'stopped')
       } else {
         delete round.heldByUser
@@ -375,7 +419,7 @@ export function evaluateRemoteInspectHold(
     host.holdByUser(round, heldByUserForText(inspect.lastUserText))
     return 'held'
   }
-  if (!question && (!parsedOk || documentError !== null) && round.heldByUser !== undefined) {
+  if ((!parsedOk || documentError !== null) && alreadyHeld && !newUserTurn) {
     return 'held'
   }
   return 'continue'

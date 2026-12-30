@@ -15259,7 +15259,7 @@ describe('workflow user-held steps (#14446)', () => {
     })
     h.engine.close()
 
-    // 3. Interactive step keeps awaitingUser normally, but pressing Stop holds as stopped.
+    // 3. Interactive step keeps awaitingUser normally, and holds as stopped on Stop or stop text.
     const INTERACTIVE_SIMPLE = `format: 1
 name: Interactive Stop
 steps:
@@ -15282,6 +15282,51 @@ steps:
     })
     expect(hi.engine.get(iTask.id).rounds[0]!.heldByUser).toBeUndefined()
 
+    // Saying a normal message in an interactive step keeps awaitingUser (not heldByUser).
+    hi.engine.turnStarted(iSid, { byUser: true, text: '把第二段改短一点' })
+    hi.engine.turnEnded(iSid, { byUser: true, userText: '把第二段改短一点' })
+    await hi.settle()
+    expect(hi.engine.get(iTask.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      awaitingUser: true,
+    })
+    expect(hi.engine.get(iTask.id).rounds[0]!.heldByUser).toBeUndefined()
+
+    // Saying stop on the first try holds as stopped immediately (just like pressing Stop).
+    hi.engine.turnStarted(iSid, { byUser: true, text: '太复杂了，停止' })
+    hi.engine.turnEnded(iSid, { byUser: true, userText: '太复杂了，停止' })
+    await hi.settle()
+    expect(hi.engine.get(iTask.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+    expect(hi.engine.get(iTask.id).rounds[0]!.awaitingUser).toBeUndefined()
+
+    // Speaking normally again returns to interactive awaitingUser; steering stop holds stopped.
+    hi.engine.turnStarted(iSid, { byUser: true, text: '换个思路讨论' })
+    hi.engine.turnEnded(iSid, { byUser: true, userText: '换个思路讨论' })
+    await hi.settle()
+    expect(hi.engine.get(iTask.id).rounds[0]).toMatchObject({
+      state: 'working',
+      awaitingUser: true,
+    })
+    expect(hi.engine.get(iTask.id).rounds[0]!.heldByUser).toBeUndefined()
+
+    hi.engine.userJoined(iSid, '停止')
+    hi.engine.turnEnded(iSid, { byUser: false, userText: '停止' })
+    await hi.settle()
+    expect(hi.engine.get(iTask.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+    expect(hi.engine.get(iTask.id).rounds[0]!.awaitingUser).toBeUndefined()
+
+    // Pressing Stop in an interactive step also holds as stopped.
+    await hi.engine.retry(iTask.id, 'chat', null)
+    await hi.settle()
     hi.engine.turnStarted(iSid, { byUser: true, text: 'Working on it' })
     hi.engine.turnEnded(iSid, { byUser: true, cancelled: true, cancelledByUser: true })
     await hi.settle()
@@ -15607,5 +15652,451 @@ steps:
       heldByUser: 'stopped',
     })
     h2.engine.close()
+  })
+
+  it('keeps an already-held local round quiet on non-user turns (normal end, error, system cancel, limit)', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const sid = h.sessionOf(task.id, 'split')
+
+    // User stops the step -> heldByUser: 'stopped'.
+    h.engine.turnEnded(sid, { byUser: false, cancelled: true, cancelledByUser: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+    const sentBefore = h.sent.length
+
+    // 1. Background command / inter-session turn wakes the agent and finishes normally without reporting.
+    h.engine.turnStarted(sid, { byUser: false })
+    h.engine.turnEnded(sid, { byUser: false })
+    await h.settle()
+    expect(h.sent).toHaveLength(sentBefore)
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // 2. Another non-user turn ends with an error -> stays held, not stuck.
+    h.engine.turnStarted(sid, { byUser: false })
+    h.engine.turnEnded(sid, { byUser: false, error: 'Background command failed' })
+    await h.settle()
+    expect(h.sent).toHaveLength(sentBefore)
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // 3. Another non-user turn ends with a system cancel -> stays held, not stuck.
+    h.engine.turnStarted(sid, { byUser: false })
+    h.engine.turnEnded(sid, { byUser: false, cancelled: true })
+    await h.settle()
+    expect(h.sent).toHaveLength(sentBefore)
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // 4. Plan limit on a background turn also preserves heldByUser without replacing it with limited.
+    const resetsAt = Date.now() + 60_000
+    h.engine.turnEnded(sid, {
+      byUser: false,
+      limit: { continuesAt: resetsAt, limitResetsAt: resetsAt },
+    })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+    expect(h.engine.get(task.id).needs).toEqual([])
+
+    // 5. Same preservation when held as 'talking' in picking state.
+    await h.engine.report(sid, done)
+    h.engine.turnEnded(sid, { byUser: true, userText: '等我看看' })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'picking',
+      stuck: null,
+      heldByUser: 'talking',
+    })
+    const sentBeforePickBg = h.sent.length
+    h.engine.turnStarted(sid, { byUser: false })
+    h.engine.turnEnded(sid, { byUser: false })
+    h.engine.turnStarted(sid, { byUser: false })
+    h.engine.turnEnded(sid, { byUser: false, error: 'Transient error' })
+    h.engine.turnStarted(sid, { byUser: false })
+    h.engine.turnEnded(sid, { byUser: false, cancelled: true })
+    await h.settle()
+    expect(h.sent).toHaveLength(sentBeforePickBg)
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'picking',
+      stuck: null,
+      heldByUser: 'talking',
+    })
+    h.engine.close()
+  })
+
+  it('keeps an already-held remote round quiet on non-user turns (normal end, failure, system cancel)', async () => {
+    const remoteFlow = `format: 1
+name: Remote Held Non-User Flow
+steps:
+  - id: remote-work
+    name: Remote Work
+    host: mac-mini
+    project: /remote/repo
+    prompt: Work on the paired host.
+    outcomes:
+      - name: Done
+        end: done
+`
+    let inspectSummary: Record<string, unknown> = {
+      id: 'remote-s-bg',
+      status: 'ready',
+      permissionCount: 0,
+      projectPath: '/remote/repo',
+      userTurnAt: null,
+      lastTurn: { reason: 'cancelled', cancelledByUser: true, endedAt: 1_000 },
+    }
+    let inspectReply = 'Okay, stopped.'
+    const remoteSends: string[] = []
+
+    const h = await harness({
+      workflows: { remoteFlow },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      remote: {
+        selfHostId: () => 'host-local',
+        selfHostName: () => 'Local',
+        call: async (call): Promise<HostBridgeAnswer> => {
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-mini',
+                  name: 'mac-mini',
+                  platform: 'darwin',
+                  online: true,
+                  self: false,
+                  projects: [{ path: '/remote/repo', name: 'repo' }],
+                  agents: [
+                    {
+                      id: 'codex',
+                      name: 'Codex',
+                      harnessId: 'codex',
+                      harnessName: 'Codex',
+                      ready: true,
+                      status: 'ready',
+                      mcp: true,
+                    },
+                  ],
+                  load: null,
+                },
+              ],
+            }
+          }
+          if (call.kind === 'list_agents') {
+            return {
+              ok: true,
+              data: {
+                agents: [
+                  {
+                    id: 'codex',
+                    name: 'Codex',
+                    harnessId: 'codex',
+                    harnessName: 'Codex',
+                    status: 'ready',
+                    offersFullAccess: true,
+                    models: [{ id: 'gpt', name: 'GPT', efforts: null }],
+                    efforts: null,
+                  },
+                ],
+                roles: [],
+              },
+            }
+          }
+          if (call.kind === 'create_session') {
+            return {
+              ok: true,
+              data: {
+                id: 'remote-s-bg',
+                status: 'running',
+                permissionCount: 0,
+                projectPath: '/remote/repo',
+                userTurnAt: null,
+              },
+            }
+          }
+          if (call.kind === 'send_session') {
+            remoteSends.push(call.text)
+            return { ok: true, data: { queued: false } }
+          }
+          if (call.kind === 'inspect_session') {
+            return {
+              ok: true,
+              data: {
+                summary: inspectSummary,
+                lastReply: inspectReply,
+                mode: null,
+                choices: [],
+              },
+            }
+          }
+          return { ok: true, data: null }
+        },
+      },
+    })
+
+    const task = await h.start('remoteFlow')
+    await h.settle()
+
+    // User stops the remote round -> heldByUser: 'stopped'.
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: inspectSummary as unknown as SessionSummary,
+    })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // 1. Background non-user turn fails on paired host -> stays heldByUser: 'stopped', not stuck.
+    inspectSummary = {
+      id: 'remote-s-bg',
+      status: 'failed',
+      permissionCount: 0,
+      projectPath: '/remote/repo',
+      userTurnAt: null,
+      lastTurn: { reason: 'failed', endedAt: 2_000, error: 'Background failure' },
+    }
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: inspectSummary as unknown as SessionSummary,
+    })
+    await h.settle()
+    expect(remoteSends).toEqual([])
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // 2. Background non-user turn is system-cancelled on paired host -> stays heldByUser: 'stopped'.
+    inspectSummary = {
+      id: 'remote-s-bg',
+      status: 'ready',
+      permissionCount: 0,
+      projectPath: '/remote/repo',
+      userTurnAt: null,
+      lastTurn: { reason: 'cancelled', endedAt: 3_000 },
+    }
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: inspectSummary as unknown as SessionSummary,
+    })
+    await h.settle()
+    expect(remoteSends).toEqual([])
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // 3. Background non-user turn ends normally without reporting -> stays heldByUser: 'stopped'.
+    inspectSummary = {
+      id: 'remote-s-bg',
+      status: 'ready',
+      permissionCount: 0,
+      projectPath: '/remote/repo',
+      userTurnAt: null,
+      lastTurn: { reason: 'end_turn', endedAt: 4_000 },
+    }
+    inspectReply = 'Background command finished.'
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: inspectSummary as unknown as SessionSummary,
+    })
+    await h.settle()
+    expect(remoteSends).toEqual([])
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // 4. Remote session deleted while held -> leaves held and marks session_gone.
+    h.engine.onRemoteEvent({
+      kind: 'session_removed',
+      hostId: 'host-mini',
+      sessionId: 'remote-s-bg',
+    })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'session_gone' },
+    })
+    h.engine.close()
+  })
+
+  it('holds a remote interactive step as stopped on stop text and awaitingUser on normal chat', async () => {
+    const remoteInteractiveFlow = `format: 1
+name: Remote Interactive Flow
+steps:
+  - id: remote-chat
+    name: Remote Chat
+    host: mac-mini
+    project: /remote/repo
+    interactive: true
+    prompt: Discuss on the paired host.
+    outcomes:
+      - name: Done
+        end: done
+`
+    let inspectSummary: Record<string, unknown> = {
+      id: 'remote-s-chat',
+      status: 'ready',
+      permissionCount: 0,
+      projectPath: '/remote/repo',
+      userTurnAt: null,
+      lastTurn: { reason: 'end_turn', endedAt: 1_000 },
+    }
+    let inspectLastUserText: string | undefined
+
+    const h = await harness({
+      workflows: { remoteInteractiveFlow },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      remote: {
+        selfHostId: () => 'host-local',
+        selfHostName: () => 'Local',
+        call: async (call): Promise<HostBridgeAnswer> => {
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-mini',
+                  name: 'mac-mini',
+                  platform: 'darwin',
+                  online: true,
+                  self: false,
+                  projects: [{ path: '/remote/repo', name: 'repo' }],
+                  agents: [
+                    {
+                      id: 'codex',
+                      name: 'Codex',
+                      harnessId: 'codex',
+                      harnessName: 'Codex',
+                      ready: true,
+                      status: 'ready',
+                      mcp: true,
+                    },
+                  ],
+                  load: null,
+                },
+              ],
+            }
+          }
+          if (call.kind === 'list_agents') {
+            return {
+              ok: true,
+              data: {
+                agents: [
+                  {
+                    id: 'codex',
+                    name: 'Codex',
+                    harnessId: 'codex',
+                    harnessName: 'Codex',
+                    status: 'ready',
+                    offersFullAccess: true,
+                    models: [{ id: 'gpt', name: 'GPT', efforts: null }],
+                    efforts: null,
+                  },
+                ],
+                roles: [],
+              },
+            }
+          }
+          if (call.kind === 'create_session') {
+            return {
+              ok: true,
+              data: {
+                id: 'remote-s-chat',
+                status: 'running',
+                permissionCount: 0,
+                projectPath: '/remote/repo',
+                userTurnAt: null,
+              },
+            }
+          }
+          if (call.kind === 'inspect_session') {
+            return {
+              ok: true,
+              data: {
+                summary: inspectSummary,
+                lastReply: 'Sure, let us discuss.',
+                ...(inspectLastUserText ? { lastUserText: inspectLastUserText } : {}),
+                mode: null,
+                choices: [],
+              },
+            }
+          }
+          return { ok: true, data: null }
+        },
+      },
+    })
+
+    const task = await h.start('remoteInteractiveFlow')
+    await h.settle()
+
+    // Normal user chat -> awaitingUser: true, no heldByUser.
+    inspectLastUserText = '帮我细化一下第二步'
+    inspectSummary = {
+      ...inspectSummary,
+      userTurnAt: 2_000,
+      lastTurn: { reason: 'end_turn', endedAt: 2_100 },
+    }
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: inspectSummary as unknown as SessionSummary,
+    })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      awaitingUser: true,
+    })
+    expect(h.engine.get(task.id).rounds[0]!.heldByUser).toBeUndefined()
+
+    // First time saying stop -> heldByUser: 'stopped', awaitingUser cleared.
+    inspectLastUserText = '太复杂了，停止'
+    inspectSummary = {
+      ...inspectSummary,
+      userTurnAt: 3_000,
+      lastTurn: { reason: 'end_turn', endedAt: 3_100 },
+    }
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: inspectSummary as unknown as SessionSummary,
+    })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+    expect(h.engine.get(task.id).rounds[0]!.awaitingUser).toBeUndefined()
+    h.engine.close()
   })
 })

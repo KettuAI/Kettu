@@ -3,7 +3,7 @@ import { heldByUserForText, isStopIntent } from './workflow-stop-intent'
 
 describe('workflow stop intent classifier', () => {
   it.each([
-    // Chinese short stop requests
+    // Chinese short stop requests and real-world phrasing
     '停止',
     '停止！',
     '停下',
@@ -27,13 +27,30 @@ describe('workflow stop intent classifier', () => {
     '就到这里吧',
     '放弃了',
     '好了，停一下',
-    // English short stop requests
+    '太复杂了，停止',
+    '太复杂了,停止吧',
+    '停止，太复杂了',
+    '你先停一下',
+    '你停下',
+    '停停停',
+    '给我停下',
+    '你别做了',
+    '别搞了',
+    '够了',
+    '关闭工作流',
+    '关掉工作流',
+    '结束工作流',
+    '不用复查了，停止',
+    '我说停止',
+    '不需要这个工作流，停掉',
+    // English short stop requests and real-world phrasing
     'stop',
     'Stop!',
     'please stop',
     'stop it',
     'stop this step',
     'stop the workflow',
+    'stop the review',
     'stop now, please',
     'cancel',
     'cancel this task',
@@ -50,6 +67,11 @@ describe('workflow stop intent classifier', () => {
     "that's enough",
     'stop, never mind',
     'wait, stop',
+    'this is too much, stop',
+    'stop stop',
+    'I said stop',
+    'too complicated. Stop.',
+    'stop, too complicated',
   ])('classifies %j as stopped', (text) => {
     expect(isStopIntent(text)).toBe(true)
     expect(heldByUserForText(text)).toBe('stopped')
@@ -73,24 +95,33 @@ describe('workflow stop intent classifier', () => {
     "don't cancel",
     'please do not abort',
     // Mentions stop/cancel inside an ordinary instruction
+    '停止按钮改成蓝色',
     '把停止按钮改成蓝色',
     '停止之后帮我改一下颜色',
+    '停止之后要保存草稿',
+    '取消按钮在哪里',
+    '加一个取消功能',
     '取消这个字段的校验',
     '把这个取消按钮移到右边',
     'make the stop button blue',
     'fix the cancel button',
+    'stop using var and use const',
     'stop using lodash and use native methods',
     'abort controller leaks on unmount',
     // Questions
     '停止了吗？',
     '要不要停？',
     'did it stop?',
+    'how do I stop it?',
     'should we cancel?',
     // Multi-line messages
     '停止\n帮我改成蓝色',
     'stop\nactually change the color instead',
-    // Two clauses where one is not a stop phrase
+    // Stop phrase followed by a new instruction
+    '停止，改成先看测试',
     '停一下，把按钮改成蓝色',
+    '先停一下测试，看看日志',
+    '算了，用第一种方案吧',
     'stop, change the button to blue',
     // Normal conversation / continuation
     '好的',

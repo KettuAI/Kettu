@@ -249,10 +249,10 @@ import {
 import { canPinStep, heldWorking, LIVE, needsOf, summaryOf, viewOf, WORKING } from './views'
 import {
   canUserWakeStuckRemoteRound,
-  continueHeldMessage,
   evaluateRemoteInspectHold,
   isUserHeldRound,
   recordRemoteUserTurnHandled,
+  resumableRetryMessage,
   settleOwnTurnEnd,
   settleUserTurnEnd,
 } from './user-hold'
@@ -4149,9 +4149,12 @@ export class TaskEngine implements TaskSessionHooks {
   ): void {
     const limit = turn.limit
     if (limit) {
+      // The step did not stop by itself: it waits for the limit, as a step that cannot start does.
       void this.locked(() => {
         const found = this.roundOfSession(sessionId)
-        if (!found || found.task.status !== 'running') return
+        if (!found || found.task.status !== 'running' || found.round.heldByUser !== undefined) {
+          return
+        }
         this.pausedByQuestion.delete(found.round.id)
         if (this.hold(found.round, limit)) this.save(found.task)
       })
@@ -4245,6 +4248,7 @@ export class TaskEngine implements TaskSessionHooks {
       const step = stepOf(task.workflow, round.stepId)!
 
       const sendStructuredReminder = (failures: readonly string[], detail: string | null) => {
+        if (round.heldByUser !== undefined) return
         if (!round.reminded) {
           round.reminded = true
           this.save(task)
@@ -4359,7 +4363,7 @@ export class TaskEngine implements TaskSessionHooks {
    * by that same turn ending without its report is held instead. False when it cannot be.
    */
   private hold(round: RoundRecord, limit: StepLimit): boolean {
-    if (!round.by || round.question) return false
+    if (!round.by || round.question || round.heldByUser !== undefined) return false
     const stuckByTurn =
       round.state === 'stuck' &&
       (round.stuck?.reason === 'no_report' || round.stuck?.reason === 'no_pick')
@@ -4417,6 +4421,7 @@ export class TaskEngine implements TaskSessionHooks {
           (round.state !== 'working' && round.state !== 'picking') ||
           round.asking ||
           round.limited ||
+          round.heldByUser !== undefined ||
           this.roundOfSession(sessionId)?.round !== round
         ) {
           return
@@ -5534,6 +5539,16 @@ export class TaskEngine implements TaskSessionHooks {
           this.remoteRuntime.delete(round.id)
           this.syncRemoteEvents()
         } else if (!reportResult.accepted) {
+          if (round.heldByUser !== undefined) {
+            if (rt) {
+              rt.sawActive = false
+              rt.baseLastTurnAt = summary.lastTurn?.endedAt ?? rt.baseLastTurnAt
+            }
+            this.save(task)
+            this.syncRemoteEvents()
+            this.pump()
+            return null
+          }
           const failures = reportResult.checks.filter((c) => !c.ok).map((c) => c.detail ?? c.check)
           if (!round.reminded) {
             round.reminded = true
@@ -7585,8 +7600,8 @@ export class TaskEngine implements TaskSessionHooks {
     const resumable = held ?? userHeld
     const round = task.rounds.findLast((r) => r.stepId === stepId && r.state === 'stuck')
     if (resumable) {
+      // It goes on in its session now; a limit still used up holds it again.
       const wasUserHeld = resumable === userHeld
-      const interactive = resumable.state === 'working' && isInteractiveStep(task, resumable.stepId)
       resumable.limited = null
       delete resumable.heldByUser
       delete resumable.awaitingUser
@@ -7594,16 +7609,7 @@ export class TaskEngine implements TaskSessionHooks {
       if (wasUserHeld && resumable.picks) resumable.picks.refusals = 0
       resumable.retryNote = text
       this.clearRoundUserTracking(resumable.id)
-      const message = wasUserHeld
-        ? continueHeldMessage(task, resumable, text)
-        : [
-            text,
-            resumable.structuredReport
-              ? structuredCarryOnPrompt(interactive)
-              : carryOnPrompt(resumable.state === 'picking', interactive),
-          ]
-            .filter(Boolean)
-            .join('\n\n')
+      const message = resumableRetryMessage(task, resumable, wasUserHeld, text)
       if (resumable.sessionId) {
         if (resumable.hostId) {
           if (wasUserHeld) {
