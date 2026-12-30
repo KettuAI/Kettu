@@ -243,7 +243,7 @@ export function useMarketAddController(): MarketAddController {
                 })
               } else {
                 readyToast(t('get.ready.installed', { name: item.name }), t('cards.where'))
-                if (single) setMarketplaceTab('installed', 'cards')
+                if (single) setMarketplaceTab('installed', 'themes')
               }
             } catch (error) {
               toast(

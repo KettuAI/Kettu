@@ -28525,6 +28525,168 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(page2Model.readyCount).toBe(4)
     })
 
+    it('tracks independent cursors for Themes, Bot avatars, and Cards under Appearance (#12929) and holds lower-ranked local skills on Most installed (#12928)', async () => {
+      const marketMod = await import('@renderer/stores/marketplace')
+      const kindMod = await import('@renderer/features/marketplace/kind-model')
+      type CommunityItem = import('@shared/market-community').CommunityItem
+      type CatalogSkill = import('@shared/marketplace').CatalogSkill
+
+      const makeItem = (id: string, kind: CommunityItem['kind'], installs: number): CommunityItem =>
+        ({
+          id,
+          slug: id,
+          name: id,
+          kind,
+          description: `${id} desc`,
+          handle: 'alice',
+          official: false,
+          version: '1.0.0',
+          installs,
+          updatedAt: '2026-12-20T00:00:00.000Z',
+          visibility: 'public',
+        }) as CommunityItem
+
+      const emptySrc = () => ({
+        catalog: null,
+        catalogPending: false,
+        skills: null as { catalog: CatalogSkill[]; own: []; error: null } | null,
+        skillsPending: false,
+        workflows: [],
+        workflowsPending: false,
+        nativePlugins: [],
+        search: null,
+        communityPages: {} as Record<string, import('@renderer/stores/marketplace').CommunityPages>,
+      })
+
+      const appearanceSrc = emptySrc()
+      appearanceSrc.communityPages = {
+        [marketMod.communityScopeKey({ kind: 'theme' })]: {
+          items: [makeItem('t1', 'theme', 30)],
+          yours: [],
+          authors: [],
+          next: null,
+          total: 1,
+          loading: false,
+          error: null,
+          moreError: null,
+          at: 1,
+          signedIn: false,
+        },
+        [marketMod.communityScopeKey({ kind: 'avatar-pack' })]: {
+          items: [makeItem('p1', 'avatar-pack', 20)],
+          yours: [],
+          authors: [],
+          next: 'pack-cursor-2',
+          total: 25,
+          loading: false,
+          error: null,
+          moreError: null,
+          at: 1,
+          signedIn: false,
+        },
+        [marketMod.communityScopeKey({ kind: 'card' })]: {
+          items: [makeItem('c1', 'card', 15)],
+          yours: [],
+          authors: [],
+          next: 'card-cursor-2',
+          total: 10,
+          loading: false,
+          error: null,
+          moreError: null,
+          at: 1,
+          signedIn: false,
+        },
+      }
+
+      const allAppearance = kindMod.buildKindModel(
+        'themes',
+        appearanceSrc,
+        { filter: null, maker: null, sort: 'popular' },
+        null,
+        'en',
+      )
+      expect(allAppearance.filters).toEqual(['theme', 'avatarPack', 'card'])
+      expect(allAppearance.entries.map((e) => e.title)).toEqual(['t1', 'p1', 'c1'])
+      expect(allAppearance.hasMorePages).toBe(true)
+      expect(allAppearance.nextCursor).toBe('pack-cursor-2')
+      expect(allAppearance.readyCount).toBe(2)
+      expect(allAppearance.totalCount).toBe(36)
+
+      const onlyPacks = kindMod.buildKindModel(
+        'themes',
+        appearanceSrc,
+        { filter: 'avatarPack', maker: null, sort: 'popular' },
+        null,
+        'en',
+      )
+      expect(onlyPacks.entries.map((e) => e.title)).toEqual(['p1'])
+      expect(onlyPacks.hasMorePages).toBe(true)
+      expect(onlyPacks.nextCursor).toBe('pack-cursor-2')
+      expect(onlyPacks.needsFullBuffer).toBe(false)
+
+      const skillsSrc = emptySrc()
+      skillsSrc.skills = {
+        catalog: [
+          {
+            id: 'org/repo:top-local',
+            name: 'top-local',
+            description: 'd',
+            publisher: 'org',
+            official: true,
+            trust: 'official',
+            repository: 'org/repo',
+            path: 'top-local',
+          } as CatalogSkill,
+          {
+            id: 'org/repo:low-local',
+            name: 'low-local',
+            description: 'd',
+            publisher: 'org',
+            official: true,
+            trust: 'official',
+            repository: 'org/repo',
+            path: 'low-local',
+          } as CatalogSkill,
+        ],
+        own: [],
+        error: null,
+      }
+      skillsSrc.communityPages = {
+        [marketMod.communityScopeKey({ kind: 'skill' })]: {
+          items: [makeItem('comm-high', 'skill', 20), makeItem('comm-mid', 'skill', 8)],
+          yours: [],
+          authors: [],
+          next: 'skill-cursor-2',
+          total: 40,
+          loading: false,
+          error: null,
+          moreError: null,
+          at: 1,
+          signedIn: false,
+        },
+      }
+      const popularModel = kindMod.buildKindModel(
+        'skills',
+        skillsSrc,
+        { filter: null, maker: null, sort: 'popular' },
+        {
+          skill: {
+            'org/repo:top-local': { installs: 50, connects: 0 },
+            'org/repo:low-local': { installs: 2, connects: 0 },
+          },
+        },
+        'en',
+      )
+      expect(popularModel.entries.map((e) => e.title)).toEqual([
+        'Top local',
+        'comm-high',
+        'comm-mid',
+        'Low local',
+      ])
+      expect(popularModel.readyCount).toBe(3)
+      expect(popularModel.hasMorePages).toBe(true)
+    })
+
     it('keeps clicked online MCP search cards resolvable while the next query is pending and after it returns empty (#7158)', async () => {
       const marketMod = await import('@renderer/stores/marketplace')
       const discoverMod = await import('@renderer/features/marketplace/discover-model')

@@ -321,6 +321,11 @@
     "loadError": "无法加载这一页。",
     "retry": "重试"
   },
+  "infinite": {
+    "loadingMore": "正在加载更多…",
+    "loadError": "无法加载更多内容。",
+    "allShown": "已显示全部 {{total}} 项"
+  },
   "notes": {
     "agentPlugins": "无法读取 {{agent}} 的插件：{{error}}",
     "skills": "无法读取技能目录，内容可能不是最新的：{{error}}",
@@ -4161,9 +4166,10 @@
       "addHint": "从外面加进来，Kettu 会认出是什么。"
     },
     "kinds": {
-      "mcp": "MCP 服务器",
+      "mcp": "MCP",
       "skills": "技能",
       "workflow": "工作流",
+      "templates": "模板",
       "plugins": "插件",
       "themes": "外观",
       "builtin": "Kettu 内置",
@@ -4173,8 +4179,9 @@
       "mcp": "连上你在用的服务，智能体就能直接读写里面的内容。",
       "skills": "教智能体一种做法，用得上的时候它自己会用。",
       "workflow": "把一件事拆成几步按顺序做，关键的地方停下来等你。",
+      "templates": "拿来即用的 Bot 与角色模板，装好就能直接开工。",
       "plugins": "给 Kettu 加新功能，比如在 Telegram 里回你消息。",
-      "themes": "换一套主题，或者给 Bot 换个头像。",
+      "themes": "换一套主题、给 Bot 换头像，或者给回复添新卡片。",
       "cards": "智能体在回复里能画的东西，用得上时它自己会画。"
     },
     "one": {
@@ -4987,7 +4994,10 @@
       "panels": "面板",
       "desktop": "桌面",
       "theme": "主题",
-      "avatarPack": "Bot 头像"
+      "avatarPack": "Bot 头像",
+      "card": "卡片",
+      "botTemplate": "Bot 模板",
+      "role": "角色模板"
     },
     "empty": {
       "kind": "这里还没有东西",

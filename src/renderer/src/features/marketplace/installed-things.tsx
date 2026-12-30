@@ -91,9 +91,9 @@ export const KIND_TAB: Record<SortableMarketCategory, MarketplaceInstalledTab> =
   mcp: 'mcp',
   skills: 'skills',
   workflow: 'workflows',
+  templates: 'templates',
   plugins: 'plugins',
   themes: 'themes',
-  cards: 'cards',
 }
 
 type Pages = Pick<MarketplaceStore, 'communityListings' | 'communityPages'>
@@ -424,7 +424,7 @@ export function useHereThings({ builtIn = false }: { builtIn?: boolean } = {}): 
       things.push({
         is: 'card',
         key: `card:${card.ref}`,
-        kind: 'cards',
+        kind: 'themes',
         name: cardName(card, locale),
         line: cardDescription(card, locale) || null,
         words: [card.name, card.description, card.author],
