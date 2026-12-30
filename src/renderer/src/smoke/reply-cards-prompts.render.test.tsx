@@ -370,11 +370,15 @@ describe('#12342 ordinary words in ask questions are not multi-select', () => {
     expect(view.container.textContent).not.toContain('Pick any')
 
     const radios = screen.getAllByRole('radio')
-    expect(radios).toHaveLength(4)
+    expect(radios).toHaveLength(2)
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
 
-    // First question has Yes checked; click No and submit.
+    // First question has Yes checked; click No, go on and submit.
     act(() => radios[1]!.click())
+    act(() => screen.getByRole('button', { name: 'Next' }).click())
+    expect(view.container.textContent).toContain('Notify by email?')
+    expect(screen.getAllByRole('radio')).toHaveLength(2)
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
     act(() => screen.getByRole('button', { name: 'Go with these' }).click())
     await settle()
 
@@ -743,9 +747,11 @@ describe('#12978 ask card exact suggestions take precedence over + splitting', (
     await settle()
 
     expect(screen.getByRole('radio', { name: 'C' }).getAttribute('aria-checked')).toBe('false')
-    expect(screen.getByRole('radio', { name: 'C++' }).getAttribute('aria-checked')).toBe('true')
-    expect(screen.getByRole('radio', { name: 'Linux' }).getAttribute('aria-checked')).toBe('true')
-
+    const cpp = screen.getByRole('radio', { name: 'C++ Suggested' })
+    expect(cpp.getAttribute('aria-checked')).toBe('true')
+    act(() => screen.getByRole('button', { name: 'Next' }).click())
+    const linux = screen.getByRole('radio', { name: 'Linux Suggested' })
+    expect(linux.getAttribute('aria-checked')).toBe('true')
     act(() => screen.getByRole('button', { name: 'Go with these' }).click())
     await settle()
     expect(prompts).toHaveLength(1)
@@ -765,7 +771,9 @@ describe('#12978 ask card exact suggestions take precedence over + splitting', (
     )
     await settle()
 
-    expect(screen.getByRole('radio', { name: 'C++' }).getAttribute('aria-checked')).toBe('true')
+    const cppNow = screen.getByRole('radio', { name: 'C++ Suggested' })
+    expect(cppNow.getAttribute('aria-checked')).toBe('true')
+    act(() => screen.getByRole('button', { name: 'Next' }).click())
     act(() => screen.getByRole('button', { name: 'Go with these' }).click())
     await settle()
     expect(prompts).toHaveLength(1)
@@ -933,6 +941,7 @@ describe('#12980 ask card restores answers from unconsumed lines in order', () =
     )
     await settle()
 
+    act(() => screen.getByRole('button', { name: 'Next' }).click())
     act(() => screen.getByRole('button', { name: 'Go with these' }).click())
     await settle()
 

@@ -29,6 +29,7 @@ import type { Platform } from './platform'
 import type { PluginSetting } from './plugin-settings'
 import { modelLineEntries } from './settings-catalog-model-line'
 import { pluginSettingEntries } from './settings-catalog-plugins'
+import { questionSettingEntries } from './settings-catalog-questions'
 import { remoteDesktopEntries } from './settings-catalog-remote-desktop'
 import { replyCardEntries } from './settings-catalog-reply-cards'
 import {
@@ -917,17 +918,7 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'info',
   },
-  'conversation.guided-questions': {
-    section: 'conversation',
-    row: 'guided-questions',
-    group: 'conversation.groups.question',
-    name: 'conversation.guidedQuestions.name',
-    description: 'conversation.guidedQuestions.description',
-    keywords: 'conversation.guidedQuestions.keywords',
-    part: 'desktop',
-    access: 'change',
-    ...flag('thread', 'guidedQuestions', (file) => file.thread.guidedQuestions),
-  },
+  ...questionSettingEntries,
   'conversation.restore-prompt-on-cancel': {
     section: 'conversation',
     row: 'restore-prompt-on-cancel',
