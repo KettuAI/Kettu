@@ -1733,10 +1733,11 @@ export class ClaudeMapper {
     const { hookEvent, command } = hook
     const source = hookString(message.source) ?? tracked?.source ?? null
     const stderr = hookString(message.stderr) ?? (tracked?.stderr.trim() ? tracked.stderr : null)
-    // Such an answer is no failure, unless the code only says that the hook's own script is gone.
-    const gone = /no such file|can't open/i.test(stderr ?? '')
-    if (exitCode === 2 && !gone && ANSWERED_BY_2.test(hookEvent ?? '')) return []
     const stdout = hookString(message.stdout) ?? (tracked?.stdout.trim() ? tracked.stdout : null)
+    // Exit code 2 as an answer is no failure, unless Claude Code takes it for a missing script.
+    const scriptMayBeGone = !stdout && /(Stop|Completed|Idle|Submit)$/.test(hookEvent ?? '')
+    const gone = scriptMayBeGone && /no such file|can't open/i.test(stderr ?? '')
+    if (exitCode === 2 && !gone && ANSWERED_BY_2.test(hookEvent ?? '')) return []
     const outputText =
       hookString(message.output) ?? (tracked?.output.trim() ? tracked.output : null)
     const error = hookString(message.error)

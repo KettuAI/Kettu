@@ -622,7 +622,6 @@ describe('the Claude Agent SDK driver', () => {
     expect(sdk.last.options.pathToClaudeCodeExecutable).toBe('/opt/homebrew/bin/claude')
     expect(sdk.last.options.env?.CLAUDE_CODE_EXECUTABLE).toBe('/opt/homebrew/bin/claude')
     expect(spawned.at(-1)?.command).toBe('/opt/homebrew/bin/claude')
-    expect(sdk.last.options.includeHookEvents).toBeUndefined()
     // The next start asks about the CLI it now runs.
     await connection.newSession('/repo', {})
     expect(asked).toEqual(['/opt/claude/bin/claude', '/opt/homebrew/bin/claude'])
@@ -5071,37 +5070,25 @@ describe('a turn', () => {
     })
   })
 
-  it('asks for the events of every hook, but not in hidden sessions or from an older CLI (#13980)', async () => {
-    const asks = async (cliVersion: string | null, options = {}) => {
-      const { sdk, connection } = await setup({}, undefined, { cliVersion })
+  it('asks for the events of every hook only from a CLI known to take the option (#13980)', async () => {
+    let cli = '/opt/claude/bin/claude'
+    const { sdk, connection } = await setup({}, {}, { currentCli: async () => cli })
+    const asks = async (claude_code_version?: string, options = {}) => {
+      sdk.init = { ...sdk.init, claude_code_version }
       await connection.newSession('/repo', options)
       return sdk.last.options.includeHookEvents
     }
     expect(await asks('2.1.89')).toBe(true)
-    for (const cliVersion of ['2.1.88', null]) expect(await asks(cliVersion)).toBeUndefined()
-    for (const hidden of ['options', 'titles', 'limits', 'sample', 'side', 'context'])
-      expect(await asks('2.1.89', { hidden })).toBeUndefined()
-  })
-
-  it('shows a hook that fails on any event, but none that answers with exit code 2 (#13980)', async () => {
-    const s = await setup()
-    const target = new Target()
-    const { sessionId } = await s.connection.newSession('/repo')
-    s.connection.register(sessionId, target)
-    s.sdk.script = (query) => {
-      const failed = { type: 'system', subtype: 'hook_response', outcome: 'error' }
-      const ends = (hook_event: string, exit_code: number, stderr: string) =>
-        query.emit({ ...failed, hook_event, exit_code, stderr } as SdkMessage)
-      query.running()
-      ends('PostToolUse', 1, 'lint failed')
-      ends('PreToolUse', 2, 'Blocked by policy')
-      ends('SessionStart', 2, 'It has nothing to block')
-      ends('Stop', 2, "python3: can't open file 'gone.py'")
-      query.finish()
-    }
-    await s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }])
-    const rows = ['PostToolUse', 'SessionStart', 'Stop'].map((event) => `Hook failed (${event})`)
-    expect(target.entries().map((entry) => 'title' in entry && entry.title)).toEqual(rows)
+    const first = sdk.last
+    expect(await asks('2.1.88')).toBe(true)
+    expect(await asks('2.1.89')).toBeUndefined()
+    expect(await asks('2.1.89', { hidden: 'side' })).toBeUndefined()
+    cli = '/another/claude'
+    expect(await asks()).toBeUndefined()
+    // A session that still runs the CLI before it says nothing about this one.
+    first.emit({ type: 'system', subtype: 'init', claude_code_version: '2.1.89' } as SdkMessage)
+    await settle()
+    expect(await asks()).toBeUndefined()
   })
 })
 

@@ -2402,7 +2402,7 @@ export class ClaudeConnection implements AgentConnection {
         collectCapabilities(system.capabilities, session.capabilities)
         const version = session.version ?? system.claude_code_version
         if (typeof version === 'string') {
-          this.cliVersion = version
+          if (session.version === undefined) this.cliVersion = version
           this.terminalCommands.remember(version, session.terminal)
         }
         this.publishCommands(session)
