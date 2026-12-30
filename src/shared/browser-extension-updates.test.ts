@@ -365,6 +365,9 @@ it('keeps the completed version across releases and recomputes it on target swit
     },
   } satisfies BrowserExtensionUpdateDialogState
   expect(getExtensionDialogCompletedVersion(state)).toBeNull()
+  const legacyStatus = { ...state.status }
+  Reflect.deleteProperty(legacyStatus, 'currentInstances')
+  expect(getExtensionDialogCompletedVersion({ ...state, status: legacyStatus }, 'edge')).toBeNull()
   const newer = { ...state.status.latest, version: '0.1.4', tag: 'v0.1.4' }
   expect(
     getExtensionDialogCompletedVersion(

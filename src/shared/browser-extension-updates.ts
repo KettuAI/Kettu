@@ -109,7 +109,7 @@ export function getExtensionDialogCompletedVersion(
     compareExtensionVersions(status.latest.version, dialogInitialVersion) >= 0 &&
     selected.length > 0 &&
     selected.every(({ instanceId, target }) =>
-      status.currentInstances.some(
+      status.currentInstances?.some(
         (inst) => inst.instanceId === instanceId && inst.target === target,
       ),
     )
