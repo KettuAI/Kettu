@@ -281,6 +281,7 @@ import {
   CHECKS_FAILED_TEXT,
   deliveryAfterAction,
   deliveryContext,
+  deliveryEndTriage,
   deliveryFromReport,
   deliveryNextText,
   deliveryPassed,
@@ -516,7 +517,7 @@ import {
   workErrorCause,
 } from './outside-reasons'
 import { RoutineResults } from './routine-results'
-import { BotRoutineRuns } from './routine-runs'
+import { BotRoutineRuns, isRoutineReport } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
 import { isUnseenFailure, UnseenFailures } from './unseen-failures'
 import { TempRounds } from './temp-rounds'
@@ -566,8 +567,6 @@ export class BotManager {
     this.saveRuntimeSoon(),
   )
   private readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  /** Session completion and a Routine timeout may race, even across a report flush. */
-  private readonly routineReportGeneration = new WeakMap<BotRequest, number>()
   /** 正在执行异步汇报投递的 Bot 计数表，用于在防抖取出到送达主会话之间保持主会话活跃不被误释放。 */
   private readonly flushingReports = new Map<string, number>()
   /** Serializes queue drains across Bots so global concurrency limits are never overshot. */
@@ -1257,6 +1256,7 @@ export class BotManager {
       scheduleDrainForBots: (botIds) => this.scheduleDrainForBots(botIds),
       syncMainDispatchCard: (bot, request) => this.syncMainDispatchCard(bot, request),
       scheduleMainReport: (bot, request) => this.scheduleMainReport(bot, request),
+      requestGenerationOf: (id) => this.requestGenerationOf(id),
       hasOpenOutgoingHandoff: (request) => this.hasOpenOutgoingHandoff(request),
     })
   }
@@ -10652,6 +10652,14 @@ export class BotManager {
       this.bumpRequestGeneration(earlier.id)
       this.releaseStartupAutoResumeSlot(earlier.id)
       this.dropPendingReport(earlier.botId, earlier.id)
+      if (
+        isRoutineReport(earlier) &&
+        earlier.delivery?.triaging &&
+        this.deliveryTriage.hasPending(earlier.id)
+      ) {
+        this.deliveryTriage.clear(earlier.id)
+        earlier.delivery = deliveryEndTriage(earlier.delivery)
+      }
       if (!BOT_TERMINAL_STATUSES.has(earlier.status)) {
         this.cancelReplaced(earlier, next)
         continue
@@ -15818,16 +15826,7 @@ export class BotManager {
       const kept: BotRequest[] = []
       const droppedChats = new Set<string>()
       for (const item of rawItems) {
-        const valid =
-          bot !== undefined &&
-          !bot.paused &&
-          this.requests.get(item.id) === item &&
-          item.archivedAt === null &&
-          !item.supersededBy &&
-          BOT_TERMINAL_STATUSES.has(item.status) &&
-          item.status !== 'cancelled' &&
-          this.shouldScheduleRoutineReport(item)
-        if (valid) {
+        if (bot && !bot.paused && this.canFlushReport(item)) {
           kept.push(item)
         } else if (bot) {
           const chatSessionId = this.chatSessionOfRequest(bot, item)
@@ -17920,6 +17919,18 @@ export class BotManager {
     return true
   }
 
+  private canFlushReport(item: BotRequest): boolean {
+    return (
+      this.requests.get(item.id) === item &&
+      !item.supersededBy &&
+      item.archivedAt === null &&
+      BOT_TERMINAL_STATUSES.has(item.status) &&
+      item.status !== 'cancelled' &&
+      !this.routineRuns.reportClaimed(item) &&
+      this.shouldScheduleRoutineReport(item)
+    )
+  }
+
   private canScheduleMainReport(bot: Bot, finished: BotRequest): boolean {
     if (finished.source.kind === 'handoff') return false
     if (!this.shouldScheduleRoutineReport(finished)) return false
@@ -17929,9 +17940,7 @@ export class BotManager {
   /** Coalesces near-simultaneous completions into one wakeup message to the Bot main thread. */
   private scheduleMainReport(bot: Bot, finished: BotRequest): boolean {
     if (!this.canScheduleMainReport(bot, finished)) return false
-    if (this.routineReportGeneration.get(finished) === this.requestGenerationOf(finished.id)) {
-      return false
-    }
+    if (this.routineRuns.reportClaimed(finished)) return false
     const list = this.pendingReports.get(bot.id) ?? []
     const existingIdx = list.findIndex((item) => item.id === finished.id)
     if (existingIdx >= 0) list[existingIdx] = finished
@@ -17979,12 +17988,8 @@ export class BotManager {
     const droppedTriaging: string[] = []
     const batch = new Map<BotRequest, number>()
     for (const item of rawItems) {
-      if (
-        !BOT_TERMINAL_STATUSES.has(item.status) ||
-        item.status === 'cancelled' ||
-        item.archivedAt !== null ||
-        !this.shouldScheduleRoutineReport(item)
-      ) {
+      if (!this.canFlushReport(item)) {
+        if (this.requests.get(item.id) !== item || this.routineRuns.reportClaimed(item)) continue
         if (item.status === 'delivered' && item.archivedAt === null && item.delivery?.triaging) {
           droppedTriaging.push(item.id)
         } else {
@@ -18017,6 +18022,21 @@ export class BotManager {
       }
     }
     if (this.disposed) return
+    // beforeSend takes pending triage into the chat. Escalate only an unsent drop that
+    // still belongs to this batch, never a replacement, a rework or another send.
+    const unsent: string[] = []
+    for (const [item, generation] of batch) {
+      if (
+        isRoutineReport(item) &&
+        this.deliveryTriage.hasPending(item.id) &&
+        this.requests.get(item.id) === item &&
+        generation === this.requestGenerationOf(item.id) &&
+        !this.routineRuns.reportClaimed(item) &&
+        !this.canFlushReport(item)
+      )
+        unsent.push(item.id)
+    }
+    if (unsent.length) await this.deliveryTriage.escalateRequests(unsent)
     for (const item of batch.keys()) {
       // Archiving one saves the requests, which may let the next of them go from memory.
       await this.requests.recall([item.id])
@@ -18034,24 +18054,14 @@ export class BotManager {
     items: readonly BotRequest[],
     report: { text: string; from: FromSession },
   ): Promise<void> {
-    const claims = new Map<BotRequest, number>()
-    for (const item of items) {
-      if (item.source.kind !== 'routine' || item.parentRequestId) continue
-      const generation = this.requestGenerationOf(item.id)
-      this.routineReportGeneration.set(item, generation)
-      claims.set(item, generation)
-    }
+    const rollback = this.routineRuns.claimReports(items)
     try {
       await this.deps.sessions.sendMessage(sessionId, [{ type: 'text', text: report.text }], {
         kettu: true,
         from: report.from,
       })
     } catch (error) {
-      for (const [item, generation] of claims) {
-        if (this.routineReportGeneration.get(item) === generation) {
-          this.routineReportGeneration.delete(item)
-        }
-      }
+      rollback()
       throw error
     }
   }
@@ -18107,28 +18117,19 @@ export class BotManager {
         await this.reportToChat(bot, chatSessionId, chatItems, touched)
       }
     }
-    // A Routine always reports to main. Finish unrelated handoffs before checking its batch.
-    if (items.some((item) => item.source.kind === 'routine')) {
+    // A sibling send may have yielded to a newer flush or a rearmed request. Only a
+    // report still going to main can make the handoff summary non-exclusive.
+    const stillCurrent = (item: BotRequest): boolean =>
+      !isRoutineReport(item) ||
+      (batch.get(item) === this.requestGenerationOf(item.id) && this.canFlushReport(item))
+    items = items.filter(stillCurrent)
+    if (readyHandoffs.length > 0 && items.some(isRoutineReport)) {
       for (const handoff of readyHandoffs.splice(0)) {
         if (this.disposed) return
         await this.settleHandoffFromRequests(handoff)
       }
       if (this.disposed) return
-      // A sibling send may have yielded to a newer flush or a rearmed request.
-      items = items.filter((item) => {
-        if (item.source.kind !== 'routine') return true
-        const generation = batch.get(item)!
-        return (
-          generation === this.requestGenerationOf(item.id) &&
-          generation !== this.routineReportGeneration.get(item) &&
-          BOT_TERMINAL_STATUSES.has(item.status) &&
-          item.status !== 'cancelled' &&
-          this.requests.get(item.id) === item &&
-          item.archivedAt === null &&
-          !item.supersededBy &&
-          this.shouldScheduleRoutineReport(item)
-        )
-      })
+      items = items.filter(stillCurrent)
     }
     const currentBot = this.bots.get(botId)
     if (items.length === 0) {
