@@ -1,9 +1,11 @@
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { namesOf, plainCell, type ReplyCard } from '@shared/reply-cards'
-import { manyOf } from './answers'
 import { useCard } from './card-context'
 import { CardButton, CardFooter, CardText, Icon, Pill, WaitRows } from './parts'
+
+const manyOf = (card: ReplyCard) =>
+  /^(?:many|multi|multiple|多选|yes|true)$/i.test(card.set.pick ?? '')
 
 /** The options picked now: what the user pressed, else what the card starts with. */
 function usePicked(card: ReplyCard): [string[], (next: string[]) => void] {

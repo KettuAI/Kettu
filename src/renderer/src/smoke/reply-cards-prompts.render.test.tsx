@@ -1057,5 +1057,6 @@ describe('#14219 literal choice card preserves URL and colon labels', () => {
     expect(one).toContain('Yes, and deploy')
     expect(one).not.toContain('Yes, Yes')
     expect(await folded('pick: many\n', 'Yes, No')).toContain('Yes, No')
+    expect(await folded('pick: many\n', 'Yes, and deploy')).not.toContain('Yes, Yes')
   })
 })

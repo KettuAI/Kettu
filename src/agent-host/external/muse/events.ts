@@ -36,39 +36,53 @@ const IMAGE_NAMES: Readonly<Record<string, string>> = {
 /** Where mused puts the paths of images it uploaded with a message. */
 const UPLOADED = /\n*\[Attached (?:image|file): [^\]\n]*\]\s*$/
 const WIDGET_LINE = /^[ \t]*\[\[hatch_widget:([^\]\r\n]+)\]\][ \t]*$/
-/** A code fence's first line: the list and quote marks before it, its indent, and the fence. */
-const FENCE_OPEN = /^((?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])[ \t]))*)([ \t]*)(`{3,}|~{3,})/
-const LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]/
+const QUOTE = /^(?: {0,3}>[ \t]?)+/
+const LIST_ITEM = /^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+/
+const FENCE = /^[ \t]*(`{3,}|~{3,})(.*)$/
 
-interface Fence {
-  mark: string
-  /** The list and quote marks it stands behind. */
-  inside: string
-  /** Where its mark starts in the line. */
-  column: number
-}
+const widthOf = (blank: string): number => blank.replaceAll('\t', '    ').length
+const indentOf = (line: string): number => widthOf(/^[ \t]*/.exec(line)![0])
 
-const indentOf = (line: string): number => /^[ \t]*/.exec(line)![0].replaceAll('\t', '    ').length
-
-function fenceOpenedBy(line: string, inList: boolean): Fence | null {
-  const [all, inside = '', indent = '', mark = ''] = FENCE_OPEN.exec(line) ?? []
-  if (all === undefined) return null
-  // Four spaces make a line code by itself, except further down in a list item.
-  if (!inside && !inList && indentOf(indent) > 3) return null
-  if (mark.startsWith('`') && line.slice(all.length).includes('`')) return null
-  return { mark, inside, column: all.length - mark.length }
-}
-
-/** Whether `line` lies past the list item or quote the fence stands in, which ends it unclosed. */
-function leavesFence(line: string, { inside }: Fence): boolean {
-  if (!inside || !line.trim()) return false
-  return inside.includes('>') ? !/^[ \t]*>/.test(line) : indentOf(line) < inside.length
-}
-
-function closesFence(line: string, { mark, inside, column }: Fence): boolean {
-  const body = inside.includes('>') ? line.replace(/^[ \t>]*/, '') : line
-  const close = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(body)?.[1]
-  return close?.startsWith(mark) === true && indentOf(body) <= column + 3
+/** Tells of a text's lines, asked in order, which belong to a code fence, in lists and quotes too. */
+function codeLines(): (line: string) => boolean {
+  let fence: { mark: string; quoted: boolean; within: number; most: number } | null = null
+  let quoted = false
+  // How far in the text of each list item around the line starts, the outermost first.
+  let items: number[] = []
+  return (line) => {
+    const quote = QUOTE.exec(line)?.[0] ?? ''
+    if (fence && (quote || !fence.quoted)) {
+      const body = fence.quoted ? line.slice(quote.length) : line
+      // A line further out than its list item ends the fence unclosed.
+      if (!body.trim() || indentOf(body) >= fence.within) {
+        const [, mark = '', rest = ''] = FENCE.exec(body) ?? []
+        const closes = mark.startsWith(fence.mark) && !rest.trim() && indentOf(body) <= fence.most
+        if (closes) fence = null
+        return true
+      }
+    }
+    fence = null
+    if (quoted !== (quote !== '')) items = []
+    quoted = quote !== ''
+    let rest = line.slice(quote.length)
+    if (!rest.trim()) return false
+    const indent = indentOf(rest)
+    items = items.filter((width) => width <= indent)
+    let column = 0
+    for (let item = LIST_ITEM.exec(rest); item; item = LIST_ITEM.exec(rest)) {
+      column += widthOf(item[0])
+      items.push(column)
+      rest = rest.slice(item[0].length)
+    }
+    column += indentOf(rest)
+    const [, mark, info = ''] = FENCE.exec(rest) ?? []
+    // Four spaces make a line code by itself, except further down in a list item.
+    if (!mark || (items.length === 0 && column > 3)) return false
+    if (mark.startsWith('`') && info.includes('`')) return false
+    const within = items.at(-1) ?? 0
+    fence = { mark, quoted, within, most: Math.max(within + 3, column) }
+    return true
+  }
 }
 
 function isOptionWidget(widget: Json): boolean {
@@ -78,7 +92,9 @@ function isOptionWidget(widget: Json): boolean {
 
 function widgetOptions(widget: Json): string[] {
   const data = record(widget.data)
-  const items = [data.options, data.choices, widget.options, widget.choices].find(Array.isArray)
+  const items = [data.options, data.choices, widget.options, widget.choices].find(
+    (value): value is unknown[] => Array.isArray(value) && value.length > 0,
+  )
   if (!items) return []
   return items.flatMap((item) => {
     const o = record(item)
@@ -117,19 +133,10 @@ function resolveWidgets(raw: string, event: Json, payload: Json): string {
   }
   const lines = raw.split(/\r?\n/)
   const out: string[] = []
-  let fence: Fence | null = null
-  let inList = false
+  const isCode = codeLines()
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
-    if (fence && !leavesFence(line, fence)) {
-      out.push(line)
-      if (closesFence(line, fence)) fence = null
-      continue
-    }
-    if (LIST_ITEM.test(line)) inList = true
-    else if (/^\S/.test(line)) inList = false
-    fence = fenceOpenedBy(line, inList)
-    if (fence) {
+    if (isCode(line)) {
       out.push(line)
       continue
     }

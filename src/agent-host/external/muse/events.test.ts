@@ -348,12 +348,26 @@ describe('readEvents', () => {
     ['a nested list', ['- a', '  - b', '    ~~~', '    [[hatch_widget:w]]', '    ~~~']],
     ['a quote', ['> ```', '> [[hatch_widget:w]]', '> ```']],
     ['a list item that ends without closing it', ['- ```', '  [[hatch_widget:w]]', '']],
+    ['tabs in a list item', ['1. Step', '', '\t\t```', '\t\t[[hatch_widget:w]]', '\t\t```', '']],
+    ['a list item behind a tab', ['- a', '\t- ```', '\t  [[hatch_widget:w]]', '\t  ```']],
+    [
+      'a fence with a deeper one in it',
+      ['See', ' ```text', '    ```', '[[hatch_widget:w]]', ' ```'],
+    ],
+    ['a fence with a quote in it', ['```', '> a', '[[hatch_widget:w]]', '```']],
     ['a fence that shows a shorter one', ['````', '```', '[[hatch_widget:w]]', '````']],
   ])('keeps a widget shown as code in %s, and draws the one after it', (_, code) => {
     const widgets = [{ widget_id: 'w', kind: 'card', fallback_text: 'Drawn' }]
     const content = [...code, '[[hatch_widget:w]]'].join('\n')
     const { messages } = readEvents([agent(1, 'a1', content, { widgets })])
     expect(messages).toMatchObject([{ text: [...code, 'Drawn'].join('\n') }])
+  })
+
+  it('reads options given as objects, past a list that is empty', () => {
+    const options = [{ label: 'Keep', value: 'k' }, { value: 'Drop' }]
+    const widgets = [{ widget_id: 'w', kind: 'option', data: { options: [] }, options }]
+    const { messages } = readEvents([agent(1, 'a1', '[[hatch_widget:w]]', { widgets })])
+    expect(messages).toMatchObject([{ text: expect.stringContaining('| Keep |\n| Drop |\n') }])
   })
 
   it('does not take an indented line of backticks for a fence', () => {

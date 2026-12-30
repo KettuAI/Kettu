@@ -156,7 +156,7 @@ function readLines(card: Draft, lines: readonly string[]): void {
     if (/^\s*\|/.test(line) || (/\s\|\s/.test(line) && (card.head || !/^[a-z]+:/i.test(line)))) {
       if (partial) return
       if (RULE_ROW.test(line)) {
-        if (!card.head || !ruled || card.set.literal !== 'true') {
+        if (!card.head || !ruled || card.type !== 'choice' || card.set.literal !== 'true') {
           if (card.head) ruled = true
           return
         }
