@@ -44,6 +44,8 @@
     "selected": "已填入",
     "collapse": "收起",
     "expand": "展开",
+    "appliedToast": "已填入「{{name}}」",
+    "undo": "撤销",
     "open": "从 {{name}} 开始",
     "fill": "填入 {{name}} 示例",
     "triage": {

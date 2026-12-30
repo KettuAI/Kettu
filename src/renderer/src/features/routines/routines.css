@@ -508,7 +508,7 @@
   outline-offset: 2px;
 }
 .k-rex__card b {
-  max-width: calc(100% - 68px);
+  max-width: calc(100% - 72px * var(--ui-scale));
   overflow: hidden;
   font-size: var(--ui-size);
   line-height: calc(20px * var(--ui-scale));
@@ -807,6 +807,9 @@
   font-size: var(--text-small);
   font-weight: var(--weight-medium);
   color: var(--accent);
+}
+.k-rex-head__picked > svg {
+  flex: none;
 }
 .k-rex-head__picked > span {
   overflow: hidden;

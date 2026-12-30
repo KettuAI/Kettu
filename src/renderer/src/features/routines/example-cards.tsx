@@ -28,18 +28,23 @@ const COLLAPSIBLE_PANEL =
 
 export function NewRoutineExamples({
   activeId,
+  isDuplicate = false,
   onSelect,
 }: {
   activeId: RoutineExampleId | null
+  /** Start collapsed when duplicating an existing routine so copied fields stay front and center. */
+  isDuplicate?: boolean
   onSelect: (id: RoutineExampleId) => void
 }) {
   const { t } = useTranslation('routines')
-  const [open, setOpen] = useState(() => readJson<unknown>(EXAMPLES_OPEN_KEY, true) !== false)
+  const [open, setOpen] = useState(() =>
+    isDuplicate ? false : readJson<unknown>(EXAMPLES_OPEN_KEY, true) !== false,
+  )
   const activeExample = activeId ? routineExample(activeId) : null
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next)
-    writeJson(EXAMPLES_OPEN_KEY, next)
+    if (!isDuplicate) writeJson(EXAMPLES_OPEN_KEY, next)
   }
 
   return (
@@ -127,7 +132,7 @@ function ExampleCard({
     <button
       type="button"
       data-selected={selected || undefined}
-      aria-pressed={actionLabel === 'fill' ? selected : undefined}
+      aria-current={actionLabel === 'fill' && selected ? 'true' : undefined}
       aria-label={t(actionLabel === 'fill' ? 'examples.fill' : 'examples.open', {
         name: example.name,
       })}

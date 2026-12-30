@@ -44,6 +44,8 @@
     "selected": "Applied",
     "collapse": "Hide",
     "expand": "Show",
+    "appliedToast": "Applied “{{name}}”",
+    "undo": "Undo",
     "open": "Start from {{name}}",
     "fill": "Fill from {{name}}",
     "triage": {

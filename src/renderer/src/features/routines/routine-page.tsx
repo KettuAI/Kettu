@@ -785,7 +785,15 @@ function NewRoutineForm({
   const [scheduleValidatedAt, setScheduleValidatedAt] = useState<number | undefined>(undefined)
   const now = useNow()
   const previewNow = scheduleValidatedAt !== undefined ? Math.max(now, scheduleValidatedAt) : now
-  const activeExampleId = matchingRoutineExampleId({ name, prompt, schedule, scope })
+  const activeExampleId = matchingRoutineExampleId({
+    name,
+    prompt,
+    schedule,
+    scope,
+    permissionMode,
+    allowSubsessions,
+    readRoots,
+  })
 
   const markDirty = () => {
     dirtyRef.current = true
@@ -793,6 +801,20 @@ function NewRoutineForm({
 
   const applyExample = (id: RoutineExampleId) => {
     const chosen = routineExample(id)
+    const hadCustomDraft =
+      activeExampleId === null && (name.trim().length > 0 || prompt.trim().length > 0)
+    const snapshot = hadCustomDraft
+      ? {
+          name,
+          prompt,
+          scope: { ...scope },
+          readRoots: [...readRoots],
+          permissionMode,
+          allowSubsessions,
+          schedule: cloneRoutineSchedule(schedule),
+          wasDirty: dirtyRef.current,
+        }
+      : null
     markDirty()
     dirtyBeforeNameEditRef.current = true
     nameCancelledRef.current = false
@@ -800,6 +822,9 @@ function NewRoutineForm({
     setName(chosen.name)
     setPrompt(chosen.prompt)
     setScope({ ...chosen.scope })
+    setReadRoots([])
+    setPermissionMode(null)
+    setAllowSubsessions(false)
     setSchedule(cloneRoutineSchedule(chosen.schedule))
     setScheduleResetSeq((seq) => seq + 1)
     setScheduleProblem(null)
@@ -809,6 +834,28 @@ function NewRoutineForm({
         ? null
         : current,
     )
+    if (snapshot) {
+      toast(t('examples.appliedToast', { name: chosen.name }), {
+        label: t('examples.undo'),
+        onClick: () => {
+          if (!mountedRef.current) return
+          dirtyRef.current = snapshot.wasDirty
+          dirtyBeforeNameEditRef.current = snapshot.wasDirty
+          nameCancelledRef.current = false
+          nameBeforeEditRef.current = snapshot.name
+          setName(snapshot.name)
+          setPrompt(snapshot.prompt)
+          setScope(snapshot.scope)
+          setReadRoots(snapshot.readRoots)
+          setPermissionMode(snapshot.permissionMode)
+          setAllowSubsessions(snapshot.allowSubsessions)
+          setSchedule(snapshot.schedule)
+          setScheduleResetSeq((seq) => seq + 1)
+          setScheduleProblem(null)
+          setScheduleValidatedAt(undefined)
+        },
+      })
+    }
   }
 
   const currentDraft: NewRoutineFormDraft = {
@@ -1143,7 +1190,11 @@ function NewRoutineForm({
         </Notice>
       )}
       <AwayContent away={away}>
-        <NewRoutineExamples activeId={activeExampleId} onSelect={applyExample} />
+        <NewRoutineExamples
+          activeId={activeExampleId}
+          isDuplicate={copy !== null}
+          onSelect={applyExample}
+        />
         <div className="k-routine__grid">
           <RoutineFields
             isNew
@@ -1640,7 +1691,13 @@ function useBackOnEscape(): void {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
       if (isEditable(event.target)) return
-      if (document.querySelector('[data-open][data-slot$="-content"]')) return
+      if (
+        document.querySelector(
+          '[data-open][data-slot$="-content"]:not([data-slot="collapsible-content"])',
+        )
+      ) {
+        return
+      }
       if (useViewStore.getState().settings.open) return
       event.preventDefault()
       leaveRoutine()

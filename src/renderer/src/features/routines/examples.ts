@@ -1,5 +1,6 @@
 // The example routines offered on the empty Routines page and at the top of New routine.
 
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { localClockOfInstant } from '@shared/routine-schedule-editor'
 import type { PermissionScope, Schedule } from '@shared/routines'
 import { i18n } from '@renderer/lib/i18n'
@@ -108,7 +109,13 @@ export function matchingRoutineExampleId(fields: {
   prompt: string
   schedule: Schedule
   scope: PermissionScope
+  permissionMode: WorkflowPermissionMode | null
+  allowSubsessions: boolean
+  readRoots: readonly string[]
 }): RoutineExampleId | null {
+  if (fields.permissionMode !== null || fields.allowSubsessions || fields.readRoots.length > 0) {
+    return null
+  }
   for (const id of ROUTINE_EXAMPLES) {
     const example = routineExample(id)
     if (

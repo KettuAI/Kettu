@@ -12,6 +12,7 @@ import { applyLanguage } from '@renderer/lib/i18n'
 import { dropFormDrafts } from '@renderer/stores/form-drafts'
 import { getNewRoutineDraft, useRoutinesStore } from '@renderer/stores/routines'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { openRoutine, useViewStore } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 MotionGlobalConfig.skipAnimations = true
@@ -262,5 +263,97 @@ describe('schedule field Escape after invalid time (#11483)', () => {
     expect(timeInput.value).toBe('09:00')
     expect(screen.queryByRole('alert')).toBeNull()
     expect(onSchedule).toHaveBeenCalledTimes(0)
+  })
+})
+
+describe('new routine examples Escape and permission reset', () => {
+  it('leaves New routine on Escape while the examples collapsible panel is expanded', async () => {
+    act(() => openRoutine(null, { projectPath: '/Users/me/code/app' }))
+
+    render(
+      <TooltipProvider>
+        <RoutinePage routineId={null} example={null} projectPath="/Users/me/code/app" />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    guard.expectNoCrash('new routine escape with expanded examples')
+
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).toBeTruthy()
+    expect(useViewStore.getState().main).toMatchObject({ kind: 'routine', routineId: null })
+
+    // Move focus off the prompt textarea onto an example card button, then press Escape.
+    const triageButton = screen.getByRole('button', { name: 'Fill from Morning triage' })
+    triageButton.focus()
+    fireEvent.keyDown(triageButton, { key: 'Escape' })
+    await settle()
+
+    expect(useViewStore.getState().main).toEqual({ kind: 'routines' })
+  })
+
+  it('resets elevated duplicate permissionMode, allowSubsessions, and readRoots when applying an example', async () => {
+    const created = useRoutinesStore.getState().byId['r-000000000001']!
+    const create = vi.fn().mockResolvedValue(created)
+    useRoutinesStore.setState({ create })
+
+    const duplicate = {
+      sourceId: created.id,
+      hostId: null,
+      draft: {
+        name: 'Elevated Copy',
+        prompt: 'Run unattended privileged tasks',
+        agentId: 'claude-code' as AgentId,
+        projectPath: '/Users/me/code/app',
+        readRoots: ['/tmp/extra-root'],
+        options: [],
+        trigger: {
+          kind: 'schedule' as const,
+          schedule: { kind: 'weekly' as const, days: [1, 2, 3, 4, 5], time: '09:00' },
+        },
+        scope: { level: 'commands' as const, web: true },
+        permissionMode: 'full-access' as const,
+        allowSubsessions: true,
+        timeLimitMinutes: 30 as const,
+        keptRunSessions: 25 as const,
+      },
+    }
+
+    render(
+      <TooltipProvider>
+        <RoutinePage routineId={null} example={null} duplicate={duplicate} />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    guard.expectNoCrash('new routine duplicate examples')
+
+    // Examples start collapsed when duplicating an existing routine.
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).toBeNull()
+
+    // Expand examples and apply the Read-only Morning triage template.
+    fireEvent.click(screen.getByRole('button', { name: /Start from an example/i }))
+    await settle()
+
+    const triageButton = screen.getByRole('button', { name: 'Fill from Morning triage' })
+    expect(triageButton.getAttribute('aria-current')).toBeNull()
+    fireEvent.click(triageButton)
+    await settle()
+
+    expect(triageButton.getAttribute('aria-current')).toBe('true')
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create routine' }))
+    })
+    await settle()
+
+    expect(create).toHaveBeenCalledTimes(1)
+    const submitted = create.mock.calls[0]?.[0]
+    expect(submitted).toMatchObject({
+      name: 'Morning triage',
+      scope: { level: 'read', web: false },
+    })
+    expect(submitted.permissionMode).toBeUndefined()
+    expect(submitted.allowSubsessions).toBeUndefined()
+    expect(submitted.readRoots).toBeUndefined()
   })
 })
