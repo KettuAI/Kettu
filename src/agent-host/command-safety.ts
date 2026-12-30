@@ -860,7 +860,7 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
     case 'gawk':
     case 'mawk':
     case 'nawk':
-      return open || awkWrites(args) || args.some((a) => /[|>]/.test(stripAwkStrings(a)))
+      return open || awkWrites(args) || maskAwkArgs(args).some((a) => /[|>]/.test(a))
     case 'sed':
       return open || unsafeSed(args)
     case 'npx':
@@ -1232,29 +1232,39 @@ const AWK_VALUE_OPTIONS = new Set(['--assign', '--field-separator', '--source'])
 const AWK_WRITES =
   /system|getline|print[\s\S]*(?:>|(?<!\|)\|(?!\|))|@\s*(?:load|include)|@\s*[A-Za-z_][\w:]*\s*\(/
 
-const AWK_VAL = /^(?!(?:case|do|else|exit|print|printf|return)$)[A-Za-z_]|^[\d\]]|^\+\+$|^--$/
+const AWK_VAL = /^(?!(?:do|else|exit|print|printf|return)$)[A-Za-z_]|^[\d\]]|^\+\+$|^--$/
 const AWK_STR = /"(?:\\[^\r\n]|[^"\\\r\n])*"/y
 const AWK_RE = /\/(?:\\[^\r\n]|[^/\\[\r\n]|\[(?:\^?[^^\]\\/"[\r\n])[^\]\\/"[\r\n]*\])*\//y
-const AWK_TOK =
-  /[ \t\r]+|\n|#[^\n]*|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*|\d+(?:\.\d*)?|\+\+|--|[^\p{Cc}\\]/uy
-// Mask double-quoted strings while preserving regex and # boundaries; fail closed on ambiguity.
-export function stripAwkStrings(source: string): string {
-  if (source.startsWith('-')) return source
+const AWK_TOK = /[ \t\r]+|\n|#[^\n]*|[A-Za-z_]\w*(?:::\w+)*|\d+(?:\.\d*)?|\+\+|--|[!-[\]-~]/y
+// Mask strings in one unambiguous awk program arg; fail closed on ambiguity or -e/--source.
+export function maskAwkArgs(args: readonly string[]): readonly string[] {
+  let prog = -1
+  for (let i = 0, end = false; i < args.length; i++) {
+    const a = args[i]!
+    if (!end && a === '--') end = true
+    else if (!end && a[0] === '-' && a.length > 1) {
+      if (/^--source(?:=|$)|^-[^-FvL]*e/.test(a)) return args
+      if (AWK_VALUE_OPTIONS.has(a) || /^-[^-FvL]*[Fv]$/.test(a)) i++
+    } else if (prog < 0) prog = i
+  }
+  if (prog < 0) return args
+  const src = args[prog]!
   let out = ''
   let prev: 'op' | 'val' | 'ambig' = 'op'
-  for (let i = 0; i < source.length;) {
-    const ch = source[i]!
-    if (ch === '/' && prev === 'ambig') return source
+  for (let i = 0; i < src.length;) {
+    const ch = src[i]!
+    if (ch === '/' && prev === 'ambig') return args
     const re: RegExp = ch === '"' ? AWK_STR : ch === '/' && prev === 'op' ? AWK_RE : AWK_TOK
     re.lastIndex = i
-    const tok = re.exec(source)?.[0]
-    if (tok === undefined) return source
+    const tok = re.exec(src)?.[0]
+    if (tok === undefined) return args
     out += re === AWK_STR ? '""' : tok
     i = re.lastIndex
     if (re !== AWK_TOK) prev = re === AWK_STR ? 'val' : 'ambig'
-    else if (!/[ \t\r#]/.test(ch)) prev = tok === ')' ? 'ambig' : AWK_VAL.test(tok) ? 'val' : 'op'
+    else if (!/[ \t\r#]/.test(ch))
+      prev = tok === ')' || tok === 'case' ? 'ambig' : AWK_VAL.test(tok) ? 'val' : 'op'
   }
-  return out
+  return args.map((a, i) => (i === prog ? out : a))
 }
 
 /**
@@ -1281,7 +1291,7 @@ export function awkWrites(args: readonly string[]): boolean {
       }
     }
   }
-  return AWK_WRITES.test(args.map(stripAwkStrings).join('\n'))
+  return AWK_WRITES.test(maskAwkArgs(args).join('\n'))
 }
 
 /** Shell words that stand before a command in the same step. */

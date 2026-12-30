@@ -23,7 +23,7 @@ import {
   parseSedArgs,
   SAFE_PYTHON_MODULES,
   stepWrites,
-  stripAwkStrings,
+  maskAwkArgs,
   type Shell,
 } from '../command-safety'
 import { t } from '../i18n'
@@ -3387,7 +3387,7 @@ function evaluateAwkCommand(args: readonly string[], ctx: AgyEvalContext): Comma
   }
   let endOfOptions = false
   let expectFieldSep = false
-  for (const arg of args) {
+  for (const arg of maskAwkArgs(args)) {
     if (expectFieldSep) {
       expectFieldSep = false
       continue
@@ -3419,7 +3419,7 @@ function evaluateAwkCommand(args: readonly string[], ctx: AgyEvalContext): Comma
         }
       }
     }
-    if (/\bsystem\s*\(|\bgetline\b|[|>]/.test(stripAwkStrings(arg))) {
+    if (/\bsystem\s*\(|\bgetline\b|[|>]/.test(arg)) {
       return {
         safe: false,
         risk: 'risky',

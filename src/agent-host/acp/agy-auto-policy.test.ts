@@ -1011,6 +1011,9 @@ describe('agy-auto-policy: shell parser and evaluator hardening (#6373)', () => 
       "gawk -l evil '{print}' src/a.ts",
       "gawk -i lib.awk '{print}' src/a.ts",
       'gawk -e\'/"/ {system("id")} /"/\' src/a.ts',
+      `awk 'BEGIN { x = case/"2/"; system("id") } # "'`,
+      `gawk -e 'BEGIN { print "a\\' -e '"; system("id") } # "'`,
+      `gawk -e 'BEGIN { print "a\\' -e '" > "pwn" } # "'`,
     ]) {
       expect(evaluateAgyCommand(cmd, ctx).safe, `expected awk blocked: ${cmd}`).toBe(false)
     }
