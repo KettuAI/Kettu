@@ -99,6 +99,9 @@ describe('proxy URL normalization and redaction', () => {
   })
 
   it('strips credentials from proxy URLs and arbitrary error messages', () => {
+    for (const auth of [' alice:secret', 'alice:p://w', '123user:p://w', 'alice:p/w'])
+      expect(redactProxyUrl(`${auth}@bad host:8080`)).toBe('bad host:8080')
+    expect(redactProxyUrl('not a url')).toBe('not a url')
     expect(redactProxyUrl('http://alice:secret@127.0.0.1:7890')).toBe('http://127.0.0.1:7890')
     expect(redactProxyUrl('socks5://user:p%40ss@127.0.0.1:10808')).toBe('socks5://127.0.0.1:10808')
     expect(
@@ -487,7 +490,7 @@ describe('SOCKS5 proxy agent', () => {
     await expect(fetcher('https://example.test/')).rejects.toMatchObject({
       message: 'SOCKS5 tunnel to example.test:443 failed: connection refused',
     })
-    const agent = createProxyAgent(url.replace('socks5:', 'socks5h:'), false)
+    const agent = createProxyAgent(url, false)
     try {
       const req = http.request('http://example.test/', { agent })
       const failure = new Promise<Error>((resolve) => req.on('error', resolve))

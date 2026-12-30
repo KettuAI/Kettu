@@ -82,13 +82,12 @@ export function normalizeProxyUrl(raw: string): string | null {
   if (parsed.protocol === 'socks:' || parsed.protocol === 'socks5h:') {
     parsed.protocol = 'socks5:'
   } else if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-    for (const key of ['username', 'password'] as const) {
+    for (const key of ['username', 'password'] as const)
       parsed[key] = parsed[key].replace(/%[\da-f]{2}(?:%[89ab][\da-f])*|%/gi, (part) => {
         const bytes = Buffer.from(part.replaceAll('%', ''), 'hex')
         const n = [1, 2, 3, 4].find((i) => i <= bytes.length && isUtf8(bytes.subarray(0, i))) ?? 0
         return part.slice(0, n * 3) + part.slice(n * 3).replaceAll('%', '%25')
       })
-    }
   }
   // Strip trailing slash from bare origin proxy URLs for cleaner agent/log formatting.
   if (parsed.pathname === '/' && !parsed.search && !parsed.hash) {
@@ -99,9 +98,9 @@ export function normalizeProxyUrl(raw: string): string | null {
 
 /** Strips any embedded username/password before surfacing a proxy URL in errors or logs. */
 export function redactProxyUrl(proxyUrl: string): string {
-  if (!proxyUrl.includes('://')) proxyUrl = 'http://' + proxyUrl
-  const parsed = URL.parse(proxyUrl)
-  if (!parsed) return redactCredentialsInText(proxyUrl)
+  proxyUrl = proxyUrl.trim()
+  const parsed = URL.parse(proxyUrl.replace(/^(?![a-z][a-z0-9+.-]*:\/\/)/i, 'http://'))
+  if (!parsed) return proxyUrl.replace(/^([a-z][a-z0-9+.-]*:\/\/)?.*@/is, '$1')
   return `${parsed.protocol}//${parsed.host}`
 }
 
@@ -975,25 +974,23 @@ export function createProxyAgent(
   isHttps: boolean,
   options: ProxyAgentOptions = {},
 ): http.Agent | https.Agent {
-  const parsed = URL.parse(normalizeProxyUrl(proxyUrl) ?? '')
+  const normalized = normalizeProxyUrl(proxyUrl) ?? ''
+  const parsed = URL.parse(normalized)
   if (!parsed) throw new Error(`Invalid proxy URL: ${redactProxyUrl(proxyUrl)}`)
   if (parsed.protocol === 'socks5:') {
     return isHttps ? new Socks5HttpsAgent(parsed, options) : new Socks5HttpAgent(parsed, options)
   }
-  proxyUrl = parsed.href
+  proxyUrl = normalized
   const proxyEnv = isHttps ? { HTTPS_PROXY: proxyUrl } : { HTTP_PROXY: proxyUrl }
   const agent = isHttps
     ? new https.Agent({ proxyEnv, keepAlive: false })
     : new http.Agent({ proxyEnv, keepAlive: false })
-  if (!isHttps || (!parsed.username && !parsed.password)) return agent
   const connect = agent.createConnection.bind(agent)
-  agent.createConnection = (opts, done) => {
-    if (!done) return connect(opts)
-    return connect(opts, (err, socket) => {
+  agent.createConnection = (opts, done) =>
+    connect(opts, (err, socket) => {
       if (err) err.message = redactCredentialsInText(err.message)
       if (err?.stack) err.stack = redactCredentialsInText(err.stack)
-      done(err, socket)
+      done?.(err, socket)
     })
-  }
   return agent
 }
