@@ -92,19 +92,20 @@ export interface BrowserExtensionUpdateDialogState {
   dialogInitialVersion: string | null
   /** Outdated instances captured when the dialog opened, retained for the auto-completed summary. */
   dialogInitialInstances: BrowserExtensionOutdatedInstance[]
-  /** Flips true automatically once the selected target's original instances reconnect on the new version. */
-  dialogCompleted: boolean
+  /** Release shown when the selected target completed, retained across status refreshes. */
+  dialogCompletedVersion: string | null
 }
 
-export function isExtensionUpdateDialogComplete(
+export function getExtensionDialogCompletedVersion(
   state: BrowserExtensionUpdateDialogState,
   nextTarget = state.dialogTarget,
-): boolean {
-  if (state.dialogCompleted && nextTarget === state.dialogTarget) return true
+): string | null {
+  if (state.dialogCompletedVersion !== null && nextTarget === state.dialogTarget)
+    return state.dialogCompletedVersion
   const { status, dialogInitialVersion } = state
-  if (!state.dialogOpen || dialogInitialVersion === null || !status?.latest) return false
+  if (!state.dialogOpen || dialogInitialVersion === null || !status?.latest) return null
   const selected = state.dialogInitialInstances.filter((inst) => inst.target === nextTarget)
-  return (
+  const completed =
     compareExtensionVersions(status.latest.version, dialogInitialVersion) >= 0 &&
     selected.length > 0 &&
     selected.every(({ instanceId, target }) =>
@@ -112,7 +113,7 @@ export function isExtensionUpdateDialogComplete(
         (inst) => inst.instanceId === instanceId && inst.target === target,
       ),
     )
-  )
+  return completed ? status.latest.version : null
 }
 
 export type BrowserExtensionReleaseNoteTag = 'added' | 'improved' | 'fixed'

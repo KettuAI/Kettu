@@ -4,7 +4,7 @@
 
 import { create } from 'zustand'
 import {
-  isExtensionUpdateDialogComplete,
+  getExtensionDialogCompletedVersion,
   type BrowserExtensionUpdateDialogState,
   type BrowserExtensionDownloadTarget,
   type BrowserExtensionUpdateStatus,
@@ -17,7 +17,7 @@ export const useBrowserExtensionUpdatesStore = create<BrowserExtensionUpdateDial
   dialogTarget: null,
   dialogInitialVersion: null,
   dialogInitialInstances: [],
-  dialogCompleted: false,
+  dialogCompletedVersion: null,
 }))
 
 let initialized = false
@@ -25,7 +25,7 @@ let initialized = false
 function applyExtensionUpdateStatus(next: BrowserExtensionUpdateStatus): void {
   useBrowserExtensionUpdatesStore.setState((state) => ({
     status: next,
-    dialogCompleted: isExtensionUpdateDialogComplete({ ...state, status: next }),
+    dialogCompletedVersion: getExtensionDialogCompletedVersion({ ...state, status: next }),
   }))
 }
 
@@ -59,7 +59,7 @@ export function openBrowserExtensionUpdateDialog(target?: BrowserExtensionDownlo
     dialogTarget: resolvedTarget,
     dialogInitialVersion: current?.latest?.version ?? null,
     dialogInitialInstances: current?.outdatedInstances ?? [],
-    dialogCompleted: false,
+    dialogCompletedVersion: null,
   })
   if (current && current.hasOfflineExtension && !current.latest && !current.checking) {
     void checkBrowserExtensionUpdates()
@@ -70,7 +70,7 @@ export function openBrowserExtensionUpdateDialog(target?: BrowserExtensionDownlo
 export function closeBrowserExtensionUpdateDialog(): void {
   useBrowserExtensionUpdatesStore.setState({
     dialogOpen: false,
-    dialogCompleted: false,
+    dialogCompletedVersion: null,
   })
 }
 
@@ -78,7 +78,7 @@ export function closeBrowserExtensionUpdateDialog(): void {
 export function setBrowserExtensionDialogTarget(target: BrowserExtensionDownloadTarget): void {
   useBrowserExtensionUpdatesStore.setState((state) => ({
     dialogTarget: target,
-    dialogCompleted: isExtensionUpdateDialogComplete(state, target),
+    dialogCompletedVersion: getExtensionDialogCompletedVersion(state, target),
   }))
 }
 

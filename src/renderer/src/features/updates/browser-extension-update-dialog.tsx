@@ -95,7 +95,8 @@ export function BrowserExtensionUpdateDialog() {
   const dialogTarget = useBrowserExtensionUpdatesStore((s) => s.dialogTarget)
   const initialVersion = useBrowserExtensionUpdatesStore((s) => s.dialogInitialVersion)
   const initialInstances = useBrowserExtensionUpdatesStore((s) => s.dialogInitialInstances)
-  const completed = useBrowserExtensionUpdatesStore((s) => s.dialogCompleted)
+  const completedVersion = useBrowserExtensionUpdatesStore((s) => s.dialogCompletedVersion)
+  const completed = completedVersion !== null
 
   const cloudEnabled = useSettingsStore((s) => s.settings.cloud.enabled)
   const updateSource = useSettingsStore((s) => s.settings.updates.source)
@@ -116,7 +117,8 @@ export function BrowserExtensionUpdateDialog() {
 
   const offer = deriveBrowserExtensionUpdateOffer(status)
   const release = status?.latest ?? null
-  const displayVersion = release?.version ?? offer?.version ?? initialVersion ?? ''
+  const displayVersion =
+    completedVersion ?? release?.version ?? offer?.version ?? initialVersion ?? ''
   const instances = initialInstances.length
     ? initialInstances
     : (offer?.instances ?? initialInstances)
