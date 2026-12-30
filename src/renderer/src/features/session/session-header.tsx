@@ -532,7 +532,7 @@ export const SessionHeader = memo(function SessionHeader({
             <AgentMark agent={summary.agentId} size={16} hostId={sessionHostId} />
           )}
         </span>
-        {summary.task && stepTitleParts.prefix && (
+        {summary.task && stepTitleParts.prefix && (stepTitleParts.suffix || rename.renaming) && (
           <span
             data-step-prefix=""
             title={stepTitleParts.full}

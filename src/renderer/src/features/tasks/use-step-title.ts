@@ -35,9 +35,13 @@ export function useStepTitleParts({
   const effectiveTask = task ?? storeTask ?? null
   const effectiveView = view ?? storeView ?? null
   const stepId = step?.id ?? round?.stepId ?? summary?.task?.stepId ?? ''
+  const fresherStepSource =
+    effectiveView && (!effectiveTask || effectiveView.updatedAt >= effectiveTask.updatedAt)
+      ? effectiveView
+      : effectiveTask
   const effectiveStep =
-    step ?? (stepId ? effectiveTask?.steps.find((s) => s.id === stepId) : undefined) ?? null
-  const effectiveRound =
+    step ?? (stepId ? fresherStepSource?.steps.find((s) => s.id === stepId) : undefined) ?? null
+  const rawRound =
     round ??
     (summary?.task?.roundId
       ? effectiveView?.rounds.find((r) => r.id === summary.task!.roundId)
@@ -45,6 +49,15 @@ export function useStepTitleParts({
         ? effectiveView?.rounds.findLast((r) => r.stepId === stepId)
         : undefined) ??
     null
+  const effectiveRound =
+    !round &&
+    rawRound &&
+    effectiveTask &&
+    effectiveView &&
+    effectiveTask.updatedAt > effectiveView.updatedAt &&
+    rawRound.heldByUser !== undefined
+      ? { ...rawRound, heldByUser: undefined }
+      : rawRound
 
   return resolveStepTitleParts({
     density,

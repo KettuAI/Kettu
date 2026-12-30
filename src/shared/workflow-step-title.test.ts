@@ -171,6 +171,166 @@ describe('workflow-step-title', () => {
     expect(unstartedSameName.full).toBe('[04 Ship]')
   })
 
+  it('omits the working fallback while a step is held by user, restores it on resume, and keeps generated titles', () => {
+    const baseSummary = {
+      title: '修好结账金额 · Edit',
+      task: {
+        taskId: 't-1',
+        stepId: 'edit',
+        roundId: 'r-1',
+        stepIndex: 2,
+        stepName: 'Edit',
+        stepPrefix: '02 修改',
+        round: 1,
+        workflowShortName: '修问题',
+        taskTitle: '修好结账金额',
+        stepMode: 'auto' as const,
+        generatedTitle: null,
+      },
+    }
+
+    // Held via step.heldByUser (sidebar step row / top bar before view loads)
+    const heldByStep = resolveStepTitleParts({
+      density: 'tree',
+      locale: 'zh-CN',
+      summary: baseSummary,
+      step: {
+        id: 'edit',
+        name: 'Edit',
+        displayName: '修改',
+        prefix: '02 修改',
+        mode: 'auto',
+        state: 'waiting',
+        generatedTitle: null,
+        heldByUser: 'stopped',
+      },
+      round: {
+        stepId: 'edit',
+        n: 1,
+        state: 'working',
+        generatedTitle: null,
+      },
+      workingLabel: '进行中…',
+      waitingInputLabel: '等待输入…',
+    })
+    expect(heldByStep.badge).toBe('02 修改')
+    expect(heldByStep.suffix).toBe('')
+    expect(heldByStep.full).toBe('[02 修改]')
+    expect(heldByStep.hasDynamicTitle).toBe(false)
+
+    // Held via round.heldByUser (flowchart right inspector / talking state / unknown value normalized)
+    const heldByRound = resolveStepTitleParts({
+      density: 'tree',
+      locale: 'zh-CN',
+      summary: baseSummary,
+      step: {
+        id: 'edit',
+        name: 'Edit',
+        displayName: '修改',
+        prefix: '02 修改',
+        mode: 'auto',
+        state: 'waiting',
+        generatedTitle: null,
+      },
+      round: {
+        stepId: 'edit',
+        n: 1,
+        state: 'working',
+        generatedTitle: null,
+        heldByUser: 'talking',
+      },
+      workingLabel: '进行中…',
+      waitingInputLabel: '等待输入…',
+    })
+    expect(heldByRound.suffix).toBe('')
+    expect(heldByRound.full).toBe('[02 修改]')
+
+    // Unknown future heldByUser values still normalize as held (inactive)
+    const heldUnknown = resolveStepTitleParts({
+      density: 'tree',
+      locale: 'zh-CN',
+      summary: baseSummary,
+      step: {
+        id: 'edit',
+        name: 'Edit',
+        displayName: '修改',
+        prefix: '02 修改',
+        mode: 'auto',
+        state: 'waiting',
+        generatedTitle: null,
+        heldByUser: 'future_hold_mode' as unknown as 'talking',
+      },
+      round: {
+        stepId: 'edit',
+        n: 1,
+        state: 'working',
+        generatedTitle: null,
+      },
+      workingLabel: '进行中…',
+      waitingInputLabel: '等待输入…',
+    })
+    expect(heldUnknown.suffix).toBe('')
+    expect(heldUnknown.full).toBe('[02 修改]')
+
+    // After Keep going (heldByUser cleared, step running again): Working fallback returns
+    const resumed = resolveStepTitleParts({
+      density: 'tree',
+      locale: 'zh-CN',
+      summary: baseSummary,
+      step: {
+        id: 'edit',
+        name: 'Edit',
+        displayName: '修改',
+        prefix: '02 修改',
+        mode: 'auto',
+        state: 'running',
+        generatedTitle: null,
+      },
+      round: {
+        stepId: 'edit',
+        n: 1,
+        state: 'working',
+        generatedTitle: null,
+      },
+      workingLabel: '进行中…',
+      waitingInputLabel: '等待输入…',
+    })
+    expect(resumed.suffix).toBe('进行中…')
+    expect(resumed.full).toBe('[02 修改] 进行中…')
+
+    // Existing generatedTitle stays intact while held
+    const heldWithDynamic = resolveStepTitleParts({
+      density: 'tree',
+      locale: 'zh-CN',
+      summary: {
+        ...baseSummary,
+        task: { ...baseSummary.task, generatedTitle: '修复优惠券舍入误差' },
+      },
+      step: {
+        id: 'edit',
+        name: 'Edit',
+        displayName: '修改',
+        prefix: '02 修改',
+        mode: 'auto',
+        state: 'waiting',
+        generatedTitle: '修复优惠券舍入误差',
+        heldByUser: 'stopped',
+      },
+      round: {
+        stepId: 'edit',
+        n: 1,
+        state: 'working',
+        generatedTitle: '修复优惠券舍入误差',
+        heldByUser: 'stopped',
+      },
+      workingLabel: '进行中…',
+      waitingInputLabel: '等待输入…',
+    })
+    expect(heldWithDynamic.badge).toBe('02 修改')
+    expect(heldWithDynamic.suffix).toBe('修复优惠券舍入误差')
+    expect(heldWithDynamic.hasDynamicTitle).toBe(true)
+  })
+
   it('builds human-readable fallback titles from task/workflow and step name', () => {
     expect(
       workflowStepFallbackTitle({
