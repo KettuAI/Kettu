@@ -6,6 +6,7 @@ import type { DiffContent, ToolEntry } from '@shared/thread'
 import {
   DEVICE_LIVE_RUNNING,
   DEVICE_RUNNING,
+  DEVICE_SCAN_RUNNING,
   DEVICE_WAITING,
   PortHub,
   type Handlers,
@@ -263,6 +264,50 @@ describe("a paired device's requests", () => {
     await settle()
     const busy = port.sent.filter((message) => message.error?.code === 'busy')
     expect(busy.map((message) => message.id)).toEqual([total - 1, total])
+  })
+
+  it('isolate heavy filesystem scans in their own lane so normal and live reads never wait behind them', async () => {
+    const { hub: h, calls, release } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_SCAN_RUNNING + 3; id++) {
+      port.request(id, 'files.list', { projectPath: `/p/${id}` })
+    }
+    await settle()
+    expect(calls).toHaveLength(DEVICE_SCAN_RUNNING)
+
+    // Normal reads and live calls proceed immediately even while the scan lane is saturated.
+    port.request(100, 'sessions.open', { sessionId: 's1' })
+    port.request(101, 'media.authorize', { projectPath: '/p', path: 'a.png' })
+    port.request(102, 'sessions.watch', { sessionId: 's1' })
+    await settle()
+    expect(calls.slice(DEVICE_SCAN_RUNNING).map((call) => call.method)).toEqual([
+      'sessions.open',
+      'media.authorize',
+      'sessions.watch',
+    ])
+
+    // Releasing one scan slot drains the next queued scan in FIFO order.
+    release(0)
+    await settle()
+    expect(calls.at(-1)).toEqual({
+      method: 'files.list',
+      params: { projectPath: `/p/${DEVICE_SCAN_RUNNING + 1}` },
+    })
+    expect(port.answer(1)).toMatchObject({ type: 'response' })
+  })
+
+  it('allow scans to run even while the normal lane is full', async () => {
+    const { hub: h, calls } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_RUNNING; id++) {
+      port.request(id, 'usage.summary', { ...SUMMARY, to: id })
+    }
+    port.request(100, 'bots.spaceList', { botId: 'bot-1' })
+    await settle()
+    expect(calls).toHaveLength(DEVICE_RUNNING + 1)
+    expect(calls.at(-1)!.method).toBe('bots.spaceList')
   })
 })
 

@@ -26,6 +26,8 @@ export interface FilesWatchesOptions {
   intervalMs?: number
   /** Folders watched one by one, where each needs a watcher of its own. */
   folderLimit?: number
+  /** Fires immediately when a watched folder becomes dirty, before debounce or on unwatch/stop. */
+  onDirty?(root: string): void
   watch?: WatchFn
 }
 
@@ -46,8 +48,21 @@ interface Watched {
 /** The projects ports watch, each with one watch of its folder shared by every port. */
 export class FilesWatches {
   private readonly projects = new Map<string, Watched>()
+  private onDirtyListener: ((root: string) => void) | null
 
-  constructor(private readonly options: FilesWatchesOptions) {}
+  constructor(private readonly options: FilesWatchesOptions) {
+    this.onDirtyListener = options.onDirty ?? null
+  }
+
+  /** Replaces the immediate dirty callback, used by host caches wired after construction. */
+  setOnDirty(listener: ((root: string) => void) | null): void {
+    this.onDirtyListener = listener
+  }
+
+  /** True while `root` has a live watcher covering its entire listed tree. */
+  isWatching(root: string): boolean {
+    return this.projects.get(pathKey(root, this.options.platform))?.watch.coversTree ?? false
+  }
 
   /** Starts telling the port about `root`, a canonical project path, which it named `named`. */
   add(root: string, portId: string, named: string): void {
@@ -69,6 +84,7 @@ export class FilesWatches {
     if (!project?.ports.delete(portId) || project.ports.size > 0) return
     project.watch.close()
     this.projects.delete(key)
+    this.onDirtyListener?.(project.root)
   }
 
   dropPort(portId: string): void {
@@ -92,13 +108,17 @@ export class FilesWatches {
 
   /** Immediately notifies ports watching `root` after the host itself modified files on disk. */
   notify(root: string): void {
+    this.onDirtyListener?.(root)
     const project = this.projects.get(pathKey(root, this.options.platform))
     if (!project) return
     for (const [portId, named] of project.ports) this.options.changed(portId, named, null)
   }
 
   stop(): void {
-    for (const project of this.projects.values()) project.watch.close()
+    for (const project of this.projects.values()) {
+      project.watch.close()
+      this.onDirtyListener?.(project.root)
+    }
     this.projects.clear()
   }
 
@@ -111,6 +131,7 @@ export class FilesWatches {
       intervalMs: this.options.intervalMs ?? INTERVAL_MS,
       folderLimit: this.options.folderLimit ?? FOLDER_LIMIT,
       watch: this.options.watch ?? watchUntilGone,
+      onDirty: () => this.onDirtyListener?.(root),
       onChange: (names) => {
         const project = this.projects.get(key)
         if (!project) return
@@ -138,6 +159,7 @@ interface FolderWatchOptions {
   intervalMs: number
   folderLimit: number
   watch: WatchFn
+  onDirty(): void
   onChange(names: readonly string[] | null): void
   onError(error: Error): void
   /** The folder was deleted while it was watched, and exists again. */
@@ -150,11 +172,14 @@ class FolderWatch {
   private recursive: boolean
   private closed = false
   private dead = false
+  private watchBudgetExceeded = false
   private timer: ReturnType<typeof setTimeout> | null = null
   private burstStart = 0
   private lastFired = 0
   /** Folders the last list leaves unread, as a whole: ignored ones. */
   private ignored = new Set<string>()
+  /** Folders left completely unread in `partialFolders`, ignored until opened on demand. */
+  private unreadPartial = new Set<string>()
   /** Folders the last list names or holds files in; null until a list arrives. */
   private listedFolders: Set<string> | null = null
   /** Folders read on their own, whose direct entries count wherever they are (LRU order). */
@@ -186,9 +211,15 @@ class FolderWatch {
     return !this.dead && !this.closed
   }
 
+  /** True when this watcher is alive and covers every non-ignored folder in the tree. */
+  get coversTree(): boolean {
+    return this.alive && (this.recursive || !this.watchBudgetExceeded)
+  }
+
   /** Takes over what a watch that failed knew of the folder. */
   takeFrom(before: FolderWatch): void {
     this.ignored = before.ignored
+    this.unreadPartial = before.unreadPartial
     this.listedFolders = before.listedFolders
     this.readFolders.clear()
     for (const folder of before.readFolders) this.touchReadFolder(folder)
@@ -217,6 +248,9 @@ class FolderWatch {
       folders.add(folder)
       addParents(folder)
     }
+    this.unreadPartial = new Set(
+      (list.partialFolders ?? []).filter((folder) => !folders.has(folder)),
+    )
     this.listedFolders = folders
     if (!this.recursive) this.reconcile()
   }
@@ -334,7 +368,7 @@ class FolderWatch {
     let prefix = ''
     for (const segment of folder) {
       prefix = prefix === '' ? segment : `${prefix}/${segment}`
-      if (this.ignored.has(prefix)) return false
+      if (this.ignored.has(prefix) || this.unreadPartial.has(prefix)) return false
     }
     return true
   }
@@ -356,17 +390,21 @@ class FolderWatch {
     }
     const remaining = limit - wanted.size
     const listedOnly: string[] = []
-    if (remaining > 0 && this.listedFolders) {
+    let truncatedWatches = false
+    if (this.listedFolders) {
       const candidates: string[] = []
       for (const folder of this.listedFolders) {
         if (folder === '' || wanted.has(folder)) continue
         if (this.shows(folder.split('/'))) candidates.push(folder)
       }
-      const depth = (folder: string) => folder.split('/').length
-      candidates.sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : a > b ? 1 : 0))
-      for (const folder of candidates.slice(0, remaining)) {
-        wanted.add(folder)
-        listedOnly.push(folder)
+      if (candidates.length > Math.max(0, remaining)) truncatedWatches = true
+      if (remaining > 0) {
+        const depth = (folder: string) => folder.split('/').length
+        candidates.sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : a > b ? 1 : 0))
+        for (const folder of candidates.slice(0, remaining)) {
+          wanted.add(folder)
+          listedOnly.push(folder)
+        }
       }
     }
     for (const [folder, watcher] of this.watchers) {
@@ -383,6 +421,7 @@ class FolderWatch {
         if (folder === '') this.fail(error)
       }
     }
+    this.watchBudgetExceeded = truncatedWatches || this.watchers.size < wanted.size
     this.listedOnlyWatchOrder = listedOnly.filter((folder) => this.watchers.has(folder))
     this.watchedReads.clear()
     for (const folder of recentReads) {
@@ -426,6 +465,7 @@ class FolderWatch {
 
   private trigger(changed?: string): void {
     if (this.closed) return
+    this.options.onDirty()
     if (changed === undefined) this.names = null
     else this.names?.add(path.sep === '\\' ? changed.replaceAll('\\', '/') : changed)
     if (this.names && this.names.size > CHANGED_NAMES) this.names = null

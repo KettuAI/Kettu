@@ -75,6 +75,20 @@ export const DEVICE_WAITING = 256
 /** Places for the requests in `LIVE_METHODS`, apart from `DEVICE_RUNNING`'s. */
 export const DEVICE_LIVE_RUNNING = 8
 
+/** Places for heavy filesystem scan calls in `SCAN_METHODS`, apart from normal reads. */
+export const DEVICE_SCAN_RUNNING = 2
+
+/**
+ * Heavy directory-walking reads isolated in a smaller lane so large workspace scans never fill
+ * `DEVICE_RUNNING` and block fast session, git, or media requests behind them.
+ */
+const SCAN_METHODS: ReadonlySet<string> = new Set<HostMethod>([
+  'files.list',
+  'files.search',
+  'bots.spaceList',
+  'bots.workspaceList',
+])
+
 /**
  * The requests that follow a session or settle what it waits for, with places of their own so a
  * session page that opens, or an answer, never waits behind reads that take seconds. Only quick
@@ -175,6 +189,7 @@ interface DeviceLoad {
   closed: boolean
   normal: Lane
   live: Lane
+  scan: Lane
   /** Reads in flight by method and params, whose answer every identical request gets. */
   shared: Map<string, Promise<Outcome>>
 }
@@ -360,6 +375,7 @@ export class PortHub {
         closed: false,
         normal: { limit: DEVICE_RUNNING, running: 0, waiting: [] },
         live: { limit: DEVICE_LIVE_RUNNING, running: 0, waiting: [] },
+        scan: { limit: DEVICE_SCAN_RUNNING, running: 0, waiting: [] },
         shared: new Map(),
       })
     } else if (typeof windowId === 'number' && Number.isSafeInteger(windowId) && windowId > 0) {
@@ -735,7 +751,11 @@ export class PortHub {
       return { outcome: inFlight, shared: true }
     }
     if (hostRequestLimit(method) === null) return { outcome: run(), shared: false }
-    const lane = LIVE_METHODS.has(method) ? load.live : load.normal
+    const lane = LIVE_METHODS.has(method)
+      ? load.live
+      : SCAN_METHODS.has(method)
+        ? load.scan
+        : load.normal
     if (lane.running >= lane.limit && lane.waiting.length >= DEVICE_WAITING) {
       return { outcome: Promise.resolve('busy'), shared: false }
     }

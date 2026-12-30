@@ -231,4 +231,85 @@ describe('FilesWatches bounded readFolders and incremental watching', () => {
 
     files.stop()
   })
+
+  it('suppresses events inside unread partialFolders until opened and fires onDirty immediately', () => {
+    vi.useFakeTimers()
+    const root = '/bot/workspace'
+    const fake = createFakeWatch(root)
+    const changed = vi.fn()
+    const dirty = vi.fn()
+    const files = new FilesWatches({
+      platform: 'darwin',
+      recursive: true,
+      debounceMs: 200,
+      intervalMs: 200,
+      watch: fake.watch,
+      changed,
+      onDirty: dirty,
+      log: () => {},
+    })
+
+    expect(files.isWatching(root)).toBe(false)
+    files.add(root, 'p1', root)
+    expect(files.isWatching(root)).toBe(true)
+
+    files.listed(root, {
+      paths: ['notes/a.md', 'partial-with-files/shown.ts'],
+      folders: [],
+      partialFolders: ['tmp', 'partial-with-files'],
+      truncated: false,
+    })
+
+    const rootWatcher = fake.open.get('')!
+    // Unread partial folder `tmp` does not fire onDirty or changed until opened.
+    rootWatcher.listener('change', 'tmp/sub/scratch.txt')
+    expect(dirty).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(300)
+    expect(changed).not.toHaveBeenCalled()
+
+    // A partially listed folder that already has files in `paths` still notifies.
+    rootWatcher.listener('change', 'partial-with-files/other.ts')
+    expect(dirty).toHaveBeenCalledTimes(1)
+    expect(dirty).toHaveBeenCalledWith(root)
+    expect(changed).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(300)
+    expect(changed).toHaveBeenCalledWith('p1', root, ['partial-with-files/other.ts'])
+
+    // Once `tmp` is opened on demand via `read`, direct changes inside `tmp` report normally.
+    files.read(root, 'tmp')
+    rootWatcher.listener('change', 'tmp/active.txt')
+    expect(dirty).toHaveBeenCalledTimes(2)
+    vi.advanceTimersByTime(300)
+    expect(changed).toHaveBeenCalledWith('p1', root, ['tmp/active.txt'])
+
+    // Unwatching the last port marks the root dirty and drops isWatching.
+    files.remove(root, 'p1')
+    expect(files.isWatching(root)).toBe(false)
+    expect(dirty).toHaveBeenCalledTimes(3)
+  })
+
+  it('reports isWatching false when a non-recursive watcher exceeds folderLimit', () => {
+    const root = '/project'
+    const fake = createFakeWatch(root)
+    const files = new FilesWatches({
+      platform: 'linux',
+      recursive: false,
+      folderLimit: 2, // root + 1 folder
+      watch: fake.watch,
+      changed: () => {},
+      log: () => {},
+    })
+
+    files.add(root, 'p1', root)
+    expect(files.isWatching(root)).toBe(true)
+
+    files.listed(root, {
+      paths: ['a/1.ts', 'b/2.ts'],
+      folders: [],
+      truncated: false,
+    })
+    expect(files.isWatching(root)).toBe(false)
+
+    files.stop()
+  })
 })
