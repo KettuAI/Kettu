@@ -74,6 +74,7 @@
     "gitChanges_other": "{{count}} uncommitted changes",
     "contextDetail": "{{percent}}% ({{used}} / {{cap}})",
     "contextAutoCompact": "Auto-compacts at {{size}}",
+    "contextModelTotal": "{{size}} model context",
     "openGit": "Open Git",
     "openTerminal": "Terminal",
     "copyPath": "Copy path",

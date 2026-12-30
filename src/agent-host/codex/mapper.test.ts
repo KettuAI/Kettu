@@ -17,6 +17,7 @@ import { newTurnScope, type MapperContext, type MapperEffect } from '../session-
 import { ThreadDb } from '../threads/db'
 import { INLINE_MEDIA_LIMIT } from '../threads/model'
 import { commandApproval } from './approvals'
+import { extractConfiguredAutoCompactTokenLimit } from './config-read'
 import {
   childThreads,
   commandFacts,
@@ -2044,5 +2045,97 @@ describe('commandApproval shell detection', () => {
       makeCtx('darwin'),
     )
     expect(mac.request.shell).toBeUndefined()
+  })
+})
+
+describe('Codex auto-compact token limit', () => {
+  it('extracts layered model_auto_compact_token_limit while ignoring untrusted project layers', () => {
+    const response = {
+      config: { model_auto_compact_token_limit: 90_000 },
+      layers: [
+        { name: { type: 'project' as const }, config: { model_auto_compact_token_limit: 90_000 } },
+        { name: { type: 'user' as const }, config: { model_auto_compact_token_limit: 150_000 } },
+      ],
+    } as unknown as Parameters<typeof extractConfiguredAutoCompactTokenLimit>[0]
+    expect(extractConfiguredAutoCompactTokenLimit(response, false)).toBe(150_000)
+    expect(extractConfiguredAutoCompactTokenLimit(response, true)).toBe(90_000)
+  })
+
+  it('attaches autoCompactWindow on thread/tokenUsage/updated only when strictly below modelContextWindow', () => {
+    const mapper = new ThreadMapper()
+    mapper.setAutoCompactLimit(150_000)
+    let thread: ThreadState = threadFromSnapshot({
+      session: {
+        id: 's1',
+        agentId: 'codex',
+        projectPath: '/p',
+        acpSessionId: 'thread-1',
+        status: 'ready',
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [],
+      seq: 0,
+    })
+    const ctx = (): MapperContext => ({
+      thread,
+      replaying: false,
+      cancelling: false,
+      now: 1000,
+      nextId: () => 'e1',
+      scope: newTurnScope(),
+      sessionIdFor: () => null,
+    })
+    const out1 = mapper.notification(
+      'thread/tokenUsage/updated',
+      {
+        tokenUsage: {
+          modelContextWindow: 258_400,
+          last: {
+            inputTokens: 120_000,
+            cachedInputTokens: 0,
+            outputTokens: 500,
+            totalTokens: 120_500,
+          },
+        },
+      },
+      ctx(),
+    )
+    thread = applyPatches(thread, out1!.patches)
+    expect(thread.session.usage?.size).toBe(258_400)
+    expect(thread.session.usage?.autoCompactWindow).toBe(150_000)
+
+    mapper.setAutoCompactLimit(300_000)
+    const out2 = mapper.notification(
+      'thread/tokenUsage/updated',
+      {
+        tokenUsage: {
+          modelContextWindow: 258_400,
+          last: {
+            inputTokens: 125_000,
+            cachedInputTokens: 0,
+            outputTokens: 500,
+            totalTokens: 125_500,
+          },
+        },
+      },
+      ctx(),
+    )
+    thread = applyPatches(thread, out2!.patches)
+    expect(thread.session.usage?.size).toBe(258_400)
+    expect(thread.session.usage?.autoCompactWindow).toBeUndefined()
   })
 })

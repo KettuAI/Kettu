@@ -1,4 +1,9 @@
-import type { ContextBreakdown, ContextReport } from '@shared/context'
+import {
+  effectiveContextWindow,
+  modelContextWindow,
+  type ContextBreakdown,
+  type ContextReport,
+} from '@shared/context'
 import type { SessionUsage } from '@shared/thread'
 
 /** The context colors, `--context-1` to `--context-7`. */
@@ -96,8 +101,11 @@ export interface ContextSegment {
 export interface ContextSummary {
   used: number
   reserved: number
+  /** Effective displayed context cap: configured auto-compact limit when narrower than model max, else model max. */
   cap: number
-  /** Auto-compact threshold in tokens when configured strictly below `cap`, else null. */
+  /** Full model context window when narrowed by `autoCompactWindow`, else null. */
+  modelCap: number | null
+  /** Auto-compact threshold in tokens when configured strictly below the model window, else null. */
   autoCompactWindow: number | null
   free: number
   over: number
@@ -108,22 +116,18 @@ export interface ContextSummary {
 
 /**
  * Computes the displayed context totals, free/overflow room, percentage, and warning level.
- * Reserved parts (such as the autocompact buffer) occupy space in the bar and reduce free space,
- * without being counted as actively used context.
+ * When an auto-compact limit narrows the window, `cap` uses that effective limit so the meter,
+ * percentage, and warning levels align with when compaction actually triggers. Reserved parts
+ * (such as the autocompact buffer) occupy space in the bar and reduce free space, without being
+ * counted as actively used context.
  */
 export function contextSummary(
   usage: Pick<SessionUsage, 'used' | 'size' | 'autoCompactWindow'>,
   rows: readonly ContextRow[] | null,
 ): ContextSummary {
-  const cap = Number.isFinite(usage.size) ? Math.max(0, usage.size) : 0
-  const rawCompact = usage.autoCompactWindow
-  const autoCompactWindow =
-    typeof rawCompact === 'number' &&
-    Number.isFinite(rawCompact) &&
-    rawCompact > 0 &&
-    rawCompact < cap
-      ? rawCompact
-      : null
+  const modelCap = modelContextWindow(usage)
+  const cap = effectiveContextWindow(usage)
+  const autoCompactWindow = modelCap !== null ? cap : null
   let used: number
   let reserved = 0
   if (rows) {
@@ -142,7 +146,7 @@ export function contextSummary(
   const free = Math.max(0, cap - used - reserved)
   const over = Math.max(0, used - cap)
   const level = percent >= 95 ? 'full' : percent >= 80 ? 'warn' : 'ok'
-  return { used, reserved, cap, autoCompactWindow, free, over, share, percent, level }
+  return { used, reserved, cap, modelCap, autoCompactWindow, free, over, share, percent, level }
 }
 
 export interface ContextBarSegment {
