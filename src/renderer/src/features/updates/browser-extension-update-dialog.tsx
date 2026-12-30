@@ -119,13 +119,18 @@ export function BrowserExtensionUpdateDialog() {
   const release = status?.latest ?? null
   const displayVersion =
     completedVersion ?? release?.version ?? offer?.version ?? initialVersion ?? ''
-  const instances = initialInstances.length
-    ? initialInstances
-    : (offer?.instances ?? initialInstances)
+  const instancesById = new Map(initialInstances.map((inst) => [inst.instanceId, inst]))
+  for (const inst of offer?.instances ?? []) {
+    if (!instancesById.has(inst.instanceId)) instancesById.set(inst.instanceId, inst)
+  }
+  const instances = [...instancesById.values()]
   const availableTargets = [...new Set(instances.map((inst) => inst.target))]
   const activeTarget: BrowserExtensionDownloadTarget =
     dialogTarget ?? offer?.primaryTarget ?? availableTargets[0] ?? 'chrome'
   const activeInstances = instances.filter((inst) => inst.target === activeTarget)
+  const remainingBrowsers = new Set(
+    offer?.instances.filter((inst) => inst.target !== activeTarget).map((inst) => inst.browserName),
+  )
   const fromVersion = activeInstances[0]?.extensionVersion
   const versionsTransition =
     fromVersion && displayVersion && fromVersion !== displayVersion
@@ -264,9 +269,9 @@ export function BrowserExtensionUpdateDialog() {
                 {t('browserExtension.dialog.completedHeadline', { version: displayVersion })}
               </p>
               <p className="max-w-95 text-small leading-relaxed text-(--shell-muted)">
-                {offer
+                {remainingBrowsers.size > 0
                   ? t('browserExtension.reviewNote', {
-                      browsers: offer.browsers.join(t('fleet.hostSeparator')),
+                      browsers: [...remainingBrowsers].join(t('fleet.hostSeparator')),
                     })
                   : t('browserExtension.dialog.completedBody')}
               </p>
