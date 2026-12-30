@@ -293,6 +293,10 @@ function itemOf(listing: MarketListing): CommunityItem {
       ? { avatarPack: listing.avatarPack }
       : {}),
     ...(listing.kind === 'card' && listing.card ? { card: listing.card } : {}),
+    ...(listing.kind === 'bot-template' && listing.botTemplate
+      ? { botTemplate: listing.botTemplate }
+      : {}),
+    ...(listing.kind === 'role' && listing.role ? { role: listing.role } : {}),
   }
 }
 
@@ -315,6 +319,10 @@ function mineItem(listing: MineListing): CommunityItem {
       ? { avatarPack: listing.avatarPack }
       : {}),
     ...(listing.kind === 'card' && listing.card ? { card: listing.card } : {}),
+    ...(listing.kind === 'bot-template' && listing.botTemplate
+      ? { botTemplate: listing.botTemplate }
+      : {}),
+    ...(listing.kind === 'role' && listing.role ? { role: listing.role } : {}),
   }
 }
 
@@ -514,7 +522,11 @@ export class MarketCommunityService {
     }
     // Services that have not added one of these kinds yet answer 400; show the empty state.
     const unsupportedOptionalKind =
-      (query.kind === 'theme' || query.kind === 'avatar-pack' || query.kind === 'card') &&
+      (query.kind === 'theme' ||
+        query.kind === 'avatar-pack' ||
+        query.kind === 'card' ||
+        query.kind === 'bot-template' ||
+        query.kind === 'role') &&
       pageFailure instanceof MarketCallError &&
       (pageFailure.failure.status === 400 || pageFailure.failure.code === 'invalid')
     const reason = unsupportedOptionalKind ? mineFailure : (pageFailure ?? mineFailure)
@@ -591,6 +603,15 @@ export class MarketCommunityService {
           const avatarPackPreviews = await this.avatarPackPreviewsOf(item.avatarPack)
           return avatarPackPreviews ? { ...item, avatarPackPreviews } : item
         }
+        if (item.kind === 'bot-template' && item.botTemplate?.avatar?.mode === 'static') {
+          const av = item.botTemplate.avatar
+          const botTemplateAvatar = await this.botTemplateAvatarOf({
+            url: av.idleUrl,
+            type: av.idleType,
+            sha256: av.idleSha256,
+          })
+          return botTemplateAvatar ? { ...item, botTemplateAvatar } : item
+        }
         return item
       }),
     )
@@ -641,6 +662,12 @@ export class MarketCommunityService {
 
   private async themeImageOf(image: MarketIcon | null | undefined): Promise<string | null> {
     return image && this.deps.themeImage ? this.deps.themeImage(image) : null
+  }
+
+  private async botTemplateAvatarOf(
+    asset: MarketAvatarPackAsset | null | undefined,
+  ): Promise<string | null> {
+    return asset && this.deps.avatarAsset ? this.deps.avatarAsset(asset) : null
   }
 
   private async avatarPackPreviewsOf(
@@ -827,6 +854,14 @@ export class MarketCommunityService {
       listing.kind === 'avatar-pack'
         ? await this.avatarPackPreviewsOf(listing.avatarPack)
         : undefined
+    const botTemplateAvatar =
+      listing.kind === 'bot-template' && listing.botTemplate?.avatar?.mode === 'static'
+        ? await this.botTemplateAvatarOf({
+            url: listing.botTemplate.avatar.idleUrl,
+            type: listing.botTemplate.avatar.idleType,
+            sha256: listing.botTemplate.avatar.idleSha256,
+          })
+        : null
     // Screenshots are fetched and checked like a theme's preview image; one that fails is left out.
     const screenshots = (
       await Promise.all((listing.screenshots ?? []).map((shot) => this.themeImageOf(shot)))
@@ -840,6 +875,7 @@ export class MarketCommunityService {
       ...(screenshots.length > 0 ? { screenshots } : {}),
       ...(themeImage !== null ? { themeImage } : {}),
       ...(avatarPackPreviews ? { avatarPackPreviews } : {}),
+      ...(botTemplateAvatar ? { botTemplateAvatar } : {}),
     }
   }
 

@@ -610,6 +610,8 @@ const KIND_NAMES: Record<PublishableKind, string> = {
   theme: 'theme',
   'avatar-pack': 'Bot avatar pack',
   card: 'card for replies',
+  'bot-template': 'Bot template',
+  role: 'role template',
 }
 
 export class MarketTools {

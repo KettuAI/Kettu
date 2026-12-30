@@ -361,7 +361,9 @@ function MoreShelf({ who, page, about }: { who: MakerKey; page: string; about: T
   const kind =
     about.kind === 'theme' || about.kind === 'avatarPack' || about.kind === 'card'
       ? 'themes'
-      : KIND[about.kind]
+      : about.kind === 'botTemplate' || about.kind === 'role'
+        ? 'templates'
+        : KIND[about.kind]
   const same = others.filter((entry) => entryKind(entry) === kind)
   const shown = (
     same.length > 2 ? same : [...same, ...others.filter((entry) => !same.includes(entry))]

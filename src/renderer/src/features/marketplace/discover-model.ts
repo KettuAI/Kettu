@@ -558,7 +558,16 @@ export function buildSearchBuckets(
     }
   }
 
+  const seenTemplate = new Set<string>()
   const rawTemplates: DiscoverEntry[] = []
+  for (const item of allCommunityItems) {
+    if (item.kind !== 'bot-template' && item.kind !== 'role') continue
+    const entry = communityEntry(item, locale)
+    if (!seenTemplate.has(entry.key)) {
+      seenTemplate.add(entry.key)
+      rawTemplates.push(entry)
+    }
+  }
 
   const plugins = rankEntries(rawPlugins, query, locale).list
   const skills = rankEntries(rawSkills, query, locale).list

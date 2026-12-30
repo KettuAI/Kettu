@@ -22,6 +22,10 @@
   padding: 28px 32px 56px;
 }
 .kbn__eyebrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   margin-bottom: 20px;
   font-size: var(--ui-size);
   color: var(--muted);

@@ -883,6 +883,8 @@ describe('header Add button & SmartAdd pre-selection (#9814)', () => {
       'skills',
       'mcp',
       'workflow',
+      'bot-template',
+      'role',
       'cards',
       'themes',
       'avatars',

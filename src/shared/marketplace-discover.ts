@@ -868,7 +868,16 @@ export function shouldShowOtherCategoryFallback(opts: {
 }
 
 export type SmartAddKind =
-  'auto' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'cards' | 'themes' | 'avatars'
+  | 'auto'
+  | 'plugins'
+  | 'skills'
+  | 'mcp'
+  | 'workflow'
+  | 'bot-template'
+  | 'role'
+  | 'cards'
+  | 'themes'
+  | 'avatars'
 
 export const SMART_ADD_KINDS: readonly SmartAddKind[] = [
   'auto',
@@ -876,6 +885,8 @@ export const SMART_ADD_KINDS: readonly SmartAddKind[] = [
   'skills',
   'mcp',
   'workflow',
+  'bot-template',
+  'role',
   'cards',
   'themes',
   'avatars',
@@ -928,6 +939,10 @@ export function smartAddKindToPublishableKind(kind: SmartAddKind): PublishableKi
       return 'avatar-pack'
     case 'cards':
       return 'card'
+    case 'bot-template':
+      return 'bot-template'
+    case 'role':
+      return 'role'
     default:
       return null
   }
