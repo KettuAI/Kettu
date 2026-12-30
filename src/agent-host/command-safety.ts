@@ -1232,31 +1232,27 @@ const AWK_VALUE_OPTIONS = new Set(['--assign', '--field-separator', '--source'])
 const AWK_WRITES =
   /system|getline|print[\s\S]*(?:>|(?<!\|)\|(?!\|))|@\s*(?:load|include)|@\s*[A-Za-z_][\w:]*\s*\(/
 
-const AWK_RE_WORD = /^(?:case|do|else|exit|print|printf|return)$/
+const AWK_VAL = /^(?!(?:case|do|else|exit|print|printf|return)$)[A-Za-z_]|^[\d\]]|^\+\+$|^--$/
 const AWK_STR = /"(?:\\[^\r\n]|[^"\\\r\n])*"/y
-const AWK_RE = /\/(?:\\[^\r\n]|[^/\\[\r\n]|\[(?:\^?[^\]\\/"[\r\n])[^\]\\/"[\r\n]*\])*\//y
-const AWK_TOK = /[ \t\r]+|\n|#[^\n]*|[A-Za-z_]\w*|\d+(?:\.\d*)?|\+\+|--|[\s\S]/y
+const AWK_RE = /\/(?:\\[^\r\n]|[^/\\[\r\n]|\[(?:\^?[^^\]\\/"[\r\n])[^\]\\/"[\r\n]*\])*\//y
+const AWK_TOK =
+  /[ \t\r]+|\n|#[^\n]*|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*|\d+(?:\.\d*)?|\+\+|--|[^\p{Cc}\\]/uy
 // Mask double-quoted strings while preserving regex and # boundaries; fail closed on ambiguity.
 export function stripAwkStrings(source: string): string {
+  if (source.startsWith('-')) return source
   let out = ''
   let prev: 'op' | 'val' | 'ambig' = 'op'
   for (let i = 0; i < source.length;) {
     const ch = source[i]!
-    if (ch === '\\' || (ch === '/' && prev === 'ambig')) return source
+    if (ch === '/' && prev === 'ambig') return source
     const re: RegExp = ch === '"' ? AWK_STR : ch === '/' && prev === 'op' ? AWK_RE : AWK_TOK
     re.lastIndex = i
-    const m = re.exec(source)
-    if (!m) return source
-    const tok = m[0]
+    const tok = re.exec(source)?.[0]
+    if (tok === undefined) return source
     out += re === AWK_STR ? '""' : tok
     i = re.lastIndex
-    if (re === AWK_STR) prev = 'val'
-    else if (re === AWK_RE) prev = 'ambig'
-    else if (!/[ \t\r#]/.test(tok[0]!)) {
-      if (tok === ')') prev = 'ambig'
-      else if (/^[A-Za-z_]/.test(tok)) prev = AWK_RE_WORD.test(tok) ? 'op' : 'val'
-      else prev = /^[\d\]]|^\+\+$|^--$/.test(tok) ? 'val' : 'op'
-    }
+    if (re !== AWK_TOK) prev = re === AWK_STR ? 'val' : 'ambig'
+    else if (!/[ \t\r#]/.test(ch)) prev = tok === ')' ? 'ambig' : AWK_VAL.test(tok) ? 'val' : 'op'
   }
   return out
 }
