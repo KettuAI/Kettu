@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  awkWrites,
   commandSteps,
   riskyRequest,
   unsafeArgvPrefix,
@@ -311,6 +312,18 @@ describe('unsafeCommand', () => {
     safe("find . -name '*.ts' -type f")
     safe('rsync -a src/ dst/')
     safe("awk '{ print $1 }' f")
+  })
+
+  it('ignores awk double-quoted strings without masking redirects or pipes (#14111)', () => {
+    safe(`printf 'a b\\n' | awk '{print $1" => "$2}'`)
+    safe(`awk '{print $2" => "$3" | "$4}' f`)
+    unsafe(`awk '{ print "a\\"" > "/tmp/x" }' f`)
+    unsafe(`awk '{ print "a\\\\" > "/tmp/x" }' f`)
+    unsafe(`awk '{ print "a" | "sh" }' f`)
+    unsafe(`awk '{ x = 1/2; print "a" > "/tmp/x"; y = 3/4 }' f`)
+    unsafe('awk \'# "\n{ print $1 > "/tmp/x" }\' f')
+    expect(awkWrites(['{print $1" => "$2}'])).toBe(false)
+    expect(awkWrites(['{print "a\\', 'print $1 > "/tmp/x"}'])).toBe(true)
   })
 
   it('flags sed in-place, script files, and e/w/W actions while allowing read-only sed', () => {

@@ -860,7 +860,11 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
     case 'gawk':
     case 'mawk':
     case 'nawk':
-      return open || args.some((arg) => /system|getline|[|>]/.test(arg)) || awkWrites(args)
+      return (
+        open ||
+        args.some((arg) => /system|getline|[|>]/.test(stripAwkStrings(arg))) ||
+        awkWrites(args)
+      )
     case 'sed':
       return open || unsafeSed(args)
     case 'npx':
@@ -1232,6 +1236,12 @@ const AWK_VALUE_OPTIONS = new Set(['--assign', '--field-separator', '--source'])
 const AWK_WRITES =
   /system|getline|print[\s\S]*(?:>|(?<!\|)\|(?!\|))|@\s*(?:load|include)|@\s*[A-Za-z_][\w:]*\s*\(/
 
+// Mask double-quoted strings and `#` comments in one pass so an unmatched `"` inside a
+// comment or earlier line cannot swallow a later redirect or pipe; regex literals stay intact.
+function stripAwkStrings(source: string): string {
+  return source.replace(/"(?:\\[\s\S]|[^"\\\n])*"|#[^\n]*/g, (m) => (m[0] === '"' ? '""' : ''))
+}
+
 /**
  * Whether awk writes a file, runs a command, or takes code from a file or an extension. Options
  * are read after the program too, since not every awk stops at it.
@@ -1256,7 +1266,7 @@ export function awkWrites(args: readonly string[]): boolean {
       }
     }
   }
-  return AWK_WRITES.test(args.join('\n'))
+  return AWK_WRITES.test(args.map(stripAwkStrings).join('\n'))
 }
 
 /** Shell words that stand before a command in the same step. */
