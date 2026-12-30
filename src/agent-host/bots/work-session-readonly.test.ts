@@ -3271,6 +3271,13 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       requestId: 'full-exec-1',
       answer: { optionId: 'allow-once' },
     })
+    // 4. What must be asked is left to the user, even if the work's host says otherwise (#13979).
+    const asked = { botId: bot.id, workSessionId: fullWork.sessionId!, requestId: 'must-ask-1' }
+    const permission = { requestId: 'must-ask-1', options: ALLOW_AND_DENY, mustAsk: true as const }
+    const snapshot = makePermissionSnapshot({ ...asked, permission, requiresUser: false })
+    await h.manager.onWorkPermissionRequested(snapshot)
+    const own = h.manager.answerWorkRequestFromBot({ ...asked, answer: { optionId: 'allow-once' } })
+    await expect(own).rejects.toMatchObject({ code: 'restricted' })
   })
 
   it('narrows BotRequest.level, receipts, writesFiles, workspace, and deferred retries for explicit modes (#7424)', async () => {

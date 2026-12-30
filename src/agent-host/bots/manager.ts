@@ -6101,6 +6101,7 @@ export class BotManager {
         ...snapshot,
         hostId: req.targetHostId,
         hostName: req.targetHostName,
+        requiresUser: snapshot.requiresUser || snapshot.permission.mustAsk === true,
       },
       state: 'handling',
       chatSessionId: this.chatSessionOfRequest(bot, req),
@@ -6125,6 +6126,7 @@ export class BotManager {
       asked === null && this.isOwnerChatFullAccessForWork(bot, req, tracked.chatSessionId)
     const canAutoApproveByPolicy =
       isPlainToolPermission &&
+      !snapshot.permission.mustAsk &&
       (workCeiling === 'full' ||
         (ownerChatFullAccess && isSafeWithinWorkCeiling(snapshot, workCeiling)))
     if (canAutoApproveByPolicy) {
@@ -6323,6 +6325,7 @@ export class BotManager {
           this.askedTurn(req) === null &&
           workPermissionCeiling(req) === 'full' &&
           this.isOwnerChatFullAccessForWork(bot, req, tracked.chatSessionId) &&
+          !permission.mustAsk &&
           !permission.elicitation
         if (!isRejection && tracked.snapshot.requiresUser && !canSelfApproveFullAccess) {
           throw new HostError('restricted', t('session.botWork.cannotSelfApprove'))
