@@ -84,6 +84,37 @@ export interface BrowserExtensionUpdateStatus {
   error: string | null
 }
 
+export interface BrowserExtensionUpdateDialogState {
+  status: BrowserExtensionUpdateStatus | null
+  dialogOpen: boolean
+  dialogTarget: BrowserExtensionDownloadTarget | null
+  /** Minimum release version for completion, even if the latest release changes. */
+  dialogInitialVersion: string | null
+  /** Outdated instances captured when the dialog opened, retained for the auto-completed summary. */
+  dialogInitialInstances: BrowserExtensionOutdatedInstance[]
+  /** Flips true automatically once the selected target's original instances reconnect on the new version. */
+  dialogCompleted: boolean
+}
+
+export function isExtensionUpdateDialogComplete(
+  state: BrowserExtensionUpdateDialogState,
+  nextTarget = state.dialogTarget,
+): boolean {
+  if (state.dialogCompleted && nextTarget === state.dialogTarget) return true
+  const { status, dialogInitialVersion } = state
+  if (!state.dialogOpen || dialogInitialVersion === null || !status?.latest) return false
+  const selected = state.dialogInitialInstances.filter((inst) => inst.target === nextTarget)
+  return (
+    compareExtensionVersions(status.latest.version, dialogInitialVersion) >= 0 &&
+    selected.length > 0 &&
+    selected.every(({ instanceId, target }) =>
+      status.currentInstances.some(
+        (inst) => inst.instanceId === instanceId && inst.target === target,
+      ),
+    )
+  )
+}
+
 export type BrowserExtensionReleaseNoteTag = 'added' | 'improved' | 'fixed'
 
 export interface BrowserExtensionReleaseNoteItem {

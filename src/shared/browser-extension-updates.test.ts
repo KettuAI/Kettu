@@ -9,7 +9,9 @@ import {
   deriveBrowserExtensionUpdateOffer,
   emptyBrowserExtensionDownloadState,
   inferExtensionDownloadTarget,
+  isExtensionUpdateDialogComplete,
   isOfflineUnpackedExtension,
+  type BrowserExtensionUpdateDialogState,
   normalizeExtensionVersion,
   parseBrowserExtensionReleaseNotes,
   parseGitHubExtensionRelease,
@@ -327,4 +329,45 @@ describe('parseBrowserExtensionReleaseNotes', () => {
     expect(zhFallback).toHaveLength(1)
     expect(zhFallback[0]?.text).toContain('automatic reconnect retry')
   })
+})
+
+it('recomputes completion when switching back from an updated Edge to outdated Chrome', () => {
+  const dialogInitialInstances = computeOutdatedExtensionInstances(
+    [
+      makeInstance({ instanceId: 'chrome', browserId: 'chrome', browserName: 'Chrome' }),
+      makeInstance({ instanceId: 'edge' }),
+    ],
+    '0.1.3',
+  )
+  const state: BrowserExtensionUpdateDialogState = {
+    dialogOpen: true,
+    dialogTarget: 'chrome',
+    dialogInitialVersion: '0.1.3',
+    dialogInitialInstances,
+    dialogCompleted: false,
+    status: {
+      checking: false,
+      checkedAt: null,
+      hasOfflineExtension: true,
+      latest: {
+        version: '0.1.3',
+        tag: 'v0.1.3',
+        publishedAt: null,
+        notes: null,
+        releaseUrl: '',
+        assets: {},
+      },
+      currentInstances: [{ instanceId: 'edge', target: 'edge' }],
+      outdatedInstances: dialogInitialInstances.filter((inst) => inst.target === 'chrome'),
+      dismissedVersion: null,
+      download: emptyBrowserExtensionDownloadState(),
+      error: null,
+    },
+  }
+  expect(isExtensionUpdateDialogComplete(state)).toBe(false)
+  const dialogCompleted = isExtensionUpdateDialogComplete(state, 'edge')
+  expect(dialogCompleted).toBe(true)
+  const edge = { ...state, dialogTarget: 'edge' as const, dialogCompleted }
+  expect(isExtensionUpdateDialogComplete(edge, 'chrome')).toBe(false)
+  expect(isExtensionUpdateDialogComplete({ ...edge, status: null })).toBe(true)
 })

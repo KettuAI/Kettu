@@ -4,26 +4,14 @@
 
 import { create } from 'zustand'
 import {
-  compareExtensionVersions,
+  isExtensionUpdateDialogComplete,
+  type BrowserExtensionUpdateDialogState,
   type BrowserExtensionDownloadTarget,
-  type BrowserExtensionOutdatedInstance,
   type BrowserExtensionUpdateStatus,
 } from '@shared/browser-extension-updates'
 import { isWeb } from '@renderer/lib/platform'
 
-interface BrowserExtensionUpdatesStore {
-  status: BrowserExtensionUpdateStatus | null
-  dialogOpen: boolean
-  dialogTarget: BrowserExtensionDownloadTarget | null
-  /** Minimum release version for completion, even if the latest release changes. */
-  dialogInitialVersion: string | null
-  /** Outdated instances captured when the dialog opened, retained for the auto-completed summary. */
-  dialogInitialInstances: BrowserExtensionOutdatedInstance[]
-  /** Flips true automatically once the selected target's original instances reconnect on the new version. */
-  dialogCompleted: boolean
-}
-
-export const useBrowserExtensionUpdatesStore = create<BrowserExtensionUpdatesStore>()(() => ({
+export const useBrowserExtensionUpdatesStore = create<BrowserExtensionUpdateDialogState>()(() => ({
   status: null,
   dialogOpen: false,
   dialogTarget: null,
@@ -34,26 +22,10 @@ export const useBrowserExtensionUpdatesStore = create<BrowserExtensionUpdatesSto
 
 let initialized = false
 
-function isDialogComplete(state: BrowserExtensionUpdatesStore): boolean {
-  if (state.dialogCompleted) return true
-  const { status, dialogInitialVersion } = state
-  if (!state.dialogOpen || dialogInitialVersion === null || !status?.latest) return false
-  const selected = state.dialogInitialInstances.filter((inst) => inst.target === state.dialogTarget)
-  return (
-    compareExtensionVersions(status.latest.version, dialogInitialVersion) >= 0 &&
-    selected.length > 0 &&
-    selected.every(({ instanceId, target }) =>
-      status.currentInstances.some(
-        (inst) => inst.instanceId === instanceId && inst.target === target,
-      ),
-    )
-  )
-}
-
 function applyExtensionUpdateStatus(next: BrowserExtensionUpdateStatus): void {
   useBrowserExtensionUpdatesStore.setState((state) => ({
     status: next,
-    dialogCompleted: isDialogComplete({ ...state, status: next }),
+    dialogCompleted: isExtensionUpdateDialogComplete({ ...state, status: next }),
   }))
 }
 
@@ -106,7 +78,7 @@ export function closeBrowserExtensionUpdateDialog(): void {
 export function setBrowserExtensionDialogTarget(target: BrowserExtensionDownloadTarget): void {
   useBrowserExtensionUpdatesStore.setState((state) => ({
     dialogTarget: target,
-    dialogCompleted: isDialogComplete({ ...state, dialogTarget: target }),
+    dialogCompleted: isExtensionUpdateDialogComplete(state, target),
   }))
 }
 

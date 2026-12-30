@@ -227,6 +227,32 @@ export function BrowserExtensionUpdateDialog() {
 
         {/* Body */}
         <div className="flex flex-col gap-3.5">
+          {availableTargets.length > 1 && (
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-(--bg-sidebar) px-3 py-2 shadow-[inset_0_0_0_1px_var(--border-subtle)]">
+              <span className="text-small text-(--text-secondary)">
+                {t('browserExtension.dialog.targetLabel')}
+              </span>
+              <div className="flex items-center gap-1">
+                {availableTargets.map((target) => {
+                  const selected = activeTarget === target
+                  return (
+                    <Button
+                      key={target}
+                      size="xs"
+                      variant={selected ? 'default' : 'secondary'}
+                      disabled={!completed && isDownloading}
+                      onClick={() => setBrowserExtensionDialogTarget(target)}
+                    >
+                      {target === 'edge'
+                        ? t('browserExtension.dialog.targetEdge')
+                        : t('browserExtension.dialog.targetChrome')}
+                    </Button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           {completed ? (
             <div className="flex flex-col items-center gap-2.5 px-3 py-5 text-center">
               <span className="grid size-10 place-items-center rounded-full bg-(--success-tint) text-(--success)">
@@ -245,31 +271,6 @@ export function BrowserExtensionUpdateDialog() {
             </div>
           ) : isDownloaded ? (
             <>
-              {availableTargets.length > 1 && (
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-(--bg-sidebar) px-3 py-2 shadow-[inset_0_0_0_1px_var(--border-subtle)]">
-                  <span className="text-small text-(--text-secondary)">
-                    {t('browserExtension.dialog.targetLabel')}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {availableTargets.map((target) => {
-                      const selected = activeTarget === target
-                      return (
-                        <Button
-                          key={target}
-                          size="xs"
-                          variant={selected ? 'default' : 'secondary'}
-                          onClick={() => setBrowserExtensionDialogTarget(target)}
-                        >
-                          {target === 'edge'
-                            ? t('browserExtension.dialog.targetEdge')
-                            : t('browserExtension.dialog.targetChrome')}
-                        </Button>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
-
               {/* Verified download banner */}
               <div className="flex items-center justify-between gap-3 rounded-lg bg-(--success-tint) px-3 py-2.5 shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--success)_24%,transparent)]">
                 <div className="flex min-w-0 items-start gap-2.5">
@@ -350,33 +351,6 @@ export function BrowserExtensionUpdateDialog() {
             </>
           ) : (
             <>
-              {/* Target selector when both Chrome and Edge offline extensions are outdated */}
-              {availableTargets.length > 1 && (
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-(--bg-sidebar) px-3 py-2 shadow-[inset_0_0_0_1px_var(--border-subtle)]">
-                  <span className="text-small text-(--text-secondary)">
-                    {t('browserExtension.dialog.targetLabel')}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {availableTargets.map((target) => {
-                      const selected = activeTarget === target
-                      return (
-                        <Button
-                          key={target}
-                          size="xs"
-                          variant={selected ? 'default' : 'secondary'}
-                          disabled={isDownloading}
-                          onClick={() => setBrowserExtensionDialogTarget(target)}
-                        >
-                          {target === 'edge'
-                            ? t('browserExtension.dialog.targetEdge')
-                            : t('browserExtension.dialog.targetChrome')}
-                        </Button>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
-
               {/* Bilingual release notes box */}
               <div className="flex flex-col gap-2 rounded-lg bg-(--bg-sidebar) px-3.5 py-3 shadow-[inset_0_0_0_1px_var(--border-subtle)]">
                 <div className="flex items-center justify-between gap-2">
