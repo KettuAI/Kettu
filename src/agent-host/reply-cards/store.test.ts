@@ -33,7 +33,10 @@ const files = (id: string, change: Record<string, unknown> = {}): Record<string,
 const entries = (all: Record<string, string>): CardFileEntry[] =>
   Object.entries(all).map(([at, text]) => ({ path: at, bytes: new TextEncoder().encode(text) }))
 
-const listing = (slug: string, version = '1.0.0'): CardSource => ({
+const listing = (
+  slug: string,
+  version = '1.0.0',
+): Extract<CardSource, { kind: 'marketplace' }> => ({
   kind: 'marketplace',
   listingId: `id-${slug}`,
   handle: 'someone',
@@ -81,7 +84,7 @@ describe('ReplyCardStore', () => {
       { ...listing('gantt'), handle: 'me' },
       { ...listing('..'), handle: 'someone' },
       { ...listing('gantt'), handle: '..' },
-    ] as CardSource[]) {
+    ]) {
       await expect(
         store.install(entries(files('gantt')), source).then((outcome) => {
           if (!outcome.ok) throw new Error('refused')
@@ -112,5 +115,94 @@ describe('ReplyCardStore', () => {
     expect(again.offers().map((offer) => offer.name)).not.toContain('someone/c3')
     await store.remove('someone/c0')
     expect(store.offers().map((offer) => offer.name)).not.toContain('someone/c0')
+  })
+
+  it('merges enabled plugin cards, persists per-card switches, refuses direct removal, and cleans up on forget', async () => {
+    const pluginFolder = path.join(data, 'plugin-pkg', 'cards', 'board')
+    for (const [name, text] of Object.entries(files('board'))) {
+      await mkdir(path.dirname(path.join(pluginFolder, name)), { recursive: true })
+      await writeFile(path.join(pluginFolder, name), text)
+    }
+    let enabled = true
+    let changes = 0
+    store.onChange = () => {
+      changes++
+    }
+    store.setPluginCards(async () =>
+      enabled
+        ? [
+            {
+              pluginId: 'p0123456789ab',
+              pluginName: 'sprint-kit',
+              pluginTitle: 'Sprint Kit',
+              cardId: 'board',
+              folder: pluginFolder,
+              installedAt: 500,
+            },
+          ]
+        : [],
+    )
+    const listed = await store.list()
+    expect(listed).toMatchObject([
+      {
+        ref: 'sprint-kit/board',
+        id: 'board',
+        enabled: true,
+        source: { kind: 'plugin', pluginId: 'p0123456789ab', plugin: 'Sprint Kit' },
+      },
+    ])
+    expect(store.listingIds()).toEqual([])
+    expect(store.offers().map((o) => o.name)).toEqual(['sprint-kit/board'])
+    expect((await store.page('sprint-kit/board'))?.page).toContain('data:image/png;base64,')
+    await expect(store.remove('sprint-kit/board')).rejects.toThrow(/plugin/)
+
+    // Turn off the plugin card individually, then disable and re-enable the plugin.
+    await store.setEnabled('sprint-kit/board', false)
+    expect(store.offers()).toEqual([])
+
+    enabled = false
+    await store.syncPlugins()
+    expect(await store.list()).toEqual([])
+    expect(store.offers()).toEqual([])
+
+    enabled = true
+    await store.syncPlugins()
+    expect(await store.list()).toMatchObject([{ ref: 'sprint-kit/board', enabled: false }])
+    expect(changes).toBeGreaterThanOrEqual(3)
+
+    // Uninstalling and forgetting clears the persisted off state so a future install starts on.
+    enabled = false
+    await store.syncPlugins()
+    await store.forgetPlugin('p0123456789ab')
+    enabled = true
+    await store.syncPlugins()
+    expect(await store.list()).toMatchObject([{ ref: 'sprint-kit/board', enabled: true }])
+  })
+
+  it('falls back to pluginId ref when a standalone card already uses the plugin name ref', async () => {
+    await store.install(entries(files('board')), {
+      kind: 'marketplace',
+      listingId: 'id-board',
+      handle: 'sprint-kit',
+      slug: 'board',
+      version: '1.0.0',
+    })
+    const pluginFolder = path.join(data, 'plugin-pkg', 'cards', 'board')
+    for (const [name, text] of Object.entries(files('board'))) {
+      await mkdir(path.dirname(path.join(pluginFolder, name)), { recursive: true })
+      await writeFile(path.join(pluginFolder, name), text)
+    }
+    store.setPluginCards(async () => [
+      {
+        pluginId: 'p0123456789ab',
+        pluginName: 'sprint-kit',
+        pluginTitle: 'Sprint Kit',
+        cardId: 'board',
+        folder: pluginFolder,
+        installedAt: 100,
+      },
+    ])
+    const refs = (await store.list()).map((c) => c.ref).sort()
+    expect(refs).toEqual(['p0123456789ab/board', 'sprint-kit/board'])
   })
 })

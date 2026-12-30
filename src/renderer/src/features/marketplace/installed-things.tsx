@@ -431,17 +431,30 @@ export function useHereThings({ builtIn = false }: { builtIn?: boolean } = {}): 
     }
     for (const card of cards ?? []) {
       const { source } = card
+      const fromPlugin =
+        source.kind === 'plugin'
+          ? (plugins?.find((item) => item.id === source.pluginId) ?? null)
+          : null
+      const pluginOrigin =
+        source.kind === 'plugin'
+          ? {
+              name: fromPlugin ? texts.plugin(fromPlugin).name : source.plugin,
+              page: null,
+              shape: 'org' as const,
+              key: source.pluginId,
+            }
+          : null
       things.push({
         is: 'card',
         key: `card:${card.ref}`,
         kind: 'themes',
         name: cardName(card, locale),
         line: cardDescription(card, locale) || null,
-        words: [card.name, card.description, card.author],
+        words: [card.name, card.description, card.author, pluginOrigin?.name],
         maker:
           source.kind === 'marketplace'
             ? makers.listed(source.listingId, source.handle)
-            : makers.you,
+            : (pluginOrigin ?? makers.you),
         tile: <ItemTile subject={cardSubject(card.id)} />,
         open: () => openCard(card),
         card,

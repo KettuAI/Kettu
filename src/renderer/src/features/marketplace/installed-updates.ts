@@ -255,23 +255,27 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
   }
 
   for (const card of src.cards) {
-    const listingId = card.source.kind === 'marketplace' ? card.source.listingId : null
-    const nextVer = listingId ? updateFor(standings?.[listingId], card.version) : null
-    if (!nextVer || !listingId) continue
+    if (!card.enabled || card.source.kind !== 'marketplace') continue
+    const listingId = card.source.listingId
+    const nextVer = updateFor(standings?.[listingId], card.version)
+    if (!nextVer) continue
     const key = `card:${card.ref}`
     if (isSkippedUpdateVersion(skippedUpdates, key, nextVer)) continue
-    list.push({
-      key,
-      kind: 'themes',
-      name: cardName(card, src.locale),
-      from: card.version,
-      to: nextVer,
-      skipVersion: nextVer,
-      run: async () => {
-        await installCard(scope.hostId, listingId)
-        return 'updated'
-      },
-    })
+    if (!seen.has(key)) {
+      seen.add(key)
+      list.push({
+        key,
+        kind: 'cards',
+        name: cardName(card, src.locale),
+        from: card.version,
+        to: nextVer,
+        skipVersion: nextVer,
+        run: async () => {
+          await installCard(scope.hostId, listingId)
+          return 'updated'
+        },
+      })
+    }
   }
 
   // A workflow's new version is never part of Update all: each one is approved on its own page.

@@ -20,6 +20,7 @@ import { CardFrame } from '../session/reply-cards/market-frame'
 import { MarketDialog, MarketDialogBody, MarketDialogFoot, MarketDialogHead } from './market-dialog'
 import { MarketButton } from './market-ui'
 import { useRemoveCard } from './card-get'
+import { FromPluginOrigin } from './plugin-ui'
 import { openPublishFolder } from './publish-flow'
 import { cardSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -212,14 +213,18 @@ function OwnCard({ card, onClose }: { card: InstalledCard; onClose: () => void }
       </MarketDialogBody>
       <MarketDialogFoot
         start={
-          !asking && (
-            <MarketButton look="quiet" onClick={() => setAsking(true)}>
-              {t('market.do.uninstall')}
-            </MarketButton>
+          card.source.kind === 'plugin' ? (
+            <FromPluginOrigin origin={card.source} onOpen={onClose} />
+          ) : (
+            !asking && (
+              <MarketButton look="quiet" onClick={() => setAsking(true)}>
+                {t('market.do.uninstall')}
+              </MarketButton>
+            )
           )
         }
       >
-        {asking ? (
+        {card.source.kind === 'plugin' ? null : asking ? (
           <>
             <MarketButton onClick={() => setAsking(false)}>
               {t('common:actions.cancel')}

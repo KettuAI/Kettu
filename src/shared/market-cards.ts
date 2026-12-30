@@ -59,6 +59,10 @@ export interface CardManifest {
 export type CardSource =
   | { kind: 'local'; path?: string }
   | { kind: 'marketplace'; listingId: string; handle: string; slug: string; version: string }
+  | { kind: 'plugin'; pluginId: string; plugin: string }
+
+/** What agents are told about how to write a card's block. */
+export type CardContract = Pick<CardManifest, 'use' | 'columns' | 'options'>
 
 export interface InstalledCard extends Omit<CardManifest, 'format'> {
   /** The name a block gives it: `<author>/<id>`. */
@@ -367,3 +371,42 @@ export const cardOffer = (
   when: card.use,
   columns: card.columns,
 })
+
+const sortOptions = (options: readonly CardOption[] | undefined): CardOption[] =>
+  [...(options ?? [])].sort(
+    (a, b) => a.name.localeCompare(b.name) || a.about.localeCompare(b.about),
+  )
+
+/**
+ * Whether two versions of a card keep the same `use` line, `columns` in order and `options`.
+ * When true, only the drawing (or metadata) changed, so agents write the card the same way and
+ * an update can apply by itself.
+ */
+export function sameCardContract(a: CardContract, b: CardContract): boolean {
+  if (a.use !== b.use || a.columns.length !== b.columns.length) return false
+  for (let i = 0; i < a.columns.length; i++) {
+    if (a.columns[i] !== b.columns[i]) return false
+  }
+  const optsA = sortOptions(a.options)
+  const optsB = sortOptions(b.options)
+  if (optsA.length !== optsB.length) return false
+  for (let i = 0; i < optsA.length; i++) {
+    if (optsA[i]!.name !== optsB[i]!.name || optsA[i]!.about !== optsB[i]!.about) return false
+  }
+  return true
+}
+
+/**
+ * The author segment for a card bundled by a plugin: the plugin's normalized name when it is a
+ * valid card id distinct from `me`, otherwise the plugin's id.
+ */
+export function pluginCardAuthor(pluginName: string, pluginId: string): string {
+  const slug = pluginName
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+    .replace(/-+$/, '')
+  return slug && slug !== OWN_CARDS && isCardId(slug) ? slug : pluginId
+}

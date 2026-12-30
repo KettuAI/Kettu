@@ -4,7 +4,9 @@ import {
   cardAssetType,
   findCard,
   isCardRef,
+  pluginCardAuthor,
   readCardSummary,
+  sameCardContract,
   sampleBlock,
   validateCardFiles,
   type CardFileEntry,
@@ -155,5 +157,53 @@ describe('the parts of a card', () => {
     }
     expect(sampleBlock(`${SAMPLE}\n${SAMPLE}`)).toBeNull()
     expect(sampleBlock(SAMPLE.replace('```\n', ''))).toBeNull()
+  })
+
+  it('classifies drawing-only updates by columns, options and use line', () => {
+    const base = {
+      use: 'lays out tasks with start and end dates',
+      columns: ['Task', 'Start', 'End'],
+      options: [
+        { name: 'unit', about: 'days or weeks' },
+        { name: 'today', about: 'mark today' },
+      ],
+    }
+    expect(
+      sameCardContract(base, {
+        ...base,
+        options: [
+          { name: 'today', about: 'mark today' },
+          { name: 'unit', about: 'days or weeks' },
+        ],
+      }),
+    ).toBe(true)
+    expect(
+      sameCardContract(
+        { use: base.use, columns: base.columns },
+        { use: base.use, columns: base.columns, options: [] },
+      ),
+    ).toBe(true)
+    expect(sameCardContract(base, { ...base, use: 'tracks sprint dates' })).toBe(false)
+    expect(sameCardContract(base, { ...base, columns: ['Task', 'End', 'Start'] })).toBe(false)
+    expect(sameCardContract(base, { ...base, columns: [...base.columns, 'Owner'] })).toBe(false)
+    expect(sameCardContract(base, { ...base, options: [{ name: 'unit', about: 'days' }] })).toBe(
+      false,
+    )
+    expect(
+      sameCardContract(base, {
+        ...base,
+        options: [
+          { name: 'unit', about: 'hours or days' },
+          { name: 'today', about: 'mark today' },
+        ],
+      }),
+    ).toBe(false)
+  })
+
+  it('derives a safe author segment for plugin-bundled cards', () => {
+    expect(pluginCardAuthor('sprint-kit', 'p0123456789ab')).toBe('sprint-kit')
+    expect(pluginCardAuthor('acme.tools', 'p0123456789ab')).toBe('acme-tools')
+    expect(pluginCardAuthor('me', 'p0123456789ab')).toBe('p0123456789ab')
+    expect(pluginCardAuthor('a'.repeat(60), 'p0123456789ab')).toBe('a'.repeat(48))
   })
 })

@@ -2,6 +2,7 @@
 
 import {
   BubbleChatIcon,
+  ChartColumnIcon,
   Database01Icon,
   File02Icon,
   Key01Icon,
@@ -67,6 +68,13 @@ export function usePluginRemovedRows(plugin: InstalledKettuPlugin): RemovedRow[]
       key: 'workflows',
       icon: WorkflowSquare01Icon,
       title: t('get.uninstall.workflows', { count: plugin.kept.workflows.length }),
+    })
+  }
+  if (plugin.contents.cards?.length) {
+    rows.push({
+      key: 'cards',
+      icon: ChartColumnIcon,
+      title: t('get.uninstall.cards', { count: plugin.contents.cards.length }),
     })
   }
   if ((plugin.activeMemoryLayers?.length ?? 0) > 0) {

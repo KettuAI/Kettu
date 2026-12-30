@@ -3,6 +3,7 @@
 
 import path from 'node:path'
 import { isArtifactTypeName } from '@shared/artifact-types'
+import { isCardId } from '@shared/market-cards'
 import { LISTING_ID, MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
@@ -21,6 +22,7 @@ import {
   pluginItem,
   pluginStatusText,
   type PluginAvailableUpdate,
+  type PluginCard,
   type PluginContents,
   type PluginHeldServer,
   type PluginHeldUpdate,
@@ -556,6 +558,39 @@ function relationsOf(
   }
 }
 
+function cardsOf(value: unknown): PluginCard[] {
+  if (!Array.isArray(value)) return []
+  return value.slice(0, MAX_ITEMS).flatMap((raw: unknown): PluginCard[] => {
+    if (!isRecord(raw) || typeof raw.name !== 'string' || !isCardId(raw.name)) return []
+    if (typeof raw.path !== 'string' || !safePackagePath(raw.path)) return []
+    let locales: PluginCard['locales']
+    if (isRecord(raw.locales)) {
+      const cleaned: NonNullable<PluginCard['locales']> = {}
+      for (const [lang, entry] of Object.entries(raw.locales).slice(0, 32)) {
+        if (!text(lang, 32) || !isRecord(entry)) continue
+        const locName = text(entry.name, 200) ? entry.name : undefined
+        const locDesc = text(entry.description, 500) ? entry.description : undefined
+        if (locName !== undefined || locDesc !== undefined) {
+          cleaned[lang] = {
+            ...(locName !== undefined ? { name: locName } : {}),
+            ...(locDesc !== undefined ? { description: locDesc } : {}),
+          }
+        }
+      }
+      if (Object.keys(cleaned).length > 0) locales = cleaned
+    }
+    return [
+      {
+        name: raw.name,
+        ...(text(raw.title, 200) ? { title: raw.title } : {}),
+        description: text(raw.description) ? raw.description : '',
+        ...(locales ? { locales } : {}),
+        path: raw.path,
+      },
+    ]
+  })
+}
+
 function contentsOf(value: unknown): PluginContents | null {
   if (!isRecord(value) || typeof value.name !== 'string' || !PLUGIN_NAME.test(value.name)) {
     return null
@@ -583,6 +618,7 @@ function contentsOf(value: unknown): PluginContents | null {
   const views = viewsOf(value.views)
   const programs = programsOf(value.programs)
   const allows = allowsOf(value.allows)
+  const cards = cardsOf(value.cards)
   return {
     name: value.name,
     title: text(value.title, 200) && value.title !== '' ? value.title : value.name,
@@ -620,6 +656,7 @@ function contentsOf(value: unknown): PluginContents | null {
           )
       : [],
     ...folders,
+    ...(cards.length > 0 ? { cards } : {}),
     ...(allows ? { allows } : {}),
     script,
     permissions,

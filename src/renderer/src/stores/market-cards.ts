@@ -67,7 +67,8 @@ export function useHostCards(hostId: string | null): HostCards | null {
 
 /** The host says its cards changed; a list nobody read yet is not read for that. */
 export function cardsChanged(hostId: string | null): void {
-  if (useMarketCardsStore.getState().byHost[keyOf(hostId)]) void changed(hostId)
+  const key = keyOf(hostId)
+  if (useMarketCardsStore.getState().byHost[key] || reading.has(key)) void changed(hostId)
 }
 
 /** A change was made: whoever read the list before it reads it again. */

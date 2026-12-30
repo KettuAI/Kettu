@@ -230,6 +230,18 @@ export interface PluginSkill {
   path: string
 }
 
+/** A reply card bundled inside a plugin's `cards/` (or `sh.kettu/cards/`) folder. */
+export interface PluginCard {
+  /** The card's id from `card.json`. */
+  name: string
+  /** Display name from `card.json`, when given. */
+  title?: string
+  description: string
+  locales?: Record<string, { name?: string; description?: string }>
+  /** Its folder inside the package. */
+  path: string
+}
+
 /** An MCP server of the package's `mcp.json`. */
 export interface PluginServer {
   /** Its name in `mcp.json`. */
@@ -380,6 +392,8 @@ export interface PluginContents extends DeclaredSettings {
   workflows: PluginItem[]
   themes: PluginItem[]
   templates: PluginItem[]
+  /** Reply cards bundled in the plugin's `cards/` (or `sh.kettu/cards/`) folder; absent without any. */
+  cards?: PluginCard[]
   /** What its skills and commands let an agent do without asking; absent from older hosts. */
   allows?: PluginAllowance[]
   /** The script's file inside the package and the plugin API version it asks for; null without one. */

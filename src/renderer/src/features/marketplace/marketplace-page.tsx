@@ -28,6 +28,7 @@ import {
   scopeOfHost,
   useHostScope,
 } from '@renderer/stores/host-scope'
+import { loadCards } from '@renderer/stores/market-cards'
 import {
   returnedTo,
   setMarketplaceTab,
@@ -163,6 +164,7 @@ function MarketplaceShell({
         if (!store.terminal) void store.loadTerminal()
         const wf = useWorkflowsStore.getState().byHost[workflowsKey(target.id)]
         if (!wf) void useWorkflowsStore.getState().load(target.id)
+        void loadCards(target.id, 60_000)
         void loadHostThemes(target.id)
       }
       return
@@ -175,6 +177,7 @@ function MarketplaceShell({
     if (!store.terminal) void store.loadTerminal()
     const wf = useWorkflowsStore.getState().byHost[workflowsKey(scope.hostId)]
     if (!wf) void useWorkflowsStore.getState().load(scope.hostId)
+    void loadCards(scope.hostId, 60_000)
     void loadHostThemes(scope.hostId)
     // onlineHostKey encodes the online host ids stably.
     // eslint-disable-next-line react-hooks/exhaustive-deps

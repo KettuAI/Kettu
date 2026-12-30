@@ -2688,6 +2688,7 @@ export class AgentHost {
       purged: (pluginId) => {
         this.heldRouting.delete(pluginId)
         this.clearPluginSecrets(pluginId)
+        this.marketStores.cards.forgetPlugin(pluginId)
       },
       activeMemoryLayers: (pluginId) => this.memory.activeLayersForPlugin(pluginId),
       settingChanged: async (pluginId, key) => {
@@ -2698,11 +2699,13 @@ export class AgentHost {
       changed: () => {
         this.syncPluginsChanged()
         void this.pluginThemes.sync()
+        this.marketStores.cards.syncPlugins()
         void this.bots.syncChannels()
       },
       fetch: net,
       recalls: { list: () => this.pluginRecalls.list(), fresh: () => this.pluginRecalls.fresh() },
     })
+    this.marketStores.cards.attach(this.plugins, this.marketCommunity, () => this.settings)
     this.pluginRecalls = new PluginRecalls({
       file: recallsFile(options.userDataPath, log),
       fetch: (etag) => this.marketCall({ kind: 'recalls', etag }),
@@ -5485,6 +5488,7 @@ export class AgentHost {
       )
       host.pushPluginState()
       void host.pluginThemes.sync()
+      host.marketStores.cards.start()
     }
     // Read recalls before registering scripts; if bounded out, scripts stay off until recalls finish.
     const recallsStep = await startup.run(
@@ -8637,6 +8641,7 @@ export class AgentHost {
     this.pluginFiles.clear(pluginId)
     this.pluginHost.clearLogs(pluginId)
     this.options.send({ type: 'host:plugin-tunnels-close', pluginId })
+    if (!keepSecrets) this.marketStores.cards.forgetPlugin(pluginId)
     this.heldRouting.delete(pluginId)
     const before = this.memory.providersConfig()
     await this.memory
@@ -10613,6 +10618,7 @@ export class AgentHost {
       this.agentProviders.dispose()
       this.idleRelease.stop()
       this.plugins.stop()
+      this.marketStores.cards.stop()
       this.pluginRecalls.stop()
       this.pluginHost.stop()
       const pluginPartsStopped = this.pluginDomains.dispose()
@@ -11437,7 +11443,7 @@ export class AgentHost {
         this.marketCommunity.featured(refresh === true, textOnly === true),
       'market.communityWorkflow': ({ id }) => this.marketCommunity.workflow(id),
       'market.communityInstalled': ({ refresh }) =>
-        this.marketCommunity.installed(refresh === true),
+        this.marketStores.cards.communityInstalled(refresh === true),
       'market.addCommunityWorkflow': ({ id, approve }) =>
         this.marketCommunity.installWorkflow(id, approve ? { approve: true } : undefined),
       'market.reportCommunity': (report) =>

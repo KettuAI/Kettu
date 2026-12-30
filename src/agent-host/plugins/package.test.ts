@@ -266,6 +266,52 @@ describe('a plugin package', () => {
     expect(contents.warnings).toHaveLength(6)
   })
 
+  it('discovers valid cards in cards/ and sh.kettu/cards/, warns on invalid or duplicate ones', () => {
+    const card = (prefix: string, id: string, extra: Record<string, unknown> = {}) => [
+      file(`${prefix}/${id}/card.json`, {
+        format: 1,
+        id,
+        version: '1.0.0',
+        name: { en: `Card ${id}`, 'zh-CN': `卡片 ${id}` },
+        description: `Shows ${id}.`,
+        use: `shows ${id} items`,
+        columns: ['Name', 'Value'],
+        ...extra,
+      }),
+      file(`${prefix}/${id}/card.html`, '<div id="c"></div>'),
+      file(
+        `${prefix}/${id}/sample.md`,
+        `\`\`\`ui ${id}\n| Name | Value |\n|---|---|\n| A | 1 |\n\`\`\``,
+      ),
+    ]
+    const { contents } = read([
+      manifest(),
+      ...card('cards', 'board'),
+      ...card('sh.kettu/cards', 'metrics'),
+      // Duplicate id in another folder is warned and skipped.
+      ...card('sh.kettu/cards', 'board'),
+      // Invalid card (missing card.html) is warned and skipped without refusing the package.
+      file('cards/broken/card.json', { format: 1, id: 'broken' }),
+    ])
+    expect(contents.cards).toEqual([
+      {
+        name: 'board',
+        title: 'Card board',
+        description: 'Shows board.',
+        locales: { en: { name: 'Card board' }, 'zh-CN': { name: '卡片 board' } },
+        path: 'cards/board',
+      },
+      {
+        name: 'metrics',
+        title: 'Card metrics',
+        description: 'Shows metrics.',
+        locales: { en: { name: 'Card metrics' }, 'zh-CN': { name: '卡片 metrics' } },
+        path: 'sh.kettu/cards/metrics',
+      },
+    ])
+    expect(contents.warnings).toHaveLength(2)
+  })
+
   it('says that portable hooks do not run, and holds no script for a package without one', () => {
     const { contents } = read([manifest(), file('hooks.json', { hooks: {} })])
     expect(contents.hooks).toBe(true)

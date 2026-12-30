@@ -623,6 +623,9 @@ function pluginAdds(contents: PluginContents): PublishAdds[] {
     label,
     items: contents[key].map((item) => item.name),
   })).filter((group) => group.items.length > 0)
+  if (contents.cards?.length) {
+    adds.push({ label: 'cards', items: contents.cards.map((item) => item.name) })
+  }
   if (contents.programs) {
     const items = contents.programs.programs.map(({ platform, arch }) => `${platform} ${arch}`)
     adds.push({ label: 'native', items })

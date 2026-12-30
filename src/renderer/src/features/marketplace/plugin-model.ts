@@ -4,6 +4,7 @@
 
 import type { IconSvgElement } from '@hugeicons/react'
 import {
+  ChartColumnIcon,
   CodeIcon,
   CommandLineIcon,
   Flowchart01Icon,
@@ -14,6 +15,7 @@ import {
   UserSettings01Icon,
 } from '@hugeicons/core-free-icons'
 import type { ArtifactTypeName } from '@shared/artifact-types'
+import { cardDescription, cardName } from '@shared/market-cards'
 import type { MarketRuntimeTier, PublishAdds } from '@shared/market-publish'
 import type { MarketServer } from '@shared/marketplace'
 import { NATIVE_PERMISSION } from '@shared/plugin-native'
@@ -50,6 +52,7 @@ export const ITEM_KINDS = [
   'workflow',
   'theme',
   'template',
+  'card',
 ] as const
 export type PluginItemKind = (typeof ITEM_KINDS)[number]
 
@@ -61,6 +64,7 @@ export const ITEM_ICON: Record<PluginItemKind, IconSvgElement> = {
   workflow: Flowchart01Icon,
   theme: PaintBoardIcon,
   template: Layout01Icon,
+  card: ChartColumnIcon,
 }
 
 export const SCRIPT_ICON = CodeIcon
@@ -73,6 +77,7 @@ const ADDS_KIND: Record<string, PluginItemKind> = {
   workflows: 'workflow',
   themes: 'theme',
   templates: 'template',
+  cards: 'card',
 }
 
 export function pluginTitle(contents: PluginContents, locale: string): string {
@@ -111,13 +116,14 @@ export function contentsRows(contents: PluginContents): PluginItemRow[] {
   return itemRows(contents)
 }
 
-type Holds = Pick<PluginContents, 'servers'> &
+type Holds = Pick<PluginContents, 'servers' | 'cards'> &
   Record<
     'skills' | 'commands' | 'roles' | 'workflows' | 'themes' | 'templates',
     readonly Omit<PluginItem, 'path'>[]
   >
 
 function itemRows(contents: Holds): PluginItemRow[] {
+  const locale = currentLocale()
   const rows: PluginItemRow[] = []
   for (const skill of contents.skills) {
     rows.push({
@@ -152,6 +158,15 @@ function itemRows(contents: Holds): PluginItemRow[] {
         ...(kind === 'template' && item.artifactType ? { artifactType: item.artifactType } : {}),
       })
     }
+  }
+  for (const card of contents.cards ?? []) {
+    rows.push({
+      kind: 'card',
+      name: card.name,
+      title: cardName({ name: card.title ?? card.name, locales: card.locales }, locale),
+      line:
+        cardDescription({ description: card.description, locales: card.locales }, locale) || null,
+    })
   }
   return rows
 }

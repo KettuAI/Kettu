@@ -13,6 +13,7 @@ import {
   isCardId,
   isCardRef,
   OWN_CARDS,
+  pluginCardAuthor,
   validateCardFiles,
   type CardFileEntry,
   type CardProblem,
@@ -21,6 +22,7 @@ import {
 } from '@shared/market-cards'
 import { withCardAssets } from '@shared/market-card-page'
 import { MAX_REPLY_CARD_OFFERS, type ReplyCardMode, type ReplyCardOffer } from '@shared/reply-cards'
+import { HostError } from '../errors'
 import { recoverFolders, removeFolder, replaceFolder } from '../replace-folder'
 import { writeFileAtomic, type LogFn } from '../storage'
 
@@ -44,6 +46,16 @@ interface CardsState {
 }
 
 export type CardOutcome = { ok: true; card: InstalledCard } | { ok: false; problems: CardProblem[] }
+
+/** A card bundled inside an enabled plugin's package directory. */
+export interface PluginCardSource {
+  pluginId: string
+  pluginName: string
+  pluginTitle: string
+  cardId: string
+  folder: string
+  installedAt: number
+}
 
 export async function readCardFiles(root: string): Promise<CardFileEntry[]> {
   const files: CardFileEntry[] = []
@@ -89,12 +101,15 @@ export async function readCard(
   folder: string,
   ref: string,
   enabled: boolean,
+  override?: { source: CardSource; installedAt: number },
 ): Promise<InstalledCard | null> {
   const checked = validateCardFiles(await readCardFiles(folder))
   if (!checked.ok) return null
-  const note = await readFile(path.join(folder, SOURCE_FILE), 'utf8')
-    .then((text) => JSON.parse(text) as Partial<SourceNote> | null)
-    .catch(() => null)
+  const note = override
+    ? null
+    : await readFile(path.join(folder, SOURCE_FILE), 'utf8')
+        .then((text) => JSON.parse(text) as Partial<SourceNote> | null)
+        .catch(() => null)
   const { version, name, description, locales, use, columns, options, license } = checked.manifest
   return {
     version,
@@ -109,10 +124,15 @@ export async function readCard(
     id: ref.slice(ref.indexOf('/') + 1),
     ref,
     author: ref.slice(0, ref.indexOf('/')),
-    source: note?.source ?? { kind: 'local' },
+    source: override?.source ?? note?.source ?? { kind: 'local' },
     sample: checked.sample,
     enabled,
-    installedAt: typeof note?.installedAt === 'number' ? note.installedAt : 0,
+    installedAt:
+      override !== undefined
+        ? override.installedAt
+        : typeof note?.installedAt === 'number'
+          ? note.installedAt
+          : 0,
     ...(ref.startsWith(`${OWN_CARDS}/`) ? { folder } : {}),
     ...(typeof note?.waiting === 'string' ? { waiting: note.waiting } : {}),
   }
@@ -147,9 +167,56 @@ export class ReplyCardStore {
   private state: CardsState = { off: [], used: {} }
   private loading: Promise<void> | null = null
   private writing: Promise<unknown> = Promise.resolve()
+  private pluginCardsProvider: (() => Promise<PluginCardSource[]>) | null = null
+  private pluginCardsDirty = false
+  private pluginFolders = new Map<string, string>()
+  private pluginRefs = new Map<string, Set<string>>()
 
   constructor(dataPath: string) {
     this.root = path.join(dataPath, 'reply-cards')
+  }
+
+  /** Connects the enabled plugins' cards so they come and go with their plugin. */
+  setPluginCards(provider: () => Promise<PluginCardSource[]>): void {
+    this.pluginCardsProvider = provider
+    if (this.loading) this.pluginCardsDirty = true
+  }
+
+  private queueLoad(): Promise<void> {
+    this.pluginCardsDirty = false
+    const next = Promise.all([this.loading?.catch(() => {}), this.writing]).then(() => this.load())
+    this.loading = next
+    return next
+  }
+
+  /** Reloads after plugins change and broadcasts only when the visible card set changed. */
+  async syncPlugins(): Promise<void> {
+    const before = JSON.stringify(this.cards)
+    await this.queueLoad()
+    if (JSON.stringify(this.cards) !== before) this.onChange()
+  }
+
+  /** Drops persisted off/used state for cards of a permanently uninstalled plugin. */
+  async forgetPlugin(pluginId: string): Promise<void> {
+    const refs = this.pluginRefs.get(pluginId)
+    if (!refs || refs.size === 0) return
+    this.pluginRefs.delete(pluginId)
+    await this.list()
+    const active = new Set(this.cards.map((card) => card.ref))
+    const stale = [...refs].filter((ref) => !active.has(ref))
+    if (stale.length === 0) return
+    const drop = new Set(stale)
+    const off = this.state.off.filter((ref) => !drop.has(ref))
+    const used = Object.fromEntries(
+      Object.entries(this.state.used).filter(([ref]) => !drop.has(ref)),
+    )
+    if (
+      off.length === this.state.off.length &&
+      Object.keys(used).length === Object.keys(this.state.used).length
+    ) {
+      return
+    }
+    await this.writeState({ off, used })
   }
 
   /** Reads the cards ahead of the first session, whose instructions name them. */
@@ -168,7 +235,8 @@ export class ReplyCardStore {
 
   /** The installed cards, read from disk once and again after each change. */
   async list(): Promise<InstalledCard[]> {
-    await (this.loading ??= this.load())
+    if (this.pluginCardsDirty) await this.queueLoad()
+    else await (this.loading ??= this.load())
     return this.cards
   }
 
@@ -180,12 +248,38 @@ export class ReplyCardStore {
       throw error
     })
     const cards: InstalledCard[] = []
+    const taken = new Set<string>()
     for (const name of names) {
       const ref = name.replace('@', '/')
       if (!isCardRef(ref)) continue
       const card = await this.read(ref).catch(() => null)
-      if (card) cards.push(card)
+      if (card) {
+        cards.push(card)
+        taken.add(card.ref)
+      }
     }
+    const nextPluginFolders = new Map<string, string>()
+    if (this.pluginCardsProvider) {
+      const entries = await this.pluginCardsProvider()
+      for (const entry of entries) {
+        const author = pluginCardAuthor(entry.pluginName, entry.pluginId)
+        const primary = `${author}/${entry.cardId}`
+        const ref = taken.has(primary) ? `${entry.pluginId}/${entry.cardId}` : primary
+        if (!isCardRef(ref) || taken.has(ref)) continue
+        const card = await readCard(entry.folder, ref, !this.state.off.includes(ref), {
+          source: { kind: 'plugin', pluginId: entry.pluginId, plugin: entry.pluginTitle },
+          installedAt: entry.installedAt,
+        }).catch(() => null)
+        if (!card) continue
+        cards.push(card)
+        taken.add(ref)
+        nextPluginFolders.set(ref, entry.folder)
+        const seen = this.pluginRefs.get(entry.pluginId) ?? new Set<string>()
+        seen.add(ref)
+        this.pluginRefs.set(entry.pluginId, seen)
+      }
+    }
+    this.pluginFolders = nextPluginFolders
     this.cards = cards.sort((a, b) => b.installedAt - a.installedAt || a.ref.localeCompare(b.ref))
   }
 
@@ -226,8 +320,7 @@ export class ReplyCardStore {
 
   private async reload(): Promise<void> {
     // What is still being written is what the next reading must find.
-    this.loading = this.writing.then(() => this.load())
-    await this.loading
+    await this.queueLoad()
     this.onChange()
   }
 
@@ -252,7 +345,7 @@ export class ReplyCardStore {
   /** Checks and writes a card in one step, over an earlier version of it. */
   async install(
     files: readonly CardFileEntry[],
-    source: CardSource,
+    source: Exclude<CardSource, { kind: 'plugin' }>,
     options: { version?: string; sha256?: Readonly<Record<string, string>> } = {},
   ): Promise<CardOutcome> {
     const changed = files.filter(({ path: at, bytes }) => {
@@ -281,6 +374,12 @@ export class ReplyCardStore {
 
   async remove(ref: string): Promise<void> {
     await this.list()
+    if (this.pluginFolders.has(ref)) {
+      throw new HostError(
+        'invalid_params',
+        'A card bundled by a plugin is removed with its plugin.',
+      )
+    }
     await removeFolder(this.folder(ref))
     const used = Object.fromEntries(Object.entries(this.state.used).filter(([at]) => at !== ref))
     await this.writeState({ off: this.state.off.filter((other) => other !== ref), used })
@@ -299,7 +398,8 @@ export class ReplyCardStore {
   async page(ref: string): Promise<{ page: string; version: string } | null> {
     const card = (await this.list()).find((installed) => installed.ref === ref)
     if (!card) return null
-    const files = await readCardFiles(this.folder(ref)).catch(() => [])
+    const folder = this.pluginFolders.get(ref) ?? this.folder(ref)
+    const files = await readCardFiles(folder).catch(() => [])
     const checked = validateCardFiles(files)
     if (!checked.ok) return null
     void this.writeState({

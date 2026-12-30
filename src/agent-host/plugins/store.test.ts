@@ -59,3 +59,43 @@ describe('the stored Bot channels', () => {
     expect(read(read(botChannels))).toEqual(botChannels)
   })
 })
+
+describe('the stored plugin cards', () => {
+  it('persists valid card entries and drops invalid ids or traversal paths', () => {
+    const file = {
+      plugins: {
+        p0123456789ab: {
+          source: { kind: 'github', url: 'https://github.com/example/sprint-kit' },
+          dir: 'v-0123456789ab',
+          installedAt: 1,
+          updatedAt: 1,
+          contents: {
+            name: 'sprint-kit',
+            cards: [
+              {
+                name: 'board',
+                title: 'Sprint board',
+                description: 'Shows sprint tasks.',
+                locales: { 'zh-CN': { name: '冲刺看板' } },
+                path: 'cards/board',
+              },
+              { name: '../evil', description: 'bad id', path: 'cards/evil' },
+              { name: 'escape', description: 'bad path', path: '../escape' },
+            ],
+          },
+        },
+      },
+    }
+    const parsed = parsePluginsFile(JSON.parse(JSON.stringify(file)) as Record<string, unknown>)
+    if (typeof parsed === 'string') throw new Error(parsed)
+    expect(Object.values(parsed.plugins)[0]?.contents.cards).toEqual([
+      {
+        name: 'board',
+        title: 'Sprint board',
+        description: 'Shows sprint tasks.',
+        locales: { 'zh-CN': { name: '冲刺看板' } },
+        path: 'cards/board',
+      },
+    ])
+  })
+})

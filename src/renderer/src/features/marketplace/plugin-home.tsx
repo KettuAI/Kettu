@@ -33,9 +33,11 @@ import { runPluginAction } from '@renderer/features/plugin-views/run-action'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { FlashContext } from '@renderer/features/settings/model'
 import { PlaceAction } from '@renderer/features/settings/places'
+import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { loadCards, setCardEnabled, useCards } from '@renderer/stores/market-cards'
 import { openMarketplace, setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
 import { useHostAway, useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { useGiveFeedback } from './use-feedback'
@@ -161,12 +163,18 @@ function PluginParts({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const { entries: workflows } = useWorkflows()
   const [loadedTemplates, setLoadedTemplates] = useState<{
     key: string
     items: PluginTemplateSummary[]
   } | null>(null)
   const { contents } = plugin
+  const hasCards = Boolean(contents.cards?.length)
+  const hostCards = useCards(scope.hostId)
+  useEffect(() => {
+    if (hasCards) void loadCards(scope.hostId)
+  }, [hasCards, scope.hostId])
   const templateKey =
     plugin.enabled && contents.templates.length > 0
       ? `${scope.hostId ?? 'local'}:${plugin.id}:${plugin.updatedAt}`
@@ -224,6 +232,26 @@ function PluginParts({
     }
     return null
   }
+  const resolveItemEnd = (row: ReturnType<typeof contentsRows>[number]): ReactNode => {
+    if (row.kind !== 'card' || !row.name) return null
+    const card = hostCards?.find(
+      (item) =>
+        item.source.kind === 'plugin' && item.source.pluginId === plugin.id && item.id === row.name,
+    )
+    return (
+      <SettingSwitch
+        label={t('listing.switch', { name: row.title })}
+        checked={plugin.enabled && (card?.enabled ?? false)}
+        disabled={!plugin.enabled || !card || offline}
+        onChange={(on) => {
+          if (!card) return
+          void setCardEnabled(scope.hostId, card.ref, on).catch((error: unknown) =>
+            toast(errorMessage(error), undefined, { tone: 'warning' }),
+          )
+        }}
+      />
+    )
+  }
   const allItemRows = contentsRows(contents)
   const nonCommandRoleRows = mergeTemplateRows(
     allItemRows.filter((row) => row.kind !== 'command' && row.kind !== 'role'),
@@ -258,7 +286,11 @@ function PluginParts({
       <PluginWhereSection plugin={plugin} />
       <PluginNeedsSection plugin={plugin} />
       <PluginCommandsAndRolesSection pluginId={plugin.id} fallbackRows={manifestCmdRoleRows} />
-      <PluginItemsSection rows={nonCommandRoleRows} resolveOpen={resolveOpenItem} />
+      <PluginItemsSection
+        rows={nonCommandRoleRows}
+        resolveOpen={resolveOpenItem}
+        resolveEnd={resolveItemEnd}
+      />
       <PluginItemsSection
         heading={t('plugin.item.added')}
         rows={added.filter((row) => row.kind !== 'command')}

@@ -32,6 +32,9 @@ my-plugin/
 ├── skills/
 │   └── <skill-name>/
 │       └── SKILL.md             # Agent skill installed alongside the plugin
+├── cards/
+│   └── <card-id>/
+│       └── card.json            # Optional reply cards (also accepted under sh.kettu/cards/)
 └── sh.kettu/
     ├── main.js                  # Optional Tier 2 bundled QuickJS script (<= 8 MiB)
     ├── commands/                # Slash commands (.md or <name>/command.md)

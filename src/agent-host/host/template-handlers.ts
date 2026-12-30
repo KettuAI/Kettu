@@ -21,7 +21,7 @@ import type { LogFn } from '../storage'
 import type { WorkflowLibrary } from '../workflow/library'
 import { avatarHandlers } from './avatar-handlers'
 import { botGroupHandlers } from './bot-group-handlers'
-import { cardHandlers } from './card-handlers'
+import { cardHandlers, createHostCards, type HostCards } from './card-handlers'
 
 const botEntryOf = (file: { path: string; data: Buffer }): BotTemplateFileEntry => ({
   path: file.path,
@@ -226,6 +226,7 @@ export function templateExtensionDeps(
 }
 
 export interface MarketArtifactStores {
+  cards: HostCards
   replyCards: ReplyCardStore
   cardDrafts: CardDrafts
   botTemplates: BotTemplateStore
@@ -237,13 +238,10 @@ export function openMarketArtifactStores(
   log: LogFn,
   broadcast: (event: { type: 'cards.changed' } | { type: 'botTemplates.changed' }) => void,
 ): MarketArtifactStores {
-  const replyCards = ReplyCardStore.open(userDataPath, log)
-  const cardsChanged = () => broadcast({ type: 'cards.changed' })
-  replyCards.onChange = cardsChanged
-  const cardDrafts = new CardDrafts(replyCards, cardsChanged)
+  const cards = createHostCards(userDataPath, () => broadcast({ type: 'cards.changed' }), log)
   const botTemplates = BotTemplateStore.open(userDataPath, log)
   botTemplates.onChange = () => broadcast({ type: 'botTemplates.changed' })
-  return { replyCards, cardDrafts, botTemplates }
+  return { cards, replyCards: cards.store, cardDrafts: cards.drafts, botTemplates }
 }
 
 /** Opens RolesService and CommandsService with Marketplace role change broadcasts wired. */
