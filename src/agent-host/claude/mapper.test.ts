@@ -1769,6 +1769,46 @@ describe('system/quick_reply mapping', () => {
     } as SdkMessage)
     expect(thread.byId['e:1']).toMatchObject({ quickReply: null })
   })
+})
+
+describe('streaming context usage', () => {
+  it.each([
+    [400_000, 255_000],
+    [450_000, 450_000],
+  ])('defers an estimate of %i until the provider confirms %i tokens', (input, confirmed) => {
+    const previous = {
+      used: 250_000,
+      size: 1_000_000,
+      autoCompactWindow: 400_000,
+      cost: null,
+      tokens: null,
+    }
+    const start = {
+      type: 'stream_event',
+      uuid: 'start',
+      event: {
+        type: 'message_start',
+        message: { id: 'msg', usage: { input_tokens: input, output_tokens: 0 } },
+      },
+    }
+    const { thread } = run([start], previous)
+    expect(thread.session.usage).toMatchObject(previous)
+    expect(thread.session.lastRequest?.input).toBeNull()
+
+    const final = {
+      type: 'assistant',
+      uuid: 'final',
+      message: {
+        id: 'msg',
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'Done.' }],
+        usage: { input_tokens: confirmed, output_tokens: 12 },
+      },
+    }
+    const { session } = run([start, final], previous).thread
+    expect(session.usage?.used).toBe(confirmed + 12)
+    expect(session.lastRequest?.input).toBe(confirmed)
+  })
 
   it('filters initial streaming placeholder usage records until real token usage arrives (#12887)', () => {
     const initialUsage = {

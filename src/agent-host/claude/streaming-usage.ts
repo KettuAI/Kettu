@@ -52,7 +52,7 @@ export function isStreamingPlaceholderUsage(
   if ((usage.cache_creation_input_tokens ?? 0) > 0) return false
   if ((usage.output_tokens ?? 0) > 0) return false
   if (context.stopReason) return false
-  if (context.size > 0 && input > context.size) return true
+  if (context.size > 0 && input >= context.size) return true
   if (context.fromAssistant) {
     if (context.previousUsed > 0 && input !== context.previousUsed) return true
     if (context.streaming && context.previousUsed === 0) return true
@@ -69,11 +69,12 @@ export function assistantLastRequestPatch(
   window: ResolvedContextWindow | null = null,
   meta?: StreamingUsageMeta,
 ): Patch | null {
+  const size = window?.size ?? previous?.size ?? 0
   if (
     !last ||
     contextTokens(usage) === 0 ||
     isStreamingPlaceholderUsage(usage, {
-      size: window?.size ?? previous?.size ?? 0,
+      size: effectiveAutoCompact(window, previous, size) ?? size,
       previousUsed: previous?.used ?? 0,
       fromAssistant: true,
       ...meta,
@@ -102,9 +103,10 @@ export function assistantContextUsedPatch(
   meta?: StreamingUsageMeta,
 ): Patch | null {
   const size = window?.size ?? previous?.size ?? 0
+  const autoCompactWindow = effectiveAutoCompact(window, previous, size)
   if (
     isStreamingPlaceholderUsage(usage, {
-      size,
+      size: autoCompactWindow ?? size,
       previousUsed: previous?.used ?? 0,
       fromAssistant: true,
       ...meta,
@@ -116,7 +118,6 @@ export function assistantContextUsedPatch(
   // A provider that counts no request tokens sends zeros; that is no count, not an empty context.
   if (counted === 0 && ((previous?.used ?? 0) > 0 || previous?.pending)) return null
   const used = counted + (usage.output_tokens ?? 0)
-  const autoCompactWindow = effectiveAutoCompact(window, previous, size)
   if (
     previous?.used === used &&
     previous.size === size &&

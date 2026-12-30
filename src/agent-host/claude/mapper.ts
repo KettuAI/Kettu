@@ -622,9 +622,13 @@ export class ClaudeMapper {
     if (ctx.replaying) return out
     const previous = ctx.thread.session.usage
     const size = window?.size ?? previous?.size ?? 0
+    const autoCompactWindow = effectiveAutoCompact(window, previous, size)
     const placeholder =
       usage !== undefined &&
-      isStreamingPlaceholderUsage(usage, { size, previousUsed: previous?.used ?? 0 })
+      isStreamingPlaceholderUsage(usage, {
+        size: autoCompactWindow ?? size,
+        previousUsed: previous?.used ?? 0,
+      })
     // A provider that counts no request tokens sends zeros; that is no count, not an empty context.
     const counted = usage && !placeholder ? contextTokens(usage) : null
     // Preserve pending post-compaction usage until real non-zero request tokens arrive.
@@ -632,7 +636,6 @@ export class ClaudeMapper {
     const used = counted === 0 && (previous?.used ?? 0) > 0 ? null : counted
     const counts = !ctx.cancelling
     if (used === null && !counts) return out
-    const autoCompactWindow = effectiveAutoCompact(window, previous, size)
     out.patches.push({
       op: 'session.update',
       changes: {
