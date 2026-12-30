@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import { ArrowLeft01Icon, ArrowRight01Icon, BubbleChatIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
@@ -493,7 +493,6 @@ export const SessionHeader = memo(function SessionHeader({
         {rename.renaming && !botWork ? (
           <SessionTitleField
             summary={summary}
-            caretAt={rename.caretAt}
             onDone={rename.finish}
             style={{ minWidth: titleWidth }}
             className={TITLE_FIELD}
@@ -510,9 +509,9 @@ export const SessionHeader = memo(function SessionHeader({
             onRename={
               botWork
                 ? undefined
-                : (press) => {
+                : () => {
                     measureTitle()
-                    rename.start(press)
+                    rename.start()
                   }
             }
           />
@@ -650,7 +649,7 @@ function TitleButton({
   regenerating?: boolean
   description: string
   focused: boolean
-  onRename?: (press: MouseEvent) => void
+  onRename?: () => void
 }) {
   const { t } = useTranslation('sidebar')
   const drag = usePaneDragSource(paneId ?? '', sessionId, !paneId)

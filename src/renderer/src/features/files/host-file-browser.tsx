@@ -67,6 +67,7 @@ import { copyOrTell } from '@renderer/lib/clipboard'
 import { glideRef } from '@renderer/lib/row-glide'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
 import { hostPlatform, isMod, isWeb } from '@renderer/lib/platform'
+import { selectFileRenameText } from '@renderer/lib/rename-selection'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { formatStorageBytes } from '@renderer/stores/remote-data-services'
@@ -168,6 +169,7 @@ export function HostFileBrowserDialog({
   const showHiddenRef = useRef(showHidden)
   const creatingFolderRef = useRef(false)
   const renamingPathRef = useRef<string | null>(null)
+  const selectedRenamePathRef = useRef<string | null>(null)
   const handledInlineEscapeRef = useRef<Event | null>(null)
 
   useLayoutEffect(() => {
@@ -198,9 +200,13 @@ export function HostFileBrowserDialog({
   }, [])
   const cancelRenaming = useCallback(() => {
     renamingPathRef.current = null
+    selectedRenamePathRef.current = null
     setRenamingPath(null)
     setRenameDraft('')
   }, [])
+  useEffect(() => {
+    if (renamingPath === null) selectedRenamePathRef.current = null
+  }, [renamingPath])
   const [permanentDelete, setPermanentDelete] = useState<HostBrowserDeleteTarget | null>(null)
   const [shownPermanentDelete, setShownPermanentDelete] = useState<HostBrowserDeleteTarget | null>(
     null,
@@ -934,6 +940,11 @@ export function HostFileBrowserDialog({
                               autoFocus
                               value={renameDraft}
                               className="h-6 min-w-0 flex-1 rounded border border-primary bg-background px-1.5 text-xs text-foreground outline-none"
+                              onFocus={(event) => {
+                                if (selectedRenamePathRef.current === entry.path) return
+                                selectedRenamePathRef.current = entry.path
+                                selectFileRenameText(event.currentTarget, dir)
+                              }}
                               onChange={(event) => setRenameDraft(event.target.value)}
                               onBlur={() => void handleRenameSubmit(entry)}
                               onKeyDown={(event) => {
@@ -1022,6 +1033,7 @@ export function HostFileBrowserDialog({
                                 aria-label={t('tree.rename')}
                                 onClick={() => {
                                   renamingPathRef.current = entry.path
+                                  selectedRenamePathRef.current = null
                                   setRenamingPath(entry.path)
                                   setRenameDraft(entry.name)
                                 }}

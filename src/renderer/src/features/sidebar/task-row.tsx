@@ -420,7 +420,6 @@ export const TaskRow = memo(function TaskRow({
       {mark}
       <TaskTitleField
         task={task}
-        caretAt={rename.caretAt}
         onDone={rename.finish}
         className="min-w-0 flex-1 bg-transparent outline-none selection:bg-edit-selection aria-invalid:text-danger"
       />

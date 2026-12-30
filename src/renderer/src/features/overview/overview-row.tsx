@@ -49,9 +49,11 @@ import { useHostLabel } from '@renderer/features/sidebar/host-label'
 import { runPinSession, runPinTask, useHasHostLayer } from '@renderer/features/sidebar/pin-actions'
 import { PinMenuEntry } from '@renderer/features/sidebar/pin-menu'
 import { UnreadMenuItem } from '@renderer/features/sidebar/unread-menu-item'
+import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { archiveTask, updateTask } from '@renderer/features/tasks/actions'
 import { TaskTitleField } from '@renderer/features/tasks/task-menu'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
+import { useRenameSelection } from '@renderer/lib/rename-selection'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { hostSupportsSidebarPins, useProjectsStore } from '@renderer/stores/projects'
 import { isMarkedUnread, resumeInterruptedSession, sessionTitle } from '@renderer/stores/sessions'
@@ -87,12 +89,20 @@ function formatOverviewRowTime(
   return labels.hours(Math.max(1, Math.round(diff / HOUR_MS)))
 }
 
-function SessionInlineRename({ summary, onDone }: { summary: SessionSummary; onDone: () => void }) {
+function SessionInlineRename({
+  summary,
+  onDone,
+}: {
+  summary: SessionSummary
+  onDone: (restoreFocus: boolean) => void
+}) {
   const { t } = useTranslation('sidebar')
   const [openedWith] = useState(() => sessionTitle(summary))
+  const field = useRef<HTMLInputElement>(null)
+  useRenameSelection(field)
   const settled = useRef(false)
 
-  const finish = async (raw: string | null) => {
+  const finish = async (raw: string | null, restoreFocus: boolean) => {
     if (settled.current) return
     settled.current = true
     const resolved = resolveInlineRenameValue({
@@ -102,7 +112,7 @@ function SessionInlineRename({ summary, onDone }: { summary: SessionSummary; onD
       allowEmpty: true,
     })
     if (!resolved.commit) {
-      onDone()
+      onDone(restoreFocus)
       return
     }
     try {
@@ -110,12 +120,13 @@ function SessionInlineRename({ summary, onDone }: { summary: SessionSummary; onD
     } catch (caught) {
       toast(errorMessage(caught), undefined, { tone: 'warning' })
     } finally {
-      onDone()
+      onDone(restoreFocus)
     }
   }
 
   return (
     <input
+      ref={field}
       autoFocus
       aria-label={t('row.rename')}
       defaultValue={openedWith}
@@ -124,16 +135,16 @@ function SessionInlineRename({ summary, onDone }: { summary: SessionSummary; onD
       spellCheck={false}
       className="k-ov-rename"
       onClick={(e) => e.stopPropagation()}
-      onBlur={(e) => void finish(e.currentTarget.value)}
+      onBlur={(e) => void finish(e.currentTarget.value, false)}
       onKeyDown={(e) => {
         e.stopPropagation()
         if (e.nativeEvent.isComposing || e.keyCode === 229) return
         if (e.key === 'Enter') {
           e.preventDefault()
-          void finish(e.currentTarget.value)
+          void finish(e.currentTarget.value, true)
         } else if (e.key === 'Escape') {
           e.preventDefault()
-          void finish(null)
+          void finish(null, true)
         }
       }}
     />
@@ -198,14 +209,14 @@ function RowLeadIcon({
 function RowMoreMenu({
   item,
   onOpenFull,
-  onRename,
+  renameMenu,
   onRequestStop,
   onRequestDelete,
   onOpenChange,
 }: {
   item: OverviewWorkItem
   onOpenFull: () => void
-  onRename: () => void
+  renameMenu: ReturnType<typeof useRenaming>['menu']
   onRequestStop: (item: OverviewWorkItem) => void
   onRequestDelete: (item: OverviewWorkItem) => void
   onOpenChange: (open: boolean) => void
@@ -273,7 +284,10 @@ function RowMoreMenu({
   }
 
   return (
-    <DropdownMenu onOpenChange={onOpenChange}>
+    <DropdownMenu
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={renameMenu.onOpenChangeComplete}
+    >
       <DropdownMenuTrigger
         render={
           <button
@@ -287,7 +301,12 @@ function RowMoreMenu({
       >
         <Icon icon={MoreHorizontalIcon} size={17} stroke={2.4} />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" sideOffset={4} onClick={(e) => e.stopPropagation()}>
+      <DropdownMenuContent
+        align="end"
+        sideOffset={4}
+        finalFocus={renameMenu.finalFocus}
+        onClick={(e) => e.stopPropagation()}
+      >
         <DropdownMenuGroup>
           <DropdownMenuItem onClick={onOpenFull}>
             <MenuGlyph icon={LinkSquare02Icon} />
@@ -332,7 +351,7 @@ function RowMoreMenu({
 
           {(task ||
             (session && session.origin !== 'bot_main' && session.origin !== 'bot_work')) && (
-            <DropdownMenuItem onClick={onRename}>
+            <DropdownMenuItem onClick={renameMenu.onRename}>
               <MenuGlyph icon={PencilEdit02Icon} />
               {t('sidebar:row.rename')}
             </DropdownMenuItem>
@@ -423,7 +442,8 @@ export const OverviewRow = memo(function OverviewRow({
   const { t, i18n } = useTranslation('overview')
   const hostName = useHostName()
   const [menuOpen, setMenuOpen] = useState(false)
-  const [renaming, setRenaming] = useState(false)
+  const rowRef = useRef<HTMLDivElement>(null)
+  const rename = useRenaming(() => rowRef.current)
   const [continuing, setContinuing] = useState(false)
   const stripRef = useRef<HTMLDivElement>(null)
   const [stripWidth, setStripWidth] = useState(() => (narrow ? 560 : paneOpen ? 488 : 850))
@@ -460,7 +480,7 @@ export const OverviewRow = memo(function OverviewRow({
   }
 
   const handleRowActivate = () => {
-    if (renaming) return
+    if (rename.renaming) return
     if (pickMode) {
       onTogglePick(item.key)
       return
@@ -528,15 +548,10 @@ export const OverviewRow = memo(function OverviewRow({
         <RowLeadIcon item={item} pickMode={pickMode} picked={picked} />
       </span>
 
-      {renaming && task ? (
-        <TaskTitleField
-          task={task}
-          caretAt={null}
-          onDone={() => setRenaming(false)}
-          className="k-ov-rename"
-        />
-      ) : renaming && session ? (
-        <SessionInlineRename summary={session} onDone={() => setRenaming(false)} />
+      {rename.renaming && task ? (
+        <TaskTitleField task={task} onDone={rename.finish} className="k-ov-rename" />
+      ) : rename.renaming && session ? (
+        <SessionInlineRename summary={session} onDone={rename.finish} />
       ) : (
         <b className="k-ov-title" dir="auto">
           {item.title}
@@ -620,7 +635,7 @@ export const OverviewRow = memo(function OverviewRow({
           <RowMoreMenu
             item={item}
             onOpenFull={openFullTarget}
-            onRename={() => setRenaming(true)}
+            renameMenu={rename.menu}
             onRequestStop={onRequestStop}
             onRequestDelete={onRequestDelete}
             onOpenChange={setMenuOpen}
@@ -633,6 +648,7 @@ export const OverviewRow = memo(function OverviewRow({
   return (
     <>
       <div
+        ref={rowRef}
         role="button"
         tabIndex={0}
         className={isFlow ? 'k-ov-row k-ov-row--flow' : 'k-ov-row'}
@@ -642,7 +658,7 @@ export const OverviewRow = memo(function OverviewRow({
         aria-current={selected || picked ? 'true' : undefined}
         onClick={handleRowActivate}
         onKeyDown={(e) => {
-          if (renaming) return
+          if (rename.renaming) return
           if (e.target !== e.currentTarget) return
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault()

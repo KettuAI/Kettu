@@ -958,7 +958,6 @@ export const SessionRow = memo(function SessionRow({
       {mark}
       <SessionTitleField
         summary={summary}
-        caretAt={rename.caretAt}
         onDone={rename.finish}
         className="min-w-0 flex-1 bg-transparent outline-none selection:bg-edit-selection aria-invalid:text-danger"
       />
