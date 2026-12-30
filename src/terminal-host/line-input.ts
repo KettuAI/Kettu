@@ -597,6 +597,7 @@ export function unsubmittedInputMessage(terminalId: string): string {
 }
 
 export interface ExistingRunTarget {
+  staleCwd?: boolean
   info: {
     owner: unknown
     exitCode: number | null
@@ -630,6 +631,7 @@ export function existingTerminalRunProblem(
       message: "The session plans, so it may only read the user's terminal, not run commands in it",
     }
   }
+  if (target.staleCwd) return { code: 'failed', message: 'Project moved. Omit terminalId.' }
   if (!target.pty || target.info.exitCode !== null) {
     return {
       code: 'failed',

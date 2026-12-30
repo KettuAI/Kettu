@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { posix, win32 } from 'node:path'
 import { CONTROL_WAIT_MS, ControlWait, SurfaceControls } from '@shared/control'
 import type { BusyTerminal } from '@shared/host-control'
 import { t, tEnglish } from '@shared/hosts-text'
@@ -210,6 +211,8 @@ const AGENT_CONTROL = /[\x00-\x08\x0a-\x1f\x7f]/
 interface Terminal {
   info: TerminalInfo
   cwd: string
+  relativeFolder: string
+  staleCwd?: boolean
   shell: ShellSpec
   cols: number
   rows: number
@@ -463,6 +466,7 @@ export class TerminalManager {
         owner === null && Boolean(params.command?.run && this.authCommands.has(params.command.text))
       const now = this.now()
       const subscribeInitialPort = port !== null && this.isPortAlive(port, pending)
+      const paths = this.options.platform === 'win32' ? win32 : posix
       const terminal: Terminal = {
         info: {
           id: randomUUID(),
@@ -484,6 +488,7 @@ export class TerminalManager {
           ...(naming.home ? { signIn: true as const } : {}),
         },
         cwd,
+        relativeFolder: paths.relative(project.cwd, cwd),
         shell,
         cols: params.cols,
         rows: params.rows,
@@ -834,6 +839,7 @@ export class TerminalManager {
         })
         if (moved === null || moved === terminal.info.projectPath) continue
         terminal.info.projectPath = moved
+        terminal.staleCwd = true
         this.options.sink.info(this.view(terminal))
       }
     }
@@ -976,6 +982,7 @@ export class TerminalManager {
     const idleCandidates = sessionAgents
       .filter(
         (candidate) =>
+          !candidate.staleCwd &&
           candidate.cwd === project.cwd &&
           candidate.info.namedBy !== 'user' &&
           this.isTerminalIdle(candidate, winProcesses, { forReuse: true }),
@@ -1547,6 +1554,17 @@ export class TerminalManager {
       this.ensureOpen(terminal)
       const spawnPty = await this.loadPty()
       this.ensureOpen(terminal)
+      if (terminal.staleCwd) {
+        const { projectPath } = terminal.info
+        const project = await this.options.projects.match(projectPath)
+        if (!project) throw new TerminalError('restricted', t('terminal.unknownProject'))
+        const cwd = await this.options.projects.folderIn(project, terminal.relativeFolder)
+        this.ensureOpen(terminal)
+        if (cwd === null || terminal.info.projectPath !== projectPath) {
+          throw new TerminalError('restricted', t('terminal.outsideProject'))
+        }
+        terminal.cwd = cwd
+      }
       const previousExitCode = terminal.info.exitCode
       this.stopWindowsBusyWatch(terminal)
       this.stopPty(terminal)
@@ -1576,6 +1594,7 @@ export class TerminalManager {
         this.teardownPty(pty)
         throw new TerminalError('not_found', t('terminal.terminalGone', { id }))
       }
+      terminal.staleCwd = false
       terminal.shell = shell
       // The name the user or the agent gave the tab stays; the new shell has run nothing yet.
       Object.assign(terminal.info, {
