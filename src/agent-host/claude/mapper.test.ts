@@ -881,10 +881,11 @@ describe('hook lifecycle events (#7029)', () => {
 
   it('shows exit code 2 unless the thread already does (#13980)', () => {
     const failed = { type: 'system', subtype: 'hook_response', outcome: 'error', exit_code: 2 }
-    const rows = (hook_event: string) => run([{ ...failed, hook_event, stderr: 'No' }]).entries
-    expect([...rows('PreToolUse'), ...rows('UserPromptSubmit')]).toEqual([])
-    for (const event of ['Stop', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest'])
-      expect(rows(event)[0]).toMatchObject({ title: `Hook failed (${event})` })
+    const rows = (...names: string[]) =>
+      names.flatMap((hook_name) => run([{ ...failed, hook_name, stderr: 'No' }]).entries)
+    expect(rows('PreToolUse:Bash', 'UserPromptSubmit')).toEqual([])
+    expect(rows('PreToolUse:TaskCreate', 'PreToolUse:mcp__kettu__set_plan')).toHaveLength(2)
+    expect(rows('Stop', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest')).toHaveLength(4)
   })
 
   it('preserves full PowerShell command, exit code, stderr, and stdout on failed hook_response', () => {
@@ -1029,7 +1030,7 @@ describe('hook lifecycle events (#7029)', () => {
       hook_id: 'h-distinct',
       hook_event: 'PreToolUse',
       hook_name: `PreToolUse:${fullPsCommand}`,
-      exit_code: 1,
+      exit_code: 2,
       outcome: 'error',
       stderr: 'Blocked by workflow policy',
     })

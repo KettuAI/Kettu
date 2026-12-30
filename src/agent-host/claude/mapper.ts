@@ -1731,7 +1731,9 @@ export class ClaudeMapper {
       command: hookString(message.command) ?? tracked?.command,
     })
     const { hookEvent, command } = hook
-    if (exitCode === 2 && EXIT_2_SHOWN.has(hookEvent ?? '')) return []
+    const tool = hookEvent === 'PreToolUse' ? hook.hookMatcher : ''
+    const rowless = tool === null || PLAN_TOOLS.has(tool) || isClaudeRowlessCall(tool)
+    if (exitCode === 2 && !rowless && EXIT_2_SHOWN.has(hookEvent ?? '')) return []
     const source = hookString(message.source) ?? tracked?.source ?? null
     const stderr = hookString(message.stderr) ?? (tracked?.stderr.trim() ? tracked.stderr : null)
     const stdout = hookString(message.stdout) ?? (tracked?.stdout.trim() ? tracked.stdout : null)
