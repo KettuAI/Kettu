@@ -40256,8 +40256,6 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     finishTurn.delete(localAcpId)
     await vi.waitFor(() => expect(sessions.summary(sLocal.id).status).toBe('ready'))
     expect(sessions.summary(sLocal.id).attention).toBe('unread')
-
-    // Passive unread-echo (`opened: []`) from a paired device or unfocused window preserves unread.
     sessions.show([sLocal.id], 'phone-port', true, [])
     sessions.show([sLocal.id], 'local-win-1', false, [])
     expect(sessions.summary(sLocal.id).attention).toBe('unread')

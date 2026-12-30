@@ -1006,10 +1006,11 @@ function showFront(again = false): void {
     remindedSessionsOpened(opened)
   }
   const sessionsState = useSessionsStore.getState()
-  const unreadShownSessions = windowHidden
+  const unreadShownSessions = !focused
     ? []
     : sessionIds.filter((id) => unreadByItself(sessionsState.byId[id]))
   const shownChatUnread =
+    focused &&
     activeBotId !== null &&
     botMainSessionId !== null &&
     unreadByItself(sessionsState.byId[botMainSessionId])
@@ -1030,7 +1031,7 @@ function showFront(again = false): void {
       }
     },
   })
-  const botUnreadWhileShown = activeBotId !== null && activeBot?.unread === true
+  const botUnreadWhileShown = focused && activeBotId !== null && activeBot?.unread === true
   frontBot.sync({
     hostId: botHome,
     botId: activeBotId,
@@ -1040,6 +1041,7 @@ function showFront(again = false): void {
     // `sessions.show` tells which chat was opened.
     send: (targetHost, params) => hostAt(targetHost, 'bots.show', { ...params, opened: false }),
     onClearUnread: () => {
+      if (!focused) return
       if (activeBotId !== null) {
         botsState.clearUnreadLocal(activeBotId)
       }
@@ -1151,7 +1153,7 @@ export function bootstrap(): Promise<unknown> {
     if (state.bySession !== prev.bySession) showFront()
   })
   useSessionsStore.subscribe((state, prev) => {
-    if (windowHidden) return
+    if (windowHidden || isWindowUnfocused()) return
     const visibleIds = visibleFrontSessionIds()
     if (visibleIds.some((id) => unreadByItself(state.byId[id]) && !unreadByItself(prev.byId[id]))) {
       showFront()
@@ -1168,7 +1170,7 @@ export function bootstrap(): Promise<unknown> {
       nextBot?.chats !== prevBot?.chats ||
       state.chatShown?.[activeBotId] !== prev.chatShown?.[activeBotId] ||
       state.homes?.[activeBotId] !== prev.homes?.[activeBotId] ||
-      (nextBot?.unread === true && prevBot?.unread !== true)
+      (!isWindowUnfocused() && nextBot?.unread === true && prevBot?.unread !== true)
     ) {
       showFront()
     }
