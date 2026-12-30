@@ -311,6 +311,19 @@
       "created_at": "2026-12-30T07:49:26.444Z",
       "commentId": 8214083359,
       "commentUrl": "https://github.com/KettuAI/Kettu/pull/14179#issuecomment-8214083359"
+    },
+    {
+      "name": "jkrelaod",
+      "id": 60650824,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 14286,
+      "prHeadSha": "2ae53bb3207e3899befad45e4d0605ecdbe498f3",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2026-12-30T08:21:13.018Z",
+      "commentId": 8214819823,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/14286#issuecomment-8214819823"
     }
   ]
 }
