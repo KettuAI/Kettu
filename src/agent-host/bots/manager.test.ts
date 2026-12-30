@@ -13,6 +13,7 @@ import {
   botChatOfSession,
   botChats,
   botRequestChatSession,
+  type Bot,
   type BotRemoteAnswer,
   type BotRequest,
 } from '@shared/bots'
@@ -28,6 +29,7 @@ import { DELIVERY_CLEANUP_MAX_RETRIES, isPermanentDeliveryCleanupError } from '.
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import {
   BotStorage,
+  type BotHandoffRecord,
   STORED_TERMINAL_ASKED_CHARS,
   STORED_TERMINAL_ERROR_CHARS,
   STORED_TERMINAL_PROMPT_CHARS,
@@ -3086,6 +3088,406 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
   async function waitForDebounce(ms = 40): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, ms))
   }
+
+  describe('Routine timeout reports (#14229)', () => {
+    async function start(
+      policy: RoutineReportPolicy,
+      routineReportPolicy?: BotManagerDeps['routineReportPolicy'],
+    ) {
+      const manager = h.makeManager({ reportDebounceMs: 60_000, routineReportPolicy })
+      const bot = await manager.create({ name: 'Timer', handle: 'timer', agentId: 'claude-code' })
+      const main = await manager.ensureMainSession(bot.id)
+      const routine = makeRoutineStub('r-000000000050', 'Daily', policy)
+      const sessionId = 'daily-session'
+      const run = { ...makeRunStub('run-daily', routine.id), sessionId }
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine,
+        run,
+        sessionId,
+        projectPath: routine.projectPath!,
+        agentId: routine.agentId,
+        scope: routine.scope,
+      })
+      const inside = manager as unknown as {
+        bots: Map<string, Bot>
+        requests: Map<string, BotRequest>
+        flushMainReports(botId: string): Promise<void>
+        persistRequests(): Promise<void>
+        pendingReports: Map<string, BotRequest[]>
+        reportTimers: Map<string, ReturnType<typeof setTimeout>>
+        handoffs: Map<string, BotHandoffRecord>
+        supersede(retried: BotRequest, next: BotRequest): void
+        deliveryTriage: { markPending(id: string): void; hasPending(id: string): boolean }
+        isStoppingSession(hostId: string | null, sessionId: string): boolean
+      }
+      const turn = (lastTurnReason: 'end_turn' | 'cancelled') =>
+        manager.onLocalSessionUpdate({
+          sessionId,
+          origin: 'routine',
+          status: 'ready',
+          permissionCount: 0,
+          lastTurnEndedAt: Date.now(),
+          lastTurnReason,
+        })
+      const finish = (status: RoutineRun['status'] = 'timed_out') =>
+        manager.notifyRoutineRunEnded(bot.id, routine, { ...run, status, endedAt: Date.now() })
+      const flush = () => inside.flushMainReports(bot.id)
+      return { manager, inside, bot, main, routine, turn, finish, flush }
+    }
+
+    it.each([
+      ['always', 'timed_out', 1],
+      ['on_error', 'timed_out', 1],
+      ['never', 'timed_out', 0],
+      ['always', 'cancelled', 0],
+    ] as const)('%s: %s after cancellation sends %i reports', async (policy, status, count) => {
+      const { main, turn, finish, flush } = await start(policy)
+      await turn('cancelled')
+      await finish(status)
+      await flush()
+      expect(h.sentMessages.map((m) => m.sessionId)).toEqual(count ? [main] : [])
+      if (count) expect(h.sentMessages[0]!.text).toContain('timed_out')
+    })
+
+    it.each(['always', 'on_error'] as const)('%s: timeout before end_turn', async (policy) => {
+      const { main, turn, finish, flush } = await start(policy)
+      await finish()
+      await flush()
+      await turn('end_turn')
+      await flush()
+      expect(h.sentMessages).toMatchObject([
+        { sessionId: main, text: expect.stringContaining('timed_out') },
+      ])
+    })
+
+    it.each([
+      ['always', 'flush during read'],
+      ['on_error', 'flush during read'],
+      ['always', 'timeout first'],
+      ['always', 'reply first'],
+      ['on_error', 'timeout first'],
+      ['on_error', 'reply first'],
+    ] as const)('%s: racing reply and timeout (%s)', async (policy, order) => {
+      const { inside, main, turn, finish, flush } = await start(policy)
+      const reading = Promise.withResolvers<void>()
+      const reply = Promise.withResolvers<string>()
+      vi.mocked(h.bridge.readLatestReply).mockImplementationOnce(() => {
+        reading.resolve()
+        return reply.promise
+      })
+      const update = turn('end_turn')
+      await reading.promise
+      if (order !== 'reply first') await finish()
+      if (order === 'flush during read') await flush()
+      reply.resolve('Done')
+      await update
+      if (order === 'reply first') await finish()
+      expect([...inside.requests.values()][0]!.status).toBe('failed')
+      if (order !== 'flush during read') expect(h.sentMessages).toHaveLength(0)
+      await flush()
+      expect(h.sentMessages).toMatchObject([
+        { sessionId: main, text: expect.stringContaining('timed_out') },
+      ])
+    })
+
+    it.each([
+      ['always', 'timed_out'],
+      ['on_error', 'timed_out'],
+      ['always', 'succeeded'],
+    ] as const)('%s: %s after end_turn has finished', async (policy, status) => {
+      const { main, turn, finish, flush } = await start(policy)
+      await turn('end_turn')
+      await flush()
+      expect(h.sentMessages).toHaveLength(policy === 'always' ? 1 : 0)
+      await finish(status)
+      await flush()
+      expect(h.sentMessages.map((m) => m.sessionId)).toEqual([main])
+      if (policy === 'on_error') expect(h.sentMessages[0]!.text).toContain('timed_out')
+    })
+
+    it.each(['paused', 'inactive', 'limit', 'rejected'] as const)(
+      'reports a timeout after the success dispatch was %s',
+      async (reason) => {
+        const { inside, bot, main, turn, finish, flush } = await start('always')
+        await turn('end_turn')
+        const current = inside.bots.get(bot.id)!
+        if (reason === 'paused') inside.bots.set(bot.id, { ...current, paused: true })
+        if (reason === 'inactive') h.sessions.get(main)!.archived = true
+        if (reason === 'limit') {
+          inside.bots.set(bot.id, {
+            ...current,
+            limits: { ...current.limits, maxUnattendedRounds: 0 },
+          })
+        }
+        if (reason === 'rejected')
+          vi.mocked(h.bridge.sendMessage).mockRejectedValueOnce(new Error('Offline'))
+        await flush()
+        expect(h.sentMessages).toHaveLength(0)
+        inside.bots.set(bot.id, current)
+        h.sessions.get(main)!.archived = false
+        await finish()
+        await flush()
+        expect(h.sentMessages).toMatchObject([
+          { sessionId: main, text: expect.stringContaining('timed_out') },
+        ])
+      },
+    )
+
+    it.each(['timeout', 'rework'] as const)(
+      'does not dispatch an old batch after a %s while a sibling chat is sending',
+      async (event) => {
+        const { manager, inside, bot, main, turn, finish, flush } = await start('always')
+        const sibling = await manager.openSiblingChat({
+          callerSessionId: main,
+          title: 'Checks',
+          brief: 'Check the build.',
+          startTurn: false,
+        })
+        await turn('end_turn')
+        const batch = inside.pendingReports.get(bot.id)!
+        const request = batch[0]!
+        const other: BotRequest = {
+          ...request,
+          id: 'other',
+          sessionId: 'other-session',
+          source: { kind: 'main', sessionId: sibling.sessionId },
+        }
+        inside.requests.set(other.id, other)
+        batch.push(other)
+        const sending = Promise.withResolvers<string>()
+        const sent = Promise.withResolvers<void>()
+        vi.mocked(h.bridge.sendMessage).mockImplementationOnce((sessionId) => {
+          sending.resolve(sessionId)
+          return sent.promise
+        })
+        const first = flush()
+        expect(await sending.promise).toBe(sibling.sessionId)
+        if (event === 'timeout') {
+          await finish()
+          await flush()
+        } else {
+          await manager.rearmForRework(null, request.sessionId!)
+          expect(request.status).toBe('running')
+        }
+        sent.resolve()
+        await first
+        if (event === 'rework') expect(h.sentMessages).toHaveLength(0)
+        else
+          expect(h.sentMessages).toMatchObject([
+            { sessionId: main, text: expect.stringContaining('timed_out') },
+          ])
+      },
+    )
+
+    it.each(['rejected', 'sent', 'archived', 'policy changed'] as const)(
+      'settles a timeout arriving during a success send: %s',
+      async (result) => {
+        let policy: RoutineReportPolicy = 'always'
+        const { inside, bot, main, turn, finish, flush } = await start(policy, () => policy)
+        const sending = Promise.withResolvers<void>()
+        const sent = Promise.withResolvers<void>()
+        const send = vi.mocked(h.bridge.sendMessage)
+        const original = send.getMockImplementation()!
+        send.mockImplementationOnce(async (...args) => {
+          sending.resolve()
+          await sent.promise
+          await original(...args)
+        })
+        await turn('end_turn')
+        const request = inside.pendingReports.get(bot.id)![0]!
+        const first = flush()
+        await sending.promise
+        await finish()
+        expect(inside.pendingReports.has(bot.id)).toBe(false)
+        if (result === 'archived') request.archivedAt = Date.now()
+        if (result === 'policy changed') policy = 'never'
+        if (result === 'sent') sent.resolve()
+        else sent.reject(new Error('Offline'))
+        await first
+        expect(inside.pendingReports.has(bot.id)).toBe(result === 'rejected')
+        await flush()
+        expect(send).toHaveBeenCalledTimes(result === 'rejected' ? 2 : 1)
+        if (result === 'rejected') {
+          expect(h.sentMessages).toMatchObject([
+            { sessionId: main, text: expect.stringContaining('timed_out') },
+          ])
+        } else expect(h.sentMessages).toHaveLength(result === 'sent' ? 1 : 0)
+      },
+    )
+
+    it.each([
+      'claimed',
+      'superseded',
+      'replaced',
+      'stale during sibling send',
+      'silenced during triage',
+    ] as const)('keeps the exclusive handoff summary when a Routine is %s', async (reason) => {
+      let policy: RoutineReportPolicy = 'always'
+      const { manager, inside, bot, main, turn, flush } = await start(policy, () => policy)
+      await turn('end_turn')
+      const request = inside.pendingReports.get(bot.id)![0]!
+      if (reason === 'claimed') await flush()
+      const work: BotRequest = {
+        ...request,
+        id: 'work',
+        sessionId: 'work-session',
+        title: 'Review',
+        source: { kind: 'main', sessionId: main },
+      }
+      if (reason === 'superseded') request.supersededBy = 'next'
+      if (reason === 'replaced') inside.requests.set(request.id, { ...request })
+      inside.requests.set(work.id, work)
+      inside.handoffs.set('handoff', {
+        id: 'handoff',
+        botId: bot.id,
+        sourceSessionId: 'caller',
+        entryId: 'entry',
+        prompt: 'Review',
+        phase: 'waiting_requests',
+        requestIds: [work.id],
+        fromBotId: null,
+        title: 'Review',
+        chain: [bot.id],
+        origin: 'owner',
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      const batch = [work, request]
+      if (reason === 'stale during sibling send' || reason === 'silenced during triage') {
+        const sibling = await manager.openSiblingChat({
+          callerSessionId: main,
+          title: 'Checks',
+          brief: 'Check the build.',
+          startTurn: false,
+        })
+        request.delivery = {
+          summary: 'Review',
+          checks: [],
+          checksMs: null,
+          rule: null,
+          steps: [],
+          base: 'main',
+          added: 1,
+          removed: 0,
+          files: 1,
+          reportedAt: Date.now(),
+          triaging: true,
+        }
+        inside.deliveryTriage.markPending(request.id)
+        const other: BotRequest = {
+          ...work,
+          id: 'other',
+          sessionId: 'other-session',
+          source: { kind: 'main', sessionId: sibling.sessionId },
+        }
+        inside.requests.set(other.id, other)
+        batch.push(other)
+        vi.mocked(h.bridge.sendMessage).mockImplementationOnce(async () => {
+          if (reason === 'silenced during triage') policy = 'never'
+          else inside.supersede(request, { ...work, id: 'next', sessionId: 'retry-session' })
+        })
+      }
+      inside.pendingReports.set(bot.id, batch)
+      h.sentMessages.length = 0
+      await flush()
+      expect(inside.deliveryTriage.hasPending(request.id)).toBe(false)
+      expect(request.delivery?.triaging).toBeUndefined()
+      expect(inside.handoffs.get('handoff')?.phase).toBe('awaiting_summary')
+      expect(h.sentMessages).toMatchObject([
+        { sessionId: main, text: expect.stringContaining('Review') },
+      ])
+      expect(h.sentMessages[0]!.text).not.toContain('Daily')
+    })
+
+    it('purges a queued copy of an already sent Routine report', async () => {
+      const { manager, inside, bot, turn, flush } = await start('always')
+      await turn('end_turn')
+      const queued = inside.pendingReports.get(bot.id)!
+      await flush()
+      inside.pendingReports.set(bot.id, queued)
+      await manager.list()
+      expect(inside.pendingReports.has(bot.id)).toBe(false)
+    })
+
+    it('re-arms the timer for a timeout after a deferred success', async () => {
+      const { inside, bot, main, turn, finish, flush } = await start('always')
+      await turn('end_turn')
+      // A real timer removes itself before flushing the pending reports.
+      clearTimeout(inside.reportTimers.get(bot.id))
+      inside.reportTimers.delete(bot.id)
+      vi.spyOn(inside, 'isStoppingSession').mockReturnValueOnce(true)
+      await flush()
+      expect(inside.pendingReports.get(bot.id)).toHaveLength(1)
+      expect(h.sentMessages).toHaveLength(0)
+      await finish()
+      expect(inside.reportTimers.has(bot.id)).toBe(true)
+      expect(inside.pendingReports.get(bot.id)).toHaveLength(1)
+      await flush()
+      expect(h.sentMessages).toMatchObject([
+        { sessionId: main, text: expect.stringContaining('timed_out') },
+      ])
+    })
+
+    it.each(['flush', 'reconciliation'] as const)(
+      'reports a timeout after %s drops a queued success on switching to on_error',
+      async (discard) => {
+        let policy: RoutineReportPolicy = 'always'
+        const { manager, inside, bot, main, turn, finish, flush } = await start(
+          policy,
+          () => policy,
+        )
+        await turn('end_turn')
+        expect(inside.pendingReports.get(bot.id)).toHaveLength(1)
+        policy = 'on_error'
+        if (discard === 'flush') await flush()
+        else await manager.list()
+        expect(inside.pendingReports.has(bot.id)).toBe(false)
+        expect(h.sentMessages).toHaveLength(0)
+        await finish()
+        await flush()
+        expect(h.sentMessages).toMatchObject([
+          { sessionId: main, text: expect.stringContaining('timed_out') },
+        ])
+      },
+    )
+
+    it('reports to main chat independently of the external destination', async () => {
+      const { bot, routine, main, finish, flush } = await start('on_error')
+      routine.deliverTo = {
+        botId: bot.id,
+        channelKey: TG_KEY,
+        chatId: 'group',
+        direct: false,
+        channelTitle: 'Telegram',
+        chatTitle: 'Daily',
+      }
+      await finish()
+      await flush()
+      expect(h.sentMessages.map((m) => m.sessionId)).toEqual([main])
+    })
+
+    it.each(['paused', 'removed', 'archived', 'superseded', 'replaced', 'restarted'] as const)(
+      'does not queue a stale report when %s during persistence',
+      async (change) => {
+        const { inside, bot, finish } = await start('always')
+        const req = [...inside.requests.values()][0]!
+        const current = inside.bots.get(bot.id)!
+        const persist = inside.persistRequests.bind(inside)
+        vi.spyOn(inside, 'persistRequests').mockImplementationOnce(async () => {
+          await persist()
+          if (change === 'paused') inside.bots.set(bot.id, { ...current, paused: true })
+          if (change === 'removed') inside.bots.delete(bot.id)
+          if (change === 'archived') req.archivedAt = Date.now()
+          if (change === 'superseded') req.supersededBy = 'next'
+          if (change === 'replaced') inside.requests.set(req.id, { ...req })
+          if (change === 'restarted') req.status = 'running'
+        })
+        await finish()
+        expect(inside.pendingReports.has(bot.id)).toBe(false)
+      },
+    )
+  })
 
   it('filters routine completion reports for always, on_error (success vs failure/expiry), and never while preserving run records', async () => {
     let clock = 1_700_000_000_000
