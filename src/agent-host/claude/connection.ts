@@ -2071,7 +2071,10 @@ export class ClaudeConnection implements AgentConnection {
         return child
       },
       includePartialMessages: true,
-      ...(hidden ? {} : { includeHookEvents: true }),
+      // A Claude Code before 2.1.89 does not start with the flag this sets.
+      ...(!flags.disableAllHooks && versionAtLeast(this.cliVersion, '2.1.89')
+        ? { includeHookEvents: true }
+        : {}),
       forwardSubagentText: true,
       perTaskStopAffordance: true,
       ...(promptSuggestions ? { promptSuggestions: true } : {}),

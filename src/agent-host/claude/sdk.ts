@@ -238,8 +238,8 @@ export interface QueryOptions {
   abortController?: AbortController
   includePartialMessages?: boolean
   /**
-   * Sends `hook_started` and `hook_response` for every hook, which a failed one shows from. Without
-   * it only SessionStart and Setup hooks send them.
+   * Sends `hook_started`, `hook_progress` and `hook_response` for every hook, which a failed one
+   * shows from. Without it only SessionStart and Setup hooks send them.
    */
   includeHookEvents?: boolean
   forwardSubagentText?: boolean

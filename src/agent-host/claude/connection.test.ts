@@ -5070,6 +5070,39 @@ describe('a turn', () => {
   })
 })
 
+describe('hooks that fail (#13980)', () => {
+  it('asks for the events of every hook, except in hidden sessions and from an older CLI', async () => {
+    const s = await setup()
+    await s.connection.newSession('/repo')
+    expect(s.sdk.last.options.includeHookEvents).toBe(true)
+    for (const hidden of ['options', 'titles', 'limits', 'sample', 'side', 'context'] as const) {
+      await s.connection.newSession('/repo', { hidden })
+      expect(s.sdk.last.options.includeHookEvents).toBeUndefined()
+    }
+    for (const cliVersion of ['2.1.87', null]) {
+      const older = await setup({}, undefined, { cliVersion })
+      await older.connection.newSession('/repo')
+      expect(older.sdk.last.options.includeHookEvents).toBeUndefined()
+    }
+  })
+
+  it('shows one that is not a SessionStart or Setup hook', async () => {
+    const s = await setup()
+    const target = new Target()
+    const { sessionId } = await s.connection.newSession('/repo')
+    s.connection.register(sessionId, target)
+    s.sdk.script = (query) => {
+      const hook = { hook_id: 'h1', hook_name: 'PostToolUse:Bash', hook_event: 'PostToolUse' }
+      const failed = { exit_code: 1, outcome: 'error', stderr: 'lint failed' }
+      query.running()
+      query.emit({ type: 'system', subtype: 'hook_response', ...hook, ...failed } as SdkMessage)
+      query.finish()
+    }
+    await s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }])
+    expect(target.entries()).toMatchObject([{ kind: 'tool', status: 'failed' }])
+  })
+})
+
 describe('terminal-only commands', () => {
   const names = (target: Target): string[] =>
     target.thread.session.commands.map((command) => command.name)
