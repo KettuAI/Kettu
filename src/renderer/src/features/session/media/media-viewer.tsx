@@ -164,8 +164,7 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
   )
   const draft = useAttachmentsStore(selectDraft(request.draft ?? ''))
   const all = useMemo(() => {
-    if (request.items?.length) return request.items
-    const items = [
+    const items = request.items ?? [
       ...(thread ? threadItems(thread, request.projectPath) : []),
       ...(request.draft ? draftItems(request.draft, draft) : []),
     ]

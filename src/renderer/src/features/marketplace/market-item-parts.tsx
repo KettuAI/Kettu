@@ -51,19 +51,21 @@ export function AskShelf({
   )
 }
 
+const SCREENSHOT_URL = /^data:(image\/(?:png|webp|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/
+
 /** The publisher's own pictures, in the order they gave them. */
 export function ShotsShelf({ images }: { images: readonly { src: string; alt: string }[] }) {
-  const imageUrl = /^data:(image\/[\w.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/
-  const items = images.flatMap(({ src, alt }, index) => {
-    const [, mimeType, data] = imageUrl.exec(src) ?? []
+  const shots = images.flatMap(({ src, alt }, index) => {
+    const [, mimeType, data] = SCREENSHOT_URL.exec(src) ?? []
     if (!mimeType || !data || data.length % 4 !== 0) return []
     const source = { kind: 'bytes', media: 'image', mimeType, data } as const
-    return [{ key: `market-shot:${index}:${alt}`, name: null, alt, src, source }]
+    return [{ src, item: { key: `market-shot:${index}`, name: null, alt, source } }]
   })
-  if (items.length === 0) return null
+  if (shots.length === 0) return null
+  const items = shots.map(({ item }) => item)
   return (
     <div className="mkt-shots">
-      {items.map((item) => (
+      {shots.map(({ src, item }) => (
         <button
           key={item.key}
           data-viewer-key={item.key}
@@ -73,7 +75,7 @@ export function ShotsShelf({ images }: { images: readonly { src: string; alt: st
             openViewer({ sessionId: null, projectPath: null, draft: null, item, items, from })
           }
         >
-          <img src={item.src} alt={item.alt} draggable={false} />
+          <img src={src} alt={item.alt} draggable={false} />
         </button>
       ))}
     </div>

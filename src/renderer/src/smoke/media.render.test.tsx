@@ -7,6 +7,7 @@ import type { BotView } from '@shared/bots'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotSpacePreview } from '@renderer/features/bots/bot-panel-views'
 import { FilePreview } from '@renderer/features/files/file-preview'
+import { ShotsShelf } from '@renderer/features/marketplace/market-item-parts'
 import type { PlayedMedia } from '@renderer/features/session/media/carried'
 import { LocalAudio } from '@renderer/features/session/media/local-audio'
 import { LocalVideo } from '@renderer/features/session/media/local-video'
@@ -16,10 +17,11 @@ import { StageItem } from '@renderer/features/session/media/viewer-stage'
 import { MAX_ZOOM, type Size } from '@renderer/features/session/media/zoom'
 import { ZoomControls } from '@renderer/features/session/media/zoom-controls'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { setDraftAttachments } from '@renderer/stores/attachments'
 import { useBotsStore } from '@renderer/stores/bots'
 import type { OpenFile } from '@renderer/stores/files'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { closedViewer, openViewer } from '@renderer/stores/viewer'
+import { closedViewer, openViewer, useViewerStore } from '@renderer/stores/viewer'
 import { mountGuard, seedStores } from './fixtures'
 
 /** Stands in for main's copy, so no test touches the computer's clipboard. */
@@ -114,10 +116,107 @@ const grant = (kind: MediaGrant['kind'], url: string, version: string): MediaGra
   version,
 })
 
-describe('Copying a picture in the viewer', () => {
+describe('Pictures in the viewer', () => {
   // happy-dom rejects an animation's promise when Motion cancels it.
   beforeEach(() => void (MotionGlobalConfig.skipAnimations = true))
   afterEach(() => void (MotionGlobalConfig.skipAnimations = false))
+
+  it('opens only supported listing screenshots and steps through duplicate images in order', async () => {
+    const shot = (src: string) => ({ src, alt: 'Same caption' })
+    const invalid = [
+      'data:image/svg+xml;base64,PHN2Zy8+',
+      'data:image/..;base64,AAAA',
+      'data:image/gif;base64,AAAA',
+      'data:image/png;base64,',
+      'data:image/webp;base64,AA',
+      'data:image/jpeg;base64,!!!!',
+      'https://example.invalid/shot.png',
+    ].map(shot)
+    const { container, rerender } = render(<ShotsShelf images={invalid} />, guard.rootOptions)
+    expect(container.firstChild).toBeNull()
+    const png = shot('data:image/png;base64,AAAA')
+    const webp = shot('data:image/webp;base64,AQID')
+    const jpeg = shot('data:image/jpeg;base64,BAUG')
+    rerender(
+      <TooltipProvider>
+        <ShotsShelf images={[png, ...invalid, png, webp, jpeg]} />
+        <MediaViewer />
+      </TooltipProvider>,
+    )
+    const buttons = screen.getAllByRole('button', { name: png.alt })
+    const keys = buttons.map((button) => button.dataset.viewerKey)
+    expect(keys).toHaveLength(4)
+    expect(new Set(keys).size).toBe(4)
+    for (const key of keys) expect(key).toMatch(/^market-shot:\d+$/)
+    fireEvent.click(buttons[1]!)
+    const dialog = await screen.findByRole('dialog')
+    const request = useViewerStore.getState().request!
+    expect(request.items?.map((item) => item.key)).toEqual(keys)
+    expect(request.item).toBe(request.items![1])
+    expect(request.item).not.toHaveProperty('src')
+    expect(screen.getByText('2 / 4')).toBeTruthy()
+    for (const [key, position] of [
+      ['ArrowRight', 3],
+      ['End', 4],
+      ['Home', 1],
+      ['ArrowLeft', 1],
+      ['ArrowRight', 2],
+      ['ArrowLeft', 1],
+    ] as const) {
+      fireEvent.keyDown(dialog, { key })
+      expect(screen.getByText(`${position} / 4`)).toBeTruthy()
+    }
+  })
+
+  it('keeps the selected image in explicit galleries and uses the draft only when omitted', async () => {
+    const source = { kind: 'bytes', media: 'image', mimeType: 'image/png', data: 'AAAA' } as const
+    const item = { key: 'selected', source, alt: 'Selected', name: null }
+    const request = { sessionId: null, draft: 'gallery-test', projectPath: null, from: null, item }
+    const name = 'draft.png'
+    setDraftAttachments(request.draft, [
+      {
+        key: 'draft',
+        name,
+        kind: 'image',
+        status: 'ready',
+        size: 3,
+        thumb: null,
+        pixels: null,
+        scaled: null,
+        error: null,
+        attachment: {
+          id: 'draft',
+          name,
+          type: 'image',
+          uri: null,
+          mimeType: source.mimeType,
+          size: 3,
+          sent: null,
+          thumb: null,
+          blob: null,
+        },
+      },
+    ])
+    try {
+      render(
+        <TooltipProvider>
+          <MediaViewer />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      act(() => openViewer({ ...request, items: [] }))
+      const dialog = await screen.findByRole('dialog')
+      expect(screen.queryByText(/^\d+ \/ \d+$/)).toBeNull()
+      act(() => openViewer({ ...request, items: [{ ...item, key: 'other' }] }))
+      expect(screen.getByText('2 / 2')).toBeTruthy()
+      fireEvent.keyDown(dialog, { key: 'ArrowLeft' })
+      expect(screen.getByText('1 / 2')).toBeTruthy()
+      act(() => openViewer({ ...request, item: { ...item, key: 'outside' } }))
+      expect(await screen.findByText('2 / 2')).toBeTruthy()
+    } finally {
+      act(() => setDraftAttachments(request.draft, []))
+    }
+  })
 
   it('says the shown picture is being copied when the one before it is done', async () => {
     const entry = (id: string) => ({
