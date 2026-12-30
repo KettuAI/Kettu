@@ -319,7 +319,7 @@ export function RequestCard({
       <span className="k-ib-last__title" dir="auto">
         {lastAnswered.title}
       </span>
-      <span>{lastAnswered.label}</span>
+      <span className="max-w-1/2 shrink-0 truncate">{lastAnswered.label}</span>
       <button type="button" className="k-ib-last__undo" onClick={() => void handleUndo()}>
         {t('inbox.actions.undo')}
       </button>
