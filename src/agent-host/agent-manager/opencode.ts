@@ -68,6 +68,7 @@ export async function waitForOpenCodeRelease(
     signal,
   )
   if (!(await waitForOpenCodeUnlock(command, { signal }))) {
+    signal?.throwIfAborted()
     throw new HostError('busy', t('agent.stillRunning', { agent: slot.def.name }))
   }
 }
@@ -77,16 +78,14 @@ export async function waitForOpenCodeUnlock(
   command: string | null,
   { inUse, signal }: { inUse?: () => boolean; signal?: AbortSignal },
 ): Promise<boolean> {
-  signal?.throwIfAborted()
-  if (inUse?.()) return false
+  if (signal?.aborted || inUse?.()) return false
   if (!command || !path.win32.isAbsolute(command)) return true
   const program = await unwrapDelegatedCommand(command)
   if (!/\.exe$/i.test(program) || isNodeBinary(program, 'win32')) return true
   // Windows can keep the file locked briefly after the child reports both exit and close.
   for (const wait of [0, 25, 50, 100, 200, 400]) {
     if (wait) await sleepWithAbort(wait, signal)
-    signal?.throwIfAborted()
-    if (inUse?.()) return false
+    if (signal?.aborted || inUse?.()) return false
     try {
       const handle = await open(program, 'r+')
       await handle.close()

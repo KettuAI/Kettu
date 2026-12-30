@@ -670,6 +670,7 @@ export class AgentManager {
     )
     if (waitForUnlock && !this.givenUpRuns(slot)) {
       await waitForOpenCodeUnlock(openCodeExecutable(slot.h), {
+        signal: this.accountAbort.signal,
         inUse: () => {
           const agents = this.agentsOf(slot.h)
           return (

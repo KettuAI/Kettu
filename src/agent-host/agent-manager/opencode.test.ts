@@ -144,12 +144,16 @@ describe('OpenCode executable release on Windows', () => {
     const { agents, runProgram, binary } = await shimManager()
     await agents.detectAll()
     fakeTimeouts()
-    open.mockRejectedValue({ code: 'EBUSY' })
+    const attempted = Promise.withResolvers<void>()
+    open.mockImplementation(async () => {
+      attempted.resolve()
+      throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+    })
     const rejected = expect(agents.updateCli('opencode')).rejects.toMatchObject({
       code: 'busy',
       data: { agentId: 'opencode' },
     })
-    await vi.waitFor(() => expect(open).toHaveBeenCalled(), { interval: 5 })
+    await Promise.race([attempted.promise, rejected])
     await vi.runAllTimersAsync()
     await rejected
     expect(runProgram).not.toHaveBeenCalled()
@@ -362,6 +366,24 @@ describe('OpenCode executable release on Windows', () => {
     await vi.runAllTimersAsync()
     await removing
     expect(open.mock.calls.length).toBeGreaterThan(1)
+  })
+
+  it('ends a pending removal lock wait immediately on quit', async () => {
+    const { agents, slot } = await removingAccount()
+    slot.h.cliInstallTarget = command
+    open.mockRejectedValue({ code: 'EBUSY' })
+    fakeTimeouts()
+    const finished = vi.fn()
+    const removing = agents.prepareRemove(slot.id).then(finished)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(open).toHaveBeenCalledOnce()
+    expect(finished).not.toHaveBeenCalled()
+    await agents.stopAll()
+    await vi.advanceTimersByTimeAsync(0)
+    expect.soft(finished).toHaveBeenCalledOnce()
+    await vi.runAllTimersAsync()
+    await removing
+    expect(open).toHaveBeenCalledOnce()
   })
 
   it('does not probe when the removed account was idle', async () => {
