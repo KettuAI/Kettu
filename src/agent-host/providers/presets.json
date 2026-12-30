@@ -1,6 +1,6 @@
 {
-  "sequence": 18,
-  "updatedAt": "2026-12-30T16:30:00Z",
+  "sequence": 19,
+  "updatedAt": "2026-12-30T17:35:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -812,6 +812,94 @@
           "contextWindow": 131072,
           "reasoning": true,
           "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "qunaapi",
+      "name": "QunaAPI",
+      "zhName": "去哪API",
+      "icon": "qunaapi",
+      "iconSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" fill=\"none\"><defs><linearGradient id=\"qunaapi-accent\" x1=\"28\" y1=\"28\" x2=\"57\" y2=\"57\" gradientUnits=\"userSpaceOnUse\"><stop offset=\"0%\" stop-color=\"#ff7824\"/><stop offset=\"100%\" stop-color=\"#ff4d00\"/></linearGradient><mask id=\"qunaapi-rail\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"64\" height=\"64\"><rect width=\"64\" height=\"64\" fill=\"white\"/><path d=\"M 30.11 46.93 A 18.5 18.5 0 1 1 46.93 30.11\" fill=\"none\" stroke=\"black\" stroke-width=\"2.2\" stroke-linecap=\"round\"/></mask></defs><rect x=\"0.5\" y=\"0.5\" width=\"63\" height=\"63\" rx=\"14.5\" fill=\"#ffffff\" stroke=\"#e5e7eb\" stroke-width=\"1\"/><g transform=\"translate(7.2 7.2) scale(0.775)\"><path mask=\"url(#qunaapi-rail)\" d=\"M 30.11 46.93 A 18.5 18.5 0 1 1 46.93 30.11\" fill=\"none\" stroke=\"#161e26\" stroke-width=\"8.8\" stroke-linecap=\"round\"/><path d=\"M 28.4 28.4 L 46.4 40.6 L 57.0 57.0 L 40.6 46.4 Z\" fill=\"url(#qunaapi-accent)\" stroke=\"url(#qunaapi-accent)\" stroke-width=\"1.2\" stroke-linejoin=\"round\"/></g></svg>",
+      "category": "partner",
+      "catalogGroup": "partner",
+      "badge": "Invoices",
+      "zhBadge": "可开票",
+      "description": "Verified models · Transparent rates",
+      "zhDescription": "定时指纹验真 · 倍率全公开 · 多协议",
+      "currency": "CNY",
+      "keyUrl": "https://www.kettu.sh/go/qunaapi/app-provider",
+      "consoleName": "QunaAPI",
+      "zhConsoleName": "去哪API",
+      "dashboardUrl": "https://www.kettu.sh/go/qunaapi/app-provider",
+      "endpoints": {
+        "anthropic": "https://qunaapi.com",
+        "chat": "https://qunaapi.com/v1",
+        "responses": "https://qunaapi.com/v1",
+        "gemini": "https://qunaapi.com/v1beta"
+      },
+      "routes": [
+        {
+          "id": "optimized",
+          "name": "CN Optimized",
+          "zhName": "三网优化",
+          "endpoints": {
+            "anthropic": "https://qunaapi.com",
+            "chat": "https://qunaapi.com/v1",
+            "responses": "https://qunaapi.com/v1",
+            "gemini": "https://qunaapi.com/v1beta"
+          }
+        },
+        {
+          "id": "direct",
+          "name": "API Direct",
+          "zhName": "API 专线",
+          "endpoints": {
+            "anthropic": "https://api.qunaapi.com",
+            "chat": "https://api.qunaapi.com/v1",
+            "responses": "https://api.qunaapi.com/v1",
+            "gemini": "https://api.qunaapi.com/v1beta"
+          }
+        }
+      ],
+      "authKind": "bearer",
+      "balance": {
+        "reader": "new-api"
+      },
+      "modelKeywords": ["gpt", "claude", "gemini", "deepseek", "codex"],
+      "models": [
+        {
+          "id": "gpt-6.3-astra",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        },
+        {
+          "id": "claude-opus-5.5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        },
+        {
+          "id": "claude-sonnet-5.5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        },
+        {
+          "id": "gemini-4-neon",
+          "contextWindow": 1000000,
+          "reasoning": true,
+          "price": null
+        },
+        {
+          "id": "deepseek-flash",
+          "contextWindow": 131072,
+          "reasoning": true,
           "price": null
         }
       ]
