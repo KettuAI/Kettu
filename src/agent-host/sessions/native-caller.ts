@@ -324,7 +324,7 @@ export function buildBotWorkPermissionSnapshot(params: {
       requiresUser = true
     } else {
       reason = 'other'
-      requiresUser = false
+      requiresUser = permission.mustAsk === true
     }
   }
   return {
