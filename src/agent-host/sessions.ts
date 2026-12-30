@@ -33111,7 +33111,17 @@ export class SessionManager {
       void this.dropPreparedFor(live.record.agentId)
     }
     const fellBackToStdio = this.mcpBridgeFallback.didSessionFallBack(live.id)
-    for (const notice of mcpNotices(live, stopReason, this.deps, { fellBackToStdio })) {
+    const previous = live.record.heldMcpNotices
+    const notices = mcpNotices(live, stopReason, this.deps, { fellBackToStdio })
+    if (
+      live.record.heldMcpNotices !== previous &&
+      live.saved &&
+      !live.removing &&
+      this.records.has(live.id)
+    ) {
+      this.saveIndex(live.id)
+    }
+    for (const notice of notices) {
       const entry = { kind: 'notice' as const, id: this.nextId(live), ...notice }
       this.emit(live, [
         { op: 'entry.add', entry: { ...entry, after: agentEntryBefore(live.thread) } },
@@ -36783,6 +36793,7 @@ export class SessionManager {
   ): string | null {
     // A plan, user question and an MCP server's request are the user's to answer, whatever the scope.
     if (request.plan !== undefined || request.elicitation || request.questions) return null
+    if (request.mustAsk) return null
     const entry = live.thread.byId[request.toolEntryId]
     if (entry?.kind !== 'tool') return null
     if (live.record.origin === 'bot_work' && request.risk === 'destructive') {
@@ -36846,6 +36857,7 @@ export class SessionManager {
       request.plan !== undefined ||
       request.elicitation ||
       request.questions ||
+      request.mustAsk ||
       request.nonBlocking
     ) {
       return null
@@ -37052,6 +37064,7 @@ export class SessionManager {
     const blockedByStepPaths = this.isOutsideStepAllowedPaths(live, gateEntry)
     const isPlainToolGate =
       !blockedByStepPaths &&
+      !request.mustAsk &&
       request.plan === undefined &&
       !request.elicitation &&
       !request.questions &&
@@ -37151,6 +37164,7 @@ export class SessionManager {
     // 绝不绕过工作区内部原有的敏感文件或用户 ask 规则。
     if (
       !blockedByStepPaths &&
+      !request.mustAsk &&
       live.record.bot &&
       live.routineScope === null &&
       request.plan === undefined &&
@@ -39263,6 +39277,7 @@ export class SessionManager {
     const entry = target.thread.byId[pending.toolEntryId]
     if (entry?.kind === 'tool' && entry.question !== undefined) return null
     if (entry?.kind === 'tool' && entry.permission?.risk === 'destructive') return null
+    if (entry?.kind !== 'tool' || entry.permission?.mustAsk) return null
     if (this.isOutsideStepAllowedPaths(target, entry)) return null
     return pending.options.find((o) => o.kind === 'allow_once') ?? null
   }

@@ -16,6 +16,7 @@ import {
 import { newTurnScope, type MapperContext, type MapperEffect } from '../session-updates'
 import { ThreadDb } from '../threads/db'
 import { INLINE_MEDIA_LIMIT } from '../threads/model'
+import { commandApproval } from './approvals'
 import {
   childThreads,
   commandFacts,
@@ -1963,5 +1964,85 @@ describe('round boundary for live steered userMessage', () => {
       userMsg('u3', 'Steered note'),
     ])
     expect(afterCommentary.effects.filter((effect) => effect.kind === 'roundResumed')).toEqual([])
+  })
+})
+
+describe('commandApproval shell detection', () => {
+  it('tags powershell on Windows unless the command uses a POSIX shell wrapper', () => {
+    const mapper = new ThreadMapper()
+    const makeCtx = (platform: 'win32' | 'darwin'): MapperContext => ({
+      thread: threadFromSnapshot({
+        session: {
+          id: 's1',
+          agentId: 'codex',
+          projectPath: 'C:\\project',
+          acpSessionId: 't1',
+          status: 'running',
+          title: null,
+          config: [],
+          commands: [],
+          usage: null,
+          error: null,
+          turnStartedAt: null,
+          turnStartUsed: null,
+          createdAt: 0,
+          updatedAt: 0,
+          parentId: null,
+          origin: 'user',
+          subagent: null,
+          routine: null,
+          queue: [],
+          queuePaused: false,
+        },
+        entries: [],
+        seq: 0,
+      }),
+      replaying: false,
+      cancelling: false,
+      scope: newTurnScope(),
+      now: 1,
+      nextId: () => 'e:1',
+      sessionIdFor: () => null,
+      platform,
+    })
+
+    const ps = commandApproval(
+      {
+        threadId: 't1',
+        turnId: 'turn-1',
+        itemId: 'cmd-1',
+        command: 'Get-ChildItem src',
+        cwd: 'C:\\project',
+      },
+      mapper,
+      makeCtx('win32'),
+    )
+    expect(ps.request.shell).toBe('powershell')
+
+    const posix = commandApproval(
+      {
+        threadId: 't1',
+        turnId: 'turn-1',
+        itemId: 'cmd-2',
+        command: "/bin/bash -lc 'ls -la'",
+        cwd: 'C:\\project',
+      },
+      mapper,
+      makeCtx('win32'),
+    )
+    expect(posix.request.shell).toBeUndefined()
+
+    const mac = commandApproval(
+      {
+        threadId: 't1',
+        turnId: 'turn-1',
+        itemId: 'cmd-3',
+        command: 'ls -la',
+        cwd: '/project',
+      },
+      mapper,
+      makeCtx('darwin'),
+    )
+    expect(mac.request.shell).toBeUndefined()
   })
 })

@@ -879,6 +879,14 @@ describe('hook lifecycle events (#7029)', () => {
     expect(entries).toEqual([])
   })
 
+  it('shows exit code 2 unless the thread already does (#13980)', () => {
+    const failed = { type: 'system', subtype: 'hook_response', outcome: 'error', exit_code: 2 }
+    const rows = (...on: string[]) => run(on.map((hook_name) => ({ ...failed, hook_name }))).entries
+    expect(rows('PreToolUse:LS', 'PreToolUse:mcp__kettu__remember', 'UserPromptSubmit')).toEqual([])
+    expect(rows('PreToolUse:TaskCreate', 'PreToolUse:mcp__kettu__set_plan')).toHaveLength(2)
+    expect(rows('Stop', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest')).toHaveLength(4)
+  })
+
   it('preserves full PowerShell command, exit code, stderr, and stdout on failed hook_response', () => {
     const stderr =
       '& : File C:\\Users\\alice\\.claude\\hooks\\check-workflow.ps1 cannot be loaded because running scripts is disabled on this system.'

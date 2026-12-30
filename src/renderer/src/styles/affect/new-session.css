@@ -21,18 +21,6 @@
   }
 }
 
-/* New session's start hangs from a fixed height instead of centering, so the heading and the
-   composer stay put while what lies under them changes: Pick up, or the workflow card. */
-.ui-as-start.kettu-start {
-  flex-shrink: 0;
-  justify-content: flex-start;
-  min-height: 0;
-  padding-top: max(56px, calc(22vh - 8px));
-  padding-bottom: 32px;
-}
-.ui-as-start.kettu-start > .ui-as-start__composer {
-  flex-shrink: 0;
-}
 .ui-as-start.kettu-start .ui-as-start__title {
   font-size: calc(28px * var(--type-scale-display) * var(--ui-scale));
   line-height: calc(34px * var(--type-scale-display) * var(--ui-scale));

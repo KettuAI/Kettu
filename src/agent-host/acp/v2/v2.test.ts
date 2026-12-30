@@ -48,6 +48,7 @@ import {
   mapV2Diff,
   mapV2PermissionRequest,
   mapV2SessionUpdate,
+  toV2PermissionRequest,
 } from './mapper'
 import { patchMeta, TASK_OUTPUT_BYTES, V2TerminalTracker } from './terminals'
 
@@ -470,6 +471,15 @@ describe('ACP v2 mapper', () => {
     expect(perm.reason).toBe('Connects to example.com')
     expect(perm.options).toEqual([{ id: 'yes', name: 'Allow', kind: 'allow_once' }])
     expect(perm.output.patches[0]).toMatchObject({ op: 'entry.add' })
+
+    expect(toV2PermissionRequest(perm, { platform: 'win32', env: {} }).shell).toBe('powershell')
+    expect(
+      toV2PermissionRequest(perm, {
+        platform: 'win32',
+        env: { SHELL: 'C:\\Program Files\\Git\\bin\\bash.exe' },
+      }).shell,
+    ).toBeUndefined()
+    expect(toV2PermissionRequest(perm, { platform: 'darwin', env: {} }).shell).toBeUndefined()
   })
 
   it('filters v2 MCP servers by supported transport, uniqueness, and absolute stdio commands', () => {

@@ -388,7 +388,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     ctx.cache.untrackedLines.clear()
   }
 
-  const changedCount = entries.paths.length + fingerprintRead.untrackedCount
+  const { changedCount } = fingerprintRead
 
   return {
     status: {
@@ -428,6 +428,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
 
 interface FingerprintRead {
   fingerprint: string
+  changedCount: number
   untracked: string[]
   untrackedCount: number
   untrackedExact: boolean
@@ -521,6 +522,7 @@ async function readFingerprint(
   }
   return {
     fingerprint: hash.digest('hex'),
+    changedCount: new Set(paths).size,
     untracked: untrackedExact ? untracked : [],
     untrackedCount: untracked.length,
     untrackedExact,

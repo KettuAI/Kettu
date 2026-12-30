@@ -519,7 +519,6 @@ function TaskBar({
         {rename.renaming ? (
           <TaskTitleField
             task={task}
-            caretAt={rename.caretAt}
             onDone={rename.finish}
             style={{ minWidth: width }}
             className={TITLE_FIELD}
@@ -530,9 +529,9 @@ function TaskBar({
             variant="ghost"
             title={task.title}
             className={cn(TITLE_NAME, 'min-w-16')}
-            onClick={(event) => {
+            onClick={() => {
               measure()
-              rename.start(event)
+              rename.start()
             }}
           >
             <span className="truncate">{task.title}</span>

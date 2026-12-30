@@ -54,16 +54,20 @@
   & .ks-composer-gutter__inner {
     padding-bottom: 0;
   }
-  & .ui-as-start.kettu-start > :not(.ui-as-start__composer),
-  & .kbw-empty__inner > :is(.kbw-hero, .kbw-starters) {
+  & .kettu-mid > :is(.kettu-mid__lead, .kettu-mid__below) {
     display: none;
   }
-  & .ui-as-start.kettu-start,
-  & .kbw-empty {
+  & .kettu-mid {
+    grid-template-rows: auto;
+    align-content: start;
     padding-block: 0;
   }
-  & .ui-as-start.kettu-start > .ui-as-start__composer {
-    margin-top: 0;
+  & .kettu-mid > .kettu-composer {
+    --box-most: min(40svh, 24rem);
+    max-height: 100cqh;
+    & .kettu-prompt__editor {
+      min-height: 0;
+    }
   }
   & .kettu-composer > .ui-ccc > .ui-ccc__body > .ui-ccc__write {
     flex-direction: row;

@@ -17,6 +17,31 @@ import {
 } from './user-input'
 
 describe('user-input idle probe (#12657)', () => {
+  it.each(['\n', 'q\n'])('handles async EPIPE after writing %j', async (brokenChunk) => {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const kill = vi.fn()
+    const child = Object.assign(new EventEmitter(), { stdin, stdout, exitCode: null, kill })
+    const worker = new WindowsIdleWorker(() => child as unknown as ChildProcess)
+    const error = Object.assign(new Error('broken pipe'), { code: 'EPIPE' })
+    stdin.on('data', (chunk: Buffer) => {
+      queueMicrotask(() => {
+        if (chunk.toString() === brokenChunk) stdin.emit('error', error)
+        else stdout.write('42\n')
+      })
+    })
+    const query = worker.query({}, 60_000)
+    queueMicrotask(() => stdout.write('READY\n'))
+    await new Promise((resolve) => setImmediate(resolve))
+    try {
+      await expect(Promise.race([query, 'pending'])).resolves.toBe(brokenChunk === '\n' ? null : 42)
+    } finally {
+      worker.dispose()
+    }
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(child.kill).toHaveBeenCalledTimes(1)
+  })
+
   it('builds a plain-text Windows PowerShell GetLastInputInfo probe without EncodedCommand', () => {
     const script = buildWindowsLastInputScript()
     expect(script).toContain('GetLastInputInfo')

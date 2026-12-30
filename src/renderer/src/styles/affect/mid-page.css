@@ -1,0 +1,69 @@
+/* mid-page: a page with nothing on it yet but a composer, New session and a Bot's empty main chat.
+   The composer itself sits in the vertical middle of the page's card and grows up and down alike.
+   The heading stands in the room above it and pushes nothing down. */
+.kettu-mid-page {
+  container: kettu-mid / size;
+}
+/* Doubled, to outrank affectUI's start screen, whose sheet comes after this one. */
+.kettu-mid.kettu-mid {
+  /* The heading's height, which measureLead keeps: the least room above the composer and below it. */
+  --mid-lead: calc(62px * var(--ui-scale));
+  /* What the head takes of the card itself: nothing in the title row, all of it on a phone. */
+  --mid-head: calc(var(--head-height) - var(--sheet-head));
+  /* The tallest the composer gets before its text scrolls. A window too short for the heading's
+     room twice still leaves some lines, and the page scrolls when even those do not fit. */
+  --mid-most: max(
+    calc(180px * var(--ui-scale)),
+    calc(100cqh - var(--mid-head) - 2 * var(--mid-lead))
+  );
+  display: grid;
+  flex: none;
+  grid-template-rows: minmax(auto, 1fr) auto minmax(auto, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  justify-content: stretch;
+  justify-items: center;
+  height: 100cqh;
+  min-height: 0;
+  /* The head's room again at the bottom, so that both ends of the card count alike. */
+  padding-block: 0 var(--mid-head);
+}
+.kettu-mid__lead,
+.kettu-mid__below {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+/* With room to spare, the heading stands a little further off the composer. */
+.kettu-mid__lead::before,
+.kettu-mid__lead::after {
+  content: '';
+  flex: 1 1 0;
+}
+.kettu-mid__lead::after {
+  max-height: 12px;
+}
+.kettu-mid__heading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  padding: 12px 0 16px;
+}
+.kettu-mid__below {
+  padding-bottom: 24px;
+}
+/* What lies below moves the composer up or scrolls the page, and never squeezes the text. */
+.kettu-mid > .kettu-composer {
+  /* The page limits the text, not a share of the window. */
+  --box-most: none;
+  min-height: auto;
+  max-height: var(--mid-most);
+  margin-top: 0;
+}
+/* The text gives way before the attachments do, down to its two lines. */
+.kettu-mid > .kettu-composer .kettu-prompt__editor {
+  flex-shrink: 999;
+  min-height: calc(var(--thread-prose-size, 14px) * 3.1);
+}

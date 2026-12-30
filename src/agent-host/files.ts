@@ -24,6 +24,7 @@ import {
   type FileHandle,
 } from 'node:fs/promises'
 import path from 'node:path'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import {
   FILE_LIST_LIMIT,
   FILE_MATCH_CHARS,
@@ -1006,6 +1007,7 @@ export class FilesService {
   private readonly limits: FilesLimits
   private readonly paths: path.PlatformPath
   private readonly locks = new KeyLock()
+  private readonly pendingLists = new Map<string, Promise<FileList>>()
 
   constructor(private readonly deps: FilesServiceDeps) {
     this.limits = { ...DEFAULT_LIMITS, ...deps.limits }
@@ -1062,10 +1064,17 @@ export class FilesService {
   }
 
   /** The files under `root`, relative and sorted. `root` is a canonical project path. */
-  async list(root: string): Promise<FileList> {
-    return (
-      (await this.listGit(root, this.limits.list, 0)) ?? (await this.walk(root, this.limits.list))
-    ).list
+  list(root: string): Promise<FileList> {
+    const pending = this.pendingLists.get(root)
+    if (pending) return pending
+    const scan = nextTurn().then(async () => {
+      // Only share a scan before its first read. A refresh during I/O may follow a change.
+      this.pendingLists.delete(root)
+      const git = await this.listGit(root, this.limits.list, 0)
+      return (git ?? (await this.walk(root, this.limits.list))).list
+    })
+    this.pendingLists.set(root, scan)
+    return scan
   }
 
   /**

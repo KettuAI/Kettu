@@ -14,7 +14,7 @@ class FakeHelperChild extends EventEmitter implements WindowsProcessHelperChild 
   killed = false
   ended = false
   readonly stdout = new EventEmitter()
-  readonly stdin = {
+  readonly stdin = Object.assign(new EventEmitter(), {
     write: (chunk: string) => {
       this.writes.push(chunk)
       return true
@@ -22,7 +22,7 @@ class FakeHelperChild extends EventEmitter implements WindowsProcessHelperChild 
     end: () => {
       this.ended = true
     },
-  }
+  })
 
   emitStdout(text: string): void {
     this.stdout.emit('data', Buffer.from(text, 'utf8'))
@@ -37,6 +37,23 @@ class FakeHelperChild extends EventEmitter implements WindowsProcessHelperChild 
 describe('createWindowsProcessReader persistent Win32 helper', () => {
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it.each(['write', 'end'] as const)('absorbs async teardown EPIPE from %s', async (method) => {
+    const child = new FakeHelperChild()
+    const error = Object.assign(new Error('broken pipe'), { code: 'EPIPE' })
+    const reader = createWindowsProcessReader({ spawnHelper: () => child })
+    const pending = reader.list()
+    child.emitStdout('1\t0\tcmd.exe\n__KETTU_PROC_END__\t1\n')
+    await pending
+    vi.spyOn(child.stdin, method).mockImplementation(() => {
+      queueMicrotask(() => child.stdin.emit('error', error))
+      return true
+    })
+    reader.dispose()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(child.killed).toBe(true)
+    expect(child.stdout.listenerCount('data')).toBe(0)
   })
 
   it('reuses a single warm helper process across repeated polls and exits after idle timeout', async () => {
