@@ -362,4 +362,39 @@ describe('DirectWindowEvents direct remote RPC routing', () => {
     expect(toMain).toHaveBeenCalledTimes(1)
     expect(window.sent).toContainEqual({ kind: 'message', hostId: HOST_A, message })
   })
+
+  it('routes bot.handoffSettled exclusively to main and forwards projects/bot metadata events to both main and windows', () => {
+    const events = new DirectWindowEvents()
+    events.setEnabled(true)
+    const window = makeWindowPort()
+    events.connectWindow(1, window.channel)
+    const toMain = vi.fn()
+
+    const settled = {
+      type: 'event',
+      event: {
+        type: 'bot.handoffSettled',
+        handoffId: 'ho-1',
+        botId: 'bot-1',
+        botName: 'Worker',
+        botHandle: 'worker',
+        status: 'completed',
+        summary: 'All done',
+        endedAt: 1000,
+      },
+    }
+    events.dispatch(HOST_A, settled, toMain)
+    expect(toMain).toHaveBeenCalledTimes(1)
+    expect(toMain).toHaveBeenLastCalledWith(settled)
+    expect(window.sent).toHaveLength(0)
+
+    for (const type of ['projects.changed', 'bot.changed', 'bot.removed'] as const) {
+      toMain.mockClear()
+      window.sent.length = 0
+      const msg = { type: 'event', event: { type, botId: 'bot-1', projects: [] } }
+      events.dispatch(HOST_A, msg, toMain)
+      expect(toMain).toHaveBeenCalledWith(msg)
+      expect(window.sent).toEqual([{ kind: 'message', hostId: HOST_A, message: msg }])
+    }
+  })
 })
