@@ -37,9 +37,9 @@ describe('replyCardsPrompt', () => {
     },
   )
 
-  it('guards against replacing native turn diffs and duplicating results in auto mode', () => {
+  it('keeps reports of finished work and duplicated results out of cards in auto mode', () => {
     const prompt = replyCardsPrompt('auto')
-    expect(prompt).toContain('Never use a card for files edited in this turn')
+    expect(prompt).toContain('Never wrap up work with a card')
     expect(prompt).toContain('Show each result once')
     expect(prompt).toContain('At most one card in a reply')
   })

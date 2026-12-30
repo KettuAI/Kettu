@@ -88,7 +88,6 @@ const KEEP_IDLE_AFTER_SIGN_IN: ReadonlySet<string> = new Set([
   'glm',
   'zcode',
   'antigravity',
-  'grok',
 ])
 
 /** Whether an idle process without live user sessions should be restarted after terminal sign-in. */
@@ -100,6 +99,7 @@ export function shouldRestartIdleSlotAfterSignIn(slot: Slot, liveSessions: numbe
 export function clearUnverifiableSignInRequired(slot: Slot): boolean {
   if (slot.signIn !== 'required' || slot.storedSignInMissing) return false
   slot.signIn = 'unknown'
+  slot.credentialExpired = false
   slot.accountRefused = false
   if (slot.account?.kind === 'none') slot.account = null
   return true

@@ -1,12 +1,13 @@
 import type { TFunction } from 'i18next'
+import { SIDE_CHAT_ALIAS, SIDE_CHAT_COMMAND } from '@shared/slash'
 import type { SlashCommand } from '@shared/thread'
 
 const NONE: SlashCommand[] = []
 
 /**
- * Kettu 内置本地命令（绝不发送给底层模型）：
- * - `/btw`：在有侧聊的会话中发起侧聊提问；
- * - `/swarm board`：在已存在 Swarm 的会话（含 Worker 子会话）中本地打开右侧 Swarm 面板。
+ * Local built-in commands handled directly by Kettu (never sent to the underlying model):
+ * - side chat (`SIDE_CHAT_COMMAND` / `SIDE_CHAT_ALIAS`): opens or asks in Side Chat;
+ * - `/swarm board`: opens the Swarm panel in sessions that have an active Swarm.
  */
 export function builtinCommands(
   sideChat: boolean,
@@ -24,7 +25,12 @@ export function builtinCommands(
     })
   }
   if (sideChat) {
-    list.push({ name: 'btw', description: t('attachments.btw'), source: { kind: 'kettu' } })
+    list.push({
+      name: SIDE_CHAT_COMMAND,
+      aliases: [SIDE_CHAT_ALIAS],
+      description: t('attachments.btw'),
+      source: { kind: 'kettu' },
+    })
   }
   return list
 }

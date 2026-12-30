@@ -19,11 +19,8 @@ import { Toaster, useToastArea } from '@renderer/components/ui/toast'
 import { ThemeRecoveryBanner } from '@renderer/components/theme-recovery-banner'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
-import { ArtifactConsentDialog } from '@renderer/features/artifacts/consent-dialog'
 import { useBoardStore } from '@renderer/stores/board'
 import { useFileDragStore } from '@renderer/features/files/file-drag'
-import { InboxAskPrompt } from '@renderer/features/files/inbox-ask'
-import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { ThemeReplaceHost } from '@renderer/features/settings/theme-replace-dialog'
 import { useViewerStore } from '@renderer/stores/viewer'
@@ -53,7 +50,7 @@ import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
 import { useCommandQuestion } from '@renderer/features/updates/command-confirm-model'
 import { useInstallWindow } from '@renderer/features/settings/harness-install'
 import { useAccountShell } from '@renderer/features/account/account-row'
-import { HostFootBar } from '@renderer/features/account/host-foot-bar'
+import { HostScopeBar } from '@renderer/features/account/host-scope-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { CompletedSelectionBar } from '@renderer/features/sidebar/completed-pick'
 import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
@@ -129,6 +126,21 @@ const QuitConfirm = lazySoon(() =>
 const DiscoveryRequestDialog = lazySoon(() =>
   import('@renderer/features/settings/discovery-request').then((module) => ({
     default: module.DiscoveryRequestDialog,
+  })),
+)
+const ArtifactConsentDialog = lazySoon(() =>
+  import('@renderer/features/artifacts/consent-dialog').then((module) => ({
+    default: module.ArtifactConsentDialog,
+  })),
+)
+const InboxAskPrompt = lazySoon(() =>
+  import('@renderer/features/files/inbox-ask').then((module) => ({
+    default: module.InboxAskPrompt,
+  })),
+)
+const TransferTray = lazySoon(() =>
+  import('@renderer/features/files/transfer-tray').then((module) => ({
+    default: module.TransferTray,
   })),
 )
 const SettingsPage = lazyPart(() => import('@renderer/features/settings/settings-page'))
@@ -501,7 +513,9 @@ export function App() {
             <ArtifactDialogs />
           </PartBoundary>
         )}
-        <ArtifactConsentDialog />
+        <PartBoundary>
+          <ArtifactConsentDialog />
+        </PartBoundary>
         {folderLinkMounted && (
           <PartBoundary>
             <FolderLinkDialog />
@@ -642,14 +656,18 @@ export function App() {
           </PartBoundary>
         )}
         <GroupFolderDialog />
-        <TransferTray />
+        <PartBoundary>
+          <TransferTray />
+        </PartBoundary>
         {/* The web client asks nobody: offers are answered on the computer that receives them. */}
         {!isWeb && (
           <div
             inert={shellInert}
             data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
           >
-            <InboxAskPrompt />
+            <PartBoundary>
+              <InboxAskPrompt />
+            </PartBoundary>
           </div>
         )}
         {themeFailureMounted && (
@@ -682,6 +700,7 @@ const SIDEBAR_WIDTH_ACTIVITY = `${SIDEBAR_WIDTH_STORAGE_KEY}-activity`
 // Made once, so the frame's renders for its own props pass over them; each follows its stores.
 const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions place="drawer" />
 const HOST_SWITCHER = <HostSwitcher />
+const HOST_SCOPE_BAR = <HostScopeBar />
 const SIDEBAR_LIST = (
   <MenuLook value="kettu">
     <SidebarList />
@@ -692,7 +711,6 @@ const SIDEBAR_NOTICES = (
     <RequestBar variant="classic" />
     <CompletedSelectionBar />
     <SidebarNotices />
-    <HostFootBar />
   </>
 )
 const ACTIVITY_SIDEBAR_BODY = (
@@ -802,6 +820,7 @@ function WorkbenchFrame({
           userMenu={account?.userMenu}
           userAction={account?.userAction}
           userTools={account?.userTools}
+          listHead={isActivity ? undefined : HOST_SCOPE_BAR}
           list={SIDEBAR_LIST}
           footCards={SIDEBAR_NOTICES}
           sidebarActions={SIDEBAR_HEAD_ACTIONS}

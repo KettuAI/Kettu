@@ -26,7 +26,7 @@ export function Compare({ card }: { card: ReplyCard }) {
   const { t } = useTranslation('session')
   const images = listOf(card.set.images)
   if (images.length >= 2) return <BeforeAfter before={images[0]!} after={images[1]!} />
-  if (!card.head) return <WaitRows count={4} height={40} />
+  if (!card.head) return <WaitRows count={4} height={32} />
   const options = card.head.slice(1)
   const best = options.indexOf(card.set.best ?? '')
   return (
@@ -77,7 +77,7 @@ export function Compare({ card }: { card: ReplyCard }) {
           })}
         </div>
       </div>
-      {!card.done && <WaitRows count={Math.max(0, 3 - card.rows.length)} height={40} />}
+      {!card.done && <WaitRows count={Math.max(0, 3 - card.rows.length)} height={32} />}
     </>
   )
 }

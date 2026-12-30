@@ -675,7 +675,8 @@ export class ChannelReplies {
       deliveryId: stored.deliveryId,
       replyMode: stored.length,
     }
-    const sent = await host.channels.sendReply(target, { body, status: 'done' }, files?.message)
+    const message = { ready: [], unsent: 0, ...files?.message, confirm: true }
+    const sent = await host.channels.sendReply(target, { body, status: 'done' }, message)
     if (!sent) {
       this.logUnsent(`owner-approved reply ${stored.id}`, target, stored.sessionId)
       const error = this.unsentText(stored.channelKey, bot.id)

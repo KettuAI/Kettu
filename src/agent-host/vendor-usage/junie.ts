@@ -37,5 +37,7 @@ export function parseJunieUsage(markdown: string, now: number): VendorUsage | nu
     const credits = /^Balance left: (\d+(?:\.\d+)?) credits?$/.exec(line)
     if (credits) balances.push(balance('Balance', Number(credits[1]), 'credits'))
   }
-  return { limits, balances }
+  return limits.length === 0 && balances.length === 0
+    ? { limits, balances, authoritativeEmpty: true }
+    : { limits, balances }
 }

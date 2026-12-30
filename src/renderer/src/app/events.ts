@@ -10,6 +10,7 @@ export type AppEvent =
   | { kind: 'focus-browser-address'; sessionId: string } // Mod+L typed in a session's browser page
   | { kind: 'ask-selection' } // Mod+L with text selected in the terminal
   | { kind: 'new-terminal'; panel?: string }
+  | { kind: 'rename-side-tab'; panel: string; sideId: string }
   | { kind: 'close-side-tab' } // Mod+W with the side panel used last
   | { kind: 'close-bottom-terminal-tab' } // Mod+W with the bottom terminal dock used last
   | { kind: 'close-host-file-browser' } // Mod+W while the remote host file browser dialog is open

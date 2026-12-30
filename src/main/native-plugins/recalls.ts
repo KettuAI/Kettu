@@ -222,13 +222,31 @@ export class NativeRecalls {
   }
 
   /** The recall on a component as clients show it; one that is not installed is refused by it. */
-  view(id: string, program: NativeProgram, fields: NativeRecallFields): PluginRecallState | null {
+  view(
+    id: string,
+    program: NativeProgram,
+    fields: NativeRecallFields & { enabled?: boolean },
+  ): PluginRecallState | null {
     const failed = this.unfinished.get(id) === 'off' ? { stopFailed: true } : {}
-    if (fields.recall) return { ...recallNotice(fields.recall), stopped: true, ...failed }
+    if (fields.recall) {
+      return {
+        ...recallNotice(fields.recall),
+        stopped: true,
+        wasEnabled: fields.recall.wasEnabled,
+        ...failed,
+      }
+    }
     const named = subject(id, program)
     const accepted = fields.recallsAccepted ?? []
     const open = openRecall(this.list, named, accepted)
-    if (open) return { ...recallNotice(open), stopped: true, ...failed }
+    if (open) {
+      return {
+        ...recallNotice(open),
+        stopped: true,
+        ...(fields.enabled !== undefined ? { wasEnabled: fields.enabled } : {}),
+        ...failed,
+      }
+    }
     const known = accepted.length > 0 ? recallsOf(this.list, named)[0] : undefined
     return known ? { ...recallNotice(known), stopped: false } : null
   }

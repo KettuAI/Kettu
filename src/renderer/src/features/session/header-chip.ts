@@ -18,6 +18,11 @@ import type { HeaderTier } from './session-header-layout'
 /** How much room the bar around the chips has. */
 const HeaderTierContext = createContext<HeaderTier>('wide')
 
+/** Current density tier of the session top bar around the chips. */
+export function useHeaderTier(): HeaderTier {
+  return useContext(HeaderTierContext)
+}
+
 /** Around the chips, which start again when a theme begins or stops drawing them (see `drawnKey`). */
 export function HeaderChips({ tier, children }: { tier: HeaderTier; children: ReactNode }) {
   const drawn = useThemeComponent('window.chip') !== null

@@ -1,8 +1,10 @@
+import { Activity } from 'react'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { AgentId, PlanEntry, PlanItem, SessionStatus, ThreadState } from '@shared/thread'
 import { PlanChip } from '@renderer/features/session/plan-chip'
+import { VisitContext } from '@renderer/features/split/pane-context'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -402,5 +404,122 @@ describe('Plan popover render smoke', () => {
     const factAfter = body.querySelector('[data-testid="plan-panel-fact"]')
     expect(factAfter?.textContent).toBe('1 个等你确认')
     expect(factAfter?.className).toContain('ks-plan-ask')
+  })
+
+  it('drops stale step text and completed chips cleanly across kept-session Activity hide/reveal cycles', async () => {
+    applyLanguage('zh-CN')
+    seedPlanSession({
+      status: 'running',
+      items: [
+        { content: '核对反馈与版本', priority: 'high', status: 'completed' },
+        { content: '采集运行基线', priority: 'high', status: 'completed' },
+        { content: '追踪性能瓶颈', priority: 'high', status: 'in_progress' },
+        { content: '编制优化与验收方案', priority: 'medium', status: 'pending' },
+      ],
+    })
+
+    const view = render(
+      <Activity mode="visible">
+        <VisitContext value={0}>
+          <PlanChip sessionId={SESSION_ID} status="running" />
+        </VisitContext>
+      </Activity>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    const stepTexts = () =>
+      [...document.querySelectorAll('.ks-plan-chip__text > span')].map((el) => el.textContent)
+    expect(stepTexts()).toEqual(['追踪性能瓶颈'])
+
+    // Hide in a kept-session Activity slot while step 3 finishes and step 4 begins.
+    view.rerender(
+      <Activity mode="hidden">
+        <VisitContext value={null}>
+          <PlanChip sessionId={SESSION_ID} status="running" />
+        </VisitContext>
+      </Activity>,
+    )
+    await settle()
+
+    act(() => {
+      seedPlanSession({
+        status: 'running',
+        items: [
+          { content: '核对反馈与版本', priority: 'high', status: 'completed' },
+          { content: '采集运行基线', priority: 'high', status: 'completed' },
+          { content: '追踪性能瓶颈', priority: 'high', status: 'completed' },
+          { content: '编制优化与验收方案', priority: 'medium', status: 'in_progress' },
+        ],
+      })
+    })
+    await settle()
+
+    // Reveal on the next visit: only the current step text renders, never a zombie previous step.
+    view.rerender(
+      <Activity mode="visible">
+        <VisitContext value={1}>
+          <PlanChip sessionId={SESSION_ID} status="running" />
+        </VisitContext>
+      </Activity>,
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260))
+    })
+    expect(stepTexts()).toEqual(['编制优化与验收方案'])
+
+    // A live step change while visible still settles cleanly to the new step alone.
+    act(() => {
+      seedPlanSession({
+        status: 'running',
+        items: [
+          { content: '核对反馈与版本', priority: 'high', status: 'completed' },
+          { content: '采集运行基线', priority: 'high', status: 'completed' },
+          { content: '追踪性能瓶颈', priority: 'high', status: 'completed' },
+          { content: '编制优化与验收方案', priority: 'medium', status: 'completed' },
+          { content: '收尾与回归检查', priority: 'low', status: 'in_progress' },
+        ],
+      })
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260))
+    })
+    expect(stepTexts()).toEqual(['收尾与回归检查'])
+
+    // Hide again while the plan finishes and the turn ends; on reveal, the chip is gone.
+    view.rerender(
+      <Activity mode="hidden">
+        <VisitContext value={null}>
+          <PlanChip sessionId={SESSION_ID} status="running" />
+        </VisitContext>
+      </Activity>,
+    )
+    await settle()
+
+    act(() => {
+      seedPlanSession({
+        status: 'ready',
+        items: [
+          { content: '核对反馈与版本', priority: 'high', status: 'completed' },
+          { content: '采集运行基线', priority: 'high', status: 'completed' },
+          { content: '追踪性能瓶颈', priority: 'high', status: 'completed' },
+          { content: '编制优化与验收方案', priority: 'medium', status: 'completed' },
+          { content: '收尾与回归检查', priority: 'low', status: 'completed' },
+        ],
+      })
+    })
+    await settle()
+
+    view.rerender(
+      <Activity mode="visible">
+        <VisitContext value={2}>
+          <PlanChip sessionId={SESSION_ID} status="ready" />
+        </VisitContext>
+      </Activity>,
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260))
+    })
+    expect(document.querySelector('[data-testid="plan-chip-trigger"]')).toBeNull()
   })
 })

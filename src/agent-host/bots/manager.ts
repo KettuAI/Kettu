@@ -3017,6 +3017,15 @@ export class BotManager {
     return this.activeHandoffOf(sessionId) !== undefined
   }
 
+  /** Whether `sessionId` is a Bot chat bound to an external channel (group or direct DM). */
+  isChannelChatSession(sessionId: string): boolean {
+    for (const bot of this.bots.values()) {
+      const chat = botChatOfSession(bot, sessionId)
+      if (chat) return chat.kind === 'channel'
+    }
+    return false
+  }
+
   /** What the turn answers that `source` asks from: its own chat's, or else the main chat's. */
   private mainTurnOf(bot: Bot, source: BotRequestSource | undefined): MainTurnSlot | null {
     const own = botChatOfSession(bot, source?.sessionId)

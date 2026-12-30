@@ -1280,7 +1280,7 @@ export interface AgentConnection {
    * The current use of the agent's plan limits, answered by the agent itself. Without it the host
    * runs the agent's report command in a hidden session.
    */
-  readLimits?(): Promise<PlanLimit[]>
+  readLimits?(options?: { fresh?: boolean }): Promise<PlanLimit[]>
   /**
    * Reads refreshed account plan limits in-process over an already-running session connection
    * (e.g. `agy acp` 1.5.31+ `/usage`) without spawning a second CLI subprocess.

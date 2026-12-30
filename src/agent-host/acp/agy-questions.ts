@@ -11,7 +11,7 @@ import type {
   ToolCallUpdate,
 } from '@agentclientprotocol/sdk/unstable'
 import type { PendingQuestion, PermissionOption, QuestionAnswer } from '@shared/thread'
-import { UnsupportedQuestionError, type SessionTarget } from '../connection'
+import type { SessionTarget } from '../connection'
 import { t } from '../i18n'
 import { compareVersions } from '../versions'
 import { mapPermissionToolCall } from './mapper'
@@ -241,8 +241,12 @@ export async function askInCard(
   }
   if (answer === 'cancelled' || 'values' in answer) return { action: 'cancel' }
   if ('unsupported' in answer) {
+    // Decline rather than returning an RPC error: agy treats an elicitation RPC error as
+    // FallbackQuestionFormToChat, printing `[1]..[N]` text, ending the turn early, and leaving
+    // `ask_question` pending so the next prompt is swallowed as `A1: ...`. Declining completes the
+    // tool call immediately in the same turn with all questions skipped.
     log?.(`agy ask_question (${toolCallId}) unavailable: ${answer.unsupported}`)
-    throw new UnsupportedQuestionError(answer.unsupported)
+    return { action: 'decline' }
   }
   let answers: readonly QuestionAnswer[] = []
   if ('answers' in answer) {

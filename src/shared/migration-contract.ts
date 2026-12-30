@@ -240,7 +240,9 @@ export interface MigrationDetectResult {
 }
 
 export type MigrationProgressStage =
-  'downloading' | 'verifying' | 'scanning' | 'done' | 'error' | 'cancelled'
+  'downloading' | 'verifying' | 'scanning' | 'applying' | 'done' | 'error' | 'cancelled'
+
+export type MigrationApplyPhase = 'projects' | 'sessions' | 'bots' | 'scripts' | 'cleanup'
 
 export interface MigrationProgressEvent {
   scanId: string
@@ -251,6 +253,13 @@ export interface MigrationProgressEvent {
   sizeBytes?: number
   sha256Prefix?: string
   message?: string
+  /** Current apply phase and item counters while `stage === 'applying'`. */
+  phase?: MigrationApplyPhase
+  processed?: number
+  total?: number
+  succeeded?: number
+  skipped?: number
+  failed?: number
 }
 
 export interface MigrationScanParams {
@@ -262,6 +271,10 @@ export interface MigrationScanParams {
 
 export interface MigrationCancelScanParams {
   scanId: string
+}
+
+export interface MigrationCancelApplyParams {
+  applyId: string
 }
 
 export interface MigrationInspectOfflineParams {
@@ -338,6 +351,8 @@ export interface MigrationApplyOptions {
 }
 
 export interface MigrationApplyParams {
+  /** Optional caller-supplied ID used to correlate `migration.progress` and `migration.cancelApply`. */
+  applyId?: string
   plan: MigrationPlanV1
   /** The preview's `offlineHandle`; the host reads no path the plan itself names. */
   offlineHandle?: string
@@ -368,6 +383,8 @@ export interface MigrationApplyResult {
   errors: string[]
   /** IDs of standalone Bots created during this apply run. */
   createdBotIds?: string[]
+  /** True when the remaining queue was cancelled mid-apply; earlier items stay imported. */
+  cancelled?: boolean
 }
 
 // ---- Bot identity & plan classification helpers

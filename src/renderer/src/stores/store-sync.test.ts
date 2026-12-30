@@ -7004,6 +7004,97 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       hold.dispose()
     })
 
+    it('skips forced viewport geometry reads in itemAtTop and attachScaleHold when following the end (#14028)', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      vi.useFakeTimers()
+      vi.stubGlobal('HTMLElement', class {})
+      vi.stubGlobal('window', { devicePixelRatio: 2 })
+      vi.stubGlobal('document', { documentElement: { dataset: {} } })
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe(): void {}
+          disconnect(): void {}
+        },
+      )
+
+      let layoutReads = 0
+      const makeViewport = (scrollable: string | null) => {
+        const el = Object.assign(new HTMLElement(), {
+          getAttribute: (name: string) => (name === 'data-scrollable' ? scrollable : null),
+          getBoundingClientRect: () => {
+            layoutReads += 1
+            return { top: 0, bottom: 600, left: 0, width: 800, height: 600 }
+          },
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        })
+        Object.defineProperties(el, {
+          clientHeight: {
+            get: () => {
+              layoutReads += 1
+              return 600
+            },
+          },
+          scrollHeight: {
+            get: () => {
+              layoutReads += 1
+              return 5000
+            },
+          },
+          scrollTop: {
+            get: () => {
+              layoutReads += 1
+              return 100
+            },
+          },
+        })
+        return el as unknown as HTMLElement
+      }
+
+      const item = Object.assign(new HTMLElement(), {
+        dataset: { messageId: 'm1' },
+        getBoundingClientRect: () => ({ top: 12, bottom: 120, left: 0, width: 700, height: 108 }),
+      })
+      const content = Object.assign(new HTMLElement(), {
+        children: [item],
+        lastElementChild: null,
+      }) as unknown as HTMLElement
+
+      // At bottom (no 'end' in data-scrollable, not detached): zero layout reads.
+      const atBottom = makeViewport('start')
+      expect(rp.itemAtTop(atBottom, content, { edgeThreshold: 40, detached: false })).toBeNull()
+      expect(layoutReads).toBe(0)
+
+      // Detached mid-thread without 'end' yet still captures the top item.
+      expect(rp.itemAtTop(atBottom, content, { edgeThreshold: 40, detached: true })).toEqual({
+        item: 'm1',
+        offset: 12,
+      })
+      expect(layoutReads).toBeGreaterThan(0)
+
+      // Scrollable toward end also captures the top item.
+      layoutReads = 0
+      const scrolledUp = makeViewport('start end')
+      expect(rp.itemAtTop(scrolledUp, content, { edgeThreshold: 40, detached: false })).toEqual({
+        item: 'm1',
+        offset: 12,
+      })
+      expect(layoutReads).toBeGreaterThan(0)
+
+      // attachScaleHold skips viewport geometry reads when following the end.
+      layoutReads = 0
+      const hold = rp.attachScaleHold({
+        viewport: atBottom,
+        content,
+        following: () => true,
+        toEnd: () => {},
+      })
+      vi.advanceTimersByTime(200)
+      expect(layoutReads).toBe(0)
+      hold.dispose()
+    })
+
     it('follows the end again only for the scroll the reader makes there (#9491)', async () => {
       const rp = await import('@renderer/features/session/reading-position')
       vi.stubGlobal('HTMLElement', class {})
@@ -18324,6 +18415,174 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       await h.actions.createSession('claude-code', '/code/chips', null, h.message('new'))
       const draft = h.drafts.newSessionDraftId({ projectPath: '/code/chips' })
       expect(h.read(draft)).toBe('请让 <new> 检查 new')
+    })
+
+    it('derives New session @ model permission ceiling from prepared config, startMode, remembered mode, and picks', async () => {
+      const { ANTIGRAVITY_FULL_ACCESS } = await import('@shared/agents')
+      const { resolveParentPermissionContext, resolveTargetAgentModes } =
+        await import('@renderer/features/session/composer/model-mentions')
+      const { resolveStartConfig } =
+        await import('@renderer/features/session/new-session/use-start-config')
+      type AgentOptions = import('@shared/agent-host').AgentOptions
+
+      const modeOpt: ConfigOption = {
+        id: 'mode',
+        name: 'Permission mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+          { value: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+        ],
+      }
+      const cachedEntry: AgentOptions = {
+        agentId: 'antigravity',
+        config: [modeOpt],
+        levels: {},
+        remembered: {},
+        observedAt: 1,
+      }
+
+      // 1. Prepared session settled to full access while picks is empty and cached config still says default.
+      const preparedFullConfig = resolveStartConfig(cachedEntry, undefined, {
+        config: [{ ...modeOpt, value: ANTIGRAVITY_FULL_ACCESS }],
+      })
+      const ctxPrepared = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: preparedFullConfig,
+      })
+      const modesPrepared = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPrepared.parentAgentId,
+        parentConfig: ctxPrepared.parentConfig,
+      })
+      expect(modesPrepared.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesPrepared.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
+
+      // 2. Before prepared answers, startMode in Settings > Agents still governs the ceiling.
+      const startModeEntry: AgentOptions = { ...cachedEntry, startMode: ANTIGRAVITY_FULL_ACCESS }
+      const ctxStartMode = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(startModeEntry, undefined, undefined),
+      })
+      const modesStartMode = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxStartMode.parentAgentId,
+        parentConfig: ctxStartMode.parentConfig,
+      })
+      expect(modesStartMode.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesStartMode.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
+
+      // 3. Before prepared answers, remembered permission mode from prior sessions governs the ceiling.
+      const rememberedEntry: AgentOptions = { ...cachedEntry, remembered: { mode: 'auto' } }
+      const ctxRemembered = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(rememberedEntry, undefined, undefined),
+      })
+      const modesRemembered = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxRemembered.parentAgentId,
+        parentConfig: ctxRemembered.parentConfig,
+      })
+      expect(modesRemembered.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+      ])
+      expect(modesRemembered.inheritedMode?.id).toBe('auto')
+
+      // 4. Unsettled pick on top of prepared config narrows ceiling immediately.
+      const ctxPicked = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(
+          cachedEntry,
+          { mode: 'accept-edits' },
+          { config: [{ ...modeOpt, value: ANTIGRAVITY_FULL_ACCESS }] },
+        ),
+      })
+      const modesPicked = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPicked.parentAgentId,
+        parentConfig: ctxPicked.parentConfig,
+      })
+      expect(modesPicked.allowedModes.map((m) => m.id)).toEqual(['default', 'accept-edits'])
+      expect(modesPicked.inheritedMode?.id).toBe('accept-edits')
+
+      // 5. Existing session with an unsatisfied staged agent/mode switch follows the staged config.
+      const ctxPendingSwitch = resolveParentPermissionContext({
+        sessionId: 'sess-1',
+        agentId: 'claude-code',
+        sessionAgentId: 'claude-code',
+        sessionConfig: [
+          {
+            id: 'mode',
+            name: 'Permission mode',
+            category: 'mode',
+            type: 'select',
+            value: 'default',
+            choices: [
+              { value: 'default', name: 'Default' },
+              { value: 'bypassPermissions', name: 'Full access' },
+            ],
+          },
+        ],
+        pendingSwitch: {
+          agentId: 'antigravity',
+          values: { mode: ANTIGRAVITY_FULL_ACCESS },
+          summarize: false,
+        },
+        pendingEntry: cachedEntry,
+        newSessionConfig: null,
+      })
+      expect(ctxPendingSwitch.parentAgentId).toBe('antigravity')
+      const modesPendingSwitch = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPendingSwitch.parentAgentId,
+        parentConfig: ctxPendingSwitch.parentConfig,
+      })
+      expect(modesPendingSwitch.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesPendingSwitch.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
     })
   })
 
@@ -32244,6 +32503,41 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(state.sideDocs).toEqual({ mixed: [file], ok: [file] })
       expect(state.sideDoc).toEqual({})
       expect(state.sideFile).toEqual({ ok: 'file:a.ts' })
+    })
+
+    it('restores valid side chat tabs, drops blank-tab order keys, and tolerates legacy side-window storage (#13863)', async () => {
+      const sideTab = { kind: 'side', id: 'side-1', preview: false }
+      localStorage.setItem(
+        'view:v1',
+        JSON.stringify({
+          sidePanes: { s1: 'side' },
+          sideDocs: {
+            s1: [
+              sideTab,
+              { kind: 'side', id: '', preview: false },
+              { kind: 'side', preview: false },
+            ],
+          },
+          sideDoc: { s1: 'side:side-1' },
+          sideOrder: { s1: ['surfaces:', 'side:side-1', 'files:'] },
+        }),
+      )
+      const { useViewStore } = await import('./view')
+      const { readSideDefaultHome } = await import('./sides')
+
+      const state = useViewStore.getState()
+      expect(state.sidePane).toEqual({ s1: 'side' })
+      expect(state.sideDocs).toEqual({ s1: [sideTab] })
+      expect(state.sideDoc).toEqual({ s1: 'side:side-1' })
+      expect(state.sideOrder).toEqual({ s1: ['side:side-1', 'files:'] })
+
+      // Legacy position payload, corrupt JSON, and unknown values must fall back safely.
+      expect(
+        readSideDefaultHome(JSON.stringify({ right: 14, bottom: 14, width: 420, height: null })),
+      ).toBe('float')
+      expect(readSideDefaultHome(JSON.stringify({ home: 'panel' }))).toBe('panel')
+      expect(readSideDefaultHome(JSON.stringify({ home: 'unknown' }))).toBe('float')
+      expect(readSideDefaultHome('{not-json')).toBe('float')
     })
 
     it('docks every open floating board without taking the front from another tab (#8787)', async () => {

@@ -192,8 +192,8 @@ function useUpdateWord(): (update: HereUpdate) => string {
 }
 
 /**
- * How a thing is doing and the button beside it: off, waiting for the user, a newer version, or
- * what the kind itself has to say.
+ * A pending action comes first, then Off for disabled items, then a newer version, or what the
+ * kind itself has to say.
  */
 function useRowState(
   { thing, work }: RowOf,

@@ -7,7 +7,9 @@ import { listingIdOf, type CommunityStanding } from '@shared/market-community'
 import { type MarketServer, type MarketSkill, type SkillUpdateInfo } from '@shared/marketplace'
 import {
   executeBatchUpdates,
+  isSkippedUpdateVersion,
   mapThemeMarketplaceUpdateOutcome,
+  skillUpdateTargetVersion,
   type BatchUpdateOutcome,
   type MarketplaceUpdateKind,
 } from '@shared/marketplace-updates'
@@ -39,6 +41,7 @@ import { asksFirst, keptItemKey, updateFor } from './model'
 import { readScope } from './multi-host'
 import { useNativePluginsStore } from './native-plugin-hooks'
 import { applyAvailablePluginUpdate } from './plugin-actions'
+import { readSkippedUpdates } from './skipped-updates-store'
 
 /** One update that Update all can apply. */
 export interface UpdateCandidate {
@@ -48,6 +51,8 @@ export interface UpdateCandidate {
   /** The version that is here and the one it would become, where its source has versions. */
   from?: string | null
   to?: string | null
+  /** Opaque target version token used to persist "skip this version" (including commit SHAs). */
+  skipVersion?: string | null
   run: () => Promise<BatchUpdateOutcome>
 }
 
@@ -69,22 +74,90 @@ export interface UpdateSources {
   cards: readonly InstalledCard[]
   /** Themes follow the account, so a list across computers leaves them out. */
   themes?: readonly InstalledTheme[]
+  /** When provided, only active themes are included in Update all and the Todo panel. */
+  activeThemeIds?: ReadonlySet<string> | readonly string[] | null
+  /** Skipped update target versions keyed by canonical update key. */
+  skippedUpdates?: Readonly<Record<string, string>> | null
   cloudOff?: boolean
   themeReason?: ReturnType<typeof useReason>
 }
 
+/** Builds a theme update candidate for an installed Marketplace theme, or null if up to date. */
+export function buildThemeUpdateCandidate(
+  src: Pick<UpdateSources, 'scope' | 'standings' | 'texts' | 't' | 'cloudOff' | 'themeReason'>,
+  theme: InstalledTheme,
+): UpdateCandidate | null {
+  if (src.cloudOff || !src.themeReason) return null
+  const listingId = theme.marketplace?.listingId
+  if (!listingId) return null
+  const nextVer = updateFor(src.standings?.[listingId], theme.marketplace!.version)
+  if (!nextVer) return null
+  const { scope, texts, themeReason } = src
+  return {
+    key: `theme:${theme.id}`,
+    kind: 'themes',
+    name: texts.theme(theme).name,
+    from: theme.marketplace!.version,
+    to: nextVer,
+    skipVersion: nextVer,
+    run: async () => {
+      const warn = (error: string) =>
+        toast(
+          src.t('marketplace:toast.updateFailed', { name: texts.theme(theme).name, error }),
+          undefined,
+          { tone: 'warning' },
+        )
+      const result = await installMarketplaceThemeOnHost(scope.hostId, listingId, {
+        update: true,
+      })
+      const outcome = mapThemeMarketplaceUpdateOutcome(result.status)
+      if (result.status === 'installed') {
+        void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
+      } else if (result.status === 'conflict') {
+        // The theme here was changed or came from elsewhere: replacing it is asked first.
+        requestThemeReplace(result, (token) => {
+          replaceThemeOnHost(scope.hostId, token)
+            .then((replaced) => {
+              if (replaced.status === 'installed') {
+                void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
+              } else if (replaced.status === 'failed') {
+                warn(themeReason(replaced.error))
+              }
+            })
+            .catch((error: unknown) => warn(errorMessage(error)))
+        })
+      } else if (result.status === 'failed') {
+        warn(themeReason(result.error))
+      }
+      return outcome
+    },
+  }
+}
+
 /** The routine updates across every kind that Update all applies, each once. */
 export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
-  const { scope, texts } = src
+  const { scope, texts, skippedUpdates } = src
   const standings = src.standings
+  const activeThemes = src.activeThemeIds
+    ? src.activeThemeIds instanceof Set
+      ? src.activeThemeIds
+      : new Set(src.activeThemeIds)
+    : null
   const list: UpdateCandidate[] = []
   const seen = new Set<string>()
 
   for (const native of src.nativeInstalled) {
-    if (native.installState !== 'installed' || !native.updateAvailable || native.updateDeferred) {
+    if (
+      !native.enabled ||
+      native.installState !== 'installed' ||
+      !native.updateAvailable ||
+      native.updateDeferred
+    ) {
       continue
     }
     const key = `native:${native.id}`
+    const targetVer = native.latestVersion ?? native.manifest.version
+    if (isSkippedUpdateVersion(skippedUpdates, key, targetVer)) continue
     if (!seen.has(key)) {
       seen.add(key)
       const nativeText = nativePluginLocaleText(native.manifest, src.locale)
@@ -93,7 +166,8 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
         kind: 'plugins',
         name: nativeText.title,
         from: native.installedVersion ?? null,
-        to: native.latestVersion ?? native.manifest.version,
+        to: targetVer,
+        skipVersion: targetVer,
         run: async () => {
           if ((native.activeSessionCount ?? 0) > 0) {
             await window.kettu.nativePlugins.deferUpdate(native.id, true)
@@ -107,7 +181,7 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
   }
 
   for (const plugin of src.plugins ?? []) {
-    if (plugin.held || !plugin.availableUpdate) continue
+    if (!plugin.enabled || plugin.held || !plugin.availableUpdate) continue
     const key = `plugin:${plugin.id}`
     if (!seen.has(key)) {
       seen.add(key)
@@ -117,41 +191,45 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
         name: texts.plugin(plugin).name,
         from: plugin.contents.version,
         to: plugin.availableUpdate.version,
+        skipVersion: plugin.availableUpdate.version ?? plugin.availableUpdate.revision,
         run: () => applyAvailablePluginUpdate(scope, plugin, undefined, { silentSuccess: true }),
       })
     }
   }
 
   for (const skill of src.skills) {
-    const hasSkillUpdate = src.skillUpdates[skill.id]?.hasUpdate
+    if (!skill.on) continue
+    const targetVer = skillUpdateTargetVersion(skill, src.skillUpdates[skill.id], standings)
+    if (!targetVer) continue
+    const key = `skill:${skill.id}`
+    if (isSkippedUpdateVersion(skippedUpdates, key, targetVer)) continue
     const listingId = skill.source === 'kettu' ? listingIdOf(skill.id) : null
     const communityVer = listingId ? updateFor(standings?.[listingId], skill.version) : null
-    if (hasSkillUpdate || communityVer) {
-      const key = `skill:${skill.id}`
-      if (!seen.has(key)) {
-        seen.add(key)
-        list.push({
-          key,
-          kind: 'skills',
-          name: texts.skill(skill).name,
-          // A skill of a repository is known by its commit, which says nothing to a reader.
-          from: communityVer ? skill.version : null,
-          to: communityVer,
-          run: () =>
-            skill.source === 'kettu'
-              ? updateCommunitySkill(scope, skill, { silentSuccess: true })
-              : updateManagedSkill(scope, skill, { silentSuccess: true }),
-        })
-      }
+    if (!seen.has(key)) {
+      seen.add(key)
+      list.push({
+        key,
+        kind: 'skills',
+        name: texts.skill(skill).name,
+        // A skill of a repository is known by its commit, which says nothing to a reader.
+        from: communityVer ? skill.version : null,
+        to: communityVer,
+        skipVersion: targetVer,
+        run: () =>
+          skill.source === 'kettu'
+            ? updateCommunitySkill(scope, skill, { silentSuccess: true })
+            : updateManagedSkill(scope, skill, { silentSuccess: true }),
+      })
     }
   }
 
   for (const server of src.servers) {
-    if (server.source !== 'kettu') continue
+    if (!server.on || server.source !== 'kettu') continue
     const listingId = listingIdOf(server.id)
     const nextVer = listingId ? updateFor(standings?.[listingId], server.version) : null
     if (!nextVer || !listingId) continue
     const key = `mcp:${server.id}`
+    if (isSkippedUpdateVersion(skippedUpdates, key, nextVer)) continue
     if (!seen.has(key)) {
       seen.add(key)
       list.push({
@@ -160,6 +238,7 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
         name: texts.server(server).name,
         from: server.version,
         to: nextVer,
+        skipVersion: nextVer,
         run: async () => {
           const page = await scope.request('market.communityListing', { id: listingId })
           if (page.state === 'listed' && page.server && !asksFirst(page.server.spec)) {
@@ -176,12 +255,15 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
     const listingId = card.source.kind === 'marketplace' ? card.source.listingId : null
     const nextVer = listingId ? updateFor(standings?.[listingId], card.version) : null
     if (!nextVer || !listingId) continue
+    const key = `card:${card.ref}`
+    if (isSkippedUpdateVersion(skippedUpdates, key, nextVer)) continue
     list.push({
-      key: `card:${card.ref}`,
+      key,
       kind: 'cards',
       name: cardName(card, src.locale),
       from: card.version,
       to: nextVer,
+      skipVersion: nextVer,
       run: async () => {
         await installCard(scope.hostId, listingId)
         return 'updated'
@@ -191,55 +273,14 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
 
   // A workflow's new version is never part of Update all: each one is approved on its own page.
 
-  const { themeReason } = src
-  if (!src.cloudOff && themeReason) {
-    for (const theme of src.themes ?? []) {
-      const listingId = theme.marketplace?.listingId
-      if (!listingId) continue
-      const nextVer = updateFor(standings?.[listingId], theme.marketplace!.version)
-      if (!nextVer) continue
-      const key = `theme:${theme.id}`
-      if (!seen.has(key)) {
-        seen.add(key)
-        list.push({
-          key,
-          kind: 'themes',
-          name: texts.theme(theme).name,
-          from: theme.marketplace!.version,
-          to: nextVer,
-          run: async () => {
-            const warn = (error: string) =>
-              toast(
-                src.t('marketplace:toast.updateFailed', { name: texts.theme(theme).name, error }),
-                undefined,
-                { tone: 'warning' },
-              )
-            const result = await installMarketplaceThemeOnHost(scope.hostId, listingId, {
-              update: true,
-            })
-            const outcome = mapThemeMarketplaceUpdateOutcome(result.status)
-            if (result.status === 'installed') {
-              void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
-            } else if (result.status === 'conflict') {
-              // The theme here was changed or came from elsewhere: replacing it is asked first.
-              requestThemeReplace(result, (token) => {
-                replaceThemeOnHost(scope.hostId, token)
-                  .then((replaced) => {
-                    if (replaced.status === 'installed') {
-                      void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
-                    } else if (replaced.status === 'failed') {
-                      warn(themeReason(replaced.error))
-                    }
-                  })
-                  .catch((error: unknown) => warn(errorMessage(error)))
-              })
-            } else if (result.status === 'failed') {
-              warn(themeReason(result.error))
-            }
-            return outcome
-          },
-        })
-      }
+  for (const theme of src.themes ?? []) {
+    if (activeThemes !== null && !activeThemes.has(theme.id)) continue
+    const candidate = buildThemeUpdateCandidate(src, theme)
+    if (!candidate) continue
+    if (isSkippedUpdateVersion(skippedUpdates, candidate.key, candidate.skipVersion)) continue
+    if (!seen.has(candidate.key)) {
+      seen.add(candidate.key)
+      list.push(candidate)
     }
   }
 
@@ -336,6 +377,7 @@ export function readUpdateSources(
     texts: installedTextOf(scope, locale),
     cards: useMarketCardsStore.getState().byHost[hostId ?? 'local']?.cards ?? NO_CARDS,
     workflows: useWorkflowsStore.getState().byHost[workflowsKey(hostId)]?.entries ?? [],
+    skippedUpdates: readSkippedUpdates(hostId),
   }
 }
 

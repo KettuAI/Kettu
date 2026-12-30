@@ -280,7 +280,7 @@ export class Hosts {
   private nextDeviceLeaseReconcileId = 1
   private remoteGeneration = 0
   /** The agent host's log level since detailed records last changed; a restart takes it again. */
-  private logLevel: { level: 'debug' | 'info'; verbose: boolean } | null = null
+  private logLevel: { level: 'debug' | 'info'; verbose: boolean; perf?: boolean } | null = null
   /** 最近一次从 agent-host 同步的已启用插件权限与标题，remote-host 重启后自动重放。 */
   private pluginPermissions: Record<string, string[]> = {}
   private pluginTitles: Record<string, string> = {}
@@ -1288,10 +1288,15 @@ export class Hosts {
     return answer.events.slice(0, MAX_ACTIVITY)
   }
 
-  /** The agent host's log level and detailed records, which a restart keeps. */
-  setLogLevel(level: 'debug' | 'info', verbose: boolean): void {
-    this.logLevel = { level, verbose }
-    this.agent.post({ type: 'host:log-level', level, verbose })
+  /** The agent host's log level, detailed records, and perf sampling, kept across restarts. */
+  setLogLevel(level: 'debug' | 'info', verbose: boolean, perf?: boolean): void {
+    this.logLevel = { level, verbose, ...(perf !== undefined ? { perf } : {}) }
+    this.agent.post({
+      type: 'host:log-level',
+      level,
+      verbose,
+      ...(perf !== undefined ? { perf } : {}),
+    })
   }
 
   /** Whether the agent host runs, to build a report with its sessions and agents. */

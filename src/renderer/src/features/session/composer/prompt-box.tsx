@@ -193,6 +193,7 @@ import {
   keepsCompletedSlash,
   orderSlashMatches,
   slashAt,
+  slashMatchName,
   SlashPopoverTracker,
   type CompletedSlash,
 } from './slash'
@@ -1587,7 +1588,7 @@ export const PromptBox = memo(function PromptBox({
     else if (slash) {
       const current = editor.current?.text() ?? source.text
       const next = applySlashChoice(current, slash, item, commands)
-      setCompletedSlash({ start: next.start, name: item.name })
+      setCompletedSlash({ start: next.start, name: next.name })
       setSlashDismissed(next.start)
       slashTracker.reset(draft, next.text, next.caret)
       update(next.text, next.caret)
@@ -2795,6 +2796,7 @@ export const PromptBox = memo(function PromptBox({
                           <SlashItem
                             id={optionId(index)}
                             command={item}
+                            displayName={slash ? slashMatchName(item, slash.query) : item.name}
                             agentId={agentId}
                             hostId={hostId}
                             highlighted={index === active}

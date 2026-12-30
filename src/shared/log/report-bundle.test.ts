@@ -658,4 +658,46 @@ describe('writeReport permissions', () => {
       expect((await stat(built.file)).mode & 0o777).toBe(0o600)
     },
   )
+
+  it('includes in-range perf logs and generates perf-summary.json in report bundles', async () => {
+    const base = await parts([])
+    const perfFile = path.join(base.logDir!, 'perf-agent-host.log')
+    const oldTs = new Date(NOW - 3 * 3_600_000).toISOString()
+    const inTs = new Date(NOW - 5 * 60_000).toISOString()
+    const lines = [
+      JSON.stringify({
+        time: oldTs,
+        mono: 100,
+        process: 'agent-host',
+        cat: 'rpc.slow',
+        method: 'stale.op',
+        ms: 999,
+      }),
+      JSON.stringify({
+        time: inTs,
+        mono: 200,
+        process: 'agent-host',
+        cat: 'rpc.slow',
+        method: 'sessions.open',
+        client: 'window',
+        ms: 620,
+      }),
+    ].join('\n')
+    await writeFile(perfFile, `${lines}\n`)
+    await utimes(perfFile, new Date(NOW), new Date(NOW))
+
+    const files = await buildReportFiles(base)
+    const rawPerf = files.get('logs/perf-agent-host.log') as string
+    expect(rawPerf).toContain('sessions.open')
+    expect(rawPerf).not.toContain('stale.op')
+
+    const summaryRaw = files.get('perf-summary.json') as string
+    expect(summaryRaw).toBeDefined()
+    const summary = JSON.parse(summaryRaw) as {
+      recordCount: number
+      hotPaths: { rpc: { key: string; maxMs: number }[] }
+    }
+    expect(summary.recordCount).toBe(1)
+    expect(summary.hotPaths.rpc[0]).toMatchObject({ key: 'sessions.open', maxMs: 620 })
+  })
 })

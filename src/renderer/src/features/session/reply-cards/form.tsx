@@ -74,7 +74,7 @@ export function Form({ card }: { card: ReplyCard }) {
               onChange={(value) => set(field.key, value)}
             />
           ))}
-          {!card.done && <WaitRows count={Math.max(0, 3 - fields.length)} height={32} />}
+          {!card.done && <WaitRows count={Math.max(0, 3 - fields.length)} height={28} />}
         </div>
         {outputs.length > 0 && <Outputs outputs={outputs} changed={changed} />}
       </div>

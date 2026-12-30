@@ -332,14 +332,13 @@ export function itemAtTop(
   content: HTMLElement,
   options: ItemAtTopOptions = {},
 ): { item: string; offset: number } | null {
+  const scrollableEnd =
+    viewport.getAttribute('data-scrollable')?.split(' ').includes('end') ?? false
+  if (!scrollableEnd && !options.detached) return null
   const edgeThreshold = options.edgeThreshold ?? STICK_TO_BOTTOM_THRESHOLD
   const distance = distanceFromEnd(viewport, content)
   if (distance !== null && distance <= edgeThreshold) return null
-  const scrollableEnd =
-    viewport.getAttribute('data-scrollable')?.split(' ').includes('end') ?? false
-  if (!scrollableEnd && !(options.detached && distance !== null && distance > edgeThreshold)) {
-    return null
-  }
+  if (!scrollableEnd && distance === null) return null
   const box = viewport.getBoundingClientRect()
   const hit = hitTopItem(content, box)
   if (hit && hit.dataset.messageId) {
@@ -575,10 +574,15 @@ export function attachScaleHold({
 
   const read = (): void => {
     readTimer = null
-    if (viewport.clientHeight <= 0 || paused?.() || scaleNow() !== scale) return
+    if (paused?.() || scaleNow() !== scale) return
+    if (following?.()) {
+      spot = 'end'
+      return
+    }
+    if (viewport.clientHeight <= 0) return
     const distance = distanceFromEnd(viewport, content)
     const atEnd = distance !== null && distance <= STICK_TO_BOTTOM_THRESHOLD
-    spot = following?.() || atEnd ? 'end' : topSpot(viewport, content)
+    spot = atEnd ? 'end' : topSpot(viewport, content)
   }
   const readSoon = (): void => {
     readTimer ??= setTimeout(read, SPOT_READ_MS)

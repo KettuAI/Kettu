@@ -131,7 +131,6 @@ import { claudeRequestError, isProviderKeyError } from './request-errors'
 import { replayHistory } from './replay'
 import { lastRunningTotal } from './running-total'
 import { isOutsideStepAllowedPaths } from '../routines/scope'
-import { readSettings } from '../settings-file'
 import { applyEntrypoint, usesCustomClaudeEndpoint } from './entrypoint'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
 import { applyHiddenUserSettings } from './hidden-settings'
@@ -153,7 +152,7 @@ import {
   mapAuthStatus,
   mapContextUsage,
   mapUsageLimits,
-  mergeClaudeSettings,
+  readClaudeSettingsDir,
 } from './reports'
 import {
   chainForkedUuids,
@@ -1217,7 +1216,12 @@ export class ClaudeConnection implements AgentConnection {
 
   async logout(): Promise<void> {
     const cli = await this.runnableCli()
-    const child = this.context.spawn({ command: cli, args: ['auth', 'logout'], env: this.env })
+    const child = this.context.spawn({
+      command: cli,
+      args: ['auth', 'logout'],
+      env: this.env,
+      signal: AbortSignal.timeout(AUTH_STATUS_MS),
+    })
     let stderr = ''
     child.stderr?.on('data', (chunk: Buffer) => (stderr += chunk.toString()))
     child.stdout?.resume()
@@ -4654,10 +4658,10 @@ export class ClaudeConnection implements AgentConnection {
   // Reports.
 
   /** The plan limits, and the account with them, which Settings reads together. */
-  async readLimits(): Promise<PlanLimit[]> {
+  async readLimits(options?: { fresh?: boolean }): Promise<PlanLimit[]> {
     // Reported again even when unchanged, since the reader may have forgotten it.
     this.account = null
-    const open = this.limitsSessions.pick(this.sessions.values())
+    const open = options?.fresh ? undefined : this.limitsSessions.pick(this.sessions.values())
     let temporary: Session | null = null
     if (!open) {
       try {
@@ -4693,19 +4697,9 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
-  /** 读取并合并用户级 settings.json 与 settings.local.json，与 Claude Code 的生效优先级一致。 */
-  private async readUserSettings(): Promise<Record<string, unknown>> {
-    const folder = this.configFolder()
-    const [base, local] = await Promise.all([
-      readSettings(path.join(folder, 'settings.json')).catch(() => ({})),
-      readSettings(path.join(folder, 'settings.local.json')).catch(() => ({})),
-    ])
-    return mergeClaudeSettings(base, local)
-  }
-
   /** The account a query runs under; Claude Code's own status tells when it is signed out. */
   private async readAccount(query: Query): Promise<AgentAccount | null> {
-    const settings = await this.readUserSettings()
+    const settings = await readClaudeSettingsDir(this.configFolder())
     const configured = configuredClaudeAccount(this.env, settings, process.platform)
     if (configured) {
       this.report(configured)
@@ -4726,7 +4720,7 @@ export class ClaudeConnection implements AgentConnection {
     preloadedSettings?: Record<string, unknown>,
   ): Promise<AgentAccount | null> {
     const env = this.env
-    const settings = preloadedSettings ?? (await this.readUserSettings())
+    const settings = preloadedSettings ?? (await readClaudeSettingsDir(this.configFolder()))
     const configured = configuredClaudeAccount(env, settings, process.platform)
     if (configured) return configured
     if (!this.cli) return null

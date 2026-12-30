@@ -1246,6 +1246,13 @@ export interface SlashCommand {
    * together with others at the start of one message. Any other command stands alone.
    */
   stackable?: boolean
+  /** Alternate invocation names that share this menu row and highlight like `name`. */
+  aliases?: readonly string[]
+  /**
+   * Set when the command is known to be built into the agent itself rather than defined by the
+   * user, project, or a plugin. Omitted when unknown so user-defined commands win on ambiguity.
+   */
+  agentBuiltin?: boolean
   /** Set on Kettu's own commands; an agent's carry none. */
   source?: CommandSource
 }
@@ -1428,7 +1435,7 @@ export type ThreadEntry =
       dismissed?: boolean
       /** The user restarted the session here: a small line, its description how the tools differ. */
       restarted?: true
-      /** Background work ended here and set off the round below: a small line that opens it. */
+      /** Legacy persisted marker from a background-resumed round: hidden from display, kept for round boundaries. */
       backgroundEnded?: true
       /** The session's model provider changed here, null for the agent's own sign-in: a small line. */
       runsOn?: { providerId: string | null }
@@ -1455,6 +1462,12 @@ export type ThreadEntry =
       after?: string | null // the agent's entry before it, to put it back after a replay
       used?: number // the context in tokens as the turn ended, which an edit after it goes back to
       usage?: TurnUsage // per-model token and cost breakdown for this turn
+      /** Model id that answered this turn, when known. */
+      model?: string
+      /** Third-party provider id that answered this turn, when applicable. */
+      providerId?: string
+      /** Agent id that answered this turn, when recorded. */
+      agentId?: AgentId
     }
   | TakeoverEntry // Kettu's own record of another agent taking the session over
   | GitEntry // Kettu's own observation of the repository, see the git design
@@ -2943,9 +2956,9 @@ export type ToolKind =
 
 /**
  * Why a question ended before the user answered: the user stopped it, the agent or Kettu stopped or
- * restarted, or a new message took its place.
+ * restarted, a new message took its place, or interactive cards were unavailable in this turn.
  */
-export type QuestionEnd = 'cancelled' | 'interrupted' | 'replaced'
+export type QuestionEnd = 'cancelled' | 'interrupted' | 'replaced' | 'unavailable'
 
 export interface ToolEntry {
   kind: 'tool'
@@ -4538,7 +4551,10 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.durationMs === 'number' &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
         (value.used === undefined || typeof value.used === 'number') &&
-        (value.usage === undefined || isTurnUsage(value.usage))
+        (value.usage === undefined || isTurnUsage(value.usage)) &&
+        (value.model === undefined || typeof value.model === 'string') &&
+        (value.providerId === undefined || typeof value.providerId === 'string') &&
+        (value.agentId === undefined || isAgentId(value.agentId))
       )
     case 'takeover':
       return (

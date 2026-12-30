@@ -3605,6 +3605,7 @@ describe('Antigravity ask_question in Bot chats and unattended turns (#7704)', (
 
   async function createAgyBotHarness(options?: {
     servingHandoff?: (sessionId: string) => boolean
+    channelChat?: (sessionId: string) => boolean
     onPromptTurn?: (
       ctx: { client: AgentContext; sessionId: string; promptIndex: number },
       ask: (callId?: string) => Promise<{ response?: CreateElicitationResponse; error?: unknown }>,
@@ -3818,6 +3819,8 @@ describe('Antigravity ask_question in Bot chats and unattended turns (#7704)', (
       settings: () => settings as never,
       botMainServingHandoff: (sid) =>
         options?.servingHandoff?.(sid) ?? botManagerRef?.isMainServingHandoff(sid) ?? false,
+      botMainChannelChat: (sid) =>
+        options?.channelChat?.(sid) ?? botManagerRef?.isChannelChatSession(sid) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         workSnapshots.push(snapshot)
       },
@@ -4062,11 +4065,13 @@ describe('Antigravity ask_question in Bot chats and unattended turns (#7704)', (
     }
   })
 
-  it('rejects ask_question with invalidParams fallback on unattended Bot turns while keeping owner channel turns, external tool gates, and bot_work questions interactive', async () => {
+  it('declines ask_question cleanly on unattended Bot turns while allowing owner-direct work report wakeups, owner channel turns, external tool gates, and bot_work questions (#7704, #11249)', async () => {
     let handoffActive = false
     let askToolGate = false
+    const channelDmIds = new Set<string>()
     const { sessions, botManager, elicitationResults, workSnapshots } = await createAgyBotHarness({
       servingHandoff: () => handoffActive,
+      channelChat: (sid) => channelDmIds.has(sid),
       onPromptTurn: async ({ client, sessionId, promptIndex }, runAsk) => {
         await runAsk(`ask-${promptIndex}`)
         if (askToolGate) {
@@ -4098,10 +4103,11 @@ describe('Antigravity ask_question in Bot chats and unattended turns (#7704)', (
         title: bot.name,
       })
 
-      // 1. Unattended Bot wakeup/report turn (`kettu: true`, `from`) rejects ask_question immediately.
+      // 1. Non-report Bot wakeup (`kettu: true`, `from` without `ended`, e.g. work-permission wake)
+      //    declines ask_question immediately with `questionEnd: 'unavailable'` and no RPC error.
       await sessions.queue(
         mainId,
-        [{ type: 'text', text: 'Work session finished report' }],
+        [{ type: 'text', text: 'Work session needs approval' }],
         undefined,
         undefined,
         undefined,
@@ -4114,36 +4120,147 @@ describe('Antigravity ask_question in Bot chats and unattended turns (#7704)', (
         expect(elicitationResults).toHaveLength(1)
         expect(sessions.summary(mainId).status).toBe('ready')
       })
-      expect(elicitationResults[0]!.error).toMatchObject({
-        code: -32602,
-        message: expect.stringContaining('unattended Bot turns'),
-      })
+      expect(elicitationResults[0]!.error).toBeUndefined()
+      expect(elicitationResults[0]!.response).toEqual({ action: 'decline' })
       expect(sessions.summary(mainId).permissionCount).toBe(0)
       const mainSnapAfterWakeup = await sessions.snapshot(mainId)
       expect(
         mainSnapAfterWakeup.entries.find(
-          (e) => e.kind === 'tool' && e.permissionResult === 'withdrawn',
+          (e) =>
+            e.kind === 'tool' &&
+            e.permissionResult === 'withdrawn' &&
+            e.questionEnd === 'unavailable',
         ),
       ).toBeDefined()
 
-      // 2. Cross-Bot / @handle hand-off turn rejects ask_question immediately.
+      // 1b. Owner-direct bot_main woken by a work completion report (`from.ended`) ALLOWS the
+      //     interactive ask_question card (#11249).
+      await sessions.queue(
+        mainId,
+        [{ type: 'text', text: '[Bot work report — 1 item finished]' }],
+        undefined,
+        undefined,
+        undefined,
+        {
+          kettu: true,
+          from: {
+            sessionId: 'work-1',
+            title: 'Release v1.4.2',
+            ended: { agent: 'Google Antigravity', stopReason: 'end_turn', completedAt: Date.now() },
+          },
+        },
+      )
+      await vi.waitFor(() => {
+        expect(sessions.summary(mainId).status).toBe('awaiting_permission')
+      })
+      expect(sessions.isChatDirectlyWaiting(mainId)).toBe(true)
+      const reportSnap = await sessions.snapshot(mainId)
+      const reportAsk = reportSnap.entries.find(
+        (entry): entry is ToolEntry =>
+          entry.kind === 'tool' && Boolean(entry.permission?.questions),
+      )
+      expect(reportAsk).toBeDefined()
+      await sessions.respond(mainId, reportAsk!.permission!.requestId, {
+        answers: [{ question: 0, choices: [0] }],
+      })
+      await vi.waitFor(() => {
+        expect(elicitationResults).toHaveLength(2)
+        expect(sessions.summary(mainId).status).toBe('ready')
+      })
+      expect(elicitationResults[1]!.response).toEqual({
+        action: 'accept',
+        content: { q1: '1' },
+      })
+
+      // 1c. Redirected outside work report (`from.outside: true`) into mainId STILL declines.
+      await sessions.queue(
+        mainId,
+        [{ type: 'text', text: '[Bot work report — outside work]' }],
+        undefined,
+        undefined,
+        undefined,
+        {
+          kettu: true,
+          from: {
+            sessionId: 'work-outside',
+            title: 'Group task',
+            outside: true,
+            ended: { agent: 'Google Antigravity', stopReason: 'end_turn', completedAt: Date.now() },
+          },
+        },
+      )
+      await vi.waitFor(() => {
+        expect(elicitationResults).toHaveLength(3)
+        expect(sessions.summary(mainId).status).toBe('ready')
+      })
+      expect(elicitationResults[2]!.error).toBeUndefined()
+      expect(elicitationResults[2]!.response).toEqual({ action: 'decline' })
+
+      // 2. Cross-Bot / @handle hand-off turn (even on a completion report summary) declines.
       handoffActive = true
       try {
-        await sessions.queue(mainId, [{ type: 'text', text: '@dev handle this handoff' }])
+        await sessions.queue(
+          mainId,
+          [{ type: 'text', text: '[Bot work report — handoff summary]' }],
+          undefined,
+          undefined,
+          undefined,
+          {
+            kettu: true,
+            from: {
+              sessionId: 'work-handoff',
+              title: 'Handoff work',
+              ended: {
+                agent: 'Google Antigravity',
+                stopReason: 'end_turn',
+                completedAt: Date.now(),
+              },
+            },
+          },
+        )
         await vi.waitFor(() => {
-          expect(elicitationResults).toHaveLength(2)
+          expect(elicitationResults).toHaveLength(4)
           expect(sessions.summary(mainId).status).toBe('ready')
         })
       } finally {
         handoffActive = false
       }
-      expect(elicitationResults[1]!.error).toMatchObject({
-        code: -32602,
-        message: expect.stringContaining('hand-off'),
-      })
+      expect(elicitationResults[3]!.error).toBeUndefined()
+      expect(elicitationResults[3]!.response).toEqual({ action: 'decline' })
       expect(sessions.summary(mainId).permissionCount).toBe(0)
 
-      // 3. External channel chat: inbound channel turn rejects ask_question with -32602,
+      // 2b. External channel owner DM (`chat.kind === 'channel'`, direct DM without `outside: true`)
+      //     woken by a work completion report STILL declines because replies return to the channel.
+      const { sessionId: channelDmId } = await sessions.createBotMainSession({
+        bot,
+        workspaceDir,
+        workspaceScoped: true,
+        title: 'Telegram DM',
+      })
+      channelDmIds.add(channelDmId)
+      await sessions.queue(
+        channelDmId,
+        [{ type: 'text', text: '[Bot work report — 1 item finished]' }],
+        undefined,
+        undefined,
+        undefined,
+        {
+          kettu: true,
+          from: {
+            sessionId: 'work-dm',
+            title: 'DM task',
+            ended: { agent: 'Google Antigravity', stopReason: 'end_turn', completedAt: Date.now() },
+          },
+        },
+      )
+      await vi.waitFor(() => {
+        expect(elicitationResults).toHaveLength(5)
+        expect(sessions.summary(channelDmId).status).toBe('ready')
+      })
+      expect(elicitationResults[4]!.error).toBeUndefined()
+      expect(elicitationResults[4]!.response).toEqual({ action: 'decline' })
+
+      // 3. External channel chat: inbound channel turn declines ask_question cleanly,
       //    while a regular tool permission gate in the same turn STILL waits for owner approval.
       const { sessionId: channelId } = await sessions.createBotMainSession({
         bot,
@@ -4169,13 +4286,11 @@ describe('Antigravity ask_question in Bot chats and unattended turns (#7704)', (
         },
       )
       await vi.waitFor(() => {
-        expect(elicitationResults).toHaveLength(3)
+        expect(elicitationResults).toHaveLength(6)
         expect(sessions.summary(channelId).status).toBe('awaiting_permission')
       })
-      expect(elicitationResults[2]!.error).toMatchObject({
-        code: -32602,
-        message: expect.stringContaining('external channel'),
-      })
+      expect(elicitationResults[5]!.error).toBeUndefined()
+      expect(elicitationResults[5]!.response).toEqual({ action: 'decline' })
       // Regular tool permission gate still paused cleanly for owner decision.
       const channelSnap = await sessions.snapshot(channelId)
       const permTool = channelSnap.entries.find(
@@ -4207,12 +4322,12 @@ describe('Antigravity ask_question in Bot chats and unattended turns (#7704)', (
       await vi.waitFor(() => {
         expect(sessions.summary(channelId).status).toBe('ready')
       })
-      expect(elicitationResults[3]!.response).toEqual({
+      expect(elicitationResults[6]!.response).toEqual({
         action: 'accept',
         content: { q1: '1' },
       })
 
-      // 5. Unattended Bot-owned routine run rejects ask_question on its automated run, then allows interactive follow-up.
+      // 5. Unattended Bot-owned routine run declines ask_question on its automated run, then allows interactive follow-up.
       const routineSummary = await sessions.createRun({
         agentId: 'antigravity',
         projectPath: projectDir,
@@ -4236,13 +4351,11 @@ describe('Antigravity ask_question in Bot chats and unattended turns (#7704)', (
         },
       })
       await vi.waitFor(() => {
-        expect(elicitationResults).toHaveLength(5)
+        expect(elicitationResults).toHaveLength(8)
         expect(sessions.summary(routineSummary.id).status).toBe('ready')
       })
-      expect(elicitationResults[4]!.error).toMatchObject({
-        code: -32602,
-        message: expect.stringContaining('Bot routine'),
-      })
+      expect(elicitationResults[7]!.error).toBeUndefined()
+      expect(elicitationResults[7]!.response).toEqual({ action: 'decline' })
 
       await sessions.queue(routineSummary.id, [
         { type: 'text', text: 'Interactive follow-up on routine' },
@@ -4262,7 +4375,7 @@ describe('Antigravity ask_question in Bot chats and unattended turns (#7704)', (
       await vi.waitFor(() => {
         expect(sessions.summary(routineSummary.id).status).toBe('ready')
       })
-      expect(elicitationResults[5]!.response).toEqual({
+      expect(elicitationResults[8]!.response).toEqual({
         action: 'accept',
         content: { q1: '2' },
       })
@@ -4297,7 +4410,7 @@ describe('Antigravity ask_question in Bot chats and unattended turns (#7704)', (
       await vi.waitFor(() => {
         expect(sessions.summary(userRoutineSummary.id).status).toBe('ready')
       })
-      expect(elicitationResults[6]!.response).toEqual({
+      expect(elicitationResults[9]!.response).toEqual({
         action: 'accept',
         content: { q1: '1' },
       })
@@ -4334,7 +4447,7 @@ describe('Antigravity ask_question in Bot chats and unattended turns (#7704)', (
       await vi.waitFor(() => {
         expect(sessions.summary(workId).status).toBe('ready')
       })
-      expect(elicitationResults[7]!.response).toEqual({
+      expect(elicitationResults[10]!.response).toEqual({
         action: 'accept',
         content: { q1: '1' },
       })
@@ -4378,6 +4491,143 @@ describe('Antigravity ask_question in Bot chats and unattended turns (#7704)', (
       await vi.waitFor(() => {
         expect(sessions.summary(mainId).status).toBe('ready')
       })
+    } finally {
+      await botManager.dispose()
+    }
+  })
+
+  it('distinguishes personal Bot main/sibling chats from bound channel DM and group chats via isChannelChatSession (#11249)', async () => {
+    const { sessions, botManager, elicitationResults } = await createAgyBotHarness()
+    try {
+      const bot = await botManager.create({
+        name: 'Channel Check Fox',
+        handle: 'chancheck',
+        agentId: 'antigravity',
+        grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+      })
+      const { sessionId: mainId } = await botManager.sendMain({
+        botId: bot.id,
+        text: 'Open main chat',
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(mainId).status).toBe('awaiting_permission')
+      })
+      await sessions.cancel(mainId)
+      await vi.waitFor(() => {
+        expect(sessions.summary(mainId).status).toBe('ready')
+      })
+
+      const { chatId: siblingChatId } = await botManager.newChat(bot.id)
+      const { sessionId: siblingId } = await botManager.sendChat({
+        botId: bot.id,
+        chatId: siblingChatId,
+        text: 'Open sibling chat',
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(siblingId).status).toBe('awaiting_permission')
+      })
+      await sessions.cancel(siblingId)
+      await vi.waitFor(() => {
+        expect(sessions.summary(siblingId).status).toBe('ready')
+      })
+
+      const { sessionId: dmSessionId } = await sessions.createBotMainSession({
+        bot,
+        workspaceDir,
+        workspaceScoped: true,
+        title: 'Telegram DM',
+      })
+      const { sessionId: groupSessionId } = await sessions.createBotMainSession({
+        bot,
+        workspaceDir,
+        workspaceScoped: true,
+        title: 'Telegram Group',
+        outside: true,
+      })
+      const botsMap = (botManager as unknown as { bots: Map<string, Bot> }).bots
+      const current = botsMap.get(bot.id)!
+      const now = Date.now()
+      botsMap.set(bot.id, {
+        ...current,
+        chats: [
+          ...(current.chats ?? []),
+          {
+            id: 'chat-dm',
+            kind: 'channel',
+            sessionId: dmSessionId,
+            title: 'Telegram DM',
+            archived: false,
+            createdAt: now,
+            updatedAt: now,
+            channel: {
+              channelKey: 'plugin:telegram:bot1',
+              chatId: 'dm-1',
+              direct: true,
+            },
+          },
+          {
+            id: 'chat-group',
+            kind: 'channel',
+            sessionId: groupSessionId,
+            title: 'Telegram Group',
+            archived: false,
+            createdAt: now,
+            updatedAt: now,
+            channel: {
+              channelKey: 'plugin:telegram:bot1',
+              chatId: 'group-1',
+              chatTitle: 'Telegram Group',
+            },
+          },
+        ],
+      })
+
+      expect(botManager.isChannelChatSession(mainId)).toBe(false)
+      expect(botManager.isChannelChatSession(siblingId)).toBe(false)
+      expect(botManager.isChannelChatSession(dmSessionId)).toBe(true)
+      expect(botManager.isChannelChatSession(groupSessionId)).toBe(true)
+
+      const reportFrom = {
+        sessionId: 'work-sibling',
+        title: 'Release prep',
+        ended: { agent: 'Google Antigravity', stopReason: 'end_turn' as const, completedAt: now },
+      }
+
+      // Sibling personal chat woken by work report allows ask_question card.
+      await sessions.deliverBotReport(siblingId, '[Bot work report — 1 item finished]', reportFrom)
+      await vi.waitFor(() => {
+        expect(sessions.summary(siblingId).status).toBe('awaiting_permission')
+      })
+      const sibSnap = await sessions.snapshot(siblingId)
+      const sibAsk = sibSnap.entries.find(
+        (entry): entry is ToolEntry =>
+          entry.kind === 'tool' && Boolean(entry.permission?.questions),
+      )
+      expect(sibAsk).toBeDefined()
+      await sessions.respond(siblingId, sibAsk!.permission!.requestId, {
+        answers: [{ question: 0, choices: [0] }],
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(siblingId).status).toBe('ready')
+      })
+      expect(elicitationResults.at(-1)?.response).toEqual({
+        action: 'accept',
+        content: { q1: '1' },
+      })
+
+      // Bound channel direct DM (no `outside` flag) woken by work report declines ask_question cleanly.
+      const beforeDm = elicitationResults.length
+      await sessions.deliverBotReport(
+        dmSessionId,
+        '[Bot work report — 1 item finished]',
+        reportFrom,
+      )
+      await vi.waitFor(() => {
+        expect(elicitationResults.length).toBeGreaterThan(beforeDm)
+        expect(sessions.summary(dmSessionId).status).toBe('ready')
+      })
+      expect(elicitationResults.at(-1)?.error).toBeUndefined()
+      expect(elicitationResults.at(-1)?.response).toEqual({ action: 'decline' })
     } finally {
       await botManager.dispose()
     }

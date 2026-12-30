@@ -3,7 +3,7 @@ import { STOP_TIMEOUT_MS } from '@shared/host-stop'
 import type { HostResetEvent, HostSilentEvent } from '@shared/ipc'
 import { INSPECT_ENV, isInspectorMessage } from '@shared/log/debug-inspector'
 import { forwardOutputLines } from '@shared/log/forward-output'
-import { logEnvironment } from '@shared/log/process-log'
+import { logEnvironment, writePerfRecord } from '@shared/log/process-log'
 import { flowAnswer } from '@shared/paced-port'
 import { createLogger, type Logger } from './log'
 import { onPageGone } from './page-cleanup'
@@ -468,6 +468,12 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     } else {
       this.record('silent')
       this.log.warn(`It has not answered for ${Math.round(this.quietMs / 1000)} s`)
+      writePerfRecord(
+        'main',
+        'host.silent',
+        { host: this.config.label, quietMs: Math.round(this.quietMs) },
+        { urgent: true },
+      )
     }
     this.silentSince = since
     for (const webContents of this.clients) this.sendSilent(webContents)

@@ -3,7 +3,7 @@
 import { PencilEdit02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { formatContextWindowCompact, formatModelPriceAmount } from '@shared/provider-model-display'
-import type { ModelPrice, ProviderModel } from '@shared/providers'
+import { isModelMissingUpstream, type ModelPrice, type ProviderModel } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { SetButton } from '../controls'
@@ -64,7 +64,9 @@ export function ModelCardBody({ model, onEdit }: { model: ProviderModel; onEdit?
       <div className="kmp-mcard__h">
         <b>{name}</b>
         {model.isNew && <span className="kmp-new">{t('providers.models.new')}</span>}
-        {model.missingUpstream && <span className="kmp-gone">{t('providers.models.gone')}</span>}
+        {isModelMissingUpstream(model) && (
+          <span className="kmp-gone">{t('providers.models.gone')}</span>
+        )}
         {onEdit && (
           <SetButton
             variant="ghost"

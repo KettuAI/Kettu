@@ -35,7 +35,7 @@ import {
 } from '@renderer/stores/bots'
 import { awayHosts, sidebarHosts } from '@renderer/stores/hosts'
 import { useSessionsStore, visibleOrder } from '@renderer/stores/sessions'
-import { toggleSide } from '@renderer/features/side-window/side-actions'
+import { openNewSide, toggleAllFloats } from '@renderer/features/side-window/side-actions'
 import { hasSideChats, useSidesStore } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -542,11 +542,22 @@ export function useKeyboardShortcuts(): void {
         return run(event, () => emitAppEvent({ kind: 'focus-composer' }))
       }
 
-      // 12. 可自定义：侧聊小窗开关。
-      if (matchCustom('sideChat') && view.main.kind === 'session' && !view.settings.open) {
-        const { sessionId } = view.main
-        if (hasSideChats(useSessionsStore.getState().byId[sessionId])) {
-          return run(event, () => toggleSide(sessionId))
+      // 12. 可自定义：侧聊浮窗开关（Mod+J）与新开侧聊（Alt+J）。
+      if (!view.settings.open && (matchCustom('sideChat') || matchCustom('newSideChat'))) {
+        const focused = focusedPane(view.layout).view
+        const sessionId =
+          sessionsShown(view.main) && focused.kind === 'session'
+            ? focused.sessionId
+            : view.main.kind === 'session'
+              ? view.main.sessionId
+              : null
+        if (sessionId && hasSideChats(useSessionsStore.getState().byId[sessionId])) {
+          if (event.repeat) {
+            event.preventDefault()
+            return
+          }
+          const isNew = matchCustom('newSideChat')
+          return run(event, () => (isNew ? openNewSide(sessionId) : toggleAllFloats(sessionId)))
         }
       }
 

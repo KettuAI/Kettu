@@ -263,12 +263,28 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return this.held.initialize(appVersion, signal)
   }
 
-  authenticate(methodId: string, client?: SignInClient): Promise<void> {
-    return this.held.authenticate(methodId, client)
+  async authenticate(methodId: string, client?: SignInClient): Promise<void> {
+    await this.held.authenticate(methodId, client)
+    this.recycleIdleOpen()
   }
 
-  logout(): Promise<void> {
-    return this.held.logout()
+  async logout(): Promise<void> {
+    await this.held.logout()
+    this.recycleIdleOpen()
+  }
+
+  /**
+   * Closes an idle trusted-folder connection after `authenticate` or `logout` on `held`, so the
+   * next trusted session starts fresh with updated credentials without disturbing `held`.
+   */
+  private recycleIdleOpen(): void {
+    const open = this.open
+    if (!open || open.isClosed) return
+    for (const active of this.on.values()) {
+      if (active === open) return
+    }
+    this.open = null
+    open.close()
   }
 
   /**
