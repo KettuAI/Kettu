@@ -215,16 +215,42 @@ describe('shouldHideCancelledTaskDelivery', () => {
     answer: { kind: 'started', taskId: 'task-1' },
   } as unknown as WorkflowSuggestion
 
-  it('hides a cancelled delivery when the same session already renders a started card for the task', () => {
+  it('hides a cancelled delivery only when it has no deliverables, no written workflow, and a matching start card', () => {
     expect(
       shouldHideCancelledTaskDelivery({
         status: 'cancelled',
         taskId: 'task-1',
+        deliverables: [],
+        written: null,
         sessionId: 'sess-origin',
         thread: threadWithStartCard,
         suggestionsById: { [cardId]: startedCard },
       }),
     ).toBe(true)
+
+    expect(
+      shouldHideCancelledTaskDelivery({
+        status: 'cancelled',
+        taskId: 'task-1',
+        deliverables: [{ kind: 'file', title: 'Report', detail: null, path: 'report.md' }],
+        written: null,
+        sessionId: 'sess-origin',
+        thread: threadWithStartCard,
+        suggestionsById: { [cardId]: startedCard },
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldHideCancelledTaskDelivery({
+        status: 'cancelled',
+        taskId: 'task-1',
+        deliverables: [],
+        written: { agentId: 'claude-code' },
+        sessionId: 'sess-origin',
+        thread: threadWithStartCard,
+        suggestionsById: { [cardId]: startedCard },
+      }),
+    ).toBe(false)
   })
 
   it('keeps a cancelled delivery visible when no matching start card is present in the session', () => {
