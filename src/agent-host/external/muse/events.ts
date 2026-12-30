@@ -38,6 +38,8 @@ const UPLOADED = /\n*\[Attached (?:image|file): [^\]\n]*\]\s*$/
 const WIDGET_LINE = /^[ \t]*\[\[hatch_widget:([^\]\r\n]+)\]\][ \t]*$/
 const QUOTE = /^(?: {0,3}>[ \t]?)+/
 const LIST_ITEM = /^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+/
+// Not trim(), which takes other spaces for blank too.
+const BLANK = /^[ \t]*$/
 const FENCE = /^[ \t]*(`{3,}|~{3,})(.*)$/
 
 const widthOf = (blank: string): number => blank.replaceAll('\t', '    ').length
@@ -54,9 +56,10 @@ function codeLines(): (line: string) => boolean {
     if (fence && (quote || !fence.quoted)) {
       const body = fence.quoted ? line.slice(quote.length) : line
       // A line further out than its list item ends the fence unclosed.
-      if (!body.trim() || indentOf(body) >= fence.within) {
+      if (BLANK.test(body) || indentOf(body) >= fence.within) {
         const [, mark = '', rest = ''] = FENCE.exec(body) ?? []
-        const closes = mark.startsWith(fence.mark) && !rest.trim() && indentOf(body) <= fence.most
+        const closes =
+          mark.startsWith(fence.mark) && BLANK.test(rest) && indentOf(body) <= fence.most
         if (closes) fence = null
         return true
       }
@@ -65,7 +68,7 @@ function codeLines(): (line: string) => boolean {
     if (quoted !== (quote !== '')) items = []
     quoted = quote !== ''
     let rest = line.slice(quote.length)
-    if (!rest.trim()) return false
+    if (BLANK.test(rest)) return false
     const indent = indentOf(rest)
     items = items.filter((width) => width <= indent)
     let column = 0

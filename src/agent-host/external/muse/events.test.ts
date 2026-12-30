@@ -354,6 +354,7 @@ describe('readEvents', () => {
       'a fence with a deeper one in it',
       ['See', ' ```text', '    ```', '[[hatch_widget:w]]', ' ```'],
     ],
+    ['a fence with another space after one', ['```', '```\u00a0', '[[hatch_widget:w]]', '```']],
     ['a fence with a quote in it', ['```', '> a', '[[hatch_widget:w]]', '```']],
     ['a fence that shows a shorter one', ['````', '```', '[[hatch_widget:w]]', '````']],
   ])('keeps a widget shown as code in %s, and draws the one after it', (_, code) => {
