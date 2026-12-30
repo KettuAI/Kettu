@@ -1592,6 +1592,9 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
   return {
     lastTurn: {
       reason: value.reason as LastTurn['reason'],
+      ...(value.reason === 'cancelled' && value.cancelledByUser === true
+        ? { cancelledByUser: true as const }
+        : {}),
       endedAt: value.endedAt,
       ...(typeof value.workedMs === 'number' &&
       Number.isFinite(value.workedMs) &&

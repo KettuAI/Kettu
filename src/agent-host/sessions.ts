@@ -671,6 +671,15 @@ import {
 } from './started-mode'
 import { gateFor, type AccessTier, type GateAction, type GateDecision } from './permission-gates'
 import {
+  buildFinishedLastTurn,
+  buildRemoteSessionInspect,
+  buildStepTurnEndedPayload,
+  notifyStepUserJoin,
+  readLatestOwnUserText,
+  stepTurnEndFlags,
+  userContentText,
+} from './sessions/step-user-text'
+import {
   cameThroughChannel,
   holdsOutsideText,
   joinedOrigin,
@@ -1752,7 +1761,7 @@ export class SessionManager {
       writeIndexNow: () => this.writeIndexNow(),
       touch: (sessionId) => this.touch(sessionId),
       syncIdleRelease: () => this.syncIdleRelease(),
-      cancel: (sessionId) => this.cancel(sessionId),
+      cancel: (sessionId) => this.cancel(sessionId, { byUser: false }),
       resumePrompt: (sessionId, text, portId) =>
         this.prompt(sessionId, [{ type: 'text', text }], portId),
       settleAutonomousTurn: (live) =>
@@ -9182,7 +9191,7 @@ export class SessionManager {
   private noteTurnOrigin(
     live: Live,
     prompts: readonly TurnPrompt[],
-    options?: { joins?: boolean },
+    options?: { joins?: boolean; content?: readonly UserContent[] },
   ): void {
     const { record } = live
     for (const { from } of prompts) if (from) this.keepOutsideScope(live, from)
@@ -9190,8 +9199,9 @@ export class SessionManager {
       .map((prompt) => originOfPrompt(record, prompt, (from) => this.isFromOutside(from)))
       .reduce(joinedOrigin)
     const joins = options?.joins === true
-    const own = keepTurnPrompts(record, prompts, added, { now: this.now(), joins })
-    if (own) this.deps.task?.current?.userJoined?.(live.id)
+    if (keepTurnPrompts(record, prompts, added, { now: this.now(), joins })) {
+      notifyStepUserJoin(live, options?.content, this.deps.task?.current)
+    }
     this.ownerTurns.note(live, prompts, joins)
   }
 
@@ -20576,7 +20586,7 @@ export class SessionManager {
       if (live.turn || live.agentTurn || this.blockingWaitingCount(live) > 0) {
         pending.unpause = !queuePaused
         try {
-          await this.cancel(sessionId)
+          await this.cancel(sessionId, { byUser: false })
         } catch (error) {
           this.dropRestart(live, pending)
           throw error
@@ -26299,7 +26309,7 @@ export class SessionManager {
     live.userTurn =
       kettu !== true && from === undefined && approval !== true && interSession === undefined
     live.channelTurn = channel !== undefined
-    this.noteTurnOrigin(live, [{ from, channel, approval, kettu, own: live.userTurn }])
+    this.noteTurnOrigin(live, [{ from, channel, approval, kettu, own: live.userTurn }], { content })
     if (
       live.userTurn &&
       live.record.origin === 'routine' &&
@@ -28728,7 +28738,7 @@ export class SessionManager {
       }
       live.userTurn = !item.approval && !item.kettu && !item.from
       live.channelTurn = item.channel !== undefined
-      this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }])
+      this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }], { content: item.content })
       if (live.userTurn) {
         if (live.record.origin === 'routine' && live.routineTurnEnded) {
           live.routineUserTakenOver = true
@@ -29372,7 +29382,7 @@ export class SessionManager {
           resetWaitSegment(live.turn, now, { ownerReportTurn: isOwnerWorkReportPrompt(item) })
           live.userTurn = !item.approval && !item.kettu && !item.from
           live.channelTurn = item.channel !== undefined
-          this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }])
+          this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }], { content: item.content })
           if (live.userTurn) {
             if (live.record.origin === 'routine' && live.routineTurnEnded) {
               live.routineUserTakenOver = true
@@ -29387,7 +29397,7 @@ export class SessionManager {
         } else if (live.turn && !live.turn.ended) {
           this.recordTurnReportEntry(live, live.turn, steered.id)
           const own = !item.approval && !item.kettu && !item.from
-          this.noteTurnOrigin(live, [{ ...item, own }], { joins: true })
+          this.noteTurnOrigin(live, [{ ...item, own }], { joins: true, content: item.content })
           applyMidTurnSteerAttendance(live, item, own)
           if (own) this.disarmSilentStall(live.turn)
         }
@@ -29478,7 +29488,7 @@ export class SessionManager {
   private async cancelToSendNext(live: Live): Promise<'interrupted'> {
     live.sendNext = true
     try {
-      await this.cancel(live.id)
+      await this.cancel(live.id, { byUser: false })
     } catch (error) {
       live.sendNext = false
       throw error
@@ -29738,6 +29748,7 @@ export class SessionManager {
       portId,
       ended: false,
       cancelRequested: false,
+      lastUserText: !byAgent && live.userTurn ? userContentText(content) : null,
       promptDispatched: byAgent,
       fallback: null,
       silentStall: null,
@@ -29809,7 +29820,10 @@ export class SessionManager {
     this.atLimit.clearTimer(live.id)
     this.tellStepLimit(live.record)
     if (live.record.origin === 'task') {
-      this.deps.task?.current?.turnStarted(live.id, { byUser: !byAgent && live.userTurn })
+      this.deps.task?.current?.turnStarted(live.id, {
+        byUser: !byAgent && live.userTurn,
+        text: turn.lastUserText ?? null,
+      })
     }
     // The touch below sends the count without the suggestions the user talked past.
     this.deps.cards?.turnStarted(live.id)
@@ -33028,11 +33042,7 @@ export class SessionManager {
     this.deps.diagnostics.turnEnded(live.record.agentId, [live.id, live.record.acpSessionId])
     this.reportTurn(live, turn, stopReason, failure)
     // A turn ended by an error has no stop reason; its failure sets the ending.
-    if (stopReason) {
-      const endedAt = this.now()
-      const workedMs = Math.max(0, endedAt - turn.startedAt)
-      live.record.lastTurn = { reason: stopReason, endedAt, workedMs }
-    }
+    if (stopReason) live.record.lastTurn = buildFinishedLastTurn(stopReason, turn, this.now())
     if (harnessOf(live.record.agentId) === 'codex' && live.record.origin !== 'subagent') {
       const compactionState = this.currentTurnCompactionState(live, turn)
       const turnModel = turn.codexModel ?? this.activeCodexModelOf(live)
@@ -33431,14 +33441,20 @@ export class SessionManager {
     this.touch(live.id)
     if (suppressTurnEndUnread) this.deps.events.seen(live.id)
     if (!autoCompactContinues) {
-      const cancelledStep = stopReason === 'cancelled' && !chosen && !chosenInterSession
+      const qLen = live.thread.session.queue.length
+      const stepEnd = stepTurnEndFlags(
+        stopReason,
+        chosen,
+        chosenInterSession,
+        qLen,
+        live.pendingInterSession.length,
+        turn.userCancelled,
+      )
       const routineTurn =
-        this.reportRun(live, {
-          stopReason,
-          error: null,
-          usage: turnTokens ?? null,
-          turn,
-        }) || this.reportStep(live, turn, cancelledStep)
+        this.reportRun(live, { stopReason, error: null, usage: turnTokens ?? null, turn }) ||
+        (stepEnd.skip
+          ? live.record.origin === 'task'
+          : this.reportStep(live, turn, stepEnd.cancelled, null, stepEnd.cancelledByUser))
       this.resolveAutoFixTurn(live.id, {
         ok: stopReason === 'end_turn',
         error: stopReason === 'end_turn' ? null : `Turn ended with ${stopReason}`,
@@ -33877,7 +33893,7 @@ export class SessionManager {
     const timeoutTimer = setTimeout(() => {
       live.closing = true
       this.resolveAutoFixTurn(live.id, { ok: false, error: 'AutoFix agent turn timed out' })
-      void this.cancel(live.id).catch(() => {})
+      void this.cancel(live.id, { byUser: false }).catch(() => {})
     }, timeoutMs)
     timeoutTimer.unref?.()
     this.autoFixTurnTimers.set(live.id, timeoutTimer)
@@ -33885,7 +33901,7 @@ export class SessionManager {
     const onAbort = (): void => {
       live.closing = true
       this.resolveAutoFixTurn(live.id, { ok: false, error: 'AutoFix run cancelled' })
-      void this.cancel(live.id).catch(() => {})
+      void this.cancel(live.id, { byUser: false }).catch(() => {})
     }
     params.signal?.addEventListener('abort', onAbort, { once: true })
 
@@ -33923,7 +33939,7 @@ export class SessionManager {
           : 'AutoFix session could not start turn'
         this.resolveAutoFixTurn(live.id, { ok: false, error: reason })
         if (active?.turn) {
-          void this.cancel(live.id).catch(() => {})
+          void this.cancel(live.id, { byUser: false }).catch(() => {})
         }
       }
 
@@ -33957,30 +33973,17 @@ export class SessionManager {
     turn?: Turn | null,
     cancelled = false,
     error?: string | null,
+    cancelledByUser = false,
   ): boolean {
     if (live.record.origin !== 'task') return false
-    const output = turn ? this.turnAnswer(live, turn) : null
-    const mcpDisconnected =
-      !cancelled &&
-      !error &&
-      !live.stepStructuredReport &&
-      this.mcpBridgeFallback.didSessionFallBack(live.id)
-    const effectiveError =
-      error ||
-      (mcpDisconnected
-        ? t('notice.mcp.workflowFallback.description', {
-            agent: this.deps.agents.name(live.record.agentId),
-          })
-        : null)
-    this.deps.task?.current?.turnEnded(live.id, {
-      byUser: live.userTurn,
-      ...(cancelled ? { cancelled: true } : {}),
-      ...(effectiveError ? { error: effectiveError } : {}),
-      ...(mcpDisconnected ? { mcpDisconnected: true } : {}),
+    const payload = buildStepTurnEndedPayload(live, turn, cancelled, error, cancelledByUser, {
+      didMcpFallback: (id) => this.mcpBridgeFallback.didSessionFallBack(id),
+      fallbackDescription: (id) =>
+        t('notice.mcp.workflowFallback.description', { agent: this.deps.agents.name(id) }),
       limit: stepLimit(live.record),
-      ...(output !== null ? { output } : {}),
-      ...(live.stepStructuredReport ? { structuredReport: true } : {}),
+      output: turn ? this.turnAnswer(live, turn) : null,
     })
+    this.deps.task?.current?.turnEnded(live.id, payload)
     return true
   }
 
@@ -34996,7 +34999,7 @@ export class SessionManager {
     const turn = live.turn
     if (turn && !turn.ended) {
       const ended = new Promise<void>((resolve) => turn.ends.push(resolve))
-      await this.cancel(live.id)
+      await this.cancel(live.id, { byUser: false })
       await ended
     }
     this.clearPermissions(live, 'cancelled')
@@ -35813,7 +35816,7 @@ export class SessionManager {
     }
   }
 
-  async cancel(sessionId: string): Promise<void> {
+  async cancel(sessionId: string, options?: { byUser?: boolean }): Promise<void> {
     const live = this.live.get(sessionId)
     // Nothing runs in a session that is not live.
     if (!live) return void this.recordOf(sessionId)
@@ -35859,6 +35862,7 @@ export class SessionManager {
       return
     }
     if (turn.cancelRequested) {
+      if (options?.byUser !== false) turn.userCancelled = true
       if (live.startSignal?.aborted && live.heldFirst) live.heldFirst = null
       if (this.blockingWaitingCount(live) > 0) {
         this.clearPermissions(live, 'cancelled', true)
@@ -35870,6 +35874,7 @@ export class SessionManager {
       return
     }
     turn.cancelRequested = true
+    if (options?.byUser !== false) turn.userCancelled = true
     this.idleReports.cancelWaitingReport(live.id)
     this.deps.turnStopped?.(live.id)
     const cancelTrace: TurnCancelTrace = {
@@ -40207,25 +40212,30 @@ export class SessionManager {
     const record = this.recordOf(sessionId)
     const live = this.live.get(sessionId)
     if (live?.prepared || isExternalAgent(record.agentId)) throw notFound(t('session.notFound'))
-    const [lastReply, mode, choices] = await Promise.all([
+    const readUser = () =>
+      readLatestOwnUserText(
+        live ? threadEntries(live.thread) : null,
+        record.userTurnAt != null,
+        () => this.readThread(record),
+      )
+    const [lastReply, mode, choices, lastUserText] = await Promise.all([
       this.lastReply(sessionId),
       this.toolMode(sessionId),
       this.toolChoices(sessionId),
+      readUser(),
     ])
-    const permission = this.toolPermission(sessionId)
-    const summary = this.summary(sessionId)
-    const runningWork = this.runningWork([sessionId])
-    return {
-      summary,
+    return buildRemoteSessionInspect({
+      summary: this.summary(sessionId),
       lastReply,
+      lastUserText,
       mode,
-      ...(permission ? { permission } : {}),
+      permission: this.toolPermission(sessionId),
       choices,
       held: this.firstHeld(sessionId),
       outside: this.turnOrigin(sessionId) === 'outside',
       remoteStartedBy: record.remoteStartedBy ?? null,
-      ...(runningWork.length > 0 ? { runningWork } : {}),
-    }
+      runningWork: this.runningWork([sessionId]),
+    })
   }
 
   /** Records the files a step with `allowedPaths` starts from, where its folder is in Git. */
@@ -42596,7 +42606,7 @@ export class SessionManager {
     }
     live.sendNextInterSession = true
     try {
-      await this.cancel(live.id)
+      await this.cancel(live.id, { byUser: false })
       return { delivered: 'interrupted' }
     } catch (error) {
       live.sendNextInterSession = false
@@ -43480,7 +43490,7 @@ export class SessionManager {
       const ended = new Promise<void>((resolve) => activeTurn.ends.push(resolve))
       let cancelFailed = false
       try {
-        await this.cancel(live.id)
+        await this.cancel(live.id, { byUser: false })
       } catch (error) {
         cancelFailed = true
         this.deps.diagnostics.log(

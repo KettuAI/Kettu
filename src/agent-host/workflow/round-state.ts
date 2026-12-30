@@ -24,7 +24,9 @@ export function samePick(a: StepPick | null, b: StepPick): boolean {
  */
 export function heldAtStart(round: RoundRecord): StuckReason | null {
   if (round.state === 'queued' || round.state === 'starting') return 'start_failed'
-  if (round.limited || round.question || round.awaitingUser || round.hostId) return null
+  if (round.limited || round.question || round.awaitingUser || round.heldByUser || round.hostId) {
+    return null
+  }
   // Both go on in the session the round has.
   if (round.state === 'picking') return 'no_pick'
   return round.state === 'working' ? 'no_report' : null

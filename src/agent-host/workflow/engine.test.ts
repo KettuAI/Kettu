@@ -1313,7 +1313,7 @@ describe('the task engine', () => {
     expect(h.created[1]).toMatchObject({ agentId: 'claude-code', role: 'reviewer' })
   })
 
-  it('never stops a step for a turn that answered the user', async () => {
+  it('holds a step as talking after turns that answered the user until retried', async () => {
     const h = await harness({ workflows: { parallel: PARALLEL } })
     const task = await h.start('parallel')
     const session = h.sessionOf(task.id, 'split')
@@ -1323,8 +1323,19 @@ describe('the task engine', () => {
     h.engine.turnEnded(session, { byUser: true })
     await h.settle()
     expect(h.sent).toHaveLength(before)
-    expect(h.engine.get(task.id).rounds[0]).toMatchObject({ state: 'working', stuck: null })
-    // The agent's own turn still owes the report.
+    const heldView = h.engine.get(task.id)
+    expect(heldView.running).toBe(false)
+    expect(heldView.needsYou).toBe(false)
+    expect(heldView.steps[0]).toMatchObject({ state: 'waiting', heldByUser: 'talking' })
+    expect(heldView.rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'talking',
+    })
+    // Once the user lets it keep going, the agent's own turn owes the report again.
+    await h.engine.retry(task.id, 'split', null)
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]!.heldByUser).toBeUndefined()
     h.engine.turnEnded(session, { byUser: false })
     await h.settle()
     expect(h.sent.at(-1)!.text).toContain('report_step')
@@ -1412,7 +1423,7 @@ steps:
     expect(second.engine.get(task.id).rounds[0]!.state).toBe('working')
   })
 
-  it('notifies from the task itself: once as it needs the user, and when it is cancelled', async () => {
+  it('notifies from the task itself when it needs the user, and stays quiet when cancelled', async () => {
     const h = await harness({ workflows: { ask: ASK_FIRST, parallel: PARALLEL } })
     const asked = await h.start('ask')
     // No step has a session yet; the task still notifies.
@@ -1430,8 +1441,11 @@ steps:
     expect(h.engine.get(task.id).needs).toEqual([expect.objectContaining({ kind: 'asking' })])
     expect(h.events.attention).toEqual([])
 
-    await h.engine.cancel(task.id)
-    expect(h.events.attention).toEqual(['Add an export button:ended'])
+    const cancelled = await h.engine.cancel(task.id)
+    expect(cancelled.status).toBe('cancelled')
+    expect(cancelled.unread).toBe(false)
+    expect(cancelled.needs).toEqual([])
+    expect(h.events.attention).toEqual([])
   })
 
   it('sends a review back only with a note or an open comment', async () => {
@@ -1789,7 +1803,7 @@ steps:
     })
   })
 
-  it('still wakes the step when a question is skipped after an unrelated user chat turn', async () => {
+  it('holds the step instead of reminding when a question is skipped after a user chat turn', async () => {
     const h = await harness({ workflows: { parallel: PARALLEL } })
     const task = await h.start('parallel')
     const session = h.sessionOf(task.id, 'split')
@@ -1798,17 +1812,23 @@ steps:
     h.engine.waiting(session, true)
     h.engine.turnEnded(session, { byUser: false })
     await h.settle()
-    // An unrelated user chat turn runs and ends while the async question card stays open.
-    h.engine.turnStarted(session, { byUser: true })
-    h.engine.turnEnded(session, { byUser: true })
+    // A user chat turn runs and ends while the async question card stays open.
+    h.engine.turnStarted(session, { byUser: true, text: 'Let us discuss first' })
+    h.engine.turnEnded(session, { byUser: true, userText: 'Let us discuss first' })
     await h.settle()
     expect(h.sent).toHaveLength(before)
 
-    // Skipping the question card afterwards still wakes the step.
+    // Skipping the question card afterwards holds the step for the user instead of reminding.
     h.engine.waiting(session, false)
     await h.settle()
-    expect(h.sent).toHaveLength(before + 1)
-    expect(h.sent.at(-1)!.text).toContain('report_step')
+    expect(h.sent).toHaveLength(before)
+    expect(h.engine.get(task.id).running).toBe(false)
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      asking: false,
+      stuck: null,
+      heldByUser: 'talking',
+    })
   })
 
   it('does not send a reminder when a question is cleared before the turn ends', async () => {
@@ -2157,7 +2177,7 @@ steps:
     )
   })
 
-  it('returns a user-resumed stuck round back to stuck if the user turn ends without reporting', async () => {
+  it('holds a user-resumed stuck round when the user turn ends normally, and sticks again on error', async () => {
     const h = await harness({ workflows: { parallel: PARALLEL } })
     const task = await h.start('parallel')
     const session = h.sessionOf(task.id, 'split')
@@ -2171,24 +2191,25 @@ steps:
     })
     const sentBefore = h.sent.length
 
-    // User asks a question in the stuck session; turn ends without reporting -> returns to stuck, no extra reminder.
-    h.engine.turnStarted(session, { byUser: true })
+    // User asks a question in the stuck session; turn ends without reporting -> held by user, not stuck.
+    h.engine.turnStarted(session, { byUser: true, text: 'Explain what happened' })
     await h.settle()
     expect(h.engine.get(task.id).rounds[0]).toMatchObject({ state: 'working', stuck: null })
 
-    h.engine.turnEnded(session, { byUser: true })
+    h.engine.turnEnded(session, { byUser: true, userText: 'Explain what happened' })
     await h.settle()
     expect(h.engine.get(task.id).rounds[0]).toMatchObject({
-      state: 'stuck',
-      stuck: { reason: 'no_report' },
+      state: 'working',
+      stuck: null,
+      heldByUser: 'talking',
     })
     expect(h.engine.working(session)).toBe(false)
     expect(h.sent).toHaveLength(sentBefore)
 
-    // If a non-blocking question stays open when the user turn ends, keep it open until skipped.
-    h.engine.turnStarted(session, { byUser: true })
+    // If a non-blocking question stays open when the user turn ends, keep it open until skipped, then hold.
+    h.engine.turnStarted(session, { byUser: true, text: 'Check this detail' })
     h.engine.waiting(session, true)
-    h.engine.turnEnded(session, { byUser: true })
+    h.engine.turnEnded(session, { byUser: true, userText: 'Check this detail' })
     await h.settle()
     expect(h.engine.get(task.id).rounds[0]).toMatchObject({
       state: 'working',
@@ -2199,11 +2220,22 @@ steps:
     h.engine.waiting(session, false)
     await h.settle()
     expect(h.engine.get(task.id).rounds[0]).toMatchObject({
-      state: 'stuck',
+      state: 'working',
       asking: false,
-      stuck: { reason: 'no_report' },
+      stuck: null,
+      heldByUser: 'talking',
     })
     expect(h.sent).toHaveLength(sentBefore)
+
+    // A genuine error during a user turn still sticks the round.
+    h.engine.turnStarted(session, { byUser: true, text: 'Try again' })
+    h.engine.turnEnded(session, { byUser: true, error: 'Model crashed' })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report', detail: 'Model crashed' },
+    })
+    expect(h.engine.get(task.id).rounds[0]!.heldByUser).toBeUndefined()
   })
 
   it('accepts pick_step_agents when resumed in-session from stuck(no_pick) or stuck(picks_refused)', async () => {
@@ -2231,15 +2263,16 @@ steps:
       }),
     )
 
-    // User resumes in-session, then ends without picking -> returns to stuck(no_pick).
-    h1.engine.turnStarted(split1, { byUser: true })
+    // User resumes in-session, then ends without picking -> held by user in picking state.
+    h1.engine.turnStarted(split1, { byUser: true, text: 'Wait a moment' })
     await h1.settle()
     expect(h1.engine.get(task1.id).rounds[0]).toMatchObject({ state: 'picking', stuck: null })
-    h1.engine.turnEnded(split1, { byUser: true })
+    h1.engine.turnEnded(split1, { byUser: true, userText: 'Wait a moment' })
     await h1.settle()
     expect(h1.engine.get(task1.id).rounds[0]).toMatchObject({
-      state: 'stuck',
-      stuck: { reason: 'no_pick' },
+      state: 'picking',
+      stuck: null,
+      heldByUser: 'talking',
     })
 
     // User resumes again and the agent calls pick_step_agents -> advances to front & back.
@@ -2284,22 +2317,23 @@ steps:
       stuck: null,
     })
 
-    // Case 3: User-resumed stuck(no_report) reports into picking, then ends turn without picking -> stuck(no_pick).
+    // Case 3: User-resumed stuck(no_report) reports into picking, then ends turn without picking -> held in picking.
     const h3 = await harness({ workflows: { parallel: PARALLEL } })
     const task3 = await h3.start('parallel')
     const split3 = h3.sessionOf(task3.id, 'split')
     h3.engine.turnEnded(split3, { byUser: false })
     h3.engine.turnEnded(split3, { byUser: false })
     await h3.settle()
-    h3.engine.turnStarted(split3, { byUser: true })
+    h3.engine.turnStarted(split3, { byUser: true, text: 'Report first' })
     await h3.settle()
     const reported3 = await h3.engine.report(split3, done)
     expect(reported3).toMatchObject({ accepted: true, next: { kind: 'pick' } })
-    h3.engine.turnEnded(split3, { byUser: true })
+    h3.engine.turnEnded(split3, { byUser: true, userText: 'Report first' })
     await h3.settle()
     expect(h3.engine.get(task3.id).rounds[0]).toMatchObject({
-      state: 'stuck',
-      stuck: { reason: 'no_pick' },
+      state: 'picking',
+      stuck: null,
+      heldByUser: 'talking',
     })
   })
 
@@ -14936,5 +14970,642 @@ describe('a start that leaves the running tasks paused (#12815)', () => {
     expect(again.sent.map((s) => s.sessionId)).toEqual([working])
     expect(again.created).toHaveLength(1)
     again.engine.close()
+  })
+})
+
+describe('workflow user-held steps (#14446)', () => {
+  it('holds as stopped when the user steers a running step to stop, without reminder or stuck', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const sid = h.sessionOf(task.id, 'split')
+    const sentBefore = h.sent.length
+    h.events.attention.length = 0
+
+    h.engine.userJoined(sid, '停止')
+    h.engine.turnEnded(sid, { byUser: false, userText: '停止' })
+    await h.settle()
+
+    const view = h.engine.get(task.id)
+    expect(h.sent).toHaveLength(sentBefore)
+    expect(h.events.attention).toEqual([])
+    expect(view.status).toBe('running')
+    expect(view.running).toBe(false)
+    expect(view.needsYou).toBe(false)
+    expect(view.needKinds).toEqual([])
+    expect(view.error).toBe(false)
+    expect(view.needs).toEqual([])
+    expect(view.steps[0]).toMatchObject({ state: 'waiting', heldByUser: 'stopped' })
+    expect(view.rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+    expect(view.rounds[0]!.awaitingUser).toBeUndefined()
+    expect(h.engine.working(sid)).toBe(false)
+    expect(h.engine.isActiveStepSession(sid)).toBe(false)
+    h.engine.close()
+  })
+
+  it('holds immediately on user Stop (working & picking) while keeping non-user cancel stuck', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const sid = h.sessionOf(task.id, 'split')
+
+    // User Stop while working (even with asking still set) -> heldByUser: 'stopped'.
+    h.engine.waiting(sid, true)
+    await h.settle()
+    const sentBefore = h.sent.length
+    h.engine.turnEnded(sid, { byUser: false, cancelled: true, cancelledByUser: true })
+    await h.settle()
+    expect(h.sent).toHaveLength(sentBefore)
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      asking: false,
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // User Stop while picking -> heldByUser: 'stopped' in picking state.
+    await h.engine.report(sid, done)
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({ state: 'picking', stuck: null })
+    expect(h.engine.get(task.id).rounds[0]!.heldByUser).toBeUndefined()
+
+    h.engine.turnEnded(sid, { byUser: false, cancelled: true, cancelledByUser: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'picking',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+    expect(h.engine.get(task.id).steps[0]).toMatchObject({
+      state: 'waiting',
+      heldByUser: 'stopped',
+    })
+
+    // Non-user cancel (host shutdown / system abort without cancelledByUser) still sticks.
+    await h.engine.retry(task.id, 'split', null)
+    await h.settle()
+    h.engine.turnEnded(sid, { byUser: false, cancelled: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_pick' },
+    })
+    expect(h.engine.get(task.id).rounds[0]!.heldByUser).toBeUndefined()
+    h.engine.close()
+  })
+
+  it('holds as stopped when user interrupts then sends stop, or says stop again while already held', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const sid = h.sessionOf(task.id, 'split')
+    const sentBefore = h.sent.length
+    h.events.attention.length = 0
+
+    // Interrupt then send "stop" (user-initiated turn).
+    h.engine.turnStarted(sid, { byUser: true, text: 'stop' })
+    h.engine.turnEnded(sid, { byUser: true, userText: 'stop' })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // Saying "停止" again while already held keeps the same state with no reminder or alert.
+    h.engine.turnStarted(sid, { byUser: true, text: '停止' })
+    h.engine.turnEnded(sid, { byUser: true, userText: '停止' })
+    await h.settle()
+    expect(h.sent).toHaveLength(sentBefore)
+    expect(h.events.attention).toEqual([])
+    expect(h.engine.get(task.id).needs).toEqual([])
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+    h.engine.close()
+  })
+
+  it('turns stuck rounds into heldByUser: stopped when the user says stop, and talking for other text', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const sid = h.sessionOf(task.id, 'split')
+
+    // Drive into stuck(no_report).
+    h.engine.turnEnded(sid, { byUser: false })
+    h.engine.turnEnded(sid, { byUser: false })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+
+    // User says "停止" in stuck session -> heldByUser: 'stopped', does not return to stuck.
+    const sentBefore = h.sent.length
+    h.engine.turnStarted(sid, { byUser: true, text: '停止' })
+    h.engine.turnEnded(sid, { byUser: true, userText: '停止' })
+    await h.settle()
+    expect(h.sent).toHaveLength(sentBefore)
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // Non-stop steer mentioning "停止" classifies as talking, not stopped.
+    await h.engine.retry(task.id, 'split', null)
+    await h.settle()
+    h.engine.userJoined(sid, '把停止按钮改成蓝色')
+    h.engine.turnEnded(sid, { byUser: false, userText: '把停止按钮改成蓝色' })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'talking',
+    })
+    h.engine.close()
+  })
+
+  it('resumes user-held rounds via tasks.retry in the same session with a calm continuation prompt and re-owes report', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const sid = h.sessionOf(task.id, 'split')
+
+    h.engine.turnEnded(sid, { byUser: false, cancelled: true, cancelledByUser: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]!.heldByUser).toBe('stopped')
+
+    const createdBefore = h.created.length
+    const resumed = await h.engine.retry(task.id, 'split', 'Start from the parser')
+    await h.settle()
+
+    expect(h.created).toHaveLength(createdBefore)
+    expect(resumed.rounds).toHaveLength(1)
+    expect(resumed.rounds[0]).toMatchObject({
+      n: 1,
+      state: 'working',
+      stuck: null,
+      sessionId: sid,
+    })
+    expect(resumed.rounds[0]!.heldByUser).toBeUndefined()
+    expect(resumed.running).toBe(true)
+
+    const sentMsg = h.sent.at(-1)!
+    expect(sentMsg.sessionId).toBe(sid)
+    expect(sentMsg.text).toContain('Start from the parser')
+    expect(sentMsg.text).toContain('keep going')
+    expect(sentMsg.text).toContain('where you stopped')
+    expect(sentMsg.text).not.toContain('not reported')
+
+    // Subsequent autonomous unreported turn reminds once, then sticks.
+    h.engine.turnEnded(sid, { byUser: false })
+    await h.settle()
+    expect(h.sent.at(-1)!.text).toContain('report_step')
+    expect(h.engine.get(task.id).rounds[0]!.state).toBe('working')
+
+    h.engine.turnEnded(sid, { byUser: false })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+
+    // Also works for picking rounds held by user.
+    h.engine.turnStarted(sid, { byUser: true })
+    await h.engine.report(sid, done)
+    h.engine.turnEnded(sid, { byUser: true, userText: '停止' })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'picking',
+      heldByUser: 'stopped',
+    })
+    await h.engine.retry(task.id, 'split', 'Use codex for backend')
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]!.heldByUser).toBeUndefined()
+    expect(h.sent.at(-1)!.text).toContain('Use codex for backend')
+    expect(h.sent.at(-1)!.text).toContain('pick_step_agents')
+    h.engine.close()
+  })
+
+  it('accepts report_step and pick_step_agents while held and keeps question/interactive flows intact', async () => {
+    // 1. Agent still calls report_step and pick_step_agents while held -> accepted and clears heldByUser.
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const sid = h.sessionOf(task.id, 'split')
+    h.engine.turnEnded(sid, { byUser: false, cancelled: true, cancelledByUser: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]!.heldByUser).toBe('stopped')
+
+    const rep = await h.engine.report(sid, done)
+    expect(rep.accepted).toBe(true)
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({ state: 'picking' })
+    expect(h.engine.get(task.id).rounds[0]!.heldByUser).toBeUndefined()
+
+    h.engine.turnEnded(sid, { byUser: true, userText: '看看再选' })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]!.heldByUser).toBe('talking')
+
+    const picked = await h.engine.pick(sid, [
+      { step: 'front', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'UI' },
+      { step: 'back', agent: 'codex', model: 'gpt', effort: null, reason: 'API' },
+    ])
+    expect(picked.accepted).toBe(true)
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]!.state).toBe('done')
+    expect(h.engine.get(task.id).rounds[0]!.heldByUser).toBeUndefined()
+
+    // 2. Question flow: normal answer still owes report; answering "停止" holds as stopped.
+    const frontSid = h.sessionOf(task.id, 'front')
+    await h.engine.report(frontSid, {
+      outcome: null,
+      note: null,
+      artifactId: null,
+      question: 'Which theme?',
+    })
+    h.engine.turnEnded(frontSid, { byUser: false })
+    await h.settle()
+    expect(h.engine.get(task.id).needs).toContainEqual(
+      expect.objectContaining({ kind: 'asking', stepId: 'front', question: 'Which theme?' }),
+    )
+
+    h.engine.turnStarted(frontSid, { byUser: true, text: 'Dark theme' })
+    h.engine.turnEnded(frontSid, { byUser: true, userText: 'Dark theme' })
+    await h.settle()
+    // Agent answered normal question without reporting -> reminded (not held).
+    expect(h.sent.at(-1)!.text).toContain('report_step')
+    expect(
+      h.engine.get(task.id).rounds.find((r) => r.stepId === 'front')!.heldByUser,
+    ).toBeUndefined()
+
+    await h.engine.report(frontSid, {
+      outcome: null,
+      note: null,
+      artifactId: null,
+      question: 'Confirm color?',
+    })
+    h.engine.turnEnded(frontSid, { byUser: false })
+    await h.settle()
+    const sentBeforeStopAnswer = h.sent.length
+    h.engine.turnStarted(frontSid, { byUser: true, text: '停止' })
+    h.engine.turnEnded(frontSid, { byUser: true, userText: '停止' })
+    await h.settle()
+    expect(h.sent).toHaveLength(sentBeforeStopAnswer)
+    expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'front')).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+    h.engine.close()
+
+    // 3. Interactive step keeps awaitingUser normally, but pressing Stop holds as stopped.
+    const INTERACTIVE_SIMPLE = `format: 1
+name: Interactive Stop
+steps:
+  - id: chat
+    name: Chat
+    interactive: true
+    prompt: Discuss.
+    outcomes:
+      - name: Done
+        end: done
+`
+    const hi = await harness({ workflows: { flow: INTERACTIVE_SIMPLE } })
+    const iTask = await hi.start('flow')
+    const iSid = hi.sessionOf(iTask.id, 'chat')
+    hi.engine.turnEnded(iSid, { byUser: false })
+    await hi.settle()
+    expect(hi.engine.get(iTask.id).rounds[0]).toMatchObject({
+      state: 'working',
+      awaitingUser: true,
+    })
+    expect(hi.engine.get(iTask.id).rounds[0]!.heldByUser).toBeUndefined()
+
+    hi.engine.turnStarted(iSid, { byUser: true, text: 'Working on it' })
+    hi.engine.turnEnded(iSid, { byUser: true, cancelled: true, cancelledByUser: true })
+    await hi.settle()
+    expect(hi.engine.get(iTask.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+    expect(hi.engine.get(iTask.id).rounds[0]!.awaitingUser).toBeUndefined()
+    hi.engine.close()
+  })
+
+  it('preserves heldByUser across normal and hold restarts without sending resume prompts or sticking', async () => {
+    const h1 = await harness({ workflows: { parallel: PARALLEL } })
+    const tWorking = await h1.start('parallel')
+    const sWorking = h1.sessionOf(tWorking.id, 'split')
+    h1.engine.turnEnded(sWorking, { byUser: false, cancelled: true, cancelledByUser: true })
+
+    const tPicking = await h1.start('parallel')
+    const sPicking = h1.sessionOf(tPicking.id, 'split')
+    await h1.engine.report(sPicking, done)
+    h1.engine.turnEnded(sPicking, { byUser: true, userText: '等我确认一下' })
+    await h1.settle()
+
+    const persisted = structuredClone([...h1.store.values()])
+    h1.engine.close()
+
+    for (const hold of [false, true]) {
+      const restarted = await harness({
+        workflows: { parallel: PARALLEL },
+        stored: structuredClone(persisted),
+        live: [sWorking, sPicking],
+        hold,
+      })
+      await restarted.settle()
+      expect(restarted.sent).toEqual([])
+      expect(restarted.engine.get(tWorking.id).rounds[0]).toMatchObject({
+        state: 'working',
+        stuck: null,
+        heldByUser: 'stopped',
+      })
+      expect(restarted.engine.get(tPicking.id).rounds[0]).toMatchObject({
+        state: 'picking',
+        stuck: null,
+        heldByUser: 'talking',
+      })
+      restarted.engine.close()
+    }
+  })
+
+  it('allows pinStep model switch on user-held rounds and keeps parallel join waiting (#4408)', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL }, useRealDefault: true })
+    const task = await h.start('parallel', { model: 'opus' })
+    const splitSid = h.sessionOf(task.id, 'split')
+
+    // User stops split -> pinStep switches model without conflict.
+    h.engine.turnEnded(splitSid, { byUser: false, cancelled: true, cancelledByUser: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+    await h.engine.pinStep(task.id, 'split', { agentId: 'codex', model: 'gpt', effort: null })
+    await h.settle()
+    const split2 = h.sessionOf(task.id, 'split')
+    expect(split2).not.toBe(splitSid)
+    await h.engine.report(split2, done)
+    await h.settle()
+
+    // Parallel branches: user stops front, back finishes -> join waits for front until pinStep finishes.
+    const frontSid = h.sessionOf(task.id, 'front')
+    const backSid = h.sessionOf(task.id, 'back')
+    h.engine.turnEnded(frontSid, { byUser: false, cancelled: true, cancelledByUser: true })
+    await h.settle()
+    await h.engine.report(backSid, done)
+    await h.settle()
+
+    expect(h.engine.get(task.id).rounds.some((r) => r.stepId === 'join')).toBe(false)
+    await h.engine.pinStep(task.id, 'front', { agentId: 'codex', model: 'gpt', effort: null })
+    await h.settle()
+    const newFront = h.sessionOf(task.id, 'front')
+    expect(newFront).not.toBe(frontSid)
+    await h.engine.report(newFront, done)
+    await h.settle()
+    expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'join')?.state).toBe('working')
+    h.engine.close()
+  })
+
+  it('holds remote steps on paired-computer user stop or chat, resumes cleanly on retry, and preserves across restart', async () => {
+    const remoteFlow = `format: 1
+name: Remote User Hold Flow
+steps:
+  - id: remote-work
+    name: Remote Work
+    host: mac-mini
+    project: /remote/repo
+    prompt: Work on the paired host.
+    outcomes:
+      - name: Done
+        end: done
+`
+    let inspectSummary: Record<string, unknown> = {
+      id: 'remote-s-1',
+      status: 'ready',
+      permissionCount: 0,
+      projectPath: '/remote/repo',
+      userTurnAt: null,
+      lastTurn: { reason: 'end_turn', endedAt: 1_000 },
+    }
+    let inspectLastUserText: string | undefined
+    const remoteSends: string[] = []
+
+    const makeRemote = async (stored?: TaskRecord[]) =>
+      harness({
+        workflows: { remoteFlow },
+        agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+        ...(stored ? { stored } : {}),
+        remote: {
+          selfHostId: () => 'host-local',
+          selfHostName: () => 'Local',
+          call: async (call): Promise<HostBridgeAnswer> => {
+            if (call.kind === 'list_targets') {
+              return {
+                ok: true,
+                data: [
+                  {
+                    hostId: 'host-mini',
+                    name: 'mac-mini',
+                    platform: 'darwin',
+                    online: true,
+                    self: false,
+                    projects: [{ path: '/remote/repo', name: 'repo' }],
+                    agents: [
+                      {
+                        id: 'codex',
+                        name: 'Codex',
+                        harnessId: 'codex',
+                        harnessName: 'Codex',
+                        ready: true,
+                        status: 'ready',
+                        mcp: true,
+                      },
+                    ],
+                    load: null,
+                  },
+                ],
+              }
+            }
+            if (call.kind === 'list_agents') {
+              return {
+                ok: true,
+                data: {
+                  agents: [
+                    {
+                      id: 'codex',
+                      name: 'Codex',
+                      harnessId: 'codex',
+                      harnessName: 'Codex',
+                      status: 'ready',
+                      offersFullAccess: true,
+                      models: [{ id: 'gpt', name: 'GPT', efforts: null }],
+                      efforts: null,
+                    },
+                  ],
+                  roles: [],
+                },
+              }
+            }
+            if (call.kind === 'create_session') {
+              return {
+                ok: true,
+                data: {
+                  id: 'remote-s-1',
+                  status: 'running',
+                  permissionCount: 0,
+                  projectPath: '/remote/repo',
+                  userTurnAt: null,
+                },
+              }
+            }
+            if (call.kind === 'send_session') {
+              remoteSends.push(call.text)
+              return { ok: true, data: { queued: false } }
+            }
+            if (call.kind === 'inspect_session') {
+              return {
+                ok: true,
+                data: {
+                  summary: inspectSummary,
+                  lastReply: 'Okay, stopping now.',
+                  ...(inspectLastUserText ? { lastUserText: inspectLastUserText } : {}),
+                  mode: null,
+                  choices: [],
+                },
+              }
+            }
+            return { ok: true, data: null }
+          },
+        },
+      })
+
+    const h = await makeRemote()
+    const task = await h.start('remoteFlow')
+    await h.settle()
+
+    // 1. User presses Stop on the paired computer -> heldByUser: 'stopped', no reminder.
+    inspectSummary = {
+      id: 'remote-s-1',
+      status: 'ready',
+      permissionCount: 0,
+      projectPath: '/remote/repo',
+      userTurnAt: null,
+      lastTurn: { reason: 'cancelled', cancelledByUser: true, endedAt: 2_000 },
+    }
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: inspectSummary as unknown as SessionSummary,
+    })
+    await h.settle()
+    expect(remoteSends).toEqual([])
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // 2. Restart preserves remote heldByUser without waking or marking stuck on host_online.
+    const persisted = structuredClone([...h.store.values()])
+    h.engine.close()
+    const h2 = await makeRemote(persisted)
+    h2.engine.onRemoteEvent({ kind: 'host_online', hostId: 'host-mini', hostName: 'mac-mini' })
+    await h2.settle()
+    expect(remoteSends).toEqual([])
+    expect(h2.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+
+    // 3. Remote user sends a non-stop message -> heldByUser: 'talking'.
+    inspectLastUserText = '把停止按钮改成蓝色'
+    inspectSummary = {
+      id: 'remote-s-1',
+      status: 'ready',
+      permissionCount: 0,
+      projectPath: '/remote/repo',
+      userTurnAt: 3_000,
+      lastTurn: { reason: 'end_turn', endedAt: 3_100 },
+    }
+    h2.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: inspectSummary as unknown as SessionSummary,
+    })
+    await h2.settle()
+    expect(h2.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'talking',
+    })
+
+    // 4. tasks.retry resumes remote round with calm prompt and updates user-turn watermark.
+    await h2.engine.retry(task.id, 'remote-work', 'Continue from here')
+    await h2.settle()
+    expect(remoteSends.at(-1)).toContain('Continue from here')
+    expect(remoteSends.at(-1)).toContain('keep going')
+    expect(h2.engine.get(task.id).rounds[0]!.heldByUser).toBeUndefined()
+
+    // 5. Next autonomous unreported turn (same old userTurnAt=3_000) reminds once, then sticks.
+    inspectSummary = {
+      id: 'remote-s-1',
+      status: 'ready',
+      permissionCount: 0,
+      projectPath: '/remote/repo',
+      userTurnAt: 3_000,
+      lastTurn: { reason: 'end_turn', endedAt: 4_000 },
+    }
+    h2.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: inspectSummary as unknown as SessionSummary,
+    })
+    await h2.settle()
+    expect(remoteSends).toHaveLength(2)
+    expect(remoteSends.at(-1)).toContain('kettu-step-report')
+
+    inspectSummary = {
+      ...inspectSummary,
+      lastTurn: { reason: 'end_turn', endedAt: 5_000 },
+    }
+    h2.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: inspectSummary as unknown as SessionSummary,
+    })
+    await h2.settle()
+    expect(h2.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+
+    // 6. Stuck remote round woken by remote user saying "停止" -> heldByUser: 'stopped'.
+    inspectLastUserText = '停止'
+    inspectSummary = {
+      id: 'remote-s-1',
+      status: 'ready',
+      permissionCount: 0,
+      projectPath: '/remote/repo',
+      userTurnAt: 6_000,
+      lastTurn: { reason: 'end_turn', endedAt: 6_100 },
+    }
+    h2.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: inspectSummary as unknown as SessionSummary,
+    })
+    await h2.settle()
+    expect(h2.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+    h2.engine.close()
   })
 })

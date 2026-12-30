@@ -2044,13 +2044,11 @@ export function sanitizeContinuePaused(value: unknown): ContinuePausedInfo | und
     : { reason: record.reason }
 }
 
-/**
- * How a session's last turn ended. `failed` and `limit` are turns that ended with an error, the
- * latter refused by a used-up plan limit window; the others are the agent's own stop reasons.
- */
+/** How a session's last turn ended: agent stop reasons, or error (`failed` / `limit`). */
 export interface LastTurn {
   reason: StopReason | 'failed' | 'limit'
-  /** When it ended, in ms since the epoch. */
+  /** True when the user explicitly stopped this turn (Stop / Esc) rather than a system abort. */
+  cancelledByUser?: true
   endedAt: number
   /** How long the turn worked, in ms, when known. */
   workedMs?: number
@@ -3678,7 +3676,7 @@ export interface HostContract
     }
     result: TaskView
   }
-  // Lets a step that waits for the user go on.
+  // Lets a step that waits for the user, or is held by them, go on.
   'tasks.retry': { params: { taskId: string; stepId: string; note?: string }; result: TaskView }
   // 清除失效或卡死的异步待答标志并唤醒当前步骤续报（兜底 KR-P4SZS2）。
   'tasks.clearAsking': { params: { taskId: string; roundId: string }; result: TaskView }
