@@ -692,6 +692,8 @@ export function fromHost(
   result: unknown,
   sessionId?: string,
 ): unknown {
+  // Provider entries and agent bindings contain host-native IDs, not session references.
+  if (method.startsWith('providers.') || method.startsWith('agentProviders.')) return result
   if (
     method === 'agents.list' ||
     method === 'agents.check' ||

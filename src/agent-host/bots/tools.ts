@@ -345,12 +345,14 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
   avatarPreset: {
     type: 'string',
     enum: [...BOT_AVATAR_PRESETS],
-    description: 'Built-in Bot avatar: one of twelve origami animals.',
+    description:
+      'Built-in Bot avatar: one of twelve origami animals. Only sets built-in presets; upload custom images or choose installed avatar packs in Kettu UI (Bot settings / avatar picker).',
   },
   avatarPalette: {
     type: 'string',
     enum: [...BOT_AVATAR_PALETTES],
-    description: 'Color palette for the Bot avatar.',
+    description:
+      'Color palette for the built-in Bot avatar. Only applies to built-in presets; upload custom images or choose installed avatar packs in Kettu UI (Bot settings / avatar picker).',
   },
   grants: {
     type: 'array',
@@ -901,7 +903,7 @@ export const BOT_TOOLS: Tool[] = [
       'session; routines, webhooks, external messages, handed-off work and work sessions cannot ' +
       'call it. New Bots start with every entry off and all limits unlimited by default. Pass what it may touch as grants, and optional guardrails ' +
       'only when the user asks, as flat top-level arguments: maxConcurrent, maxDaily, timeLimitMinutes and inactivityLimitMinutes (null for unlimited; not nested ' +
-      `objects). Unknown keys and invalid field types are refused. ${WAITS}`,
+      `objects). Unknown keys and invalid field types are refused. Avatar arguments only set built-in origami animals and palettes; to upload a custom image or choose an installed avatar pack, use Bot settings / avatar picker in the Kettu UI. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: BOT_FIELDS_SCHEMA,
@@ -922,7 +924,7 @@ export const BOT_TOOLS: Tool[] = [
       'directly too; elsewhere an owner-direct Bot main chat applies non-privilege self-updates ' +
       '(name, handle, description, avatar, roleMarkdown, model, effort, tightening limits, ' +
       'showWorkInProjects, removeTools or useInstalledTools false) directly, and anything else waits for a confirmation card. ' +
-      `${WAITS}`,
+      `Avatar arguments only set built-in origami animals and palettes; to upload a custom image or choose an installed avatar pack, use Bot settings / avatar picker in the Kettu UI. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1894,7 +1896,9 @@ export class BotTools {
         ? `${avatar.preset}/${avatar.palette}`
         : avatar.kind === 'monogram'
           ? `monogram(${avatar.text})/${avatar.palette}`
-          : `image(${avatar.file})`
+          : avatar.kind === 'pack'
+            ? `pack(${avatar.packId}/${avatar.avatarId})${avatar.palette ? `/${avatar.palette}` : ''}`
+            : `image(${avatar.file})`
     const lines = [
       `Bot: ${found.name} (@${found.handle}, id=${found.id})`,
       `Agent: ${found.agentId} (model=${found.model ?? 'default'}, effort=${found.effort ?? 'default'})`,

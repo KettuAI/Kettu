@@ -458,14 +458,20 @@ class Check {
   }
 }
 
-function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<string>): void {
+function checkCell(
+  check: Check,
+  value: unknown,
+  at: string,
+  names: ReadonlySet<string>,
+  literal = false,
+): void {
   if (value === null || typeof value === 'boolean') return
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) check.add(`${at} must be a finite number.`)
     return
   }
   if (typeof value === 'string') {
-    const max = value.startsWith('=') ? SHEET_LIMITS.formula : SHEET_LIMITS.text
+    const max = !literal && value.startsWith('=') ? SHEET_LIMITS.formula : SHEET_LIMITS.text
     if (value.length > max) check.add(`${at} is longer than the ${max} characters a cell holds.`)
     return
   }
@@ -475,7 +481,7 @@ function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<
   check.fields(value, at, ['v', 'f', 's', 'text', 'error'])
   if (value.v !== undefined) {
     if (isObject(value.v) || Array.isArray(value.v)) check.add(`${at}.v must be a plain value.`)
-    else checkCell(check, value.v, `${at}.v`, names)
+    else checkCell(check, value.v, `${at}.v`, names, true)
   }
   if (value.f !== undefined) {
     const formula = value.f
@@ -1088,6 +1094,7 @@ export function readCsvWorkbook(
   let count = 0
   const past = new PastLimits()
   let texts = 0
+  let formulas = 0
   parseCsv(text).forEach((fields, row) => {
     fields.forEach((field, col) => {
       const cell = csvCell(field)
@@ -1098,13 +1105,17 @@ export function readCsvWorkbook(
         return
       }
       if (field.length > SHEET_LIMITS.text) texts++
-      cells[cellName({ row, col })] = cell
+      const address = cellName({ row, col })
+      if (typeof cell === 'string' && cell.length > SHEET_LIMITS.formula && cell.startsWith('=')) {
+        cells[address] = { v: cell }
+        formulas++
+      } else cells[address] = cell
       count++
     })
   })
   return {
     book: { sheets: [{ name: sheetNameFrom(name), cells }] },
-    lost: officeLosses({ ...past.counts(), texts }),
+    lost: officeLosses({ ...past.counts(), texts, formulas }),
   }
 }
 

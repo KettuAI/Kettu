@@ -221,6 +221,32 @@ describe('MemoryService store', () => {
     expect(await code(memory.save(scopeOf(), 'missing', draft('X'), BY))).toBe('not_found')
   })
 
+  it.each([
+    ['empty', ''],
+    [
+      'hand-edited',
+      '\uFEFF---\r\n# Keep\r\ntitle: Old\r\ncreated: 2026-01-01\r\n---\r\nCafé  \r\n',
+    ],
+  ])('rolls back an update if the index cannot be written (%s)', async (_, raw) => {
+    const memory = service()
+    const file = path.join(root, 'global', 'note.md')
+    const index = path.join(root, 'global', 'MEMORY.md')
+    await mkdir(index, { recursive: true })
+    await writeFile(file, raw)
+    await utimes(file, new Date(now), new Date(now))
+    const entry = await memory.get(GLOBAL, 'note')
+    const changed = vi.fn()
+    memory.onChange(changed)
+
+    const update = memory.save(GLOBAL, 'note', draft('Release'), BY)
+    await expect(update).rejects.toMatchObject({ syscall: 'rename', dest: index })
+    expect.soft(await readFile(file, 'utf8')).toBe(raw)
+    expect.soft(await memory.list(GLOBAL)).toEqual([entry])
+    expect.soft(await memory.get(GLOBAL, 'note')).toEqual(entry)
+    await expect(lstat(path.join(root, 'undo'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(changed).not.toHaveBeenCalled()
+  })
+
   it('gives unique ids per layer, and random ones for titles without ASCII', async () => {
     const memory = service()
     const a = await memory.save(scopeOf(), null, draft('Build: fast'), BY)
@@ -284,6 +310,21 @@ describe('MemoryService store', () => {
     expect(await readFile(path.join(dir, 'secret.md'), 'utf8')).toContain('Outside')
   })
 
+  it.each([
+    ['secret', `sk-ant-api03-${'aB3'.repeat(10)}`],
+    ['invalid', 'x'.repeat(MEMORY_BODY_CHARS + 1)],
+  ])('rejects a hand-edited project entry on move to global (%s)', async (expected, body) => {
+    const memory = service()
+    const { entry } = await memory.save(scopeOf(), null, draft('Notes', ''), BY)
+    const file = path.join(root, 'projects', projectDirName(project), `${entry.id}.md`)
+    const edited = `${await readFile(file, 'utf8')}${body}\n`
+    await writeFile(file, edited)
+
+    expect(await code(memory.moveToGlobal(project, entry.id))).toBe(expected)
+    expect(await readFile(file, 'utf8')).toBe(edited)
+    expect(await readdir(root)).not.toContain('global')
+  })
+
   it('moves a project entry to global memory', async () => {
     const memory = service()
     await memory.save(GLOBAL, null, draft('Tabs'), USER)
@@ -312,6 +353,26 @@ describe('MemoryService store', () => {
     const index = await readFile(path.join(root, 'global', 'MEMORY.md'), 'utf8')
     expect(index).toContain('(tabs.md)')
     expect(index).toContain('(tabs-2.md)')
+  })
+
+  it('removes only the new copy if a move cannot write the global index', async () => {
+    const memory = service()
+    const { entry: existing } = await memory.save(GLOBAL, null, draft('Tabs'), USER)
+    const { entry } = await memory.save(scopeOf(), null, draft('Tabs', 'Project copy.'), BY)
+    const index = path.join(root, 'global', 'MEMORY.md')
+    await rm(index)
+    await mkdir(index)
+
+    await expect(memory.moveToGlobal(project, entry.id)).rejects.toHaveProperty('syscall', 'rename')
+    expect(await memory.list(scopeOf())).toEqual([entry])
+    expect(await memory.list(GLOBAL)).toEqual([existing])
+
+    await rm(index, { recursive: true })
+    const moved = await memory.moveToGlobal(project, entry.id)
+    expect(moved).toEqual({ ...entry, id: 'tabs-2' })
+    expect(await memory.list(scopeOf())).toEqual([])
+    expect((await memory.list(GLOBAL)).map((item) => item.id).sort()).toEqual(['tabs', 'tabs-2'])
+    expect(await readFile(index, 'utf8')).toContain('(tabs-2.md)')
   })
 
   it('allows body/description edits and undo on duplicate-titled entries while rejecting new title conflicts (#7563)', async () => {
@@ -1115,6 +1176,44 @@ describe('MemoryService store', () => {
 })
 
 describe('MemoryService undo', () => {
+  it.each([
+    ['ok', 'Build2026ReleaseCandidate42\nAuthorization schemes include Basic and Bearer'],
+    ['secret', `sk-ant-api03-${'aB3'.repeat(10)}`],
+    ['secret', `---\n# sk-ant-api03-${'aB3'.repeat(10)}\n---\nClean.`],
+    ['secret', `---\nextra: sk-ant-api03-${'aB3'.repeat(10)}\n---\nClean.`],
+    ['invalid', 'x'.repeat(MEMORY_BODY_CHARS + 1)],
+    ['invalid', `---\ntitle: ${'x'.repeat(81)}\n---\nClean.`],
+    ['invalid', `---\ndescription: ${'x'.repeat(201)}\n---\nClean.`],
+  ])('validates hand-edited undo content (%s, %#)', async (expected, edited) => {
+    const memory = service()
+    const { entry } = await memory.save(scopeOf(), null, draft('Notes'), BY)
+    const file = path.join(root, 'projects', projectDirName(project), `${entry.id}.md`)
+    for (const operation of ['update', 'delete']) {
+      await writeFile(file, edited)
+      const { undo } =
+        operation === 'update'
+          ? await memory.save(scopeOf(), entry.id, draft('Notes'), BY)
+          : await memory.remove(scopeOf(), entry.id, BY)
+      const after = await readFile(file, 'utf8').catch(() => null)
+      const indexFile = path.join(path.dirname(file), 'MEMORY.md')
+      const index = await readFile(indexFile, 'utf8')
+      const undoFile = path.join(root, 'undo', `${undo}.json`)
+      const record = await readFile(undoFile, 'utf8')
+      let changes = 0
+      const unsubscribe = memory.onChange(() => changes++)
+      expect(await code(memory.undo(undo))).toBe(expected)
+      expect(await readFile(file, 'utf8').catch(() => null)).toBe(
+        expected === 'ok' ? edited : after,
+      )
+      if (expected !== 'ok') {
+        expect(await readFile(indexFile, 'utf8')).toBe(index)
+        expect(await readFile(undoFile, 'utf8')).toBe(record)
+      }
+      expect(changes).toBe(expected === 'ok' ? 1 : 0)
+      unsubscribe()
+    }
+  })
+
   it('undoes a new entry, then reports the record gone', async () => {
     const memory = service()
     const { undo } = await memory.save(scopeOf(), null, draft('Ports'), BY)
