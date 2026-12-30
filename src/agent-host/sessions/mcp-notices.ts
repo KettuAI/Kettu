@@ -61,7 +61,7 @@ const problemKey = (problem: McpProblem): string =>
   JSON.stringify([
     problem.server,
     problem.why,
-    problem.why === 'held' ? [...problem.tools].sort() : null,
+    problem.why === 'held' ? [problem.project, [...problem.tools].sort()] : null,
     problem.why === 'copy' ? [...problem.names].sort() : null,
   ])
 

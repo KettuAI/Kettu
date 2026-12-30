@@ -28,3 +28,25 @@ it.each([
     expect.soft(text).not.toContain(wrong)
   }
 })
+
+it('deduplicates held tools separately for global and project servers with the same name', () => {
+  const held = { server: 'demo', why: 'held' as const, tools: ['read'], project: false }
+  const problems = [held]
+  const mcp = { problems: () => problems }
+  const agents = { name: () => 'Codex' }
+  const deps = { mcp, agents } as unknown as Parameters<typeof mcpNotices>[2]
+  const record = { agentId: 'codex', acpSessionId: 'acp' }
+  const live = { id: 'session', record, mcpTold: new Map(), mcpNoticed: new Set() } as Live
+
+  expect(mcpNotices(live, null, deps)).toHaveLength(1)
+  expect(mcpNote(live, 'first', deps)).toContain('Marketplace')
+
+  problems.push({ ...held, project: true })
+  expect(mcpNotices(live, null, deps)).toHaveLength(1)
+  const note = mcpNote(live, 'second', deps)
+  expect(note).toContain('Review')
+  expect(note).not.toContain('Marketplace')
+
+  expect(mcpNotices(live, null, deps)).toHaveLength(0)
+  expect(mcpNote(live, 'third', deps)).toBeNull()
+})
