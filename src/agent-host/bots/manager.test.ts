@@ -3230,6 +3230,49 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
       },
     )
 
+    it.each(['timeout', 'rework'] as const)(
+      'does not dispatch an old batch after a %s while a sibling chat is sending',
+      async (event) => {
+        const { manager, inside, bot, main, turn, finish, flush } = await start('always')
+        const sibling = await manager.openSiblingChat({
+          callerSessionId: main,
+          title: 'Checks',
+          brief: 'Check the build.',
+          startTurn: false,
+        })
+        await turn('end_turn')
+        const batch = inside.pendingReports.get(bot.id)!
+        const request = batch[0]!
+        batch.push({
+          ...request,
+          id: 'other',
+          source: { kind: 'main', sessionId: sibling.sessionId },
+        })
+        const sending = Promise.withResolvers<string>()
+        const sent = Promise.withResolvers<void>()
+        vi.mocked(h.bridge.sendMessage).mockImplementationOnce((sessionId) => {
+          sending.resolve(sessionId)
+          return sent.promise
+        })
+        const first = flush()
+        expect(await sending.promise).toBe(sibling.sessionId)
+        if (event === 'timeout') {
+          await finish()
+          await flush()
+        } else {
+          await manager.rearmForRework(null, request.sessionId!)
+          expect(request.status).toBe('running')
+        }
+        sent.resolve()
+        await first
+        if (event === 'rework') expect(h.sentMessages).toHaveLength(0)
+        else
+          expect(h.sentMessages).toMatchObject([
+            { sessionId: main, text: expect.stringContaining('timed_out') },
+          ])
+      },
+    )
+
     it('re-arms the timer for a timeout after a deferred success', async () => {
       const { inside, bot, main, turn, finish, flush } = await start('always')
       await turn('end_turn')

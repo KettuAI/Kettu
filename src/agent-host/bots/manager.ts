@@ -17977,7 +17977,7 @@ export class BotManager {
 
     const deferred: BotRequest[] = []
     const droppedTriaging: string[] = []
-    const items: BotRequest[] = []
+    const batch = new Map<BotRequest, number>()
     for (const item of rawItems) {
       if (
         !BOT_TERMINAL_STATUSES.has(item.status) ||
@@ -17996,7 +17996,7 @@ export class BotManager {
         deferred.push(item)
         continue
       }
-      items.push(item)
+      batch.set(item, this.requestGenerationOf(item.id))
     }
     if (droppedTriaging.length > 0) await this.deliveryTriage.escalateRequests(droppedTriaging)
     if (deferred.length > 0) {
@@ -18004,21 +18004,20 @@ export class BotManager {
       this.pendingReports.set(botId, [...deferred, ...current])
     }
 
-    const reportedCandidates = [...items]
-    for (const item of reportedCandidates) {
+    for (const item of batch.keys()) {
       this.reportingRequests.set(item.id, (this.reportingRequests.get(item.id) ?? 0) + 1)
     }
     try {
-      await this.dispatchFlushedMainReports(botId, rawItems, items, deferred, touched)
+      await this.dispatchFlushedMainReports(botId, rawItems, batch, deferred, touched)
     } finally {
-      for (const item of reportedCandidates) {
+      for (const item of batch.keys()) {
         const left = (this.reportingRequests.get(item.id) ?? 1) - 1
         if (left <= 0) this.reportingRequests.delete(item.id)
         else this.reportingRequests.set(item.id, left)
       }
     }
     if (this.disposed) return
-    for (const item of reportedCandidates) {
+    for (const item of batch.keys()) {
       // Archiving one saves the requests, which may let the next of them go from memory.
       await this.requests.recall([item.id])
       if (this.disposed) return
@@ -18060,10 +18059,11 @@ export class BotManager {
   private async dispatchFlushedMainReports(
     botId: string,
     rawItems: readonly BotRequest[],
-    items: BotRequest[],
+    batch: ReadonlyMap<BotRequest, number>,
     deferred: readonly BotRequest[],
     touched: Set<string>,
   ): Promise<void> {
+    let items = [...batch.keys()]
     const deferredIds = new Set(deferred.map((r) => r.id))
     const settledIds = new Set(rawItems.filter((r) => !deferredIds.has(r.id)).map((r) => r.id))
     const readyHandoffs = [...this.handoffs.values()]
@@ -18106,6 +18106,29 @@ export class BotManager {
         touched.add(chatSessionId)
         await this.reportToChat(bot, chatSessionId, chatItems, touched)
       }
+    }
+    // A Routine always reports to main. Finish unrelated handoffs before checking its batch.
+    if (items.some((item) => item.source.kind === 'routine')) {
+      for (const handoff of readyHandoffs.splice(0)) {
+        if (this.disposed) return
+        await this.settleHandoffFromRequests(handoff)
+      }
+      if (this.disposed) return
+      // A sibling send may have yielded to a newer flush or a rearmed request.
+      items = items.filter((item) => {
+        if (item.source.kind !== 'routine') return true
+        const generation = batch.get(item)!
+        return (
+          generation === this.requestGenerationOf(item.id) &&
+          generation !== this.routineReportGeneration.get(item) &&
+          BOT_TERMINAL_STATUSES.has(item.status) &&
+          item.status !== 'cancelled' &&
+          this.requests.get(item.id) === item &&
+          item.archivedAt === null &&
+          !item.supersededBy &&
+          this.shouldScheduleRoutineReport(item)
+        )
+      })
     }
     const currentBot = this.bots.get(botId)
     if (items.length === 0) {
