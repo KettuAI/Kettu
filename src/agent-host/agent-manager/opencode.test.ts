@@ -11,7 +11,7 @@ import type { Detection } from '../catalog'
 import { Diagnostics } from '../diagnostics'
 import { EnvironmentService } from '../shell-env'
 import { tempFolder } from '../testing/temp'
-import { waitForOpenCodeRelease } from './opencode'
+import { openCodeExecutable, waitForOpenCodeRelease } from './opencode'
 import { Harness, Slot } from './slot'
 
 const open = vi.hoisted(() => vi.fn())
@@ -45,7 +45,7 @@ describe('OpenCode executable release on Windows', () => {
   }
 
   function release(slot = updateSlot(), platform: Platform = 'win32') {
-    return waitForOpenCodeRelease([slot], platform)
+    return waitForOpenCodeRelease([slot], platform, openCodeExecutable(slot.h))
   }
 
   function fakeTimeouts() {
@@ -207,6 +207,38 @@ describe('OpenCode executable release on Windows', () => {
     await release(updateSlot(command, 'failed'))
     expect(open).not.toHaveBeenCalled()
   })
+
+  it.each(['npm', 'standalone'])(
+    'checks the planned %s target if detection changes while the update waits',
+    async (method) => {
+      const { agents, binary, runProgram } = await shimManager()
+      await agents.detectAll()
+      const slot = agents['slot']('opencode')
+      const target = method === 'npm' ? binary : command
+      slot.h.cliInstallTarget = method === 'npm' ? binary : null
+      slot.h.detection = detected(command)
+      const pending = Promise.withResolvers<void>()
+      slot.providersRun = pending.promise
+      open.mockImplementation(async (file) => {
+        if (file === target) throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+        return { close: vi.fn() }
+      })
+      fakeTimeouts()
+      const update = agents.updateCli(slot.id).catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(slot.h.task?.state).toBe('running')
+      expect(open).not.toHaveBeenCalled()
+      const replacement = 'C:\\other\\opencode.exe'
+      slot.h.detection = detected(replacement)
+      slot.h.cliInstallTarget = method === 'npm' ? replacement : null
+      pending.resolve()
+      await vi.runAllTimersAsync()
+      expect(await update).toMatchObject({ code: 'busy' })
+      expect(open).toHaveBeenCalledWith(target, 'r+')
+      expect(open).not.toHaveBeenCalledWith(replacement, 'r+')
+      expect(runProgram).not.toHaveBeenCalled()
+    },
+  )
 
   it.each(['provider', 'lock'])('cancels an update during the %s wait', async (phase) => {
     const { agents, runProgram } = await shimManager()

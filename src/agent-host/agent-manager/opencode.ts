@@ -15,7 +15,7 @@ import { unwrapDelegatedCommand } from '../windows-nvm-proxy'
 import { sameOpenCodeAccounts } from './accounts'
 import { settleRefreshes } from './prepare-remove'
 import { isNodeBinary } from './program'
-import type { Slot } from './slot'
+import type { Harness, Slot } from './slot'
 
 function updating(slot: Slot): boolean {
   const { task } = slot.h
@@ -47,10 +47,16 @@ export function openCodeInUse(
   )
 }
 
+export function openCodeExecutable(h: Harness): string | null {
+  if (h.def.id !== 'opencode') return null
+  return h.cliInstallTarget ?? binaryProgramOf(h.def, h.detection)
+}
+
 /** An update must refuse to replace a locked executable, even after all known processes exit. */
 export async function waitForOpenCodeRelease(
   slots: readonly Slot[],
   platform: Platform,
+  command: string | null,
   signal?: AbortSignal,
 ): Promise<void> {
   const [slot] = slots
@@ -61,19 +67,18 @@ export async function waitForOpenCodeRelease(
     runs.filter((run) => run !== null),
     signal,
   )
-  if (!(await waitForOpenCodeUnlock(slot, { signal }))) {
+  if (!(await waitForOpenCodeUnlock(command, { signal }))) {
     throw new HostError('busy', t('agent.stillRunning', { agent: slot.def.name }))
   }
 }
 
 /** Removal only waits while no other account needs the executable. */
 export async function waitForOpenCodeUnlock(
-  slot: Slot,
+  command: string | null,
   { inUse, signal }: { inUse?: () => boolean; signal?: AbortSignal },
 ): Promise<boolean> {
   signal?.throwIfAborted()
   if (inUse?.()) return false
-  const command = slot.h.cliInstallTarget ?? binaryProgramOf(slot.def, slot.h.detection)
   if (!command || !path.win32.isAbsolute(command)) return true
   const program = await unwrapDelegatedCommand(command)
   if (!/\.exe$/i.test(program) || isNodeBinary(program, 'win32')) return true

@@ -264,6 +264,7 @@ import {
   openCodeAccountsBlocked,
   openCodeAccountSignal,
   openCodeClientFor,
+  openCodeExecutable,
   openCodeInUse,
   stopOpenCodeAccounts,
   waitForOpenCodeRelease,
@@ -658,7 +659,7 @@ export class AgentManager {
       slot,
     )
     if (waitForUnlock && !this.givenUpRuns(slot)) {
-      await waitForOpenCodeUnlock(slot, {
+      await waitForOpenCodeUnlock(openCodeExecutable(slot.h), {
         inUse: () => {
           const agents = this.agentsOf(slot.h)
           return (
@@ -4140,6 +4141,8 @@ export class AgentManager {
   async updateCli(agentId: AgentId): Promise<void> {
     const { h } = this.slot(agentId)
     await this.detectAll()
+    // Detection can change while the plan is built or account processes are stopping.
+    const executable = openCodeExecutable(h)
     const plan = await this.cliUpdatePlan(h)
     if (!plan || (!plan.run && !plan.manifest)) {
       throw invalidParams(
@@ -4191,7 +4194,7 @@ export class AgentManager {
         plan.command,
         async (signal, onOutput) => {
           if (platform === 'win32') {
-            await this.stopRunningForWindowsCliUpdate(h, signal)
+            await this.stopRunningForWindowsCliUpdate(h, executable, signal)
             if (signal.aborted) return
           }
           diagnostics.event(h.def.id, 'update', plan.command)
@@ -4222,7 +4225,7 @@ export class AgentManager {
       plan.command,
       async (signal, onOutput) => {
         if (platform === 'win32') {
-          await this.stopRunningForWindowsCliUpdate(h, signal)
+          await this.stopRunningForWindowsCliUpdate(h, executable, signal)
           if (signal.aborted) return
         }
         diagnostics.event(h.def.id, 'update', plan.command)
@@ -4262,7 +4265,11 @@ export class AgentManager {
    * idle/prepared sessions and stop any running processes for `h` first; refuse while active
    * sessions still hold the process.
    */
-  private async stopRunningForWindowsCliUpdate(h: Harness, signal?: AbortSignal): Promise<void> {
+  private async stopRunningForWindowsCliUpdate(
+    h: Harness,
+    executable = openCodeExecutable(h),
+    signal?: AbortSignal,
+  ): Promise<void> {
     const agents = this.agentsOf(h)
     const accounts = new Set(this.accountServers.values())
     const hasRunning = agents.some((slot) =>
@@ -4300,7 +4307,7 @@ export class AgentManager {
     if (agents.some((slot) => this.givenUpRuns(slot))) {
       throw new HostError('busy', t('agent.stillRunning', { agent: h.def.name }))
     }
-    await waitForOpenCodeRelease(agents, this.deps.platform, signal)
+    await waitForOpenCodeRelease(agents, this.deps.platform, executable, signal)
   }
 
   /** The update the user's program takes, the way it was installed; null when that is unknown. */
@@ -4309,6 +4316,7 @@ export class AgentManager {
     // The updater of a program another manager installed would put a second copy beside it.
     if (h.detection?.cliCustomLauncher || h.cliExternallyManaged || h.cliOtherManager) return null
     const mine = this.userProgram(h)
+    const { cliMethod: method, cliGlobal: global, cliBrewCask } = h
     const reinstall = programBroken(h)
     // Without a version there is none to keep to a range the harness needs.
     if (!mine || (reinstall && this.ownRange(h))) return null
@@ -4320,7 +4328,6 @@ export class AgentManager {
       installs.npmTag = channel
     }
     const platform = this.deps.platform
-    const method = h.cliMethod
     if (
       h.cliLatest !== null &&
       mine.version &&
@@ -4340,7 +4347,6 @@ export class AgentManager {
         ? targetVersion
         : null
     if (method) {
-      const global = h.cliGlobal
       // A copy npm installed outside a global prefix, such as into a project, is not what
       // `npm install -g` updates. Claude Code's legacy `~/.claude/local` wrapper updates itself
       // via `claude update`.
@@ -4382,7 +4388,7 @@ export class AgentManager {
         program: mine.path,
         npmPrefix: method === 'npm' ? (global?.dir ?? null) : null,
         globalDir: method === 'npm' ? null : (global?.dir ?? null),
-        brewCask: method === 'brew' ? h.cliBrewCask : null,
+        brewCask: method === 'brew' ? cliBrewCask : null,
         ...(version ? { version } : {}),
       })
       if (plan) return plan
