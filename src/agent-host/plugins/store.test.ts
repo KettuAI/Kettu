@@ -98,4 +98,27 @@ describe('the stored plugin cards', () => {
       },
     ])
   })
+
+  it('restores more than 500 accepted plugin cards without truncating at MAX_ITEMS', () => {
+    const cards = Array.from({ length: 550 }, (_, i) => ({
+      name: `card-${i}`,
+      title: `Card ${i}`,
+      description: 'Valid card.',
+      path: `cards/card-${i}`,
+    }))
+    const file = {
+      plugins: {
+        p0123456789ab: {
+          source: { kind: 'github', url: 'https://github.com/example/sprint-kit' },
+          dir: 'v-0123456789ab',
+          installedAt: 1,
+          updatedAt: 1,
+          contents: { name: 'sprint-kit', cards },
+        },
+      },
+    }
+    const parsed = parsePluginsFile(JSON.parse(JSON.stringify(file)) as Record<string, unknown>)
+    if (typeof parsed === 'string') throw new Error(parsed)
+    expect(Object.values(parsed.plugins)[0]?.contents.cards).toHaveLength(550)
+  })
 })

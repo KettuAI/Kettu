@@ -12,6 +12,7 @@ import {
   cardOffer,
   isCardId,
   isCardRef,
+  isPluginCardAuthor,
   OWN_CARDS,
   pluginCardAuthor,
   validateCardFiles,
@@ -30,7 +31,6 @@ const SOURCE_FILE = '.kettu-source.json'
 const STATE_FILE = 'state.json'
 const STAGING = '.staging-'
 const JUNK = new Set(['.git', '.ds_store', 'thumbs.db', SOURCE_FILE])
-const MAX_DEPTH = 6
 
 interface SourceNote {
   source: CardSource
@@ -47,10 +47,14 @@ interface CardsState {
 
 export type CardOutcome = { ok: true; card: InstalledCard } | { ok: false; problems: CardProblem[] }
 
+export type MarketplaceCardUpdateOutcome =
+  | { status: 'updated'; card: InstalledCard }
+  | { status: 'skipped' }
+  | { status: 'invalid'; problems: CardProblem[] }
+
 /** A card bundled inside an enabled plugin's package directory. */
 export interface PluginCardSource {
   pluginId: string
-  pluginName: string
   pluginTitle: string
   cardId: string
   folder: string
@@ -61,7 +65,7 @@ export async function readCardFiles(root: string): Promise<CardFileEntry[]> {
   const files: CardFileEntry[] = []
   let total = 0
   const walk = async (folder: string, prefix: string, depth: number): Promise<void> => {
-    if (depth > MAX_DEPTH) throw new Error('The folders of a card are nested too deep.')
+    if (depth > CARD_LIMITS.depth) throw new Error('The folders of a card are nested too deep.')
     for (const name of await readdir(folder)) {
       if (JUNK.has(name.toLowerCase())) continue
       const at = path.join(folder, name)
@@ -143,7 +147,8 @@ export async function writeCard(
   target: string,
   files: readonly CardFileEntry[],
   note: SourceNote,
-): Promise<void> {
+  guard?: () => Promise<boolean> | boolean,
+): Promise<boolean> {
   const staging = path.join(path.dirname(target), `${STAGING}${randomUUID()}`)
   try {
     for (const file of files) {
@@ -152,7 +157,12 @@ export async function writeCard(
       await writeFile(at, file.bytes)
     }
     await writeFile(path.join(staging, SOURCE_FILE), `${JSON.stringify(note, null, 2)}\n`)
+    if (guard && !(await guard())) {
+      await rm(staging, { recursive: true, force: true }).catch(() => {})
+      return false
+    }
     await replaceFolder(staging, target)
+    return true
   } catch (error) {
     await rm(staging, { recursive: true, force: true }).catch(() => {})
     throw error
@@ -165,58 +175,63 @@ export class ReplyCardStore {
   onChange: () => void = () => {}
   private cards: InstalledCard[] = []
   private state: CardsState = { off: [], used: {} }
-  private loading: Promise<void> | null = null
-  private writing: Promise<unknown> = Promise.resolve()
-  private pluginCardsProvider: (() => Promise<PluginCardSource[]>) | null = null
+  private loaded = false
   private pluginCardsDirty = false
+  private queue: Promise<unknown> = Promise.resolve()
+  private pluginCardsProvider: (() => Promise<PluginCardSource[]>) | null = null
   private pluginFolders = new Map<string, string>()
-  private pluginRefs = new Map<string, Set<string>>()
 
   constructor(dataPath: string) {
     this.root = path.join(dataPath, 'reply-cards')
   }
 
+  private run<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(fn, fn)
+    this.queue = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
+  }
+
   /** Connects the enabled plugins' cards so they come and go with their plugin. */
   setPluginCards(provider: () => Promise<PluginCardSource[]>): void {
     this.pluginCardsProvider = provider
-    if (this.loading) this.pluginCardsDirty = true
-  }
-
-  private queueLoad(): Promise<void> {
-    this.pluginCardsDirty = false
-    const next = Promise.all([this.loading?.catch(() => {}), this.writing]).then(() => this.load())
-    this.loading = next
-    return next
+    this.pluginCardsDirty = true
   }
 
   /** Reloads after plugins change and broadcasts only when the visible card set changed. */
   async syncPlugins(): Promise<void> {
-    const before = JSON.stringify(this.cards)
-    await this.queueLoad()
-    if (JSON.stringify(this.cards) !== before) this.onChange()
+    const changed = await this.run(async () => {
+      const before = JSON.stringify(this.cards)
+      await this.loadLocked()
+      return JSON.stringify(this.cards) !== before
+    })
+    if (changed) this.onChange()
   }
 
   /** Drops persisted off/used state for cards of a permanently uninstalled plugin. */
   async forgetPlugin(pluginId: string): Promise<void> {
-    const refs = this.pluginRefs.get(pluginId)
-    if (!refs || refs.size === 0) return
-    this.pluginRefs.delete(pluginId)
-    await this.list()
-    const active = new Set(this.cards.map((card) => card.ref))
-    const stale = [...refs].filter((ref) => !active.has(ref))
-    if (stale.length === 0) return
-    const drop = new Set(stale)
-    const off = this.state.off.filter((ref) => !drop.has(ref))
-    const used = Object.fromEntries(
-      Object.entries(this.state.used).filter(([ref]) => !drop.has(ref)),
-    )
-    if (
-      off.length === this.state.off.length &&
-      Object.keys(used).length === Object.keys(this.state.used).length
-    ) {
-      return
-    }
-    await this.writeState({ off, used })
+    const prefix = `${pluginCardAuthor(pluginId)}/`
+    await this.run(async () => {
+      await this.ensureLoadedLocked()
+      const keep = (ref: string) =>
+        !ref.startsWith(prefix) ||
+        this.cards.some(
+          (card) =>
+            card.ref === ref &&
+            (card.source.kind !== 'plugin' || card.source.pluginId !== pluginId),
+        )
+      const off = this.state.off.filter(keep)
+      const used = Object.fromEntries(Object.entries(this.state.used).filter(([ref]) => keep(ref)))
+      if (
+        off.length === this.state.off.length &&
+        Object.keys(used).length === Object.keys(this.state.used).length
+      ) {
+        return
+      }
+      await this.writeStateLocked({ off, used })
+    })
   }
 
   /** Reads the cards ahead of the first session, whose instructions name them. */
@@ -234,13 +249,18 @@ export class ReplyCardStore {
   }
 
   /** The installed cards, read from disk once and again after each change. */
-  async list(): Promise<InstalledCard[]> {
-    if (this.pluginCardsDirty) await this.queueLoad()
-    else await (this.loading ??= this.load())
-    return this.cards
+  list(): Promise<InstalledCard[]> {
+    return this.run(async () => {
+      await this.ensureLoadedLocked()
+      return this.cards
+    })
   }
 
-  private async load(): Promise<void> {
+  private async ensureLoadedLocked(): Promise<void> {
+    if (!this.loaded || this.pluginCardsDirty) await this.loadLocked()
+  }
+
+  private async loadLocked(): Promise<void> {
     await recoverFolders(this.root)
     this.state = await this.readState()
     const names = await readdir(this.root).catch((error: unknown) => {
@@ -262,9 +282,7 @@ export class ReplyCardStore {
     if (this.pluginCardsProvider) {
       const entries = await this.pluginCardsProvider()
       for (const entry of entries) {
-        const author = pluginCardAuthor(entry.pluginName, entry.pluginId)
-        const primary = `${author}/${entry.cardId}`
-        const ref = taken.has(primary) ? `${entry.pluginId}/${entry.cardId}` : primary
+        const ref = `${pluginCardAuthor(entry.pluginId)}/${entry.cardId}`
         if (!isCardRef(ref) || taken.has(ref)) continue
         const card = await readCard(entry.folder, ref, !this.state.off.includes(ref), {
           source: { kind: 'plugin', pluginId: entry.pluginId, plugin: entry.pluginTitle },
@@ -274,13 +292,12 @@ export class ReplyCardStore {
         cards.push(card)
         taken.add(ref)
         nextPluginFolders.set(ref, entry.folder)
-        const seen = this.pluginRefs.get(entry.pluginId) ?? new Set<string>()
-        seen.add(ref)
-        this.pluginRefs.set(entry.pluginId, seen)
       }
     }
     this.pluginFolders = nextPluginFolders
     this.cards = cards.sort((a, b) => b.installedAt - a.installedAt || a.ref.localeCompare(b.ref))
+    this.loaded = true
+    this.pluginCardsDirty = false
   }
 
   private read(ref: string): Promise<InstalledCard | null> {
@@ -304,24 +321,13 @@ export class ReplyCardStore {
     }
   }
 
-  /** Writes one state after the other, so the newest is what stays. */
-  private async writeState(state: CardsState): Promise<void> {
+  private async writeStateLocked(state: CardsState): Promise<void> {
     this.state = state
-    const written = this.writing.then(async () => {
-      await mkdir(this.root, { recursive: true })
-      await writeFileAtomic(
-        path.join(this.root, STATE_FILE),
-        `${JSON.stringify(this.state, null, 2)}\n`,
-      )
-    })
-    this.writing = written.catch(() => {})
-    await written
-  }
-
-  private async reload(): Promise<void> {
-    // What is still being written is what the next reading must find.
-    await this.queueLoad()
-    this.onChange()
+    await mkdir(this.root, { recursive: true })
+    await writeFileAtomic(
+      path.join(this.root, STATE_FILE),
+      `${JSON.stringify(this.state, null, 2)}\n`,
+    )
   }
 
   /** The listings the installed cards came from, to learn of newer versions. */
@@ -361,50 +367,121 @@ export class ReplyCardStore {
     const own = source.kind === 'local'
     const id = own ? checked.manifest.id : source.slug
     const author = own ? OWN_CARDS : source.handle
-    if (!isCardId(id) || (!own && author === OWN_CARDS)) {
+    if (!isCardId(id) || (!own && (author === OWN_CARDS || isPluginCardAuthor(author)))) {
       return { ok: false, problems: [{ path: CARD_MANIFEST, message: 'The card has no name.' }] }
     }
     const ref = `${author}/${id}`
-    await writeCard(this.folder(ref), files, { source, installedAt: Date.now() })
-    await this.reload()
-    const card = this.cards.find((installed) => installed.ref === ref)
-    if (!card) throw new Error('The card could not be read after it was installed.')
+    const card = await this.run(async () => {
+      await writeCard(this.folder(ref), files, { source, installedAt: Date.now() })
+      await this.loadLocked()
+      const installed = this.cards.find((item) => item.ref === ref)
+      if (!installed) throw new Error('The card could not be read after it was installed.')
+      return installed
+    })
+    this.onChange()
     return { ok: true, card }
   }
 
-  async remove(ref: string): Promise<void> {
-    await this.list()
-    if (this.pluginFolders.has(ref)) {
-      throw new HostError(
-        'invalid_params',
-        'A card bundled by a plugin is removed with its plugin.',
-      )
+  /**
+   * Commits a background Marketplace update only if the card is still installed, enabled, and at
+   * `currentVersion` right before `replaceFolder`, so a user removal or disable is never undone.
+   */
+  async updateMarketplaceCard(
+    files: readonly CardFileEntry[],
+    source: Extract<CardSource, { kind: 'marketplace' }>,
+    currentVersion: string,
+  ): Promise<MarketplaceCardUpdateOutcome> {
+    const checked = validateCardFiles(files, { expectedVersion: source.version })
+    if (!checked.ok) return { status: 'invalid', problems: checked.problems }
+    if (
+      !isCardId(source.slug) ||
+      source.handle === OWN_CARDS ||
+      isPluginCardAuthor(source.handle)
+    ) {
+      return {
+        status: 'invalid',
+        problems: [{ path: CARD_MANIFEST, message: 'The card has no name.' }],
+      }
     }
-    await removeFolder(this.folder(ref))
-    const used = Object.fromEntries(Object.entries(this.state.used).filter(([at]) => at !== ref))
-    await this.writeState({ off: this.state.off.filter((other) => other !== ref), used })
-    await this.reload()
+    const ref = `${source.handle}/${source.slug}`
+    const target = this.folder(ref)
+    const outcome = await this.run<MarketplaceCardUpdateOutcome>(async () => {
+      await this.ensureLoadedLocked()
+      const matches = () =>
+        this.cards.some(
+          (item) =>
+            item.ref === ref &&
+            item.enabled &&
+            item.source.kind === 'marketplace' &&
+            item.source.listingId === source.listingId &&
+            item.version === currentVersion,
+        )
+      if (!matches()) return { status: 'skipped' }
+      const written = await writeCard(
+        target,
+        files,
+        { source, installedAt: Date.now() },
+        async () => {
+          const stat = await lstat(target).catch(() => null)
+          return Boolean(stat?.isDirectory()) && matches()
+        },
+      )
+      if (!written) return { status: 'skipped' }
+      await this.loadLocked()
+      const installed = this.cards.find((item) => item.ref === ref)
+      if (!installed) throw new Error('The card could not be read after it was updated.')
+      return { status: 'updated', card: installed }
+    })
+    if (outcome.status === 'updated') this.onChange()
+    return outcome
+  }
+
+  async remove(ref: string): Promise<void> {
+    await this.run(async () => {
+      await this.ensureLoadedLocked()
+      if (this.pluginFolders.has(ref)) {
+        throw new HostError(
+          'invalid_params',
+          'A card bundled by a plugin is removed with its plugin.',
+        )
+      }
+      await removeFolder(this.folder(ref))
+      const used = Object.fromEntries(Object.entries(this.state.used).filter(([at]) => at !== ref))
+      await this.writeStateLocked({ off: this.state.off.filter((other) => other !== ref), used })
+      await this.loadLocked()
+    })
+    this.onChange()
   }
 
   async setEnabled(ref: string, enabled: boolean): Promise<void> {
-    await this.list()
-    const off = this.state.off.filter((other) => other !== ref)
-    await this.writeState({ ...this.state, off: enabled ? off : [...off, ref] })
-    this.cards = this.cards.map((card) => (card.ref === ref ? { ...card, enabled } : card))
+    await this.run(async () => {
+      await this.ensureLoadedLocked()
+      const off = this.state.off.filter((other) => other !== ref)
+      await this.writeStateLocked({ ...this.state, off: enabled ? off : [...off, ref] })
+      this.cards = this.cards.map((card) => (card.ref === ref ? { ...card, enabled } : card))
+    })
     this.onChange()
   }
 
   /** The page of a card, with its files in it, and a note that it was drawn. */
   async page(ref: string): Promise<{ page: string; version: string } | null> {
-    const card = (await this.list()).find((installed) => installed.ref === ref)
-    if (!card) return null
-    const folder = this.pluginFolders.get(ref) ?? this.folder(ref)
+    const folder = await this.run(async () => {
+      await this.ensureLoadedLocked()
+      const card = this.cards.find((installed) => installed.ref === ref)
+      if (!card) return null
+      return this.pluginFolders.get(ref) ?? this.folder(ref)
+    })
+    if (!folder) return null
     const files = await readCardFiles(folder).catch(() => [])
     const checked = validateCardFiles(files)
     if (!checked.ok) return null
-    void this.writeState({
-      ...this.state,
-      used: { ...this.state.used, [ref]: Date.now() },
+    await this.run(async () => {
+      await this.ensureLoadedLocked()
+      if (!this.cards.some((item) => item.ref === ref)) return
+      await this.writeStateLocked({
+        ...this.state,
+        used: { ...this.state.used, [ref]: Date.now() },
+      })
     }).catch(() => {})
     return { page: pageOf(checked.page, files), version: checked.manifest.version }
   }

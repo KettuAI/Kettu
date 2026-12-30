@@ -19,7 +19,6 @@ export async function pluginCardsOf(
     for (const card of record.contents.cards) {
       out.push({
         pluginId: record.id,
-        pluginName: record.contents.name,
         pluginTitle: record.contents.title,
         cardId: card.name,
         folder: path.join(root, ...card.path.split('/')),

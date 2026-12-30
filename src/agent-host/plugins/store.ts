@@ -49,6 +49,7 @@ import type { PluginAllowance } from '@shared/plugin-allowances'
 import type { ProgramFirstStart } from '@shared/plugin-native'
 import { isAbsolutePath } from '../paths'
 import { JsonFile, type LogFn, type Migration } from '../storage'
+import { PACKAGE_LIMITS } from './package'
 import {
   parseActions,
   parseBotChannels,
@@ -560,7 +561,7 @@ function relationsOf(
 
 function cardsOf(value: unknown): PluginCard[] {
   if (!Array.isArray(value)) return []
-  return value.slice(0, MAX_ITEMS).flatMap((raw: unknown): PluginCard[] => {
+  return value.slice(0, PACKAGE_LIMITS.files).flatMap((raw: unknown): PluginCard[] => {
     if (!isRecord(raw) || typeof raw.name !== 'string' || !isCardId(raw.name)) return []
     if (typeof raw.path !== 'string' || !safePackagePath(raw.path)) return []
     let locales: PluginCard['locales']

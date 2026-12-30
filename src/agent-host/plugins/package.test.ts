@@ -292,6 +292,9 @@ describe('a plugin package', () => {
       ...card('sh.kettu/cards', 'board'),
       // Invalid card (missing card.html) is warned and skipped without refusing the package.
       file('cards/broken/card.json', { format: 1, id: 'broken' }),
+      // Card exceeding runtime directory depth (6) is rejected during discovery with a warning.
+      ...card('cards', 'deep'),
+      file('cards/deep/assets/d2/d3/d4/d5/d6/d7/pic.svg', '<svg></svg>'),
     ])
     expect(contents.cards).toEqual([
       {
@@ -309,7 +312,7 @@ describe('a plugin package', () => {
         path: 'sh.kettu/cards/metrics',
       },
     ])
-    expect(contents.warnings).toHaveLength(2)
+    expect(contents.warnings).toHaveLength(3)
   })
 
   it('says that portable hooks do not run, and holds no script for a package without one', () => {

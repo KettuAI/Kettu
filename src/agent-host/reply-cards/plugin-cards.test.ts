@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { pluginCardAuthor } from '@shared/market-cards'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { applyListEdit } from '@shared/settings'
 import { PluginsService } from '../plugins/service'
@@ -115,20 +116,23 @@ describe('plugin-bundled reply cards lifecycle', () => {
     const plan = await plugins.inspect({ kind: 'local', path: sourceDir })
     expect(plan.contents.cards?.map((c) => c.name)).toEqual(['board', 'metrics'])
     const installed = await plugins.install(plan.token)
+    const author = pluginCardAuthor(installed.id)
+    const boardRef = `${author}/board`
+    const metricsRef = `${author}/metrics`
     await cards.syncPlugins()
 
     expect((await cards.list()).map((c) => [c.ref, c.enabled])).toEqual([
-      ['sprint-kit/board', true],
-      ['sprint-kit/metrics', true],
+      [boardRef, true],
+      [metricsRef, true],
     ])
-    expect(cards.offers().map((o) => o.name)).toEqual(['sprint-kit/board', 'sprint-kit/metrics'])
+    expect(cards.offers().map((o) => o.name)).toEqual([boardRef, metricsRef])
 
     // Toggle one card off on the plugin's page.
-    await cards.setEnabled('sprint-kit/metrics', false)
-    expect(cards.offers().map((o) => o.name)).toEqual(['sprint-kit/board'])
+    await cards.setEnabled(metricsRef, false)
+    expect(cards.offers().map((o) => o.name)).toEqual([boardRef])
 
     // Reloading a dev plugin whose card HTML changed without bumping version advances installedAt.
-    const beforeAt = (await cards.list()).find((c) => c.ref === 'sprint-kit/board')?.installedAt
+    const beforeAt = (await cards.list()).find((c) => c.ref === boardRef)?.installedAt
     await new Promise((resolve) => setTimeout(resolve, 5))
     await writeFile(path.join(sourceDir, 'cards/board/card.html'), '<div>board v2</div>')
     let broadcasts = 0
@@ -137,10 +141,10 @@ describe('plugin-bundled reply cards lifecycle', () => {
     }
     await plugins.reload(installed.id)
     await cards.syncPlugins()
-    const afterAt = (await cards.list()).find((c) => c.ref === 'sprint-kit/board')?.installedAt
+    const afterAt = (await cards.list()).find((c) => c.ref === boardRef)?.installedAt
     expect(broadcasts).toBeGreaterThan(0)
     expect(afterAt).toBeGreaterThan(beforeAt ?? 0)
-    expect((await cards.page('sprint-kit/board'))?.page).toContain('board v2')
+    expect((await cards.page(boardRef))?.page).toContain('board v2')
 
     // Disabling the plugin removes its cards from active list & offers.
     await plugins.setEnabled(installed.id, false)
@@ -152,22 +156,29 @@ describe('plugin-bundled reply cards lifecycle', () => {
     await plugins.setEnabled(installed.id, true)
     await cards.syncPlugins()
     expect((await cards.list()).map((c) => [c.ref, c.enabled])).toEqual([
-      ['sprint-kit/board', true],
-      ['sprint-kit/metrics', false],
+      [boardRef, true],
+      [metricsRef, false],
     ])
 
-    // Uninstalling removes them and clears persisted switch state on non-undoable uninstall.
+    // Disable the plugin, simulate a host restart, then permanently uninstall: persisted off/used
+    // entries are still cleared even though the disabled plugin's cards were not active at startup.
+    await plugins.setEnabled(installed.id, false)
+    await cards.syncPlugins()
+    const restartedCards = new ReplyCardStore(root)
+    restartedCards.setPluginCards(() => pluginCardsOf(plugins))
+    await restartedCards.list()
     await plugins.uninstall(installed.id)
-    await cards.syncPlugins()
-    expect(await cards.list()).toEqual([])
+    await restartedCards.forgetPlugin(installed.id)
+    expect(await restartedCards.list()).toEqual([])
 
-    // Reinstalling starts fresh with all cards enabled.
+    // Verify state.json no longer holds stale entries for the uninstalled plugin's cards.
     const plan2 = await plugins.inspect({ kind: 'local', path: sourceDir })
-    await plugins.install(plan2.token)
-    await cards.syncPlugins()
-    expect((await cards.list()).map((c) => [c.ref, c.enabled])).toEqual([
-      ['sprint-kit/board', true],
-      ['sprint-kit/metrics', true],
+    const reinstalled = await plugins.install(plan2.token)
+    const author2 = pluginCardAuthor(reinstalled.id)
+    await restartedCards.syncPlugins()
+    expect((await restartedCards.list()).map((c) => [c.ref, c.enabled])).toEqual([
+      [`${author2}/board`, true],
+      [`${author2}/metrics`, true],
     ])
   })
 })

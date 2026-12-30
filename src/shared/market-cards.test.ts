@@ -4,6 +4,7 @@ import {
   cardAssetType,
   findCard,
   isCardRef,
+  isPluginCardAuthor,
   pluginCardAuthor,
   readCardSummary,
   sameCardContract,
@@ -200,10 +201,24 @@ describe('the parts of a card', () => {
     ).toBe(false)
   })
 
-  it('derives a safe author segment for plugin-bundled cards', () => {
-    expect(pluginCardAuthor('sprint-kit', 'p0123456789ab')).toBe('sprint-kit')
-    expect(pluginCardAuthor('acme.tools', 'p0123456789ab')).toBe('acme-tools')
-    expect(pluginCardAuthor('me', 'p0123456789ab')).toBe('p0123456789ab')
-    expect(pluginCardAuthor('a'.repeat(60), 'p0123456789ab')).toBe('a'.repeat(48))
+  it('enforces the shared folder depth limit in validateCardFiles', () => {
+    expect(
+      validateCardFiles(folder({}, { 'assets/d2/d3/d4/d5/d6/pic.svg': '<svg></svg>' })).ok,
+    ).toBe(true)
+
+    const res = validateCardFiles(folder({}, { 'assets/d2/d3/d4/d5/d6/d7/pic.svg': '<svg></svg>' }))
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.problems).toContainEqual({
+        path: 'assets/d2/d3/d4/d5/d6/d7/pic.svg',
+        message: 'The folders of a card are nested too deep.',
+      })
+    }
+  })
+
+  it('derives a deterministic plugin-scoped author segment for plugin cards', () => {
+    expect(pluginCardAuthor('p0123456789ab')).toBe('plugin-p0123456789ab')
+    expect(isPluginCardAuthor('plugin-p0123456789ab')).toBe(true)
+    expect(isPluginCardAuthor('sprint-kit')).toBe(false)
   })
 })

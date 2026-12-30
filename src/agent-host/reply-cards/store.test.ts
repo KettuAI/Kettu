@@ -123,6 +123,7 @@ describe('ReplyCardStore', () => {
       await mkdir(path.dirname(path.join(pluginFolder, name)), { recursive: true })
       await writeFile(path.join(pluginFolder, name), text)
     }
+    const pluginRef = 'plugin-p0123456789ab/board'
     let enabled = true
     let changes = 0
     store.onChange = () => {
@@ -133,7 +134,6 @@ describe('ReplyCardStore', () => {
         ? [
             {
               pluginId: 'p0123456789ab',
-              pluginName: 'sprint-kit',
               pluginTitle: 'Sprint Kit',
               cardId: 'board',
               folder: pluginFolder,
@@ -145,19 +145,19 @@ describe('ReplyCardStore', () => {
     const listed = await store.list()
     expect(listed).toMatchObject([
       {
-        ref: 'sprint-kit/board',
+        ref: pluginRef,
         id: 'board',
         enabled: true,
         source: { kind: 'plugin', pluginId: 'p0123456789ab', plugin: 'Sprint Kit' },
       },
     ])
     expect(store.listingIds()).toEqual([])
-    expect(store.offers().map((o) => o.name)).toEqual(['sprint-kit/board'])
-    expect((await store.page('sprint-kit/board'))?.page).toContain('data:image/png;base64,')
-    await expect(store.remove('sprint-kit/board')).rejects.toThrow(/plugin/)
+    expect(store.offers().map((o) => o.name)).toEqual([pluginRef])
+    expect((await store.page(pluginRef))?.page).toContain('data:image/png;base64,')
+    await expect(store.remove(pluginRef)).rejects.toThrow(/plugin/)
 
     // Turn off the plugin card individually, then disable and re-enable the plugin.
-    await store.setEnabled('sprint-kit/board', false)
+    await store.setEnabled(pluginRef, false)
     expect(store.offers()).toEqual([])
 
     enabled = false
@@ -167,19 +167,50 @@ describe('ReplyCardStore', () => {
 
     enabled = true
     await store.syncPlugins()
-    expect(await store.list()).toMatchObject([{ ref: 'sprint-kit/board', enabled: false }])
+    expect(await store.list()).toMatchObject([{ ref: pluginRef, enabled: false }])
     expect(changes).toBeGreaterThanOrEqual(3)
 
-    // Uninstalling and forgetting clears the persisted off state so a future install starts on.
+    // Forgetting clears persisted off/used state even when the plugin was disabled across a restart.
     enabled = false
-    await store.syncPlugins()
-    await store.forgetPlugin('p0123456789ab')
+    const restarted = new ReplyCardStore(data)
+    restarted.setPluginCards(async () =>
+      enabled
+        ? [
+            {
+              pluginId: 'p0123456789ab',
+              pluginTitle: 'Sprint Kit',
+              cardId: 'board',
+              folder: pluginFolder,
+              installedAt: 500,
+            },
+          ]
+        : [],
+    )
+    await restarted.list()
+    await restarted.forgetPlugin('p0123456789ab')
     enabled = true
-    await store.syncPlugins()
-    expect(await store.list()).toMatchObject([{ ref: 'sprint-kit/board', enabled: true }])
+    await restarted.syncPlugins()
+    expect(await restarted.list()).toMatchObject([{ ref: pluginRef, enabled: true }])
   })
 
-  it('falls back to pluginId ref when a standalone card already uses the plugin name ref', async () => {
+  it('keeps plugin card ref and toggle state stable as standalone cards with the same slug come and go', async () => {
+    const pluginFolder = path.join(data, 'plugin-pkg', 'cards', 'board')
+    for (const [name, text] of Object.entries(files('board'))) {
+      await mkdir(path.dirname(path.join(pluginFolder, name)), { recursive: true })
+      await writeFile(path.join(pluginFolder, name), text)
+    }
+    const pluginRef = 'plugin-p0123456789ab/board'
+    store.setPluginCards(async () => [
+      {
+        pluginId: 'p0123456789ab',
+        pluginTitle: 'Sprint Kit',
+        cardId: 'board',
+        folder: pluginFolder,
+        installedAt: 100,
+      },
+    ])
+    await store.setEnabled(pluginRef, false)
+
     await store.install(entries(files('board')), {
       kind: 'marketplace',
       listingId: 'id-board',
@@ -187,22 +218,18 @@ describe('ReplyCardStore', () => {
       slug: 'board',
       version: '1.0.0',
     })
-    const pluginFolder = path.join(data, 'plugin-pkg', 'cards', 'board')
-    for (const [name, text] of Object.entries(files('board'))) {
-      await mkdir(path.dirname(path.join(pluginFolder, name)), { recursive: true })
-      await writeFile(path.join(pluginFolder, name), text)
-    }
-    store.setPluginCards(async () => [
-      {
-        pluginId: 'p0123456789ab',
-        pluginName: 'sprint-kit',
-        pluginTitle: 'Sprint Kit',
-        cardId: 'board',
-        folder: pluginFolder,
-        installedAt: 100,
-      },
+    expect((await store.list()).map((c) => [c.ref, c.enabled]).sort()).toEqual([
+      [pluginRef, false],
+      ['sprint-kit/board', true],
     ])
-    const refs = (await store.list()).map((c) => c.ref).sort()
-    expect(refs).toEqual(['p0123456789ab/board', 'sprint-kit/board'])
+
+    await store.remove('sprint-kit/board')
+    expect((await store.list()).map((c) => [c.ref, c.enabled])).toEqual([[pluginRef, false]])
+  })
+
+  it('serializes concurrent setEnabled toggles with syncPlugins without losing the toggle', async () => {
+    await store.install(entries(files('board')), { kind: 'local' })
+    await Promise.all([store.setEnabled('me/board', false), store.syncPlugins()])
+    expect((await store.list()).find((c) => c.ref === 'me/board')?.enabled).toBe(false)
   })
 })

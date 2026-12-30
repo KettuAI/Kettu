@@ -203,4 +203,64 @@ describe('CardUpdates', () => {
     })
     expect((await store.list())[0]?.version).toBe('1.0.1')
   })
+
+  it('stops mid-batch when autoUpdateSafeExtensions turns off during a download', async () => {
+    await store.install(entries(cardFiles('radar', '1.0.0')), sourceOf('cardlist23', 'radar'))
+    await store.install(entries(cardFiles('board', '1.0.0')), sourceOf('cardlist24', 'board'))
+
+    const downloads: string[] = []
+    let auto = true
+    const standings: Record<string, CommunityStanding> = {
+      cardlist23: { state: 'listed', current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
+      cardlist24: { state: 'listed', current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
+    }
+    const updater = new CardUpdates({
+      cards: store,
+      standings: async () => standings,
+      download: async (id) => {
+        downloads.push(id)
+        auto = false
+        return {
+          listing: listingOf(id, id === 'cardlist23' ? 'radar' : 'board', '1.0.1'),
+          files: downloaded(
+            cardFiles(id === 'cardlist23' ? 'radar' : 'board', '1.0.1', {}, '<div>v2</div>'),
+          ),
+        }
+      },
+      autoUpdateSafeExtensions: () => auto,
+      log: () => {},
+    })
+
+    expect(await updater.checkUpdates(standings)).toEqual({ updated: [], waiting: [] })
+    expect(downloads).toHaveLength(1)
+    expect((await store.list()).map((c) => c.version)).toEqual(['1.0.0', '1.0.0'])
+  })
+
+  it('never resurrects a card that the user removes while its update is downloading', async () => {
+    await store.install(entries(cardFiles('radar', '1.0.0')), sourceOf('cardlist23', 'radar'))
+
+    let counted = 0
+    const standings: Record<string, CommunityStanding> = {
+      cardlist23: { state: 'listed', current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
+    }
+    const updater = new CardUpdates({
+      cards: store,
+      standings: async () => standings,
+      download: async () => {
+        await store.remove('kettu-labs/radar')
+        return {
+          listing: listingOf('cardlist23', 'radar', '1.0.1'),
+          files: downloaded(cardFiles('radar', '1.0.1', {}, '<div>v2</div>')),
+        }
+      },
+      count: () => {
+        counted++
+      },
+      log: () => {},
+    })
+
+    expect(await updater.checkUpdates(standings)).toEqual({ updated: [], waiting: [] })
+    expect(await store.list()).toEqual([])
+    expect(counted).toBe(0)
+  })
 })

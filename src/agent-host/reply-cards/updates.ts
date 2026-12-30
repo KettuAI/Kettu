@@ -32,7 +32,7 @@ const isEnabledMarketplaceCard = (card: InstalledCard): card is MarketplaceCard 
   card.enabled && card.source.kind === 'marketplace'
 
 export interface CardUpdatesDeps {
-  cards: Pick<ReplyCardStore, 'list' | 'install'>
+  cards: Pick<ReplyCardStore, 'list' | 'updateMarketplaceCard'>
   standings(): Promise<Record<string, CommunityStanding>>
   download(id: string): Promise<{ listing: MarketListing; files: DownloadedFile[] }>
   count?(id: string, version: string, reason: 'update'): Promise<void> | void
@@ -85,16 +85,21 @@ export class CardUpdates {
     return run
   }
 
+  private autoUpdateEnabled(): boolean {
+    return this.deps.autoUpdateSafeExtensions?.() !== false
+  }
+
   private async checkLocked(
     givenStandings?: Readonly<Record<string, CommunityStanding>>,
   ): Promise<CardUpdateRunResult> {
     const updated: string[] = []
     const waiting: string[] = []
-    if (this.deps.autoUpdateSafeExtensions?.() === false) return { updated, waiting }
+    if (!this.autoUpdateEnabled()) return { updated, waiting }
     const installed = (await this.deps.cards.list()).filter(isEnabledMarketplaceCard)
     if (installed.length === 0) return { updated, waiting }
     const standings = givenStandings ?? (await this.deps.standings())
     for (const card of installed) {
+      if (!this.autoUpdateEnabled()) break
       const { listingId } = card.source
       const nextVersion = communityUpdateVersion(standings[listingId], card.version)
       if (!nextVersion) {
@@ -107,6 +112,7 @@ export class CardUpdates {
       }
       try {
         const { listing, files } = await this.deps.download(listingId)
+        if (!this.autoUpdateEnabled()) break
         if (listing.version === card.version) {
           this.waiting.delete(listingId)
           continue
@@ -125,17 +131,8 @@ export class CardUpdates {
           waiting.push(card.ref)
           continue
         }
-        // Re-check that the user did not disable or remove the card while it was downloading.
-        const current = (await this.deps.cards.list()).find(
-          (item) =>
-            item.ref === card.ref &&
-            item.enabled &&
-            item.source.kind === 'marketplace' &&
-            item.source.listingId === listingId &&
-            item.version === card.version,
-        )
-        if (!current) continue
-        const outcome = await this.deps.cards.install(
+        if (!this.autoUpdateEnabled()) break
+        const outcome = await this.deps.cards.updateMarketplaceCard(
           entries,
           {
             kind: 'marketplace',
@@ -144,9 +141,10 @@ export class CardUpdates {
             slug: listing.slug,
             version: listing.version,
           },
-          { version: listing.version },
+          card.version,
         )
-        if (!outcome.ok) {
+        if (outcome.status === 'skipped') continue
+        if (outcome.status === 'invalid') {
           this.deps.log(
             'warn',
             `Could not auto-update reply card ${card.ref} to ${listing.version}: ${outcome.problems[0]?.message ?? 'invalid card'}`,
