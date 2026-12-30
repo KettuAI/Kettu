@@ -121,6 +121,26 @@ describe('Pictures in the viewer', () => {
   beforeEach(() => void (MotionGlobalConfig.skipAnimations = true))
   afterEach(() => void (MotionGlobalConfig.skipAnimations = false))
 
+  it('keeps return targets distinct across galleries and stable across parent renders', () => {
+    const image = { src: 'data:image/png;base64,AA==', alt: 'Same caption' }
+    const galleries = (first = image) => (
+      <>
+        <ShotsShelf images={[first]} />
+        <ShotsShelf images={[image]} />
+      </>
+    )
+    const { rerender } = render(galleries(), guard.rootOptions)
+    const keys = () => screen.getAllByRole('button').map((button) => button.dataset.viewerKey)
+    const initial = keys()
+    expect(new Set(initial).size).toBe(2)
+    rerender(galleries({ ...image }))
+    expect(keys()).toEqual(initial)
+    const changed = { src: 'data:image/jpeg;base64,AQI=', alt: 'Updated caption' }
+    rerender(galleries(changed))
+    expect(screen.getByAltText(changed.alt).getAttribute('src')).toBe(changed.src)
+    expect(keys()).toEqual(initial)
+  })
+
   it('opens only supported listing screenshots and steps through duplicate images in order', async () => {
     const shot = (src: string) => ({ src, alt: 'Same caption' })
     const invalid = [
@@ -129,14 +149,18 @@ describe('Pictures in the viewer', () => {
       'data:image/gif;base64,AAAA',
       'data:image/png;base64,',
       'data:image/webp;base64,AA',
+      'data:image/png;base64,Aw=',
+      'data:image/jpeg;base64,AQI==',
+      'data:image/png;base64,AA=A',
+      'data:image/png;base64,A===',
       'data:image/jpeg;base64,!!!!',
       'https://example.invalid/shot.png',
     ].map(shot)
     const { container, rerender } = render(<ShotsShelf images={invalid} />, guard.rootOptions)
     expect(container.firstChild).toBeNull()
     const png = shot('data:image/png;base64,AAAA')
-    const webp = shot('data:image/webp;base64,AQID')
-    const jpeg = shot('data:image/jpeg;base64,BAUG')
+    const webp = shot('data:image/webp;base64,AQI=')
+    const jpeg = shot('data:image/jpeg;base64,Aw==')
     rerender(
       <TooltipProvider>
         <ShotsShelf images={[png, ...invalid, png, webp, jpeg]} />
@@ -147,24 +171,33 @@ describe('Pictures in the viewer', () => {
     const keys = buttons.map((button) => button.dataset.viewerKey)
     expect(keys).toHaveLength(4)
     expect(new Set(keys).size).toBe(4)
-    for (const key of keys) expect(key).toMatch(/^market-shot:\d+$/)
+    for (const key of keys) expect(key).toMatch(/^market-shot:.+:\d+$/)
     fireEvent.click(buttons[1]!)
     const dialog = await screen.findByRole('dialog')
     const request = useViewerStore.getState().request!
     expect(request.items?.map((item) => item.key)).toEqual(keys)
     expect(request.item).toBe(request.items![1])
     expect(request.item).not.toHaveProperty('src')
-    expect(screen.getByText('2 / 4')).toBeTruthy()
-    for (const [key, position] of [
-      ['ArrowRight', 3],
-      ['End', 4],
-      ['Home', 1],
-      ['ArrowLeft', 1],
-      ['ArrowRight', 2],
-      ['ArrowLeft', 1],
+    const expectImage = async (position: number, src: string) => {
+      expect(screen.getByText(`${position} / 4`)).toBeTruthy()
+      await waitFor(() =>
+        expect(
+          Array.from(dialog.querySelectorAll('img'), (img) => img.getAttribute('src')),
+        ).toEqual([src]),
+      )
+    }
+    await expectImage(2, png.src)
+    for (const [key, position, image] of [
+      ['ArrowRight', 3, webp],
+      ['End', 4, jpeg],
+      ['ArrowRight', 4, jpeg],
+      ['ArrowLeft', 3, webp],
+      ['Home', 1, png],
+      ['ArrowLeft', 1, png],
+      ['ArrowRight', 2, png],
     ] as const) {
       fireEvent.keyDown(dialog, { key })
-      expect(screen.getByText(`${position} / 4`)).toBeTruthy()
+      await expectImage(position, image.src)
     }
   })
 

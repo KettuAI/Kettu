@@ -9,6 +9,8 @@
   margin-top: 22px;
 }
 .mkt-shots button {
+  display: block;
+  width: 100%;
   min-width: 0;
   padding: 0;
   border: 0;
