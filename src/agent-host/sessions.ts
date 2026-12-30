@@ -688,6 +688,15 @@ import {
   userContentText,
 } from './sessions/step-user-text'
 import {
+  enqueueQueuedPrompt,
+  fallbackCancelForQueuedItem,
+  isActiveStepStopPrompt,
+  isPreemptedByStepStop,
+  markStepStopTurn,
+  sendQueuedItemNow,
+  type StepStopQueueHost,
+} from './sessions/step-stop-queue'
+import {
   cameThroughChannel,
   holdsOutsideText,
   joinedOrigin,
@@ -26394,6 +26403,7 @@ export class SessionManager {
       commentBatch,
     )
     if (live.turn) live.turn.took = [item.id]
+    markStepStopTurn(live, item.id)
     this.syncRunningSnapshot()
   }
 
@@ -28561,47 +28571,25 @@ export class SessionManager {
         this.scheduleInterSessionDelivery(live)
         return { itemId: null }
       }
+      const stepStop = isActiveStepStopPrompt({
+        sessionId,
+        content,
+        options,
+        comments,
+        workflowStepActive: this.deps.workflowStepActive,
+      })
       // While the agent is idle waiting on background work, steer the follow-up straight in instead
       // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
-      if (queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
+      if (!stepStop && queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
         return await this.tryAutoSteer(live, item, portId, language)
       }
-      if (!kettu && !from) {
-        this.deps.onUserPrompt?.(sessionId)
-        const excludeTurnId = live.turn && !live.turn.ended ? live.turn.turnId : undefined
-        this.decisions.resolveInboxOnContinuation(sessionId, {
-          ...(excludeTurnId !== undefined ? { excludeTurnId } : {}),
-          outcome: 'Continued in session',
-          keepOpenFailures: true,
-        })
-      }
-      if (portId !== undefined) live.queuedBy.set(item.id, portId)
-      if (language !== undefined) live.queuedLanguages.set(item.id, language)
-      this.stopSuggesting(live.id)
-      const clearedInterrupted = this.clearInterrupted(live.id, { save: false, touch: false })
-      // Keep user-initiated messages ahead of any legacy completion reports already in queue.
-      const insertAt =
-        !kettu && !from ? queue.findIndex((queued) => this.isAutoReportItem(queued)) : -1
-      const nextQueue =
-        insertAt === -1
-          ? [...queue, item]
-          : [...queue.slice(0, insertAt), item, ...queue.slice(insertAt)]
-      this.update(live, {
-        queue: nextQueue,
-        ...(live.thread.session.suggestion ? { suggestion: null } : {}),
-        ...(live.thread.session.suggestionSkippedReason ? { suggestionSkippedReason: null } : {}),
-        ...(clearedInterrupted ? { interrupted: null } : {}),
+      return await enqueueQueuedPrompt(this.stepStopQueueHost(), live, item, {
+        kettu,
+        from,
+        portId,
+        language,
+        stepStop,
       })
-      this.persist(live)
-      if (clearedInterrupted) this.writeIndexNow()
-      this.touch(live.id)
-      if (canSend(live.thread.session.status) && !live.thread.session.queuePaused) {
-        this.drainNextAfterTurn(live)
-        if (!live.thread.session.queue.some((queued) => queued.id === item.id)) {
-          return { itemId: null }
-        }
-      }
-      return { itemId: item.id }
     } finally {
       releaseSubmitHold()
     }
@@ -29137,8 +29125,9 @@ export class SessionManager {
     options?: { quickReply?: true },
   ): Promise<void> {
     const outcome = await this.steerItemWithOutcome(live, itemId, true, options)
-    if (outcome === 'promptRequired') await this.fallbackCancelForQueuedItem(live, itemId)
-    else if (outcome === 'deferred' && live.turn && !live.turn.ended) {
+    if (outcome === 'promptRequired') {
+      await fallbackCancelForQueuedItem(this.stepStopQueueHost(), live, itemId)
+    } else if (outcome === 'deferred' && live.turn && !live.turn.ended) {
       ;(live.turn.deferredSteers ??= new Map()).set(itemId, options ?? {})
     }
   }
@@ -29502,50 +29491,38 @@ export class SessionManager {
     this.flushPatches(live)
   }
 
-  private async cancelToSendNext(live: Live): Promise<'interrupted'> {
-    live.sendNext = true
-    try {
-      await this.cancel(live.id, { byUser: false })
-    } catch (error) {
-      live.sendNext = false
-      throw error
+  private stepStopQueueHost(): StepStopQueueHost {
+    return {
+      onUserPrompt: this.deps.onUserPrompt,
+      resolveInboxOnContinuation: (id, excludeTurnId) =>
+        this.decisions.resolveInboxOnContinuation(id, {
+          ...(excludeTurnId !== undefined ? { excludeTurnId } : {}),
+          outcome: 'Continued in session',
+          keepOpenFailures: true,
+        }),
+      stopSuggesting: (id) => this.stopSuggesting(id),
+      clearInterrupted: (id) => this.clearInterrupted(id, { save: false, touch: false }),
+      isAutoReportItem: (queued) => this.isAutoReportItem(queued),
+      update: (target, changes) => this.update(target, changes),
+      persist: (target) => this.persist(target),
+      writeIndexNow: () => this.writeIndexNow(),
+      touch: (id) => this.touch(id),
+      flushPatches: (target) => this.flushPatches(target),
+      pauseQueue: (target) => this.pauseQueue(target),
+      prioritizeQueuedItem: (target, queued, id, drain) =>
+        this.prioritizeQueuedItem(target, queued, id, drain),
+      drainQueue: (target, chosen) => this.drainQueue(target, chosen),
+      drainNextAfterTurn: (target) => this.drainNextAfterTurn(target),
+      supportsSteering: (target) =>
+        this.deps.agents.status(target.record.agentId).capabilities.steering,
+      steerItemWithOutcome: (target, id, byUser) => this.steerItemWithOutcome(target, id, byUser),
+      cancel: (id, opts) => this.cancel(id, opts),
     }
-    return 'interrupted'
-  }
-
-  private async fallbackCancelForQueuedItem(
-    live: Live,
-    itemId: string,
-  ): Promise<'interrupted' | 'queued'> {
-    if (
-      !live.turn ||
-      live.turn.ended ||
-      canSend(live.thread.session.status) ||
-      !live.thread.session.queue.some((i) => i.id === itemId)
-    ) {
-      return 'queued'
-    }
-    return this.cancelToSendNext(live)
   }
 
   /** Send now on a live session; `queued` when the turn was ending and the prompt stays first. */
-  private async sendItemNow(
-    live: Live,
-    itemId: string,
-  ): Promise<'steered' | 'interrupted' | 'queued'> {
-    if (live.applyingPendingSwitch) await live.applyingPendingSwitch.catch(() => {})
-    const hasPendingSwitch = live.pendingModelSwitch !== null || live.pendingProviderSwitch !== null
-    if (!hasPendingSwitch && this.deps.agents.status(live.record.agentId).capabilities.steering) {
-      const steerOutcome = await this.steerItemWithOutcome(live, itemId, true)
-      if (steerOutcome === 'steered') return 'steered'
-      if (steerOutcome === 'cancelled') return 'queued'
-      return this.fallbackCancelForQueuedItem(live, itemId)
-    }
-    const item = live.thread.session.queue.find((i) => i.id === itemId)
-    if (!item) throw notQueued()
-    if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
-    this.prioritizeQueuedItem(live, item, itemId, false)
-    return this.cancelToSendNext(live)
+  private sendItemNow(live: Live, itemId: string): Promise<'steered' | 'interrupted' | 'queued'> {
+    return sendQueuedItemNow(this.stepStopQueueHost(), live, itemId)
   }
 
   async resumeQueue(sessionId: string): Promise<void> {
@@ -33482,6 +33459,7 @@ export class SessionManager {
         qLen,
         live.pendingInterSession.length,
         turn.userCancelled,
+        isPreemptedByStepStop(live, chosen),
       )
       const routineTurn =
         this.reportRun(live, { stopReason, error: null, usage: turnTokens ?? null, turn }) ||
@@ -33580,7 +33558,11 @@ export class SessionManager {
         const next = () => this.drainNextAfterTurn(live)
         if (!this.applyPendingSwitchAfterTurn(live, next)) next()
       }
-    } else if (contextFull && (stopReason === 'end_turn' || stopReason === 'max_tokens')) {
+    } else if (
+      !turn.stepStopped &&
+      contextFull &&
+      (stopReason === 'end_turn' || stopReason === 'max_tokens')
+    ) {
       const wasManualCompact = isCompactCommand(turn.content)
       const hasInterSession = live.pendingInterSession.length > 0
       const hasQueue =
@@ -33614,7 +33596,7 @@ export class SessionManager {
     } else if (chosen) {
       const next = () => this.drainQueue(live, true)
       if (!this.applyPendingSwitchAfterTurn(live, next)) next()
-    } else if (stopReason === 'end_turn') {
+    } else if (stopReason === 'end_turn' && !turn.stepStopped) {
       const next = () => this.drainNextAfterTurn(live)
       if (!this.applyPendingSwitchAfterTurn(live, next)) next()
     } else {
@@ -42825,6 +42807,7 @@ export class SessionManager {
     this.persist(live)
     this.startTurn(live, item.content, now, entryId, null, this.interSessionKindOfItem(item))
     if (live.turn) live.turn.took = [item.id]
+    markStepStopTurn(live, item.id)
     this.syncRunningSnapshot()
   }
 
@@ -43429,6 +43412,7 @@ export class SessionManager {
     const cleared = queueCount + interCount + heldCount
     live.sendNext = false
     live.sendNextInterSession = false
+    live.stepStopItemId = null
     live.heldFirst = null
     if (live.interSessionTimer) {
       clearTimeout(live.interSessionTimer)
