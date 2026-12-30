@@ -63,14 +63,12 @@ export function isActiveStepStopPrompt(params: {
   return isPlainTextStopPrompt(content, comments, options?.commentBatch)
 }
 
-/** Whether `cancelToSendNext` is interrupting a turn specifically for a queued step-stop prompt. */
-export function isStepStopCancel(live: Live): boolean {
-  return Boolean(live.stepStopItemId && live.thread.session.queue[0]?.id === live.stepStopItemId)
-}
-
 /** Whether an ending turn is handing off directly to a queued step-stop prompt. */
 export function isPreemptedByStepStop(live: Live, chosen: boolean): boolean {
-  return chosen && isStepStopCancel(live)
+  return (
+    chosen &&
+    Boolean(live.stepStopItemId && live.thread.session.queue[0]?.id === live.stepStopItemId)
+  )
 }
 
 /** Transfers step-stop tracking from the queued item onto the newly opened follow-up turn. */
@@ -80,10 +78,14 @@ export function markStepStopTurn(live: Live, itemId: string): void {
   if (live.turn) live.turn.stepStopped = true
 }
 
-async function cancelToSendNext(host: StepStopQueueHost, live: Live): Promise<'interrupted'> {
+async function cancelToSendNext(
+  host: StepStopQueueHost,
+  live: Live,
+  byUser = false,
+): Promise<'interrupted'> {
   live.sendNext = true
   try {
-    await host.cancel(live.id, { byUser: isStepStopCancel(live) })
+    await host.cancel(live.id, { byUser })
   } catch (error) {
     live.sendNext = false
     throw error
@@ -172,21 +174,15 @@ export async function enqueueQueuedPrompt(
     }
     return { itemId: item.id }
   }
-  // Active local workflow step stop: steer or interrupt immediately and keep remaining queue paused.
+  // Active local workflow step stop: always interrupt (never steer, since steering waits for the
+  // active tool call to finish), send the stop message next, and keep remaining queue paused.
   if (live.thread.session.queue.length > 1) host.pauseQueue(live)
   live.stepStopItemId = item.id
-  if (live.turn && !live.turn.ended) {
+  if (live.applyingPendingSwitch) await live.applyingPendingSwitch.catch(() => {})
+  if (live.turn && !live.turn.ended && stillQueued()) {
     try {
-      const outcome = await sendQueuedItemNow(host, live, item.id)
-      if (outcome === 'steered') {
-        live.stepStopItemId = null
-        if (live.turn && !live.turn.ended) live.turn.stepStopped = true
-        host.pauseQueue(live)
-        host.persist(live)
-        host.touch(live.id)
-        host.flushPatches(live)
-        return { itemId: null }
-      }
+      host.prioritizeQueuedItem(live, item, item.id, false)
+      await cancelToSendNext(host, live, true)
       if (stillQueued()) {
         if (live.thread.session.queue.length > 1) host.pauseQueue(live)
         if (canSend(live.thread.session.status)) {
