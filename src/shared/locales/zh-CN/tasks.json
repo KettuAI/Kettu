@@ -592,6 +592,8 @@
     "retriggerHint": "将以这段输入重跑「{{step}}」并刷新后续链路",
     "sendToStepPlaceholder": "直接给正在运行的「{{step}}」发消息继续处理…",
     "sendToStepHint": "直接发给当前运行中的「{{step}}」继续处理",
+    "sendToHeldStepPlaceholder": "给「{{step}}」发消息继续聊…",
+    "sendToHeldStepHint": "发进「{{step}}」的会话，不会重开新一轮",
     "sendToStep": "发送",
     "liveConversation": "实时对话",
     "stepDetails": "节点信息",

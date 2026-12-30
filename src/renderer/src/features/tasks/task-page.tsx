@@ -34,6 +34,7 @@ import {
   EMPTY_TASK_STEP_DRAFT,
   getTaskStepDraft,
   getTaskStepDraftVersion,
+  resolveDefaultTaskStepId,
   resolveFocusNeedDocumentId,
   resolveTaskComposerStepId,
   resolveTaskStepSendMode,
@@ -46,6 +47,7 @@ import {
 } from '@shared/task-workbench'
 import {
   MAX_STEP_INPUT_ATTACHMENTS,
+  normalizeHeldByUser,
   stepPrefixOf,
   type TaskSummary,
   type TaskView,
@@ -148,17 +150,6 @@ function writeInspectorOpen(open: boolean): void {
   }
 }
 
-function defaultStepOf(view: TaskView): string {
-  const active =
-    view.needs[0]?.stepId ??
-    view.steps.find((s) => s.state === 'running' || s.state === 'needs_you' || s.state === 'error')
-      ?.id ??
-    [...view.steps].reverse().find((s) => s.state === 'done')?.id ??
-    view.workflow.steps[0]?.id ??
-    ''
-  return active
-}
-
 /**
  * Plan A native dual-sheet Task workbench:
  * - Left independent SHEET: top bar (TaskRing, title, workflow chip, Flowchart | Timeline
@@ -207,8 +198,9 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     if (selectedStepId && view.workflow.steps.some((s) => s.id === selectedStepId)) {
       return selectedStepId
     }
-    return defaultStepOf(view)
-  }, [view, selectedStepId])
+    const source = task && task.updatedAt > view.updatedAt ? task : view
+    return resolveDefaultTaskStepId(source) ?? view.workflow.steps[0]?.id ?? ''
+  }, [task, view, selectedStepId])
 
   const toggleInspector = () => {
     const next = !inspectorOpen
@@ -956,6 +948,23 @@ function StepActionComposer({
     round,
   })
   const isSelectedRunningLocal = sendMode === 'queue'
+  const viewStep = step ? view?.steps.find((s) => s.id === step.id) : undefined
+  const summaryStep = step ? task.steps.find((s) => s.id === step.id) : undefined
+  const heldByUser =
+    view && view.updatedAt >= task.updatedAt
+      ? (normalizeHeldByUser(round?.heldByUser) ?? normalizeHeldByUser(viewStep?.heldByUser))
+      : normalizeHeldByUser(summaryStep?.heldByUser)
+  const isSelectedHeld = isSelectedRunningLocal && heldByUser !== null
+  const composerPlaceholder = isSelectedHeld
+    ? t('workbench.sendToHeldStepPlaceholder', { step: stepLabel })
+    : isSelectedRunningLocal
+      ? t('workbench.sendToStepPlaceholder', { step: stepLabel })
+      : t('workbench.retriggerPlaceholder', { step: stepLabel })
+  const composerHint = isSelectedHeld
+    ? t('workbench.sendToHeldStepHint', { step: stepLabel })
+    : isSelectedRunningLocal
+      ? t('workbench.sendToStepHint', { step: stepLabel })
+      : t('workbench.retriggerHint', { step: stepLabel })
   const draftKey = activeStepId ? taskStepDraftKey(task.id, activeStepId) : null
   const draft = useTasksStore((s) =>
     activeStepId ? getTaskStepDraft(s.stepDrafts, task.id, activeStepId) : EMPTY_TASK_STEP_DRAFT,
@@ -1226,16 +1235,8 @@ function StepActionComposer({
               value={text}
               disabled={off}
               rows={2}
-              aria-label={
-                isSelectedRunningLocal
-                  ? t('workbench.sendToStepPlaceholder', { step: stepLabel })
-                  : t('workbench.retriggerPlaceholder', { step: stepLabel })
-              }
-              placeholder={
-                isSelectedRunningLocal
-                  ? t('workbench.sendToStepPlaceholder', { step: stepLabel })
-                  : t('workbench.retriggerPlaceholder', { step: stepLabel })
-              }
+              aria-label={composerPlaceholder}
+              placeholder={composerPlaceholder}
               onChange={(event) => {
                 if (!activeStepId) return
                 useTasksStore.getState().setStepDraftText(task.id, activeStepId, event.target.value)
@@ -1301,9 +1302,7 @@ function StepActionComposer({
               </span>
               <span className="kettu-tray__group ml-auto">
                 <span className="truncate px-1.5 text-hint text-(--shell-faint)">
-                  {isSelectedRunningLocal
-                    ? t('workbench.sendToStepHint', { step: stepLabel })
-                    : t('workbench.retriggerHint', { step: stepLabel })}
+                  {composerHint}
                 </span>
               </span>
             </div>

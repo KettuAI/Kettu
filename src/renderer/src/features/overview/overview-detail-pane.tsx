@@ -370,11 +370,13 @@ export function OverviewDetailPane({
 
   const isFlow = item.kind === 'flow' && item.activityTask !== undefined
   const taskSummary = item.activityTask?.task
+  const defaultStepSource =
+    taskView && taskSummary && taskView.updatedAt >= taskSummary.updatedAt ? taskView : taskSummary
   const activeStepId =
     isFlow && taskSummary
       ? selectedStepId && taskSummary.steps.some((s) => s.id === selectedStepId)
         ? selectedStepId
-        : defaultOverviewFlowStep(taskSummary)
+        : defaultOverviewFlowStep(defaultStepSource!)
       : null
   const activeStepSummary =
     isFlow && taskSummary && activeStepId

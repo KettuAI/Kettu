@@ -268,8 +268,25 @@ describe('buildOverviewFlow', () => {
     }
   })
 
-  it('picks waiting, then running, then stopped step by default', () => {
+  it('picks waiting, then held, then running, then stopped step by default', () => {
     expect(defaultOverviewFlowStep({ steps: threeWaySteps, status: 'running' })).toBe('web')
+    expect(
+      defaultOverviewFlowStep({
+        steps: [
+          makeStep('find', 'Find', 'done'),
+          makeStep('edit', 'Edit', 'waiting', { heldByUser: 'stopped' }),
+          makeStep('verify', 'Verify', 'running'),
+        ],
+        status: 'running',
+      }),
+    ).toBe('edit')
+    expect(
+      overviewFlowStepState(
+        'waiting',
+        'running',
+        makeStep('edit', 'Edit', 'waiting', { heldByUser: 'stopped' }),
+      ),
+    ).toBe('cut')
     expect(
       defaultOverviewFlowStep({
         steps: [makeStep('a', 'A', 'done'), makeStep('b', 'B', 'running')],
