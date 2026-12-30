@@ -850,7 +850,7 @@ button.rc-picture.rc-picture-retry {
     .rc-gallery > figure,
     .rc-share-parts > div,
     .rc-option,
-    .rc-questions > fieldset,
+    .ks-ask__q,
     .rc-todo > li,
     .rc-field
   ) {
