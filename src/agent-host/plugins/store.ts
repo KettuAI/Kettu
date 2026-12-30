@@ -225,6 +225,8 @@ export function newRecord(
 export interface PluginsFile {
   version: 1
   plugins: Record<string, PluginRecord>
+  /** Opaque IDs only: uninstall may outlive an unavailable key store. */
+  removedLocalIds?: string[]
   /**
    * Uninstalled plugin ids (`<id>`) or stale version and program folders (`<id>/<dir>`) whose removal
    * failed (e.g. due to a file lock) and awaits retry cleanup.
@@ -951,9 +953,17 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
   const pendingRemovals = Array.isArray(data.pendingRemovals)
     ? sanitizePendingRemovals(data.pendingRemovals, plugins)
     : []
-  return pendingRemovals.length > 0
-    ? { version: 1, plugins, pendingRemovals }
-    : { version: 1, plugins }
+  const removedLocalIds = Array.isArray(data.removedLocalIds)
+    ? data.removedLocalIds.filter(
+        (id) => typeof id === 'string' && PLUGIN_ID.test(id) && !plugins[id],
+      )
+    : []
+  return {
+    version: 1,
+    plugins,
+    ...(pendingRemovals.length ? { pendingRemovals } : {}),
+    ...(removedLocalIds.length ? { removedLocalIds } : {}),
+  }
 }
 
 export function emptyPluginsFile(): PluginsFile {

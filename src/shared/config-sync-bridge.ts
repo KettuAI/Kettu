@@ -317,6 +317,8 @@ export interface HostSyncMemoryProject {
 
 /** agent-host 返回给主进程的真实状态快照。 */
 export interface HostSyncSnapshot {
+  /** Host to local adapter only. No private source addresses or credentials cross this boundary. */
+  localOnlyPluginIds?: string[]
   plugins: HostSyncInstalledPlugin[]
   customSkills: HostSyncCustomSkillInput[]
   botPersonas: HostSyncBotPersonaSnapshot[]

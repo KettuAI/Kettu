@@ -191,7 +191,20 @@ function AddBody({
   const { t } = useTranslation('marketplace')
   const [tab, setTab] = useState<SmartAddTab | 'git'>(initialTab ?? defaultSmartAddTab(initialKind))
   const [git, setGit] = useState({ url: '', ref: '', path: '' })
-  const [invalid, setInvalid] = useState(false)
+  const [gitError, setGitError] = useState<string | null>(null)
+  const [looking, setLooking] = useState(false)
+  const asked = useRef(0)
+  useEffect(
+    () => () => {
+      asked.current++
+    },
+    [],
+  )
+  const resetPreview = () => {
+    asked.current++
+    setGitError(null)
+    setLooking(false)
+  }
   const plugin = usePluginInstall()
   const close = () => onOpenChange(false)
   const repository = useRepository(initialKind)
@@ -251,9 +264,19 @@ function AddBody({
               ref: git.ref.trim(),
               path: git.path.trim(),
             })
-            if (!source) return setInvalid(true)
-            close()
-            void plugin.start(source)
+            if (!source) return setGitError(t('market.add.gitInvalid'))
+            if (looking) return
+            const at = ++asked.current
+            const isCurrent = () => at === asked.current
+            setLooking(true)
+            setGitError(null)
+            void plugin
+              .start(source, { isCurrent, onError: (error) => setGitError(errorMessage(error)) })
+              .then((ok) => {
+                if (!isCurrent()) return
+                setLooking(false)
+                if (ok) close()
+              })
           } else if (tab === 'mcp') void server.add()
         }}
       >
@@ -262,7 +285,10 @@ function AddBody({
             aria-label={t('market.nav.add')}
             variant="tray"
             value={tab}
-            onChange={setTab}
+            onChange={(next) => {
+              resetPreview()
+              setTab(next)
+            }}
             options={[
               { value: 'github', label: t('market.add.github') },
               { value: 'git', label: t('market.add.git') },
@@ -279,7 +305,7 @@ function AddBody({
                 placeholder={t('market.add.gitAddress')}
                 value={git.url}
                 onChange={(event) => {
-                  setInvalid(false)
+                  resetPreview()
                   setGit({ ...git, url: event.target.value })
                 }}
               />
@@ -289,7 +315,7 @@ function AddBody({
                   label={t('market.add.gitRef')}
                   value={git.ref}
                   onChange={(event) => {
-                    setInvalid(false)
+                    resetPreview()
                     setGit({ ...git, ref: event.target.value })
                   }}
                 />
@@ -298,12 +324,12 @@ function AddBody({
                   label={t('market.add.gitFolder')}
                   value={git.path}
                   onChange={(event) => {
-                    setInvalid(false)
+                    resetPreview()
                     setGit({ ...git, path: event.target.value })
                   }}
                 />
               </div>
-              <MarketDialogError>{invalid ? t('market.add.gitInvalid') : null}</MarketDialogError>
+              <MarketDialogError>{gitError}</MarketDialogError>
             </>
           )}
           {tab === 'local' && (
@@ -319,7 +345,7 @@ function AddBody({
         {tab === 'git' && (
           <MarketDialogFoot>
             {cancel}
-            <MarketButton look="main" type="submit" disabled={!git.url.trim()}>
+            <MarketButton look="main" type="submit" busy={looking} disabled={!git.url.trim()}>
               {t('market.add.gitPreview')}
             </MarketButton>
           </MarketDialogFoot>

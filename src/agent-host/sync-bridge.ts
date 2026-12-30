@@ -138,6 +138,7 @@ export class AgentHostSyncBridge {
 
   /** 读取全部 5 个域的当前真实快照；单模块出错仅标记该子域为不可用，不影响其余域同步。 */
   async readSnapshot(): Promise<HostSyncSnapshot> {
+    const localOnlyPluginIds: string[] = []
     const parts = new SnapshotParts(this.stuckParts, {
       budgetMs: this.deps.partBudgetMs,
       log: this.deps.log,
@@ -176,7 +177,7 @@ export class AgentHostSyncBridge {
       botMemories,
       projectMetas,
     ] = await Promise.all([
-      parts.read('plugins', 'plugins', () => this.deps.plugins.listForSync()),
+      parts.read('plugins', 'plugins', () => this.deps.plugins.listForSync(localOnlyPluginIds)),
       parts.read('skills.custom', 'custom skills', () =>
         this.deps.marketSkills.exportCustomSkillsForSync(),
       ),
@@ -244,6 +245,7 @@ export class AgentHostSyncBridge {
     parts.report()
     return {
       plugins: plugins ?? [],
+      ...(localOnlyPluginIds.length ? { localOnlyPluginIds } : {}),
       customSkills: customSkills ?? [],
       botPersonas: botPersonas ?? [],
       routines: routines ?? [],

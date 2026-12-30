@@ -1,6 +1,11 @@
+import { ChildProcess } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
+import { createExec, type Exec } from '../git/exec'
+import { t } from '../i18n'
 import { pluginSource } from '../validate/marketplace'
 import { pluginId } from './plugin-id'
+import { readGit } from './repository'
+import { sameGitTree } from './update-check'
 
 const source = {
   kind: 'git',
@@ -10,14 +15,17 @@ const source = {
 } as const
 
 describe('Git plugin addresses', () => {
-  it.each([source.url, 'git@forge:team/repo.git', 'ssh://git@forge:2222/team/repo.git'])(
-    'accepts %s and separates folders',
-    (url) => {
-      const parsed = pluginSource({ ...source, url }, 'win32')
-      expect(parsed).toEqual({ ...source, url })
-      expect(pluginId(parsed)).not.toBe(pluginId({ ...source, url, path: 'other' }))
-    },
-  )
+  it.each([
+    source.url,
+    'git@forge:team/repo.git',
+    'ssh://git@forge:2222/team/repo.git',
+    'alice@forge:team/repo.git',
+    'build@[2001:db8::1]:team/repo.git',
+  ])('accepts %s and separates folders', (url) => {
+    const parsed = pluginSource({ ...source, url }, 'win32')
+    expect(parsed).toEqual({ ...source, url })
+    expect(pluginId(parsed)).not.toBe(pluginId({ ...source, url, path: 'other' }))
+  })
 
   it.each([
     { url: 'http://127.0.0.1/team/repo' },
@@ -27,6 +35,8 @@ describe('Git plugin addresses', () => {
     { url: 'https://forge/team?token=x' },
     { url: 'ssh://git:secret@forge/repo' },
     { url: 'git@-option:repo' },
+    { url: '-user@forge:repo' },
+    { url: 'user@[:::]:repo' },
     { url: 'ssh://%2doption/repo' },
     { url: 'ext::command' },
     { ref: '--config=bad' },
@@ -43,3 +53,53 @@ describe('Git plugin addresses', () => {
     expect(() => pluginSource({ ...source, ...bad }, 'linux')).toThrow()
   })
 })
+
+it('only compares non-empty Git tree ids', () => {
+  expect(sameGitTree('a', 'b')).toBe(false)
+  expect(sameGitTree('a:', 'b:')).toBe(false)
+  expect(sameGitTree('a:tree', 'b:tree')).toBe(true)
+})
+
+it('does not consult SSH for HTTPS or report an archive failure as an invalid folder', async () => {
+  const exec: Exec = async (_, args, { env }) => {
+    expect(args).not.toContain('config')
+    expect(env?.GIT_ALLOW_PROTOCOL).toBe('https')
+    if (args.includes('archive'))
+      return { code: null, failure: 'max-buffer', stdout: '', stderr: source.url, message: '' }
+    return { code: 0, failure: null, stdout: 'abc', stderr: '', message: '' }
+  }
+  await expect(readGit(source, '0.3.0', exec)).rejects.toMatchObject({
+    code: 'unavailable',
+    message: t('plugins.gitUnavailable'),
+  })
+})
+
+it.each([undefined, 'wrapper -i custom'])(
+  'keeps the configured SSH command and reads CRLF refs: %s',
+  async (command) => {
+    const config = 'ssh -i "my key"'
+    const { exec } = createExec(() => ({ GIT_SSH_COMMAND: command }), {
+      platform: 'linux',
+      runFile: (_, args, { env }, done) => {
+        if (args.includes('config')) {
+          expect(command).toBeUndefined()
+          queueMicrotask(() => done(null, config, ''))
+        } else {
+          expect(args).toContain('ls-remote')
+          expect(env).toMatchObject({
+            GIT_SSH_COMMAND: `${command ?? config} -o BatchMode=yes -o StrictHostKeyChecking=yes`,
+            SSH_ASKPASS: '',
+            SSH_ASKPASS_REQUIRE: 'never',
+          })
+          queueMicrotask(() =>
+            done(null, `abc\trefs/heads/${source.ref}\r\ndef\trefs/tags/${source.ref}\r\n`, ''),
+          )
+        }
+        return new ChildProcess()
+      },
+    })
+    expect(
+      await readGit({ ...source, url: 'alice@forge:repo' }, '0.3.0', exec, 'abc:tree'),
+    ).toBeNull()
+  },
+)

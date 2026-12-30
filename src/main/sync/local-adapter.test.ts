@@ -856,7 +856,7 @@ function makeStandardPackages(): Record<string, MarketPackageSpec> {
 }
 
 describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测试', () => {
-  it('keeps secrets outside the plugin sync snapshot local, including when offline', async () => {
+  it('omits local-only secrets without blocking uninstalled Marketplace secrets', async () => {
     const device = await createDesktopDevice({
       deviceId: 'device-a',
       deviceName: 'Desktop',
@@ -869,11 +869,25 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       const plan = await device.plugins.inspect({ kind: 'kettu', id: 'pkg-plain' })
       const { id } = await device.plugins.install(plan.token)
       device.pluginSecrets[id] = { apiToken: 'shared' }
-      // Private Git plugins are omitted from listForSync.
+      const list = vi.spyOn(device.plugins, 'listForSync')
+      list.mockImplementationOnce(async (localOnly) => {
+        localOnly!.push('p123456789abc')
+        return []
+      })
       device.pluginSecrets.p123456789abc = { apiToken: 'local-only' }
-      expect((await device.adapter.readLocalInput()).secretsVault?.pluginSecrets).toEqual({
+      const online = await device.adapter.readLocalInput()
+      expect(online.secretsVault?.pluginSecrets).toEqual({
         [id]: device.pluginSecrets[id],
       })
+      expect(online.failedItems?.some((item) => item.domain === 'secrets')).not.toBe(true)
+      list.mockRejectedValueOnce(new Error('unavailable'))
+      const unavailable = await device.adapter.readLocalInput()
+      expect(unavailable.secretsVault?.pluginSecrets).toEqual({})
+      expect(unavailable.failedItems).toContainEqual({
+        domain: 'secrets',
+        itemId: `plugin-secret:${id}`,
+      })
+      list.mockRestore()
       device.setAgentHostOnline(false)
       const offline = await device.adapter.readLocalInput()
       expect(offline.secretsVault?.pluginSecrets).toEqual({})

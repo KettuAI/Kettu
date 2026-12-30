@@ -63,6 +63,27 @@ function createHarness(options: { inMarketplace?: boolean } = {}) {
 }
 
 describe('createPluginInstallCoordinator (#12176)', () => {
+  it('discards a late preview after the source form changed', async () => {
+    const h = createHarness()
+    const inspect = deferred<TestPlan>()
+    let current = true
+    const started = h.coordinator.start(
+      'git',
+      null,
+      { hostId: null },
+      {
+        beginBusy: vi.fn(),
+        endBusy: vi.fn(),
+        inspect: () => inspect.promise,
+        isCurrent: () => current,
+      },
+    )
+    current = false
+    inspect.resolve({ token: 'old', name: 'Old' })
+    expect(await started).toBe(false)
+    expect(h.discarded).toEqual([{ hostId: null, token: 'old' }])
+    expect(h.coordinator.getSnapshot().queue.entries).toHaveLength(0)
+  })
   it('opens immediately when in Marketplace and deduplicates concurrent or already-queued reads', async () => {
     const h = createHarness({ inMarketplace: true })
     const busyStates: boolean[] = []

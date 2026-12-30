@@ -117,15 +117,17 @@ export function usePluginNotice({
     )
   }
   if (plugin.held) {
-    const { version, permissions, script, servers, native } = plugin.held
+    const { permissions, script, servers, native } = plugin.held
+    const version = updateVersion(plugin, plugin.held)
+    const { title } = heldWords(plugin)
     const onlyOne =
       permissions.length === 1 && !script && !servers?.length && !native && !plugin.held.allows
     return (
       <ItemNotice
         icon={ArrowUp02Icon}
         warn
-        title={version ? t('market.is.updateReady', { version }) : heldWords(plugin).title}
-        line={onlyOne ? t('market.item.morePermission') : heldWords(plugin).title}
+        title={version ? t('market.is.updateReady', { version }) : title}
+        line={onlyOne ? t('market.item.morePermission') : title}
       >
         <MarketButton deed="warn" onClick={() => setReviewing(true)}>
           {t('market.do.review')}

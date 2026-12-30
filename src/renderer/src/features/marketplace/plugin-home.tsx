@@ -74,6 +74,7 @@ import {
   programDown,
   scriptPermissions,
   settingRow,
+  updateVersion,
 } from './plugin-model'
 import { PluginNeedsSection } from './plugin-needs'
 import { listedNewer, oneMissing, showSetting, usePluginNotice } from './plugin-notice'
@@ -669,18 +670,17 @@ function PluginStatus({ plugin, state }: { plugin: InstalledKettuPlugin; state: 
     )
   }
   if (plugin.held) {
+    const version = updateVersion(plugin, plugin.held)
     return (
       <MarketStatus tone="warn">
-        {plugin.held.version
-          ? t('market.is.needsPermission', { version: plugin.held.version })
-          : t('market.is.newPermission')}
+        {version ? t('market.is.needsPermission', { version }) : t('market.is.newPermission')}
       </MarketStatus>
     )
   }
   if (plugin.availableUpdate) {
     return (
       <MarketStatus tone="new">
-        {t('market.is.updateReady', { version: plugin.availableUpdate.version })}
+        {t('market.is.updateReady', { version: updateVersion(plugin, plugin.availableUpdate) })}
       </MarketStatus>
     )
   }

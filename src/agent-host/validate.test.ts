@@ -816,6 +816,10 @@ describe('createValidators', () => {
       rejects(() => posix[method]({}))
     }
     expect(posix['plugins.checkUpdates'](undefined)).toEqual({})
+    const revision = `${'a'.repeat(64)}:${'b'.repeat(64)}`
+    expect(posix['plugins.applyUpdate']({ pluginId, revision })).toEqual({ pluginId, revision })
+    for (const invalid of ['', 123, `${revision}x`])
+      rejects(() => posix['plugins.applyUpdate']({ pluginId, revision: invalid }))
     expect(posix['plugins.checkUpdates']({ pluginId })).toEqual({ pluginId })
     rejects(() => posix['plugins.checkUpdates']({ pluginId: 'x' }))
     expect(posix['plugins.resources']({ kind: 'roles' })).toEqual({ kind: 'roles' })

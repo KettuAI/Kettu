@@ -185,9 +185,12 @@ export function deferDynamicAccess(record: PluginRecord, before: Before, rollbac
   if (record.source.kind !== 'git' || !previous) return
   const missing = (kind: keyof DynamicIds) => {
     const ids = new Set(previous.dynamic?.[kind])
+    for (const id of record.pendingAccess?.[kind] ?? []) ids.add(id)
     // The user may have first used this integration in the version being rolled back.
-    if (rollback)
+    if (rollback) {
+      for (const id of before[kind].keys()) ids.add(id)
       for (const { name } of before.added?.[kind] ?? []) ids.add(pluginItemId(record.id, name))
+    }
     return [...ids].filter((id) => !record.kept[kind].includes(id))
   }
   const skills = missing('skills')
@@ -224,9 +227,9 @@ export function registrationAccess(
   if (!choice) return { agents: [], on: false, ...(kind === 'servers' ? { terminal: false } : {}) }
   return {
     on: choice.on,
-    agents: choice.agents,
+    agents: choice.agents === 'all' ? 'all' : [...choice.agents],
     ...(choice.projects ? { projects: choice.projects } : {}),
-    ...(server?.toolsOff.length ? { toolsOff: server.toolsOff } : {}),
+    ...(server?.toolsOff.length ? { toolsOff: [...server.toolsOff] } : {}),
     ...(server && server.terminal !== null ? { terminal: server.terminal } : {}),
   }
 }

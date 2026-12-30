@@ -595,6 +595,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       )
     }
 
+    // Take keys first so a plugin installed during the snapshot cannot export an unclassified secret.
+    const marketKeys = this.deps.marketKeys
+    const push = marketKeys && !marketKeys.isReadOnly() ? marketKeys.contentsForHost() : null
     const [commandsResult, rolesResult, hostSnapshot] = await Promise.all([
       readMarkdownDir(this.commandsDir, 'command', this.deps.syncDirFs),
       readMarkdownDir(this.rolesDir, 'role', this.deps.syncDirFs),
@@ -672,22 +675,21 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       this.deps.cloudflareToken
     ) {
       const vault: LocalSecretsVaultInput = {}
-      if (this.deps.marketKeys) {
-        if (this.deps.marketKeys.isReadOnly()) {
+      if (marketKeys) {
+        if (!push) {
           unavailableScopes.push('secrets.marketKeys')
         } else {
-          const push = this.deps.marketKeys.contentsForHost()
           if (push.providerKeys) vault.providerKeys = push.providerKeys
           if (push.providerKeyAddresses) vault.providerKeyAddresses = push.providerKeyAddresses
           vault.mcpValues = push.values
           vault.mcpOauth = push.oauth
           vault.agentEnv = push.agentEnv
-          // Git plugins are absent from the host's sync snapshot. Never export an
-          // unclassified secret, or treat a missing snapshot as a deletion.
-          const ids = new Set(hostSnapshot?.plugins.map((plugin) => plugin.id))
+          // Marketplace secrets travel independently of installation on this device.
+          const localOnly = new Set(hostSnapshot?.localOnlyPluginIds)
           vault.pluginSecrets = Object.fromEntries(
             Object.entries(push.pluginSecrets).filter(([id]) => {
-              if (!this.deps.agentHost || ids.has(id)) return true
+              if (!this.deps.agentHost || !unavailableScopes.includes('plugins'))
+                return !localOnly.has(id)
               failedItems.push({ domain: 'secrets', itemId: `plugin-secret:${id}` })
               return false
             }),

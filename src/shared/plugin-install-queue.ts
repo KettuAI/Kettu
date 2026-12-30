@@ -50,6 +50,8 @@ export interface PluginInstallStartHooks<Plan extends { token: string }> {
   beginBusy: () => void
   endBusy: () => void
   inspect: () => Promise<Plan>
+  isCurrent?: () => boolean
+  onError?: (error: unknown) => void
   onClose?: () => void
 }
 
@@ -230,6 +232,7 @@ export function createPluginInstallCoordinator<Plan extends { token: string }, C
         },
         inspect: hooks.inspect,
         adopt: (plan) => {
+          if (hooks.isCurrent && !hooks.isCurrent()) return false
           if (!mounted || globalEpoch !== startedGlobal || epochOf(hostId) !== startedHost) {
             return false
           }
@@ -268,7 +271,8 @@ export function createPluginInstallCoordinator<Plan extends { token: string }, C
         },
         discard: (token) => deps.discard(context, token),
         onError: (error) => {
-          if (mounted) deps.onError(error)
+          if (mounted && (!hooks.isCurrent || hooks.isCurrent()))
+            (hooks.onError ?? deps.onError)(error)
         },
       })
     },

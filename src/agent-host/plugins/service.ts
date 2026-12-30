@@ -138,7 +138,7 @@ import {
   type PluginsFile,
 } from './store'
 import { updateSends, updateSendsOf } from './update-channels'
-import { PluginSync, type PluginSyncResult } from './sync'
+import { localOnlyPlugin, PluginSync, type PluginSyncResult } from './sync'
 
 export { pluginId }
 
@@ -1176,12 +1176,7 @@ export class PluginsService {
     for (const [key, plan] of this.plans) if (plan.of === token) this.plans.delete(key)
   }
 
-  /**
-   * Installs the package an inspection showed, in place of the plugin from the same source. One a
-   * recall names is refused unless the user said yes to that recall, which `acceptRecall` names.
-   * `required` names the plans of the plugins it needs that the user saw and agreed to, which go
-   * first; without them it is installed alone, and its page says what is missing.
-   */
+  /** Install the inspected package after any approved dependencies. A recall needs explicit consent. */
   install(
     token: string,
     acceptRecall?: string,
@@ -1221,7 +1216,13 @@ export class PluginsService {
     const file = await this.load()
     const before = file.plugins[id]
     const keep = plan.source.kind === 'git'
-    if (keep && before && sameGitTree(before.revision, plan.revision)) return this.installed(before)
+    if (keep && before && sameGitTree(before.revision, plan.revision)) {
+      const accepted = await this.refuseRecalled(plan.source, plan, before, acceptRecall)
+      if (acceptRecall) before.recallsAccepted = [...new Set(accepted)]
+      if ((await this.recalls.settle(before)) || acceptRecall) this.save()
+      this.plans.delete(token)
+      return this.installed(before)
+    }
     const canUndo = keep && !this.trash.has(id)
     const record = await this.put(id, plan.source, plan, before, keep, false, acceptRecall)
     this.plans.delete(token)
@@ -1268,6 +1269,8 @@ export class PluginsService {
     // Remove the persisted record and stop/clean up the runtime before touching the folder on
     // disk so a file lock (such as EBUSY/EPERM on Windows) never leaves the plugin half-uninstalled.
     delete file.plugins[id]
+    if (localOnlyPlugin(record) && !file.removedLocalIds?.includes(id))
+      (file.removedLocalIds ??= []).push(id)
     if (was) {
       this.dropTrash(id)
       this.trash.set(id, { record, was, timer: this.purgeLater(id) })
@@ -1640,8 +1643,8 @@ export class PluginsService {
   }
 
   /** The plugins as the sync of the user's settings carries them to other computers. */
-  listForSync(): Promise<HostSyncInstalledPlugin[]> {
-    return this.synced.list()
+  listForSync(localOnly?: string[]): Promise<HostSyncInstalledPlugin[]> {
+    return this.synced.list(localOnly)
   }
 
   /** Installs or changes a plugin as another computer of the user's has it. */
@@ -1670,9 +1673,9 @@ export class PluginsService {
     const git: PluginRecord[] = []
     await this.queued(async () => {
       const file = await this.load()
-      const records = only === undefined ? Object.values(file.plugins) : [await this.record(only)]
+      const all = only === undefined ? Object.values(file.plugins) : [await this.record(only)]
+      const records = all.filter((record) => shouldCheckPluginUpdate(record, only))
       for (const record of records) {
-        if (!shouldCheckPluginUpdate(record, only)) continue
         if (record.source.kind === 'git') {
           git.push(record)
           continue
@@ -1694,8 +1697,8 @@ export class PluginsService {
       (record) => this.data?.plugins[record.id] === record && shouldCheckPluginUpdate(record, only),
       (record, fetched) => this.update(record, false, fetched),
       (record, error) => this.notUpdated(record, error),
+      () => this.save(),
     )
-    if (git.length) this.save()
     for (const { id, needed } of waiting) {
       try {
         await this.shelf.fetch(needed)
@@ -1872,6 +1875,7 @@ export class PluginsService {
   private async update(record: PluginRecord, agreed: boolean, checked?: Fetched): Promise<void> {
     if (!checked && !agreed && !(await hasPluginSourceMoved(record, this.deps))) return
     const fetched = checked ?? (await this.fetch(record.source))
+    const saveHere = !checked || agreed
     const git = record.source.kind === 'git'
     const changed =
       git && agreed && fetched.revision !== (record.held ?? record.availableUpdate)?.revision
@@ -1880,7 +1884,7 @@ export class PluginsService {
     if (
       fetched.revision === record.revision ||
       sameTree(record.revision) ||
-      sameTree(record.declined)
+      (!agreed && sameTree(record.declined))
     ) {
       if (!record.held?.local) record.held = null
       record.availableUpdate = null
@@ -1911,7 +1915,7 @@ export class PluginsService {
         now: this.now(),
       })
       record.availableUpdate = null
-      this.save()
+      if (saveHere) this.save()
       if (changed) throw new HostError('conflict', t('plugins.gitChanged'))
       if (agreed) throw new HostError('conflict', t('plugins.updateChanged'))
       return
@@ -1925,7 +1929,7 @@ export class PluginsService {
         foundAt: prevAvail?.revision === fetched.revision ? prevAvail.foundAt : this.now(),
       }
       record.held = null
-      this.save()
+      if (saveHere) this.save()
       if (changed) throw new HostError('conflict', t('plugins.gitChanged'))
       return
     }
@@ -1947,12 +1951,7 @@ export class PluginsService {
     return accepted
   }
 
-  /**
-   * Writes a fetched package as the plugin's version in place and brings its items in line.
-   * With `keep`, the version before stays on disk to roll back to; a failure leaves the plugin
-   * as it was, and a first install that fails leaves nothing. One installed again while its Undo
-   * waits takes over the folder kept for it, and Undo ends only once that succeeded.
-   */
+  /** Keep the previous package for rollback when requested. Only release Undo on success. */
   private async put(
     id: string,
     source: PluginSource,

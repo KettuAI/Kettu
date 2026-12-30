@@ -12,8 +12,8 @@ const HOST = /^(?:[\w][\w.-]*|\[[a-f\d:]+\])$/i
 
 function safeRemote(url: string): boolean {
   if (url.length > 2048 || /[\s\p{Cc}\\?#]/u.test(url)) return false
-  const scp = /^git@([^:]+):(.+)$/.exec(url)
-  if (scp) return HOST.test(scp[1]!) && !scp[2]!.startsWith('-')
+  const scp = /^[\w.][\w.-]*@(\[[a-f\d:]+\]|[^:]+):(.+)$/i.exec(url)
+  if (scp) return HOST.test(scp[1]!) && URL.canParse(`ssh://${scp[1]}`) && !scp[2]!.startsWith('-')
   const parts = /^(https|ssh):\/\/([^/]+)\/(.+)$/.exec(url)
   if (!parts) return false
   // Check the literal authority Git receives, before URL decoding or normalization.

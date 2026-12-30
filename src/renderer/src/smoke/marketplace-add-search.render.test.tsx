@@ -122,7 +122,14 @@ it('previews Git plugins only after an explicit HTTPS or SSH request', async () 
       path: 'tools/review',
     },
   })
-  expect(close).toHaveBeenCalledWith(false)
+  expect(close).not.toHaveBeenCalled()
+  expect(screen.getByRole('alert').textContent).toContain('Offline')
+  expect(screen.getByDisplayValue('git@forge:team/repo.git')).toBe(url)
+  expect(screen.getByDisplayValue('release/v1')).toBeTruthy()
+  expect(screen.getByDisplayValue('tools/review')).toBeTruthy()
+  fireEvent.click(preview)
+  await settle()
+  expect(request).toHaveBeenCalledTimes(2)
 })
 
 describe('SmartAddDialog GitHub URL binding (#11429)', () => {

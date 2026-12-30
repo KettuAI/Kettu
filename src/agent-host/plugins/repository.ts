@@ -7,7 +7,7 @@ import type { GitPluginSource } from '@shared/plugin-git'
 import type { MarketListing } from '@shared/market-publish'
 import type { PluginSource } from '@shared/plugins'
 import { HostError, notFound } from '../errors'
-import type { Exec } from '../git/exec'
+import { execBaseEnv, type Exec } from '../git/exec'
 import { t } from '../i18n'
 import {
   downloadTarball,
@@ -67,6 +67,26 @@ export async function gitPackage(source: GitPluginSource, appVersion: string, ex
   return (await readGit(source, appVersion, exec))!
 }
 
+async function sshCommand(exec: Exec, cwd: string) {
+  const env = execBaseEnv(exec) ?? process.env
+  let command = env.GIT_SSH_COMMAND
+  if (!command) {
+    const config = await exec('git', ['config', '--get', 'core.sshCommand'], {
+      cwd,
+      timeoutMs: 15000,
+    })
+    if (config.code !== 0 && config.code !== 1)
+      throw new HostError('unavailable', t('plugins.gitUnavailable'))
+    command = config.stdout.trim() || 'ssh'
+  }
+  // OpenSSH takes the first value. Don't silently accept conflicting options from a wrapper.
+  if (
+    /(?:BatchMode|StrictHostKeyChecking)[\s"'=]+(?:no|off|false|ask|accept-new|0)\b/i.test(command)
+  )
+    throw new HostError('unavailable', t('plugins.gitUnavailable'))
+  return `${command} -o BatchMode=yes -o StrictHostKeyChecking=yes`
+}
+
 export async function readGit(
   source: GitPluginSource,
   appVersion: string,
@@ -74,50 +94,54 @@ export async function readGit(
   known?: string | null,
 ) {
   if (!exec) throw new HostError('unavailable', t('plugins.gitUnavailable'))
-  const cwd = await mkdtemp(path.join(tmpdir(), 'kettu-plugin-'))
-  const git = async (args: string[], bytes = false) => {
-    const result = await exec(
-      'git',
-      [
-        '-c',
-        'core.hooksPath=/dev/null',
-        '-c',
-        'core.askPass=',
-        '-c',
-        'http.followRedirects=false',
-        ...args,
-      ],
-      {
-        cwd,
-        bytes,
-        maxBuffer: TAR_LIMITS.downloadBytes,
-        timeoutMs: args[0] === 'ls-remote' ? 15000 : TAR_LIMITS.timeoutMs,
-        env: {
-          GIT_ALLOW_PROTOCOL: 'https:ssh',
-          GIT_ASKPASS: '',
-          SSH_ASKPASS_REQUIRE: 'never',
-          GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes',
-        },
-      },
-    )
-    // stderr can contain the private remote, including credentials from a Git rewrite.
-    if (result.code !== 0)
-      throw new HostError(
-        'unavailable',
-        t(
-          args[0] === 'clone' || args[0] === 'ls-remote'
-            ? 'plugins.gitUnavailable'
-            : 'plugins.gitFolder',
-        ),
-      )
-    return result
-  }
+  let cwd: string | undefined
   try {
+    cwd = await mkdtemp(path.join(tmpdir(), 'kettu-plugin-'))
+    const https = source.url.startsWith('https://')
+    const command = https ? undefined : await sshCommand(exec, cwd)
+    const git = async (args: string[], bytes = false) => {
+      const result = await exec(
+        'git',
+        [
+          '-c',
+          'core.hooksPath=/dev/null',
+          '-c',
+          'core.askPass=',
+          '-c',
+          'http.followRedirects=false',
+          ...args,
+        ],
+        {
+          cwd,
+          bytes,
+          maxBuffer: TAR_LIMITS.downloadBytes,
+          timeoutMs: args[0] === 'ls-remote' ? 15000 : TAR_LIMITS.timeoutMs,
+          env: {
+            GIT_ALLOW_PROTOCOL: https ? 'https' : 'https:ssh',
+            GIT_ASKPASS: '',
+            SSH_ASKPASS: '',
+            SSH_ASKPASS_REQUIRE: 'never',
+            ...(command ? { GIT_SSH_COMMAND: command } : {}),
+          },
+        },
+      )
+      // stderr can contain the private remote, including credentials from a Git rewrite.
+      if (result.code !== 0)
+        throw new HostError(
+          'unavailable',
+          t(
+            args[0] === 'rev-parse' && args[2] !== 'HEAD^{commit}' && !result.failure
+              ? 'plugins.gitFolder'
+              : 'plugins.gitUnavailable',
+          ),
+        )
+      return result
+    }
     if (known) {
       const tag = `refs/tags/${source.ref}`
       const refs = source.ref ? [`refs/heads/${source.ref}`, `${tag}^{}`, tag] : ['HEAD']
       const { stdout } = await git(['ls-remote', '--exit-code', '--', source.url, ...refs])
-      const lines = stdout.trim().split('\n')
+      const lines = stdout.trim().split(/\r?\n/)
       const head = refs.map((ref) => lines.find((line) => line.endsWith(`\t${ref}`))).find(Boolean)
       if (head?.split('\t')[0] === known.split(':')[0]) return null
     }
@@ -139,7 +163,10 @@ export async function readGit(
     const tarball = await readTarball(archive.stdoutBytes!, TAR_LIMITS)
     const files = folderFiles(tarball, '', PACKAGE_LIMITS)
     return { pkg: readPublished(files, appVersion), revision: `${commit}:${tree}`, origin: null }
+  } catch (error) {
+    if (error instanceof HostError) throw error
+    throw new HostError('unavailable', (error as Error).message)
   } finally {
-    await rm(cwd, { force: true, recursive: true, maxRetries: 4 })
+    if (cwd) await rm(cwd, { force: true, recursive: true, maxRetries: 4 })
   }
 }

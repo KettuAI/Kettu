@@ -16,7 +16,7 @@ import { errorCode, errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import type { HostScope } from '@renderer/stores/host-scope'
 import { busyKey, setBusy } from '@renderer/stores/marketplace'
-import { filledSettings, pluginTitle } from './plugin-model'
+import { filledSettings, pluginTitle, updateVersion } from './plugin-model'
 
 // Bound to the namespace only: each call reads the language shown at the time.
 const t = i18n.getFixedT(null, 'marketplace')
@@ -195,13 +195,13 @@ export async function checkPluginUpdate(
       toast(
         t('plugin.toast.updateAvailable', {
           name,
-          version: now.availableUpdate.version ?? now.availableUpdate.revision,
+          version: updateVersion(now, now.availableUpdate) ?? now.availableUpdate.revision,
         }),
         undefined,
         { tone: 'success' },
       )
     } else if (now && now.revision !== plugin.revision) {
-      toast(t('plugin.toast.updated', { name, version: now.contents.version ?? '' }), undefined, {
+      toast(t('plugin.toast.updated', { name, version: updateVersion(now) ?? '' }), undefined, {
         tone: 'success',
       })
     } else {
@@ -229,7 +229,7 @@ async function applyReviewedUpdate(
     toast(
       t('plugin.toast.updated', {
         name: pluginTitle(next.contents, currentLocale()),
-        version: next.contents.version ?? '',
+        version: updateVersion(next) ?? '',
       }),
       undefined,
       { tone: 'success' },
@@ -307,7 +307,7 @@ export async function declineHeldUpdate(
     toast(
       t('get.update.skippedToast', {
         name: pluginTitle(next.contents, currentLocale()),
-        version: skipped.version ?? '',
+        version: updateVersion(next, skipped) ?? '',
       }),
       { label: t('get.update.restore'), onClick: () => void restoreSkippedUpdate(scope, next) },
       { tone: 'success' },
@@ -334,7 +334,7 @@ export async function rollBackPlugin(
     toast(
       t('plugin.toast.rolledBack', {
         name: pluginTitle(next.contents, currentLocale()),
-        version: next.contents.version ?? '',
+        version: updateVersion(next) ?? '',
       }),
       undefined,
       { tone: 'success' },

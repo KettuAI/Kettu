@@ -59,6 +59,8 @@ export interface PluginInstall {
     options?: {
       scope?: HostScope
       meta?: PluginMeta
+      isCurrent?: () => boolean
+      onError?: (error: unknown) => void
       /** Keeps the current page open instead of opening the plugin's page after installing. */
       stay?: PluginInstallStay
       onInstalled?: (plugin: InstalledKettuPlugin) => void

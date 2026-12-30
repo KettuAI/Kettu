@@ -279,14 +279,15 @@ function waitingOf(
         }
       }
       if (!plugin.held) return null
-      const { version } = plugin.held
+      const version = updateVersion(plugin, plugin.held)
+      const { title, note } = heldWords(plugin)
       return {
         line: holdsProgramOnly(plugin)
-          ? heldWords(plugin).title
+          ? title
           : version
             ? t('marketplace:market.is.needsPermission', { version })
             : t('marketplace:market.is.newPermission'),
-        note: heldWords(plugin).note,
+        note,
         action: (
           <FixButton
             label={t('marketplace:market.do.review')}
@@ -576,7 +577,7 @@ export function useInstalledWork(things: readonly HereThing[]): InstalledWork {
         found.set(key, {
           key,
           thing,
-          from: plugin.contents.version,
+          from: updateVersion(plugin),
           to: updateVersion(plugin, plugin.availableUpdate),
           act: 'review',
           run: async () => openPluginPage(plugin.id, { hostId: scope.hostId }),

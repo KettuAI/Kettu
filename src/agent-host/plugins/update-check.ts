@@ -10,7 +10,8 @@ import type { PluginRecord } from './store'
 
 /** Commits elsewhere in a monorepo don't change the plugin's tree. */
 export function sameGitTree(a: string | null, b: string | null): boolean {
-  return !!a && !!b && a.split(':')[1] === b.split(':')[1]
+  const tree = a?.split(':')[1]
+  return !!tree && tree === b?.split(':')[1]
 }
 
 /**
@@ -56,14 +57,20 @@ export async function hasPluginSourceMoved(
 export async function reviewedGitUpdate(record: PluginRecord, revision: string, deps: PluginsDeps) {
   if (record.source.kind !== 'git') return
   const { dir, source } = record
+  const local = !!record.held?.local
   const check = (current: PluginRecord) => {
     const pending = current.held ?? current.availableUpdate
     if (!pending) throw new HostError('conflict', t('plugins.noUpdate'))
-    if (current !== record || current.dir !== dir || pending.revision !== revision)
+    if (
+      current !== record ||
+      current.dir !== dir ||
+      pending.revision !== revision ||
+      !!current.held?.local !== local
+    )
       throw new HostError('conflict', t('plugins.gitChanged'))
   }
   check(record)
-  const fetched = await gitPackage(source, deps.appVersion, deps.exec)
+  const fetched = local ? undefined : await gitPackage(source, deps.appVersion, deps.exec)
   return (current: PluginRecord) => {
     check(current)
     return fetched
@@ -81,10 +88,11 @@ export async function checkGitUpdates(
   current: (record: PluginRecord) => boolean,
   update: (record: PluginRecord, fetched: Fetched) => Promise<void>,
   failed: (record: PluginRecord, error: unknown) => void,
+  save: () => void,
 ) {
   for (const record of records) {
     const { source, dir, held, availableUpdate, declined } = record
-    if (source.kind !== 'git' || !current(record)) continue
+    if (source.kind !== 'git' || held?.local || !current(record)) continue
     const last = checkedTrees.get(record)
     const unchanged = last && sameGitTree(last, record.revision) ? last : record.revision
     const known = held?.revision ?? availableUpdate?.revision ?? declined ?? unchanged
@@ -102,6 +110,7 @@ export async function checkGitUpdates(
         record.declined !== declined
       )
         return
+      const { updateError, skippedUpdate, accessDigests } = record
       try {
         if ('error' in result) throw result.error
         if (result.fetched) {
@@ -113,6 +122,14 @@ export async function checkGitUpdates(
       } catch (error) {
         failed(record, error)
       }
+      if (
+        record.updateError !== updateError ||
+        record.held !== held ||
+        record.availableUpdate !== availableUpdate ||
+        record.skippedUpdate !== skippedUpdate ||
+        record.accessDigests !== accessDigests
+      )
+        save()
     })
   }
 }

@@ -122,13 +122,7 @@ const pluginInstallCoordinator = createPluginInstallCoordinator<PluginPlan, Wait
 function startPluginInstall(
   defaultScope: HostScope,
   source: PluginSource,
-  options: {
-    scope?: HostScope
-    meta?: PluginMeta
-    stay?: PluginInstallStay
-    onInstalled?: (plugin: InstalledKettuPlugin) => void
-    onClose?: () => void
-  } = {},
+  options: Parameters<PluginInstall['start']>[1] = {},
 ): Promise<boolean> {
   const targetScope = options.scope ?? defaultScope
   const key = sourceKey(source)
@@ -147,6 +141,8 @@ function startPluginInstall(
       beginBusy: () => markBusy(market, pluginBusy(key), true),
       endBusy: () => markBusy(market, pluginBusy(key), false),
       inspect: () => inspectPlugin(targetScope, source),
+      isCurrent: options.isCurrent,
+      onError: options.onError,
       onClose: options.onClose,
     },
   )

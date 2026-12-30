@@ -243,7 +243,7 @@ async function installFolder(h: Awaited<ReturnType<typeof host>>, files = packag
 
 const fromMarket = { kind: 'kettu', id: LISTING } as const
 
-async function gitFixture() {
+async function gitFixture(recalls?: RecallSource) {
   const repo = path.join(root, 'repo')
   await mkdir(repo)
   const { exec } = createExec(() => process.env)
@@ -300,6 +300,7 @@ async function gitFixture() {
     onClone: undefined as (() => Promise<void>) | undefined,
   }
   const h = await host(undefined, {
+    recalls,
     exec: async (file, args, options) => {
       if (!args.includes(source.url)) return exec(file, args, options)
       expect(args[args.indexOf(source.url) - 1]).toBe('--')
@@ -328,7 +329,7 @@ async function gitFixture() {
     'kit/skills/review/SKILL.md': packageFiles()['skills/review/SKILL.md']!,
   })
   await commit('1.0.0')
-  await run('tag', 'v1')
+  await run('tag', '--no-sign', 'v1')
   return { h, repo, run, source, commit, transport }
 }
 
@@ -627,17 +628,87 @@ it.each(['menu', 'restart', 'server only', 'missing', 'invalid'])(
   30000,
 )
 
+it('preserves restricted packaged items dropped by Git rollback and later restored', async () => {
+  const { h, run, commit, source } = await gitFixture()
+  const paths = ['kit/mcp.json', 'kit/skills/review/SKILL.md']
+  await run('rm', '--', ...paths)
+  await commit('1.1.0')
+  const install = async () => h.plugins.install((await h.plugins.inspect(source)).token)
+  const { id } = await install()
+  await run('checkout', 'v1', '--', ...paths)
+  await commit('1.2.0')
+  await install()
+  const skill = { on: false, agents: ['codex'] }
+  const server = { agents: ['pi'], toolsOff: ['post'], terminal: false }
+  Object.assign(h.settings.skills[0]!, skill)
+  Object.assign(h.settings.servers[0]!, server)
+  await h.plugins.rollBack(id)
+  expect(h.settings).toEqual({ skills: [], servers: [] })
+  await commit('1.3.0')
+  await install()
+  expect(h.settings).toMatchObject({ skills: [skill], servers: [server] })
+}, 30000)
+
+it('applies recall consent without replacing an identical Git tree', async () => {
+  const recalls: PluginRecall[] = []
+  const { h, source } = await gitFixture({
+    list: () => ({ version: 1, updatedAt: 1, recalls }),
+    fresh: async () => {},
+  })
+  const { id } = await h.plugins.install((await h.plugins.inspect(source)).token)
+  const dir = h.saved().plugins[id]!.dir
+  recalls.push({
+    id: 'r-1',
+    reason: { en: 'Recalled', 'zh-CN': '撤回' },
+    recalledAt: 1,
+    fingerprints: [await h.plugins.fingerprint(id)],
+  })
+  await h.plugins.applyRecalls()
+  expect(h.plugins.on(id)).toBe(false)
+  const { token } = await h.plugins.inspect(source)
+  await expect(h.plugins.install(token)).rejects.toMatchObject({ code: 'conflict' })
+  const accepted = await h.plugins.install(token, 'r-1')
+  expect(accepted.enabled).toBe(true)
+  expect(accepted.undoInstall).toBeUndefined()
+  expect(h.saved().plugins[id]).toMatchObject({ dir, recallsAccepted: ['r-1'] })
+  await expect(h.plugins.install(token)).rejects.toMatchObject({ code: 'not_found' })
+}, 30000)
+
+it('approves a changed local Git manifest offline and checks the reviewed revision', async () => {
+  const { h, source, commit } = await gitFixture()
+  await commit('1.1.0', true)
+  const { id } = await h.plugins.install((await h.plugins.inspect(source)).token)
+  const saved = h.saved()
+  const file = path.join(h.plugins.root, id, saved.plugins[id]!.dir, 'plugin.json')
+  const manifest = JSON.parse(await readFile(file, 'utf8'))
+  manifest.extensions['sh.kettu'].permissions.push('sessions.content')
+  await writeFile(file, JSON.stringify(manifest))
+  h.plugins.stop()
+  const upgraded = await host(saved, { appVersion: '0.3.1' })
+  const held = (await upgraded.plugins.view(id)).held!
+  expect(held.local).toBe(true)
+  await expect(upgraded.plugins.applyUpdate(id, 'stale')).rejects.toMatchObject({
+    code: 'conflict',
+  })
+  expect((await upgraded.plugins.applyUpdate(id, held.revision)).held).toBeNull()
+  expect(upgraded.plugins.permissionsOf(id)).toContain('sessions.content')
+}, 30000)
+
 it('pins Git consent, isolates folders and keeps the previous package through failure and rollback', async () => {
   const { h, repo, run, source, commit, transport } = await gitFixture()
   const plan = await h.plugins.inspect(source)
   expect(plan.commit).toBe(await run('rev-parse', 'HEAD'))
   const { id, revision, undoInstall } = await h.plugins.install(plan.token)
   expect(undoInstall).toBeTruthy()
-  expect(await h.plugins.listForSync()).toEqual([])
+  const localOnly: string[] = []
+  expect(await h.plugins.listForSync(localOnly)).toEqual([])
+  expect(localOnly).toEqual([id])
   expect(parsePluginsFile({ ...h.saved() })).toMatchObject({
     plugins: { [id]: { source, revision } },
   })
+  const unchanged = h.saved()
   await h.plugins.checkUpdates()
+  expect(h.saved()).toBe(unchanged)
   expect(transport.clones).toBe(1)
   await writeTree(repo, { 'other.txt': 'other' })
   await commit('1.0.0')
@@ -704,10 +775,21 @@ it('pins Git consent, isolates folders and keeps the previous package through fa
   expect(tagged.contents.version).toBe('1.0.0')
   await h.plugins.uninstall(tagged.id, { undoInstall: tagged.undoInstall, undoable: true })
   expect(h.told.keptSecrets).toEqual([tagged.id])
+  const pendingRemoval: string[] = []
+  await h.plugins.listForSync(pendingRemoval)
+  expect(pendingRemoval).toContain(tagged.id)
+  await h.plugins.restore(tagged.id)
+  await h.plugins.uninstall(tagged.id)
+  const saved = parsePluginsFile({ ...h.saved() }) as PluginsFile
+  expect(saved.pendingRemovals).toBeUndefined()
+  expect(saved.removedLocalIds).toContain(tagged.id)
   const target = await run('hash-object', '-w', 'other.txt')
   await run('update-index', '--add', '--cacheinfo', `120000,${target},kit/link`)
   await run('commit', '--no-gpg-sign', '-m', 'link')
-  await expect(h.plugins.inspect(source)).rejects.toThrow(/link/i)
+  await expect(h.plugins.inspect(source)).rejects.toMatchObject({
+    code: 'unavailable',
+    message: expect.stringMatching(/link/i),
+  })
 }, 60000)
 
 describe('inspecting a plugin', () => {

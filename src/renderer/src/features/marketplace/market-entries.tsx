@@ -59,7 +59,7 @@ import {
   useSourceReading,
 } from './plugin-hooks'
 import { PluginUpdateDialog } from './plugin-update'
-import { needsDesktopApp } from './plugin-model'
+import { needsDesktopApp, updateVersion } from './plugin-model'
 import { avatarPackReady } from './ready'
 import { catalogSkillGet, getSkill, listingSkillGet } from './skill-get'
 import { useMarketplaceThemeAction } from './theme-hooks'
@@ -715,7 +715,7 @@ function PluginCard({ item, view }: { item: CommunityItem; view: EntryView }) {
   } else if (plugin.availableUpdate) {
     note = {
       tone: 'new',
-      text: t('market.is.updateReady', { version: plugin.availableUpdate.version }),
+      text: t('market.is.updateReady', { version: updateVersion(plugin, plugin.availableUpdate) }),
     }
     action = (
       <CardButton
