@@ -3,6 +3,7 @@ import { PartBoundary } from '@renderer/components/part-boundary'
 import type { DiffHunk } from '@shared/thread'
 import { cn } from '@renderer/lib/utils'
 import { loadedMarkdown, loadMarkdown } from './preload'
+import { DiffMount } from './diff-mount'
 
 const MarkdownImpl = lazyPart(loadMarkdown)
 const DiffImpl = lazyPart(() => import('./diff-impl'))
@@ -86,8 +87,10 @@ export interface DiffProps {
  */
 export function Diff(props: DiffProps) {
   return (
-    <PartBoundary fallback={<div className="h-16" />}>
-      <DiffImpl {...props} />
-    </PartBoundary>
+    <DiffMount {...props}>
+      <PartBoundary fallback={<div className="h-16" />}>
+        <DiffImpl {...props} />
+      </PartBoundary>
+    </DiffMount>
   )
 }
