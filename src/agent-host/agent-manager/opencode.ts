@@ -51,19 +51,27 @@ export function openCodeInUse(
 export async function waitForOpenCodeRelease(
   slots: readonly Slot[],
   platform: Platform,
+  signal?: AbortSignal,
 ): Promise<void> {
   const [slot] = slots
   if (platform !== 'win32' || slot?.def.id !== 'opencode' || !updating(slot)) return
   // Standalone CLI children are not in the account server map.
   const runs = slots.flatMap((s) => [s.providersRun, s.providerActionRun])
-  await settleRefreshes(runs.filter((run) => run !== null))
-  if (!(await waitForOpenCodeUnlock(slot))) {
+  await settleRefreshes(
+    runs.filter((run) => run !== null),
+    signal,
+  )
+  if (!(await waitForOpenCodeUnlock(slot, { signal }))) {
     throw new HostError('busy', t('agent.stillRunning', { agent: slot.def.name }))
   }
 }
 
 /** Removal only waits while no other account needs the executable. */
-export async function waitForOpenCodeUnlock(slot: Slot, inUse?: () => boolean): Promise<boolean> {
+export async function waitForOpenCodeUnlock(
+  slot: Slot,
+  { inUse, signal }: { inUse?: () => boolean; signal?: AbortSignal },
+): Promise<boolean> {
+  signal?.throwIfAborted()
   if (inUse?.()) return false
   const command = slot.h.cliInstallTarget ?? binaryProgramOf(slot.def, slot.h.detection)
   if (!command || !path.win32.isAbsolute(command)) return true
@@ -71,10 +79,9 @@ export async function waitForOpenCodeUnlock(slot: Slot, inUse?: () => boolean): 
   if (!/\.exe$/i.test(program) || isNodeBinary(program, 'win32')) return true
   // Windows can keep the file locked briefly after the child reports both exit and close.
   for (const wait of [0, 25, 50, 100, 200, 400]) {
-    if (wait) {
-      await sleepWithAbort(wait)
-      if (inUse?.()) return false
-    }
+    if (wait) await sleepWithAbort(wait, signal)
+    signal?.throwIfAborted()
+    if (inUse?.()) return false
     try {
       const handle = await open(program, 'r+')
       await handle.close()
@@ -85,14 +92,6 @@ export async function waitForOpenCodeUnlock(slot: Slot, inUse?: () => boolean): 
     }
   }
   return false
-}
-
-/** Invalidate clients before their server disappears, so reads cannot restart the CLI. */
-export function cancelOpenCodeAccounts(slots: readonly Slot[]): void {
-  for (const slot of slots) {
-    slot.openCodeAccountAbort?.abort()
-    slot.openCodeAccountAbort = null
-  }
 }
 
 export async function stopOpenCodeAccounts(

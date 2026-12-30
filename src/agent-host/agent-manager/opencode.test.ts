@@ -142,11 +142,16 @@ describe('OpenCode executable release on Windows', () => {
 
   it('blocks the installer when the native executable behind opencode.cmd stays busy', async () => {
     const { agents, runProgram, binary } = await shimManager()
+    await agents.detectAll()
+    fakeTimeouts()
     open.mockRejectedValue({ code: 'EBUSY' })
-    await expect(agents.updateCli('opencode')).rejects.toMatchObject({
+    const rejected = expect(agents.updateCli('opencode')).rejects.toMatchObject({
       code: 'busy',
       data: { agentId: 'opencode' },
     })
+    await vi.waitFor(() => expect(open).toHaveBeenCalled(), { interval: 5 })
+    await vi.runAllTimersAsync()
+    await rejected
     expect(runProgram).not.toHaveBeenCalled()
     expect(open).toHaveBeenCalledWith(binary, 'r+')
   })
@@ -201,6 +206,54 @@ describe('OpenCode executable release on Windows', () => {
   it('skips the probe after a failed update', async () => {
     await release(updateSlot(command, 'failed'))
     expect(open).not.toHaveBeenCalled()
+  })
+
+  it.each(['provider', 'lock'])('cancels an update during the %s wait', async (phase) => {
+    const { agents, runProgram } = await shimManager()
+    await agents.detectAll()
+    const slot = agents['slot']('opencode')
+    slot.h.cliInstallTarget = command
+    if (phase === 'provider') slot.providersRun = new Promise(() => {})
+    open.mockRejectedValue({ code: 'EBUSY' })
+    fakeTimeouts()
+    const finished = vi.fn()
+    const update = agents.updateCli(slot.id).then(finished)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(slot.h.task?.state).toBe('running')
+    const cancelled = agents.cancelTask(slot.id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect.soft(finished).toHaveBeenCalledOnce()
+    await vi.runAllTimersAsync()
+    await Promise.all([update, cancelled])
+    slot.providersRun = null
+    expect(open).toHaveBeenCalledTimes(phase === 'lock' ? 1 : 0)
+    expect(runProgram).not.toHaveBeenCalled()
+    expect(slot.h.task).toBeNull()
+  })
+
+  it('waits for an earlier process stop before updating', async () => {
+    const { agents } = await shimManager()
+    const slot = agents['slot']('opencode')
+    const stopping = Promise.withResolvers<void>()
+    slot.stopping = stopping.promise
+    const finished = vi.fn()
+    const update = agents['stopRunningForWindowsCliUpdate'](slot.h).then(finished)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect.soft(finished).not.toHaveBeenCalled()
+    stopping.resolve()
+    await update
+    expect(finished).toHaveBeenCalledOnce()
+  })
+
+  it('avoids detecting the CLI while an update is running', async () => {
+    const { agents } = await shimManager()
+    await agents.detectAll()
+    const { h } = agents['slot']('opencode')
+    h.task = updateSlot().h.task
+    h.detection = null
+    agents['detect'] = vi.fn(async () => {})
+    await expect(agents.ensureReady('opencode')).rejects.toMatchObject({ code: 'busy' })
+    expect(agents['detect']).not.toHaveBeenCalled()
   })
 
   it('skips the probe when a process is known to be running after stop', async () => {
@@ -284,5 +337,16 @@ describe('OpenCode executable release on Windows', () => {
     await agents.detectAll()
     await agents.prepareRemove('opencode')
     expect(open).not.toHaveBeenCalled()
+  })
+
+  it('blocks new starts before notifying account cancellation listeners', async () => {
+    const { agents } = await shimManager()
+    const slot = agents['slot']('opencode')
+    const controller = new AbortController()
+    slot.openCodeAccountAbort = controller
+    const disabled = vi.fn()
+    controller.signal.addEventListener('abort', () => disabled(agents.isDisabled(slot.id)))
+    await agents.prepareRemove(slot.id)
+    expect(disabled).toHaveBeenCalledWith(true)
   })
 })

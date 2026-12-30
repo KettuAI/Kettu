@@ -166,6 +166,7 @@ import {
 } from './claude/user-settings'
 import { defaultMode as harnessDefaultMode, isRanked } from './started-mode'
 import {
+  cancelOpenCodeAccounts,
   clearUnverifiableSignInRequired,
   prepareSlotForRemoval,
   releaseSlotRemoval,
@@ -259,7 +260,6 @@ import { installOffer, npmConfigKeys, parseNpmConfig, type NpmConfig } from './i
 import { CliVersions, type CliProbeOptions, type CliVersion } from './installed-cli'
 import { installManifestBinary, manifestUpdateCommand } from './manifest-binary-update'
 import {
-  cancelOpenCodeAccounts,
   mergeOpenCodeProvider,
   openCodeAccountsBlocked,
   openCodeAccountSignal,
@@ -648,7 +648,6 @@ export class AgentManager {
       this.deps.platform === 'win32' &&
       slot.def.id === 'opencode' &&
       openCodeInUse([slot], this.accountServers)
-    cancelOpenCodeAccounts([slot])
     await prepareSlotForRemoval(
       {
         cancelAgyLogin: (id) => this.agyLogin.cancel(id),
@@ -659,9 +658,13 @@ export class AgentManager {
       slot,
     )
     if (waitForUnlock && !this.givenUpRuns(slot)) {
-      await waitForOpenCodeUnlock(slot, () => {
-        const agents = this.agentsOf(slot.h)
-        return openCodeInUse(agents, this.accountServers) || agents.some((s) => this.givenUpRuns(s))
+      await waitForOpenCodeUnlock(slot, {
+        inUse: () => {
+          const agents = this.agentsOf(slot.h)
+          return (
+            openCodeInUse(agents, this.accountServers) || agents.some((s) => this.givenUpRuns(s))
+          )
+        },
       })
     }
   }
@@ -1429,13 +1432,14 @@ export class AgentManager {
       else if (slot.runtime) {
         if (!(await this.configWatch.checkSystemProxyBeforeReuse(slot))) return slot.runtime
       } else if (slot.starting) return slot.starting
-      else if (detected || slot.state === 'failed') {
+      else {
         // A background options read may have started before the update took the slot.
         if (slot.def.id === 'opencode' && openCodeAccountsBlocked(slot, this.deps.platform)) {
           throw new HostError('busy', t('agent.busyTask', { agent: h.def.name }))
         }
-        return this.start(slot, startSpec(slot, this.stopped))
-      } else {
+        if (detected || slot.state === 'failed') {
+          return this.start(slot, startSpec(slot, this.stopped))
+        }
         if (h.detection?.state !== 'available' || (await this.chosenLeft(h))) await this.detect(h)
         detected = true
       }
@@ -4187,7 +4191,7 @@ export class AgentManager {
         plan.command,
         async (signal, onOutput) => {
           if (platform === 'win32') {
-            await this.stopRunningForWindowsCliUpdate(h)
+            await this.stopRunningForWindowsCliUpdate(h, signal)
             if (signal.aborted) return
           }
           diagnostics.event(h.def.id, 'update', plan.command)
@@ -4218,7 +4222,7 @@ export class AgentManager {
       plan.command,
       async (signal, onOutput) => {
         if (platform === 'win32') {
-          await this.stopRunningForWindowsCliUpdate(h)
+          await this.stopRunningForWindowsCliUpdate(h, signal)
           if (signal.aborted) return
         }
         diagnostics.event(h.def.id, 'update', plan.command)
@@ -4258,11 +4262,17 @@ export class AgentManager {
    * idle/prepared sessions and stop any running processes for `h` first; refuse while active
    * sessions still hold the process.
    */
-  private async stopRunningForWindowsCliUpdate(h: Harness): Promise<void> {
+  private async stopRunningForWindowsCliUpdate(h: Harness, signal?: AbortSignal): Promise<void> {
     const agents = this.agentsOf(h)
     const accounts = new Set(this.accountServers.values())
     const hasRunning = agents.some((slot) =>
-      Boolean(slot.launched || slot.starting || accounts.has(slot) || this.givenUpRuns(slot)),
+      Boolean(
+        slot.launched ||
+        slot.starting ||
+        slot.stopping ||
+        accounts.has(slot) ||
+        this.givenUpRuns(slot),
+      ),
     )
     if (hasRunning) {
       if (agents.some((slot) => busySessionCount(slot, this.hooks) > 0)) {
@@ -4280,6 +4290,7 @@ export class AgentManager {
         throw new HostError('busy', t('agent.closeSessionsFirst', { agent: h.def.name }))
       }
     }
+    if (signal?.aborted) return
     cancelOpenCodeAccounts(agents)
     if (hasRunning) {
       await this.stopAutoUpdate(h)
@@ -4289,7 +4300,7 @@ export class AgentManager {
     if (agents.some((slot) => this.givenUpRuns(slot))) {
       throw new HostError('busy', t('agent.stillRunning', { agent: h.def.name }))
     }
-    await waitForOpenCodeRelease(agents, this.deps.platform)
+    await waitForOpenCodeRelease(agents, this.deps.platform, signal)
   }
 
   /** The update the user's program takes, the way it was installed; null when that is unknown. */

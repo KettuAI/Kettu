@@ -32,20 +32,30 @@ function inFlightRefreshes(slot: Slot): Promise<unknown>[] {
   return pending
 }
 
+/** Invalidate clients before their server disappears, so reads cannot restart the CLI. */
+export function cancelOpenCodeAccounts(slots: readonly Slot[]): void {
+  for (const slot of slots) {
+    slot.openCodeAccountAbort?.abort()
+    slot.openCodeAccountAbort = null
+  }
+}
+
 /** Give cancelled refreshes time to release handles without waiting on a hung request. */
-export async function settleRefreshes(promises: readonly Promise<unknown>[]): Promise<void> {
-  if (promises.length === 0) return
-  let timer: ReturnType<typeof setTimeout> | undefined
+export async function settleRefreshes(
+  promises: readonly Promise<unknown>[],
+  signal?: AbortSignal,
+): Promise<void> {
+  if (promises.length === 0 || signal?.aborted) return
+  const deadline = Promise.withResolvers<void>()
+  const finish = () => deadline.resolve()
+  const timer = setTimeout(finish, REFRESH_SETTLE_TIMEOUT_MS)
+  timer.unref?.()
+  signal?.addEventListener('abort', finish, { once: true })
   try {
-    await Promise.race([
-      Promise.allSettled(promises),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, REFRESH_SETTLE_TIMEOUT_MS)
-        timer.unref?.()
-      }),
-    ])
+    await Promise.race([Promise.allSettled(promises), deadline.promise])
   } finally {
-    if (timer) clearTimeout(timer)
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', finish)
   }
 }
 
@@ -55,6 +65,7 @@ export async function settleRefreshes(promises: readonly Promise<unknown>[]): Pr
  */
 export async function prepareSlotForRemoval(deps: PrepareRemoveDeps, slot: Slot): Promise<void> {
   slot.removing = true
+  cancelOpenCodeAccounts([slot])
   deps.cancelAgyLogin(slot.id)
   if (slot.resetsRetry) {
     clearTimeout(slot.resetsRetry)
