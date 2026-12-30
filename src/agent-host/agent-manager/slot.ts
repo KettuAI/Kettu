@@ -469,6 +469,12 @@ export class Slot {
   droidCustomModelsCount = 0
   /** Latest parsed Factory Droid `.factory/settings.json` snapshot for synchronous ACP filtering. */
   droidParsedSettings: ParsedDroidSettings | null = null
+  /** Custom model IDs last applied/merged into `slot`'s cached `AgentOptions` catalog. */
+  droidAppliedCustomIds: ReadonlySet<string> = new Set()
+  /** Active `FACTORY_API_KEY` token (or `''` for keyless) under which `droidNoPlanConfirmed` was recorded. */
+  droidConfirmedNoPlanKey: string | null = null
+  /** Live ACP connection callbacks notified when `.factory/settings.json` or plan status changes. */
+  readonly droidReconcilers = new Set<() => Promise<void>>()
   /** True once Factory Droid has been confirmed to have no active Factory subscription plan. */
   droidNoPlanConfirmed = false
   /** Last observed ZCode `provider_config.json` stat fingerprint reflected in cached options. */

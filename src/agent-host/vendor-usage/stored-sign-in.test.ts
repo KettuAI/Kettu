@@ -1523,17 +1523,22 @@ describe('Factory Droid stored usage and no-plan customModels fallback', () => {
       billingQueried: true,
     })
 
-    // Unrecognized / malformed billing responses still throw UsageReadError rather than confirming no-plan.
-    const malformedFetch = reply(JSON.stringify({ unexpected: 'gateway-error' }))
-    await expect(
-      readFactoryLimits({
-        env: { FACTORY_API_KEY: SECRET },
-        home: dir,
-        platform: hostPlatform,
-        now: 1_000,
-        fetch: malformedFetch,
-      }),
-    ).rejects.toThrow(UsageReadError)
+    // Unrecognized / malformed billing responses (including non-numeric window values) throw UsageReadError.
+    for (const badPayload of [
+      { unexpected: 'gateway-error' },
+      { limits: { standard: { fiveHour: { usedPercent: 'unavailable' } } } },
+      { extraUsageBalanceCents: 'invalid' },
+    ]) {
+      await expect(
+        readFactoryLimits({
+          env: { FACTORY_API_KEY: SECRET },
+          home: dir,
+          platform: hostPlatform,
+          now: 1_000,
+          fetch: reply(JSON.stringify(badPayload)),
+        }),
+      ).rejects.toThrow(UsageReadError)
+    }
 
     // With FACTORY_API_KEY returning active plan windows, reports plan limits normally.
     const activePlanFetch = reply(

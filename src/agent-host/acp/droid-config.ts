@@ -15,7 +15,7 @@ import { addLogSecret } from '@shared/log/process-log'
 import { DROID_MODE_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption } from '@shared/thread'
-import type { SessionOptions } from '../connection'
+import type { SessionOptions, SessionTarget } from '../connection'
 import { getEnv, type Env } from '../find-command'
 import { mergeConfig } from '../session-updates'
 import { modeLabel } from '../started-mode'
@@ -78,11 +78,11 @@ export interface DroidDiscoveredModelEntry extends DroidCustomModel {
   authMode: 'bearer' | 'x-api-key' | null
   apiKey: string | null
   apiKeyEnvVar: string | null
-  headerAuthEnvVar: {
+  unresolvedAuthHeaders: readonly {
     authKind: 'bearer' | 'x-api-key'
     envVar: string
     headerName: string
-  } | null
+  }[]
   headers: Record<string, string>
 }
 
@@ -113,13 +113,23 @@ export interface DroidBuiltOptions {
   favoriteModels: string[]
 }
 
-export interface DroidSessionHooks {
+export interface DroidConnectionOptions {
+  /** Whether Factory Droid currently has an active subscription plan (`false` only when confirmed no-plan). */
+  hasDroidPlan?: () => boolean | null
+  /** Locate options for Factory Droid's `.factory/settings.json` on this slot. */
+  droidConfigOptions?: () => DroidConfigLocateOptions
+  /** Latest parsed `.factory/settings.json` snapshot cached on the slot for synchronous filtering. */
+  droidSettings?: () => ParsedDroidSettings | null
+  /** Updates the slot's cached `.factory/settings.json` snapshot after a fresh session-open read. */
+  noteDroidSettings?: (settings: ParsedDroidSettings) => void
+  /** Subscribes a live connection to `.factory/settings.json` or plan-state changes on the slot. */
+  registerDroidReconciler?: (reconcile: () => Promise<void>) => () => void
+}
+
+export interface DroidSessionHooks extends DroidConnectionOptions {
   readonly env?: Env
   readonly home?: string
   readonly platform?: Platform
-  hasDroidPlan?: () => boolean | null
-  droidConfigOptions?: () => DroidConfigLocateOptions
-  droidSettings?: () => ParsedDroidSettings | null
   log: (level: 'info' | 'warn' | 'error', message: string) => void
 }
 
@@ -377,16 +387,26 @@ function containsEnvPlaceholder(raw: string): boolean {
   return /\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*/.test(raw)
 }
 
+function deleteHeaderInsensitive(record: Record<string, string>, target: string): void {
+  const lower = target.toLowerCase()
+  for (const existing of Object.keys(record)) {
+    if (existing.toLowerCase() === lower) delete record[existing]
+  }
+}
+
 function readHeadersRecord(
   entry: Record<string, unknown>,
   options: DroidConfigLocateOptions,
   platform: Platform,
 ): {
   headers: Record<string, string>
-  headerAuthEnvVar: DroidDiscoveredModelEntry['headerAuthEnvVar']
+  unresolvedAuthHeaders: DroidDiscoveredModelEntry['unresolvedAuthHeaders']
 } {
   const out: Record<string, string> = {}
-  let headerAuthEnvVar: DroidDiscoveredModelEntry['headerAuthEnvVar'] = null
+  const unresolvedMap = new Map<
+    string,
+    DroidDiscoveredModelEntry['unresolvedAuthHeaders'][number]
+  >()
   for (const field of [entry.extraHeaders, entry.headers, entry.customHeaders]) {
     if (!isRecord(field)) continue
     for (const [k, v] of Object.entries(field)) {
@@ -394,7 +414,9 @@ function readHeadersRecord(
       const rawVal = nonEmptyString(v)
       if (!key || !rawVal) continue
       const lower = key.toLowerCase()
+      deleteHeaderInsensitive(out, lower)
       if (lower === 'authorization') {
+        unresolvedMap.delete(lower)
         const bearerVar = parseBearerEnvReference(rawVal)
         const directVar = bearerVar ? null : parseEnvReference(rawVal)
         const envVar = bearerVar ?? directVar
@@ -403,35 +425,30 @@ function readHeadersRecord(
           if (resolved) {
             registerAuthSecret(resolved)
             out[key] = bearerVar ? `Bearer ${resolved}` : resolved
-            headerAuthEnvVar = null
           } else {
-            delete out[key]
-            headerAuthEnvVar = { authKind: 'bearer', envVar, headerName: key }
+            unresolvedMap.set(lower, { authKind: 'bearer', envVar, headerName: key })
           }
           continue
         }
         registerAuthSecret(rawVal)
         out[key] = rawVal
-        headerAuthEnvVar = null
         continue
       }
       if (lower === 'x-api-key') {
+        unresolvedMap.delete(lower)
         const envVar = parseEnvReference(rawVal)
         if (envVar) {
           const resolved = lookupEnv(options, envVar, platform)
           if (resolved) {
             registerAuthSecret(resolved)
             out[key] = resolved
-            headerAuthEnvVar = null
           } else {
-            delete out[key]
-            headerAuthEnvVar = { authKind: 'x-api-key', envVar, headerName: key }
+            unresolvedMap.set(lower, { authKind: 'x-api-key', envVar, headerName: key })
           }
           continue
         }
         registerAuthSecret(rawVal)
         out[key] = rawVal
-        headerAuthEnvVar = null
         continue
       }
       // Never expand `${ENV_VAR}` on non-extracted headers so env secrets cannot leak into public
@@ -442,7 +459,7 @@ function readHeadersRecord(
       out[key] = rawVal
     }
   }
-  return { headers: out, headerAuthEnvVar }
+  return { headers: out, unresolvedAuthHeaders: [...unresolvedMap.values()] }
 }
 
 function emptyParsedDroidSettings(): ParsedDroidSettings {
@@ -458,16 +475,20 @@ function emptyParsedDroidSettings(): ParsedDroidSettings {
 function parseDroidSettingsInternal(
   content: string,
   options: DroidConfigLocateOptions = {},
-): { settings: ParsedDroidSettings; entries: DroidDiscoveredModelEntry[] } {
+): {
+  settings: ParsedDroidSettings
+  entries: DroidDiscoveredModelEntry[]
+  parseError?: boolean
+} {
   const cleaned = content.replace(/^\uFEFF/, '')
   if (cleaned.trim() === '') {
-    return { settings: emptyParsedDroidSettings(), entries: [] }
+    return { settings: emptyParsedDroidSettings(), entries: [], parseError: true }
   }
 
   const errors: ParseError[] = []
   const parsed: unknown = parseJsonc(cleaned, errors, { allowTrailingComma: true })
   if (errors.length > 0 || !isRecord(parsed)) {
-    return { settings: emptyParsedDroidSettings(), entries: [] }
+    return { settings: emptyParsedDroidSettings(), entries: [], parseError: true }
   }
 
   const platform: Platform = options.platform ?? (process.platform as Platform)
@@ -546,7 +567,7 @@ function parseDroidSettingsInternal(
       rawAuthMode === 'bearer' ? 'bearer' : rawAuthMode === 'x-api-key' ? 'x-api-key' : null
     const rawApiKey = nonEmptyString(item.apiKey) ?? nonEmptyString(item.api_key)
     const { apiKey, apiKeyEnvVar } = resolveApiKeyValue(rawApiKey, options, platform)
-    const { headers, headerAuthEnvVar } = readHeadersRecord(item, options, platform)
+    const { headers, unresolvedAuthHeaders } = readHeadersRecord(item, options, platform)
 
     const publicModel: DroidCustomModel = {
       id,
@@ -570,7 +591,7 @@ function parseDroidSettingsInternal(
       authMode,
       apiKey,
       apiKeyEnvVar,
-      headerAuthEnvVar,
+      unresolvedAuthHeaders,
       headers,
     })
   }
@@ -665,7 +686,18 @@ export async function readDroidSettingsWithSecrets(
       const info = await stat(candidate)
       if (!info.isFile()) continue
       const content = await readFile(candidate, 'utf8')
-      const { settings, entries } = parseDroidSettingsInternal(content, options)
+      const { settings, entries, parseError } = parseDroidSettingsInternal(content, options)
+      if (parseError) {
+        return {
+          settings,
+          entries: [],
+          path: candidate,
+          fingerprint: `droid:parse-error:${candidate}:${info.mtimeMs}:${info.size}`,
+          exists: true,
+          mtimeMs: info.mtimeMs,
+          error: true,
+        }
+      }
       return {
         settings,
         entries,
@@ -1046,15 +1078,29 @@ export function reconcileDroidNoPlanSessionConfig(
   return { config: next, switchToModel, modelOptionId: liveModel.id }
 }
 
+type DroidSetModelFn = (
+  optionId: string,
+  model: string,
+  currentConfig?: ConfigOption[],
+) => Promise<ConfigOption[]>
+
+interface TrackedDroidSession {
+  hidden: SessionOptions['hidden']
+  getTarget?: () => SessionTarget | undefined
+  setModel: DroidSetModelFn
+}
+
 /**
  * Per-connection Droid config reconciler shared across ACP v1 and ACP v2 connections.
  * Restricts models to `customModels` only when `hasDroidPlan()` is explicitly `false` (confirmed
- * no-plan), enriches custom model labels without removing official models when `true`, and stays
- * completely inactive for `providerLaunch` sessions.
+ * no-plan), enriches custom model labels without removing official models when `true`, reconciles
+ * already-open sessions on settings or plan transitions, and isolates `providerLaunch` sessions.
  */
 export class DroidSessionConfig {
   private cachedSettings: ParsedDroidSettings | null = null
   private readonly providerSessionIds = new Set<string>()
+  private readonly liveSessions = new Map<string, TrackedDroidSession>()
+  private unregisterReconciler: (() => void) | null = null
 
   constructor(private readonly getHooks: () => DroidSessionHooks) {}
 
@@ -1066,18 +1112,33 @@ export class DroidSessionConfig {
     return this.getHooks().droidSettings?.() ?? this.cachedSettings
   }
 
+  private ensureReconcilerRegistered(): void {
+    if (this.unregisterReconciler) return
+    const register = this.getHooks().registerDroidReconciler
+    if (!register) return
+    this.unregisterReconciler = register(() => this.reconcileOpenSessions())
+  }
+
   noteSessionOptions(sessionId: string, options?: SessionOptions): void {
-    if (options?.providerLaunch) this.providerSessionIds.add(sessionId)
-    else this.providerSessionIds.delete(sessionId)
+    if (options?.providerLaunch) {
+      this.providerSessionIds.add(sessionId)
+      this.liveSessions.delete(sessionId)
+    } else {
+      this.providerSessionIds.delete(sessionId)
+    }
   }
 
   forgetSession(sessionId: string): void {
     this.providerSessionIds.delete(sessionId)
+    this.liveSessions.delete(sessionId)
   }
 
   clear(): void {
     this.providerSessionIds.clear()
+    this.liveSessions.clear()
     this.cachedSettings = null
+    this.unregisterReconciler?.()
+    this.unregisterReconciler = null
   }
 
   filter(mapped: ConfigOption[], sessionId?: string): ConfigOption[] {
@@ -1126,42 +1187,17 @@ export class DroidSessionConfig {
     return active ? this.modelLevels(rawConfigOptions, sessionId) : {}
   }
 
-  async onSessionOpened(
+  private async reconcileNoPlanLiveConfig(
     sessionId: string,
     config: ConfigOption[],
-    options: SessionOptions,
-    setModel: (
-      optionId: string,
-      model: string,
-      currentConfig?: ConfigOption[],
-    ) => Promise<ConfigOption[]>,
+    settings: ParsedDroidSettings,
+    hidden: SessionOptions['hidden'],
+    setModel: DroidSetModelFn,
   ): Promise<ConfigOption[]> {
-    this.noteSessionOptions(sessionId, options)
-    if (options.providerLaunch) return config
-
-    const hooks = this.getHooks()
-    const locate = hooks.droidConfigOptions?.() ?? {
-      env: hooks.env,
-      home: hooks.home,
-      platform: hooks.platform,
-    }
-    const read = await readDroidSettings(locate)
-    if (!read.error) this.cachedSettings = read.settings
-    const settings = read.error ? (this.activeSettings() ?? read.settings) : read.settings
-
-    const planFlag = hooks.hasDroidPlan?.()
-    if (planFlag === undefined || planFlag === null || settings.customModels.length === 0) {
-      return config
-    }
-
-    if (planFlag === true) {
-      return mergeDroidCustomModelsIntoConfig(config, settings, {
-        preserveUnmatchedValue: true,
-      })
-    }
-
-    if (options.hidden === 'options' || options.hidden === 'limits') {
-      return reconcileDroidNoPlanSessionConfig(config, settings).config
+    if (hidden === 'options' || hidden === 'limits') {
+      return reconcileDroidNoPlanSessionConfig(config, settings, {
+        synthesizeMissing: false,
+      }).config
     }
 
     const {
@@ -1172,22 +1208,18 @@ export class DroidSessionConfig {
       preserveUnmatchedValue: true,
       synthesizeMissing: false,
     })
-    if (!switchToModel) return reconcileDroidNoPlanSessionConfig(config, settings).config
+    if (!switchToModel) return preserved
 
+    const hooks = this.getHooks()
     try {
       const updated = await setModel(modelOptionId, switchToModel, preserved)
       let merged = mergeConfig(preserved, updated)
       if (!updated.some((opt) => opt.category === 'thought_level')) {
-        const targetCustom = settings.customModels.find((m) => m.id === switchToModel)
-        const targetEffort = targetCustom
-          ? buildEffortOptionForCustomModel(targetCustom, settings.defaultReasoningEffort)
-          : null
-        if (!targetEffort) {
-          merged = merged.filter((opt) => opt.category !== 'thought_level')
-        }
+        merged = merged.filter((opt) => opt.category !== 'thought_level')
       }
       const afterSwitch = reconcileDroidNoPlanSessionConfig(merged, settings, {
         preserveUnmatchedValue: true,
+        synthesizeMissing: false,
       })
       if (afterSwitch.switchToModel !== null) {
         hooks.log(
@@ -1204,5 +1236,88 @@ export class DroidSessionConfig {
       )
       return preserved
     }
+  }
+
+  async reconcileOpenSessions(): Promise<void> {
+    const hooks = this.getHooks()
+    const planFlag = hooks.hasDroidPlan?.()
+    if (planFlag === undefined || planFlag === null) return
+    const settings = hooks.droidSettings?.() ?? this.cachedSettings
+    if (!settings) return
+    this.cachedSettings = settings
+
+    for (const [sessionId, tracked] of [...this.liveSessions.entries()]) {
+      if (this.providerSessionIds.has(sessionId)) continue
+      const target = tracked.getTarget?.()
+      if (!target) continue
+      const current = [...target.context().thread.session.config]
+      if (current.length === 0) continue
+
+      let next: ConfigOption[]
+      if (planFlag === true) {
+        next = mergeDroidCustomModelsIntoConfig(current, settings, {
+          preserveUnmatchedValue: true,
+        })
+      } else {
+        if (settings.customModels.length === 0) continue
+        next = await this.reconcileNoPlanLiveConfig(
+          sessionId,
+          current,
+          settings,
+          tracked.hidden,
+          tracked.setModel,
+        )
+      }
+
+      if (!this.liveSessions.has(sessionId)) continue
+      if (JSON.stringify(next) !== JSON.stringify(target.context().thread.session.config)) {
+        target.apply({
+          patches: [{ op: 'session.update', changes: { config: next } }],
+          effects: [],
+        })
+      }
+    }
+  }
+
+  async onSessionOpened(
+    sessionId: string,
+    config: ConfigOption[],
+    options: SessionOptions,
+    setModel: DroidSetModelFn,
+    getTarget?: () => SessionTarget | undefined,
+  ): Promise<ConfigOption[]> {
+    this.noteSessionOptions(sessionId, options)
+    if (options.providerLaunch) return config
+
+    this.ensureReconcilerRegistered()
+    if (!options.hidden) {
+      this.liveSessions.set(sessionId, { hidden: options.hidden, getTarget, setModel })
+    }
+
+    const hooks = this.getHooks()
+    const locate = hooks.droidConfigOptions?.() ?? {
+      env: hooks.env,
+      home: hooks.home,
+      platform: hooks.platform,
+    }
+    const read = await readDroidSettings(locate)
+    if (!read.error) {
+      this.cachedSettings = read.settings
+      hooks.noteDroidSettings?.(read.settings)
+    }
+    const settings = read.error ? (this.activeSettings() ?? read.settings) : read.settings
+
+    const planFlag = hooks.hasDroidPlan?.()
+    if (planFlag === undefined || planFlag === null || settings.customModels.length === 0) {
+      return config
+    }
+
+    if (planFlag === true) {
+      return mergeDroidCustomModelsIntoConfig(config, settings, {
+        preserveUnmatchedValue: true,
+      })
+    }
+
+    return this.reconcileNoPlanLiveConfig(sessionId, config, settings, options.hidden, setModel)
   }
 }

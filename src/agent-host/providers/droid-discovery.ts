@@ -51,6 +51,15 @@ interface ResolvedDroidAuth {
   keyDiscriminator: string
 }
 
+function defaultDroidAuthKind(
+  entry: DroidDiscoveredModelEntry,
+  protocol: ProviderProtocol,
+): 'bearer' | 'x-api-key' {
+  if (entry.authMode === 'bearer') return 'bearer'
+  if (entry.authMode === 'x-api-key') return 'x-api-key'
+  return protocol === 'anthropic' ? 'x-api-key' : 'bearer'
+}
+
 function resolveDroidEntryAuth(
   entry: DroidDiscoveredModelEntry,
   protocol: ProviderProtocol,
@@ -62,8 +71,11 @@ function resolveDroidEntryAuth(
   // Never expose raw sensitive auth headers to the renderer or save them unencrypted on import.
   const safeHeaders = withoutSensitiveHeaders(cleanHeaders)
   const droppedCount = Object.keys(cleanHeaders).length - Object.keys(safeHeaders).length
+  const unresolvedCount = entry.unresolvedAuthHeaders.length
 
   if (entry.apiKey !== null) {
+    if (authHeader !== null && !/^Bearer\s+\S+$/i.test(authHeader.value.trim())) return null
+    if (xApiKeyHeader !== null && !/^\S+$/.test(xApiKeyHeader.value.trim())) return null
     const authKind: ProviderAuthKind =
       entry.authMode === 'bearer'
         ? 'bearer'
@@ -73,9 +85,7 @@ function resolveDroidEntryAuth(
             ? 'bearer'
             : xApiKeyHeader !== null
               ? 'x-api-key'
-              : protocol === 'anthropic'
-                ? 'x-api-key'
-                : 'bearer'
+              : defaultDroidAuthKind(entry, protocol)
     const keyField = entry.apiKeyEnvVar
       ? `${entry.apiKeyEnvVar} (${fieldPrefix}.apiKey)`
       : `${fieldPrefix}.apiKey`
@@ -92,9 +102,9 @@ function resolveDroidEntryAuth(
     const trimmed = authHeader.value.trim()
     const bearerMatch = /^Bearer\s+(\S+)$/i.exec(trimmed)
     const token = bearerMatch?.[1] ?? null
-    // Skip non-Bearer Authorization headers or entries with secondary sensitive headers (e.g.
-    // `x-api-key` or `Cookie`) that would be dropped without a host-only storage path.
-    if (!token || droppedCount > 1) return null
+    // Skip non-Bearer Authorization headers or entries with secondary sensitive/unresolved headers
+    // (e.g. `x-api-key` or `Cookie`) that would be dropped without a host-only storage path.
+    if (!token || droppedCount + unresolvedCount > 1) return null
     return {
       authKind: 'bearer',
       apiKey: token,
@@ -106,7 +116,7 @@ function resolveDroidEntryAuth(
 
   if (xApiKeyHeader) {
     const token = xApiKeyHeader.value.trim()
-    if (token === '' || !/^\S+$/.test(token) || droppedCount > 1) return null
+    if (token === '' || !/^\S+$/.test(token) || droppedCount + unresolvedCount > 1) return null
     return {
       authKind: 'x-api-key',
       apiKey: token,
@@ -116,9 +126,9 @@ function resolveDroidEntryAuth(
     }
   }
 
-  if (entry.headerAuthEnvVar) {
-    if (droppedCount > 0) return null
-    const { authKind, envVar, headerName } = entry.headerAuthEnvVar
+  if (unresolvedCount > 0) {
+    if (droppedCount > 0 || unresolvedCount > 1) return null
+    const { authKind, envVar, headerName } = entry.unresolvedAuthHeaders[0]!
     return {
       authKind,
       apiKey: null,
@@ -132,12 +142,22 @@ function resolveDroidEntryAuth(
   // X-Auth-Token) to `authKind: 'none'`.
   if (droppedCount > 0) return null
 
+  if (entry.apiKeyEnvVar) {
+    return {
+      authKind: defaultDroidAuthKind(entry, protocol),
+      apiKey: null,
+      keyField: `${entry.apiKeyEnvVar} (${fieldPrefix}.apiKey)`,
+      headers: safeHeaders,
+      keyDiscriminator: `$${entry.apiKeyEnvVar}`,
+    }
+  }
+
   return {
     authKind: 'none',
     apiKey: null,
-    keyField: entry.apiKeyEnvVar ? `${entry.apiKeyEnvVar} (${fieldPrefix}.apiKey)` : null,
+    keyField: null,
     headers: safeHeaders,
-    keyDiscriminator: entry.apiKeyEnvVar ? `$${entry.apiKeyEnvVar}` : '',
+    keyDiscriminator: '',
   }
 }
 
@@ -262,6 +282,7 @@ export async function scanDroidDiscoveredProviders(
 
     const primary = orderedEntries[0]!
     const primaryFieldPrefix = `customModels[${primary.rawIndex}]`
+    const primaryAuth = resolveDroidEntryAuth(primary, group.protocol, primaryFieldPrefix)
     const matchedExisting = await matchExistingProvider(
       group.baseUrl,
       group.apiKey,
@@ -281,7 +302,7 @@ export async function scanDroidDiscoveredProviders(
       baseUrl: group.baseUrl,
       hostLabel: hostLabelOf(group.baseUrl),
       endpointField: `${primaryFieldPrefix}.baseUrl`,
-      keyField: group.keyField,
+      keyField: primaryAuth ? primaryAuth.keyField : group.keyField,
       authKind: group.authKind,
       keyFound: group.apiKey !== null,
       keyLast4: redactKeyLast4(group.apiKey),

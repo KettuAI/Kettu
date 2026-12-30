@@ -503,15 +503,10 @@ describe('extractDroidFactoryModelLevels and reconcileDroidNoPlanSessionConfig',
       planSession.filter(removedLive, 's-plan').find((o) => o.category === 'model')?.value,
     ).toBe('custom:removed-99')
 
-    // Switching to a non-reasoning custom model (`custom:alpha-1`) drops stale `thought_level`.
-    await writeFile(
-      path.join(factoryDir, 'settings.json'),
-      JSON.stringify({
-        customModels: parsed.customModels,
-        sessionDefaultSettings: { model: 'custom:alpha-1' },
-      }),
-      'utf8',
-    )
+    // Live ACP sessions never fabricate a synthetic `reasoning_effort` option when Droid omitted
+    // `thought_level`, and switching away from an official model (`reasoning_effort: 'max'`) to an
+    // `openai` custom model (`custom:beta-2`) whose `setModel` omits `thought_level` drops stale effort.
+    expect(opened1.some((o) => o.category === 'thought_level')).toBe(false)
     const liveWithStaleEffort: ConfigOption[] = [
       ...liveConfig,
       {
@@ -523,14 +518,82 @@ describe('extractDroidFactoryModelLevels and reconcileDroidNoPlanSessionConfig',
         choices: [{ value: 'max', name: 'Max' }],
       },
     ]
-    const switchedPlain = await sessionConfig.onSessionOpened(
-      's-plain',
+    const switchedBeta = await sessionConfig.onSessionOpened(
+      's-beta-no-effort',
       liveWithStaleEffort,
       {},
       async (_id, model) => [liveConfig[0]!, { ...liveConfig[1]!, value: model }],
     )
-    expect(switchedPlain.find((o) => o.category === 'model')?.value).toBe('custom:alpha-1')
-    expect(switchedPlain.some((o) => o.category === 'thought_level')).toBe(false)
+    expect(switchedBeta.find((o) => o.category === 'model')?.value).toBe('custom:beta-2')
+    expect(switchedBeta.some((o) => o.category === 'thought_level')).toBe(false)
+
+    // Connected live sessions reconcile automatically when `no-plan` status is confirmed after open
+    // or when `.factory/settings.json` replaces custom models without Droid sending `config_option_update`.
+    let livePlanFlag: boolean | null = null
+    let liveSettings = parsed
+    let reconcileHook: (() => Promise<void>) | null = null
+    let currentThreadConfig: ConfigOption[] = [...liveConfig]
+    const fakeTarget = {
+      context: () => ({ thread: { session: { config: currentThreadConfig } } }),
+      apply: (out: { patches: { op: string; changes?: { config?: ConfigOption[] } }[] }) => {
+        for (const p of out.patches) {
+          if (p.changes?.config) currentThreadConfig = p.changes.config
+        }
+      },
+    }
+    const reactiveSession = new DroidSessionConfig(() => ({
+      hasDroidPlan: () => livePlanFlag,
+      droidConfigOptions: () => ({ home: root, env: {}, platform: HOST_PLATFORM }),
+      droidSettings: () => liveSettings,
+      noteDroidSettings: (s) => {
+        liveSettings = s
+      },
+      registerDroidReconciler: (fn) => {
+        reconcileHook = fn
+        return () => {
+          reconcileHook = null
+        }
+      },
+      log: () => {},
+    }))
+    const reactiveSetModel = vi.fn(async (_id: string, model: string): Promise<ConfigOption[]> => [
+      liveConfig[0]!,
+      { ...liveConfig[1]!, value: model },
+    ])
+    await reactiveSession.onSessionOpened(
+      's-reactive',
+      liveConfig,
+      {},
+      reactiveSetModel,
+      () => fakeTarget as never,
+    )
+    expect(reactiveSetModel).not.toHaveBeenCalled()
+
+    // Confirming no-plan later filters choices AND calls `setModel` to switch off `claude-opus-4-6`.
+    livePlanFlag = false
+    await reconcileHook!()
+    expect(reactiveSetModel).toHaveBeenCalledWith('model', 'custom:beta-2', expect.any(Array))
+    expect(currentThreadConfig.find((o) => o.category === 'model')?.value).toBe('custom:beta-2')
+
+    // Replacing `custom:beta-2` with `custom:gamma-3` in settings updates the open session directly.
+    liveSettings = parseDroidSettingsContent(
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:gamma-3',
+            model: 'gamma-v3',
+            displayName: 'Gamma Three',
+            baseUrl: 'https://gamma.example.com/v1',
+            provider: 'openai',
+          },
+        ],
+      }),
+    )
+    await reconcileHook!()
+    expect(currentThreadConfig.find((o) => o.category === 'model')?.value).toBe('custom:gamma-3')
+    expect(
+      currentThreadConfig.find((o) => o.category === 'model')?.choices?.map((c) => c.value),
+    ).toEqual(['custom:gamma-3'])
 
     // Partial config_option_update without `model` or `thought_level` does NOT synthesize defaults.
     const partialAutonomyOnly: ConfigOption[] = [liveConfig[0]!]
@@ -793,6 +856,8 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     let cachedConfig: ConfigOption[] | undefined
     let cachedFingerprint: string | null = null
     let stoppedIdle = 0
+    let scheduledRefreshes = 0
+    let currentFactoryApiKey = ''
 
     const sessionHooks: Partial<AgentSessionHooks> = {
       optionsKnown: () => Boolean(cachedConfig && cachedConfig.length > 0),
@@ -822,7 +887,10 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     const host: DroidConfigSyncHost = {
       deps: { platform: HOST_PLATFORM, reportsDir: root },
       hooks: () => sessionHooks as AgentSessionHooks,
-      openCodeEnv: () => ({ [HOST_HOME_VAR]: root }),
+      openCodeEnv: () => ({
+        [HOST_HOME_VAR]: root,
+        ...(currentFactoryApiKey ? { FACTORY_API_KEY: currentFactoryApiKey } : {}),
+      }),
       openCodeHome: () => root,
       chosenFolder: () => null,
       isOfficialDisabled: () => false,
@@ -839,6 +907,9 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
         s.account = null
       },
       emit: () => {},
+      scheduleOptionsRefresh: () => {
+        scheduledRefreshes++
+      },
     }
 
     // 1. Uninstalled Droid with leftover ~/.factory/settings.json is never marked signed-in or stale.
@@ -919,23 +990,118 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     expect(hasDroidPlan(keylessSlot)).toBe(false)
 
     expect(noteDroidRuntimeAuthState(host, keylessSlot, 'unauthenticated')).toBe(true)
+    await syncDroidLocalConfig(host, keylessSlot)
     expect(keylessSlot.droidNoPlanConfirmed).toBe(true)
     expect(droidPlanFlag(host, keylessSlot)).toBe(false)
 
-    noteDroidUsageApplied(host, keylessSlot, { authoritativeEmpty: true }, false)
+    await noteDroidUsageApplied(host, keylessSlot, { authoritativeEmpty: true }, false)
     expect(keylessSlot.droidNoPlanConfirmed).toBe(true)
     expect(droidPlanFlag(host, keylessSlot)).toBe(false)
 
-    // Actual billing API empty response confirms no-plan; active usage clears it; `authenticated`
-    // clears custom-only catalog and returns true so AgentManager triggers options refresh.
-    const apiSlot = makeSlot(true)
-    await syncDroidLocalConfig(host, apiSlot)
-    noteDroidUsageApplied(host, apiSlot, { authoritativeEmpty: true, billingQueried: true }, false)
-    expect(apiSlot.droidNoPlanConfirmed).toBe(true)
-    noteDroidUsageApplied(host, apiSlot, {}, true)
-    expect(apiSlot.droidNoPlanConfirmed).toBe(false)
-    apiSlot.launched = { pid: 456 } as never
-    expect(noteDroidRuntimeAuthState(host, apiSlot, 'authenticated')).toBe(true)
-    expect(apiSlot.account).toBeNull()
+    // 5. Adding or swapping FACTORY_API_KEY clears stale `droidNoPlanConfirmed` (`planState` -> `'unknown'`),
+    //    and usage-based plan promotion clears custom-only options AND schedules an official refresh.
+    currentFactoryApiKey = 'fk-free-tier'
+    expect(droidPlanState(host, keylessSlot)).toBe('unknown')
+    expect(keylessSlot.droidNoPlanConfirmed).toBe(false)
+
+    await noteDroidUsageApplied(
+      host,
+      keylessSlot,
+      { authoritativeEmpty: true, billingQueried: true },
+      false,
+    )
+    expect(keylessSlot.droidNoPlanConfirmed).toBe(true)
+    keylessSlot.limitsReadAt = 1_000
+
+    // Swapping to a subscribed key resets `droidNoPlanConfirmed` even when `limitsReadAt > 0`.
+    currentFactoryApiKey = 'fk-subscribed-tier'
+    expect(droidPlanState(host, keylessSlot)).toBe('unknown')
+    expect(droidPlanFlag(host, keylessSlot)).toBeNull()
+
+    keylessSlot.limits.set('five_hour', {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 15,
+      resetsAt: null,
+      observedAt: 2_000,
+      state: 'ok',
+    })
+    await noteDroidUsageApplied(host, keylessSlot, {}, true)
+    expect(keylessSlot.droidNoPlanConfirmed).toBe(false)
+    expect(cachedConfig).toBeUndefined()
+    expect(scheduledRefreshes).toBe(1)
+
+    // 6. Malformed JSONC mid-save flags `read.error === true` and retains cached customModels, and
+    //    removing a non-`custom:` model ID works even when `inspectDroidConfig` runs before sync.
+    currentFactoryApiKey = ''
+    const parseSlot = makeSlot(true)
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'local-non-prefixed',
+            model: 'qwen-local',
+            baseUrl: 'http://127.0.0.1:8080/v1',
+            provider: 'generic-chat-completion-api',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    await syncDroidLocalConfig(host, parseSlot)
+    expect(cachedConfig?.find((o) => o.category === 'model')?.choices?.[0]?.value).toBe(
+      'local-non-prefixed',
+    )
+
+    await writeFile(settingsFile, '{ broken mid-save json', 'utf8')
+    expect((await readDroidSettings({ home: root, env: {}, platform: HOST_PLATFORM })).error).toBe(
+      true,
+    )
+    await syncDroidLocalConfig(host, parseSlot)
+    expect(cachedConfig?.find((o) => o.category === 'model')?.choices?.[0]?.value).toBe(
+      'local-non-prefixed',
+    )
+    expect(parseSlot.signIn).toBe('signed-in')
+
+    // Promote to plan catalog containing official + `local-non-prefixed`, remove `local-non-prefixed`,
+    // run `inspectDroidConfig` first, then `syncDroidLocalConfig`: `local-non-prefixed` is still removed.
+    parseSlot.account = { kind: 'account', label: 'Factory', email: 'pro@example.com' }
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'local-non-prefixed',
+            model: 'qwen-local',
+            baseUrl: 'http://127.0.0.1:8080/v1',
+            provider: 'generic-chat-completion-api',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const liveInit = await inspectDroidConfig(host, parseSlot)
+    cachedConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'claude-opus-4-6',
+        choices: [
+          { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+          { value: 'local-non-prefixed', name: 'qwen-local' },
+        ],
+      },
+    ]
+    parseSlot.droidAppliedCustomIds = new Set(['local-non-prefixed'])
+    cachedFingerprint = formatDroidLiveFingerprint(liveInit.fingerprint, null)
+    parseSlot.droidConfigFingerprint = cachedFingerprint
+
+    await writeFile(settingsFile, JSON.stringify({ customModels: [] }), 'utf8')
+    await inspectDroidConfig(host, parseSlot)
+    await syncDroidLocalConfig(host, parseSlot)
+    expect(cachedConfig[0]?.choices?.map((c) => c.value)).toEqual(['claude-opus-4-6'])
   })
 })

@@ -1144,6 +1144,11 @@ export class UsageLimits {
     return {
       ...this.host,
       signedOut: (s, opts) => this.signedOut(s, opts),
+      scheduleOptionsRefresh: (s) => {
+        if (this.host.stopped() || this.host.isDisabled(s.id)) return
+        if (s.runtime || s.starting) this.host.scheduleOptionsRefresh(s)
+        else if (!s.optionsRun && !s.firstOptionsRun) void this.host.readOptions(s.id)
+      },
       computeRuntimeFingerprint,
     }
   }
@@ -1154,6 +1159,12 @@ export class UsageLimits {
   droidConfigOptions = (slot: Slot): DroidConfigLocateOptions =>
     resolveDroidConfigOptions(this.host, slot)
   droidHooks = (slot: Slot) => droidConnectionHooks(this.host, slot)
+  onDroidEnvChanged = async (slot: Slot): Promise<void> => {
+    await this.syncDroidLocalConfig(slot)
+    if (this.hasDroidFactoryKey(slot)) {
+      void this.refreshLimits(slot.id, { force: true }).catch(() => {})
+    }
+  }
   noteDroidAuthState = (
     slot: Slot,
     state: 'authenticated' | 'unauthenticated' | 'not_required' | 'unknown',
@@ -2761,7 +2772,7 @@ export class UsageLimits {
     slot.limits = new Map(nextLimits.map((item) => [item.window, item]))
     if (slot.def.id === 'cursor') this.syncCursorExtraUsage(slot, usage, now)
     if (slot.def.id === 'droid') {
-      noteDroidUsageApplied(
+      void noteDroidUsageApplied(
         this.droidSyncHost(),
         slot,
         usage,

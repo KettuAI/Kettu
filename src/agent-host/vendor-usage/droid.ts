@@ -41,10 +41,31 @@ export function parseFactoryLimits(value: unknown, now: number): VendorUsage | n
   return { limits, balances: extra }
 }
 
-function isRecognizedFactoryLimitsReply(value: unknown): boolean {
+function isAuthoritativeEmptyFactoryLimits(value: unknown): boolean {
   const root = object(value)
   if (!root) return false
-  return 'limits' in root || 'extraUsageBalanceCents' in root || 'extraUsageAllowed' in root
+  if (!('limits' in root || 'extraUsageBalanceCents' in root || 'extraUsageAllowed' in root)) {
+    return false
+  }
+  if ('extraUsageAllowed' in root && root.extraUsageAllowed != null) {
+    if (typeof root.extraUsageAllowed !== 'boolean' || root.extraUsageAllowed) return false
+  }
+  if ('extraUsageBalanceCents' in root && root.extraUsageBalanceCents != null) {
+    const cents = number(root.extraUsageBalanceCents)
+    if (cents === null || cents > 0) return false
+  }
+  if ('limits' in root && root.limits != null) {
+    const limitsObj = object(root.limits)
+    if (!limitsObj) return false
+    if ('standard' in limitsObj && limitsObj.standard != null) {
+      const standard = object(limitsObj.standard)
+      if (!standard) return false
+      for (const [key] of WINDOWS) {
+        if (standard[key] != null) return false
+      }
+    }
+  }
+  return true
 }
 
 async function hasConfiguredDroidCustomModels(place: SignInPlace): Promise<boolean> {
@@ -76,7 +97,7 @@ export async function readFactoryLimits(place: SignInPlace): Promise<VendorUsage
   )
   const usage = parseFactoryLimits(reply, place.now)
   if (!usage) {
-    if (isRecognizedFactoryLimitsReply(reply) && (await hasConfiguredDroidCustomModels(place))) {
+    if (isAuthoritativeEmptyFactoryLimits(reply) && (await hasConfiguredDroidCustomModels(place))) {
       return { limits: [], balances: [], authoritativeEmpty: true, billingQueried: true }
     }
     throw new UsageReadError(t('usageRead.noPlanUsage', { vendor: VENDOR }))

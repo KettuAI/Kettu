@@ -1,5 +1,5 @@
 import type { ConfigOption } from '@shared/thread'
-import type { SessionOptions } from '../connection'
+import type { SessionOptions, SessionTarget } from '../connection'
 import { mergeConfig } from '../session-updates'
 import type { DroidSessionConfig } from './droid-config'
 
@@ -93,6 +93,7 @@ export async function applyOpenedProviderModel(params: {
   gemini: boolean
   agy?: boolean
   droid?: DroidSessionConfig
+  getTarget?: () => SessionTarget | undefined
   setModel: (
     optionId: string,
     model: string,
@@ -106,6 +107,7 @@ export async function applyOpenedProviderModel(params: {
         params.config,
         params.options,
         params.setModel,
+        params.getTarget,
       )
     : params.config
   const target = providerModelTarget(params.options.providerLaunch, params.gemini)

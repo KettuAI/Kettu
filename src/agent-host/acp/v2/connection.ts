@@ -2933,6 +2933,14 @@ export class AcpV2Connection implements AgentConnection {
    * (`acpModel`, and `GEMINI_MODEL` for Gemini CLI) when the harness reports a different default
    * after `session/new` / `load` / `resume` / `fork`.
    */
+  private finalizeSetupConfig(sid: string, config: ConfigOption[], options: SessionOptions): void {
+    if (!options.hidden) {
+      this.rememberAgyMode(sid, config)
+      this.syncFullAccessState(sid, config, options.fullAccess === true ? 'enable' : 'clear')
+    }
+    this.noteCodebuddyUnsyncedModel(sid, config, options)
+  }
+
   private openedProviderModel(
     sessionId: string,
     config: ConfigOption[],
@@ -2945,6 +2953,7 @@ export class AcpV2Connection implements AgentConnection {
       gemini: this.gemini,
       agy: this.agy,
       ...(this.droid ? { droid: this.droidConfig } : {}),
+      getTarget: () => this.targets.get(sessionId),
       setModel: (optionId, model) => this.setConfigOption(sessionId, optionId, model),
       log: (level, message) => this.hooks.log(level, message),
     })
@@ -3001,15 +3010,7 @@ export class AcpV2Connection implements AgentConnection {
       },
     )
     const config = await this.openedProviderModel(response.sessionId, ensuredConfig, options)
-    if (!options.hidden) {
-      this.rememberAgyMode(response.sessionId, config)
-      this.syncFullAccessState(
-        response.sessionId,
-        config,
-        options.fullAccess === true ? 'enable' : 'clear',
-      )
-    }
-    this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
+    this.finalizeSetupConfig(response.sessionId, config, options)
     return {
       sessionId: response.sessionId,
       config,
@@ -3035,6 +3036,7 @@ export class AcpV2Connection implements AgentConnection {
     run.lastIdleSignature = null
     run.backgroundToolCalls.clear()
     run.replay = { expected: true, sawComplete: false }
+    if (this.droid) this.droidConfig.noteSessionOptions(sessionId, options)
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
     if (this.agy) {
       this.agySkillCwds.set(sessionId, cwd)
@@ -3086,11 +3088,7 @@ export class AcpV2Connection implements AgentConnection {
       { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
     )
     const config = await this.openedProviderModel(sessionId, ensuredConfig, options)
-    if (!options.hidden) {
-      this.rememberAgyMode(sessionId, config)
-      this.syncFullAccessState(sessionId, config, options.fullAccess === true ? 'enable' : 'clear')
-    }
-    this.noteCodebuddyUnsyncedModel(sessionId, config, options)
+    this.finalizeSetupConfig(sessionId, config, options)
     return { config }
   }
 
@@ -3108,6 +3106,7 @@ export class AcpV2Connection implements AgentConnection {
     const run = this.runOf(sessionId)
     run.lastIdleSignature = null
     run.backgroundToolCalls.clear()
+    if (this.droid) this.droidConfig.noteSessionOptions(sessionId, options)
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
     if (this.agy) {
       this.agySkillCwds.set(sessionId, cwd)
@@ -3157,11 +3156,7 @@ export class AcpV2Connection implements AgentConnection {
       },
     )
     const config = await this.openedProviderModel(sessionId, ensuredConfig, options)
-    if (!options.hidden) {
-      this.rememberAgyMode(sessionId, config)
-      this.syncFullAccessState(sessionId, config, options.fullAccess === true ? 'enable' : 'clear')
-    }
-    this.noteCodebuddyUnsyncedModel(sessionId, config, options)
+    this.finalizeSetupConfig(sessionId, config, options)
     return { config }
   }
 
@@ -3298,15 +3293,7 @@ export class AcpV2Connection implements AgentConnection {
         config = [...config, { ...sourceMode, value: HELD_MODE, pending: undefined }]
       }
     }
-    if (!options.hidden) {
-      this.rememberAgyMode(response.sessionId, config)
-      this.syncFullAccessState(
-        response.sessionId,
-        config,
-        options.fullAccess === true ? 'enable' : 'clear',
-      )
-    }
-    this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
+    this.finalizeSetupConfig(response.sessionId, config, options)
     return {
       sessionId: response.sessionId,
       config,

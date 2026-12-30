@@ -310,11 +310,7 @@ import {
   describeAgyForm,
   OpenAsks,
 } from './agy-questions'
-import {
-  DroidSessionConfig,
-  type DroidConfigLocateOptions,
-  type ParsedDroidSettings,
-} from './droid-config'
+import { DroidSessionConfig, type DroidConnectionOptions } from './droid-config'
 import { DROID_ELICITATION, handleDroidElicitation } from './droid-questions'
 import {
   AgySubagents,
@@ -559,7 +555,7 @@ function acpTransport(transport: AcpTransport | AgentTransport): AcpTransport {
 }
 
 /** What ACP needs to know of the agent behind it, besides the neutral hooks. */
-export interface AcpOptions {
+export interface AcpOptions extends DroidConnectionOptions {
   /** The catalog's agent, whose adapter's `_meta` and hidden-session removal apply. */
   agentId?: AgentId
   /** Its name, for an error about it. */
@@ -627,12 +623,6 @@ export interface AcpOptions {
   stderr?: AcpStderrTracker
   /** Optional settle delay (ms) waiting for in-flight stderr on crow-cli `session/new` errors. */
   crowMcpStderrSettleMs?: number
-  /** Whether Factory Droid currently has an active subscription plan (`false` only when confirmed no-plan). */
-  hasDroidPlan?: () => boolean | null
-  /** Locate options for Factory Droid's `.factory/settings.json` on this slot. */
-  droidConfigOptions?: () => DroidConfigLocateOptions
-  /** Latest parsed `.factory/settings.json` snapshot cached on the slot for synchronous filtering. */
-  droidSettings?: () => ParsedDroidSettings | null
 }
 
 export type AcpHooks = ConnectionHooks & AcpOptions
@@ -3811,6 +3801,7 @@ export class AcpConnection implements AgentConnection {
     this.subagents?.forget(sessionId)
     this.agySwarm?.forget(sessionId)
     this.clearLoadedSubagentsOf(sessionId)
+    if (this.droid) this.droidConfig.noteSessionOptions(sessionId, options)
     if (this.agy) this.agyReplayCompaction.reset(sessionId)
     if (this.agy && options.afterCleanIdleRelease === true) {
       this.agyRestart.armCleanResume(sessionId)
@@ -3833,6 +3824,7 @@ export class AcpConnection implements AgentConnection {
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
+    if (this.droid) this.droidConfig.noteSessionOptions(sessionId, options)
     if (this.agy) this.agySkillCwds.set(sessionId, cwd)
     this.rememberAgyMcpServers(sessionId, options)
     const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
@@ -3917,6 +3909,7 @@ export class AcpConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const meta = this.mergeMeta(this.meta(options), await this.agySessionArgsMeta(sessionId))
+    if (this.droid) this.droidConfig.noteSessionOptions(sessionId, options)
     if (this.agy) this.agyReplayCompaction.reset(sessionId)
     let response
     try {
@@ -3981,6 +3974,7 @@ export class AcpConnection implements AgentConnection {
       this.agyRestart.armCleanResume(sessionId)
     }
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
+    if (this.droid) this.droidConfig.noteSessionOptions(sessionId, options)
     if (this.agy) this.agySkillCwds.set(sessionId, cwd)
     this.rememberAgyMcpServers(sessionId, options)
     const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
@@ -6718,6 +6712,7 @@ export class AcpConnection implements AgentConnection {
       gemini: this.gemini,
       agy: this.agy,
       ...(this.droid ? { droid: this.droidConfig } : {}),
+      getTarget: () => this.targets.get(sessionId),
       setModel: (optionId, model, current) =>
         this.applyConfigOption(sessionId, optionId, model, current ?? config),
       log: (level, message) => this.hooks.log(level, message),

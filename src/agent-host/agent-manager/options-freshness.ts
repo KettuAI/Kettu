@@ -461,8 +461,10 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     const computeRuntime = (s: Slot) => watch.computeGenericOptionsFingerprint(s)
     let check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
     if (!check.available) return
-    if (check.planState === 'unknown' && host.usageLimits.hasDroidFactoryKey(slot)) {
-      await host.usageLimits.refreshLimits(slot.id).catch(() => {})
+    if ((check.planState === 'unknown' || force) && host.usageLimits.hasDroidFactoryKey(slot)) {
+      await host.usageLimits
+        .refreshLimits(slot.id, force ? { force: true } : undefined)
+        .catch(() => {})
       check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
     }
     if (check.planState === 'no-plan' && check.hasCustomModels) {
@@ -498,7 +500,9 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     }
     if (slot.signIn === 'required') return null
     if (!start && host.hooks().optionsKnown(slot.id) && !check.stale) return null
-    const runtime = start ? await host.ensureReady(slot.id).catch(() => null) : slot.runtime
+    const shouldStart =
+      start || (!host.hooks().optionsKnown(slot.id) && check.planState === 'has-plan')
+    const runtime = shouldStart ? await host.ensureReady(slot.id).catch(() => null) : slot.runtime
     const afterStart = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
     if (afterStart.planState === 'no-plan' && afterStart.hasCustomModels) {
       return await host.usageLimits.importDroidCustomModels(slot, log)

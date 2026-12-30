@@ -1202,12 +1202,7 @@ export class AgentManager {
       } else if (slot.def.id === 'glm') {
         configuredChecks.push(this.readGlmSignIn(slot).catch(() => {}))
       } else if (slot.def.id === 'droid') {
-        configuredChecks.push(
-          this.usageLimits.syncDroidLocalConfig(slot).then(
-            () => {},
-            () => {},
-          ),
-        )
+        configuredChecks.push(this.usageLimits.syncDroidLocalConfig(slot).catch(() => {}))
       }
     }
     if (configuredChecks.length > 0) await Promise.all(configuredChecks)
@@ -5500,8 +5495,9 @@ export class AgentManager {
           if (accountIdentityChanged(before, accountSnapshot(slot))) {
             this.usageLimits.resetLimitsBackoff(slot)
             void this.hooks.accountChanged(slot.id)
-          } else if (clearedCustomCatalog) {
-            void this.readOptions(slot.id)
+          }
+          if (clearedCustomCatalog) {
+            this.scheduleOptionsRefresh(slot)
           }
           return
         }
@@ -8301,6 +8297,8 @@ export class AgentManager {
     slot.account = null
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false
+    slot.droidNoPlanConfirmed = false
+    slot.droidConfirmedNoPlanKey = null
     slot.grokIdentityCache = null
     accountMoved(slot)
     processMoved(slot, this.hooks)
@@ -8698,6 +8696,7 @@ export class AgentManager {
     await this.credentialsChanged(slot)
     if (slot.def.id === 'opencode' && slot.runtime) await this.stopOrDeferOpenCode(slot)
     if (slot.def.id === 'glm') await this.readGlmSignIn(slot, { wasRequired })
+    if (slot.def.id === 'droid') await this.usageLimits.onDroidEnvChanged(slot)
     if (slot.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(slot)
     if (slot.def.id === 'codex') await this.syncCodexLocalAccount(slot, { reconcileRuntime: true })
   }
@@ -9011,6 +9010,8 @@ export class AgentManager {
     slot.account = null
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false
+    slot.droidNoPlanConfirmed = false
+    slot.droidConfirmedNoPlanKey = null
     slot.providersReadAt = 0
     slot.providersNextReadAt = 0
     slot.limits.clear()

@@ -1581,7 +1581,10 @@ export class AgentProviderManager {
     if (discovered.matchedProviderId) {
       const existing = await this.port.getProvider(discovered.matchedProviderId)
       if (!existing) throw new Error('Matched provider no longer exists')
-      provider = existing
+      provider =
+        found.models?.length && this.port.mergeProviderModels
+          ? await this.port.mergeProviderModels(existing.id, found.models)
+          : existing
     } else {
       provider = await this.port.importProvider({
         name: freeProviderName(

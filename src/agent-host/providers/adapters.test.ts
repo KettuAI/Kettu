@@ -3008,6 +3008,33 @@ describe('Factory Droid customModels discovery', () => {
               'X-Trace-Mode': 'enabled',
             },
           },
+          {
+            id: 'custom:apikey-plus-basic-9',
+            model: 'conflict-auth',
+            baseUrl: 'https://conflict.example.com/v1',
+            apiKey: 'sk-valid-key-0000',
+            provider: 'openai',
+            extraHeaders: {
+              Authorization: 'Basic dXNlcjpwYXNz',
+            },
+          },
+          {
+            id: 'custom:dual-unresolved-10',
+            model: 'dual-unset',
+            baseUrl: 'https://dual-unset.example.com/v1',
+            provider: 'openai',
+            extraHeaders: {
+              Authorization: 'Bearer ${UNSET_BEARER_A}',
+              'x-api-key': '${UNSET_XAPI_B}',
+            },
+          },
+          {
+            id: 'custom:unset-anthropic-11',
+            model: 'claude-unset',
+            baseUrl: 'https://unset-anthropic.example.com',
+            apiKey: '${UNSET_ANTHROPIC_ENV_KEY}',
+            provider: 'anthropic',
+          },
         ],
       }),
       'utf8',
@@ -3026,7 +3053,7 @@ describe('Factory Droid customModels discovery', () => {
       existingProviders: [],
     })
 
-    expect(scanned).toHaveLength(2)
+    expect(scanned).toHaveLength(3)
     const item = scanned[0]!
     expect(item.discovered.authKind).toBe('x-api-key')
     expect(item.discovered.endpointField).toBe('customModels[7].baseUrl')
@@ -3048,5 +3075,13 @@ describe('Factory Droid customModels discovery', () => {
     expect(bearerEnv.key).toBe('sk-hdr-bearer-env-8888')
     expect(bearerEnv.discovered.authKind).toBe('bearer')
     expect(bearerEnv.discovered.headers).toEqual({ 'X-Trace-Mode': 'enabled' })
+
+    const unsetAnthropic = scanned[2]!
+    expect(unsetAnthropic.key).toBeNull()
+    expect(unsetAnthropic.discovered.authKind).toBe('x-api-key')
+    expect(unsetAnthropic.discovered.keyFound).toBe(false)
+    expect(unsetAnthropic.discovered.keyField).toBe(
+      'UNSET_ANTHROPIC_ENV_KEY (customModels[11].apiKey)',
+    )
   })
 })
