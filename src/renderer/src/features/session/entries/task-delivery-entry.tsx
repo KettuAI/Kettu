@@ -56,6 +56,8 @@ export const TaskDeliveryEntry = memo(function TaskDeliveryEntry({
     shouldHideCancelledTaskDelivery({
       status: entry?.status,
       taskId: entry?.taskId,
+      deliverables: entry?.deliverables,
+      written: entry?.written,
       sessionId,
       thread,
       suggestionsById: s.byId,

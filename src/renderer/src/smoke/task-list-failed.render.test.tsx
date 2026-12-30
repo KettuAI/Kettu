@@ -260,7 +260,10 @@ describe('the state of the task lists', () => {
 describe('TaskDeliveryEntry cancelled deduplication', () => {
   it('hides cancelled delivery only when the session renders a started workflow card for the same task', () => {
     const cardId = 'wfs-abcdefghijkl'
-    const makeDelivery = (status: 'done' | 'dropped' | 'cancelled') => ({
+    const makeDelivery = (
+      status: 'done' | 'dropped' | 'cancelled',
+      extra?: { deliverables?: unknown[]; written?: { agentId: string } | null },
+    ) => ({
       kind: 'task_delivery',
       id: 'delivery',
       taskId: 'task-1',
@@ -268,8 +271,8 @@ describe('TaskDeliveryEntry cancelled deduplication', () => {
       status,
       steps: 2,
       durationMs: 14_000,
-      deliverables: [],
-      written: null,
+      deliverables: extra?.deliverables ?? [],
+      written: extra?.written ?? null,
       after: null,
     })
     const startTool = {
@@ -282,7 +285,11 @@ describe('TaskDeliveryEntry cancelled deduplication', () => {
       structured: { suggestion: { id: cardId } },
       content: [],
     }
-    const seed = (status: 'done' | 'dropped' | 'cancelled', withStartCard: boolean) => {
+    const seed = (
+      status: 'done' | 'dropped' | 'cancelled',
+      withStartCard: boolean,
+      extra?: { deliverables?: unknown[]; written?: { agentId: string } | null },
+    ) => {
       useThreadsStore.setState({
         replicas: {
           pinned: {
@@ -290,8 +297,8 @@ describe('TaskDeliveryEntry cancelled deduplication', () => {
               session: {},
               order: withStartCard ? ['start-card', 'delivery'] : ['delivery'],
               byId: withStartCard
-                ? { 'start-card': startTool, delivery: makeDelivery(status) }
-                : { delivery: makeDelivery(status) },
+                ? { 'start-card': startTool, delivery: makeDelivery(status, extra) }
+                : { delivery: makeDelivery(status, extra) },
             },
           } as unknown as Replica,
         },
@@ -319,7 +326,29 @@ describe('TaskDeliveryEntry cancelled deduplication', () => {
     )
     expect(container.textContent).toBe('')
 
-    // 2. Cancelled WITHOUT start card -> still shown so the thread is never empty.
+    // 2. Cancelled WITH start card + deliverables or written workflow -> kept visible.
+    act(() =>
+      seed('cancelled', true, {
+        deliverables: [{ kind: 'file', title: 'Audit report', path: 'audit.md' }],
+      }),
+    )
+    rerender(
+      <TooltipProvider>
+        <TaskDeliveryEntry sessionId="pinned" entryId="delivery" />
+      </TooltipProvider>,
+    )
+    expect(container.textContent).toContain('Workflow stopped')
+    expect(container.textContent).toContain('Audit report')
+
+    act(() => seed('cancelled', true, { written: { agentId: 'claude-code' } }))
+    rerender(
+      <TooltipProvider>
+        <TaskDeliveryEntry sessionId="pinned" entryId="delivery" />
+      </TooltipProvider>,
+    )
+    expect(container.textContent).toContain('Workflow stopped')
+
+    // 3. Cancelled WITHOUT start card -> still shown so the thread is never empty.
     act(() => seed('cancelled', false))
     rerender(
       <TooltipProvider>
@@ -328,7 +357,7 @@ describe('TaskDeliveryEntry cancelled deduplication', () => {
     )
     expect(container.textContent).toContain('Workflow stopped')
 
-    // 3. Done / dropped WITH start card -> still shown unchanged.
+    // 4. Done / dropped WITH start card -> still shown unchanged.
     for (const status of ['done', 'dropped'] as const) {
       act(() => seed(status, true))
       rerender(

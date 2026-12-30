@@ -276,17 +276,21 @@ export function canEditSuggestion({
 
 /**
  * Hides a cancelled `task_delivery` record when the same session already renders a started
- * workflow card (`StartedWorkflowLine`) for that task, avoiding two "Workflow stopped" rows.
- * Done/dropped records and cancelled tasks without a start card stay visible.
+ * workflow card (`StartedWorkflowLine`) for that task AND the delivery has neither deliverables
+ * nor a written workflow, avoiding two "Workflow stopped" rows while preserving delivered files or
+ * authored workflows. Done/dropped records and cancelled tasks without a start card stay visible.
  */
 export function shouldHideCancelledTaskDelivery(input: {
   status: TaskDeliveryEntry['status'] | undefined
   taskId: string | undefined
+  deliverables?: TaskDeliveryEntry['deliverables']
+  written?: TaskDeliveryEntry['written']
   sessionId: string
   thread: ThreadState | null | undefined
   suggestionsById: Readonly<Record<string, WorkflowSuggestion>>
 }): boolean {
   if (input.status !== 'cancelled' || !input.taskId || !input.thread) return false
+  if ((input.deliverables?.length ?? 0) > 0 || input.written != null) return false
   const { thread, suggestionsById, sessionId, taskId } = input
   for (const id of thread.order) {
     const item = thread.byId[id]
