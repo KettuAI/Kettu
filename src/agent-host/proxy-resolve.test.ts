@@ -99,10 +99,11 @@ describe('proxy URL normalization and redaction', () => {
   })
 
   it('strips credentials from proxy URLs and arbitrary error messages', () => {
-    expect(redactProxyUrl(' alice:secret@127.0.0.1:0')).toBe('http://127.0.0.1:0')
-    expect(redactProxyUrl('alice:p://w@127.0.0.1:0')).toBe('127.0.0.1:0')
-    for (const raw of ['123user:p://w@bad host:8080', 'alice:p/w@bad host:8080', 'not a url'])
-      expect(redactProxyUrl(raw)).toBe(raw.slice(raw.lastIndexOf('@') + 1))
+    // prettier-ignore
+    for (const [raw, safe] of [[' alice:secret@127.0.0.1:0', 'http://127.0.0.1:0'], ['alice:p://w@127.0.0.1:0', '127.0.0.1:0'], ['123user:p://w@bad host:8080', 'bad host:8080'], ['alice:p/w@bad host:8080', 'bad host:8080'], ['not a url', 'not a url'], ['alice:1234/secret@127.0.0.1:8080', '127.0.0.1:8080'], ['alice:1234\\secret@127.0.0.1:8080', '127.0.0.1:8080'], ['alice:1234?secret@127.0.0.1:8080', '127.0.0.1:8080'], ['alice:1234#secret@127.0.0.1:8080', '127.0.0.1:8080'], ['host\\alice:secret@127.0.0.1:8080', '127.0.0.1:8080'], ['http://alice:1234/secret@127.0.0.1:8080', 'http://127.0.0.1:8080'], ['http://alice:1234\\secret@127.0.0.1:8080', 'http://127.0.0.1:8080'], ['http://alice:1234?secret@127.0.0.1:8080', 'http://127.0.0.1:8080'], ['http://alice:1234#secret@127.0.0.1:8080', 'http://127.0.0.1:8080'], ['http://host\\alice:secret@127.0.0.1:8080', 'http://127.0.0.1:8080']] as const) {
+      expect(redactProxyUrl(raw)).toBe(safe)
+      expect(() => createProxyAgent(raw, true)).toThrow('Invalid proxy URL: ' + safe)
+    }
     expect(redactProxyUrl('http://alice:secret@127.0.0.1:7890')).toBe('http://127.0.0.1:7890')
     expect(redactProxyUrl('socks5://user:p%40ss@127.0.0.1:10808')).toBe('socks5://127.0.0.1:10808')
     expect(

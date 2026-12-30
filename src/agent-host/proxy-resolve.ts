@@ -3,7 +3,6 @@
 // HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, and NO_PROXY), then the OS system proxy when configured
 // (via Electron's session.resolveProxy in the desktop app, or native OS queries in the daemon).
 
-import { isUtf8 } from 'node:buffer'
 import { execFile } from 'node:child_process'
 import http from 'node:http'
 import https from 'node:https'
@@ -83,10 +82,9 @@ export function normalizeProxyUrl(raw: string): string | null {
     parsed.protocol = 'socks5:'
   }
   for (const key of parsed.protocol.startsWith('http') ? (['username', 'password'] as const) : [])
-    parsed[key] = parsed[key].replace(/%[\da-f]{2}(?:%[89ab][\da-f])*|%/gi, (part) => {
-      const bytes = Buffer.from(part.replaceAll('%', ''), 'hex')
-      const n = [1, 2, 3, 4].find((i) => i <= bytes.length && isUtf8(bytes.subarray(0, i))) ?? 0
-      return part.slice(0, n * 3) + part.slice(n * 3).replaceAll('%', '%25')
+    parsed[key] = parsed[key].replace(/%[\da-f]{2}(?:%[89ab][\da-f])*|%/gi, (s) => {
+      const n = [3, 6, 9, 12].find((n) => decodeSocksCredential(s.slice(0, n)) !== s.slice(0, n))
+      return s.slice(0, n ?? 0) + s.slice(n ?? 0).replaceAll('%', '%25')
     })
   // Strip trailing slash from bare origin proxy URLs for cleaner agent/log formatting.
   if (parsed.pathname === '/' && !parsed.search && !parsed.hash) {
@@ -98,7 +96,8 @@ export function normalizeProxyUrl(raw: string): string | null {
 /** Strips any embedded username/password before surfacing a proxy URL in errors or logs. */
 export function redactProxyUrl(proxyUrl: string): string {
   const parsed = URL.parse(proxyUrl.trim().replace(/^(?![a-z][a-z0-9+.-]*:\/\/)/i, 'http://'))
-  if (!parsed) return proxyUrl.trim().replace(/^([a-z][a-z0-9+.-]*:\/\/)?.*@/is, '$1')
+  if (!parsed || (parsed.pathname + parsed.search + parsed.hash).includes('@'))
+    return proxyUrl.trim().replace(/^([a-z][a-z0-9+.-]*:\/\/)?.*@/is, '$1')
   return `${parsed.protocol}//${parsed.host}`
 }
 
@@ -985,7 +984,7 @@ export function createProxyAgent(
     : new http.Agent({ proxyEnv, keepAlive: false })
   const connect = agent.createConnection.bind(agent)
   agent.createConnection = (opts, done) => {
-    if (!done) return connect(opts)
+    if (typeof done !== 'function') return connect(opts)
     return connect(opts, (err, socket) => {
       if (err) err.message = redactCredentialsInText(err.message)
       if (err?.stack) err.stack = redactCredentialsInText(err.stack)
