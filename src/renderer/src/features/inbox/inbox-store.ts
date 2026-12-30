@@ -7,7 +7,6 @@ import type { AgentInboxAnswer, AgentInboxKind, AgentInboxSubItemAnswer } from '
 import { INBOX_UNDO_MS, InboxUndoQueue } from '@shared/inbox-undo'
 import type { AgentId } from '@shared/thread'
 import { openOverview, openSession, useViewStore } from '@renderer/stores/view'
-import { resolveAgentInboxSender } from '@shared/agent-inbox'
 import { agentInboxHostKey } from '@shared/home-inbox'
 import { rawSessionId } from '@shared/session-keys'
 import { rawBotId, rawRoutineId } from '@renderer/lib/host'
@@ -559,11 +558,13 @@ export function openInboxItem(
   const item = byId[itemId]
   if (item) {
     const itemHostId = hosts[item.id] ?? hostId
-    const sender = resolveAgentInboxSender(item)
-    const raw =
-      sender.kind === 'bot' ? rawBotId : sender.kind === 'routine' ? rawRoutineId : rawSessionId
-    const id = sender.kind === 'task' ? sender.id : raw(sender.id)
-    const senderKey = `${agentInboxHostKey(itemHostId)}:${sender.kind}:${id}`
+    // Match resolveItemSender priority (sender > bot > routine > task > session) without a cycle.
+    let sender = item.sender
+    if (!sender && item.botId) sender = { kind: 'bot', id: rawBotId(item.botId) }
+    if (!sender && item.routineId) sender = { kind: 'routine', id: rawRoutineId(item.routineId) }
+    if (!sender && item.taskId) sender = { kind: 'task', id: item.taskId }
+    sender ??= { kind: 'session', id: rawSessionId(item.sessionId) }
+    const senderKey = `${agentInboxHostKey(itemHostId)}:${sender.kind}:${sender.id}`
     openInboxSender(senderKey)
     return
   }
