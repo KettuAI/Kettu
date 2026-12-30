@@ -26,7 +26,12 @@ import {
 } from '@renderer/lib/remote-session-compat'
 import { cn } from '@renderer/lib/utils'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
-import { openProvidersSettings } from '@renderer/stores/agent-providers'
+import {
+  getAgentProviderConfig,
+  getHostProviderState,
+  openProvidersSettings,
+  usableBoundProvidersFor,
+} from '@renderer/stores/agent-providers'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { dismissTurnFailedNotice, useThreadsStore } from '@renderer/stores/threads'
@@ -99,6 +104,19 @@ export function FailedTurnActions({
   )
 }
 
+/** Whether the session's agent has a provider on that the session does not use now. */
+function hasOtherProvider(sessionId: string): boolean {
+  const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
+  const summary = useSessionsStore.getState().byId[sessionId]
+  if (!session || !summary) return false
+  const hostId = hostOfSession(summary)
+  return usableBoundProvidersFor(
+    session.agentId,
+    getAgentProviderConfig(hostId, session.agentId),
+    getHostProviderState(hostId)?.providers ?? [],
+  ).some(({ provider }) => provider.id !== session.provider?.providerId)
+}
+
 /**
  * Actions under a protocol conversion failure notice: "Use another provider" and "Retry".
  */
@@ -123,12 +141,12 @@ export function ProtocolConversionFailedActions({
     })
   }
   const useAnotherProvider = (): void => {
-    const trigger = document.querySelector<HTMLElement>('[data-model-picker-trigger]')
-    if (trigger) {
-      trigger.click()
-      return
-    }
-    openProvidersSettings()
+    // This session's composer only: split panes and kept sessions draw other ones beside it.
+    const trigger = document.querySelector<HTMLElement>(
+      `[data-composer-session="${CSS.escape(sessionId)}"] .kettu-agent-picker .ui-mdpc__trigger`,
+    )
+    if (trigger && hasOtherProvider(sessionId)) trigger.click()
+    else openProvidersSettings()
   }
   return (
     <>
