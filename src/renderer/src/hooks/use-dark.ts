@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react'
 const listeners = new Set<() => void>()
 let observer: MutationObserver | null = null
 
-const isDark = (): boolean =>
+export const isDark = (): boolean =>
   typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark'
 
 /** 所有调用方共享同一个根元素 MutationObserver，避免长列表为每张卡片各自创建观察器。 */
