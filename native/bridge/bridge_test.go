@@ -672,6 +672,94 @@ func TestGoldenClaudeToolUseToChat(t *testing.T) {
 	}
 }
 
+func TestGoldenClaudeToOpenAIChatStreamsSSEWithDone(t *testing.T) {
+	var gotPath string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "text/event-stream")
+		frames := []string{
+			`event: message_start` + "\n" + `data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":5,"output_tokens":1}}}`,
+			`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+			`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}`,
+			`event: content_block_stop` + "\n" + `data: {"type":"content_block_stop","index":0}`,
+			`event: message_delta` + "\n" + `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`,
+			`event: message_stop` + "\n" + `data: {"type":"message_stop"}`,
+		}
+		for _, frame := range frames {
+			_, _ = w.Write([]byte(frame + "\n\n"))
+		}
+	}))
+	defer upstream.Close()
+
+	store := newLeaseStore()
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	srv := httptest.NewServer(newBridgeServer(store, transports, nil))
+	defer srv.Close()
+	store.Set(Lease{
+		Token:            "openai-agent-lease",
+		UpstreamURL:      upstream.URL,
+		AgentProtocol:    "openai",
+		UpstreamProtocol: "claude",
+		AuthKind:         "bearer",
+		APIKey:           "anthropic-key",
+	})
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"claude-sonnet-4-5","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Authorization", "Bearer openai-agent-lease")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("claude->openai chat request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	sseBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("want 200, got %d: %s", resp.StatusCode, string(sseBody))
+	}
+	if gotPath != "/v1/messages" {
+		t.Fatalf("upstream path: want /v1/messages, got %q", gotPath)
+	}
+
+	blocks := strings.Split(strings.TrimSpace(string(sseBody)), "\n\n")
+	sawText := false
+	sawDone := false
+	for i, block := range blocks {
+		line := strings.TrimSpace(block)
+		if !strings.HasPrefix(line, "data: ") {
+			t.Fatalf("OpenAI SSE frame without data prefix: %q\nfull:\n%s", line, sseBody)
+		}
+		payload := strings.TrimPrefix(line, "data: ")
+		if payload == "[DONE]" {
+			if i != len(blocks)-1 {
+				t.Fatalf("[DONE] must be the last SSE event: %q", block)
+			}
+			sawDone = true
+			continue
+		}
+		if !json.Valid([]byte(payload)) {
+			t.Fatalf("OpenAI SSE frame is not JSON: %q", payload)
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(payload), &chunk); err == nil {
+			for _, choice := range chunk.Choices {
+				if strings.Contains(choice.Delta.Content, "hello") {
+					sawText = true
+				}
+			}
+		}
+	}
+	if !sawText || !sawDone {
+		t.Fatalf("OpenAI SSE missing streamed text or [DONE] (text=%v done=%v):\n%s", sawText, sawDone, sseBody)
+	}
+}
+
 // Golden smoke test: Claude Code Anthropic Messages -> OpenAI Responses (both non-stream and stream).
 func TestGoldenClaudeToOpenAIResponses(t *testing.T) {
 	var receivedPath string

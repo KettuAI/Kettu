@@ -433,6 +433,11 @@ func (s *bridgeServer) handleStreamResponse(
 		if agentProtocol == "gemini" && !bytes.HasPrefix(chunk, []byte("data:")) && !isStreamErrorJSON(chunk) {
 			chunk = append(append([]byte("data: "), bytes.TrimSpace(chunk)...), '\n', '\n')
 		}
+		// OpenAI Chat Completions translators also yield bare chunk objects and leave the framing
+		// (plus the terminal [DONE] marker below) to the HTTP bridge.
+		if agentProtocol == "openai" && !hasSSEFieldPrefix(chunk) {
+			chunk = append(append([]byte("data: "), bytes.TrimSpace(chunk)...), '\n', '\n')
+		}
 		if _, err := w.Write(chunk); err != nil {
 			return false
 		}
@@ -590,6 +595,12 @@ func (s *bridgeServer) handleStreamResponse(
 		}
 		if toolErr := extractToolInputError(param); toolErr != nil {
 			failStream("stream", toolErr.Error())
+			return
+		}
+	}
+
+	if agentProtocol == "openai" && wroteAny && ctx.Err() == nil {
+		if !emitChunk([]byte("[DONE]")) {
 			return
 		}
 	}
@@ -983,6 +994,16 @@ func geminiRPCStatus(status int) string {
 	default:
 		return "INTERNAL"
 	}
+}
+
+func hasSSEFieldPrefix(chunk []byte) bool {
+	trimmed := bytes.TrimSpace(chunk)
+	for _, prefix := range [][]byte{[]byte("data:"), []byte("event:"), []byte("id:"), []byte("retry:"), []byte(":")} {
+		if bytes.HasPrefix(trimmed, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func formatSSEErrorEvent(protocol, message string) []byte {
