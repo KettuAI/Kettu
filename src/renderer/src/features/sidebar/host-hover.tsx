@@ -46,7 +46,7 @@ import {
 } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { THIS_COMPUTER } from '@renderer/stores/view'
-import { botRoleSummary, formatBotModelShort } from './bot-row-line'
+import { botRoleSummary, botShownAgent, formatBotModelShort } from './bot-row-line'
 import { useHostLabel } from './host-label'
 import { HostHoverContext } from './host-hover-context'
 import { HostWhere } from './host-where'
@@ -371,9 +371,10 @@ function BotCard({ botId, hostId }: { botId: string; hostId: string | null }) {
   const bot = useBotsStore((s) => s.byId[botId])
   const channels = useBotChannels(botId)
   const { providers: hostProviders } = useHostModelProviders(hostId)
+  const shown = useSessionsStore(useShallow((s) => (bot ? botShownAgent(bot, s.byId) : null)))
   const modelChoices = useAgentOptionsStore((s) =>
-    bot
-      ? optionsOn(s, hostId)[bot.agentId]?.config?.find((option) => option.category === 'model')
+    shown
+      ? optionsOn(s, hostId)[shown.agentId]?.config?.find((option) => option.category === 'model')
           ?.choices
       : undefined,
   )
@@ -390,9 +391,9 @@ function BotCard({ botId, hostId }: { botId: string; hostId: string | null }) {
       return [count, last]
     }),
   )
-  if (!bot) return <HostWhere hostId={hostId} className="kettu-host-card__where" />
-  const agent = agentName(bot.agentId, hostId)
-  const model = formatBotModelShort(bot.agentId, bot.model, agent, modelChoices, hostProviders)
+  if (!bot || !shown) return <HostWhere hostId={hostId} className="kettu-host-card__where" />
+  const agent = agentName(shown.agentId, hostId)
+  const model = formatBotModelShort(shown.agentId, shown.model, agent, modelChoices, hostProviders)
   const state = bot.paused
     ? ['paused', t('hostHover.state.paused')]
     : bot.needsYouCount > 0
@@ -466,7 +467,7 @@ function BotCard({ botId, hostId }: { botId: string; hostId: string | null }) {
               </span>
             ) : (
               <>
-                <AgentMark agent={bot.agentId} size={12} hostId={hostId} />
+                <AgentMark agent={shown.agentId} size={12} hostId={hostId} />
                 <span>{model === agent ? agent : `${agent} · ${model}`}</span>
               </>
             )}
