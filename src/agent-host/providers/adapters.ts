@@ -25,7 +25,7 @@ import {
   resolveProviderRoute,
 } from '@shared/agent-providers'
 import { hasListedLevels } from '@shared/codex-modes'
-import { piClaudeTraits, piThinkingLevels } from '@shared/pi-levels'
+import { piClaudeTraits, piProviderThinkingLevelMap, piThinkingLevels } from '@shared/pi-levels'
 import type { Platform } from '@shared/platform'
 import {
   isLoopbackUrl,
@@ -488,15 +488,14 @@ function buildPiModelEntry(
     positiveSafeInt(m.contextWindow) ??
     PI_DEFAULT_CONTEXT_WINDOW
   const hasExplicitLevels = Boolean(m.reasoningLevels && m.reasoningLevels.length > 0)
-  const piLevels =
-    m.reasoning !== false && hasExplicitLevels ? providerModelEffortLevels('pi', m) : []
+  const piLevels = m.reasoning !== false ? providerModelEffortLevels('pi', m) : []
   const claude = protocol === 'anthropic' ? piClaudeTraits(m.id) : null
   const thinkingLevelMap =
-    piLevels.length > 0
-      ? buildPiThinkingLevelMap(piLevels)
-      : m.reasoning !== false
-        ? claude?.thinkingLevelMap
-        : undefined
+    m.reasoning === false
+      ? undefined
+      : hasExplicitLevels
+        ? buildPiThinkingLevelMap(piLevels)
+        : piProviderThinkingLevelMap(m.id, protocol)
   const compat = { ...claude?.compat, ...userCompat?.provider, ...userCompat?.models.get(m.id) }
   return {
     id: m.id,

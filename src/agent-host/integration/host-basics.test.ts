@@ -1172,7 +1172,7 @@ describe('tool-output-append', () => {
             {
               id: encoded,
               name: 'MiniMax Gateway · MiniMax-M4',
-              efforts: ['off', 'minimal', 'low', 'medium', 'high'],
+              efforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
             },
           ],
         }),

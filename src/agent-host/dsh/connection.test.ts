@@ -5402,6 +5402,7 @@ describe('dsh 0.4.0 compatibility', () => {
       // Permission mode and agent preset coexist as separate config options.
       expect(opened.config.find((o) => o.id === 'mode')?.value).toBe('workspace-write')
       const initialPreset = opened.config.find((o) => o.id === 'agent_preset')
+      expect(initialPreset?.category).toBe('model_config')
       expect(initialPreset?.value).toBe('standard')
       expect(initialPreset?.locked).toBeUndefined()
       expect(initialPreset?.choices?.map((c) => c.value)).toEqual(['standard', 'ptc'])

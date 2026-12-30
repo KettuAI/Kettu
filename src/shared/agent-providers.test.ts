@@ -584,13 +584,13 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
         id: 'deepseek-reasoner',
         reasoning: true,
       }),
-    ).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    ).toEqual(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
     expect(
       providerModelEffortLevels('pi', {
         id: 'relay-unspecified',
       }),
-    ).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    ).toEqual(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
     expect(providerModelEffortLevels('pi', null)).toEqual([
       'off',
@@ -598,6 +598,8 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
       'low',
       'medium',
       'high',
+      'xhigh',
+      'max',
     ])
 
     expect(providerModelEffortLevels('pi', undefined)).toEqual([
@@ -606,6 +608,8 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
       'low',
       'medium',
       'high',
+      'xhigh',
+      'max',
     ])
 
     expect(
@@ -677,7 +681,7 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
         id: 'deepseek-reasoner',
         reasoning: true,
       }),
-    ).toEqual(['off', 'low', 'high', 'max'])
+    ).toEqual(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
     expect(
       providerModelEffortLevels('deepseek', {
@@ -699,7 +703,7 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
       providerModelEffortLevels('deepseek', {
         id: 'deepseek-chat',
       }),
-    ).toEqual([])
+    ).toEqual(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
     expect(providerModelEffortLevels('deepseek', null)).toEqual([])
 
@@ -783,16 +787,24 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
         ],
       },
     }
-    expect(
-      resolveProviderEffortOption({
-        harnessId: 'deepseek',
-        providerView: { providerId: 'p-custom', protocol: 'chat', model: 'deepseek-flash' },
-        providerRecord: collidingProvider,
-        knownLevels: officialCached,
-        fallbackOption: undefined,
-        pickedValue: 'high',
-      }),
-    ).toBeUndefined()
+    const collidingResolved = resolveProviderEffortOption({
+      harnessId: 'deepseek',
+      providerView: { providerId: 'p-custom', protocol: 'chat', model: 'deepseek-flash' },
+      providerRecord: collidingProvider,
+      knownLevels: officialCached,
+      fallbackOption: undefined,
+      pickedValue: 'high',
+    })
+    expect(collidingResolved?.id).toBe('effort')
+    expect(collidingResolved?.choices.map((c) => c.value)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
     const optionWithMedium = buildProviderEffortOption(
       'deepseek',
       {
@@ -801,8 +813,16 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
       },
       'medium',
     )
-    expect(optionWithMedium?.value).toBe('low')
-    expect(optionWithMedium?.choices?.map((c) => c.value)).toEqual(['off', 'low', 'high', 'max'])
+    expect(optionWithMedium?.value).toBe('medium')
+    expect(optionWithMedium?.choices?.map((c) => c.value)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
 
     const optionWithXhigh = buildProviderEffortOption(
       'deepseek',
@@ -812,7 +832,7 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
       },
       'xhigh',
     )
-    expect(optionWithXhigh?.value).toBe('high')
+    expect(optionWithXhigh?.value).toBe('xhigh')
 
     const optionWithNone = buildProviderEffortOption(
       'deepseek',
@@ -834,7 +854,15 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
     })
     expect(customReasoning?.id).toBe('effort')
     expect(customReasoning?.value).toBe('high')
-    expect(customReasoning?.choices.map((c) => c.value)).toEqual(['off', 'low', 'high', 'max'])
+    expect(customReasoning?.choices.map((c) => c.value)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
   })
 })
 
@@ -1099,6 +1127,8 @@ describe('resolveProviderEffortOption and resolvePickerEffortOption', () => {
       'low',
       'medium',
       'high',
+      'xhigh',
+      'max',
     ])
 
     // Pi custom model without an explicit reasoning flag defaults to standard Pi thinking levels.
@@ -1118,6 +1148,8 @@ describe('resolveProviderEffortOption and resolvePickerEffortOption', () => {
       'low',
       'medium',
       'high',
+      'xhigh',
+      'max',
     ])
 
     // Pi custom model with explicit reasoning: false still disables thinking.
@@ -2004,6 +2036,8 @@ describe('provider effort on harnesses that take a private config', () => {
       'low',
       'medium',
       'high',
+      'xhigh',
+      'max',
     ])
     for (const harness of ['junie', 'mistral-vibe', 'codebuddy', 'omp'] as const) {
       expect(providerModelEffortLevels(harness, { id: 'm', reasoning: false })).toEqual([])
