@@ -3556,10 +3556,9 @@ export class BotManager {
     const seen = new Set<string>()
     const out: BotMentionTarget[] = []
     for (const handle of handles) {
-      const bot = this.findByHandle(handle)
-      if (!bot || bot.relocatedTo || seen.has(bot.id) || !this.canSeeBot(sessionId, bot.id)) {
-        continue
-      }
+      const clean = handle.trim().toLowerCase()
+      const bot = [...this.bots.values()].find((b) => !b.relocatedTo && b.handle === clean)
+      if (!bot || seen.has(bot.id) || !this.canSeeBot(sessionId, bot.id)) continue
       seen.add(bot.id)
       out.push({
         id: bot.id,
@@ -9134,7 +9133,7 @@ export class BotManager {
     await this.load()
     await this.recallWorkOf(params.sessionId)
     const bot = this.bots.get(params.botId)
-    if (!bot || (!params.byUser && !this.canSeeBot(params.sessionId, bot.id))) {
+    if (!bot || bot.relocatedTo || (!params.byUser && !this.canSeeBot(params.sessionId, bot.id))) {
       throw notFound(`Bot ${params.botId} not found`)
     }
     const trail = this.handoffTrailOf(params.sessionId)

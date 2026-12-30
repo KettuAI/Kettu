@@ -85,7 +85,11 @@ import {
 import type { BotReplyFile } from '@shared/bot-reply-files'
 import { roleSummary } from '@shared/bot-role-summary'
 import { externalBot, externalBotLine } from './external-listing'
-import { executeHandoffTool, listBotsAcrossHosts } from './cross-host-handoff-tools'
+import {
+  executeHandoffTool,
+  findActiveLocalBot,
+  listBotsAcrossHosts,
+} from './cross-host-handoff-tools'
 import type { RemoteHostBots } from '@shared/bot-remote-handoff'
 import type { RemoteHandoffCallParams } from './remote-handoffs'
 import { CONTROL_WAIT_MS } from '@shared/control'
@@ -1824,9 +1828,12 @@ export class BotTools {
   private async resolveBot(ref: unknown, caller?: Caller): Promise<BotView> {
     if (typeof ref !== 'string' || !ref.trim()) throw new Refusal('Missing bot id or @handle.')
     const clean = ref.trim().replace(/^@/, '')
-    const found = (await this.deps.findByHandle(clean)) ?? (await this.deps.get(clean))
+    const found = await findActiveLocalBot(this.deps, clean)
     // A private Bot reads as missing to everyone it does not let in.
-    if (caller && this.deps.canSeeBot && !this.deps.canSeeBot(caller.sessionId, found.id)) {
+    if (
+      !found ||
+      (caller && this.deps.canSeeBot && !this.deps.canSeeBot(caller.sessionId, found.id))
+    ) {
       throw new Refusal(`Bot ${clean} not found`)
     }
     return found
@@ -3094,7 +3101,9 @@ export class BotTools {
     } else {
       const all = (await this.deps.list()).bots
       const canSee = this.deps.canSeeBot
-      botsToInspect = canSee ? all.filter((b) => canSee(caller.sessionId, b.id)) : all
+      botsToInspect = all.filter(
+        (b) => !b.relocatedTo && (!canSee || canSee(caller.sessionId, b.id)),
+      )
     }
 
     const targets: (ChannelPairedTarget & { botHandle: string; botName: string })[] = []

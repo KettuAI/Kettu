@@ -98,10 +98,10 @@ export async function listBotsAcrossHosts(
     const all = (await deps.list()).bots
     return all.filter((b) => !b.relocatedTo && (!deps.canSeeBot || deps.canSeeBot(sessionId, b.id)))
   }
-  const filterRemote = (bots: readonly BotView[]): BotView[] =>
-    bots.filter(
-      (b) => !b.relocatedTo && (!deps.canSeeRemoteBot || deps.canSeeRemoteBot(sessionId, b)),
-    )
+  const filterRemote = (bots: readonly BotView[]): BotView[] => {
+    const canSee = deps.canSeeRemoteBot
+    return bots.filter((b) => !b.relocatedTo && (!canSee || canSee(sessionId, b)))
+  }
 
   if (hostQuery !== undefined) {
     if (matchesLocalHost(hostQuery, localRef)) {
@@ -151,6 +151,21 @@ function matchesBotRef(bot: Pick<BotView, 'id' | 'handle'>, clean: string): bool
   return bot.handle.toLowerCase() === clean.toLowerCase() || bot.id === clean
 }
 
+/** Finds an active (non-relocated) local Bot by handle or id without letting stubs shadow live Bots. */
+export async function findActiveLocalBot(
+  deps: Pick<CrossHostBotToolsLookup, 'list'> & {
+    findByHandle(handle: string): BotView | null | Promise<BotView | null>
+    get(botId: string): Promise<BotView>
+  },
+  clean: string,
+): Promise<BotView | null> {
+  const h = await deps.findByHandle(clean)
+  if (h && !h.relocatedTo) return h
+  const listed = (await deps.list()).bots.find((b) => !b.relocatedTo && matchesBotRef(b, clean))
+  const found = listed ?? (await deps.get(clean).catch(() => null))
+  return found && !found.relocatedTo ? found : null
+}
+
 /**
  * Resolves the target Bot for `handoff_to_bot` across this computer and paired online hosts.
  * Uses optional `host` to disambiguate matching handles, and fails with a clear disambiguation
@@ -171,12 +186,16 @@ export async function resolveHandoffTarget(
   const localRef = deps.localHostRef?.()
 
   const findLocal = async (): Promise<BotView | null> => {
-    const byHandle = await deps.findByHandle(clean)
-    const found = byHandle ?? (await deps.get(clean).catch(() => null))
-    if (!found || found.relocatedTo) return null
+    const found = await findActiveLocalBot(deps, clean)
+    if (!found) return null
     if (deps.canSeeBot && !deps.canSeeBot(sessionId, found.id)) return null
     return found
   }
+
+  const allowRemote = (b: BotView): boolean =>
+    !b.relocatedTo &&
+    matchesBotRef(b, clean) &&
+    (!deps.canSeeRemoteBot || deps.canSeeRemoteBot(sessionId, b))
 
   if (hostQuery !== undefined) {
     if (matchesLocalHost(hostQuery, localRef)) {
@@ -196,12 +215,7 @@ export async function resolveHandoffTarget(
         `Host "${matchedHost.hostName}" (${matchedHost.hostId}) is currently offline.`,
       )
     }
-    const found = matchedHost.bots.find(
-      (b) =>
-        !b.relocatedTo &&
-        matchesBotRef(b, clean) &&
-        (!deps.canSeeRemoteBot || deps.canSeeRemoteBot(sessionId, b)),
-    )
+    const found = matchedHost.bots.find(allowRemote)
     if (!found) {
       throw new Error(`Bot ${clean} not found on "${matchedHost.hostName}" (${matchedHost.hostId})`)
     }
@@ -225,8 +239,7 @@ export async function resolveHandoffTarget(
   for (const host of remoteHosts) {
     if (!host.online) continue
     for (const bot of host.bots) {
-      if (bot.relocatedTo || !matchesBotRef(bot, clean)) continue
-      if (deps.canSeeRemoteBot && !deps.canSeeRemoteBot(sessionId, bot)) continue
+      if (!allowRemote(bot)) continue
       matches.push({
         kind: 'remote',
         target: {

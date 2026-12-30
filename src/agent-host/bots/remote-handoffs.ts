@@ -811,7 +811,7 @@ export class RemoteBotHandoffs {
   } {
     const { target, sessionId } = params
     const { bot } = target
-    if (!this.canSeeRemoteBot(sessionId, bot)) {
+    if (bot.relocatedTo || !this.canSeeRemoteBot(sessionId, bot)) {
       throw notFound(`Bot ${bot.id} not found`)
     }
     const trail = this.host.handoffTrailOf(sessionId)
@@ -1459,7 +1459,7 @@ export function admitInboundRemoteHandoff(params: {
   if (!allowAgentHandoff) {
     throw new HostError('forbidden', 'Agent handoff to Bots is turned off in Settings.')
   }
-  if (!bot) throw notFound(`Bot ${input.botId} not found`)
+  if (!bot || bot.relocatedTo) throw notFound(`Bot ${input.botId} not found`)
   const collab = normalizeBotCollab(bot.collab)
   if (collab.private) {
     const allowed =
