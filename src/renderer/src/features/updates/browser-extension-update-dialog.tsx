@@ -242,7 +242,7 @@ export function BrowserExtensionUpdateDialog() {
                       key={target}
                       size="xs"
                       variant={selected ? 'default' : 'secondary'}
-                      disabled={!completed && isDownloading}
+                      disabled={isDownloading}
                       onClick={() => setBrowserExtensionDialogTarget(target)}
                     >
                       {target === 'edge'
