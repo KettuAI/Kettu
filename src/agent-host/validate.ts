@@ -12,6 +12,7 @@ import { sessionsValidators } from './validate/methods/sessions'
 import { computerValidators } from './validate/methods/computer'
 import { tasksValidators } from './validate/methods/tasks'
 import { artifactsValidators } from './validate/methods/artifacts'
+import { localApiValidators } from './validate/methods/local-api'
 import type { Validators } from './validate/methods/types'
 
 export function createValidators(platform: Platform): Validators {
@@ -26,5 +27,6 @@ export function createValidators(platform: Platform): Validators {
     ...computerValidators(),
     ...tasksValidators(platform),
     ...artifactsValidators(platform),
+    ...localApiValidators,
   }
 }

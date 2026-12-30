@@ -1,6 +1,15 @@
 // Small helpers and types of the host's calls.
 
+import type { HostMethod } from '@shared/agent-host'
+import { effectiveIdleArchiveDays, type IdleArchiveDays } from '@shared/idle-archive'
+import type { Platform } from '@shared/platform'
 import type { TerminalCallErrorCode } from '@shared/terminal-agent'
+import { IdleArchiver } from '../sessions/idle-archive'
+import type { MigrationService } from '../migration/service'
+import { pathKey } from '../paths'
+import type { Handlers, PortHub } from '../rpc'
+import type { SessionManager } from '../sessions'
+import type { LogFn } from '../storage'
 import type { HarnessId } from '@shared/agents'
 import type { PortErrorCode } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
@@ -118,4 +127,61 @@ export function sharedWith(
 ): boolean {
   const to = shared.get(id)
   return to !== undefined && (to === null || to === sessionId)
+}
+
+/** Merges workflow task update timestamps into the session project activity snapshot. */
+export function mergeTaskProjectActivity<T extends { byProject: Map<string, number> }>(
+  snapshot: T,
+  tasks: readonly { updatedAt?: number; projectPath: string }[],
+  findProject: (folderPath: string) => { path: string } | undefined,
+  platform: Platform,
+): T {
+  for (const task of tasks) {
+    const activityAt = task.updatedAt || 0
+    if (!(activityAt > 0)) continue
+    const owner = findProject(task.projectPath)
+    const key = pathKey(owner?.path ?? task.projectPath, platform)
+    const prev = snapshot.byProject.get(key) ?? 0
+    if (activityAt > prev) snapshot.byProject.set(key, activityAt)
+  }
+  return snapshot
+}
+
+/** Builds the host's idle-session archiver wired to current settings and sessions. */
+export function createHostIdleArchiver(
+  settings: () => {
+    archiveInactiveDays?: IdleArchiveDays | null
+    archiveInactiveConfirmedDays?: IdleArchiveDays | null
+  },
+  hub: () => PortHub,
+  sessions: () => SessionManager,
+  log: LogFn,
+): IdleArchiver {
+  return new IdleArchiver({
+    now: () => Date.now(),
+    days: () => {
+      const s = settings()
+      return effectiveIdleArchiveDays(s.archiveInactiveDays, s.archiveInactiveConfirmedDays)
+    },
+    connected: () => hub().interactivePorts().length > 0,
+    candidates: (idleMs) => sessions().inactiveSessions(idleMs),
+    archive: (sessionId, idleMs, wanted) => sessions().archiveInactive(sessionId, idleMs, wanted),
+    log,
+  })
+}
+
+/** Host RPC handlers for external workbench migration calls. */
+export function migrationHandlers(
+  migration: MigrationService,
+): Pick<Handlers, Extract<HostMethod, `migration.${string}`>> {
+  return {
+    'migration.detect': () => migration.detect(),
+    'migration.cacheStatus': () => migration.cacheStatus(),
+    'migration.clearCache': () => migration.clearCache(),
+    'migration.scan': (params) => migration.scan(params),
+    'migration.cancelScan': ({ scanId }) => migration.cancelScan(scanId),
+    'migration.inspectOffline': (params) => migration.inspectOffline(params),
+    'migration.apply': (params) => migration.apply(params),
+    'migration.cancelApply': ({ applyId }) => migration.cancelApply(applyId),
+  }
 }

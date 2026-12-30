@@ -242,8 +242,12 @@ export interface AgentHostDeps {
   onReady?(): void
   /** The host stopped or crashed; it may start again, and `onReady` says when. */
   onDown?(): void
-  /** The artifacts service's port, which the browser's pages must never reach. */
-  onServicePort?(port: number | null, externalPort?: number | null): void
+  /** The artifacts service's port (plus optional external MCP and Local API ports), which browser pages must never reach. */
+  onServicePort?(
+    port: number | null,
+    externalPort?: number | null,
+    localApiPort?: number | null,
+  ): void
   /**
    * A browser tool call for main to run on the session's page. Set after construction, since the
    * pages need the host to send their state.
@@ -2089,6 +2093,7 @@ export class AgentHost {
         this.deps.onServicePort?.(
           validPort(message.port),
           message.externalPort === undefined ? undefined : validPort(message.externalPort),
+          message.localApiPort === undefined ? undefined : validPort(message.localApiPort),
         )
         break
       }
@@ -2234,7 +2239,7 @@ export class AgentHost {
     }
     this.runtimeRequests.clear()
     this.deps.onMediaRevoke(null)
-    this.deps.onServicePort?.(null, null)
+    this.deps.onServicePort?.(null, null, null)
     this.deps.onRoutinesWorking(false)
     this.deps.onBotWorkWorking(false)
     this.deps.onBadge(0)

@@ -137,7 +137,6 @@ import type {
   ThemeCallResult,
 } from '@shared/host-control'
 import { unansweredCall } from '@shared/host-reach'
-import { effectiveIdleArchiveDays } from '@shared/idle-archive'
 import { CONTENT_ENTRIES, CURRENT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import {
   isComputerScreenToolName,
@@ -519,7 +518,7 @@ import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { createHostHousekeeping, type HostHousekeeping } from './host/runtime-housekeeping'
 import { IdleRelease } from './idle-release'
 import { runningSessionsFile } from './sessions/running-file'
-import { IDLE_DAY_MS, IdleArchiver } from './sessions/idle-archive'
+import { IDLE_DAY_MS } from './sessions/idle-archive'
 import { LoadMonitor } from './load/monitor'
 import { SystemReader } from './load/system'
 import { PortHub, type Handlers } from './rpc'
@@ -691,7 +690,11 @@ import {
   memoryCall,
   browserApp,
   BY_USER,
+  createHostIdleArchiver,
+  mergeTaskProjectActivity,
+  migrationHandlers,
 } from './host/helpers'
+import { createHostLocalApi, localApiHandlers } from './host/local-api-adapter'
 import {
   renameSessionByAgentWithSync,
   renameSessionWithSync,
@@ -796,6 +799,7 @@ export class AgentHost {
   readonly artifacts: ArtifactStore
   /** The `kettu` MCP server, through which the sessions' agents reach the artifacts. */
   readonly artifactService: ArtifactService
+  readonly localApi: ReturnType<typeof createHostLocalApi>
   /** Kettu's memory of the user and of each project, which every session is handed. */
   readonly memory: MemoryService
   /** The artifacts' own data, which their pages and the agents read and write. */
@@ -830,20 +834,12 @@ export class AgentHost {
   private readonly sessionFiles: SessionFiles
   /** Grants for the media a thread names and the Files pane opens, which main serves. */
   private readonly media: MediaService
-  /** Archives the sessions left without activity for as long as the user chose. */
-  private readonly idleArchiver = new IdleArchiver({
-    now: () => Date.now(),
-    days: () =>
-      effectiveIdleArchiveDays(
-        this.settings.archiveInactiveDays,
-        this.settings.archiveInactiveConfirmedDays,
-      ),
-    connected: () => this.hub.interactivePorts().length > 0,
-    candidates: (idleMs) => this.sessions.inactiveSessions(idleMs),
-    archive: (sessionId, idleMs, wanted) =>
-      this.sessions.archiveInactive(sessionId, idleMs, wanted),
-    log: (level, message) => this.diagnostics.log(level, message),
-  })
+  private readonly idleArchiver = createHostIdleArchiver(
+    () => this.settings,
+    () => this.hub,
+    () => this.sessions,
+    (l, m) => this.diagnostics.log(l, m),
+  )
   private readonly htmlPreviews: HtmlPreviews
   private gitUnsubscribe: (() => void)[] = []
   /** Ports keeping a project's git status live, by path key. */
@@ -5221,6 +5217,16 @@ export class AgentHost {
       send: (portId, event) => this.hub.send([portId], event),
       servicePort: () => this.artifactService.listeningPort,
     })
+    this.localApi = createHostLocalApi(
+      options,
+      () => this.settings.defaultAgent,
+      this.agents,
+      this.projects,
+      this.sessions,
+      this.bots,
+      () => this.sendServicePorts(),
+      log,
+    )
     this.syncedChanges = watchSyncedChanges(() => options.send({ type: 'host:sync-local-changed' }))
     this.hub = new PortHub({
       handlers: this.handlers(),
@@ -5229,6 +5235,7 @@ export class AgentHost {
       broadcasted: (event) => {
         this.syncedChanges.saw(event)
         this.pluginWorkspace.saw(event)
+        if (event.type === 'session.summary') this.localApi.emitSessionSummary(event.summary)
       },
       onRequestActivity: (active) => this.housekeeping.noteRequestActivity(active),
       log,
@@ -5246,18 +5253,14 @@ export class AgentHost {
       syncBotWorking: () => this.syncBotWorking(),
       log,
     })
-    this.projects.setActivityLookup(() => {
-      const snapshot = this.sessions.projectActivitySnapshot(this.bots.shownProjectBotIds())
-      for (const task of this.tasks.list()) {
-        const activityAt = task.updatedAt || 0
-        if (!(activityAt > 0)) continue
-        const owner = this.projects.find(task.projectPath)
-        const key = pathKey(owner?.path ?? task.projectPath, platform)
-        const prev = snapshot.byProject.get(key) ?? 0
-        if (activityAt > prev) snapshot.byProject.set(key, activityAt)
-      }
-      return snapshot
-    })
+    this.projects.setActivityLookup(() =>
+      mergeTaskProjectActivity(
+        this.sessions.projectActivitySnapshot(this.bots.shownProjectBotIds()),
+        this.tasks.list(),
+        (folder) => this.projects.find(folder),
+        platform,
+      ),
+    )
     this.projects.onChange(
       projectChangeBatcher.wrap((projects, noProject, projectGroups) => {
         this.broadcast({ type: 'projects.changed', projects, noProject, projectGroups })
@@ -5519,6 +5522,7 @@ export class AgentHost {
     host.idleRelease.start()
     host.syncCliAgents()
     await startup.run('external-mcp', () => host.syncExternalMcp(), { quick: true })
+    await startup.run('local-api', () => host.localApi.init(), { quick: true })
     host.sendServicePorts()
     const catalogsReady = !botsStep.timedOut && !tasksStep.timedOut
     if (catalogsReady) host.startupLoading = false
@@ -7427,6 +7431,7 @@ export class AgentHost {
       type: 'host:service-port',
       port: this.artifactService.listeningPort,
       externalPort: this.artifactService.externalListeningPort,
+      localApiPort: this.localApi.listeningPort,
     })
   }
 
@@ -10656,6 +10661,7 @@ export class AgentHost {
           ['stopping auto-fix', () => this.autofix.dispose()],
           ['waiting for new sessions', () => this.sessions.startsSettled()],
           ['stopping the artifact service', () => this.artifactService.stop()],
+          ['stopping the local control API', () => this.localApi.stop()],
           ['saving artifacts', () => this.artifacts.flush()],
         ],
         QUIT_LIMITS.settleMs,
@@ -12252,6 +12258,7 @@ export class AgentHost {
       ...botGroupHandlers(this.bots.groups),
       ...avatarHandlers(this.bots, this.marketCommunity, this.marketIcons),
       ...cardHandlers(this.replyCards, this.cardDrafts, this.marketCommunity),
+      ...localApiHandlers(this.localApi),
       ...this.externalBots.handlers(this.bots.external),
       ...botRemoteHandoffRpcHandlers(this.bots, sessions.sends),
       'bots.detachSession': ({ sessionId }) => this.bots.detachSession(sessionId),
@@ -13487,14 +13494,7 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.setProvider(sessionId, provider, sameProtocol === true)
       },
-      'migration.detect': () => this.migration.detect(),
-      'migration.cacheStatus': () => this.migration.cacheStatus(),
-      'migration.clearCache': () => this.migration.clearCache(),
-      'migration.scan': (params) => this.migration.scan(params),
-      'migration.cancelScan': ({ scanId }) => this.migration.cancelScan(scanId),
-      'migration.inspectOffline': (params) => this.migration.inspectOffline(params),
-      'migration.apply': (params) => this.migration.apply(params),
-      'migration.cancelApply': ({ applyId }) => this.migration.cancelApply(applyId),
+      ...migrationHandlers(this.migration),
     }
   }
 }

@@ -3,9 +3,16 @@
 
 import type { HostMethod } from '../agent-host'
 
-// A file main's media scheme serves. `files.preview` is allowed for paired devices so desktop
-// clients can auto-forward the host's loopback preview server and open it in Kettu's browser.
-const MAIN_ONLY: ReadonlySet<string> = new Set<HostMethod>(['media.open'])
+// A file main's media scheme serves, plus loopback Local Control API management which only the
+// local host/window may inspect, configure, or rotate tokens for. `files.preview` is allowed for
+// paired devices so desktop clients can auto-forward the host's loopback preview server and open it
+// in Kettu's browser.
+const MAIN_ONLY: ReadonlySet<string> = new Set<HostMethod>([
+  'media.open',
+  'localApi.status',
+  'localApi.save',
+  'localApi.rotateToken',
+])
 
 function hasGrant(params: unknown): boolean {
   if (typeof params !== 'object' || params === null) return false

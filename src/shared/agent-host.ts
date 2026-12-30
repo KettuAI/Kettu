@@ -15,6 +15,7 @@ import {
 import { AVATAR_PACK_METHODS, type AvatarPackContract } from './avatar-pack-calls'
 import type { PackAvatarBundle } from './avatar-packs'
 import { CARD_METHODS, type CardContract } from './market-card-calls'
+import { LOCAL_API_METHODS, type LocalApiContract } from './local-api'
 import type {
   GitAmendCommitParams,
   GitCommitChangesParams,
@@ -2438,6 +2439,7 @@ export interface HostContract
     SideContract,
     AvatarPackContract,
     CardContract,
+    LocalApiContract,
     BotRemoteHandoffContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
@@ -6072,6 +6074,7 @@ export const HOST_METHODS = [
   'migration.inspectOffline',
   'migration.apply',
   'migration.cancelApply',
+  ...LOCAL_API_METHODS,
 ] as const satisfies readonly HostMethod[]
 
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */
@@ -6287,14 +6290,8 @@ export interface AgentsApi {
   onEvent(listener: (event: HostEvent) => void): () => void
   /** Calls the listener with the current state, if there is one yet, and then on every change. */
   onConnection(listener: (state: PortConnectionState) => void): () => void
-  /**
-   * Calls the listener with since when (epoch ms) this computer's host has not answered, null while
-   * it does, and then on every change.
-   */
+  /** Calls the listener with since when (epoch ms) this computer's host has not answered, or null. */
   onSilent(listener: (since: number | null) => void): () => void
-  /**
-   * Starts the host again after it failed (crashed too often), or in place of one that does not
-   * answer, which ends the turns running in it; does nothing otherwise.
-   */
+  /** Restarts the host after a crash or stall, ending running turns; no-op otherwise. */
   restart(): Promise<void>
 }

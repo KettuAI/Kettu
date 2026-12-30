@@ -914,6 +914,9 @@ export const HOST_METHODS_CLOSED = {
     'plugins.clearLogs',
     'plugins.activity',
     'plugins.clearActivity',
+    'localApi.status',
+    'localApi.save',
+    'localApi.rotateToken',
   ],
 } as const satisfies Record<ClosedReason, readonly HostMethod[]>
 

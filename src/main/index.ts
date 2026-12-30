@@ -1126,9 +1126,10 @@ async function start(): Promise<void> {
     log: (level, message) => log[level](`browser: ${message}`),
     waiting: (callId, waiting) => hostRef.current?.browserWaiting(callId, waiting),
   })
-  // Local artifacts service port (and optional external MCP HTTP port); browser forwards never bind onto them.
+  // Local artifacts service port (plus optional external MCP and Local Control API ports); browser forwards never bind onto them.
   let localServicePort: number | null = null
   let externalServicePort: number | null = null
+  let localApiPort: number | null = null
   // Other hosts' agents drive the pages of the turns this computer sends them.
   const remoteBrowser = new RemoteBrowser({
     run: (callId, sessionId, tool, args, projectPath, waiting, allowTab, options) =>
@@ -1139,7 +1140,7 @@ async function start(): Promise<void> {
         sessionId,
         forward,
         (() => {
-          const blocked = [localServicePort, externalServicePort].filter(
+          const blocked = [localServicePort, externalServicePort, localApiPort].filter(
             (port): port is number => port !== null,
           )
           return blocked.length > 0 ? blocked : undefined
@@ -1735,10 +1736,11 @@ async function start(): Promise<void> {
     onBrowserAskAnswer: (sessionId, outcome) => {
       if (!remoteBrowser.isRemote(sessionId)) browserTools?.answerAsk(sessionId, outcome)
     },
-    onServicePort: (port, externalPort) => {
+    onServicePort: (port, externalPort, nextLocalApiPort) => {
       localServicePort = port
       if (externalPort !== undefined) externalServicePort = externalPort
-      browserViews.setServicePort(port, externalPort)
+      if (nextLocalApiPort !== undefined) localApiPort = nextLocalApiPort
+      browserViews.setServicePort(port, externalPort, nextLocalApiPort)
     },
     onOriginDecided: (sessionId, requestId, decision) =>
       browserViews.answerOrigin(sessionId, requestId, decision),
@@ -2506,7 +2508,9 @@ async function start(): Promise<void> {
     allowLanForwards: () => settings.get().remote.allowLanForwards,
     inbox: () => settings.get().remote.inbox,
     blockedForwardPorts: () =>
-      [localServicePort, externalServicePort].filter((port): port is number => port !== null),
+      [localServicePort, externalServicePort, localApiPort].filter(
+        (port): port is number => port !== null,
+      ),
     userForwardsChanged: () => broadcastUserForwardsChanged(),
     fileTransferEvent: (item) => broadcast('remote:transfer-event', item),
     inboxReceived: (item) => {

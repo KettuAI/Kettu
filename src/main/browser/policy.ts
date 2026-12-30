@@ -119,6 +119,7 @@ export interface BrowserPolicyDeps {
 export class BrowserPolicy {
   private servicePort: number | null = null
   private externalServicePort: number | null = null
+  private localApiPort: number | null = null
   private installed = false
 
   constructor(
@@ -146,18 +147,26 @@ export class BrowserPolicy {
     })
     refuseRequests(this.session, (details) => {
       this.deps.requestObserved?.(details)
+      const extraPorts = [this.externalServicePort, this.localApiPort].filter(
+        (port): port is number => port !== null,
+      )
       return isForbiddenRequest(
         details.url,
         this.servicePort,
-        this.externalServicePort === null ? undefined : [this.externalServicePort],
+        extraPorts.length > 0 ? extraPorts : undefined,
       )
     })
   }
 
-  /** The artifacts service's port (and optional external MCP HTTP port), which a page must never reach. */
-  setServicePort(port: number | null, externalPort?: number | null): void {
+  /** The artifacts service's port (plus optional external MCP and Local Control API ports), which a page must never reach. */
+  setServicePort(
+    port: number | null,
+    externalPort?: number | null,
+    localApiPort?: number | null,
+  ): void {
     this.servicePort = port
     if (externalPort !== undefined) this.externalServicePort = externalPort
+    if (localApiPort !== undefined) this.localApiPort = localApiPort
   }
 }
 

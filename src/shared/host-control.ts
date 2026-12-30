@@ -994,8 +994,14 @@ export type HostToMain =
   // An agent's extension tools list, install, or undo themes via main or daemon ThemeStore.
   // Answered by theme-result.
   | { type: 'host:theme-call'; callId: number; call: ThemeCall }
-  // The artifacts service's port (and optional external HTTP MCP port), which browser pages must never reach.
-  | { type: 'host:service-port'; port: number | null; externalPort?: number | null }
+  // The artifacts service's port (plus optional external HTTP MCP and Local Control API ports),
+  // which browser pages and remote device port forwards must never reach.
+  | {
+      type: 'host:service-port'
+      port: number | null
+      externalPort?: number | null
+      localApiPort?: number | null
+    }
   // A session's card allowed an app always: main keeps it in the settings, which come back.
   | { type: 'host:computer-app-allow'; app: ComputerApp }
   // The session holding the computer took it, changed app, window or control, acted, or let go.
