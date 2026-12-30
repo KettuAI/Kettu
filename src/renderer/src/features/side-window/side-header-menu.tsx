@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { Chatting01Icon } from '@hugeicons/core-free-icons'
-import { lazySoon } from '@renderer/components/lazy-part'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   DropdownMenu,
@@ -18,7 +18,7 @@ import { cn } from '@renderer/lib/utils'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openNewSide } from './side-actions'
 
-const SideHeaderMenuBody = lazySoon(() =>
+const SideHeaderMenuBody = lazyPart(() =>
   import('./side-header-menu-body').then((module) => ({ default: module.SideHeaderMenuBody })),
 )
 

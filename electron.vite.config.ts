@@ -5,6 +5,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
 import { asciiSources } from './tools/build/ascii-source'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
+import { mermaidCore } from './tools/build/mermaid-core'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
@@ -167,6 +168,7 @@ export default defineConfig({
       notices(),
       runtime(),
       pluginFrame(resolve('src/renderer/src/lib/plugin-frame/runtime.ts')),
+      mermaidCore(),
       pdfjsData(),
       noCircularChunks(),
       asciiSources(),

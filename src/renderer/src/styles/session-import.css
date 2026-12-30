@@ -1014,20 +1014,6 @@
   background: var(--border-strong);
 }
 
-/* Sidebar Projects header icon button matches AddProjectButton. */
-.kettu-import-sessions-btn {
-  flex: none;
-  margin: -4px 0;
-}
-
-.ui-as-app[data-collapsed] .kettu-import-sessions-btn {
-  display: none;
-}
-
-.kettu-ab-view__tools > .kettu-import-sessions-btn {
-  margin: 0;
-}
-
 /* Narrow-width single-column collapse (~680px): hide right preview pane, show inline bubble under focused row. */
 @container kettu-import-dialog (max-width: 680px) {
   .kettu-imp__head {

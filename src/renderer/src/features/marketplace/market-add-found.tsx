@@ -21,6 +21,8 @@ const KINDS = {
   'mcp-server': 'market.one.mcp',
   'avatar-pack': 'market.one.avatarPack',
   card: 'market.one.card',
+  'bot-template': 'market.one.botTemplate',
+  role: 'market.one.role',
 } as const
 
 /** What a thing is and what is worth knowing before it comes in, each in a few words. */

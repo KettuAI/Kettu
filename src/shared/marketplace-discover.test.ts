@@ -7,7 +7,8 @@ import {
   communityPaginationMeta,
   communitySortFor,
   compareByRecent,
-  computeMarketPagination,
+  computeMarketInfiniteSlice,
+  countRankedReadyEntries,
   countRecentReadyEntries,
   defaultSmartAddTab,
   formatCatalogPublisher,
@@ -258,7 +259,7 @@ describe('summarizeListDescription', () => {
 })
 
 describe('communityPaginationMeta & buildSearchKindChips (#7157)', () => {
-  const zeroCounts = { all: 0, plugins: 0, skills: 0, mcp: 0, workflow: 0, cards: 0, themes: 0 }
+  const zeroCounts = { all: 0, plugins: 0, skills: 0, mcp: 0, workflow: 0, templates: 0, themes: 0 }
 
   it('tracks cursor pagination state across initial load, next page, error, and exhaustion', () => {
     expect(communityPaginationMeta(undefined)).toEqual({
@@ -340,7 +341,7 @@ describe('communityPaginationMeta & buildSearchKindChips (#7157)', () => {
       { kind: 'skills', count: 24, open: true, selected: false },
       { kind: 'mcp', count: 0, open: false, selected: false },
       { kind: 'workflow', count: 0, open: false, selected: false },
-      { kind: 'cards', count: 0, open: false, selected: false },
+      { kind: 'templates', count: 0, open: false, selected: false },
       { kind: 'themes', count: 0, open: false, selected: false },
     ])
 
@@ -480,8 +481,8 @@ describe('resolveCatalogServerEntry & rememberCatalogServer (#7158)', () => {
   })
 })
 
-describe('communityPaginationMeta & computeMarketPagination', () => {
-  it('settles cleanly when capped is true so filtered pages never stall on skeletons', () => {
+describe('communityPaginationMeta & computeMarketInfiniteSlice', () => {
+  it('settles cleanly when capped is true so filtered lists never stall on skeletons', () => {
     const uncapped = communityPaginationMeta({
       items: ['a', 'b'],
       next: 'cursor-2',
@@ -507,9 +508,9 @@ describe('communityPaginationMeta & computeMarketPagination', () => {
     expect(capped.nextCursor).toBeNull()
   })
 
-  it('drains full community buffer for client-filtered and A-Z views without reshuffling partial pages', () => {
-    const draining = computeMarketPagination({
-      rawPage: 1,
+  it('drains full community buffer for client-filtered and A-Z views without reshuffling partial batches', () => {
+    const draining = computeMarketInfiniteSlice({
+      visibleCount: 24,
       entries: ['b', 'd'],
       totalCount: 2,
       totalIsOpen: true,
@@ -517,19 +518,19 @@ describe('communityPaginationMeta & computeMarketPagination', () => {
       needsFullBuffer: true,
       loadingMore: false,
       moreError: null,
-      pageSize: 24,
+      batchSize: 24,
       localCount: 0,
       loadedCommunityCount: 50,
     })
-    expect(draining.needsMore).toBe(true)
+    expect(draining.needsMoreServer).toBe(true)
     expect(draining.neededCommunity).toBe(Number.POSITIVE_INFINITY)
-    expect(draining.pageLoading).toBe(true)
+    expect(draining.loadingNext).toBe(true)
     expect(draining.shown).toEqual([])
-    expect(draining.pendingSlots).toBe(24)
+    expect(draining.skeletonCount).toBe(12)
 
     // On mid-drain error, surface buffered matches alongside Retry rather than staying blank.
-    const failed = computeMarketPagination({
-      rawPage: 1,
+    const failed = computeMarketInfiniteSlice({
+      visibleCount: 24,
       entries: ['b', 'd'],
       totalCount: 2,
       totalIsOpen: true,
@@ -537,16 +538,16 @@ describe('communityPaginationMeta & computeMarketPagination', () => {
       needsFullBuffer: true,
       loadingMore: false,
       moreError: 'network timeout',
-      pageSize: 24,
+      batchSize: 24,
       localCount: 0,
       loadedCommunityCount: 50,
     })
-    expect(failed.pageLoading).toBe(false)
+    expect(failed.loadingNext).toBe(false)
     expect(failed.shown).toEqual(['b', 'd'])
 
-    // Once drained, show complete sorted/filtered page cleanly with zero pending skeletons.
-    const ready = computeMarketPagination({
-      rawPage: 1,
+    // Once drained, show complete sorted/filtered slice cleanly with zero pending skeletons.
+    const ready = computeMarketInfiniteSlice({
+      visibleCount: 24,
       entries: ['a', 'b', 'c', 'd'],
       totalCount: 4,
       totalIsOpen: false,
@@ -554,20 +555,20 @@ describe('communityPaginationMeta & computeMarketPagination', () => {
       needsFullBuffer: true,
       loadingMore: false,
       moreError: null,
-      pageSize: 24,
+      batchSize: 24,
       localCount: 0,
       loadedCommunityCount: 100,
     })
-    expect(ready.needsMore).toBe(false)
-    expect(ready.pageLoading).toBe(false)
-    expect(ready.pendingSlots).toBe(0)
-    expect(ready.isLastPage).toBe(true)
+    expect(ready.needsMoreServer).toBe(false)
+    expect(ready.loadingNext).toBe(false)
+    expect(ready.skeletonCount).toBe(0)
+    expect(ready.isComplete).toBe(true)
     expect(ready.shown).toEqual(['a', 'b', 'c', 'd'])
   })
 
-  it('keeps unfiltered popular pages lazy and asks beyond loadedCommunityCount on sparse pages', () => {
-    const page1 = computeMarketPagination({
-      rawPage: 1,
+  it('keeps initial batch lazy and fetches server cursor pages on scroll without dropping items', () => {
+    const batch1 = computeMarketInfiniteSlice({
+      visibleCount: 24,
       entries: Array.from({ length: 30 }, (_, i) => `item-${i}`),
       totalCount: 100,
       totalIsOpen: false,
@@ -575,16 +576,17 @@ describe('communityPaginationMeta & computeMarketPagination', () => {
       needsFullBuffer: false,
       loadingMore: false,
       moreError: null,
-      pageSize: 24,
+      batchSize: 24,
       localCount: 10,
       loadedCommunityCount: 20,
     })
-    expect(page1.needsMore).toBe(false)
-    expect(page1.pageLoading).toBe(false)
-    expect(page1.shown).toHaveLength(24)
+    expect(batch1.needsMoreServer).toBe(false)
+    expect(batch1.loadingNext).toBe(false)
+    expect(batch1.shown).toHaveLength(24)
+    expect(batch1.hasMore).toBe(true)
 
-    const page2 = computeMarketPagination({
-      rawPage: 2,
+    const batch2 = computeMarketInfiniteSlice({
+      visibleCount: 48,
       entries: Array.from({ length: 30 }, (_, i) => `item-${i}`),
       totalCount: 100,
       totalIsOpen: false,
@@ -592,13 +594,59 @@ describe('communityPaginationMeta & computeMarketPagination', () => {
       needsFullBuffer: false,
       loadingMore: false,
       moreError: null,
-      pageSize: 24,
+      batchSize: 24,
       localCount: 10,
       loadedCommunityCount: 20,
     })
-    expect(page2.needsMore).toBe(true)
-    expect(page2.neededCommunity).toBe(38)
-    expect(page2.pageLoading).toBe(true)
+    expect(batch2.needsMoreServer).toBe(true)
+    expect(batch2.neededCommunity).toBe(38)
+    expect(batch2.loadingNext).toBe(true)
+    expect(batch2.skeletonCount).toBe(3)
+    expect(batch2.shown).toHaveLength(30)
+  })
+
+  it('waits for server pages before revealing lower-ranked local items on Most installed (#12928)', () => {
+    // 25 entries with metric >= 5 (lowest loaded server count), followed by lower-ranked catalog items.
+    const ranked = [
+      ...Array.from({ length: 25 }, (_, i) => ({ id: `top-${i}`, metric: 50 - i })),
+      { id: 'local-low-1', metric: 2 },
+      { id: 'local-low-2', metric: 0 },
+    ]
+    const readyCount = countRankedReadyEntries(ranked, 5, true)
+    expect(readyCount).toBe(25)
+
+    const batch1 = computeMarketInfiniteSlice({
+      visibleCount: 24,
+      entries: ranked,
+      totalCount: 80,
+      totalIsOpen: false,
+      hasMorePages: true,
+      readyCount,
+      loadingMore: false,
+      moreError: null,
+      batchSize: 24,
+      localCount: 20,
+      loadedCommunityCount: 20,
+    })
+    expect(batch1.needsMoreServer).toBe(false)
+    expect(batch1.shown).toHaveLength(24)
+
+    const batch2 = computeMarketInfiniteSlice({
+      visibleCount: 48,
+      entries: ranked,
+      totalCount: 80,
+      totalIsOpen: false,
+      hasMorePages: true,
+      readyCount,
+      loadingMore: false,
+      moreError: null,
+      batchSize: 24,
+      localCount: 20,
+      loadedCommunityCount: 20,
+    })
+    expect(batch2.needsMoreServer).toBe(true)
+    expect(batch2.shown).toHaveLength(25)
+    expect(batch2.shown.map((item) => item.id)).not.toContain('local-low-1')
   })
 })
 
@@ -630,7 +678,7 @@ describe('recently updated sort & server pagination (#10155)', () => {
       skills: 'az',
       mcp: 'popular',
       workflow: 'popular',
-      cards: 'popular',
+      templates: 'popular',
       themes: 'recent',
     })
   })
@@ -679,9 +727,9 @@ describe('recently updated sort & server pagination (#10155)', () => {
     const readyCount = countRecentReadyEntries(sorted, 76, true)
     expect(readyCount).toBe(25)
 
-    // Page 1 (0..24) is ready immediately without triggering a second server page.
-    const page1 = computeMarketPagination({
-      rawPage: 1,
+    // Batch 1 (0..24) is ready immediately without triggering a second server page.
+    const batch1 = computeMarketInfiniteSlice({
+      visibleCount: 24,
       entries: sorted,
       totalCount: 250,
       totalIsOpen: false,
@@ -689,17 +737,17 @@ describe('recently updated sort & server pagination (#10155)', () => {
       readyCount,
       loadingMore: false,
       moreError: null,
-      pageSize: 24,
+      batchSize: 24,
       localCount: 200,
       loadedCommunityCount: 25,
     })
-    expect(page1.needsMore).toBe(false)
-    expect(page1.pageLoading).toBe(false)
-    expect(page1.shown).toHaveLength(24)
+    expect(batch1.needsMoreServer).toBe(false)
+    expect(batch1.loadingNext).toBe(false)
+    expect(batch1.shown).toHaveLength(24)
 
-    // Page 2 (24..48) must fetch server page 2 rather than leaking untimed catalog items at index 25..47.
-    const page2 = computeMarketPagination({
-      rawPage: 2,
+    // Batch 2 (0..48) must fetch server page 2 rather than leaking untimed catalog items at index 25..47.
+    const batch2 = computeMarketInfiniteSlice({
+      visibleCount: 48,
       entries: sorted,
       totalCount: 250,
       totalIsOpen: false,
@@ -707,19 +755,19 @@ describe('recently updated sort & server pagination (#10155)', () => {
       readyCount,
       loadingMore: false,
       moreError: null,
-      pageSize: 24,
+      batchSize: 24,
       localCount: 200,
       loadedCommunityCount: 25,
     })
-    expect(page2.needsMore).toBe(true)
-    expect(page2.neededCommunity).toBe(48)
-    expect(page2.pageLoading).toBe(true)
-    expect(page2.shown).toEqual([timedServer[24]])
-    expect(page2.pendingSlots).toBe(23)
+    expect(batch2.needsMoreServer).toBe(true)
+    expect(batch2.neededCommunity).toBe(48)
+    expect(batch2.loadingNext).toBe(true)
+    expect(batch2.shown).toHaveLength(25)
+    expect(batch2.skeletonCount).toBe(3)
 
-    // Mid-pagination error still surfaces buffered entries alongside Retry so the page isn't blank.
-    const page2Error = computeMarketPagination({
-      rawPage: 2,
+    // Mid-load error still surfaces buffered entries alongside Retry so the list isn't blank.
+    const batch2Error = computeMarketInfiniteSlice({
+      visibleCount: 48,
       entries: sorted,
       totalCount: 250,
       totalIsOpen: false,
@@ -727,12 +775,12 @@ describe('recently updated sort & server pagination (#10155)', () => {
       readyCount,
       loadingMore: false,
       moreError: 'network down',
-      pageSize: 24,
+      batchSize: 24,
       localCount: 200,
       loadedCommunityCount: 25,
     })
-    expect(page2Error.pageLoading).toBe(false)
-    expect(page2Error.shown).toHaveLength(24)
+    expect(batch2Error.loadingNext).toBe(false)
+    expect(batch2Error.shown).toHaveLength(48)
 
     // Once server pages finish (or in Local mode where hasMorePages is false), untimed tail becomes ready.
     expect(countRecentReadyEntries(sorted, 76, false)).toBe(sorted.length)
@@ -746,7 +794,9 @@ describe('category-scoped search transitions (#9810)', () => {
     expect(tabToSearchKind('plugins')).toBe('plugins')
     expect(tabToSearchKind('mcp')).toBe('mcp')
     expect(tabToSearchKind('workflow')).toBe('workflow')
+    expect(tabToSearchKind('templates')).toBe('templates')
     expect(tabToSearchKind('themes')).toBe('themes')
+    expect(tabToSearchKind('cards')).toBe('themes')
     expect(tabToSearchKind('all')).toBe('all')
     expect(tabToSearchKind('installed')).toBe('all')
     expect(tabToSearchKind('published')).toBe('all')
@@ -833,6 +883,8 @@ describe('header Add button & SmartAdd pre-selection (#9814)', () => {
       'skills',
       'mcp',
       'workflow',
+      'bot-template',
+      'role',
       'cards',
       'themes',
       'avatars',

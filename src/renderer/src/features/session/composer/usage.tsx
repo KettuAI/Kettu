@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Database01Icon, Timer02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { lazySoon } from '@renderer/components/lazy-part'
+import { lazyPart, lazySoon } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { Trans } from '@renderer/components/trans'
 import type { AgentAccount, PlanLimit } from '@shared/agent-host'
@@ -62,7 +62,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 const ContextPopoverBody = lazySoon(() =>
   import('./usage-popover').then((module) => ({ default: module.ContextPopoverBody })),
 )
-const McpToolChangesDialog = lazySoon(() =>
+const McpToolChangesDialog = lazyPart(() =>
   import('@renderer/features/marketplace/mcp-tool-changes').then((module) => ({
     default: module.McpToolChangesDialog,
   })),
