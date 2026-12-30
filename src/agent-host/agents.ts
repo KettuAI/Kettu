@@ -260,6 +260,7 @@ import { CliVersions, type CliProbeOptions, type CliVersion } from './installed-
 import { installManifestBinary, manifestUpdateCommand } from './manifest-binary-update'
 import {
   cancelOpenCodeAccounts,
+  mergeOpenCodeProvider,
   openCodeAccountsBlocked,
   openCodeAccountSignal,
   openCodeClientFor,
@@ -373,7 +374,6 @@ import {
   accountSnapshot,
   accountIdentityChanged,
   accountModelsMayHaveChanged,
-  sameOpenCodeAccounts,
 } from './agent-manager/accounts'
 import {
   IDLE_ANTIGRAVITY_STALE_MS,
@@ -7519,61 +7519,7 @@ export class AgentManager {
       client = this.openCodeClient(slot)
       const current = await client.providers()
       if (client.cancelled) return
-      const providers = current.map((provider) => {
-        const previous = slot.providers.find((p) => p.id === provider.id)
-        const sameAccounts = previous
-          ? sameOpenCodeAccounts(previous.accounts, provider.accounts)
-          : false
-        // 当新快照未查凭证表而省略 `active` 时，只要凭证列表一致就延续上次已知的 `active`，避免在 true/undefined 间反复抖动。
-        const accounts =
-          sameAccounts && previous
-            ? provider.accounts.map((account, index) =>
-                account.active === undefined && previous.accounts[index]?.active !== undefined
-                  ? { ...account, active: previous.accounts[index]!.active }
-                  : account,
-              )
-            : provider.accounts
-        if (provider.usage?.state === 'error' && previous?.usage && sameAccounts) {
-          return {
-            ...provider,
-            accounts,
-            // The numbers stay with what they are of and when they were read.
-            usage: { ...previous.usage, state: 'error' as const, error: provider.usage.error },
-          }
-        }
-        // On cold start, `slot.providers` is empty while persisted limits are already restored in
-        // `slot.limits`; preserve matching historical limits on a transient usage read error.
-        if (
-          provider.usage?.state === 'error' &&
-          !previous &&
-          coldStart &&
-          accounts.some((account) => !account.needsAuth)
-        ) {
-          const prefix = `${provider.id}:`
-          const labelPrefix = `${provider.name} · `
-          const restoredLimits = [...slot.limits.values()]
-            .filter((limit) => limit.window.startsWith(prefix))
-            .map((limit) => ({
-              ...limit,
-              window: limit.window.slice(prefix.length),
-              label: limit.label.startsWith(labelPrefix)
-                ? limit.label.slice(labelPrefix.length)
-                : limit.label,
-            }))
-          if (restoredLimits.length > 0) {
-            return {
-              ...provider,
-              accounts,
-              usage: {
-                ...provider.usage,
-                limits: restoredLimits,
-                observedAt: Math.max(...restoredLimits.map((limit) => limit.observedAt)),
-              },
-            }
-          }
-        }
-        return accounts === provider.accounts ? provider : { ...provider, accounts }
-      })
+      const providers = current.map((provider) => mergeOpenCodeProvider(slot, provider, coldStart))
       const officialDisabled = this.isOfficialDisabled(slot.id)
       slot.providers = providers.map((provider) => ({
         ...provider,

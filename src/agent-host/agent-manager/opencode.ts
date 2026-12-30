@@ -1,5 +1,6 @@
 import { open } from 'node:fs/promises'
 import path from 'node:path'
+import type { AgentProvider } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import type { SpawnedAgent } from '../agent-process'
 import { binaryProgramOf } from '../catalog'
@@ -11,6 +12,7 @@ import { HELD_ENV, OpenCodeFolders } from '../opencode/folders'
 import { startAccountServer } from '../opencode/server'
 import { sleepWithAbort } from '../spawn-retry'
 import { unwrapDelegatedCommand } from '../windows-nvm-proxy'
+import { sameOpenCodeAccounts } from './accounts'
 import { settleRefreshes } from './prepare-remove'
 import { isNodeBinary } from './program'
 import type { Slot } from './slot'
@@ -102,6 +104,65 @@ export async function stopOpenCodeAccounts(
   if (owner?.def.id !== 'opencode') return
   const children = [...servers].filter(([, slot]) => slots.includes(slot))
   await Promise.all(children.map(([child, slot]) => stop(slot, child)))
+}
+
+/** Carry forward only the account state and usage that still belong to this provider. */
+export function mergeOpenCodeProvider(
+  slot: Slot,
+  provider: AgentProvider,
+  coldStart: boolean,
+): AgentProvider {
+  const previous = slot.providers.find((p) => p.id === provider.id)
+  const sameAccounts = previous ? sameOpenCodeAccounts(previous.accounts, provider.accounts) : false
+  // Keep the last known active flag when the credential lookup skipped an unchanged account.
+  const accounts =
+    sameAccounts && previous
+      ? provider.accounts.map((account, index) =>
+          account.active === undefined && previous.accounts[index]?.active !== undefined
+            ? { ...account, active: previous.accounts[index]!.active }
+            : account,
+        )
+      : provider.accounts
+  if (provider.usage?.state === 'error' && previous?.usage && sameAccounts) {
+    return {
+      ...provider,
+      accounts,
+      // The numbers stay with what they are of and when they were read.
+      usage: { ...previous.usage, state: 'error' as const, error: provider.usage.error },
+    }
+  }
+  // On cold start, `slot.providers` is empty while persisted limits are already restored in
+  // `slot.limits`; preserve matching historical limits on a transient usage read error.
+  if (
+    provider.usage?.state === 'error' &&
+    !previous &&
+    coldStart &&
+    accounts.some((account) => !account.needsAuth)
+  ) {
+    const prefix = `${provider.id}:`
+    const labelPrefix = `${provider.name} · `
+    const restoredLimits = [...slot.limits.values()]
+      .filter((limit) => limit.window.startsWith(prefix))
+      .map((limit) => ({
+        ...limit,
+        window: limit.window.slice(prefix.length),
+        label: limit.label.startsWith(labelPrefix)
+          ? limit.label.slice(labelPrefix.length)
+          : limit.label,
+      }))
+    if (restoredLimits.length > 0) {
+      return {
+        ...provider,
+        accounts,
+        usage: {
+          ...provider.usage,
+          limits: restoredLimits,
+          observedAt: Math.max(...restoredLimits.map((limit) => limit.observedAt)),
+        },
+      }
+    }
+  }
+  return accounts === provider.accounts ? provider : { ...provider, accounts }
 }
 
 /** Keep account work off the server that loads a trusted folder's own plugins. */
