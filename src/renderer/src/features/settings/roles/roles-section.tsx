@@ -49,8 +49,12 @@ import { ControlError, MiddlePath, Pill, SetButton } from '../controls'
 import type { GroupDef, RowDef, SectionDef } from '../model'
 import { modelName } from '../model-picker-options'
 import { PlaceAction } from '../places'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { EmptyRow, ItemLine, Notice, PageHeader, PendingCard, RowLine, Thing } from '../rows'
-import { RoleEditorPage } from './role-editor'
+
+const RoleEditorPage = lazyPart(() =>
+  import('./role-editor').then((m) => ({ default: m.RoleEditorPage })),
+)
 import {
   ROLE_EDITOR_ITEM_NEW,
   ROLE_STARTER_TEMPLATES,

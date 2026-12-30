@@ -2,8 +2,12 @@
 
 import { Archive03Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { ArchivedSection } from './archived-section'
+import { lazyPart } from '@renderer/components/lazy-part'
 import type { SectionDef } from './model'
+
+const ArchivedSection = lazyPart(() =>
+  import('./archived-section').then((m) => ({ default: m.ArchivedSection })),
+)
 
 export function useArchivedSection(): SectionDef {
   const { t } = useTranslation('settings')
