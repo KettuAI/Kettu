@@ -23,6 +23,7 @@ import {
   type ExtensionAsk,
   type ExtensionToolsDeps,
 } from './extension-tools'
+import { CardStaleError } from '../reply-cards/store'
 import type { AgentCall } from '../workflow/agent-approval'
 
 const CALLER = { sessionId: 'sess-1', project: '/repo' }
@@ -443,12 +444,35 @@ function createHarness(
       cards = [...cards.filter((c) => c.ref !== installed.ref), installed]
       return { ...installed }
     },
-    removeCard: async (ref) => {
+    removeCard: async (ref, expected) => {
+      if (expected) {
+        const current = cards.find((c) => c.ref === ref)
+        if (!current) throw new CardStaleError('The installed card is no longer present.')
+        if (
+          current.installedAt !== expected.installedAt ||
+          (expected.enabled !== undefined && current.enabled !== expected.enabled)
+        ) {
+          throw new CardStaleError(
+            `${current.name} was changed since it was installed, so nothing was undone.`,
+          )
+        }
+      }
       cards = cards.filter((c) => c.ref !== ref)
     },
-    setCardEnabled: async (ref, enabled) => {
+    setCardEnabled: async (ref, enabled, expected) => {
       const target = cards.find((c) => c.ref === ref)
-      if (!target) throw new Error('Card not found')
+      if (!target) {
+        throw expected
+          ? new CardStaleError('A card this change switched is no longer installed.')
+          : new Error('Card not found')
+      }
+      if (
+        expected &&
+        (target.installedAt !== expected.installedAt ||
+          (expected.enabled !== undefined && target.enabled !== expected.enabled))
+      ) {
+        throw new CardStaleError(`${target.name} was changed again since, so nothing was undone.`)
+      }
       target.enabled = enabled
     },
     agents: () =>
@@ -2260,5 +2284,111 @@ describe('ExtensionTools: reply cards', () => {
     expect(h.recorded[0]!.restore).toEqual([
       { kind: 'plugin_enabled', pluginId: p1.id, from: true, to: false },
     ])
+  })
+
+  it('guards forward card switches, batch rollbacks, and batch Undo against concurrent card changes', async () => {
+    // 1. Forward switch passes expected installedAt/enabled and rejects a concurrent replacement.
+    const hForward = createHarness({
+      directAccess: true,
+      cards: [makeInstalledCard({ enabled: true, installedAt: 1_000 })],
+    })
+    const depsF = (hForward.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    const realSetCardF = depsF.setCardEnabled
+    depsF.setCardEnabled = async (ref, enabled, expected) => {
+      // Simulate replacement installing at the same ref right before the queued toggle runs.
+      hForward.getCards()[0]!.installedAt = 2_000
+      return realSetCardF(ref, enabled, expected)
+    }
+    const forwardRes = await hForward.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: 'kettu-labs/heatmap', enabled: false }],
+    })
+    expect(forwardRes.isError).toBe(true)
+    expect(hForward.getCards()[0]!.enabled).toBe(true)
+
+    // 2. Batch rollback closure guards against a replacement card when a later step fails.
+    const pFail = makeInstalledPlugin({ id: 'p222222222222', enabled: true })
+    const hRollback = createHarness({
+      directAccess: true,
+      plugins: [pFail],
+      cards: [makeInstalledCard({ enabled: true, installedAt: 1_000 })],
+    })
+    const depsR = (hRollback.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    depsR.setPluginEnabled = async () => {
+      // Replace the card with a new disabled installation before failing the plugin step.
+      hRollback.getCards()[0]!.installedAt = 3_000
+      hRollback.getCards()[0]!.enabled = false
+      throw new Error('plugin toggle failed')
+    }
+    const rollbackRes = await hRollback.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [
+        { kind: 'card', id: 'kettu-labs/heatmap', enabled: false },
+        { kind: 'plugin', id: pFail.id, enabled: false },
+      ],
+    })
+    expect(rollbackRes.isError).toBe(true)
+    expect(hRollback.getCards()[0]!.installedAt).toBe(3_000)
+    expect(hRollback.getCards()[0]!.enabled).toBe(false)
+
+    // 3. Batch Undo runs card restores atomically before plugins, and rolls back earlier cards if a later card is stale.
+    const pA = makeInstalledPlugin({ id: 'p333333333333', enabled: false })
+    const pB = makeInstalledPlugin({ id: 'p444444444444', enabled: false })
+    const c1 = makeInstalledCard({
+      ref: 'kettu-labs/card-a',
+      id: 'card-a',
+      name: 'Card A',
+      enabled: false,
+      installedAt: 1_000,
+    })
+    const c2 = makeInstalledCard({
+      ref: 'kettu-labs/card-b',
+      id: 'card-b',
+      name: 'Card B',
+      enabled: false,
+      installedAt: 1_000,
+    })
+    const hUndo = createHarness({
+      directAccess: true,
+      plugins: [pA, pB],
+      cards: [c1, c2],
+    })
+    const depsU = (hUndo.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    const realSetCardU = depsU.setCardEnabled
+    let flipSecond = true
+    depsU.setCardEnabled = async (ref, enabled, expected) => {
+      const result = await realSetCardU(ref, enabled, expected)
+      if (flipSecond && ref === 'kettu-labs/card-a') {
+        flipSecond = false
+        // User modifies card-b while card-a is being restored.
+        hUndo.getCards().find((c) => c.ref === 'kettu-labs/card-b')!.enabled = true
+      }
+      return result
+    }
+    const batchRestore: ExtensionRestore[] = [
+      { kind: 'plugin_enabled', pluginId: pA.id, from: true, to: false },
+      { kind: 'card_enabled', ref: 'kettu-labs/card-a', from: true, to: false, installedAt: 1_000 },
+      { kind: 'card_enabled', ref: 'kettu-labs/card-b', from: true, to: false, installedAt: 1_000 },
+      { kind: 'plugin_enabled', pluginId: pB.id, from: true, to: false },
+    ]
+    await expect(hUndo.tools.undo(batchRestore)).rejects.toBeInstanceOf(ExtensionStaleUndo)
+    // Nothing was partially left restored: card-a was rolled back and neither plugin was touched.
+    expect(hUndo.getCards().find((c) => c.ref === 'kettu-labs/card-a')!.enabled).toBe(false)
+    expect(hUndo.getPlugins().find((p) => p.id === pA.id)!.enabled).toBe(false)
+    expect(hUndo.getPlugins().find((p) => p.id === pB.id)!.enabled).toBe(false)
+
+    // If rolling back card-a also fails (card-a replaced too), throw a regular Error so host keeps receipt retryable.
+    hUndo.getCards().find((c) => c.ref === 'kettu-labs/card-b')!.enabled = false
+    let sabotageBoth = true
+    depsU.setCardEnabled = async (ref, enabled, expected) => {
+      const result = await realSetCardU(ref, enabled, expected)
+      if (sabotageBoth && ref === 'kettu-labs/card-a') {
+        sabotageBoth = false
+        hUndo.getCards().find((c) => c.ref === 'kettu-labs/card-a')!.installedAt = 9_999
+        hUndo.getCards().find((c) => c.ref === 'kettu-labs/card-b')!.enabled = true
+      }
+      return result
+    }
+    const err = await hUndo.tools.undo(batchRestore).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect(err).not.toBeInstanceOf(ExtensionStaleUndo)
   })
 })

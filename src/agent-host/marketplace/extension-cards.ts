@@ -19,7 +19,7 @@ import type {
   ExtensionRestore,
   ExtensionSwitchItem,
 } from '@shared/thread'
-import type { ExpectedCardState } from '../reply-cards/store'
+import { CardStaleError, type ExpectedCardState } from '../reply-cards/store'
 import { DEFAULT_GITHUB_REF, githubSource, type GithubSource } from './tarball'
 
 function sameGithubSource(a: GithubSource, b: GithubSource): boolean {
@@ -362,5 +362,60 @@ export function verifyCardUndo(
   if (!card) throw stale('A card this change switched is no longer installed.')
   if (card.enabled !== item.to || card.installedAt !== item.installedAt) {
     throw stale(`${card.name} was changed again since, so nothing was undone.`)
+  }
+}
+
+/**
+ * Applies card Undo entries before any non-card restores run.
+ * If a card became stale mid-batch, rolls back any card toggles already applied in this call:
+ * - when rollback succeeds completely, nothing changed and `stale` is thrown cleanly;
+ * - when rollback also fails, throws a plain Error so the receipt is not permanently retired.
+ */
+export async function applyCardUndos(
+  restore: readonly ExtensionRestore[],
+  deps: Pick<CardExtensionDeps, 'removeCard' | 'setCardEnabled'>,
+  stale: (message: string) => Error,
+): Promise<void> {
+  const applied: Extract<ExtensionRestore, { kind: 'card_enabled' }>[] = []
+  for (const item of restore) {
+    if (item.kind !== 'uninstall_card' && item.kind !== 'card_enabled') continue
+    try {
+      if (item.kind === 'uninstall_card') {
+        await deps.removeCard(item.ref, {
+          installedAt: item.installedAt,
+          enabled: true,
+        })
+      } else {
+        await deps.setCardEnabled(item.ref, item.from, {
+          installedAt: item.installedAt,
+          enabled: item.to,
+        })
+        applied.push(item)
+      }
+    } catch (error) {
+      const rollbackFailed: string[] = []
+      for (let i = applied.length - 1; i >= 0; i--) {
+        const prev = applied[i]!
+        try {
+          await deps.setCardEnabled(prev.ref, prev.to, {
+            installedAt: prev.installedAt,
+            enabled: prev.from,
+          })
+        } catch (rollbackError) {
+          const detail =
+            rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+          rollbackFailed.push(`${prev.ref} (${detail})`)
+        }
+      }
+      if (rollbackFailed.length === 0) {
+        if (error instanceof CardStaleError) throw stale(error.message)
+        throw error
+      }
+      const cause = error instanceof Error ? error.message : String(error)
+      throw new Error(
+        `${cause} Partially restored earlier cards and rollback failed for: ${rollbackFailed.join('; ')}.`,
+        { cause: error },
+      )
+    }
   }
 }

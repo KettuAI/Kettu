@@ -171,6 +171,23 @@ describe('ReplyCardStore', () => {
     await rm(badPath)
     await mkdir(badPath, { recursive: true })
     expect(await broken.list()).toEqual([])
+
+    // Failed post-write reload also clears the cached promise so later reads recover.
+    const reloadDir = path.join(data, 'reload-retry')
+    const reloadStore = new ReplyCardStore(reloadDir)
+    const realLoad = (reloadStore as unknown as { load: () => Promise<void> }).load.bind(
+      reloadStore,
+    )
+    let loadCalls = 0
+    ;(reloadStore as unknown as { load: () => Promise<void> }).load = async () => {
+      loadCalls += 1
+      if (loadCalls === 2) throw new Error('transient reload error')
+      return realLoad()
+    }
+    await expect(
+      reloadStore.install(entries(files('reloaded')), listing('reloaded')),
+    ).rejects.toThrow('transient reload error')
+    expect((await reloadStore.list()).map((card) => card.ref)).toEqual(['someone/reloaded'])
   })
 
   it('tells agents of the cards that are on, the ones drawn last when there are many', async () => {

@@ -203,12 +203,18 @@ export class ReplyCardStore {
     return path.join(this.root, ref.replace('/', '@'))
   }
 
-  /** The installed cards, read from disk once and again after each change. */
-  async list(): Promise<InstalledCard[]> {
-    const loading = (this.loading ??= this.load().catch((error: unknown) => {
+  private trackLoad(run: () => Promise<void>): Promise<void> {
+    const loading = run().catch((error: unknown) => {
       if (this.loading === loading) this.loading = null
       throw error
-    }))
+    })
+    this.loading = loading
+    return loading
+  }
+
+  /** The installed cards, read from disk once and again after each change. */
+  async list(): Promise<InstalledCard[]> {
+    const loading = this.loading ?? this.trackLoad(() => this.load())
     await loading
     return this.cards
   }
@@ -267,8 +273,7 @@ export class ReplyCardStore {
 
   private async reload(): Promise<void> {
     // What is still being written is what the next reading must find.
-    this.loading = this.writing.then(() => this.load())
-    await this.loading
+    await this.trackLoad(() => this.writing.then(() => this.load()))
     this.onChange()
   }
 

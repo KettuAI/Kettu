@@ -10,7 +10,6 @@ import type { HostThemeSummary } from '@shared/host-control'
 import type { CommunityDirectory, CommunityItem, CommunityListing } from '@shared/market-community'
 import { kettuId, listingIdOf } from '@shared/market-community'
 import type { InstalledCard } from '@shared/market-cards'
-import { CardStaleError } from '../reply-cards/store'
 import { LISTING_ID, type ListingVisibility, type PublishableKind } from '@shared/market-publish'
 import {
   catalogSkillId,
@@ -50,6 +49,7 @@ import type { AgentApproval, AgentCall } from '../workflow/agent-approval'
 import { botToolOf } from '@shared/bot-tools'
 import { givenText, type BotAdds, type BotAddTarget } from './bot-adds'
 import {
+  applyCardUndos,
   formatInstalledCards,
   planCardInstall,
   resolveCardSwitch,
@@ -564,7 +564,10 @@ export class ExtensionTools {
       }
     }
 
-    // Phase 2: apply all restore operations cleanly.
+    // Phase 2: apply card restores first (guarded & rolled back atomically on concurrent stale),
+    // then apply remaining restore operations cleanly.
+    await applyCardUndos(restore, this.deps, (message) => new ExtensionStaleUndo(message))
+
     const skillRestores: Extract<ExtensionRestore, { kind: 'skill_enabled' | 'skill_agents' }>[] =
       []
     const builtinRestores: Extract<ExtensionRestore, { kind: 'builtin_skill_enabled' }>[] = []
@@ -585,15 +588,7 @@ export class ExtensionTools {
           await this.deps.removeTheme(item.themeId)
           break
         case 'uninstall_card':
-          try {
-            await this.deps.removeCard(item.ref, {
-              installedAt: item.installedAt,
-              enabled: true,
-            })
-          } catch (error) {
-            if (error instanceof CardStaleError) throw new ExtensionStaleUndo(error.message)
-            throw error
-          }
+        case 'card_enabled':
           break
         case 'plugin_enabled':
           await this.deps.setPluginEnabled(item.pluginId, item.from)
@@ -610,17 +605,6 @@ export class ExtensionTools {
           break
         case 'theme_active':
           await this.deps.setActiveTheme(item.from)
-          break
-        case 'card_enabled':
-          try {
-            await this.deps.setCardEnabled(item.ref, item.from, {
-              installedAt: item.installedAt,
-              enabled: item.to,
-            })
-          } catch (error) {
-            if (error instanceof CardStaleError) throw new ExtensionStaleUndo(error.message)
-            throw error
-          }
           break
       }
     }
@@ -2241,7 +2225,10 @@ export class ExtensionTools {
                 }
                 const prev = live.enabled
                 if (prev === op.to) break
-                await this.deps.setCardEnabled(live.ref, op.to)
+                await this.deps.setCardEnabled(live.ref, op.to, {
+                  installedAt: live.installedAt,
+                  enabled: prev,
+                })
                 const entry: ExtensionRestore = {
                   kind: 'card_enabled',
                   ref: live.ref,
@@ -2262,7 +2249,10 @@ export class ExtensionTools {
                   restores: [entry],
                   summary: `${op.to ? 'enabled' : 'disabled'} card "${live.name}"`,
                   undo: async () => {
-                    await this.deps.setCardEnabled(live.ref, prev)
+                    await this.deps.setCardEnabled(live.ref, prev, {
+                      installedAt: live.installedAt,
+                      enabled: op.to,
+                    })
                   },
                 })
                 break
