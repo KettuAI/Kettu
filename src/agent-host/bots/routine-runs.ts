@@ -60,7 +60,6 @@ export interface BotRoutineRunsHost {
   persistRequests(): Promise<void>
   scheduleDrainForBots(botIds: Iterable<string>): void
   syncMainDispatchCard(bot: Bot, request: BotRequest): void
-  readonly readingWorkReply: ReadonlySet<string>
   scheduleMainReport(bot: Bot, request: BotRequest): void
   hasOpenOutgoingHandoff(request: BotRequest): boolean
 }
@@ -592,7 +591,6 @@ export class BotRoutineRuns {
     let preserveFailed = false
     if (req) {
       const prevStatus = req.status
-      const readingReply = prevStatus === 'delivered' && this.host.readingWorkReply.has(req.id)
       preserveFailed =
         run.status === 'succeeded' &&
         (req.status === 'failed' || req.status === 'expired' || req.status === 'approval_timeout')
@@ -624,13 +622,17 @@ export class BotRoutineRuns {
         await this.host.setBotUnread(latestBot.id, true, { emit: false })
       }
       await this.host.emitBotChanged(this.host.bots.get(bot.id) ?? bot)
-      // Cancellation sends no report. A reply still being read is dropped on the status change.
-      if (
-        run.status === 'timed_out' &&
-        !routine.deliverTo &&
-        (readingReply || prevStatus === 'cancelled' || !BOT_TERMINAL_STATUSES.has(prevStatus))
-      ) {
-        this.host.scheduleMainReport(bot, req)
+      if (run.status === 'timed_out') {
+        const currentBot = this.host.bots.get(botId)
+        if (
+          currentBot &&
+          this.host.requests.get(req.id) === req &&
+          req.status === 'failed' &&
+          req.archivedAt === null &&
+          !req.supersededBy
+        ) {
+          this.host.scheduleMainReport(currentBot, req)
+        }
       }
       if (holdsBotSlot({ status: prevStatus }) && !holdsBotSlot(req)) {
         const drainIds = new Set([bot.id])
@@ -641,7 +643,7 @@ export class BotRoutineRuns {
       }
     }
 
-    // A Routine with a chat of its own says it there and nowhere else.
+    // A dedicated destination replaces the external owner alert, not the Bot's main-chat report.
     if (
       !routine.deliverTo &&
       (run.status === 'failed' || run.status === 'timed_out' || preserveFailed)

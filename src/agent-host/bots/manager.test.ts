@@ -13,6 +13,7 @@ import {
   botChatOfSession,
   botChats,
   botRequestChatSession,
+  type Bot,
   type BotRemoteAnswer,
   type BotRequest,
 } from '@shared/bots'
@@ -3087,39 +3088,140 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
     await new Promise((resolve) => setTimeout(resolve, ms))
   }
 
-  it.each([
-    ['always', 'timed_out', 1, 'cancelled'],
-    ['on_error', 'timed_out', 1, 'cancelled'],
-    ['on_error', 'timed_out', 1, 'end_turn'],
-    ['never', 'timed_out', 0, 'cancelled'],
-    ['always', 'cancelled', 0, 'cancelled'],
-    ['always', 'succeeded', 1, 'end_turn'],
-  ] as const)('%s: %s sends %i reports after %s', async (policy, status, count, lastTurnReason) => {
-    const manager = h.makeManager()
-    const bot = await manager.create({ name: 'Timer', handle: 'timer', agentId: 'claude-code' })
-    const main = await manager.ensureMainSession(bot.id)
-    const routine = makeRoutineStub('r-000000000050', 'Daily', policy)
-    const sessionId = 'daily-session'
-    const run = { ...makeRunStub('run-daily', routine.id), sessionId }
-    await manager.recordRoutineRun({
-      botId: bot.id,
-      routine,
-      run,
-      sessionId,
-      projectPath: routine.projectPath!,
-      agentId: routine.agentId,
-      scope: routine.scope,
+  describe('Routine timeout reports (#14229)', () => {
+    async function start(policy: RoutineReportPolicy) {
+      const manager = h.makeManager({ reportDebounceMs: 60_000 })
+      const bot = await manager.create({ name: 'Timer', handle: 'timer', agentId: 'claude-code' })
+      const main = await manager.ensureMainSession(bot.id)
+      const routine = makeRoutineStub('r-000000000050', 'Daily', policy)
+      const sessionId = 'daily-session'
+      const run = { ...makeRunStub('run-daily', routine.id), sessionId }
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine,
+        run,
+        sessionId,
+        projectPath: routine.projectPath!,
+        agentId: routine.agentId,
+        scope: routine.scope,
+      })
+      const inside = manager as unknown as {
+        bots: Map<string, Bot>
+        requests: Map<string, BotRequest>
+        flushMainReports(botId: string): Promise<void>
+        persistRequests(): Promise<void>
+        pendingReports: Map<string, BotRequest[]>
+      }
+      const turn = (lastTurnReason: 'end_turn' | 'cancelled') =>
+        manager.onLocalSessionUpdate({
+          sessionId,
+          origin: 'routine',
+          status: 'ready',
+          permissionCount: 0,
+          lastTurnEndedAt: Date.now(),
+          lastTurnReason,
+        })
+      const finish = (status: RoutineRun['status'] = 'timed_out') =>
+        manager.notifyRoutineRunEnded(bot.id, routine, { ...run, status, endedAt: Date.now() })
+      const flush = () => inside.flushMainReports(bot.id)
+      return { inside, bot, main, routine, turn, finish, flush }
+    }
+
+    it.each([
+      ['always', 'timed_out', 1],
+      ['on_error', 'timed_out', 1],
+      ['never', 'timed_out', 0],
+      ['always', 'cancelled', 0],
+    ] as const)('%s: %s after cancellation sends %i reports', async (policy, status, count) => {
+      const { main, turn, finish, flush } = await start(policy)
+      await turn('cancelled')
+      await finish(status)
+      await flush()
+      expect(h.sentMessages.map((m) => m.sessionId)).toEqual(count ? [main] : [])
+      if (count) expect(h.sentMessages[0]!.text).toContain('timed_out')
     })
-    const turn = { sessionId, origin: 'routine', lastTurnEndedAt: Date.now(), lastTurnReason }
-    const update = manager.onLocalSessionUpdate({ ...turn, status: 'ready', permissionCount: 0 })
-    if (lastTurnReason === 'cancelled') await update
-    if (status === 'succeeded') await vi.waitFor(() => expect(h.sentMessages).toHaveLength(1))
-    await manager.notifyRoutineRunEnded(bot.id, routine, { ...run, status, endedAt: Date.now() })
-    await update
-    if (count) await vi.waitFor(() => expect(h.sentMessages).toHaveLength(1))
-    await waitForDebounce()
-    expect(h.sentMessages.map((m) => m.sessionId)).toEqual(count ? [main] : [])
-    if (count && status === 'timed_out') expect(h.sentMessages[0]!.text).toContain('timed_out')
+
+    it.each(['always', 'on_error'] as const)('%s: timeout before end_turn', async (policy) => {
+      const { main, turn, finish, flush } = await start(policy)
+      await finish()
+      await flush()
+      await turn('end_turn')
+      await flush()
+      expect(h.sentMessages).toMatchObject([
+        { sessionId: main, text: expect.stringContaining('timed_out') },
+      ])
+    })
+
+    it.each(['always', 'on_error'] as const)('%s: timeout during reply read', async (policy) => {
+      const { main, turn, finish, flush } = await start(policy)
+      const reading = Promise.withResolvers<void>()
+      const reply = Promise.withResolvers<string>()
+      vi.mocked(h.bridge.readLatestReply).mockImplementationOnce(() => {
+        reading.resolve()
+        return reply.promise
+      })
+      const update = turn('end_turn')
+      await reading.promise
+      await finish()
+      await flush()
+      reply.resolve('Done')
+      await update
+      await flush()
+      expect(h.sentMessages).toMatchObject([
+        { sessionId: main, text: expect.stringContaining('timed_out') },
+      ])
+    })
+
+    it.each([
+      ['always', 'timed_out'],
+      ['on_error', 'timed_out'],
+      ['always', 'succeeded'],
+    ] as const)('%s: %s after end_turn has finished', async (policy, status) => {
+      const { main, turn, finish, flush } = await start(policy)
+      await turn('end_turn')
+      await flush()
+      expect(h.sentMessages).toHaveLength(policy === 'always' ? 1 : 0)
+      await finish(status)
+      await flush()
+      expect(h.sentMessages.map((m) => m.sessionId)).toEqual([main])
+      if (policy === 'on_error') expect(h.sentMessages[0]!.text).toContain('timed_out')
+    })
+
+    it('reports to main chat independently of the external destination', async () => {
+      const { bot, routine, main, finish, flush } = await start('on_error')
+      routine.deliverTo = {
+        botId: bot.id,
+        channelKey: TG_KEY,
+        chatId: 'group',
+        direct: false,
+        channelTitle: 'Telegram',
+        chatTitle: 'Daily',
+      }
+      await finish()
+      await flush()
+      expect(h.sentMessages.map((m) => m.sessionId)).toEqual([main])
+    })
+
+    it.each(['paused', 'removed', 'archived', 'superseded', 'replaced', 'restarted'] as const)(
+      'does not queue a stale report when %s during persistence',
+      async (change) => {
+        const { inside, bot, finish } = await start('always')
+        const req = [...inside.requests.values()][0]!
+        const current = inside.bots.get(bot.id)!
+        const persist = inside.persistRequests.bind(inside)
+        vi.spyOn(inside, 'persistRequests').mockImplementationOnce(async () => {
+          await persist()
+          if (change === 'paused') inside.bots.set(bot.id, { ...current, paused: true })
+          if (change === 'removed') inside.bots.delete(bot.id)
+          if (change === 'archived') req.archivedAt = Date.now()
+          if (change === 'superseded') req.supersededBy = 'next'
+          if (change === 'replaced') inside.requests.set(req.id, { ...req })
+          if (change === 'restarted') req.status = 'running'
+        })
+        await finish()
+        expect(inside.pendingReports.has(bot.id)).toBe(false)
+      },
+    )
   })
 
   it('filters routine completion reports for always, on_error (success vs failure/expiry), and never while preserving run records', async () => {

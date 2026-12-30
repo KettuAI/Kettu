@@ -566,6 +566,8 @@ export class BotManager {
     this.saveRuntimeSoon(),
   )
   private readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Session completion and a Routine timeout may race, even across a report flush. */
+  private readonly routineReportGeneration = new WeakMap<BotRequest, number>()
   /** 正在执行异步汇报投递的 Bot 计数表，用于在防抖取出到送达主会话之间保持主会话活跃不被误释放。 */
   private readonly flushingReports = new Map<string, number>()
   /** Serializes queue drains across Bots so global concurrency limits are never overshot. */
@@ -1254,7 +1256,6 @@ export class BotManager {
       persistRequests: () => this.persistRequests(),
       scheduleDrainForBots: (botIds) => this.scheduleDrainForBots(botIds),
       syncMainDispatchCard: (bot, request) => this.syncMainDispatchCard(bot, request),
-      readingWorkReply: this.readingWorkReply,
       scheduleMainReport: (bot, request) => this.scheduleMainReport(bot, request),
       hasOpenOutgoingHandoff: (request) => this.hasOpenOutgoingHandoff(request),
     })
@@ -17928,6 +17929,11 @@ export class BotManager {
   /** Coalesces near-simultaneous completions into one wakeup message to the Bot main thread. */
   private scheduleMainReport(bot: Bot, finished: BotRequest): boolean {
     if (!this.canScheduleMainReport(bot, finished)) return false
+    if (finished.source.kind === 'routine' && !finished.parentRequestId) {
+      const generation = this.requestGenerationOf(finished.id)
+      if (this.routineReportGeneration.get(finished) === generation) return false
+      this.routineReportGeneration.set(finished, generation)
+    }
     const list = this.pendingReports.get(bot.id) ?? []
     const existingIdx = list.findIndex((item) => item.id === finished.id)
     if (existingIdx >= 0) list[existingIdx] = finished
