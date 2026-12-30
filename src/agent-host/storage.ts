@@ -734,6 +734,8 @@ export interface SessionRecord {
   /** When the user last sent that session on, which its home counts as the work starting again. */
   botResumedAt?: number
   side?: SideRecord // set on a side chat of the session `parentId` names, which is in no list
+  /** Kept from a side chat after its agent saw side instructions; cleared on the next message. */
+  sideKept?: true
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
@@ -2225,7 +2227,7 @@ export function parseSessionsFile(
           ? { pinScope: 'sidebar' as const }
           : {}),
       ...parseStoredArchiveFields(item.archivedAt, item.autoArchived, item.unarchivedAt),
-      ...sideRecordOf(item.side),
+      ...sideRecordOf(item.side, item.sideKept),
       ...(origin === 'bot_main' ? movedChatFields(item.movedChat, item.archivedAt) : {}),
       ...(Array.isArray(item.draftedOn) && item.draftedOn.length > 0
         ? { draftedOn: item.draftedOn.filter(isString) }

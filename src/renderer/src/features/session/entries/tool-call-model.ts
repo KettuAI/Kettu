@@ -137,6 +137,9 @@ const toolHasBodyCache = new WeakMap<ToolEntry, { projectPath: string; value: bo
 
 function computeToolHasBody(entry: ToolEntry, projectPath: string): boolean {
   if (hasToolDigest(entry) || drawingOfEntry(entry)) return true
+  if (typeof entry.permissionResult === 'object' && entry.permissionResult?.by === 'side') {
+    return true
+  }
   if (toolHasExpandableFailureDetail(entry)) return true
   const label = toolLabel(entry, projectPath)
   const command = label.kind === 'command' ? label.target : null
