@@ -40257,6 +40257,12 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     await vi.waitFor(() => expect(sessions.summary(sLocal.id).status).toBe('ready'))
     expect(sessions.summary(sLocal.id).attention).toBe('unread')
 
+    // Passive unread-echo (`opened: []`) from a paired device or unfocused window preserves unread.
+    sessions.show([sLocal.id], 'phone-port', true, [])
+    sessions.show([sLocal.id], 'local-win-1', false, [])
+    expect(sessions.summary(sLocal.id).attention).toBe('unread')
+    sessions.show([], 'local-win-1')
+
     // Stale mobile port clearing its shown or disconnecting must NOT wipe out desktop's unread.
     sessions.show([], 'phone-port')
     expect(sessions.summary(sLocal.id).attention).toBe('unread')
@@ -40297,6 +40303,8 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     finishTurn.get(daemonAcpId)?.()
     finishTurn.delete(daemonAcpId)
     await vi.waitFor(() => expect(sessions.summary(sDaemon.id).status).toBe('ready'))
+    expect(sessions.summary(sDaemon.id).attention).toBe('unread')
+    sessions.show([sDaemon.id], 'phone-port', true, [])
     expect(sessions.summary(sDaemon.id).attention).toBe('unread')
 
     // Scenario C: Mobile itself sends a turn while actively showing it -> NOT falsely marked unread.
