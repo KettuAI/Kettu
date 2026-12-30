@@ -649,13 +649,22 @@ interface Socks5ConnectOptions {
   untrackSocket?: (socket: net.Socket) => void
 }
 
+function decodeSocksCredential(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    // Environment proxy URLs can contain a literal percent sign.
+    return raw
+  }
+}
+
 function establishSocks5Tunnel(options: Socks5ConnectOptions): Promise<net.Socket> {
   const { proxyUrl, targetHost, targetPort, timeoutMs } = options
   const proxyHost = proxyUrl.hostname.replace(/^\[|\]$/g, '')
   const proxyPort = proxyUrl.port ? Number(proxyUrl.port) : 1080
   const hasAuth = proxyUrl.username !== '' || proxyUrl.password !== ''
-  const username = hasAuth ? Buffer.from(decodeURIComponent(proxyUrl.username), 'utf8') : null
-  const password = hasAuth ? Buffer.from(decodeURIComponent(proxyUrl.password), 'utf8') : null
+  const username = hasAuth ? Buffer.from(decodeSocksCredential(proxyUrl.username), 'utf8') : null
+  const password = hasAuth ? Buffer.from(decodeSocksCredential(proxyUrl.password), 'utf8') : null
   if ((username && username.length > 255) || (password && password.length > 255)) {
     return Promise.reject(new Error('SOCKS5 proxy credentials exceed 255 bytes'))
   }
