@@ -169,6 +169,8 @@ export function watchUntilGone(
       try {
         fd = fs.openSync(target, constants.O_DIRECTORY | constants.O_NOFOLLOW)
         const events = watchParent(parent, { persistent: false, signal: controller.signal })
+        // Recheck setup-time replacements after the first next() arms the parent watch.
+        scheduleCheck()
         for await (const { eventType, filename } of events) {
           if (eventType === 'rename' && filename === baseName) scheduleCheck()
         }
