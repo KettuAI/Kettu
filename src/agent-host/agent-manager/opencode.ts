@@ -1,6 +1,5 @@
 import { open } from 'node:fs/promises'
 import path from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import type { Platform } from '@shared/platform'
 import type { SpawnedAgent } from '../agent-process'
 import { binaryProgramOf } from '../catalog'
@@ -10,7 +9,10 @@ import { t } from '../i18n'
 import { OpenCodeClient, type OpenCodeClientOptions } from '../opencode/client'
 import { HELD_ENV, OpenCodeFolders } from '../opencode/folders'
 import { startAccountServer } from '../opencode/server'
+import { sleepWithAbort } from '../spawn-retry'
 import { unwrapDelegatedCommand } from '../windows-nvm-proxy'
+import { settleRefreshes } from './prepare-remove'
+import { isNodeBinary } from './program'
 import type { Slot } from './slot'
 
 function updating(slot: Slot): boolean {
@@ -18,22 +20,32 @@ function updating(slot: Slot): boolean {
   return task?.kind === 'update' && task.state === 'running'
 }
 
-function accountSignal(slot: Slot, options: OpenCodeClientOptions): AbortSignal {
-  if (slot.removing || (options.platform === 'win32' && updating(slot))) {
-    return AbortSignal.abort()
-  }
-  const pending = (slot.openCodeAccountAbort ??= new AbortController())
-  return options.signal ? AbortSignal.any([options.signal, pending.signal]) : pending.signal
+export function openCodeAccountsBlocked(slot: Slot, platform: Platform): boolean {
+  return slot.removing || (platform === 'win32' && updating(slot))
 }
 
-/** Windows can keep an executable locked briefly after the child reports both exit and close. */
-async function waitForRelease(slot: Slot): Promise<void> {
+export function openCodeAccountSignal(slot: Slot, platform: Platform): AbortSignal {
+  if (openCodeAccountsBlocked(slot, platform)) return AbortSignal.abort()
+  return (slot.openCodeAccountAbort ??= new AbortController()).signal
+}
+
+/** Only updates replace the shared executable. Removing one account must leave siblings running. */
+export async function waitForOpenCodeRelease(
+  slots: readonly Slot[],
+  platform: Platform,
+): Promise<void> {
+  const [slot] = slots
+  if (platform !== 'win32' || slot?.def.id !== 'opencode' || !updating(slot)) return
+  // Standalone CLI children are not in the account server map.
+  const runs = slots.flatMap((s) => [s.providersRun, s.providerActionRun])
+  await settleRefreshes(runs.filter((run) => run !== null))
   const command = binaryProgramOf(slot.def, slot.h.detection)
   if (!command || !path.win32.isAbsolute(command)) return
   const program = await unwrapDelegatedCommand(command)
-  if (!/\.exe$/i.test(program)) return
+  if (!/\.exe$/i.test(program) || isNodeBinary(program, 'win32')) return
+  // Windows can keep the file locked briefly after the child reports both exit and close.
   for (const wait of [0, 25, 50, 100, 200, 400]) {
-    if (wait) await delay(wait)
+    if (wait) await sleepWithAbort(wait)
     try {
       const handle = await open(program, 'r+')
       await handle.close()
@@ -57,17 +69,12 @@ export function cancelOpenCodeAccounts(slots: readonly Slot[]): void {
 export async function stopOpenCodeAccounts(
   slots: readonly Slot[],
   servers: ReadonlyMap<SpawnedAgent, Slot>,
-  platform: Platform,
   stop: (slot: Slot, child: SpawnedAgent) => Promise<void>,
-  givenUp: (slot: Slot) => boolean,
 ): Promise<void> {
   const [owner] = slots
   if (owner?.def.id !== 'opencode') return
   const children = [...servers].filter(([, slot]) => slots.includes(slot))
   await Promise.all(children.map(([child, slot]) => stop(slot, child)))
-  if (platform === 'win32' && (children.length > 0 || updating(owner)) && !slots.some(givenUp)) {
-    await waitForRelease(owner)
-  }
 }
 
 /** Keep account work off the server that loads a trusted folder's own plugins. */
@@ -86,7 +93,8 @@ export function openCodeClientFor(
     !retiring() && (slot.state === 'ready' || slot.state === 'starting') ? slot.launchSpec : null
   const spec = running ?? detected?.spec
   const env = { ...options.env, ...spec?.env, ...HELD_ENV }
-  const signal = accountSignal(slot, options)
+  const pending = openCodeAccountSignal(slot, options.platform)
+  const signal = options.signal ? AbortSignal.any([options.signal, pending]) : pending
   return new OpenCodeClient({
     ...options,
     signal,

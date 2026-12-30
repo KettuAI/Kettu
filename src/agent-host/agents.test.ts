@@ -3743,6 +3743,131 @@ describe('OpenCode account requests', () => {
     },
   )
 
+  function beginWindowsUpdate(slot: Slot) {
+    slot.h.task = {
+      kind: 'update',
+      state: 'running',
+      command: 'upgrade',
+      method: null,
+      error: null,
+    }
+  }
+
+  it.each(['refresh', 'activate'])(
+    'waits for a cancelled standalone %s without reopening dirty options on Windows',
+    async (action) => {
+      const { agents, slot, spawn, runProgram } = await startingAccountServer()
+      agents['deps'].platform = 'win32'
+      slot.h.binaryVersion = '2.0.32'
+      slot.openCodeOptionsDirty = true
+      const stale = vi.spyOn(agents['configWatch'], 'hasStaleConfigOptions').mockResolvedValue(true)
+      const options = vi.spyOn(agents, 'readOptions').mockResolvedValue(undefined)
+      const started = Promise.withResolvers<AbortSignal>()
+      const exit = Promise.withResolvers<void>()
+      runProgram.mockImplementationOnce(async ({ signal }) => {
+        started.resolve(signal)
+        await exit.promise
+        return { ...openCodeRun('', null), aborted: true }
+      })
+      const pending =
+        action === 'refresh'
+          ? agents.refreshLimits(slot.id, { force: true })
+          : agents.providerAction({
+              agentId: slot.id,
+              providerId: 'anthropic',
+              action: 'activate',
+              credentialId: 'cred_a',
+            })
+      const result = pending.catch((error: unknown) => error)
+      const stopped = vi.fn()
+      try {
+        const signal = await started.promise
+        beginWindowsUpdate(slot)
+        const update = agents['stopRunningForWindowsCliUpdate'](slot.h).then(stopped)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(signal.aborted).toBe(true)
+        expect.soft(stopped).not.toHaveBeenCalled()
+        exit.resolve()
+        if (action === 'refresh') expect(await result).toBeUndefined()
+        else expect(await result).toBeInstanceOf(Error)
+        await update
+        expect(stale).not.toHaveBeenCalled()
+        expect(options).not.toHaveBeenCalled()
+        expect(runProgram).toHaveBeenCalledOnce()
+      } finally {
+        exit.resolve()
+        await result
+        spawn.mockRestore()
+        await agents.stopAll()
+      }
+    },
+  )
+
+  it('prevents a late options read from starting OpenCode during a Windows update', async () => {
+    const { agents, slot, spawn, runProgram } = await startingAccountServer()
+    agents['deps'].platform = 'win32'
+    const launch = vi.spyOn(agents['deps'].launcher, 'launch')
+    spawn.mockImplementation(() => {
+      throw new Error('unexpected restart')
+    })
+    try {
+      const starting = agents.ensureReady(slot.id)
+      beginWindowsUpdate(slot)
+      await expect(starting).rejects.toMatchObject({ code: 'busy' })
+      expect(spawn).not.toHaveBeenCalled()
+      expect(launch).not.toHaveBeenCalled()
+      expect(runProgram).not.toHaveBeenCalled()
+    } finally {
+      spawn.mockRestore()
+      await agents.stopAll()
+    }
+  })
+
+  it.each(['update', 'removal', 'quit'])(
+    'discards a stale options check that crosses %s during cooldown',
+    async (action) => {
+      const { agents, slot, spawn, runProgram } = await startingAccountServer()
+      agents['deps'].platform = 'win32'
+      slot.providersNextReadAt = Infinity
+      slot.openCodeOptionsDirty = true
+      const started = Promise.withResolvers<void>()
+      const pending = Promise.withResolvers<boolean>()
+      const stale = vi
+        .spyOn(agents['configWatch'], 'hasStaleConfigOptions')
+        .mockResolvedValue(true)
+        .mockImplementationOnce(() => {
+          started.resolve()
+          return pending.promise
+        })
+      const options = vi.spyOn(agents, 'readOptions').mockResolvedValue(undefined)
+      try {
+        const refresh = agents.refreshLimits(slot.id)
+        await started.promise
+        if (action === 'quit') await agents.stopAll()
+        else if (action === 'removal') await agents.prepareRemove(slot.id)
+        else {
+          beginWindowsUpdate(slot)
+          await agents['stopRunningForWindowsCliUpdate'](slot.h)
+        }
+        await agents.refreshLimits(slot.id)
+        if (action === 'removal') await agents.prepareRemove(slot.id, true)
+        slot.h.task = null
+        pending.resolve(true)
+        await refresh
+        expect(stale).toHaveBeenCalledOnce()
+        expect(options).not.toHaveBeenCalled()
+        if (action === 'quit') return
+        await agents.refreshLimits(slot.id)
+        expect(options).toHaveBeenCalledOnce()
+        expect(runProgram).not.toHaveBeenCalled()
+      } finally {
+        pending.resolve(true)
+        spawn.mockRestore()
+        await agents.stopAll()
+      }
+    },
+  )
+
   function accountFolders(server: FakeServer) {
     return new OpenCodeFolders({ env: {}, hooks: {} } as unknown as HostedContext, async () => ({
       api: server.api,

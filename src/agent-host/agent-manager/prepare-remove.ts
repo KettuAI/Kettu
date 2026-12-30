@@ -32,14 +32,15 @@ function inFlightRefreshes(slot: Slot): Promise<unknown>[] {
   return pending
 }
 
-async function settleWithin(promises: readonly Promise<unknown>[], ms: number): Promise<void> {
+/** Give cancelled refreshes time to release handles without waiting on a hung request. */
+export async function settleRefreshes(promises: readonly Promise<unknown>[]): Promise<void> {
   if (promises.length === 0) return
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([
       Promise.allSettled(promises),
       new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, ms)
+        timer = setTimeout(resolve, REFRESH_SETTLE_TIMEOUT_MS)
         timer.unref?.()
       }),
     ])
@@ -64,7 +65,7 @@ export async function prepareSlotForRemoval(deps: PrepareRemoveDeps, slot: Slot)
     deps.stopAccountServers(slot),
     deps.cancelAntigravityUsage(slot),
   ])
-  await settleWithin(inFlightRefreshes(slot), REFRESH_SETTLE_TIMEOUT_MS)
+  await settleRefreshes(inFlightRefreshes(slot))
   // Stop once more in case an in-flight refresh raced a spawn right before `slot.removing` flipped.
   if (slot.launched || slot.starting || slot.stopping) {
     await deps.stopProcess(slot).catch(() => {})

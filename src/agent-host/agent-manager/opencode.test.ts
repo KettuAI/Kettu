@@ -1,15 +1,17 @@
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { hostSettings } from '../../main/settings-schema'
+import type { SpawnedAgent } from '../agent-process'
 import { AgentManager } from '../agents'
 import { OPENCODE } from '../agents/opencode'
 import type { Detection } from '../catalog'
 import { Diagnostics } from '../diagnostics'
 import { EnvironmentService } from '../shell-env'
 import { tempFolder } from '../testing/temp'
-import { stopOpenCodeAccounts } from './opencode'
+import { stopOpenCodeAccounts, waitForOpenCodeRelease } from './opencode'
 import { Harness, Slot } from './slot'
 
 const open = vi.hoisted(() => vi.fn())
@@ -35,12 +37,22 @@ describe('OpenCode executable release on Windows', () => {
     }
   }
 
-  function release(state: 'running' | 'failed' = 'running', givenUp = false) {
+  function updateSlot(file = command, state: 'running' | 'failed' = 'running') {
     const h = new Harness(OPENCODE)
     h.task = { kind: 'update', state, command: 'upgrade', method: null, error: null }
-    h.detection = detected(command)
-    const slot = new Slot('opencode', h, null)
-    return stopOpenCodeAccounts([slot], new Map(), 'win32', vi.fn(), () => givenUp)
+    h.detection = detected(file)
+    return new Slot('opencode', h, null)
+  }
+
+  function release(slot = updateSlot(), platform: Platform = 'win32') {
+    return waitForOpenCodeRelease([slot], platform)
+  }
+
+  function fakeTimeouts() {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
   }
 
   beforeEach(() => {
@@ -57,12 +69,28 @@ describe('OpenCode executable release on Windows', () => {
   })
 
   it('rejects an update when the executable stays locked', async () => {
+    fakeTimeouts()
     open.mockRejectedValue({ code: 'EBUSY' })
-    await expect(release()).rejects.toMatchObject({ code: 'busy' })
+    const rejected = expect(release()).rejects.toMatchObject({ code: 'busy' })
+    await vi.runAllTimersAsync()
+    await rejected
     expect(open.mock.calls.length).toBeGreaterThan(1)
   })
 
-  it('blocks the installer when the native executable behind opencode.cmd stays busy', async () => {
+  it('bounds the wait for a cancelled provider that never responds', async () => {
+    fakeTimeouts()
+    const slot = updateSlot()
+    slot.providersRun = new Promise(() => {})
+    open.mockResolvedValue({ close: vi.fn() })
+    const released = release(slot)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(open).not.toHaveBeenCalled()
+    await vi.runAllTimersAsync()
+    await released
+    expect(open).toHaveBeenCalledOnce()
+  })
+
+  async function shimManager() {
     const root = await tempFolder('kettu-opencode-shim-')
     const shim = path.join(root, 'opencode.cmd')
     const target = 'node_modules\\@opencode\\cli\\bin\\opencode.exe'
@@ -109,13 +137,18 @@ describe('OpenCode executable release on Windows', () => {
       command: 'upgrade',
       run: { program: 'upgrade', args: [] },
     })
+    return { agents, runProgram, binary: path.win32.join(root, target) }
+  }
+
+  it('blocks the installer when the native executable behind opencode.cmd stays busy', async () => {
+    const { agents, runProgram, binary } = await shimManager()
     open.mockRejectedValue({ code: 'EBUSY' })
     await expect(agents.updateCli('opencode')).rejects.toMatchObject({
       code: 'busy',
       data: { agentId: 'opencode' },
     })
     expect(runProgram).not.toHaveBeenCalled()
-    expect(open).toHaveBeenCalledWith(path.win32.join(root, target), 'r+')
+    expect(open).toHaveBeenCalledWith(binary, 'r+')
   })
 
   it.each(['EACCES', 'EPERM'])('leaves %s to the installer without retrying', async (code) => {
@@ -124,13 +157,43 @@ describe('OpenCode executable release on Windows', () => {
     expect(open).toHaveBeenCalledOnce()
   })
 
-  it('skips the probe on idle removal after a failed update', async () => {
-    await release('failed')
+  it('skips the probe after a failed update', async () => {
+    await release(updateSlot(command, 'failed'))
     expect(open).not.toHaveBeenCalled()
   })
 
   it('skips the probe when a process is known to be running after stop', async () => {
-    await release('running', true)
+    const { agents, runProgram } = await shimManager()
+    agents['givenUpRuns'] = () => true
+    await expect(agents.updateCli('opencode')).rejects.toMatchObject({ code: 'busy' })
+    expect(runProgram).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['linux', command],
+    ['win32', 'C:\\tools\\opencode.mjs'],
+    ['win32', 'C:\\tools\\Node.EXE'],
+  ] as const)('does not probe %s command %s', async (platform, file) => {
+    await release(updateSlot(file), platform)
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('stops the removed account without probing the executable used by a sibling', async () => {
+    const h = new Harness(OPENCODE)
+    h.detection = detected(command)
+    const slot = new Slot('opencode~removed', h, null)
+    slot.removing = true
+    const sibling = new Slot('opencode', h, null)
+    const child = {} as SpawnedAgent
+    const servers = new Map([
+      [child, slot],
+      [{} as SpawnedAgent, sibling],
+    ])
+    const stop = vi.fn()
+    await stopOpenCodeAccounts([slot], servers, stop)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(stop).toHaveBeenCalledWith(slot, child)
     expect(open).not.toHaveBeenCalled()
   })
 })

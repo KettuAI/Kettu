@@ -260,8 +260,11 @@ import { CliVersions, type CliProbeOptions, type CliVersion } from './installed-
 import { installManifestBinary, manifestUpdateCommand } from './manifest-binary-update'
 import {
   cancelOpenCodeAccounts,
+  openCodeAccountsBlocked,
+  openCodeAccountSignal,
   openCodeClientFor,
   stopOpenCodeAccounts,
+  waitForOpenCodeRelease,
 } from './agent-manager/opencode'
 import type { OpenCodeClient } from './opencode/client'
 import { fingerprintOpenCodeUserConfig } from './opencode/config-fingerprint'
@@ -1413,6 +1416,10 @@ export class AgentManager {
         if (!(await this.configWatch.checkSystemProxyBeforeReuse(slot))) return slot.runtime
       } else if (slot.starting) return slot.starting
       else if (detected || slot.state === 'failed') {
+        // A background options read may have started before the update took the slot.
+        if (slot.def.id === 'opencode' && openCodeAccountsBlocked(slot, this.deps.platform)) {
+          throw new HostError('busy', t('agent.busyTask', { agent: h.def.name }))
+        }
         return this.start(slot, startSpec(slot, this.stopped))
       } else {
         if (h.detection?.state !== 'available' || (await this.chosenLeft(h))) await this.detect(h)
@@ -2410,12 +2417,8 @@ export class AgentManager {
   }
 
   private stopAccountServers(slots: Slot[]): Promise<void> {
-    return stopOpenCodeAccounts(
-      slots,
-      this.accountServers,
-      this.deps.platform,
-      (slot, child) => this.stopChild(slot, child, this.tools()),
-      (slot) => this.givenUpRuns(slot),
+    return stopOpenCodeAccounts(slots, this.accountServers, (slot, child) =>
+      this.stopChild(slot, child, this.tools()),
     )
   }
 
@@ -4272,6 +4275,7 @@ export class AgentManager {
     if (agents.some((slot) => this.givenUpRuns(slot))) {
       throw new HostError('busy', t('agent.stillRunning', { agent: h.def.name }))
     }
+    await waitForOpenCodeRelease(agents, this.deps.platform)
   }
 
   /** The update the user's program takes, the way it was installed; null when that is unknown. */
@@ -7443,21 +7447,26 @@ export class AgentManager {
   }
 
   private async refreshProviders(slot: Slot, force: boolean): Promise<void> {
+    // An update may finish while detection or the config check is still pending.
+    const { platform } = this.deps
+    const signal = openCodeAccountSignal(slot, platform)
+    const cancelled = () =>
+      this.stopped || signal.aborted || openCodeAccountsBlocked(slot, platform)
+    if (cancelled()) return
     await this.detectAll()
     if (!slot.runtime) await slot.h.binaryVersionAsked
-    if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return
+    if (cancelled() || slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return
     if (slot.providersRun) return slot.providersRun
-    if (!force && Date.now() < slot.providersNextReadAt) {
-      if (await this.configWatch.hasStaleConfigOptions(slot.id)) await this.readOptions(slot.id)
-      return
+    if (force || Date.now() >= slot.providersNextReadAt) {
+      slot.providersRun = this.usageLimits
+        .limitedRead(slot, this.readProviders(slot, force))
+        .finally(() => {
+          slot.providersRun = null
+        })
+      await slot.providersRun
     }
-    slot.providersRun = this.usageLimits
-      .limitedRead(slot, this.readProviders(slot, force))
-      .finally(() => {
-        slot.providersRun = null
-      })
-    await slot.providersRun
-    if (await this.configWatch.hasStaleConfigOptions(slot.id)) await this.readOptions(slot.id)
+    if (cancelled() || !(await this.configWatch.hasStaleConfigOptions(slot.id))) return
+    if (!cancelled()) await this.readOptions(slot.id)
   }
 
   private codebuddySyncHost(): CodebuddySyncHost {
