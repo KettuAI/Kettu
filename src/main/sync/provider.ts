@@ -12,6 +12,7 @@ import {
   type BotAvatar,
   type BotSyncMode,
 } from '@shared/bots'
+import { normalizeBotFromTemplate, type BotFromTemplate } from '@shared/bot-templates'
 import { syncedBotTools } from '@shared/bot-tools'
 import {
   disambiguatedPortableProjectKey,
@@ -591,6 +592,7 @@ export interface PortableBotPersonaItem {
   homeHostName?: string | null
   homeDeviceId?: string | null
   homeClaimedAt?: number
+  fromTemplate?: BotFromTemplate
 }
 
 export interface PortableRoutineItem {
@@ -1755,6 +1757,9 @@ export function sanitizeBotPersona(
     typeof bot.homeClaimedAt === 'number' &&
     Number.isFinite(bot.homeClaimedAt)
       ? { homeClaimedAt: bot.homeClaimedAt }
+      : {}),
+    ...(normalizeBotFromTemplate(bot.fromTemplate)
+      ? { fromTemplate: normalizeBotFromTemplate(bot.fromTemplate) }
       : {}),
   }
 }

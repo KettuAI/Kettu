@@ -3,7 +3,7 @@
 // shares one host scope, which follows only the app's computer picker, and the Add dialog.
 
 import './market-styles'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import {
@@ -43,6 +43,7 @@ import { InstalledView, YourListingsPage } from './lazy-views'
 import { Directory } from './directory'
 import { useAttentionSummary } from './hooks'
 import { useLinkHeld } from './link-held'
+import { readListMemory, useListMemory } from './list-memory'
 import { SkillSheetHost } from './skill-sheet'
 import { BotAvatarChooserHost } from './bot-avatar-chooser'
 import { useMarketAddController } from './market-add-host'
@@ -231,14 +232,11 @@ function MarketplaceShell({
   const query = useMarketplaceStore((s) => s.query)
   const searching = query.trim().length > 0
   const reading = useMarketplaceStore((s) => s.catalogLoading || s.skillsLoading)
-  const [searchScopeState, setSearchScopeState] = useState<{
-    hostId: string | null
-    kind: DiscoverSearchKind
-  } | null>(null)
-  const scopedSearchKind =
-    searching && searchScopeState && searchScopeState.hostId === scope.hostId
-      ? searchScopeState.kind
-      : null
+  const [savedSearchScope, setSavedSearchScope] = useListMemory<DiscoverSearchKind | null>(
+    'search.scope',
+    null,
+  )
+  const scopedSearchKind = searching ? savedSearchScope : null
   const activeSearchScope: DiscoverSearchKind = searching
     ? (scopedSearchKind ?? tabToSearchKind(tab))
     : tabToSearchKind(tab)
@@ -248,33 +246,35 @@ function MarketplaceShell({
       if (useMarketplaceStore.getState().query) {
         useMarketplaceStore.setState({ query: '' })
       }
-      setSearchScopeState(null)
+      setSavedSearchScope(null)
       setMarketplaceTab(nextTab)
     },
-    [useMarketplaceStore],
+    [setSavedSearchScope, useMarketplaceStore],
   )
 
   const handleSearchChange = useCallback(
     (next: string) => {
       const prev = useMarketplaceStore.getState().query
-      setSearchScopeState((current) => {
-        const currentKind = current && current.hostId === scope.hostId ? current.kind : null
-        const resolved = nextSearchKindOnQueryChange(prev, next, currentKind, tab)
-        return resolved ? { hostId: scope.hostId, kind: resolved } : null
-      })
+      const currentKind = readListMemory<DiscoverSearchKind | null>(
+        scope.hostId,
+        'search.scope',
+        null,
+      )
+      const resolved = nextSearchKindOnQueryChange(prev, next, currentKind, tab)
+      setSavedSearchScope(resolved)
       useMarketplaceStore.setState({ query: next })
       if (item !== null && next.trim().length > 0) {
         setMarketplaceTab(tab)
       }
     },
-    [item, scope.hostId, tab, useMarketplaceStore],
+    [item, scope.hostId, setSavedSearchScope, tab, useMarketplaceStore],
   )
 
   const handleSearchKindChange = useCallback(
     (nextKind: DiscoverSearchKind) => {
-      setSearchScopeState({ hostId: scope.hostId, kind: nextKind })
+      setSavedSearchScope(nextKind)
     },
-    [scope.hostId],
+    [setSavedSearchScope],
   )
 
   useEffect(() => {
@@ -299,7 +299,11 @@ function MarketplaceShell({
       pluginSort,
     } = useMarketplaceStore.getState()
     // An item opened from the results comes back under its own kind's tab; the results are the same.
-    const place = currentQuery.trim() ? `search:${activeSearchScope}` : `${tab}|${subtab ?? ''}`
+    const filter = readListMemory<string | null>(scope.hostId, `${tab}.filter`, null) ?? ''
+    const maker = readListMemory<string | null>(scope.hostId, `${tab}.maker`, null) ?? ''
+    const place = currentQuery.trim()
+      ? `search:${activeSearchScope}`
+      : `${tab}|${subtab ?? ''}|${filter}|${maker}`
     return `${scope.hostId ?? ''}|dir|${place}|${currentQuery}|${skillPublisher}|${pluginRuntime}|${pluginSort}`
   }
 

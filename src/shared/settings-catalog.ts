@@ -7,6 +7,7 @@ import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionMod
 import { atLimitEntries } from './settings-catalog-at-limit'
 import { compactEntries } from './settings-catalog-compact'
 import { guardrailEntries } from './settings-catalog-guardrail'
+import { ROLE_SETTINGS_CATALOG } from './settings-catalog-roles'
 import { IN_APP_TOAST_DURATIONS } from './attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import {
@@ -2609,26 +2610,7 @@ const ENTRIES = {
     part: 'host',
     kind: 'info',
   },
-  'agents.user-roles': {
-    section: 'roles',
-    row: 'roles-custom',
-    group: 'roles.groups.custom',
-    name: 'roles.groups.custom',
-    description: 'pages.roles',
-    keywords: 'roles.keywords',
-    part: 'host',
-    kind: 'list',
-  },
-  'roles.plugins': {
-    section: 'roles',
-    row: 'roles-plugins',
-    group: 'roles.groups.plugins',
-    name: 'roles.groups.plugins',
-    description: 'roles.plugins.description',
-    keywords: 'roles.keywords',
-    part: 'host',
-    kind: 'list',
-  },
+  ...ROLE_SETTINGS_CATALOG,
   'agents.account': {
     section: 'agents',
     row: 'account',

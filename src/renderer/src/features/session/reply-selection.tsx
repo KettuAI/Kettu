@@ -397,18 +397,41 @@ export function ReplyToSelection({
     const settle = (event: Event) => {
       if (event.target instanceof Node && box.current?.contains(event.target)) return
       if (event.target instanceof Element && event.target.closest('[data-overlay-layer]')) return
+      // Typing in the composer fires document keyup on every keystroke; skip DOM selection scans
+      // and rAF scheduling when no thread passage is open and there is no active thread selection.
+      if (event.type === 'keyup' && !passageRef.current) {
+        const selection = window.getSelection()
+        if (!selection || selection.isCollapsed || !root.contains(selection.anchorNode)) return
+      }
       cancelAnimationFrame(frame)
       apply(false)
       // Re-check on the next frame for interactions where selection settles right after pointerup
       // (such as mouseup collapsing a click inside an existing selection).
-      frame = requestAnimationFrame(() => apply(true))
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        apply(true)
+      })
     }
     const changed = () => {
       if (writingRef.current || sideMenuOpenRef.current) return
-      const text = window.getSelection()?.toString().trim() ?? ''
+      const selection = window.getSelection()
+      if (!selection || selection.isCollapsed) {
+        if (dismissed.current) dismissed.current = ''
+        if (frame !== 0) {
+          cancelAnimationFrame(frame)
+          frame = 0
+        }
+        if (passageRef.current) {
+          passageRef.current = null
+          setOpen(false)
+        }
+        return
+      }
+      const text = selection.toString().trim()
       if (text !== dismissed.current) dismissed.current = ''
       if (!text || text !== passageRef.current?.selected) {
         cancelAnimationFrame(frame)
+        frame = 0
         passageRef.current = null
         setOpen(false)
       }
@@ -417,6 +440,7 @@ export function ReplyToSelection({
     const escape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape' || writingRef.current || sideMenuOpenRef.current) return
       cancelAnimationFrame(frame)
+      frame = 0
       dismissed.current = passageRef.current?.selected ?? ''
       setOpen(false)
     }

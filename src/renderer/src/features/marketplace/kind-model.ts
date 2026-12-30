@@ -5,6 +5,7 @@ import {
   communityPaginationMeta,
   communitySortFor,
   compareByRecent,
+  countRankedReadyEntries,
   countRecentReadyEntries,
   inferMcpCategory,
   inferPluginUse,
@@ -20,6 +21,7 @@ import {
 } from '@shared/marketplace-discover'
 import type { CommunityItem } from '@shared/market-community'
 import type { MarketCounts } from '@shared/market-people'
+import type { PublishableKind } from '@shared/market-publish'
 import type { CatalogServer } from '@shared/marketplace'
 import { currentLocale } from '@renderer/lib/i18n'
 import { communityScopeKey, type CommunityScope } from '@renderer/stores/marketplace'
@@ -34,31 +36,63 @@ import {
   type DiscoverEntry,
   type DiscoverSources,
 } from './discover-model'
-import { LISTED_AS } from './market-kinds'
+import type { ScopeFetchTarget } from './infinite-scroll-model'
+import { CATEGORY_LISTING_KINDS } from './market-kinds'
 import { tileArt } from './tile-art'
 import { workflowGroup } from './workflow-model'
 import { entryMaker, type Maker } from './makers'
 
 export type KindFilter =
-  McpCategory | SkillScenario | WorkflowUse | PluginUse | 'theme' | 'avatarPack'
+  | McpCategory
+  | SkillScenario
+  | WorkflowUse
+  | PluginUse
+  | 'theme'
+  | 'avatarPack'
+  | 'card'
+  | 'botTemplate'
+  | 'role'
 
 /** What each kind can be narrowed to, in the order of its filters. */
 export const KIND_FILTERS: Record<SortableMarketCategory, readonly KindFilter[]> = {
   mcp: ['development', 'cloud', 'design', 'data', 'search', 'productivity', 'bots'],
   skills: ['docs', 'frontend', 'backend', 'mobile', 'dev', 'security'],
   workflow: ['build', 'fix', 'review', 'care', 'plan'],
+  templates: ['botTemplate', 'role'],
   plugins: ['channels', 'notices', 'panels', 'desktop'],
-  themes: ['theme', 'avatarPack'],
-  cards: [],
+  themes: ['theme', 'avatarPack', 'card'],
 }
 
-/** The part of the directory a kind's page reads. */
-export function kindScope(kind: SortableMarketCategory, sort: CatalogSort): CommunityScope {
+/** Community directory scopes backing a category page (optionally narrowed by a sub-kind filter). */
+export function kindScopes(
+  kind: SortableMarketCategory,
+  sort: CatalogSort,
+  filter?: KindFilter | null,
+): CommunityScope[] {
   const order = communitySortFor(sort)
-  return order ? { kind: LISTED_AS[kind], sort: order } : { kind: LISTED_AS[kind] }
+  const make = (listingKind: PublishableKind): CommunityScope =>
+    order ? { kind: listingKind, sort: order } : { kind: listingKind }
+  if (kind === 'themes') {
+    if (filter === 'theme') return [make('theme')]
+    if (filter === 'avatarPack') return [make('avatar-pack')]
+    if (filter === 'card') return [make('card')]
+  }
+  if (kind === 'templates') {
+    if (filter === 'botTemplate') return [make('bot-template')]
+    if (filter === 'role') return [make('role')]
+  }
+  return CATEGORY_LISTING_KINDS[kind].map(make)
+}
+
+/** Primary directory scope for a category (kept for compatibility with trouble/retry callers). */
+export function kindScope(kind: SortableMarketCategory, sort: CatalogSort): CommunityScope {
+  return kindScopes(kind, sort)[0] ?? {}
 }
 
 export const PACKS_SCOPE: CommunityScope = { kind: 'avatar-pack' }
+export const CARDS_SCOPE: CommunityScope = { kind: 'card' }
+export const BOT_TEMPLATES_SCOPE: CommunityScope = { kind: 'bot-template' }
+export const ROLES_SCOPE: CommunityScope = { kind: 'role' }
 
 interface Row {
   entry: DiscoverEntry
@@ -67,6 +101,7 @@ interface Row {
   order: number
   filter: KindFilter | null
   maker: string
+  sectionIndex: number
 }
 
 export interface KindModel {
@@ -93,6 +128,7 @@ export interface KindModel {
   localCount: number
   loadedCommunityCount: number
   communityScope: CommunityScope
+  scopeTargets: ScopeFetchTarget[]
 }
 
 /** How often something was installed or connected; null while nobody counts it. */
@@ -179,8 +215,8 @@ function localRows(
           filter: inferWorkflowUse({ name: entry.id }),
         }))
     }
+    case 'templates':
     case 'themes':
-    case 'cards':
       return []
   }
 }
@@ -207,11 +243,17 @@ function filterOf(kind: SortableMarketCategory, item: CommunityItem): KindFilter
     case 'plugins':
       return inferPluginUse(wordsOf(item))
     case 'themes':
-      return item.kind === 'avatar-pack' ? 'avatarPack' : 'theme'
-    case 'cards':
-      return null
+      return item.kind === 'avatar-pack' ? 'avatarPack' : item.kind === 'card' ? 'card' : 'theme'
+    case 'templates':
+      return item.kind === 'bot-template' ? 'botTemplate' : item.kind === 'role' ? 'role' : null
   }
 }
+
+const appearanceSectionIndex = (filter: KindFilter | null): number =>
+  filter === 'theme' ? 0 : filter === 'avatarPack' ? 1 : filter === 'card' ? 2 : 3
+
+const templateSectionIndex = (filter: KindFilter | null): number =>
+  filter === 'botTemplate' ? 0 : filter === 'role' ? 1 : 2
 
 /** One kind's page: everything of that kind, narrowed and in the order asked for. */
 export function buildKindModel(
@@ -221,15 +263,26 @@ export function buildKindModel(
   counts: MarketCounts | null,
   locale: string = currentLocale(),
 ): KindModel {
-  const scope = kindScope(kind, view.sort)
-  const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
-  const listed = communityPaginationMeta(pages)
-  const items = listedWorkflows(src, pages?.items ?? [])
-  const packs =
-    kind === 'themes' && !src.catalogOff
-      ? (src.communityPages[communityScopeKey(PACKS_SCOPE)]?.items ?? [])
-      : []
-  const local = localRows(kind, src, items, locale)
+  const allScopes = kindScopes(kind, view.sort)
+  const activeScopes = kindScopes(kind, view.sort, view.filter)
+
+  const readScope = (scope: CommunityScope) => {
+    const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
+    return { scope, pages, meta: communityPaginationMeta(pages) }
+  }
+
+  // Read all category scopes so filter chips always know which sub-kinds have entries.
+  const allReads = allScopes.map(readScope)
+  const activeKeys = new Set(activeScopes.map((scope) => communityScopeKey(scope)))
+  const activeReads = allReads.filter((read) => activeKeys.has(communityScopeKey(read.scope)))
+
+  const allListedItems: CommunityItem[] = []
+  for (const read of allReads) {
+    const batch = listedWorkflows(src, read.pages?.items ?? [])
+    for (const item of batch) allListedItems.push(item)
+  }
+
+  const local = localRows(kind, src, allListedItems, locale)
 
   const rows: Row[] = []
   const seen = new Set<string>()
@@ -243,10 +296,16 @@ export function buildKindModel(
       order: rows.length,
       filter,
       maker: entryPublisherLabel(entry),
+      sectionIndex:
+        kind === 'themes'
+          ? appearanceSectionIndex(filter)
+          : kind === 'templates'
+            ? templateSectionIndex(filter)
+            : 0,
     })
   }
   for (const { entry, filter } of local) add(entry, filter)
-  for (const item of [...items, ...packs]) add(communityEntry(item, locale), filterOf(kind, item))
+  for (const item of allListedItems) add(communityEntry(item, locale), filterOf(kind, item))
 
   const has = new Set(rows.map((row) => row.filter))
   const makers = new Map<string, { name: string; maker: Maker | null; works: number }>()
@@ -257,38 +316,119 @@ export function buildKindModel(
     makers.set(name, one)
   }
 
+  // For Appearance (`themes`) and Templates (`templates`) each sub-kind has its own server scope,
+  // so selecting a sub-kind chip does NOT require full client draining!
+  const subKindServerFiltered =
+    (kind === 'themes' || kind === 'templates') && view.filter !== null && view.maker === null
   const whole = view.filter === null && view.maker === null
+  const clientFiltered = (!whole && !subKindServerFiltered) || view.maker !== null
+
   const shown = rows.filter(
     (row) =>
       (view.filter === null || row.filter === view.filter) &&
       (view.maker === null || row.maker === view.maker),
   )
+
   const countOf = new Map(rows.map((row) => [row, entryCount(row.entry, counts) ?? -1]))
-  shown.sort((a, b) => {
+  const compareRows = (a: Row, b: Row): number => {
     if (view.sort === 'az') return a.title.localeCompare(b.title, locale)
     if (view.sort === 'recent') return compareByRecent(a, b)
     const tips = view.sort === 'tips' ? entryTips(b.entry) - entryTips(a.entry) : 0
     return tips || countOf.get(b)! - countOf.get(a)! || a.order - b.order
-  })
+  }
 
-  const localCount = local.length + packs.length
-  const waiting = !pages || (pages.at === 0 && pages.loading)
+  if ((kind === 'themes' || kind === 'templates') && view.filter === null) {
+    // Keep multi-kind sections strictly sequential so loading more pages in one section never
+    // inserts cards above a lower section that the user already scrolled into.
+    shown.sort((a, b) => a.sectionIndex - b.sectionIndex || compareRows(a, b))
+  } else {
+    shown.sort(compareRows)
+  }
+
+  const scopeTargets: ScopeFetchTarget[] = activeReads.map(({ scope, meta }) => ({
+    scope,
+    hasMorePages: meta.hasMorePages,
+    nextCursor: meta.nextCursor,
+    loaded: meta.loaded,
+    moreError: meta.moreError,
+  }))
+
+  const hasMorePages = scopeTargets.some((target) => target.hasMorePages)
+  const nextCursor = scopeTargets.find((target) => target.hasMorePages)?.nextCursor ?? null
+  const loadingMore = activeReads.some(({ meta }) => meta.loadingMore)
+  const moreError = activeReads.find(({ meta }) => meta.moreError)?.meta.moreError ?? null
+  const loadedCommunityCount = activeReads.reduce((sum, { meta }) => sum + meta.loaded, 0)
+  const reportedCommunityTotal = activeReads.reduce((sum, { meta }) => sum + meta.count, 0)
+  const anyOpen = activeReads.some(({ meta }) => meta.isOpen)
+
+  // Compute finalized prefix length (`readyCount`) so newly fetched server pages never insert
+  // ahead of already-shown items (prevents skips/duplicates on Most installed, Most tipped,
+  // Recently updated, and multi-section Appearance).
+  let readyCount: number | undefined
+  if (!clientFiltered) {
+    if ((kind === 'themes' || kind === 'templates') && view.filter === null) {
+      if (hasMorePages) {
+        // Stop right before the first section whose predecessor still has unread server pages.
+        const incompleteSection = activeReads.findIndex(({ meta }) => meta.hasMorePages)
+        if (incompleteSection >= 0) {
+          let count = 0
+          for (const row of shown) {
+            if (row.sectionIndex <= incompleteSection) count += 1
+            else break
+          }
+          readyCount = count
+        }
+      }
+    } else if (view.sort === 'recent') {
+      const oldest = activeReads
+        .filter(({ meta }) => meta.hasMorePages)
+        .flatMap(({ pages }) => pages?.items ?? [])
+        .map((item) => parseUpdatedTimestamp(item.updatedAt))
+        .reduce<number | null>(
+          (least, at) => (at !== null && (least === null || at < least) ? at : least),
+          null,
+        )
+      readyCount = countRecentReadyEntries(shown, oldest, hasMorePages)
+    } else if ((view.sort === 'popular' || view.sort === 'tips') && local.length > 0) {
+      const serverItems = activeReads
+        .filter(({ meta }) => meta.hasMorePages)
+        .flatMap(({ pages }) => pages?.items ?? [])
+      const lowestMetric = serverItems
+        .map((item) => (view.sort === 'tips' ? (item.tips?.sum ?? 0) : item.installs))
+        .reduce<number | null>(
+          (least, value) => (value !== null && (least === null || value < least) ? value : least),
+          null,
+        )
+      readyCount = countRankedReadyEntries(
+        shown.map((row) => ({
+          metric: view.sort === 'tips' ? entryTips(row.entry) : (countOf.get(row) ?? -1),
+        })),
+        lowestMetric,
+        hasMorePages,
+      )
+    }
+  }
+
+  const localCount = local.length
+  const hasServerScopes = activeReads.length > 0
+  const waiting =
+    hasServerScopes && activeReads.every(({ pages }) => !pages || (pages.at === 0 && pages.loading))
   const ownPending =
     kind === 'mcp'
       ? !src.catalog && src.catalogPending
       : kind === 'skills'
         ? !src.skills && src.skillsPending
-        : true
-  const oldest = (pages?.items ?? [])
-    .map((item) => parseUpdatedTimestamp(item.updatedAt))
-    .reduce<number | null>(
-      (least, at) => (at !== null && (least === null || at < least) ? at : least),
-      null,
-    )
+        : hasServerScopes
   const pending =
     rows.length === 0 &&
     ownPending &&
     (src.catalogOff ? kind === 'mcp' || kind === 'skills' : waiting)
+
+  const totalCount = !clientFiltered
+    ? Math.max(shown.length, (view.filter === null ? localCount : 0) + reportedCommunityTotal)
+    : shown.length
+  const totalIsOpen = !clientFiltered ? anyOpen : hasMorePages
+
   return {
     entries: shown.map((row) => row.entry),
     // While nothing is read yet they all stand there, so the row does not fill up later.
@@ -296,25 +436,23 @@ export function buildKindModel(
     makers: [...makers.values()].sort((a, b) => b.works - a.works),
     pending,
     failed: Boolean(
-      src.communityPages[communityScopeKey(kindScope(kind, view.sort))]?.error ??
+      activeReads.find(({ pages }) => pages?.error)?.pages?.error ??
       (kind === 'mcp' ? src.catalog?.error : kind === 'skills' ? src.skills?.error : null),
     ),
     counted: [...countOf.values()].some((count) => count > 0),
     tipped: rows.some((row) => entryTips(row.entry) > 0),
-    totalCount: whole ? Math.max(rows.length, localCount + listed.count) : shown.length,
-    totalIsOpen: whole ? listed.isOpen : listed.hasMorePages,
-    hasMorePages: listed.hasMorePages,
-    nextCursor: listed.nextCursor,
-    needsFullBuffer: !whole || view.sort === 'az',
-    readyCount:
-      view.sort === 'recent' && whole
-        ? countRecentReadyEntries(shown, oldest, listed.hasMorePages)
-        : undefined,
-    loadingMore: listed.loadingMore,
-    moreError: listed.moreError,
+    totalCount,
+    totalIsOpen,
+    hasMorePages,
+    nextCursor,
+    needsFullBuffer: clientFiltered || view.sort === 'az',
+    readyCount,
+    loadingMore,
+    moreError,
     localCount,
-    loadedCommunityCount: listed.loaded,
-    communityScope: scope,
+    loadedCommunityCount,
+    communityScope: activeScopes[0] ?? {},
+    scopeTargets,
   }
 }
 
@@ -326,8 +464,9 @@ export interface HomeModel {
   art: {
     mcp: DiscoverEntry[]
     skills: DiscoverEntry[]
-    plugins: DiscoverEntry[]
     workflow: CommunityItem | null
+    templates: DiscoverEntry[]
+    plugins: DiscoverEntry[]
     themes: { dark: CommunityItem | null; light: CommunityItem | null; pack: CommunityItem | null }
   }
   popular: DiscoverEntry[]
@@ -393,6 +532,9 @@ export function buildHomeModel(
     src.communityPages[communityScopeKey(RECENT_SCOPE)],
     src.communityPages[communityScopeKey({ kind: 'theme' })],
     src.communityPages[communityScopeKey(PACKS_SCOPE)],
+    src.communityPages[communityScopeKey(CARDS_SCOPE)],
+    src.communityPages[communityScopeKey(BOT_TEMPLATES_SCOPE)],
+    src.communityPages[communityScopeKey(ROLES_SCOPE)],
   ]
   const items = new Map<string, CommunityItem>()
   for (const list of lists) for (const item of list?.items ?? []) items.set(item.id, item)
@@ -448,12 +590,11 @@ export function buildHomeModel(
 
   return {
     art: {
-      mcp: ahead(servers, SHOWN_FIRST.mcp, known, 8),
-      skills: ahead(skills, SHOWN_FIRST.skills, known, 8, (entry) => {
+      mcp: ahead(servers, SHOWN_FIRST.mcp, known, 4),
+      skills: ahead(skills, SHOWN_FIRST.skills, known, 4, (entry) => {
         const art = tileArt(entry.subject)
         return art.type === 'glyph' ? art.icon : entry
       }),
-      plugins: ahead(plugins, SHOWN_FIRST.plugins, known, 4),
       workflow:
         ahead(
           of('workflow').filter((item) => (item.steps?.length ?? 0) > 1),
@@ -461,6 +602,11 @@ export function buildHomeModel(
           slug,
           1,
         )[0] ?? null,
+      templates: [
+        ...of('bot-template').map((item) => communityEntry(item, locale)),
+        ...of('role').map((item) => communityEntry(item, locale)),
+      ].slice(0, 4),
+      plugins: ahead(plugins, SHOWN_FIRST.plugins, known, 4),
       themes: {
         dark: dark ?? null,
         light: light ?? null,

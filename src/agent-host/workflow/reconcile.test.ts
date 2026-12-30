@@ -27,6 +27,7 @@ import {
   type TaskSessionHooksRef,
   type TaskSessions,
 } from './engine'
+import { reconcileAbandonedRoundsInEngine } from './reconcile'
 import { parseWorkflow } from './format'
 import type { TaskGit } from './git'
 import type { ResolvedWorkflow, WorkflowLibrary } from './library'
@@ -610,6 +611,146 @@ describe('workflow abandoned round reconciliation (#12888)', () => {
     expect(h2.engine.get(heldTask.id).rounds[0]).toMatchObject({
       state: 'stuck',
       stuck: { reason: 'session_gone' },
+    })
+  })
+
+  it('does not re-stick a just-retried round whose session summary still holds the prior failed turn (#13219)', async () => {
+    const h = await createEngineHarness()
+    const task = await h.engine.start({
+      workflowId: 'ship-fix',
+      projectPath: '/repo',
+      text: 'Retry reconcile test',
+      agentId: 'claude-code',
+      options: {},
+    })
+    await h.settle()
+    const sid = h.engine.get(task.id).rounds[0]!.sessionId!
+    const originalStartedAt = h.engine.get(task.id).rounds[0]!.startedAt
+
+    // Turn fails at t=3_000 and reconcile sticks the round.
+    h.summaries.set(sid, {
+      ...h.summaries.get(sid)!,
+      status: 'ready',
+      updatedAt: 3_000,
+      lastTurn: { reason: 'failed', endedAt: 3_000, error: 'Transient 502' },
+    })
+    h.setNow(4_000)
+    await h.engine.reconcileAbandonedRounds()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report', detail: 'Transient 502' },
+    })
+
+    // User clicks Retry at t=5_000; before the async prompt flips session status to 'running',
+    // summary still carries status='ready' (or 'failed') and the old lastTurn.endedAt=3_000.
+    h.setNow(5_000)
+    await h.engine.retry(task.id, 'build', null)
+    await h.engine.reconcileAbandonedRounds()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      startedAt: originalStartedAt,
+    })
+
+    // Even when status was still 'failed' from the prior turn, reconcile must not re-stick it.
+    h.summaries.set(sid, {
+      ...h.summaries.get(sid)!,
+      status: 'failed',
+      updatedAt: 3_000,
+      lastTurn: { reason: 'failed', endedAt: 3_000, error: 'Transient 502' },
+    })
+    h.setNow(5_500)
+    await h.engine.reconcileAbandonedRounds()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      startedAt: originalStartedAt,
+    })
+
+    // A genuinely new failure after retry (endedAt > resumedAt) IS still caught.
+    h.summaries.set(sid, {
+      ...h.summaries.get(sid)!,
+      status: 'closed',
+      updatedAt: 6_500,
+      lastTurn: { reason: 'failed', endedAt: 6_500, error: 'Second failure' },
+    })
+    h.setNow(7_000)
+    await h.engine.reconcileAbandonedRounds()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report', detail: 'Second failure' },
+    })
+  })
+
+  it('re-checks live session state inside locked() so a session resumed mid-scan is not killed (#13219)', async () => {
+    const h = await createEngineHarness()
+    const task = await h.engine.start({
+      workflowId: 'ship-fix',
+      projectPath: '/repo',
+      text: 'TOCTOU reconcile test',
+      agentId: 'claude-code',
+      options: {},
+    })
+    await h.settle()
+    const sid = h.engine.get(task.id).rounds[0]!.sessionId!
+
+    // Session initially looks failed when the out-of-lock scan runs.
+    h.summaries.set(sid, {
+      ...h.summaries.get(sid)!,
+      status: 'closed',
+      updatedAt: 3_000,
+      lastTurn: { reason: 'failed', endedAt: 3_000, error: 'Old failure' },
+    })
+
+    // Intercept engine.locked() to flip the session back to 'running' AFTER findAbandonedLocalRounds()
+    // has already scanned and recorded the failed candidate, reproducing the post-scan/pre-lock race.
+    const liveTask = (h.engine as unknown as { tasks: Map<string, TaskRecord> }).tasks.get(task.id)!
+    const stuckEvents: string[] = []
+    const settled = await reconcileAbandonedRoundsInEngine({
+      closed: false,
+      tasks: new Map([[task.id, liveTask]]),
+      sessions: {
+        has: (id) => h.summaries.has(id),
+        summary: (id) => h.summaries.get(id) ?? null,
+      },
+      worktrees: {
+        folderExists: async (wt) => h.existingWorktrees.has(wt.path),
+      },
+      host: {
+        bySession: new Map([[sid, { taskId: task.id, roundId: liveTask.rounds[0]!.id }]]),
+        clearRoundTracking: () => {},
+        stick: (round, reason, detail) => {
+          stuckEvents.push(`${reason}:${detail ?? ''}`)
+          round.state = 'stuck'
+          round.stuck = { reason, detail }
+          round.endedAt = 4_500
+        },
+        now: () => 4_500,
+      },
+      locked: async (fn) => {
+        // Right before acquiring engine.locked(), the session becomes active again.
+        h.summaries.set(sid, {
+          ...h.summaries.get(sid)!,
+          status: 'running',
+          updatedAt: 4_000,
+        })
+        return fn()
+      },
+      roundOf: (tid, rid) => {
+        if (tid !== task.id) return null
+        const round = liveTask.rounds.find((r) => r.id === rid)
+        return round ? { task: liveTask, round } : null
+      },
+      save: () => {},
+      pump: () => {},
+    })
+
+    expect(settled).toBe(false)
+    expect(stuckEvents).toEqual([])
+    expect(liveTask.rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      endedAt: null,
     })
   })
 })
