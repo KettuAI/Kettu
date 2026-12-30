@@ -99,6 +99,11 @@ describe('proxy URL normalization and redaction', () => {
   })
 
   it('strips credentials from proxy URLs and arbitrary error messages', () => {
+    expect(redactProxyUrl(' alice:secret@127.0.0.1:0')).toBe('http://127.0.0.1:0')
+    for (const p of ['', 'http://'])
+      for (const a of ['a:p://w', 'a:1/s', 'C\\a:s', 'a:1?s', 'a:1#s'])
+        expect(() => createProxyAgent(`${p}${a}@h:8`, true)).toThrow(`Invalid proxy URL: ${p}h:8`)
+    expect(redactProxyUrl('not a url')).toBe('not a url')
     expect(redactProxyUrl('http://alice:secret@127.0.0.1:7890')).toBe('http://127.0.0.1:7890')
     expect(redactProxyUrl('socks5://user:p%40ss@127.0.0.1:10808')).toBe('socks5://127.0.0.1:10808')
     expect(

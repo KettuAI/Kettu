@@ -1,4 +1,6 @@
+import { once } from 'node:events'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import https from 'node:https'
 import type { AddressInfo } from 'node:net'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -11,6 +13,7 @@ import {
   withProxyFetchGuard,
 } from './proxy-fetch'
 import { publicLookup } from './plugin-runtime/network'
+import { createProxyAgent, normalizeProxyUrl } from './proxy-resolve'
 
 const servers: Server[] = []
 
@@ -56,6 +59,7 @@ async function proxy(answer: (seen: Seen, res: ServerResponse) => void): Promise
     })
   })
   server.on('connect', (req: IncomingMessage, socket) => {
+    seen.push({ method: 'CONNECT', url: req.url ?? '', headers: req.headers, body: '' })
     tunnels.push(req.url ?? '')
     socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
   })
@@ -107,6 +111,21 @@ describe('which requests take the proxy', () => {
 })
 
 describe('a fetch through the proxy', () => {
+  it('sends UTF-8 Basic auth over HTTP and CONNECT', async ({ onTestFinished }) => {
+    const [raw, plain] = ['b%40t%:pa%ssé中😀é%80%FF%E0%A4%25%', 'b@t%:pa%ssé中😀é%80%FF%E0%A4%%']
+    const via = await proxy((_, res) => res.end())
+    const url = via.url.replace('//', `//${raw}@`)
+    expect(normalizeProxyUrl(normalizeProxyUrl(url)!)).toBe(normalizeProxyUrl(url))
+    await (await proxyFetch(() => ({ HTTP_PROXY: url }))('http://kettu.test')).text()
+    const agent = createProxyAgent(url.slice(7), true)
+    onTestFinished(() => agent.destroy())
+    const [error] = await once(https.get('https://kettu.test', { agent }), 'error')
+    expect(error.message).toMatch(/via http:\/\/127\.0\.0\.1:\d+\/?: HTTP\/1\.1 403/)
+    for (const secret of [raw, plain, encodeURIComponent(plain)].join(':').split(/:|%3A/))
+      expect(`${error.message}\n${error.stack}`).not.toContain(secret)
+    const auth = `Basic ${Buffer.from(plain).toString('base64')}`
+    expect(via.seen.map(({ headers }) => headers['proxy-authorization'])).toEqual([auth, auth])
+  })
   it('leaves a request with no proxy to the platform fetch', async () => {
     const platform = vi
       .spyOn(globalThis, 'fetch')
