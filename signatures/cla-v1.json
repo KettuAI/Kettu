@@ -350,6 +350,19 @@
       "created_at": "2026-12-30T12:12:14.972Z",
       "commentId": 8220451815,
       "commentUrl": "https://github.com/KettuAI/Kettu/pull/14349#issuecomment-8220451815"
+    },
+    {
+      "name": "Atingaii",
+      "id": 227715769,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 14401,
+      "prHeadSha": "f920e3f1d5f7a0ca38afb76103e2e5f6712231d6",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2026-12-30T14:29:14.303Z",
+      "commentId": 8224040574,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/14401#issuecomment-8224040574"
     }
   ]
 }
