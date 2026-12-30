@@ -30,7 +30,7 @@ export function extensionDialogInstances(
 ): BrowserExtensionOutdatedInstance[] {
   const instancesById = new Map(initialInstances.map((inst) => [inst.instanceId, inst]))
   for (const inst of outdated) {
-    if (!instancesById.has(inst.instanceId)) instancesById.set(inst.instanceId, inst)
+    instancesById.set(inst.instanceId, inst)
   }
   return [...instancesById.values()]
 }
@@ -62,7 +62,10 @@ function resolveDialog(
   }
   // Keep late profiles in the snapshot even if they disconnect before upgrading.
   const initial = state.dialogInitialInstances
-  const added = instances.slice(initial.length).filter((inst) => inst.target === target)
+  const initialIds = new Set(initial.map((inst) => inst.instanceId))
+  const added = instances.filter(
+    (inst) => inst.target === target && !initialIds.has(inst.instanceId),
+  )
   if (added.length > 0) {
     state = { ...state, dialogInitialInstances: [...initial, ...added] }
   }
