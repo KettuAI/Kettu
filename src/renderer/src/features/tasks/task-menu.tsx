@@ -4,6 +4,7 @@ import {
   Delete02Icon,
   LinkSquare02Icon,
   PencilEdit02Icon,
+  RefreshIcon,
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -51,12 +52,16 @@ export function TaskMenuItems({
   task,
   place = 'row',
   onRename,
+  onRestartStep,
+  restartStepDisabled = false,
   onCancel,
   onDelete,
 }: {
   task: TaskSummary
   place?: 'row' | 'page'
   onRename?: () => void
+  onRestartStep?: () => void
+  restartStepDisabled?: boolean
   onCancel: () => void
   onDelete: () => void
 }) {
@@ -113,6 +118,12 @@ export function TaskMenuItems({
           </DropdownMenuItem>
         ) : (
           <>
+            {place === 'page' && task.status === 'cancelled' && onRestartStep && (
+              <DropdownMenuItem disabled={restartStepDisabled} onClick={onRestartStep}>
+                <MenuGlyph icon={RefreshIcon} />
+                {t('menu.restartStep')}
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onClick={() => archiveTask(task)}>
               <MenuGlyph icon={Archive03Icon} />
               {t('sidebar:row.archive')}

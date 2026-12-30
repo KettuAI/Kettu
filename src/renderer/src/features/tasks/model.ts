@@ -435,6 +435,7 @@ export type Word =
   | 'needsYou'
   | 'failed'
   | 'waiting'
+  | 'stopped'
 
 /** The word for a step's state, from its round when the view is read; null for one not reached. */
 export function stepWord(
@@ -452,7 +453,7 @@ export function stepWord(
     case 'waiting':
       return 'waiting'
     case 'not_reached':
-      return null
+      return latestRound(view, step.id)?.state === 'stopped' ? 'stopped' : null
     case 'needs_you': {
       const round = latestRound(view, step.id)
       if (!view) return 'needsYou'

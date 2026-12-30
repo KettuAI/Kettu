@@ -30,7 +30,8 @@
     "blocked": "Can’t start",
     "needsYou": "Needs you",
     "failed": "Stuck",
-    "waiting": "Waiting"
+    "waiting": "Waiting",
+    "stopped": "Stopped"
   },
   "ended": {
     "running": "Running",
@@ -46,6 +47,7 @@
     "cancelBodyBranch": "Running steps stop, and the steps after them are not done. The changed files and every step's session stay.",
     "cancelConfirm": "Stop workflow",
     "keepRunning": "Keep running",
+    "restartStep": "Restart this step",
     "deleteBody": "The task and its steps’ sessions will be deleted and can’t be recovered. Archive keeps them.",
     "deleteBodyBranch": "The task and its steps’ sessions will be deleted and can’t be recovered. Branch {{branch}} and its worktree stay.",
     "renameTitle": "Rename task",
@@ -600,6 +602,8 @@
     "retriggerHint": "Reruns “{{step}}” with this input and refreshes downstream steps",
     "sendToStepPlaceholder": "Send a message directly to running step “{{step}}”…",
     "sendToStepHint": "Sends directly to “{{step}}” while it is running",
+    "sendToHeldStepPlaceholder": "Send a message to “{{step}}”…",
+    "sendToHeldStepHint": "Sends to “{{step}}”’s session without starting a new round",
     "sendToStep": "Send",
     "liveConversation": "Conversation",
     "stepDetails": "Details",
