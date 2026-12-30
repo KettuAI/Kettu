@@ -1595,20 +1595,24 @@ export class AgentProviderManager {
         ...(discovered.headers && Object.keys(discovered.headers).length > 0
           ? { headers: discovered.headers }
           : {}),
-        ...(discovered.model
-          ? {
-              models: [
-                {
-                  id: discovered.model,
-                  name: discovered.model,
-                  ...(discovered.contextWindow ? { contextWindow: discovered.contextWindow } : {}),
-                },
-                ...(discovered.fastModel && discovered.fastModel !== discovered.model
-                  ? [{ id: discovered.fastModel, name: discovered.fastModel }]
-                  : []),
-              ],
-            }
-          : {}),
+        ...(found.models?.length
+          ? { models: found.models }
+          : discovered.model
+            ? {
+                models: [
+                  {
+                    id: discovered.model,
+                    name: discovered.model,
+                    ...(discovered.contextWindow
+                      ? { contextWindow: discovered.contextWindow }
+                      : {}),
+                  },
+                  ...(discovered.fastModel && discovered.fastModel !== discovered.model
+                    ? [{ id: discovered.fastModel, name: discovered.fastModel }]
+                    : []),
+                ],
+              }
+            : {}),
       })
     }
 

@@ -4,6 +4,7 @@
 
 import type { ConfigOption } from '@shared/thread'
 import { validAgyModelChoices } from '../acp/agy-model'
+import { fingerprintDroidSettings } from '../acp/droid-config'
 import { fingerprintHermesConfig } from '../acp/hermes-config'
 import { hasModelOption } from '../agent-options'
 import type { AgentDefinition } from '../catalog'
@@ -443,6 +444,61 @@ export const HERMES_OPTIONS_FRESHNESS: OptionsFreshness = {
   async noteObserved({ host }, slot) {
     const fingerprint = await fingerprintHermesConfig(host.usageLimits.hermesConfigOptions(slot))
     slot.hermesConfigFingerprint = fingerprint
+    host.hooks().optionsFingerprintSeen?.(slot.id, fingerprint)
+  },
+}
+
+export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
+  refreshAfterAccountCheck: true,
+  manualRefreshRead: ({ host }, slot) => host.hooks().optionsKnown(slot.id),
+  async readFirst({ host }, slot, { force, known, log }) {
+    await host.afterOpenings(slot)
+    await slot.limitsRun?.catch(() => {})
+    await slot.optionsRun?.catch(() => {})
+    const check = await host.usageLimits.inspectDroidConfig(slot)
+    if (!host.usageLimits.hasDroidPlan(slot) && check.hasCustomModels) {
+      if (!force && known() && !check.stale) return
+      await host.usageLimits.importDroidCustomModels(slot, log)
+      return
+    }
+    if (slot.signIn === 'required') return
+    if (!force && known() && !check.stale) return
+    const runtime = slot.runtime ?? (await host.ensureReady(slot.id).catch(() => null))
+    if (!runtime?.connection.unpromptedSessions) return
+    await host.usageLimits.probeDroidOptions(slot, runtime, log, check.stale)
+  },
+  async readBackground({ host }, slot, { start, log }) {
+    const check = await host.usageLimits.inspectDroidConfig(slot)
+    if (!host.usageLimits.hasDroidPlan(slot) && check.hasCustomModels) {
+      if (!start && host.hooks().optionsKnown(slot.id) && !check.stale) return null
+      return await host.usageLimits.importDroidCustomModels(slot, log)
+    }
+    if (slot.signIn === 'required') return null
+    if (!start && host.hooks().optionsKnown(slot.id) && !check.stale) return null
+    const runtime = start ? await host.ensureReady(slot.id).catch(() => null) : slot.runtime
+    if (!runtime?.connection.unpromptedSessions) return null
+    return await host.usageLimits.probeDroidOptions(slot, runtime, log, check.stale)
+  },
+  async isStale({ host }, slot) {
+    const check = await host.usageLimits.inspectDroidConfig(slot)
+    return check.stale
+  },
+  async syncExternal({ host }, slot) {
+    const check = await host.usageLimits.inspectDroidConfig(slot)
+    if (!check.stale) return false
+    const log = (message: string): void =>
+      host.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
+    if (!host.usageLimits.hasDroidPlan(slot) && check.hasCustomModels) {
+      await host.usageLimits.importDroidCustomModels(slot, log)
+    }
+    if (slot.runtime && liveSessionCount(slot, host.hooks()) === 0) {
+      await host.stopProcess(slot)
+    }
+    return true
+  },
+  async noteObserved({ host }, slot) {
+    const fingerprint = await fingerprintDroidSettings(host.usageLimits.droidConfigOptions(slot))
+    slot.droidConfigFingerprint = fingerprint
     host.hooks().optionsFingerprintSeen?.(slot.id, fingerprint)
   },
 }

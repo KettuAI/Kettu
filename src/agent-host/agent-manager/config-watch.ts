@@ -8,6 +8,7 @@ import { validAgyModelChoices } from '../acp/agy-model'
 import type { OptionsRefresh } from '@shared/agent-host'
 import { resolveEffectiveAgentProxy, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
+import { droidConfigWatchTargets } from '../acp/droid-config'
 import { hermesConfigWatchTargets } from '../acp/hermes-config'
 import { mergeInitConfig } from '../acp/init-models'
 import { dshAuthWatchTargets } from '../dsh/credentials'
@@ -350,7 +351,7 @@ export class ConfigWatch {
       this.host.stopped() ||
       this.host.isDisabled(agentId) ||
       this.host.isOfficialDisabled(agentId) ||
-      slot.signIn === 'required'
+      (slot.signIn === 'required' && slot.def.id !== 'droid')
     ) {
       return false
     }
@@ -516,7 +517,7 @@ export class ConfigWatch {
       !this.host.has(agentId) ||
       this.host.stopped() ||
       this.host.isDisabled(agentId) ||
-      slot.signIn === 'required'
+      (slot.signIn === 'required' && slot.def.id !== 'droid')
     ) {
       return false
     }
@@ -612,6 +613,22 @@ export class ConfigWatch {
             () => {
               if (this.host.stopped() || this.host.isDisabled(slot.id)) return
               void this.onHermesConfigChanged(slot)
+            },
+            OPENCODE_WATCH_DEBOUNCE_MS,
+            (message) => this.host.deps.diagnostics.log('warn', `${slot.name}: ${message}`),
+          )
+          this.openCodeWatchers.set(slot.id, unwatch)
+        }
+        continue
+      }
+      if (slot.def.id === 'droid') {
+        const targets = droidConfigWatchTargets(this.host.usageLimits.droidConfigOptions(slot))
+        if (targets.length > 0) {
+          const unwatch = watchSettings(
+            targets,
+            () => {
+              if (this.host.stopped() || this.host.isDisabled(slot.id)) return
+              void this.onDroidConfigChanged(slot)
             },
             OPENCODE_WATCH_DEBOUNCE_MS,
             (message) => this.host.deps.diagnostics.log('warn', `${slot.name}: ${message}`),
@@ -878,6 +895,15 @@ export class ConfigWatch {
     }
     if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
     if (slot.signIn === 'required') return
+    if (!slot.runtime && !this.host.hooks().optionsKnown(slot.id)) return
+    await this.host.readOptions(slot.id)
+  }
+
+  private async onDroidConfigChanged(slot: Slot): Promise<void> {
+    if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
+    await this.host.usageLimits.syncDroidLocalConfig(slot, { stopIdleOnChange: true })
+    if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
+    if ((slot.signIn as string) === 'required') return
     if (!slot.runtime && !this.host.hooks().optionsKnown(slot.id)) return
     await this.host.readOptions(slot.id)
   }

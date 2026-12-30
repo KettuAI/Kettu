@@ -5,6 +5,7 @@
 // Copyright (c) 2026 yetone. MIT License.
 
 import type { PlanLimit } from '@shared/agent-host'
+import { readDroidSettings } from '../acp/droid-config'
 import { t } from '../i18n'
 import { balance, number, object, percentLimit, time, type VendorUsage } from './common'
 import { askVendor, UsageReadError, variable, type SignInPlace } from './stored-sign-in'
@@ -40,9 +41,20 @@ export function parseFactoryLimits(value: unknown, now: number): VendorUsage | n
   return { limits, balances: extra }
 }
 
+async function hasConfiguredDroidCustomModels(place: SignInPlace): Promise<boolean> {
+  const home = variable(place, place.platform === 'win32' ? 'USERPROFILE' : 'HOME') ?? place.home
+  const read = await readDroidSettings({ env: place.env, home, platform: place.platform })
+  return read.settings.customModels.length > 0
+}
+
 export async function readFactoryLimits(place: SignInPlace): Promise<VendorUsage> {
   const key = variable(place, 'FACTORY_API_KEY')
-  if (!key) throw new UsageReadError(t('usageRead.noFactoryKey', { vendor: VENDOR }))
+  if (!key) {
+    if (await hasConfiguredDroidCustomModels(place)) {
+      return { limits: [], balances: [], authoritativeEmpty: true }
+    }
+    throw new UsageReadError(t('usageRead.noFactoryKey', { vendor: VENDOR }))
+  }
   const reply = await askVendor(
     {
       vendor: VENDOR,
@@ -53,6 +65,11 @@ export async function readFactoryLimits(place: SignInPlace): Promise<VendorUsage
     place,
   )
   const usage = parseFactoryLimits(reply, place.now)
-  if (!usage) throw new UsageReadError(t('usageRead.noPlanUsage', { vendor: VENDOR }))
+  if (!usage) {
+    if (await hasConfiguredDroidCustomModels(place)) {
+      return { limits: [], balances: [], authoritativeEmpty: true }
+    }
+    throw new UsageReadError(t('usageRead.noPlanUsage', { vendor: VENDOR }))
+  }
   return usage
 }

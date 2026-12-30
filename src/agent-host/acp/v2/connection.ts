@@ -212,7 +212,8 @@ import {
   describeAgyForm,
   OpenAsks,
 } from '../agy-questions'
-import { DROID_ELICITATION, askDroidInCard, describeDroidForm } from '../droid-questions'
+import { DroidSessionConfig } from '../droid-config'
+import { DROID_ELICITATION, handleDroidElicitation } from '../droid-questions'
 import { OMP_AUTO_MODE } from '../omp-access'
 import {
   OMP_ELICITATION,
@@ -648,6 +649,7 @@ export class AcpV2Connection implements AgentConnection {
   /** Deduplicates concurrent pre-prompt or pre-option CodeBuddy initial model sync requests. */
   private readonly codebuddySyncInFlight = new Map<string, Promise<CodebuddyModelSyncResult>>()
   private readonly openAsks = new OpenAsks()
+  private readonly droidConfig = new DroidSessionConfig(() => this.hooks)
   private ompElicitationSeq = 0
   private droidElicitationSeq = 0
   private version: string | null = null
@@ -936,35 +938,18 @@ export class AcpV2Connection implements AgentConnection {
           }
         }
         if (this.droid && asked && typeof sessionId === 'string') {
-          let answer
-          try {
-            answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
-              askDroidInCard(ctx.params, {
-                fallbackToolCallId: `droid-elicit-${++this.droidElicitationSeq}`,
-                target: asked,
-                signal,
-                agentName: this.hooks.name,
-                log: (message) => hooks.log('info', message, { sessionId }),
-              }),
-            )
-          } catch (error) {
-            if (error instanceof UnsupportedQuestionError) {
-              throw RequestError.invalidParams(undefined, error.message)
-            }
-            throw error
-          }
+          const answer = await handleDroidElicitation({
+            params: ctx.params,
+            signal: ctx.signal,
+            sessionId,
+            target: asked,
+            openAsks: this.openAsks,
+            fallbackToolCallId: `droid-elicit-${++this.droidElicitationSeq}`,
+            agentName: this.hooks.name,
+            hooks,
+            onUnsupported: (msg) => RequestError.invalidParams(undefined, msg),
+          })
           if (answer) return toV2ElicitationResponse(answer)
-          if (ctx.params.mode === 'form') {
-            const info = describeDroidForm(ctx.params)
-            const detail = `unrecognized droid form elicitation (toolCallId=${info.toolCallId ?? 'none'}, keys=${info.keys.join(',') || 'none'})`
-            hooks.ignored(sessionId, detail)
-            hooks.log('warn', detail, {
-              sessionId,
-              toolCallId: info.toolCallId,
-              keys: info.keys,
-            })
-            return { action: 'decline' as const }
-          }
         }
         const page = requestUrlElicitation(ctx.params)
         const signIn = page ? this.signInRequests.get(page.requestId) : undefined
@@ -1088,6 +1073,7 @@ export class AcpV2Connection implements AgentConnection {
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
     if (this.devin) return nameDevinModels(mapped, this.devinEfforts)
+    if (this.droid) return this.droidConfig.filter(mapped)
     return mapped
   }
 
@@ -2949,6 +2935,7 @@ export class AcpV2Connection implements AgentConnection {
       options,
       gemini: this.gemini,
       agy: this.agy,
+      ...(this.droid ? { droid: this.droidConfig } : {}),
       setModel: (optionId, model) => this.setConfigOption(sessionId, optionId, model),
       log: (level, message) => this.hooks.log(level, message),
     })
@@ -3017,6 +3004,7 @@ export class AcpV2Connection implements AgentConnection {
     return {
       sessionId: response.sessionId,
       config,
+      ...(this.droid ? this.droidConfig.modelLevels(response.configOptions) : {}),
     }
   }
 
@@ -3313,6 +3301,7 @@ export class AcpV2Connection implements AgentConnection {
     return {
       sessionId: response.sessionId,
       config,
+      ...(this.droid ? this.droidConfig.modelLevels(response.configOptions) : {}),
     }
   }
 

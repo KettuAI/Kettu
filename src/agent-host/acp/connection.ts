@@ -310,7 +310,8 @@ import {
   describeAgyForm,
   OpenAsks,
 } from './agy-questions'
-import { DROID_ELICITATION, askDroidInCard, describeDroidForm } from './droid-questions'
+import { DroidSessionConfig, type DroidConfigLocateOptions } from './droid-config'
+import { DROID_ELICITATION, handleDroidElicitation } from './droid-questions'
 import {
   AgySubagents,
   agyStore,
@@ -622,6 +623,10 @@ export interface AcpOptions {
   stderr?: AcpStderrTracker
   /** Optional settle delay (ms) waiting for in-flight stderr on crow-cli `session/new` errors. */
   crowMcpStderrSettleMs?: number
+  /** Whether Factory Droid currently has an active subscription plan or extra-usage balance. */
+  hasDroidPlan?: () => boolean
+  /** Locate options for Factory Droid's `.factory/settings.json` on this slot. */
+  droidConfigOptions?: () => DroidConfigLocateOptions
 }
 
 export type AcpHooks = ConnectionHooks & AcpOptions
@@ -1105,6 +1110,7 @@ export class AcpConnection implements AgentConnection {
   /** Latest Hermes `config.yaml` model option read for this connection. */
   private hermesConfigOption: ConfigOption | null = null
   private hermesProviderKeys: ReadonlyMap<string, string> | undefined
+  private readonly droidConfig = new DroidSessionConfig(() => this.hooks)
   /** Per-session serialization tail for config mutations and agy access restarts. */
   private readonly configQueues = new Map<string, Promise<void>>()
   /** 正在执行 `session/prompt` 前置准备（配置等待、模型校验、指标基线预热）的待发送回合守卫集合（按 sessionId 索引）。 */
@@ -1641,35 +1647,18 @@ export class AcpConnection implements AgentConnection {
           }
         }
         if (this.droid && asked && typeof sessionId === 'string') {
-          let answer: CreateElicitationResponse | null
-          try {
-            answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
-              askDroidInCard(ctx.params, {
-                fallbackToolCallId: `droid-elicit-${++this.droidElicitationSeq}`,
-                target: asked,
-                signal,
-                agentName: this.hooks.name,
-                log: (message) => hooks.log('info', message, { sessionId }),
-              }),
-            )
-          } catch (error) {
-            if (error instanceof UnsupportedQuestionError) {
-              throw RequestError.invalidParams(undefined, error.message)
-            }
-            throw error
-          }
+          const answer = await handleDroidElicitation({
+            params: ctx.params,
+            signal: ctx.signal,
+            sessionId,
+            target: asked,
+            openAsks: this.openAsks,
+            fallbackToolCallId: `droid-elicit-${++this.droidElicitationSeq}`,
+            agentName: this.hooks.name,
+            hooks,
+            onUnsupported: (msg) => RequestError.invalidParams(undefined, msg),
+          })
           if (answer) return answer
-          if (ctx.params.mode === 'form') {
-            const info = describeDroidForm(ctx.params)
-            const detail = `unrecognized droid form elicitation (toolCallId=${info.toolCallId ?? 'none'}, keys=${info.keys.join(',') || 'none'})`
-            hooks.ignored(sessionId, detail)
-            hooks.log('warn', detail, {
-              sessionId,
-              toolCallId: info.toolCallId,
-              keys: info.keys,
-            })
-            return { action: 'decline' }
-          }
         }
         // Otherwise only a sign-in's page is taken, on the client that asked for that sign-in.
         const page = requestUrlElicitation(ctx.params)
@@ -2213,6 +2202,7 @@ export class AcpConnection implements AgentConnection {
         (this.cursor ||
           this.devin ||
           this.agy ||
+          this.droid ||
           this.hermes ||
           this.legacyModelSessions.has(sessionId)) &&
         update.sessionUpdate === 'config_option_update'
@@ -3038,6 +3028,7 @@ export class AcpConnection implements AgentConnection {
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
     if (this.devin) return nameDevinModels(mapped, this.devinEfforts)
+    if (this.droid) return this.droidConfig.filter(mapped)
     return mapped
   }
 
@@ -3763,6 +3754,7 @@ export class AcpConnection implements AgentConnection {
     return {
       sessionId: response.sessionId,
       config,
+      ...(this.droid ? this.droidConfig.modelLevels(response.configOptions) : {}),
     }
   }
 
@@ -4402,6 +4394,7 @@ export class AcpConnection implements AgentConnection {
     return {
       sessionId: response.sessionId,
       config,
+      ...(this.droid ? this.droidConfig.modelLevels(response.configOptions) : {}),
     }
   }
 
@@ -6712,6 +6705,7 @@ export class AcpConnection implements AgentConnection {
       options,
       gemini: this.gemini,
       agy: this.agy,
+      ...(this.droid ? { droid: this.droidConfig } : {}),
       setModel: (optionId, model, current) =>
         this.applyConfigOption(sessionId, optionId, model, current ?? config),
       log: (level, message) => this.hooks.log(level, message),

@@ -952,6 +952,11 @@ export class AgentManager {
         if (this.has(slot.id)) await this.readZCodeSignIn(slot)
       }
     }
+    if (!uninstalled && h.def.id === 'droid') {
+      for (const slot of this.agentsOf(h)) {
+        if (this.has(slot.id)) await this.usageLimits.syncDroidLocalConfig(slot)
+      }
+    }
     if (!uninstalled && h.def.id === 'antigravity') {
       for (const slot of this.agentsOf(h)) {
         if (this.has(slot.id)) await this.usageLimits.readSignInMethod(slot)
@@ -1196,6 +1201,13 @@ export class AgentManager {
         )
       } else if (slot.def.id === 'glm') {
         configuredChecks.push(this.readGlmSignIn(slot).catch(() => {}))
+      } else if (slot.def.id === 'droid') {
+        configuredChecks.push(
+          this.usageLimits
+            .syncDroidLocalConfig(slot)
+            .then(() => {})
+            .catch(() => {}),
+        )
       }
     }
     if (configuredChecks.length > 0) await Promise.all(configuredChecks)
@@ -1276,6 +1288,7 @@ export class AgentManager {
         const home = this.home(h)
         if (h.def.id === 'glm') await this.readGlmSignIn(home)
         if (h.def.id === 'zcode') await this.readZCodeSignIn(home)
+        if (h.def.id === 'droid') await this.usageLimits.syncDroidLocalConfig(home)
         if (h.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(home)
         if (h.def.id === 'codex') await this.syncCodexLocalAccount(home)
         this.emit(home)
@@ -1302,6 +1315,9 @@ export class AgentManager {
       } else if (slot.def.id === 'zcode' && (!prev || prev.configDir !== added.configDir)) {
         slot.zcodeConfigFingerprint = null
         await this.readZCodeSignIn(slot)
+      } else if (slot.def.id === 'droid' && (!prev || prev.configDir !== added.configDir)) {
+        slot.droidConfigFingerprint = null
+        await this.usageLimits.syncDroidLocalConfig(slot)
       }
     }
     // Turning an agent off stops its process and deletes nothing.
@@ -5486,6 +5502,13 @@ export class AgentManager {
           return
         }
         if (state === 'unauthenticated') {
+          if (
+            slot.def.id === 'droid' &&
+            !this.usageLimits.hasDroidPlan(slot) &&
+            slot.droidCustomModelsCount > 0
+          ) {
+            return
+          }
           this.guardAuthFlip(slot, () => {
             const before = accountSnapshot(slot)
             slot.signIn = 'required'
@@ -5521,6 +5544,12 @@ export class AgentManager {
         slot.accountRefused = true
         this.emit(slot)
       },
+      ...(slot.def.id === 'droid'
+        ? {
+            hasDroidPlan: () => this.usageLimits.hasDroidPlan(slot),
+            droidConfigOptions: () => this.usageLimits.droidConfigOptions(slot),
+          }
+        : {}),
       ...(slot.def.id === 'antigravity'
         ? {
             fetch: this.network.fetchFor(agentId),
@@ -6394,7 +6423,7 @@ export class AgentManager {
     await this.afterOpenings(slot)
     // A limits report running meanwhile reads them too.
     await slot.limitsRun?.catch(() => {})
-    if (slot.signIn === 'required') return null
+    if (slot.signIn === 'required' && slot.def.id !== 'droid') return null
     if (slot.def.id === 'antigravity' && this.usageLimits.antigravityBusy(slot)) {
       // Spawning a temporary hidden `agy acp` process in the shared `appDataDir` while active
       // turns or subagents are running triggers startup SQLite recovery on
@@ -7091,6 +7120,8 @@ export class AgentManager {
       await this.stopProcess(slot)
     } else if (slot.def.id === 'codex') {
       codexSync = await syncCodexBeforeAccountRefresh(this.codexAuthSyncHost(), slot, afterSignIn)
+    } else if (slot.def.id === 'droid') {
+      await this.usageLimits.syncDroidLocalConfig(slot, { stopIdleOnChange: force })
     }
     let authStatusRead = false
     const skipStaleCodexAuthStatus =

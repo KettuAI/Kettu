@@ -2788,3 +2788,117 @@ describe('Claude models on the Anthropic protocol of Pi', () => {
     expect(await readPiUserCompat(ctx, 'relay')).toBeUndefined()
   })
 })
+
+describe('Factory Droid customModels discovery', () => {
+  it('discovers and groups customModels from .factory/settings.json while skipping official Factory endpoints', async () => {
+    const root = await makeTempDir()
+    const factoryDir = path.join(root, '.factory')
+    await mkdir(factoryDir, { recursive: true })
+    await writeFile(
+      path.join(factoryDir, 'settings.json'),
+      JSON.stringify(
+        {
+          customModels: [
+            {
+              id: 'custom:relay-a',
+              model: 'grok-4.20',
+              displayName: 'Grok 4.20',
+              baseUrl: 'https://relay.example.com/v1/',
+              apiKey: '${DROID_RELAY_KEY}',
+              provider: 'openai',
+              maxContextLimit: 200_000,
+              extraArgs: { reasoning: { effort: 'high' } },
+            },
+            {
+              id: 'custom:relay-b',
+              model: 'gpt-5.2-codex',
+              displayName: 'GPT-5.2 Codex',
+              baseUrl: 'https://relay.example.com/v1',
+              apiKey: '${DROID_RELAY_KEY}',
+              provider: 'openai',
+              maxContextLimit: 400_000,
+            },
+            {
+              id: 'custom:anthropic-proxy',
+              model: 'claude-sonnet-4-6',
+              displayName: 'Claude Sonnet 4.6',
+              baseUrl: 'http://127.0.0.1:8317',
+              apiKey: 'sk-local-proxy-9876',
+              provider: 'anthropic',
+              authMode: 'bearer',
+              extraHeaders: { 'X-Proxy-Source': 'local' },
+            },
+            {
+              id: 'custom:official-factory',
+              model: 'factory-internal',
+              baseUrl: 'https://api.factory.ai/v1',
+              apiKey: 'fk-official-0000',
+              provider: 'openai',
+            },
+            {
+              id: 'custom:kettu-1234abcd',
+              model: 'ephemeral',
+              baseUrl: 'https://temp.example.com/v1',
+              apiKey: 'sk-temp-0000',
+              provider: 'generic-chat-completion-api',
+            },
+          ],
+          sessionDefaultSettings: {
+            model: 'custom:relay-b',
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    )
+
+    const ctx = {
+      agentId: 'droid' as const,
+      harnessId: 'droid' as const,
+      env: { DROID_RELAY_KEY: 'sk-env-relay-4321' },
+      platform: 'win32' as const,
+      home: root,
+    }
+    expect(terminalConfigPath(ctx)).toBeNull()
+
+    const scanned = await scanDiscoveredProvidersWithSecrets({
+      ...ctx,
+      presets: [],
+      existingProviders: [],
+    })
+    expect(scanned).toHaveLength(2)
+
+    const relay = scanned[0]!
+    expect(relay.key).toBe('sk-env-relay-4321')
+    expect(relay.discovered).toMatchObject({
+      id: 'droid:custom:relay-a',
+      protocol: 'responses',
+      baseUrl: 'https://relay.example.com/v1',
+      authKind: 'bearer',
+      keyFound: true,
+      keyLast4: '4321',
+      isLocal: false,
+      model: 'gpt-5.2-codex',
+      contextWindow: 400_000,
+    })
+    expect(relay.models).toEqual([
+      { id: 'gpt-5.2-codex', name: 'GPT-5.2 Codex', contextWindow: 400_000 },
+      { id: 'grok-4.20', name: 'Grok 4.20', contextWindow: 200_000, reasoning: true },
+    ])
+
+    const localProxy = scanned[1]!
+    expect(localProxy.key).toBe('sk-local-proxy-9876')
+    expect(localProxy.discovered).toMatchObject({
+      id: 'droid:custom:anthropic-proxy',
+      protocol: 'anthropic',
+      baseUrl: 'http://127.0.0.1:8317',
+      authKind: 'bearer',
+      keyFound: true,
+      keyLast4: '9876',
+      isLocal: true,
+      headers: { 'X-Proxy-Source': 'local' },
+      model: 'claude-sonnet-4-6',
+    })
+  })
+})

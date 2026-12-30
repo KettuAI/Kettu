@@ -53,6 +53,8 @@ const REMOVALS: Partial<Record<AgentId, Removal>> = {
   // `--no-session-persistence`; unprompted option probes pass that flag through the session router
   // and close the session child immediately afterwards.
   codebuddy: 'close-unprompted',
+  // Factory Droid supports closing unprompted sessions without persisting conversation history.
+  droid: 'close-unprompted',
   // Devin persists sessions on `session/new` (`persistOnCreate`); `session/close` keeps the row
   // listed, while `session/delete` removes an unprompted probe session completely from its local
   // session store and `session/list`. Keep it unprompted-only so Kettu never sends background

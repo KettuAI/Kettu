@@ -60,6 +60,7 @@ import {
   antigravityTierMultiple,
 } from '../vendor-usage/antigravity'
 import { parseCursorModelList, type CursorCliModel } from '../acp/cursor-config'
+import type { DroidConfigLocateOptions } from '../acp/droid-config'
 import { hermesConfigState, readHermesConfigOption } from '../acp/hermes-config'
 import { hasEmptyAgyModelTable, validAgyModelChoices } from '../acp/agy-model'
 import {
@@ -134,6 +135,16 @@ import {
   readGrokCliUsage as readGrokCliUsageHelper,
   type GrokCliHost,
 } from './harness-auth-sync'
+import {
+  droidConfigOptions as resolveDroidConfigOptions,
+  hasDroidPlan as slotHasDroidPlan,
+  importDroidCustomModels as runImportDroidCustomModels,
+  inspectDroidConfig as runInspectDroidConfig,
+  probeDroidRuntimeOptions,
+  syncDroidLocalConfig as runSyncDroidLocalConfig,
+  type DroidConfigCheck,
+  type DroidConfigSyncHost,
+} from './droid-config-sync'
 import { liveSessionCount, runInHiddenSession, withHiddenSession } from './hidden-activity'
 import {
   accountMoved,
@@ -927,12 +938,16 @@ export class UsageLimits {
       return
     const now = Date.now()
     const epoch = slot.accountEpoch
+    const agentEnv = this.host.deps.env.agentEnv(slot.id)
     let usage: VendorUsage
     try {
       usage = await reader.read({
-        env: this.host.deps.env.agentEnv(slot.id),
+        env: agentEnv,
         fetch: this.host.network().fetchFor(slot.id),
-        home: this.host.deps.homeDir ?? os.homedir(),
+        home:
+          slot.def.id === 'droid'
+            ? this.host.openCodeHome(agentEnv)
+            : (this.host.deps.homeDir ?? os.homedir()),
         platform: this.host.deps.platform,
         now,
         ...(slot.def.id === 'cursor'
@@ -1112,6 +1127,60 @@ export class UsageLimits {
     slot.hermesConfigFingerprint = read.fingerprint
     this.host.hooks().optionsFingerprintSeen?.(slot.id, read.fingerprint)
     return config
+  }
+
+  private droidSyncHost(): DroidConfigSyncHost & {
+    readInHiddenSession: UsageLimitsHost['readInHiddenSession']
+  } {
+    return {
+      deps: this.host.deps,
+      hooks: () => this.host.hooks(),
+      openCodeEnv: (s) => this.host.openCodeEnv(s),
+      openCodeHome: (env) => this.host.openCodeHome(env),
+      chosenFolder: (s) => this.host.chosenFolder(s),
+      isOfficialDisabled: (id) => this.host.isOfficialDisabled(id),
+      stopProcess: (s) => this.host.stopProcess(s),
+      setAccount: (s, acct) => this.host.setAccount(s, acct),
+      signedIn: (id) => this.host.signedIn(id),
+      signedOut: (s, opts) => this.signedOut(s, opts),
+      emit: (s) => this.host.emit(s),
+      readInHiddenSession: (...args) => this.host.readInHiddenSession(...args),
+    }
+  }
+
+  hasDroidPlan(slot: Slot): boolean {
+    return slotHasDroidPlan(slot)
+  }
+
+  droidConfigOptions(slot: Slot): DroidConfigLocateOptions {
+    return resolveDroidConfigOptions(this.host, slot)
+  }
+
+  inspectDroidConfig(slot: Slot): Promise<DroidConfigCheck> {
+    return runInspectDroidConfig(this.droidSyncHost(), slot)
+  }
+
+  importDroidCustomModels(
+    slot: Slot,
+    log: (message: string) => void,
+  ): Promise<ConfigOption[] | null> {
+    return runImportDroidCustomModels(this.droidSyncHost(), slot, log)
+  }
+
+  syncDroidLocalConfig(
+    slot: Slot,
+    options?: { stopIdleOnChange?: boolean },
+  ): Promise<{ hasCustomModels: boolean; changed: boolean }> {
+    return runSyncDroidLocalConfig(this.droidSyncHost(), slot, options)
+  }
+
+  probeDroidOptions(
+    slot: Slot,
+    runtime: AgentRuntime,
+    log: (message: string) => void,
+    externalConfigChanged: boolean,
+  ): Promise<ConfigOption[] | null> {
+    return probeDroidRuntimeOptions(this.droidSyncHost(), slot, runtime, log, externalConfigChanged)
   }
 
   zcodeConfigContext(slot: Slot): { env: Env; home: string; platform: Platform } {

@@ -1552,6 +1552,15 @@ export class AgentOptionsStore {
     this.put(withList(current, 'pinned', reorderPinnedModels(current.pinned, models)))
   }
 
+  /** Seeds initial pinned models from an external harness config when the user has none pinned. */
+  seedPinned(agentId: AgentId, models: readonly string[]): void {
+    if (models.length === 0) return
+    const current = this.byAgent.get(agentId)
+    if (current?.pinned && current.pinned.length > 0) return
+    const unique = [...new Set(models.filter((m) => m.trim() !== ''))].slice(0, MAX_PINNED_MODELS)
+    if (unique.length > 0) this.setPinned(agentId, unique)
+  }
+
   /** A session of the agent with these options is used, so its model leads the recent ones. */
   used(agentId: AgentId, config: readonly ConfigOption[]): void {
     const current = this.byAgent.get(agentId)

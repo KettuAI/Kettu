@@ -14,6 +14,7 @@ import { readClineUsage } from './cline'
 import { codebuddyCredentialFile, codebuddyLogoutMarkerFile } from '../codebuddy/credentials'
 import { parseCursorAbout, parseDpapiEnvelope, readCursorUsage, type CursorPlace } from './cursor'
 import { decodePowerShellSecretResponse } from './cursor-windows'
+import { readFactoryLimits } from './droid'
 import { parseKiroUsage, readKiroUsage } from './kiro'
 import { storedSignInReader } from './readers'
 import {
@@ -1442,5 +1443,86 @@ describe('Kiro CLI credits', () => {
     expect(error).not.toBeInstanceOf(RenewalDueError)
     expect((error as Error).message).toMatch(/Run Kiro CLI once/)
     expect((error as Error).message).not.toContain(SECRET)
+  })
+})
+
+describe('Factory Droid stored usage and no-plan customModels fallback', () => {
+  const dirs: string[] = []
+
+  afterEach(async () => {
+    while (dirs.length > 0) {
+      await rm(dirs.pop()!, { recursive: true, force: true })
+    }
+  })
+
+  it('returns authoritativeEmpty when .factory/settings.json defines customModels without FACTORY_API_KEY or plan usage', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-droid-usage-'))
+    dirs.push(dir)
+    const unsent = reply('{}')
+
+    // Without FACTORY_API_KEY and without customModels, throws noFactoryKey.
+    await expect(
+      readFactoryLimits({ env: {}, home: dir, platform: 'win32', now: 1_000, fetch: unsent }),
+    ).rejects.toThrow(UsageReadError)
+    expect(unsent).not.toHaveBeenCalled()
+
+    // With customModels under %USERPROFILE%\.factory\settings.json and no FACTORY_API_KEY, succeeds with authoritativeEmpty.
+    await mkdir(path.join(dir, '.factory'), { recursive: true })
+    await writeFile(
+      path.join(dir, '.factory', 'settings.json'),
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:grok-1',
+            model: 'grok-4.20',
+            baseUrl: 'https://relay.example.com/v1',
+            provider: 'openai',
+          },
+        ],
+      }),
+      'utf8',
+    )
+
+    const noKeyUsage = await readFactoryLimits({
+      env: { USERPROFILE: dir },
+      home: '/unused',
+      platform: 'win32',
+      now: 1_000,
+      fetch: unsent,
+    })
+    expect(noKeyUsage).toEqual({ limits: [], balances: [], authoritativeEmpty: true })
+    expect(unsent).not.toHaveBeenCalled()
+
+    // With FACTORY_API_KEY returning empty plan windows, falls back to authoritativeEmpty when customModels exist.
+    const emptyPlanFetch = reply(JSON.stringify({ limits: { standard: {} } }))
+    const emptyPlanUsage = await readFactoryLimits({
+      env: { FACTORY_API_KEY: SECRET, USERPROFILE: dir },
+      home: dir,
+      platform: 'win32',
+      now: 1_000,
+      fetch: emptyPlanFetch,
+    })
+    expect(emptyPlanUsage).toEqual({ limits: [], balances: [], authoritativeEmpty: true })
+
+    // With FACTORY_API_KEY returning active plan windows, reports plan limits normally.
+    const activePlanFetch = reply(
+      JSON.stringify({
+        limits: {
+          standard: {
+            fiveHour: { usedPercent: 42, windowEnd: '2026-12-31T00:00:00.000Z' },
+          },
+        },
+      }),
+    )
+    const activeUsage = await readFactoryLimits({
+      env: { FACTORY_API_KEY: SECRET, USERPROFILE: dir },
+      home: dir,
+      platform: 'win32',
+      now: 1_000,
+      fetch: activePlanFetch,
+    })
+    expect(activeUsage.limits).toHaveLength(1)
+    expect(activeUsage.limits[0]).toMatchObject({ window: 'five_hour', usedPercent: 42 })
+    expect(activeUsage.authoritativeEmpty).toBeUndefined()
   })
 })

@@ -462,6 +462,10 @@ export class Slot {
   optionsFailures = 0
   /** Last observed Hermes `config.yaml` mtime/size fingerprint reflected in cached options. */
   hermesConfigFingerprint: string | null = null
+  /** Last observed Factory Droid `.factory/settings.json` stat fingerprint reflected in cached options. */
+  droidConfigFingerprint: string | null = null
+  /** Last observed count of non-synthetic `customModels` in Factory Droid `.factory/settings.json`. */
+  droidCustomModelsCount = 0
   /** Last observed ZCode `provider_config.json` stat fingerprint reflected in cached options. */
   zcodeConfigFingerprint: string | null = null
   /** Last observed binary/version fingerprint reflected in cached options for generic agents. */
