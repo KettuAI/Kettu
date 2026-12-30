@@ -58,6 +58,7 @@ export interface CardManifest {
 
 export type CardSource =
   | { kind: 'local'; path?: string }
+  | { kind: 'github'; url: string }
   | { kind: 'marketplace'; listingId: string; handle: string; slug: string; version: string }
 
 export interface InstalledCard extends Omit<CardManifest, 'format'> {

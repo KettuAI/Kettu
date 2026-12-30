@@ -1488,7 +1488,7 @@ export type ThreadEntry =
   | SettingsChangeEntry // Kettu's own record of an agent's change to Kettu's settings, and its answer
   | RoutineChangeEntry // Kettu's own record of an agent's change to a Routine, and its answer
   | McpChangeEntry // Kettu's own record of an agent adding or switching an MCP server, and its answer
-  | ExtensionChangeEntry // Kettu's own record of an agent installing or toggling an extension (plugin, skill, theme)
+  | ExtensionChangeEntry // Kettu's own record of an agent installing or toggling an extension (plugin, skill, theme, card)
   | BotChangeEntry // Confirmation card for an agent proposing to create, update or delete a Bot
   | BotTargetAccessEntry // Just-in-time target computer/project authorization card for a Bot
   | BotDispatchEntry // Status card for a local or cross-computer session dispatched by a Bot
@@ -2374,11 +2374,11 @@ export interface McpChangeEntry {
 }
 
 /** Extension kinds manageable by built-in Marketplace extension tools. */
-export type ExtensionKind = 'plugin' | 'skill' | 'theme'
+export type ExtensionKind = 'plugin' | 'skill' | 'theme' | 'card'
 export type ExtensionTrust = 'official' | 'verified' | 'community' | 'private' | 'external'
 export type ExtensionRiskLevel = 'low' | 'caution' | 'high'
 
-/** Preview of a plugin, skill, or theme an agent asks to install or just installed. */
+/** Preview of a plugin, skill, theme, or card an agent asks to install or just installed. */
 export interface ExtensionInstallPreview {
   kind: ExtensionKind
   /** Installed id once installed (pluginId, skill id, or theme id); null before confirmation. */
@@ -2432,12 +2432,14 @@ export type ExtensionRestore =
   | { kind: 'uninstall_plugin'; pluginId: string; installedAt: number }
   | { kind: 'uninstall_skill'; skillId: string; skillName: string; agents: 'all' | AgentId[] }
   | { kind: 'uninstall_theme'; themeId: string; previousThemeId: string | null }
+  | { kind: 'uninstall_card'; ref: string; installedAt: number }
   | { kind: 'plugin_enabled'; pluginId: string; from: boolean; to: boolean }
   | { kind: 'plugin_agents'; pluginId: string; from: 'all' | AgentId[]; to: 'all' | AgentId[] }
   | { kind: 'skill_enabled'; skillId: string; from: boolean; to: boolean }
   | { kind: 'skill_agents'; skillId: string; from: 'all' | AgentId[]; to: 'all' | AgentId[] }
   | { kind: 'builtin_skill_enabled'; skillName: string; from: boolean; to: boolean }
   | { kind: 'theme_active'; from: string; to: string }
+  | { kind: 'card_enabled'; ref: string; from: boolean; to: boolean }
 
 /** What became of an extension install or switch entry. */
 export type ExtensionChangeOutcome =
@@ -2446,8 +2448,9 @@ export type ExtensionChangeOutcome =
   | { kind: 'failed'; message: string }
 
 /**
- * An agent's installation or toggle of a Marketplace extension (plugin, skill, or theme): a card
- * while waiting for user approval (`outcome` null), or a settled inline receipt with Open & Undo.
+ * An agent's installation or toggle of a Marketplace extension (plugin, skill, theme, or card): a
+ * card while waiting for user approval (`outcome` null), or a settled inline receipt with Open &
+ * Undo.
  */
 export interface ExtensionChangeEntry {
   kind: 'extension_change'
@@ -5250,7 +5253,7 @@ function isMcpChangeOutcome(value: unknown): value is McpChangeOutcome {
 }
 
 function isExtensionKind(value: unknown): value is ExtensionKind {
-  return value === 'plugin' || value === 'skill' || value === 'theme'
+  return value === 'plugin' || value === 'skill' || value === 'theme' || value === 'card'
 }
 
 function isExtensionAgents(value: unknown): value is 'all' | AgentId[] {
@@ -5364,6 +5367,8 @@ function isExtensionRestore(value: unknown): value is ExtensionRestore {
         typeof value.themeId === 'string' &&
         (value.previousThemeId === null || typeof value.previousThemeId === 'string')
       )
+    case 'uninstall_card':
+      return typeof value.ref === 'string' && typeof value.installedAt === 'number'
     case 'plugin_enabled':
       return (
         typeof value.pluginId === 'string' &&
@@ -5396,6 +5401,12 @@ function isExtensionRestore(value: unknown): value is ExtensionRestore {
       )
     case 'theme_active':
       return typeof value.from === 'string' && typeof value.to === 'string'
+    case 'card_enabled':
+      return (
+        typeof value.ref === 'string' &&
+        typeof value.from === 'boolean' &&
+        typeof value.to === 'boolean'
+      )
     default:
       return false
   }

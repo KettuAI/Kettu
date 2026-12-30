@@ -15,6 +15,7 @@ import {
   OWN_CARDS,
   validateCardFiles,
   type CardFileEntry,
+  type CardManifest,
   type CardProblem,
   type CardSource,
   type InstalledCard,
@@ -44,6 +45,21 @@ interface CardsState {
 }
 
 export type CardOutcome = { ok: true; card: InstalledCard } | { ok: false; problems: CardProblem[] }
+export type CardPreviewOutcome =
+  { ok: true; manifest: CardManifest } | { ok: false; problems: CardProblem[] }
+
+/** Reads and checks a local card folder without writing anything to disk. */
+export async function previewCardFolder(folder: string): Promise<CardPreviewOutcome> {
+  let files: CardFileEntry[]
+  try {
+    files = await readCardFiles(folder)
+  } catch (error) {
+    return { ok: false, problems: [{ path: CARD_MANIFEST, message: (error as Error).message }] }
+  }
+  const checked = validateCardFiles(files)
+  if (!checked.ok) return checked
+  return { ok: true, manifest: checked.manifest }
+}
 
 export async function readCardFiles(root: string): Promise<CardFileEntry[]> {
   const files: CardFileEntry[] = []
@@ -265,7 +281,7 @@ export class ReplyCardStore {
     }
     const checked = validateCardFiles(files, { expectedVersion: options.version })
     if (!checked.ok) return checked
-    const own = source.kind === 'local'
+    const own = source.kind !== 'marketplace'
     const id = own ? checked.manifest.id : source.slug
     const author = own ? OWN_CARDS : source.handle
     if (!isCardId(id) || (!own && author === OWN_CARDS)) {

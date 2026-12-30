@@ -35,7 +35,12 @@ import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
-import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { useMarketCardsStore } from '@renderer/stores/market-cards'
+import {
+  openMarketplace,
+  type MarketplaceInstalledTab,
+  type MarketplaceTab,
+} from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useSessionHost } from './session-host'
@@ -70,14 +75,24 @@ export const ExtensionChangeEntry = memo(function ExtensionChangeEntry({
 function tabForKind(kind: ExtensionKind): MarketplaceTab {
   if (kind === 'plugin') return 'plugins'
   if (kind === 'skill') return 'skills'
+  if (kind === 'card') return 'cards'
   return 'themes'
 }
 
-/** Resolves an openable Marketplace item key for an install preview or switch item, if any. */
+/** Resolves an openable Marketplace target for an install preview or switch item, if any. */
 function openTargetOfInstall(
   install: ExtensionInstallPreview,
-): { item: string; tab: MarketplaceTab } | null {
+): { item?: string; tab: MarketplaceTab; subtab?: MarketplaceInstalledTab } | null {
   const tab = tabForKind(install.kind)
+  if (install.kind === 'card') {
+    if (install.listingId && install.sourceKind === 'kettu') {
+      return { item: itemKey({ kind: 'community', id: install.listingId }), tab }
+    }
+    if (install.installedId) {
+      return { tab: 'installed', subtab: 'cards' }
+    }
+    return null
+  }
   if (install.installedId) {
     if (install.kind === 'plugin') {
       return { item: itemKey({ kind: 'plugin', id: install.installedId }), tab }
@@ -100,8 +115,11 @@ function openTargetOfInstall(
 
 function openTargetOfSwitch(
   item: ExtensionSwitchItem,
-): { item: string; tab: MarketplaceTab } | null {
+): { item?: string; tab: MarketplaceTab; subtab?: MarketplaceInstalledTab } | null {
   const tab = tabForKind(item.kind)
+  if (item.kind === 'card') {
+    return { tab: 'installed', subtab: 'cards' }
+  }
   if (item.kind === 'plugin') {
     return { item: itemKey({ kind: 'plugin', id: item.id }), tab }
   }
@@ -179,7 +197,26 @@ function useStands(
       }
     })
   })
-  return settingsStand && pluginsStand
+  const cardsStand = useMarketCardsStore((s) => {
+    if (!live || !restore) return true
+    const hostCards = s.byHost[hostId ?? 'local']
+    if (!hostCards) return true
+    return restore.every((item) => {
+      switch (item.kind) {
+        case 'uninstall_card': {
+          const found = hostCards.cards.find((c) => c.ref === item.ref)
+          return found !== undefined && found.installedAt === item.installedAt && found.enabled
+        }
+        case 'card_enabled': {
+          const found = hostCards.cards.find((c) => c.ref === item.ref)
+          return found !== undefined && found.enabled === item.to
+        }
+        default:
+          return true
+      }
+    })
+  })
+  return settingsStand && pluginsStand && cardsStand
 }
 
 function InstallRows({
@@ -635,6 +672,11 @@ function SwitchLine({
       return item.to
         ? ('extensionChange.switched_plugin_on' as const)
         : ('extensionChange.switched_plugin_off' as const)
+    }
+    if (item.kind === 'card') {
+      return item.to
+        ? ('extensionChange.switched_card_on' as const)
+        : ('extensionChange.switched_card_off' as const)
     }
     return item.to
       ? ('extensionChange.switched_skill_on' as const)

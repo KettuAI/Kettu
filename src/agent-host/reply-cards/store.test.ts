@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { CardFileEntry, CardSource } from '@shared/market-cards'
-import { ReplyCardStore } from './store'
+import { previewCardFolder, ReplyCardStore } from './store'
 
 let data: string
 let store: ReplyCardStore
@@ -96,6 +96,28 @@ describe('ReplyCardStore', () => {
     const at = await folder(files('gantt'))
     await symlink('/etc/hosts', path.join(at, 'assets', 'hosts.png'))
     expect((await store.installFolder(at)).ok).toBe(false)
+  })
+
+  it('previews a local folder without writing and keeps a github card as an own card', async () => {
+    const at = await folder(files('gantt'))
+    expect(await previewCardFolder(at)).toMatchObject({
+      ok: true,
+      manifest: { id: 'gantt', name: 'gantt', use: 'shows gantt', columns: ['Name'] },
+    })
+    expect(await readdir(data)).not.toContain('reply-cards')
+
+    const ghUrl = 'https://github.com/acme/cards/tree/main/gantt'
+    expect(
+      await store.install(entries(files('gantt')), { kind: 'github', url: ghUrl }),
+    ).toMatchObject({
+      ok: true,
+      card: {
+        ref: 'me/gantt',
+        author: 'me',
+        enabled: true,
+        source: { kind: 'github', url: ghUrl },
+      },
+    })
   })
 
   it('tells agents of the cards that are on, the ones drawn last when there are many', async () => {
