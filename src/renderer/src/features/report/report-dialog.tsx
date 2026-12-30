@@ -527,7 +527,7 @@ function Contents({ report, onBack }: { report: PreparedReport; onBack: () => vo
                 aria-current={file.path === shown}
                 onClick={() => setShown(file.path)}
                 className={cn(
-                  'flex w-full items-baseline gap-2 px-3 py-1 text-left text-control',
+                  'flex w-full items-baseline gap-2 px-3 py-1 text-left text-control focus-visible:-outline-offset-2',
                   file.path === shown && 'bg-selected',
                 )}
               >

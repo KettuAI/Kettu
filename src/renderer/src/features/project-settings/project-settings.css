@@ -79,6 +79,10 @@
   color: var(--shell-ink);
   font-weight: 500;
 }
+/* The list clips when scrolling in narrow views and rows sit 1 px apart, so focus rings stay inside. */
+.kettu-ps__pages > button:focus-visible {
+  outline-offset: -2px;
+}
 .kettu-ps__pages > button > span {
   min-width: 0;
   overflow: hidden;
