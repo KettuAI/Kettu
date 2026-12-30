@@ -991,6 +991,8 @@ function isTaskNotificationUser(message: UserMessage): boolean {
 
 /** First Claude Code CLI version that supports `set_prompt_suggestions_paused`. */
 export const CLAUDE_PROMPT_SUGGESTIONS_MIN_VERSION = '2.1.280'
+/** First Claude Code CLI version that starts with the flag `includeHookEvents` sets. */
+export const CLAUDE_HOOK_EVENTS_MIN_VERSION = '2.1.89'
 
 export interface ClaudeConnectionOptions {
   /** 覆盖后台任务结束后的唤醒交接保护窗口时长（毫秒），供测试注入。 */
@@ -1259,6 +1261,7 @@ export class ClaudeConnection implements AgentConnection {
   private async runnableCli(): Promise<string> {
     const started = this.requireCli()
     const cli = this.context.currentCli ? await this.context.currentCli(started) : started
+    if (cli !== started) this.cliVersion = null // Another CLI, which may be older.
     this.cli = cli
     return cli
   }
@@ -2075,8 +2078,7 @@ export class ClaudeConnection implements AgentConnection {
         return child
       },
       includePartialMessages: true,
-      // A Claude Code before 2.1.89 does not start with the flag this sets.
-      ...(!flags.disableAllHooks && versionAtLeast(this.cliVersion, '2.1.89')
+      ...(!flags.disableAllHooks && versionAtLeast(this.cliVersion, CLAUDE_HOOK_EVENTS_MIN_VERSION)
         ? { includeHookEvents: true }
         : {}),
       forwardSubagentText: true,

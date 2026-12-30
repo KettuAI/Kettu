@@ -237,10 +237,7 @@ export interface QueryOptions {
   spawnClaudeCodeProcess: (options: SpawnOptions) => ChildProcess
   abortController?: AbortController
   includePartialMessages?: boolean
-  /**
-   * Sends `hook_started`, `hook_progress` and `hook_response` for every hook, which a failed one
-   * shows from. Without it only SessionStart and Setup hooks send them.
-   */
+  /** Sends the `hook_*` messages of every hook, not just those of SessionStart and Setup. */
   includeHookEvents?: boolean
   forwardSubagentText?: boolean
   perTaskStopAffordance?: boolean

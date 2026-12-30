@@ -622,6 +622,7 @@ describe('the Claude Agent SDK driver', () => {
     expect(sdk.last.options.pathToClaudeCodeExecutable).toBe('/opt/homebrew/bin/claude')
     expect(sdk.last.options.env?.CLAUDE_CODE_EXECUTABLE).toBe('/opt/homebrew/bin/claude')
     expect(spawned.at(-1)?.command).toBe('/opt/homebrew/bin/claude')
+    expect(sdk.last.options.includeHookEvents).toBeUndefined()
     // The next start asks about the CLI it now runs.
     await connection.newSession('/repo', {})
     expect(asked).toEqual(['/opt/claude/bin/claude', '/opt/homebrew/bin/claude'])
@@ -1137,6 +1138,7 @@ describe('the Claude Agent SDK driver', () => {
       ...OWN_FLAGS,
       disableAllHooks: true,
     })
+    expect(sdk.last.options.includeHookEvents).toBeUndefined()
     const asked: FolderHooks[] = []
     let allowed = false
     const gate: ProjectHooksGate = {
@@ -5068,38 +5070,38 @@ describe('a turn', () => {
       message: 'Not logged in. Please run /login',
     })
   })
-})
 
-describe('hooks that fail (#13980)', () => {
-  it('asks for the events of every hook, except in hidden sessions and from an older CLI', async () => {
-    const s = await setup()
-    await s.connection.newSession('/repo')
-    expect(s.sdk.last.options.includeHookEvents).toBe(true)
-    for (const hidden of ['options', 'titles', 'limits', 'sample', 'side', 'context'] as const) {
-      await s.connection.newSession('/repo', { hidden })
-      expect(s.sdk.last.options.includeHookEvents).toBeUndefined()
+  it('asks for the events of every hook, but not in hidden sessions or from an older CLI (#13980)', async () => {
+    const asks = async (cliVersion: string | null, options = {}) => {
+      const { sdk, connection } = await setup({}, undefined, { cliVersion })
+      await connection.newSession('/repo', options)
+      return sdk.last.options.includeHookEvents
     }
-    for (const cliVersion of ['2.1.87', null]) {
-      const older = await setup({}, undefined, { cliVersion })
-      await older.connection.newSession('/repo')
-      expect(older.sdk.last.options.includeHookEvents).toBeUndefined()
-    }
+    expect(await asks('2.1.89')).toBe(true)
+    for (const cliVersion of ['2.1.88', null]) expect(await asks(cliVersion)).toBeUndefined()
+    for (const hidden of ['options', 'titles', 'limits', 'sample', 'side', 'context'])
+      expect(await asks('2.1.89', { hidden })).toBeUndefined()
   })
 
-  it('shows one that is not a SessionStart or Setup hook', async () => {
+  it('shows a hook that fails on any event, but none that answers with exit code 2 (#13980)', async () => {
     const s = await setup()
     const target = new Target()
     const { sessionId } = await s.connection.newSession('/repo')
     s.connection.register(sessionId, target)
     s.sdk.script = (query) => {
-      const hook = { hook_id: 'h1', hook_name: 'PostToolUse:Bash', hook_event: 'PostToolUse' }
-      const failed = { exit_code: 1, outcome: 'error', stderr: 'lint failed' }
+      const failed = { type: 'system', subtype: 'hook_response', outcome: 'error' }
+      const ends = (hook_event: string, exit_code: number, stderr: string) =>
+        query.emit({ ...failed, hook_event, exit_code, stderr } as SdkMessage)
       query.running()
-      query.emit({ type: 'system', subtype: 'hook_response', ...hook, ...failed } as SdkMessage)
+      ends('PostToolUse', 1, 'lint failed')
+      ends('PreToolUse', 2, 'Blocked by policy')
+      ends('SessionStart', 2, 'It has nothing to block')
+      ends('Stop', 2, "python3: can't open file 'gone.py'")
       query.finish()
     }
     await s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }])
-    expect(target.entries()).toMatchObject([{ kind: 'tool', status: 'failed' }])
+    const rows = ['PostToolUse', 'SessionStart', 'Stop'].map((event) => `Hook failed (${event})`)
+    expect(target.entries().map((entry) => 'title' in entry && entry.title)).toEqual(rows)
   })
 })
 

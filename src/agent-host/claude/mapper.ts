@@ -240,6 +240,8 @@ const AGENT_ID = /agentId:\s*([\w-]+)/
 const ENDED_TASKS_KEPT = 20
 const ACTIVE_HOOKS_LIMIT = 200
 const FAILED_HOOKS_LIMIT = 100
+/** The events on which exit code 2 is a hook's answer to Claude Code, such as a blocked call. */
+const ANSWERED_BY_2 = /^(Pre|PostTool|UserPrompt|Task|Teammate|Elicit|Config|(Subagent)?Stop$)/
 const TASK_TITLE_LIMIT = 300
 const TASK_SUMMARY_LIMIT = 1000
 const TASK_COMMAND_LIMIT = 2000
@@ -1731,6 +1733,9 @@ export class ClaudeMapper {
     const { hookEvent, command } = hook
     const source = hookString(message.source) ?? tracked?.source ?? null
     const stderr = hookString(message.stderr) ?? (tracked?.stderr.trim() ? tracked.stderr : null)
+    // Such an answer is no failure, unless the code only says that the hook's own script is gone.
+    const gone = /no such file|can't open/i.test(stderr ?? '')
+    if (exitCode === 2 && !gone && ANSWERED_BY_2.test(hookEvent ?? '')) return []
     const stdout = hookString(message.stdout) ?? (tracked?.stdout.trim() ? tracked.stdout : null)
     const outputText =
       hookString(message.output) ?? (tracked?.output.trim() ? tracked.output : null)

@@ -1021,7 +1021,7 @@ describe('hook lifecycle events (#7029)', () => {
       hook_id: 'h-distinct',
       hook_event: 'PreToolUse',
       hook_name: `PreToolUse:${fullPsCommand}`,
-      exit_code: 2,
+      exit_code: 1,
       outcome: 'error',
       stderr: 'Blocked by workflow policy',
     })
