@@ -19,7 +19,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createExec, type Exec } from './exec'
 import { commitFiles, discardFiles, resolveChangeTargets } from './operations'
 import { parsePorcelainFiles } from './parse'
+import { readRepositorySummary } from './repositories'
 import { createGitService } from './service'
+import { createRepoCache, readStatus } from './status'
 
 const ENV = {
   ...process.env,
@@ -1222,6 +1224,34 @@ describe('staged deletion with coexisting same-name untracked file (#7530)', () 
     }
   })
 
+  it.each([
+    ['notes.txt', 'notes.txt', 1],
+    ['notes.txt', 'other.txt', 2],
+    ['ledger draft/pulse notes.txt', 'ledger draft/pulse notes.txt', 1],
+  ])('counts distinct paths after deleting %s and creating %s', async (deleted, created, count) => {
+    const fixture = await createRepoFixture({ [deleted]: 'original\n' })
+    cleanups.push(() => fixture.cleanup())
+    const { repo, exec } = fixture
+    gitSync(repo, 'rm', '--', deleted)
+    await mkdir(path.dirname(path.join(repo, created)), { recursive: true })
+    await writeFile(path.join(repo, created), 'replacement\n')
+
+    const { status, changedCount } = await readStatus({
+      projectPath: repo,
+      exec,
+      cache: createRepoCache(),
+      now: Date.now,
+    })
+    expect(status.changes).toMatchObject({
+      staged: 1,
+      unstaged: 0,
+      untracked: 1,
+      conflicted: 0,
+      changed: count,
+    })
+    expect(changedCount).toBe(count)
+  })
+
   it('refuses ambiguous path-only actions and preserves the working-tree file when discarding only the staged deletion', async () => {
     const fixture = await createRepoFixture({ a: 'original\n', other: 'other-orig\n' })
     cleanups.push(() => fixture.cleanup())
@@ -1231,6 +1261,7 @@ describe('staged deletion with coexisting same-name untracked file (#7530)', () 
     await writeFile(path.join(fixture.repo, 'other'), 'other-mod\n')
 
     expect(gitSync(fixture.repo, 'status', '--short')).toBe('D  a\n M other\n?? a')
+    expect((await readRepositorySummary(fixture.exec, fixture.repo)).changed).toBe(2)
 
     const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
     cleanups.push(() => service.dispose())

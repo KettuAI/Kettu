@@ -180,7 +180,7 @@ async function readRepositorySummaryDetailed(
       upstream: upstreamName,
       ahead,
       behind,
-      changed: entries.paths.length + entries.untrackedPaths.length + entries.folders.length,
+      changed: new Set([...entries.paths, ...entries.untrackedPaths, ...entries.folders]).size,
       github: remote ? parseGithubRemote(remote.url) : null,
       gitlab: remote ? parseGitlabRemote(remote.url, gitlabOptions) : null,
       ...(unborn ? { unborn: true as const } : {}),
