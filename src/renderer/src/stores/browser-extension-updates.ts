@@ -3,10 +3,11 @@
 // and coordinates the 3-stage in-app guidance dialog across all entry points.
 
 import { create } from 'zustand'
-import type {
-  BrowserExtensionDownloadTarget,
-  BrowserExtensionOutdatedInstance,
-  BrowserExtensionUpdateStatus,
+import {
+  compareExtensionVersions,
+  type BrowserExtensionDownloadTarget,
+  type BrowserExtensionOutdatedInstance,
+  type BrowserExtensionUpdateStatus,
 } from '@shared/browser-extension-updates'
 import { isWeb } from '@renderer/lib/platform'
 
@@ -14,7 +15,7 @@ interface BrowserExtensionUpdatesStore {
   status: BrowserExtensionUpdateStatus | null
   dialogOpen: boolean
   dialogTarget: BrowserExtensionDownloadTarget | null
-  /** Target release version captured when the dialog opened, retained for the auto-completed stage. */
+  /** Minimum release version for completion, even if the latest release changes. */
   dialogInitialVersion: string | null
   /** Outdated instances captured when the dialog opened, retained for the auto-completed summary. */
   dialogInitialInstances: BrowserExtensionOutdatedInstance[]
@@ -36,15 +37,10 @@ let initialized = false
 function isDialogComplete(state: BrowserExtensionUpdatesStore): boolean {
   if (state.dialogCompleted) return true
   const { status, dialogInitialVersion } = state
-  if (
-    !state.dialogOpen ||
-    dialogInitialVersion === null ||
-    status?.latest?.version !== dialogInitialVersion
-  ) {
-    return false
-  }
+  if (!state.dialogOpen || dialogInitialVersion === null || !status?.latest) return false
   const selected = state.dialogInitialInstances.filter((inst) => inst.target === state.dialogTarget)
   return (
+    compareExtensionVersions(status.latest.version, dialogInitialVersion) >= 0 &&
     selected.length > 0 &&
     selected.every(({ instanceId, target }) =>
       status.currentInstances.some(
