@@ -35,6 +35,36 @@ const IMAGE_NAMES: Readonly<Record<string, string>> = {
 
 /** Where mused puts the paths of images it uploaded with a message. */
 const UPLOADED = /\n*\[Attached (?:image|file): [^\]\n]*\]\s*$/
+const WIDGET_LINE = /^[ \t]*\[\[hatch_widget:([^\]]+)\]\][ \t]*\r?$/gm
+
+function widgetOptions(widget: Json): string[] {
+  const items = [record(widget.data).options, widget.options, widget.choices].find(Array.isArray)
+  if (!items) return []
+  return items.flatMap((item) => {
+    const o = record(item)
+    const label = [item, o.label, o.text, o.title, o.name, o.value].map(text).find(Boolean)
+    return label ? [label.trim()] : []
+  })
+}
+
+function resolveWidgets(raw: string, event: Json, payload: Json): string {
+  if (!raw.includes('[[hatch_widget:')) return raw
+  const byId = new Map<string, Json>()
+  for (const w of [...list(payload.widgets), ...list(event.widgets)]) {
+    const id = text(w.widget_id) ?? text(w.id)
+    if (id) byId.set(id.trim(), w)
+  }
+  return raw.replace(WIDGET_LINE, (_, id: string) => {
+    const widget = byId.get(id.trim())
+    if (!widget) return ''
+    const options = widgetOptions(widget)
+    if (options.length === 0) return text(widget.fallback_text) ?? text(widget.display_text) ?? ''
+    const rows = options.map((o) => `| ${o.replace(/\r?\n+/g, ' ').replaceAll('|', '\\|')} |`)
+    const ticks = [...rows.join('\n').matchAll(/`+/g)].map((m) => m[0].length + 1)
+    const fence = '`'.repeat(Math.max(3, ...ticks))
+    return `${fence}ui choice\n| Option |\n| --- |\n${rows.join('\n')}\n${fence}`
+  })
+}
 
 const metadataOf = (payload: Json): Json => {
   const { metadata } = payload
@@ -197,7 +227,7 @@ export function readEvents(events: readonly Json[]): ExternalRead {
       continue
     }
     if (name !== 'message.assistant' || isAside(payload)) continue
-    const words = eventText(event)
+    const words = resolveWidgets(eventText(event), event, payload)
     if (isCommentary(payload)) {
       if (words.trim())
         messages.push({ id: eventId(event), at, kind: 'thought', text: words.trim() })

@@ -241,6 +241,23 @@ describe('readEvents', () => {
       },
     ])
   })
+
+  it('renders option widgets as choice cards and falls back or strips others', () => {
+    const content =
+      'Pick (`[[hatch_widget:inline]]`)\n\n[[hatch_widget:widget-a1b2c3d4e5f6]]\n[[hatch_widget:w2]]\n[[hatch_widget:w3]]'
+    const widgets = [
+      {
+        widget_id: 'widget-a1b2c3d4e5f6',
+        kind: 'option',
+        data: { options: ['A | 1', { label: 'B' }] },
+      },
+      { widget_id: 'w2', kind: 'card', fallback_text: 'Fallback text' },
+    ]
+    const { messages } = readEvents([agent(1, 'a1', content, { widgets })])
+    expect(messages[0]?.kind === 'agent' ? messages[0].text : '').toBe(
+      'Pick (`[[hatch_widget:inline]]`)\n\n```ui choice\n| Option |\n| --- |\n| A \\| 1 |\n| B |\n```\nFallback text',
+    )
+  })
 })
 
 describe('approvals', () => {
