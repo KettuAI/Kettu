@@ -3228,9 +3228,10 @@ export class BrowserViews {
           if (!tab || !tab.view) continue
           this.releaseTab(tab)
         }
-        // 释放完毕后再检查是否还有未到期的隐藏页面需要继续计时。
+        // Another tab may have become due while the first batch was closing.
         const follow = idleTabsToRelease(this.collectLiveTabs(), Date.now(), this.idleReleaseMs)
-        if (follow.nextCheckIn !== null) this.armIdleReleaseTimer(follow.nextCheckIn)
+        const delay = follow.release.length > 0 ? 1 : follow.nextCheckIn
+        if (delay !== null) this.armIdleReleaseTimer(delay)
         return
       }
       if (nextCheckIn !== null) this.armIdleReleaseTimer(nextCheckIn)
