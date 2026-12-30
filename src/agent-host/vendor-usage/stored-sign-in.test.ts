@@ -140,6 +140,211 @@ describe('readerOpen', () => {
   })
 })
 
+describe('Cursor Enterprise usage with the CLI sign-in', () => {
+  const api = 'https://api2.cursor.sh/aiserver.v1.DashboardService/'
+  const web = 'https://cursor.com/api/usage-summary'
+  const jwt = (sub: unknown) =>
+    `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.sig`
+  const token = jwt('auth0|user_test')
+  const period = { billingCycleEnd: '1792925602350' }
+  const overall = { enabled: true, used: 4945, limit: 80000 }
+  const summary = {
+    membershipType: 'enterprise',
+    billingCycleEnd: '2026-11-01T00:00:00Z',
+    individualUsage: { overall },
+  }
+
+  function read(
+    options: {
+      secret?: string
+      period?: object
+      plan?: object
+      summary?: object
+      status?: number
+    } = {},
+  ) {
+    const renew = vi.fn(async () => {})
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url) => {
+      if (url === api + 'GetPlanInfo') return Response.json(options.plan ?? {})
+      if (url === api + 'GetCurrentPeriodUsage') return Response.json(options.period ?? period)
+      if (url === web)
+        return Response.json(options.summary ?? summary, { status: options.status ?? 200 })
+      throw new Error('Unexpected endpoint')
+    })
+    const usage = readCursorUsage({
+      ...place(fetch),
+      platform: 'darwin',
+      keychain: async () => ({ secret: options.secret ?? token }),
+      renew,
+    })
+    return { usage, fetch, renew }
+  }
+
+  it('reads the member allowance in USD and sends the session cookie only to the website', async () => {
+    const { usage, fetch } = read()
+    await expect(usage).resolves.toMatchObject({
+      tier: 'Enterprise',
+      limits: [
+        {
+          window: 'monthly',
+          usedPercent: 6.18125,
+          amount: { used: 49.45, total: 800, unit: 'USD' },
+          resetsAt: Date.parse(summary.billingCycleEnd),
+        },
+      ],
+    })
+    expect(fetch).toHaveBeenCalledTimes(3)
+    for (const [url, init] of fetch.mock.calls) {
+      const headers = new Headers(init?.headers)
+      expect(init?.redirect).toBe('error')
+      if (url === web) {
+        expect(headers.get('authorization')).toBeNull()
+        expect(headers.get('cookie')).toBe(`WorkosCursorSessionToken=user_test%3A%3A${token}`)
+      } else {
+        expect(headers.get('cookie')).toBeNull()
+        expect(headers.get('authorization')).toBe(`Bearer ${token}`)
+      }
+    }
+  })
+
+  it('accepts zero usage and falls back to the period end', async () => {
+    const { usage } = read({
+      summary: {
+        ...summary,
+        billingCycleEnd: undefined,
+        individualUsage: { overall: { ...overall, used: 0 } },
+      },
+    })
+    expect((await usage).limits[0]).toMatchObject({
+      usedPercent: 0,
+      resetsAt: Number(period.billingCycleEnd),
+    })
+  })
+
+  it('ignores disabled or invalid member allowances', async () => {
+    for (const invalid of [
+      { enabled: false },
+      { limit: 0 },
+      { used: -1 },
+      { used: '0' },
+      { limit: null },
+    ]) {
+      const { usage } = read({
+        summary: { ...summary, individualUsage: { overall: { ...overall, ...invalid } } },
+      })
+      await expect(usage).rejects.toThrow('Cursor sent no plan usage')
+    }
+  })
+
+  const exhausted = { ...overall, used: overall.limit }
+  const team = { enabled: true, limit: 500, used: 200 }
+  it.each([
+    [500, 300],
+    [null, Infinity],
+    [200, 0],
+  ] as const)('handles a team on-demand limit of %s cents', async (limit, left) => {
+    const { usage } = read({
+      summary: {
+        ...summary,
+        individualUsage: { overall: exhausted },
+        teamUsage: { onDemand: { ...team, limit } },
+      },
+    })
+    const result = await usage
+    expect(result.limits[0]).toMatchObject({ state: 'reached', usedPercent: 100 })
+    expect(result.extraUsageLeft).toBe(left)
+  })
+
+  it.each([0, 125, 400])(
+    'respects a member cap of %i cents remaining from either endpoint',
+    async (remaining) => {
+      const teamUsage = { onDemand: team }
+      const spendLimitUsage = { individualLimit: 500, individualRemaining: remaining }
+      const individualUsage = { overall: exhausted }
+      const onDemand = { enabled: true, limit: 500, used: 500 - remaining }
+      for (const options of [
+        {
+          period: { ...period, spendLimitUsage },
+          summary: { ...summary, individualUsage, teamUsage },
+        },
+        { summary: { ...summary, individualUsage: { ...individualUsage, onDemand }, teamUsage } },
+      ]) {
+        const result = await read(options).usage
+        expect(result.extraUsageLeft).toBe(Math.min(remaining, 300))
+      }
+    },
+  )
+
+  it('does not try a web session with a malformed token or missing or unsafe subject', async () => {
+    for (const secret of ['e30.bm90LWpzb24.sig', jwt(null), jwt('auth0|'), jwt('a;b')]) {
+      const { usage, fetch } = read({ secret })
+      await expect(usage).rejects.toThrow('Cursor sent no plan usage')
+      expect(fetch).toHaveBeenCalledTimes(2)
+    }
+  })
+
+  it('checks both the member and the shared pool even for an unlimited team', async () => {
+    const teamUsage = { onDemand: { enabled: true, limit: null } }
+    const individualUsage = {
+      overall: exhausted,
+      onDemand: { enabled: true, limit: 500, remaining: 100 },
+    }
+    const data = { ...summary, individualUsage, teamUsage }
+    for (const [spendLimitUsage, left] of [
+      [{ individualLimit: 200, individualRemaining: 0 }, 0],
+      [{ pooledLimit: '900', pooledRemaining: '80' }, 80],
+      [{ pooledLimit: '900', pooledRemaining: '700' }, 100],
+    ] as const) {
+      const result = await read({ period: { spendLimitUsage }, summary: data }).usage
+      expect(result.extraUsageLeft).toBe(left)
+    }
+  })
+
+  it('omits unknown budgets and distinguishes them from disabled spending', async () => {
+    const teamUsage = { onDemand: team }
+    const missing = await read({
+      period: { spendLimitUsage: { individualLimit: 100 } },
+      summary: { ...summary, teamUsage },
+    }).usage
+    expect(missing).not.toHaveProperty('extraUsageLeft')
+    const disabled = await read({
+      summary: { ...summary, teamUsage: { onDemand: { enabled: false } } },
+    }).usage
+    expect(disabled.extraUsageLeft).toBe(0)
+  })
+
+  it.each(['Free', 'Pro'])(
+    'keeps %s usage on the API when planUsage is present',
+    async (planName) => {
+      const { usage, fetch } = read({
+        period: { planUsage: { totalPercentUsed: 25 } },
+        plan: { planInfo: { planName } },
+      })
+      expect((await usage).limits[0]?.usedPercent).toBe(25)
+      expect(fetch).toHaveBeenCalledTimes(2)
+    },
+  )
+
+  it.each(['Free', 'Pro', 'Pro Plus'])(
+    'does not send a %s token to the website even without pools',
+    async (planName) => {
+      const { usage, fetch } = read({ plan: { planInfo: { planName } } })
+      await expect(usage).rejects.toThrow('Cursor sent no plan usage')
+      expect(fetch).toHaveBeenCalledTimes(2)
+    },
+  )
+
+  it.each([401, 403, 500])(
+    'does not renew or reject a valid CLI sign-in on web HTTP %i',
+    async (status) => {
+      const { usage, fetch, renew } = read({ status })
+      await expect(usage).rejects.toThrow('Cursor sent no plan usage')
+      expect(fetch).toHaveBeenCalledTimes(3)
+      expect(renew).not.toHaveBeenCalled()
+    },
+  )
+})
+
 describe('Cursor Windows DPAPI and OS secret-store credentials', () => {
   const tempDirs: string[] = []
 

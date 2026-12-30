@@ -6589,6 +6589,12 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     read(start + 10_000, undefined, 3)
     expect(covered()).toEqual(['auto'])
 
+    // A missing budget preserves coverage, but a confirmed zero must clear it on refresh.
+    read(start + 11_000, { individualLimit: 5000, individualRemaining: 0 }, 3)
+    expect(covered()).toEqual([])
+    read(start + 12_000, { individualLimit: 5000, individualRemaining: 100 }, 3)
+    expect(covered()).toEqual(['auto'])
+
     // Cursor ends a refused prompt normally, with the refusal as the end of the reply.
     expect(cursorTurnOutcome('Done.')).toBe('answered')
     expect(cursorTurnOutcome('Looking.\n\nUpgrade your plan to continue')).toBe('limited')
