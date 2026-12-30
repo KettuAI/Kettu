@@ -195,6 +195,7 @@ import { mentionSurfacesOf } from './composer/mention-surfaces'
 import { hasMessage, newSessionDraftId } from './composer/drafts'
 import { useAddMenu } from './composer/add-menu'
 import { StartStyles } from './composer/affect-styles'
+import { measureLead } from './composer/measure-lead'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
 import { toastRemovedMentions } from './composer/session-mentions'
@@ -463,9 +464,7 @@ export function NewSessionView({
       {...drop.handlers}
     >
       {/* The screen's own bar names nothing and draws no line: the heading below says where you
-          are. A sub-session still leads with its parent. The start section pins from a fixed top
-          offset inside the scroller so menus stay clear of the bar and typing does not create
-          phantom bottom overflow. */}
+          are. A sub-session still leads with its parent. */}
       <TopBar className="shadow-none" cornered={cornered}>
         {parent && (
           <BarGroup className={cn('gap-0.5', BAR_TITLE)}>
@@ -486,10 +485,9 @@ export function NewSessionView({
       >
         <div className="ks-session-stage__main flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="ks-session-stage__body relative isolate flex min-h-0 flex-1 flex-col">
-            <ColumnScroller className="flex flex-col">
-              <section className="ui-as-start kettu-start" data-phase="start">
+            <ColumnScroller className="kettu-mid-page">
+              <section className="ui-as-start kettu-start kettu-mid" data-phase="start">
                 <StartStyles />
-                <WelcomeHeading />
                 <DraftComposer
                   key={parent?.id ?? 'root'}
                   draftKey={draftKey}
@@ -504,6 +502,7 @@ export function NewSessionView({
                   parent={parent}
                   selectedBot={selectedBot}
                   draftBridge={draftBridge}
+                  heading={<WelcomeHeading />}
                 >
                   {!inWorkflowMode && <StartListSlot bridge={draftBridge} draftKey={draftKey} />}
                 </DraftComposer>
@@ -586,6 +585,7 @@ function DraftComposer({
   parent,
   selectedBot,
   draftBridge,
+  heading,
   children,
 }: {
   draftKey: string
@@ -602,6 +602,9 @@ function DraftComposer({
   selectedBot: BotView | null
   /** Shared live text bridge so Pick up / StarLine hide in the same commit without re-rendering NewSessionView. */
   draftBridge: DraftTextBridge
+  /** What stands over the composer, in the room above it. */
+  heading: ReactNode
+  /** What hangs under the composer, after its notes. */
   children?: ReactNode
 }) {
   const { t, i18n } = useTranslation('session')
@@ -2119,7 +2122,12 @@ function DraftComposer({
 
   return (
     <>
-      {!inBotMode && noAgent && guide && <AgentGuide statuses={guide} />}
+      <div className="kettu-mid__lead">
+        <div ref={measureLead} className="kettu-mid__heading">
+          {heading}
+        </div>
+        {!inBotMode && noAgent && guide && <AgentGuide statuses={guide} />}
+      </div>
       <div
         className="ui-as-start__composer kettu-composer"
         data-kettu-region="composer"
@@ -2452,71 +2460,73 @@ function DraftComposer({
           }
         />
       </div>
-      {workflowMode && taskPath && (
-        <div className="relative z-0 isolate w-full">
-          <PartBoundary>
-            <WorkflowLaunchCard
-              hostId={hostId}
-              projectPath={taskPath}
-              agentId={agentId}
-              sessionPick={sessionPick}
-              onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
-            />
-          </PartBoundary>
-        </div>
-      )}
-      <div className="kettu-start__notes">
-        {submitting && (
-          <div role="status" className="ks-status mt-0 px-[11px]">
-            <TurnDots phase="working" />
-            <span className="ks-status__label ks-status__label--shimmer min-w-0 truncate">
-              {t('agentStart.sending')}
-              <StatusGlint text={t('agentStart.sending')} />
-            </span>
+      <div className="kettu-mid__below">
+        {workflowMode && taskPath && (
+          <div className="relative z-0 isolate w-full">
+            <PartBoundary>
+              <WorkflowLaunchCard
+                hostId={hostId}
+                projectPath={taskPath}
+                agentId={agentId}
+                sessionPick={sessionPick}
+                onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
+              />
+            </PartBoundary>
           </div>
         )}
-        {(projectError || folderMissing) && (
-          <MissingProjectNote projectError={projectError} projectPath={project?.path ?? null} />
-        )}
-        {shownError && (
-          <p className="kettu-start__error" role="alert">
-            {shownError}
-          </p>
-        )}
-        {!inBotMode &&
-          (startingTask && taskWorktreeEligible && workingPath ? (
-            <WorktreeNote
-              projectPath={workingPath}
-              status={gitStatus}
-              where={taskWhere}
-              multiRepo={multiRepoWorktree}
-              selectedRepoCount={selectedWorktreeRepos.length}
-            />
-          ) : (
-            showWorktreeMenu &&
-            workingPath && (
+        <div className="kettu-start__notes">
+          {submitting && (
+            <div role="status" className="ks-status mt-0 px-[11px]">
+              <TurnDots phase="working" />
+              <span className="ks-status__label ks-status__label--shimmer min-w-0 truncate">
+                {t('agentStart.sending')}
+                <StatusGlint text={t('agentStart.sending')} />
+              </span>
+            </div>
+          )}
+          {(projectError || folderMissing) && (
+            <MissingProjectNote projectError={projectError} projectPath={project?.path ?? null} />
+          )}
+          {shownError && (
+            <p className="kettu-start__error" role="alert">
+              {shownError}
+            </p>
+          )}
+          {!inBotMode &&
+            (startingTask && taskWorktreeEligible && workingPath ? (
               <WorktreeNote
                 projectPath={workingPath}
                 status={gitStatus}
-                where={effectiveWhere}
-                existingWorktree={activeExistingWorktree}
+                where={taskWhere}
                 multiRepo={multiRepoWorktree}
                 selectedRepoCount={selectedWorktreeRepos.length}
               />
-            )
-          ))}
-        {!inBotMode && agentId && role && (
-          <RoleNotices role={role} agentId={agentId} agents={roleAgents} hostId={hostId} />
-        )}
-        {!inBotMode && agentId && <StartNotices agentId={agentId} hostId={hostId} />}
-        {!inBotMode && stopped && !(noAgent && guide) && (
-          <NoAgentLine stopped={stopped} hostId={hostId} />
-        )}
-        {!inBotMode && onAgents && (
-          <FailedAgentsLine picked={status} agents={onAgents} hostId={hostId} />
-        )}
+            ) : (
+              showWorktreeMenu &&
+              workingPath && (
+                <WorktreeNote
+                  projectPath={workingPath}
+                  status={gitStatus}
+                  where={effectiveWhere}
+                  existingWorktree={activeExistingWorktree}
+                  multiRepo={multiRepoWorktree}
+                  selectedRepoCount={selectedWorktreeRepos.length}
+                />
+              )
+            ))}
+          {!inBotMode && agentId && role && (
+            <RoleNotices role={role} agentId={agentId} agents={roleAgents} hostId={hostId} />
+          )}
+          {!inBotMode && agentId && <StartNotices agentId={agentId} hostId={hostId} />}
+          {!inBotMode && stopped && !(noAgent && guide) && (
+            <NoAgentLine stopped={stopped} hostId={hostId} />
+          )}
+          {!inBotMode && onAgents && (
+            <FailedAgentsLine picked={status} agents={onAgents} hostId={hostId} />
+          )}
+        </div>
+        {children}
       </div>
-      {children}
     </>
   )
 }
