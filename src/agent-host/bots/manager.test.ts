@@ -3114,6 +3114,8 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
         flushMainReports(botId: string): Promise<void>
         persistRequests(): Promise<void>
         pendingReports: Map<string, BotRequest[]>
+        reportTimers: Map<string, ReturnType<typeof setTimeout>>
+        isStoppingSession(hostId: string | null, sessionId: string): boolean
       }
       const turn = (lastTurnReason: 'end_turn' | 'cancelled') =>
         manager.onLocalSessionUpdate({
@@ -3155,8 +3157,15 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
       ])
     })
 
-    it.each(['always', 'on_error'] as const)('%s: timeout during reply read', async (policy) => {
-      const { main, turn, finish, flush } = await start(policy)
+    it.each([
+      ['always', 'flush during read'],
+      ['on_error', 'flush during read'],
+      ['always', 'timeout first'],
+      ['always', 'reply first'],
+      ['on_error', 'timeout first'],
+      ['on_error', 'reply first'],
+    ] as const)('%s: racing reply and timeout (%s)', async (policy, order) => {
+      const { inside, main, turn, finish, flush } = await start(policy)
       const reading = Promise.withResolvers<void>()
       const reply = Promise.withResolvers<string>()
       vi.mocked(h.bridge.readLatestReply).mockImplementationOnce(() => {
@@ -3165,10 +3174,13 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
       })
       const update = turn('end_turn')
       await reading.promise
-      await finish()
-      await flush()
+      if (order !== 'reply first') await finish()
+      if (order === 'flush during read') await flush()
       reply.resolve('Done')
       await update
+      if (order === 'reply first') await finish()
+      expect([...inside.requests.values()][0]!.status).toBe('failed')
+      if (order !== 'flush during read') expect(h.sentMessages).toHaveLength(0)
       await flush()
       expect(h.sentMessages).toMatchObject([
         { sessionId: main, text: expect.stringContaining('timed_out') },
@@ -3188,6 +3200,53 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
       await flush()
       expect(h.sentMessages.map((m) => m.sessionId)).toEqual([main])
       if (policy === 'on_error') expect(h.sentMessages[0]!.text).toContain('timed_out')
+    })
+
+    it.each(['paused', 'inactive', 'limit', 'rejected'] as const)(
+      'reports a timeout after the success dispatch was %s',
+      async (reason) => {
+        const { inside, bot, main, turn, finish, flush } = await start('always')
+        await turn('end_turn')
+        const current = inside.bots.get(bot.id)!
+        if (reason === 'paused') inside.bots.set(bot.id, { ...current, paused: true })
+        if (reason === 'inactive') h.sessions.get(main)!.archived = true
+        if (reason === 'limit') {
+          inside.bots.set(bot.id, {
+            ...current,
+            limits: { ...current.limits, maxUnattendedRounds: 0 },
+          })
+        }
+        if (reason === 'rejected')
+          vi.mocked(h.bridge.sendMessage).mockRejectedValueOnce(new Error('Offline'))
+        await flush()
+        expect(h.sentMessages).toHaveLength(0)
+        inside.bots.set(bot.id, current)
+        h.sessions.get(main)!.archived = false
+        await finish()
+        await flush()
+        expect(h.sentMessages).toMatchObject([
+          { sessionId: main, text: expect.stringContaining('timed_out') },
+        ])
+      },
+    )
+
+    it('re-arms the timer for a timeout after a deferred success', async () => {
+      const { inside, bot, main, turn, finish, flush } = await start('always')
+      await turn('end_turn')
+      // A real timer removes itself before flushing the pending reports.
+      clearTimeout(inside.reportTimers.get(bot.id))
+      inside.reportTimers.delete(bot.id)
+      vi.spyOn(inside, 'isStoppingSession').mockReturnValueOnce(true)
+      await flush()
+      expect(inside.pendingReports.get(bot.id)).toHaveLength(1)
+      expect(h.sentMessages).toHaveLength(0)
+      await finish()
+      expect(inside.reportTimers.has(bot.id)).toBe(true)
+      expect(inside.pendingReports.get(bot.id)).toHaveLength(1)
+      await flush()
+      expect(h.sentMessages).toMatchObject([
+        { sessionId: main, text: expect.stringContaining('timed_out') },
+      ])
     })
 
     it.each(['flush', 'reconciliation'] as const)(

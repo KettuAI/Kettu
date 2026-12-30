@@ -15829,10 +15829,7 @@ export class BotManager {
           this.shouldScheduleRoutineReport(item)
         if (valid) {
           kept.push(item)
-          continue
-        }
-        this.routineReportGeneration.delete(item)
-        if (bot) {
+        } else if (bot) {
           const chatSessionId = this.chatSessionOfRequest(bot, item)
           if (chatSessionId) droppedChats.add(chatSessionId)
         }
@@ -17932,10 +17929,8 @@ export class BotManager {
   /** Coalesces near-simultaneous completions into one wakeup message to the Bot main thread. */
   private scheduleMainReport(bot: Bot, finished: BotRequest): boolean {
     if (!this.canScheduleMainReport(bot, finished)) return false
-    if (finished.source.kind === 'routine' && !finished.parentRequestId) {
-      const generation = this.requestGenerationOf(finished.id)
-      if (this.routineReportGeneration.get(finished) === generation) return false
-      this.routineReportGeneration.set(finished, generation)
+    if (this.routineReportGeneration.get(finished) === this.requestGenerationOf(finished.id)) {
+      return false
     }
     const list = this.pendingReports.get(bot.id) ?? []
     const existingIdx = list.findIndex((item) => item.id === finished.id)
@@ -17990,7 +17985,6 @@ export class BotManager {
         item.archivedAt !== null ||
         !this.shouldScheduleRoutineReport(item)
       ) {
-        this.routineReportGeneration.delete(item)
         if (item.status === 'delivered' && item.archivedAt === null && item.delivery?.triaging) {
           droppedTriaging.push(item.id)
         } else {
@@ -18032,6 +18026,34 @@ export class BotManager {
       if (latest && this.deliveryActions.canAutoArchiveFinishedWork(latest)) {
         await this.deliveryActions.maybeAutoArchiveFinishedWork(latest)
       }
+    }
+  }
+
+  /** The queue coalesces pending reports. Only a send can claim a Routine across flushes. */
+  private async sendCompletionReport(
+    sessionId: string,
+    items: readonly BotRequest[],
+    report: { text: string; from: FromSession },
+  ): Promise<void> {
+    const claims = new Map<BotRequest, number>()
+    for (const item of items) {
+      if (item.source.kind !== 'routine' || item.parentRequestId) continue
+      const generation = this.requestGenerationOf(item.id)
+      this.routineReportGeneration.set(item, generation)
+      claims.set(item, generation)
+    }
+    try {
+      await this.deps.sessions.sendMessage(sessionId, [{ type: 'text', text: report.text }], {
+        kettu: true,
+        from: report.from,
+      })
+    } catch (error) {
+      for (const [item, generation] of claims) {
+        if (this.routineReportGeneration.get(item) === generation) {
+          this.routineReportGeneration.delete(item)
+        }
+      }
+      throw error
     }
   }
 
@@ -18146,12 +18168,10 @@ export class BotManager {
     const resetGen = this.unattendedRoundsResetGen.get(botId) ?? 0
     this.unattendedRounds.set(botId, rounds + 1)
 
-    const reportText = workReportText(
-      items,
-      this.redirectedReportOptions(currentBot, mainSessionId, items),
-    )
-
-    const reportFrom = this.mainReportFrom(currentBot, items)
+    const report = {
+      text: workReportText(items, this.redirectedReportOptions(currentBot, mainSessionId, items)),
+      from: this.mainReportFrom(currentBot, items),
+    }
 
     const exclusiveHandoff =
       readyHandoffs.length === 1 && items.every((r) => readyHandoffs[0]!.requestIds.includes(r.id))
@@ -18173,10 +18193,7 @@ export class BotManager {
         items.map((r) => r.id),
       )
       try {
-        await this.deps.sessions.sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
-          kettu: true,
-          from: reportFrom,
-        })
+        await this.sendCompletionReport(mainSessionId, items, report)
       } catch (error: unknown) {
         this.rollbackUnattendedRound(currentBot.id, resetGen)
         if (this.disposed) return
@@ -18203,17 +18220,12 @@ export class BotManager {
       mainSessionId,
       items.map((r) => r.id),
     )
-    await this.deps.sessions
-      .sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
-        kettu: true,
-        from: reportFrom,
-      })
-      .catch(async (error: unknown) => {
-        this.rollbackUnattendedRound(currentBot.id, resetGen)
-        this.deps.log('warn', `Failed to deliver report to bot ${currentBot.id}: ${String(error)}`)
-        this.mainTurns.takeBackOther(mainSessionId, pushedOther)
-        await rollbackTriage()
-      })
+    await this.sendCompletionReport(mainSessionId, items, report).catch(async (error: unknown) => {
+      this.rollbackUnattendedRound(currentBot.id, resetGen)
+      this.deps.log('warn', `Failed to deliver report to bot ${currentBot.id}: ${String(error)}`)
+      this.mainTurns.takeBackOther(mainSessionId, pushedOther)
+      await rollbackTriage()
+    })
   }
 
   /**
@@ -18258,17 +18270,13 @@ export class BotManager {
       items.map((r) => r.id),
     )
     try {
-      await this.deps.sessions.sendMessage(
-        chatSessionId,
-        [{ type: 'text', text: workReportText(items) }],
-        {
-          kettu: true,
-          from: {
-            ...this.mainReportFrom(currentBot, items),
-            ...(this.outsideChatOf(currentBot, chatSessionId) ? this.askerOf(items[0]!) : {}),
-          },
+      await this.sendCompletionReport(chatSessionId, items, {
+        text: workReportText(items),
+        from: {
+          ...this.mainReportFrom(currentBot, items),
+          ...(this.outsideChatOf(currentBot, chatSessionId) ? this.askerOf(items[0]!) : {}),
         },
-      )
+      })
     } catch (error: unknown) {
       if (this.disposed) {
         this.rollbackUnattendedRound(currentBot.id, resetGen)
@@ -18377,14 +18385,10 @@ export class BotManager {
       items.map((r) => r.id),
     )
     try {
-      await this.deps.sessions.sendMessage(
-        fallbackSessionId,
-        [{ type: 'text', text: reportText }],
-        {
-          kettu: true,
-          from: reportFrom,
-        },
-      )
+      await this.sendCompletionReport(fallbackSessionId, items, {
+        text: reportText,
+        from: reportFrom,
+      })
       this.deps.log(
         'info',
         `Redirected completion report for bot ${bot.id} from ${reason} chat ${sourceChatSessionId} to default chat ${fallbackSessionId}`,
