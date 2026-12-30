@@ -302,6 +302,10 @@ describe('checks count the label on the fraction (#12077)', () => {
   it.each([
     ['10/10 failed', '', 0, 10, 'bad'],
     ['10/10 失败', '', 0, 10, 'bad'],
+    ['10/10 tests failed', '', 0, 10, 'bad'],
+    ['10/10 项 失败', '', 0, 10, 'bad'],
+    ['10/10项失败', '', 0, 10, 'bad'],
+    ['0/10失败', '', 10, 0, 'ok'],
     ['8/10 failed', '', 2, 8, 'bad'],
     ['2/10 failed', '', 8, 2, 'bad'],
     ['0/10 failed', '', 10, 0, 'ok'],
@@ -309,16 +313,57 @@ describe('checks count the label on the fraction (#12077)', () => {
     ['12/10 failed', '', 0, 10, 'bad'],
     ['8/10', '', 8, 2, 'bad'],
     ['10/10 passed', '', 10, 0, 'ok'],
+    ['12/10 passed', '', 10, 0, 'ok'],
+    ['❌ 10/10 passed', '', 10, 0, 'bad'],
     ['❌ 0/10 passed', '', 0, 10, 'bad'],
     ['❌ 8/10 passed', '', 8, 2, 'bad'],
     ['failed 0/10', '', 0, 10, 'bad'],
     ['failed', '8/10', 8, 2, 'bad'],
     ['failed', '10/10 failed', 0, 10, 'bad'],
+    ['failed', '46/48, broken pipe', 46, 2, 'bad'],
+    ['passed', '10/10，异常处理', 10, 0, 'ok'],
+    ['passed', '10/10 error cases', 10, 0, 'ok'],
+    ['10/10 error cases', '', 10, 0, 'ok'],
+    ['10/10, skipped', '', 10, 0, 'wait'],
+    ['8/10，失败', '', 8, 2, 'bad'],
+    ['passed', '10/10 异常用例', 10, 0, 'ok'],
+    ['failed', '2026/04/12 8/10 failed', 2, 8, 'bad'],
+    ['共 0/0 失败', '', 0, 0, 'bad'],
+    ['共 5/10 进行中', '', 5, 5, 'run'],
   ])('reads %s with detail "%s"', (label, detail, passed, lost, state) => {
     const source = `| Name | State | Detail |\n|---|---|---|\n| API | ${label} | ${detail} |`
     const checks = readChecks(parseReplyCard('checks', source, true))
     expect(checks).toMatchObject([{ state, parts: { passed, lost } }])
     expect(countChecks(checks)).toEqual({ ok: passed, bad: lost, warn: 0, wait: 0 })
+  })
+
+  it('recognizes a status after a unit without a fraction', () => {
+    const source = '| Name | State |\n|---|---|\n| API | tests failed |\n| UI | checks passed |'
+    const checks = readChecks(parseReplyCard('checks', source, true))
+    expect(checks.map((check) => check.state)).toEqual(['bad', 'ok'])
+    expect(countChecks(checks)).toEqual({ ok: 1, bad: 1, warn: 0, wait: 0 })
+  })
+
+  it.each([
+    ['10/10, warn', '', 'warn'],
+    ['10/10，警告', '', 'warn'],
+    ['warn', '0/10 failed', 'warn'],
+    ['running', '0/10 failed', 'run'],
+    ['failed', '0/10 failed', 'bad'],
+    ['⚠️ 0/10 failed', '', 'warn'],
+    ['tests warn 0/10 failed', '', 'warn'],
+    ['❌ 0/10 failed', '', 'bad'],
+  ])('keeps the explicit state %s when no checks failed', (label, detail, state) => {
+    const source = `| Name | State | Detail |\n|---|---|---|\n| API | ${label} | ${detail} |`
+    const checks = readChecks(parseReplyCard('checks', source, true))
+    expect(checks).toMatchObject([{ state, parts: { passed: 10, lost: 0 } }])
+    const warn = state === 'warn' ? 10 : 0
+    expect(countChecks(checks)).toEqual({ ok: 10 - warn, bad: 0, warn, wait: 0 })
+  })
+
+  it('shows the passed count alongside the duration', () => {
+    const source = '| Name | State | Time |\n|---|---|---|\n| API | 8/10 failed | 2 s |'
+    expect(readChecks(parseReplyCard('checks', source, true))[0]?.aside).toBe('2/10 · 2 s')
   })
 })
 

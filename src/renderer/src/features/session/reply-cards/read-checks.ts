@@ -14,15 +14,11 @@ export interface Check {
 }
 
 const DURATION = /^[\d.,]+\s*(?:ms|s|sec|min|m|秒|毫秒|分|分钟|小时)$/i
-const PART = /(\d+)\s*\/\s*(\d+)/
-const IS_PART = /(?:^|\s)\d+\s*\/\s*\d+(?:\s*(?:项|个|条|tests?|checks?))?(?:$|[，,\s])/i
+const PART = /(?<!\S)(\d+)\s*\/\s*(\d+)(?=$|[，,\s项个条]|(?:tests?|checks?)\b|失败|通过)/i
+const UNIT = /^\s*(?:项|个|条|(?:tests?|checks?)\b)\s*/i
 
-const partLabel = (part: RegExpExecArray): CardState | null =>
-  stateOf(
-    part.input
-      .slice(part.index + part[0].length)
-      .replace(/^\s*(?:项|个|条|tests?|checks?)?[\s，,]*/i, ''),
-  )
+// "10/10 error cases" names the checks. Only a standalone error label counts failures.
+const ERROR_DESCRIPTION = /^(?:(?:errors?|broken)\b|异常|错误|故障)\s*\p{L}/iu
 
 export function readChecks(card: ReplyCard): Check[] {
   const head = card.head ?? []
@@ -40,19 +36,28 @@ export function readChecks(card: ReplyCard): Check[] {
       .filter((i) => i !== stateColumn && i !== countColumn)
       .map((i) => row[i] ?? '')
       .filter((cell) => cell !== '')
-    const partCell = [said, ...rest].find((cell) => IS_PART.test(cell))
-    const part = PART.exec(partCell ?? '')
+    const part = [said, ...rest].map((cell) => PART.exec(cell)).find((match) => match !== null)
     const [got, of] = part ? [Number(part[1]), Number(part[2])] : [0, 0]
-    // A leading failure mark describes the row, even when the fraction says "8/10 passed".
-    const label = part && partLabel(part)
-    let state = stateOf(said) ?? (partCell === said ? label : null)
-    const countsFailures = label === 'bad'
+    const suffix = part
+      ? part.input
+          .slice(part.index + part[0].length)
+          .replace(UNIT, '')
+          .trim()
+      : ''
+    // After a comma the status describes the row, not the numerator.
+    const text = suffix.replace(/^[，,]\s*/, '')
+    const label = ERROR_DESCRIPTION.test(text) ? null : stateOf(text)
+    const countsFailures = label === 'bad' && text === suffix
     const lost = countsFailures ? Math.min(got, of) : Math.max(0, of - got)
-    if (countsFailures && got === 0 && of > 0) state = 'ok'
+    // A leading status describes the row even when the fraction says "0/10 failed".
+    let state = stateOf(said) ?? stateOf(said.replace(UNIT, '').replace(/^[，,]\s*/, ''))
+    if (state === null && part?.input === said) {
+      state = countsFailures && got === 0 && of > 0 ? 'ok' : label
+    }
     if (lost > 0 && (state === null || state === 'ok')) state = 'bad'
     state ??= part ? 'ok' : 'wait'
     const took = rest.find((cell) => DURATION.test(cell))
-    const alone = part !== null && !rest.some((cell) => cell.includes(part[0]) && cell !== part[0])
+    const alone = part && !rest.some((cell) => cell.includes(part[0]) && cell !== part[0])
     return {
       name: row[0] ?? '',
       state,
