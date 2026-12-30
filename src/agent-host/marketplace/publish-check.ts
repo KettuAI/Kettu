@@ -15,7 +15,17 @@ import {
   missingAvatarStates,
   validateAvatarPackFiles,
 } from '@shared/avatar-packs'
+import {
+  BOT_TEMPLATE_LIMITS,
+  BOT_TEMPLATE_MANIFEST,
+  validateBotTemplateFiles,
+} from '@shared/bot-templates'
 import { CARD_LIMITS, CARD_MANIFEST, validateCardFiles } from '@shared/market-cards'
+import {
+  ROLE_TEMPLATE_LIMITS,
+  ROLE_TEMPLATE_MANIFEST,
+  validateRoleTemplateFiles,
+} from '@shared/role-templates'
 import {
   HANDLE,
   LISTING_ABOUT_CHARS,
@@ -284,6 +294,12 @@ export function publishLimitsFor(kind: PublishableKind | null): PublishLimits {
     return { files: AVATAR_PACK_MAX_FILES, bytes: AVATAR_PACK_MAX_BYTES }
   }
   if (kind === 'card') return { files: CARD_LIMITS.files, bytes: CARD_LIMITS.bytes }
+  if (kind === 'bot-template') {
+    return { files: BOT_TEMPLATE_LIMITS.files, bytes: BOT_TEMPLATE_LIMITS.bytes }
+  }
+  if (kind === 'role') {
+    return { files: ROLE_TEMPLATE_LIMITS.files, bytes: ROLE_TEMPLATE_LIMITS.bytes }
+  }
   return PUBLISH_LIMITS
 }
 
@@ -911,17 +927,20 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     return check
   }
   const at = (file: string) => path.join(target, ...file.split('/'))
-  const [kettuPlugin, skill, server, workflow, theme, avatarPack, card] = await Promise.all(
-    [
-      MANIFEST_FILE,
-      SKILL_FILE,
-      SERVER_FILE,
-      WORKFLOW_FILE,
-      THEME_FILE,
-      AVATAR_PACK_MANIFEST,
-      CARD_MANIFEST,
-    ].map((file) => exists(at(file))),
-  )
+  const [kettuPlugin, skill, server, workflow, theme, avatarPack, card, botTemplate, roleTemplate] =
+    await Promise.all(
+      [
+        MANIFEST_FILE,
+        SKILL_FILE,
+        SERVER_FILE,
+        WORKFLOW_FILE,
+        THEME_FILE,
+        AVATAR_PACK_MANIFEST,
+        CARD_MANIFEST,
+        BOT_TEMPLATE_MANIFEST,
+        ROLE_TEMPLATE_MANIFEST,
+      ].map((file) => exists(at(file))),
+    )
   if (kettuPlugin) {
     check.files = await walk(target, check.problems)
     check.bytes = check.files.reduce((sum, file) => sum + file.size, 0)
@@ -1050,6 +1069,23 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     if (check.files.some((item) => item.path === CARD_MANIFEST)) readCard(check)
     return finish(check)
   }
+  // Check bot.yaml BEFORE standalone ROLE.md so Bot templates are never misclassified as roles.
+  if (botTemplate) {
+    check.files = await walk(target, check.problems, publishLimitsFor('bot-template'))
+    check.bytes = check.files.reduce((sum, file) => sum + file.size, 0)
+    check.kind = 'bot-template'
+    check.manifest = BOT_TEMPLATE_MANIFEST
+    if (check.files.some((item) => item.path === BOT_TEMPLATE_MANIFEST)) readBotTemplate(check)
+    return finish(check)
+  }
+  if (roleTemplate) {
+    check.files = await walk(target, check.problems, publishLimitsFor('role'))
+    check.bytes = check.files.reduce((sum, file) => sum + file.size, 0)
+    check.kind = 'role'
+    check.manifest = ROLE_TEMPLATE_MANIFEST
+    if (check.files.some((item) => item.path === ROLE_TEMPLATE_MANIFEST)) readRoleTemplate(check)
+    return finish(check)
+  }
   const candidates = await discoverLocalPublishCandidates(target, appVersion)
   if (candidates.length > 0) {
     check.candidates = candidates
@@ -1075,6 +1111,91 @@ function readCard(check: FolderCheck): void {
   if (manifest.locales) check.locales = manifest.locales
   check.version = manifest.version
   check.adds = [{ label: 'columns', items: manifest.columns }]
+}
+
+/** What a Bot template (`bot.yaml` + `ROLE.md`) declares for publishing. */
+function readBotTemplate(check: FolderCheck): void {
+  const read = validateBotTemplateFiles(
+    check.files.map((item) => ({ path: item.path, bytes: new Uint8Array(item.data) })),
+  )
+  if (!read.ok) {
+    check.problems.push(...read.problems)
+    return
+  }
+  const { manifest } = read
+  check.name = manifest.name
+  check.slug = manifest.id ?? toHandle(manifest.name)
+  if (manifest.description) Object.assign(check, describe(manifest.description))
+  else check.problems.push(missing(BOT_TEMPLATE_MANIFEST, 'description'))
+  if (manifest.locales) check.locales = manifest.locales
+  if (manifest.category) check.category = manifest.category
+  if (manifest.tags) check.tags = manifest.tags
+  if (manifest.version) {
+    if (!VERSION.test(manifest.version)) {
+      check.problems.push(
+        problem(BOT_TEMPLATE_MANIFEST, 'marketPublish.check.badVersion', {
+          version: manifest.version,
+        }),
+      )
+    } else {
+      check.version = manifest.version
+    }
+  }
+  const readme = check.files.find((item) => item.path === README)
+  const about = readme?.text ? readme.data.toString('utf8').trim() : ''
+  if (about.length > LISTING_ABOUT_CHARS) {
+    check.problems.push(
+      problem(README, 'marketPublish.check.readmeTooLong', { count: LISTING_ABOUT_CHARS }),
+    )
+  } else if (about) check.about = about
+  check.adds = [
+    { label: 'skills', items: manifest.tools.skills.map((s) => s.ref) },
+    { label: 'servers', items: manifest.tools.mcp.map((m) => m.ref) },
+    { label: 'routines', items: manifest.suggestedEntries.routines.map((r) => r.name) },
+  ].filter((group) => group.items.length > 0)
+}
+
+/** What a standalone Role template (`ROLE.md`) declares for publishing. */
+function readRoleTemplate(check: FolderCheck): void {
+  const read = validateRoleTemplateFiles(
+    check.files.map((item) => ({ path: item.path, bytes: new Uint8Array(item.data) })),
+  )
+  if (!read.ok) {
+    check.problems.push(...read.problems)
+    return
+  }
+  const { manifest } = read
+  const fallbackName = path.basename(check.path)
+  const name = manifest.name ?? fallbackName
+  check.name = name
+  check.slug = toHandle(name)
+  if (manifest.description) Object.assign(check, describe(manifest.description))
+  else check.problems.push(missing(ROLE_TEMPLATE_MANIFEST, 'description'))
+  if (manifest.locales) check.locales = manifest.locales
+  if (manifest.category) check.category = manifest.category
+  if (manifest.tags) check.tags = manifest.tags
+  if (manifest.version) {
+    if (!VERSION.test(manifest.version)) {
+      check.problems.push(
+        problem(ROLE_TEMPLATE_MANIFEST, 'marketPublish.check.badVersion', {
+          version: manifest.version,
+        }),
+      )
+    } else {
+      check.version = manifest.version
+    }
+  }
+  const readme = check.files.find((item) => item.path === README)
+  const about = readme?.text ? readme.data.toString('utf8').trim() : ''
+  if (about.length > LISTING_ABOUT_CHARS) {
+    check.problems.push(
+      problem(README, 'marketPublish.check.readmeTooLong', { count: LISTING_ABOUT_CHARS }),
+    )
+  } else if (about) check.about = about
+  check.adds = [
+    { label: 'skills', items: manifest.skills },
+    { label: 'servers', items: manifest.mcp },
+  ].filter((group) => group.items.length > 0)
 }
 
 async function readSmall(

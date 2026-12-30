@@ -35,7 +35,7 @@ export const CATEGORY_LISTING_KINDS: Record<SortableMarketCategory, readonly Pub
   mcp: ['mcp-server'],
   skills: ['skill'],
   workflow: ['workflow'],
-  templates: [],
+  templates: ['bot-template', 'role'],
   plugins: ['agent-plugin'],
   themes: ['theme', 'avatar-pack', 'card'],
 }

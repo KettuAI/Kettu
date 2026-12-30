@@ -1062,3 +1062,130 @@
   margin-block-start: 0.25rem;
   color: var(--text-tertiary);
 }
+
+/* Bot template & Role template detail preview and diff review */
+.mkt-tpl-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block-end: 0.75rem;
+}
+
+.mkt-tpl-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  padding: 0.1875rem 0.625rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border: var(--hairline) solid var(--border-subtle);
+}
+
+.mkt-tpl-badge[data-tone='ok'] {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 32%, transparent);
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+}
+
+.mkt-tpl-role {
+  margin: 0;
+  padding: 0.875rem 1rem;
+  border-radius: 0.75rem;
+  background: var(--bg-surface);
+  border: var(--hairline) solid var(--border-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 22rem;
+  overflow: auto;
+}
+
+.mkt-tpl-bot-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.mkt-tpl-bot-link:hover {
+  text-decoration: underline;
+}
+
+.mkt-tpl-bot-link code {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.mkt-tpl-diff__note {
+  margin: 0 0 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}
+
+.mkt-tpl-diff__empty {
+  margin: 0;
+  padding: 1rem;
+  border-radius: 0.625rem;
+  background: var(--bg-surface);
+  border: var(--hairline) solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+}
+
+.mkt-tpl-diff {
+  margin: 0;
+  padding: 0.5rem 0;
+  border-radius: 0.625rem;
+  background: var(--bg-surface);
+  border: var(--hairline) solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  max-height: 24rem;
+  overflow: auto;
+}
+
+.mkt-tpl-diff__line {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.0625rem 0.75rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.mkt-tpl-diff__line[data-diff='add'] {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--text-primary);
+}
+
+.mkt-tpl-diff__line[data-diff='remove'] {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--text-primary);
+}
+
+.mkt-tpl-diff__mark {
+  flex: none;
+  width: 0.875rem;
+  color: var(--text-tertiary);
+  user-select: none;
+}
+
+.mkt-tpl-diff__line[data-diff='add'] .mkt-tpl-diff__mark {
+  color: var(--success);
+}
+
+.mkt-tpl-diff__line[data-diff='remove'] .mkt-tpl-diff__mark {
+  color: var(--danger);
+}

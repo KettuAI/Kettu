@@ -20,10 +20,12 @@ import {
 } from './discover-model'
 import { useHereKeys, type HereKeys } from './here-keys'
 import {
+  BOT_TEMPLATES_SCOPE,
   buildHomeModel,
   CARDS_SCOPE,
   PACKS_SCOPE,
   RECENT_SCOPE,
+  ROLES_SCOPE,
   type HomeModel,
 } from './kind-model'
 import { CatalogOffCard } from './catalog-off-card'
@@ -68,6 +70,8 @@ export function HomePage({ src, trouble }: { src: DiscoverSources; trouble?: Rea
     store.ensureCommunity({ kind: 'theme' })
     store.ensureCommunity(PACKS_SCOPE)
     store.ensureCommunity(CARDS_SCOPE)
+    store.ensureCommunity(BOT_TEMPLATES_SCOPE)
+    store.ensureCommunity(ROLES_SCOPE)
   }, [off, useMarketplaceStore])
 
   const model = useMemo(

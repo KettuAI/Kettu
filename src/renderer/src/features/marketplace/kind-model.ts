@@ -77,6 +77,10 @@ export function kindScopes(
     if (filter === 'avatarPack') return [make('avatar-pack')]
     if (filter === 'card') return [make('card')]
   }
+  if (kind === 'templates') {
+    if (filter === 'botTemplate') return [make('bot-template')]
+    if (filter === 'role') return [make('role')]
+  }
   return CATEGORY_LISTING_KINDS[kind].map(make)
 }
 
@@ -87,6 +91,8 @@ export function kindScope(kind: SortableMarketCategory, sort: CatalogSort): Comm
 
 export const PACKS_SCOPE: CommunityScope = { kind: 'avatar-pack' }
 export const CARDS_SCOPE: CommunityScope = { kind: 'card' }
+export const BOT_TEMPLATES_SCOPE: CommunityScope = { kind: 'bot-template' }
+export const ROLES_SCOPE: CommunityScope = { kind: 'role' }
 
 interface Row {
   entry: DiscoverEntry
@@ -239,12 +245,15 @@ function filterOf(kind: SortableMarketCategory, item: CommunityItem): KindFilter
     case 'themes':
       return item.kind === 'avatar-pack' ? 'avatarPack' : item.kind === 'card' ? 'card' : 'theme'
     case 'templates':
-      return null
+      return item.kind === 'bot-template' ? 'botTemplate' : item.kind === 'role' ? 'role' : null
   }
 }
 
 const appearanceSectionIndex = (filter: KindFilter | null): number =>
   filter === 'theme' ? 0 : filter === 'avatarPack' ? 1 : filter === 'card' ? 2 : 3
+
+const templateSectionIndex = (filter: KindFilter | null): number =>
+  filter === 'botTemplate' ? 0 : filter === 'role' ? 1 : 2
 
 /** One kind's page: everything of that kind, narrowed and in the order asked for. */
 export function buildKindModel(
@@ -287,7 +296,12 @@ export function buildKindModel(
       order: rows.length,
       filter,
       maker: entryPublisherLabel(entry),
-      sectionIndex: kind === 'themes' ? appearanceSectionIndex(filter) : 0,
+      sectionIndex:
+        kind === 'themes'
+          ? appearanceSectionIndex(filter)
+          : kind === 'templates'
+            ? templateSectionIndex(filter)
+            : 0,
     })
   }
   for (const { entry, filter } of local) add(entry, filter)
@@ -302,9 +316,10 @@ export function buildKindModel(
     makers.set(name, one)
   }
 
-  // For Appearance (`themes`) each sub-kind has its own server scope, so selecting a sub-kind
-  // chip (`theme` / `avatarPack` / `card`) does NOT require full client draining!
-  const subKindServerFiltered = kind === 'themes' && view.filter !== null && view.maker === null
+  // For Appearance (`themes`) and Templates (`templates`) each sub-kind has its own server scope,
+  // so selecting a sub-kind chip does NOT require full client draining!
+  const subKindServerFiltered =
+    (kind === 'themes' || kind === 'templates') && view.filter !== null && view.maker === null
   const whole = view.filter === null && view.maker === null
   const clientFiltered = (!whole && !subKindServerFiltered) || view.maker !== null
 
@@ -322,9 +337,9 @@ export function buildKindModel(
     return tips || countOf.get(b)! - countOf.get(a)! || a.order - b.order
   }
 
-  if (kind === 'themes' && view.filter === null) {
-    // Keep Themes -> Bot avatars -> Cards strictly sequential so loading more pages in one
-    // section never inserts cards above a lower section that the user already scrolled into.
+  if ((kind === 'themes' || kind === 'templates') && view.filter === null) {
+    // Keep multi-kind sections strictly sequential so loading more pages in one section never
+    // inserts cards above a lower section that the user already scrolled into.
     shown.sort((a, b) => a.sectionIndex - b.sectionIndex || compareRows(a, b))
   } else {
     shown.sort(compareRows)
@@ -351,7 +366,7 @@ export function buildKindModel(
   // Recently updated, and multi-section Appearance).
   let readyCount: number | undefined
   if (!clientFiltered) {
-    if (kind === 'themes' && view.filter === null) {
+    if ((kind === 'themes' || kind === 'templates') && view.filter === null) {
       if (hasMorePages) {
         // Stop right before the first section whose predecessor still has unread server pages.
         const incompleteSection = activeReads.findIndex(({ meta }) => meta.hasMorePages)
@@ -518,6 +533,8 @@ export function buildHomeModel(
     src.communityPages[communityScopeKey({ kind: 'theme' })],
     src.communityPages[communityScopeKey(PACKS_SCOPE)],
     src.communityPages[communityScopeKey(CARDS_SCOPE)],
+    src.communityPages[communityScopeKey(BOT_TEMPLATES_SCOPE)],
+    src.communityPages[communityScopeKey(ROLES_SCOPE)],
   ]
   const items = new Map<string, CommunityItem>()
   for (const list of lists) for (const item of list?.items ?? []) items.set(item.id, item)
@@ -585,7 +602,10 @@ export function buildHomeModel(
           slug,
           1,
         )[0] ?? null,
-      templates: [],
+      templates: [
+        ...of('bot-template').map((item) => communityEntry(item, locale)),
+        ...of('role').map((item) => communityEntry(item, locale)),
+      ].slice(0, 4),
       plugins: ahead(plugins, SHOWN_FIRST.plugins, known, 4),
       themes: {
         dark: dark ?? null,

@@ -172,6 +172,8 @@ export interface BotPrefillDraft {
   description?: string
   roleMarkdown: string
   createdBy?: BotCreatedBy
+  fromTemplate?: BotFromTemplate
+  templateMeta?: BotTemplatePrefillMeta
   /** Originating proposal card so Create on New Bot settles it and resumes the proposing turn. */
   proposal?: { sessionId: string; entryId: string; hostId: string | null }
 }
@@ -270,6 +272,7 @@ export type ArtifactsSectionView =
 /** 例程板块可记忆的视图状态（列表页、单个例程详情页或新建例程页）。 */
 export type RoutinesSectionView = Extract<PageView, { kind: 'routines' | 'routine' }>
 
+import type { BotFromTemplate } from '@shared/bot-templates'
 import {
   makeMarketplaceView,
   MARKETPLACE_INSTALLED_TABS,
@@ -278,6 +281,7 @@ import {
   readLastMarketplaceView,
   readMarketplaceInstalledTab,
   resolveMarketplaceRoute,
+  type BotTemplatePrefillMeta,
   type MarketplaceInstalledTab,
   type MarketplaceInstalledTabLink,
   type MarketplaceRouteView,
