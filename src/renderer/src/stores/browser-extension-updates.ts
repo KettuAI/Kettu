@@ -18,7 +18,7 @@ interface BrowserExtensionUpdatesStore {
   dialogInitialVersion: string | null
   /** Outdated instances captured when the dialog opened, retained for the auto-completed summary. */
   dialogInitialInstances: BrowserExtensionOutdatedInstance[]
-  /** Flips true automatically once all outdated offline instances reconnect on the new version. */
+  /** Flips true automatically once the selected target's original instances reconnect on the new version. */
   dialogCompleted: boolean
 }
 
@@ -35,13 +35,20 @@ let initialized = false
 
 function applyExtensionUpdateStatus(next: BrowserExtensionUpdateStatus): void {
   useBrowserExtensionUpdatesStore.setState((state) => {
+    const selected = state.dialogInitialInstances.filter(
+      (inst) => inst.target === state.dialogTarget,
+    )
     const upgraded =
       state.dialogOpen &&
       !state.dialogCompleted &&
       state.dialogInitialVersion !== null &&
-      state.dialogInitialInstances.length > 0 &&
-      next.hasOfflineExtension &&
-      next.outdatedInstances.length === 0
+      next.latest?.version === state.dialogInitialVersion &&
+      selected.length > 0 &&
+      selected.every(({ instanceId, target }) =>
+        next.currentInstances.some(
+          (inst) => inst.instanceId === instanceId && inst.target === target,
+        ),
+      )
     return {
       status: next,
       ...(upgraded ? { dialogCompleted: true } : {}),

@@ -76,6 +76,8 @@ export interface BrowserExtensionUpdateStatus {
   checkedAt: number | null
   hasOfflineExtension: boolean
   latest: BrowserExtensionReleaseInfo | null
+  /** Connected unpacked instances running exactly the advertised release. */
+  currentInstances: Pick<BrowserExtensionOutdatedInstance, 'instanceId' | 'target'>[]
   outdatedInstances: BrowserExtensionOutdatedInstance[]
   dismissedVersion: string | null
   download: BrowserExtensionDownloadState
@@ -110,6 +112,7 @@ export function emptyBrowserExtensionUpdateStatus(): BrowserExtensionUpdateStatu
     checking: false,
     checkedAt: null,
     hasOfflineExtension: false,
+    currentInstances: [],
     latest: null,
     outdatedInstances: [],
     dismissedVersion: null,

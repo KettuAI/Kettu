@@ -117,22 +117,14 @@ export function BrowserExtensionUpdateDialog() {
   const offer = deriveBrowserExtensionUpdateOffer(status)
   const release = status?.latest ?? null
   const displayVersion = release?.version ?? offer?.version ?? initialVersion ?? ''
-  const activeInstances = offer && offer.instances.length > 0 ? offer.instances : initialInstances
-
-  const availableTargets = useMemo<BrowserExtensionDownloadTarget[]>(() => {
-    const set: BrowserExtensionDownloadTarget[] = []
-    for (const inst of activeInstances) {
-      if (!set.includes(inst.target)) set.push(inst.target)
-    }
-    return set
-  }, [activeInstances])
-
+  const instances = initialInstances.length
+    ? initialInstances
+    : (offer?.instances ?? initialInstances)
+  const availableTargets = [...new Set(instances.map((inst) => inst.target))]
   const activeTarget: BrowserExtensionDownloadTarget =
     dialogTarget ?? offer?.primaryTarget ?? availableTargets[0] ?? 'chrome'
-
-  const matchingInstance =
-    activeInstances.find((inst) => inst.target === activeTarget) ?? activeInstances[0] ?? null
-  const fromVersion = matchingInstance?.extensionVersion ?? offer?.fromVersion ?? null
+  const activeInstances = instances.filter((inst) => inst.target === activeTarget)
+  const fromVersion = activeInstances[0]?.extensionVersion
   const versionsTransition =
     fromVersion && displayVersion && fromVersion !== displayVersion
       ? `${fromVersion} → ${displayVersion}`
@@ -140,15 +132,11 @@ export function BrowserExtensionUpdateDialog() {
         ? `v${displayVersion}`
         : ''
 
-  const browserSummary = useMemo(() => {
-    if (activeInstances.length === 0) return null
-    if (activeInstances.length === 1) {
-      const only = activeInstances[0]!
-      return `${only.browserName} · ${only.profileName}`
-    }
-    const names = [...new Set(activeInstances.map((inst) => inst.browserName))]
-    return names.join(t('fleet.hostSeparator'))
-  }, [activeInstances, t])
+  const [first] = activeInstances
+  const browserSummary =
+    first && activeInstances.length === 1
+      ? `${first.browserName} · ${first.profileName}`
+      : [...new Set(activeInstances.map((inst) => inst.browserName))].join(t('fleet.hostSeparator'))
 
   const parsedNotes = useMemo(
     () => parseBrowserExtensionReleaseNotes(release?.notes, i18n.language),
@@ -248,7 +236,11 @@ export function BrowserExtensionUpdateDialog() {
                 {t('browserExtension.dialog.completedHeadline', { version: displayVersion })}
               </p>
               <p className="max-w-95 text-small leading-relaxed text-(--shell-muted)">
-                {t('browserExtension.dialog.completedBody')}
+                {offer
+                  ? t('browserExtension.reviewNote', {
+                      browsers: offer.browsers.join(t('fleet.hostSeparator')),
+                    })
+                  : t('browserExtension.dialog.completedBody')}
               </p>
             </div>
           ) : isDownloaded ? (

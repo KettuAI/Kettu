@@ -12,6 +12,7 @@ import {
   compareExtensionVersions,
   computeOutdatedExtensionInstances,
   emptyBrowserExtensionDownloadState,
+  inferExtensionDownloadTarget,
   isBrowserExtensionDownloadTarget,
   isOfflineUnpackedExtension,
   isSafeExtensionAssetName,
@@ -221,6 +222,17 @@ export class BrowserExtensionUpdater {
       checking: this.checking,
       checkedAt: this.checkedAt,
       hasOfflineExtension,
+      currentInstances: instances
+        .filter(
+          (inst) =>
+            this.latest &&
+            isOfflineUnpackedExtension(inst.extensionId) &&
+            compareExtensionVersions(inst.extensionVersion, this.latest.version) === 0,
+        )
+        .map((inst) => ({
+          instanceId: inst.instanceId,
+          target: inferExtensionDownloadTarget(inst.browserId, inst.browserName),
+        })),
       latest: this.latest,
       outdatedInstances,
       dismissedVersion: this.deps.appState.get().dismissedBrowserExtensionUpdate ?? null,

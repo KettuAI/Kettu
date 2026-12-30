@@ -407,7 +407,25 @@ describe('BrowserExtensionUpdater', () => {
     // Dismissing 0.1.4 and then reconnecting an upgraded 0.1.4 extension clears dismissal automatically.
     updater.dismiss('0.1.4')
     expect(getAppState().dismissedBrowserExtensionUpdate).toBe('0.1.4')
-    setInstances([makeInstance({ extensionVersion: '0.1.4' })])
+    const chrome = makeInstance({
+      instanceId: 'chrome',
+      browserId: 'chrome',
+      browserName: 'Chrome',
+    })
+    setInstances([makeInstance(), chrome])
+    updater.handleConnectionsChanged('connect')
+    setInstances([chrome])
+    updater.handleConnectionsChanged('disconnect')
+    expect(updater.getStatus().currentInstances).toEqual([])
+    const edge = makeInstance({ extensionVersion: '0.1.4' })
+    setInstances([chrome, edge])
+    updater.handleConnectionsChanged('connect')
+    expect(updater.getStatus().currentInstances).toEqual([
+      { instanceId: 'edge-default', target: 'edge' },
+    ])
+    expect(updater.getStatus().outdatedInstances.map((i) => i.instanceId)).toEqual(['chrome'])
+    expect(getAppState().dismissedBrowserExtensionUpdate).toBe('0.1.4')
+    setInstances([edge, { ...chrome, extensionVersion: '0.1.4' }])
     updater.handleConnectionsChanged('connect')
     expect(getAppState().dismissedBrowserExtensionUpdate).toBeNull()
     expect(updater.getStatus().outdatedInstances).toEqual([])
