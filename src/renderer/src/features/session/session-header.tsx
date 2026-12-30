@@ -28,7 +28,7 @@ import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
 import { StepRoundBadge, TaskCrumb, TaskCrumbLink } from '@renderer/features/tasks/step-crumb'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
-import { stepHeldState } from '@renderer/features/tasks/workflow-stop'
+import { showWorkflowStepHeaderStop, stepHeldState } from '@renderer/features/tasks/workflow-stop'
 import { HeaderChips, useHeaderChip } from './header-chip'
 import { BranchNavigator } from './branch-navigator'
 import { GoalChip } from './goal-chip'
@@ -269,10 +269,23 @@ export const SessionHeader = memo(function SessionHeader({
   const showWorkflowStop = Boolean(
     summary.task &&
     stepTask &&
-    stepTask.status === 'running' &&
-    stepHeld === null &&
     !archived &&
-    !botWork,
+    !botWork &&
+    showWorkflowStepHeaderStop({
+      taskStatus: stepTask.status,
+      held: stepHeld,
+      sessionRun: session
+        ? {
+            status: session.status,
+            waitingBackground: session.waitingBackground,
+            heldOutside: session.heldOutside === true,
+          }
+        : {
+            status: summary.status,
+            waitingBackground: summary.phase === 'waiting_background',
+            heldOutside: false,
+          },
+    }),
   )
 
   const folder = sessionFolder(summary)

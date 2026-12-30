@@ -31,6 +31,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionPullRequest, SessionSummary } from '@shared/agent-host'
 import { isGloballyPinned, isProjectPinned, sessionPinScope } from '@shared/session-pin'
+import { isStoppedWorkflowStepsExpanded } from '@shared/sidebar-collapsed'
 import { planPinMenu } from '@shared/sidebar-pin-model'
 import { nodeHasDraft } from '@shared/sidebar-drafts'
 import type { TaskSummary, TaskView } from '@shared/workflow'
@@ -211,7 +212,10 @@ export const TaskRow = memo(function TaskRow({
   const userExpanded = useViewStore((s) => s.expandedParents[task.id])
   const steps = useMemo(() => startedSteps(task), [task])
   const hasSteps = (steps.length > 0 || originId !== undefined) && !flat
-  const expanded = hasSteps && !selecting && (userExpanded ?? inFront)
+  const expanded =
+    hasSteps &&
+    !selecting &&
+    (task.status === 'cancelled' ? userExpanded === true : (userExpanded ?? inFront))
   const setExpanded = (value: boolean) =>
     useViewStore.setState((s) => ({ expandedParents: { ...s.expandedParents, [task.id]: value } }))
 
@@ -823,19 +827,12 @@ export const StoppedWorkflowRow = memo(function StoppedWorkflowRow({
   const away = isAway(useOtherHost(hostId)?.connection ?? null)
   const steps = useMemo(() => startedSteps(task), [task])
   const hasSteps = steps.length > 0
-  const viewingOwnStep = useViewStore((s) => {
-    if (s.settings.open || s.main.kind !== 'session') return false
-    const shownId = s.main.sessionId
-    return (
-      useSessionsStore.getState().byId[shownId]?.task?.taskId === task.id ||
-      allTaskStepSessionIds(task).includes(shownId)
-    )
-  })
   const currentTask = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'task' && s.main.taskId === task.id,
   )
-  const userExpanded = useViewStore((s) => s.expandedParents[task.id])
-  const expanded = hasSteps && !selecting && (userExpanded ?? viewingOwnStep)
+  const expanded = useViewStore(
+    (s) => hasSteps && !selecting && isStoppedWorkflowStepsExpanded(s.expandedParents, task.id),
+  )
   const setExpanded = (value: boolean) =>
     useViewStore.setState((s) => ({ expandedParents: { ...s.expandedParents, [task.id]: value } }))
 
@@ -1076,6 +1073,12 @@ export const StoppedWorkflowRow = memo(function StoppedWorkflowRow({
           open={deleting}
           onOpenChange={setDeleting}
           onDeleted={() => {
+            const view = useViewStore.getState()
+            const viewingOwnStep =
+              !view.settings.open &&
+              view.main.kind === 'session' &&
+              (useSessionsStore.getState().byId[view.main.sessionId]?.task?.taskId === task.id ||
+                allTaskStepSessionIds(task).includes(view.main.sessionId))
             if (currentTask || viewingOwnStep) navigateToWorkflowOrigin(task)
           }}
         />

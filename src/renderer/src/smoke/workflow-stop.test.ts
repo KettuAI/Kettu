@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { resolveWorkflowStepTrayMode } from '../features/tasks/workflow-stop-state'
+import {
+  resolveWorkflowStepTrayMode,
+  showWorkflowStepHeaderStop,
+} from '../features/tasks/workflow-stop-state'
 
 describe('resolveWorkflowStepTrayMode', () => {
   it('shows the held tray row when the step is held and the session is idle', () => {
@@ -80,5 +83,93 @@ describe('resolveWorkflowStepTrayMode', () => {
         sessionRun: { status: 'ready' },
       }),
     ).toBeNull()
+  })
+})
+
+describe('showWorkflowStepHeaderStop', () => {
+  it('shows the top bar stop button whenever a running workflow step has no visible tray row', () => {
+    expect(
+      showWorkflowStepHeaderStop({
+        taskStatus: 'running',
+        held: null,
+        sessionRun: { status: 'running' },
+      }),
+    ).toBe(true)
+
+    expect(
+      showWorkflowStepHeaderStop({
+        taskStatus: 'running',
+        held: null,
+        sessionRun: { status: 'ready' },
+      }),
+    ).toBe(true)
+  })
+
+  it('shows the top bar stop button while a held step is running a follow-up turn', () => {
+    expect(
+      showWorkflowStepHeaderStop({
+        taskStatus: 'running',
+        held: 'stopped',
+        sessionRun: { status: 'running' },
+      }),
+    ).toBe(true)
+
+    expect(
+      showWorkflowStepHeaderStop({
+        taskStatus: 'running',
+        held: 'talking',
+        sessionRun: { status: 'running', waitingBackground: false },
+      }),
+    ).toBe(true)
+
+    expect(
+      showWorkflowStepHeaderStop({
+        taskStatus: 'running',
+        held: 'talking',
+        sessionRun: { status: 'awaiting_permission' },
+      }),
+    ).toBe(true)
+  })
+
+  it('hides the top bar stop button while the held tray row is visible or workflow is not running', () => {
+    expect(
+      showWorkflowStepHeaderStop({
+        taskStatus: 'running',
+        held: 'stopped',
+        sessionRun: { status: 'ready' },
+      }),
+    ).toBe(false)
+
+    expect(
+      showWorkflowStepHeaderStop({
+        taskStatus: 'running',
+        held: 'talking',
+        sessionRun: { status: 'closed' },
+      }),
+    ).toBe(false)
+
+    expect(
+      showWorkflowStepHeaderStop({
+        taskStatus: 'running',
+        held: 'talking',
+        sessionRun: { status: 'running', waitingBackground: true },
+      }),
+    ).toBe(false)
+
+    expect(
+      showWorkflowStepHeaderStop({
+        taskStatus: 'cancelled',
+        held: null,
+        sessionRun: { status: 'running' },
+      }),
+    ).toBe(false)
+
+    expect(
+      showWorkflowStepHeaderStop({
+        taskStatus: 'done',
+        held: null,
+        sessionRun: { status: 'ready' },
+      }),
+    ).toBe(false)
   })
 })

@@ -457,6 +457,18 @@ export interface VisibleOrderSources<
 }
 
 /**
+ * Whether a stopped workflow's steps are expanded in the sidebar. Defaults to collapsed (`false`)
+ * whenever `expandedParents[taskId]` has not been explicitly toggled so that workflows stopped
+ * from another device stay folded consistently across DOM, keyboard order, and visibility checks.
+ */
+export function isStoppedWorkflowStepsExpanded(
+  expandedParents: Readonly<Record<string, boolean>>,
+  taskId: string,
+): boolean {
+  return expandedParents[taskId] === true
+}
+
+/**
  * Computes the deduplicated visible sidebar row ID order across Pinned and each host's
  * No project, named project groups, and projects. With host headings and `flat` off, each
  * host lists its own pins under its heading and there is no top-level Pinned group; with
@@ -500,7 +512,7 @@ export function collectVisibleSidebarOrder<
         if (open && row.stoppedTasks) {
           for (const task of row.stoppedTasks) {
             push(task.id)
-            if (expanded(task.id)) {
+            if (isStoppedWorkflowStepsExpanded(view.expandedParents, task.id)) {
               for (const step of buildWorkflowStepRows(task)) push(step.id)
             }
           }

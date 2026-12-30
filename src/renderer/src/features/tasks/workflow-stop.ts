@@ -12,6 +12,7 @@ import { openSession, useViewStore } from '@renderer/stores/view'
 export {
   activeWorkflowStep,
   resolveWorkflowStepTrayMode,
+  showWorkflowStepHeaderStop,
   stepHeldState,
   type WorkflowStepTrayMode,
 } from './workflow-stop-state'

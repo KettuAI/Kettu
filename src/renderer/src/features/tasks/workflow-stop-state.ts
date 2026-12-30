@@ -77,3 +77,21 @@ export function resolveWorkflowStepTrayMode({
   if (composerRunState(sessionRun).showStopWhenEmpty) return null
   return held
 }
+
+/**
+ * Whether the step session's top bar should show the "Stop workflow" chip: shown whenever the
+ * workflow is running and the composer tray row is not currently visible (including while a held
+ * step is actively running a follow-up turn, so there is never a gap without a stop control).
+ */
+export function showWorkflowStepHeaderStop({
+  taskStatus,
+  held,
+  sessionRun,
+}: {
+  taskStatus: TaskStatus
+  held: HeldByUser | null
+  sessionRun: ComposerRunInput
+}): boolean {
+  if (taskStatus !== 'running') return false
+  return resolveWorkflowStepTrayMode({ taskStatus, held, sessionRun }) === null
+}

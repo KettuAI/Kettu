@@ -33,7 +33,10 @@ import {
   latestActivityOf,
   type SortableSidebarRow,
 } from '@shared/session-pin'
-import { collectVisibleSidebarOrder } from '@shared/sidebar-collapsed'
+import {
+  collectVisibleSidebarOrder,
+  isStoppedWorkflowStepsExpanded,
+} from '@shared/sidebar-collapsed'
 import { prioritizeDraftRows } from '@shared/sidebar-drafts'
 import {
   filterSidebarRowsByStatus,
@@ -3943,7 +3946,8 @@ export function visibleOrder(
     },
     projectRows: computeProjectRows,
     noProjectRows: computeNoProjectRows,
-    isTaskExpanded: (row) => taskExpanded(view, row.id, byId, row.origin?.summary.id),
+    isTaskExpanded: (row) =>
+      taskExpanded(view, row.id, byId, row.origin?.summary.id, row.task.status),
     hostOfPath,
     keys: {
       pinnedGroup: PINNED_GROUP,
@@ -4293,13 +4297,13 @@ function isFrontVisibleInSidebar(
         ) {
           return false
         }
-        const stepsExpanded = view.expandedParents[task.id] ?? true
+        const stepsExpanded = isStoppedWorkflowStepsExpanded(view.expandedParents, task.id)
         if (!stepsExpanded) return false
         return buildWorkflowStepRows(task).some((step) => step.id === front)
       }
     }
     if (!rowMatches({ kind: 'task', id: task.id, task, origin }, hostId)) return false
-    if (!taskExpanded(view, task.id, byId, origin?.summary.id)) return false
+    if (!taskExpanded(view, task.id, byId, origin?.summary.id, task.status)) return false
     return buildWorkflowStepRows(task).some((step) => step.id === front)
   }
 
