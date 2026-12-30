@@ -29,6 +29,8 @@ export const CARD_LIMITS = {
   assetBytes: 512 * 1024,
   nameChars: 40,
   descriptionChars: 120,
+  locales: 256,
+  localeTagChars: 64,
   useChars: 100,
   columns: 10,
   columnChars: 40,
@@ -146,6 +148,35 @@ const line = (value: unknown, most: number): string | null => {
   return text === '' || text.length > most || /[\r\n\0]/.test(text) ? null : text
 }
 
+const isCardLocaleTag = (tag: string): boolean =>
+  tag.length > 0 &&
+  tag.length <= CARD_LIMITS.localeTagChars &&
+  tag.trim() === tag &&
+  !/[\r\n\0]/.test(tag)
+
+/** Normalizes a card's `locales` map against `CARD_LIMITS` so discovery and restore share one rule. */
+export function sanitizeCardLocales(value: unknown): CardManifest['locales'] {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const cleaned: NonNullable<CardManifest['locales']> = {}
+  let count = 0
+  for (const [lang, raw] of Object.entries(value)) {
+    if (count >= CARD_LIMITS.locales) break
+    if (!isCardLocaleTag(lang) || typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      continue
+    }
+    const entry = raw as Record<string, unknown>
+    const name = line(entry.name, CARD_LIMITS.nameChars)
+    const description = line(entry.description, CARD_LIMITS.descriptionChars)
+    if (name === null && description === null) continue
+    cleaned[lang] = {
+      ...(name !== null ? { name } : {}),
+      ...(description !== null ? { description } : {}),
+    }
+    count++
+  }
+  return count > 0 ? cleaned : undefined
+}
+
 /** The text of the one `ui` block a sample holds, or null. */
 export function sampleBlock(markdown: string): string | null {
   const [fence, ...more] = replyCardFences(markdown.replace(/\r\n?/g, '\n').split('\n'))
@@ -220,13 +251,22 @@ function readManifest(source: string, problems: CardProblem[]): CardManifest | n
     }
   }
   const license = line(read.license, 64)
-  const locales: NonNullable<CardManifest['locales']> = {}
+  const rawLocales: Record<string, { name?: string; description?: string }> = {}
   for (const [language, text] of Object.entries(name.locales)) {
-    locales[language] = { ...locales[language], name: text }
+    rawLocales[language] = { ...rawLocales[language], name: text }
   }
   for (const [language, text] of Object.entries(description.locales)) {
-    locales[language] = { ...locales[language], description: text }
+    rawLocales[language] = { ...rawLocales[language], description: text }
   }
+  const localeKeys = Object.keys(rawLocales)
+  if (localeKeys.some((tag) => !isCardLocaleTag(tag))) {
+    wrong(
+      `Locale tags in \`name\` and \`description\` must be 1 to ${CARD_LIMITS.localeTagChars} plain characters.`,
+    )
+  } else if (localeKeys.length > CARD_LIMITS.locales) {
+    wrong(`A card may declare at most ${CARD_LIMITS.locales} locales.`)
+  }
+  const locales = sanitizeCardLocales(rawLocales)
   if (problems.length > 0) return null
   return {
     format: CARD_FORMAT,
@@ -234,7 +274,7 @@ function readManifest(source: string, problems: CardProblem[]): CardManifest | n
     version,
     name: name.text!,
     description: description.text!,
-    ...(Object.keys(locales).length > 0 ? { locales } : {}),
+    ...(locales ? { locales } : {}),
     use,
     columns,
     ...(options.length > 0 ? { options } : {}),

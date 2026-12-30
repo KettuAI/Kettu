@@ -3,7 +3,7 @@
 
 import path from 'node:path'
 import { isArtifactTypeName } from '@shared/artifact-types'
-import { isCardId } from '@shared/market-cards'
+import { CARD_LIMITS, isCardId, sanitizeCardLocales } from '@shared/market-cards'
 import { LISTING_ID, MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
@@ -564,27 +564,12 @@ function cardsOf(value: unknown): PluginCard[] {
   return value.slice(0, PACKAGE_LIMITS.files).flatMap((raw: unknown): PluginCard[] => {
     if (!isRecord(raw) || typeof raw.name !== 'string' || !isCardId(raw.name)) return []
     if (typeof raw.path !== 'string' || !safePackagePath(raw.path)) return []
-    let locales: PluginCard['locales']
-    if (isRecord(raw.locales)) {
-      const cleaned: NonNullable<PluginCard['locales']> = {}
-      for (const [lang, entry] of Object.entries(raw.locales).slice(0, 32)) {
-        if (!text(lang, 32) || !isRecord(entry)) continue
-        const locName = text(entry.name, 200) ? entry.name : undefined
-        const locDesc = text(entry.description, 500) ? entry.description : undefined
-        if (locName !== undefined || locDesc !== undefined) {
-          cleaned[lang] = {
-            ...(locName !== undefined ? { name: locName } : {}),
-            ...(locDesc !== undefined ? { description: locDesc } : {}),
-          }
-        }
-      }
-      if (Object.keys(cleaned).length > 0) locales = cleaned
-    }
+    const locales = sanitizeCardLocales(raw.locales)
     return [
       {
         name: raw.name,
-        ...(text(raw.title, 200) ? { title: raw.title } : {}),
-        description: text(raw.description) ? raw.description : '',
+        ...(text(raw.title, CARD_LIMITS.nameChars) ? { title: raw.title } : {}),
+        description: text(raw.description, CARD_LIMITS.descriptionChars) ? raw.description : '',
         ...(locales ? { locales } : {}),
         path: raw.path,
       },

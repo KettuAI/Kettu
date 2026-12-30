@@ -9,6 +9,7 @@ import {
   readCardSummary,
   sameCardContract,
   sampleBlock,
+  sanitizeCardLocales,
   validateCardFiles,
   type CardFileEntry,
 } from './market-cards'
@@ -220,5 +221,25 @@ describe('the parts of a card', () => {
     expect(pluginCardAuthor('p0123456789ab')).toBe('plugin-p0123456789ab')
     expect(isPluginCardAuthor('plugin-p0123456789ab')).toBe(true)
     expect(isPluginCardAuthor('sprint-kit')).toBe(false)
+  })
+
+  it('enforces shared locale count, tag length, and field limits across discovery and sanitizeCardLocales', () => {
+    const names: Record<string, string> = { en: 'Sprint board' }
+    for (let i = 0; i < 40; i++) names[`lang-${i}`] = `Board ${i}`
+    names['zh-CN'] = '冲刺看板'
+
+    const valid = validateCardFiles(folder({ name: names }))
+    expect(valid.ok).toBe(true)
+    if (valid.ok) {
+      expect(valid.manifest.locales?.['zh-CN']).toEqual({ name: '冲刺看板' })
+      expect(sanitizeCardLocales(valid.manifest.locales)).toEqual(valid.manifest.locales)
+    }
+
+    const longTag = 'x'.repeat(CARD_LIMITS.localeTagChars + 1)
+    expect(validateCardFiles(folder({ name: { en: 'Board', [longTag]: 'Board' } })).ok).toBe(false)
+
+    const tooMany: Record<string, string> = { en: 'Board' }
+    for (let i = 0; i < CARD_LIMITS.locales; i++) tooMany[`l-${i}`] = `B ${i}`
+    expect(validateCardFiles(folder({ name: tooMany })).ok).toBe(false)
   })
 })

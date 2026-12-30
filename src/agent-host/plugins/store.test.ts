@@ -121,4 +121,41 @@ describe('the stored plugin cards', () => {
     if (typeof parsed === 'string') throw new Error(parsed)
     expect(Object.values(parsed.plugins)[0]?.contents.cards).toHaveLength(550)
   })
+
+  it('preserves >32 card locale entries (including zh-CN at the end) identically across restart', () => {
+    const locales: Record<string, { name?: string; description?: string }> = {}
+    for (let i = 0; i < 40; i++) {
+      locales[`lang-${i}`] = { name: `Board ${i}`, description: `Shows tasks (${i}).` }
+    }
+    locales['zh-CN'] = { name: '冲刺看板', description: '按状态展示冲刺任务。' }
+
+    const file = {
+      plugins: {
+        p0123456789ab: {
+          source: { kind: 'github', url: 'https://github.com/example/sprint-kit' },
+          dir: 'v-0123456789ab',
+          installedAt: 1,
+          updatedAt: 1,
+          contents: {
+            name: 'sprint-kit',
+            cards: [
+              {
+                name: 'board',
+                title: 'Sprint board',
+                description: 'Shows sprint tasks.',
+                locales,
+                path: 'cards/board',
+              },
+            ],
+          },
+        },
+      },
+    }
+    const parsed = parsePluginsFile(JSON.parse(JSON.stringify(file)) as Record<string, unknown>)
+    if (typeof parsed === 'string') throw new Error(parsed)
+    const restored = Object.values(parsed.plugins)[0]?.contents.cards?.[0]?.locales
+    expect(Object.keys(restored ?? {})).toHaveLength(41)
+    expect(restored?.['zh-CN']).toEqual({ name: '冲刺看板', description: '按状态展示冲刺任务。' })
+    expect(restored).toEqual(locales)
+  })
 })
