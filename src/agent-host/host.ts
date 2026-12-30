@@ -310,7 +310,8 @@ import { computePerfScaleCounts, flushAgentHostPerf } from './perf'
 import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound } from './errors'
 import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
-import { answerFileList, FilesService } from './files'
+import { FilesService } from './files'
+import { createFileListCache, type FilesListCache } from './host/files-list-cache'
 import { statOutsidePath } from './outside-path'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
@@ -826,6 +827,7 @@ export class AgentHost {
   private readonly hostFs: HostFsService
   /** The projects whose folders ports watch for the Files pane. */
   private readonly fileWatches: FilesWatches
+  private readonly fileLists: FilesListCache
   private readonly agentFiles: AgentFiles
   private readonly sessionFiles: SessionFiles
   /** Grants for the media a thread names and the Files pane opens, which main serves. */
@@ -1555,6 +1557,7 @@ export class AgentHost {
       media: (real, info) => this.media.grantFile(real, info, null, true),
       describeMedia: (real, info) => this.media.describe(real, info, true),
       trash: (paths) => this.trash(paths),
+      onMutate: (root) => this.fileLists.invalidate(root),
     })
     this.hostFs = new HostFsService({
       platform,
@@ -1569,6 +1572,7 @@ export class AgentHost {
         this.hub.send([portId], { type: 'files.changed', projectPath }),
       log: (level, message) => writeLog(level, 'host', message),
     })
+    this.fileLists = createFileListCache(platform, this.files, this.fileWatches, () => this.bots)
     this.agentFiles = new AgentFiles({
       platform,
       homeDir: options.homeDir ?? os.homedir(),
@@ -12689,11 +12693,7 @@ export class AgentHost {
       'attachments.remove': ({ id }) => this.attachments.remove(id),
       'attachments.held': ({ ids }) => this.attachments.held(ids),
       'files.list': ({ projectPath, known }) =>
-        this.filesCall(projectPath, async (root) => {
-          const list = await this.files.list(root)
-          this.fileWatches.listed(root, list)
-          return answerFileList(list, known)
-        }),
+        this.filesCall(projectPath, (root) => this.fileLists.get(root, known)),
       'files.watch': async ({ projectPath }, { portId }) => {
         const root = await projects.resolveDirectory(projectPath)
         await this.assertOpenFolder(root)

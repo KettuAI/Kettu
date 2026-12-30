@@ -3597,3 +3597,86 @@ describe('files.read text encodings (#6679)', () => {
     expect(shown).toMatchObject({ kind: 'binary', size: 4 })
   })
 })
+
+describe('lazy folders, generated caches, and mutation hooks (#14022)', () => {
+  it('collapses lazyFolders and generated cache dirs into partialFolders without truncating', async () => {
+    const { files, root } = await setup()
+    await mkdir(path.join(root, 'notes'), { recursive: true })
+    await mkdir(path.join(root, 'tmp', 'deep'), { recursive: true })
+    await mkdir(path.join(root, 'app', '.gradle', 'caches'), { recursive: true })
+    await mkdir(path.join(root, 'app', '.cxx', 'build'), { recursive: true })
+    await mkdir(path.join(root, 'game', '.godot', 'imported'), { recursive: true })
+    await mkdir(path.join(root, 'scripts', '__pycache__'), { recursive: true })
+    await writeFile(path.join(root, 'notes', 'readme.md'), 'hi')
+    await writeFile(path.join(root, 'tmp', 'deep', 'scratch.log'), 'temp')
+    await writeFile(path.join(root, 'app', 'Main.kt'), 'fun main() {}')
+    await writeFile(path.join(root, 'app', '.gradle', 'caches', 'a.bin'), 'x')
+    await writeFile(path.join(root, 'app', '.cxx', 'build', 'a.o'), 'x')
+    await writeFile(path.join(root, 'game', 'project.godot'), 'x')
+    await writeFile(path.join(root, 'game', '.godot', 'imported', 'tex.bin'), 'x')
+    await writeFile(path.join(root, 'scripts', 'run.py'), 'x')
+    await writeFile(path.join(root, 'scripts', '__pycache__', 'run.pyc'), 'x')
+
+    const listed = await files.list(root, { lazyFolders: new Set(['tmp']) })
+    expect(listed).toEqual({
+      paths: ['app/Main.kt', 'game/project.godot', 'notes/readme.md', 'scripts/run.py'],
+      folders: [],
+      partialFolders: ['app/.cxx', 'app/.gradle', 'game/.godot', 'scripts/__pycache__', 'tmp'],
+      truncated: false,
+    })
+
+    // Collapsed folders remain browsable on demand via listFolder.
+    expect(await files.listFolder(root, 'tmp')).toEqual({
+      files: [],
+      folders: ['tmp/deep'],
+      truncated: false,
+    })
+    expect(await files.listFolder(root, 'app/.gradle')).toEqual({
+      files: [],
+      folders: ['app/.gradle/caches'],
+      truncated: false,
+    })
+
+    // Without lazyFolders, top-level tmp is walked normally while generated caches stay lazy.
+    const regular = await files.list(root)
+    expect(regular.paths).toContain('tmp/deep/scratch.log')
+    expect(regular.partialFolders).toEqual([
+      'app/.cxx',
+      'app/.gradle',
+      'game/.godot',
+      'scripts/__pycache__',
+    ])
+    expect(regular.truncated).toBe(false)
+  })
+
+  it('invokes onMutate for every directory-mutating operation', async () => {
+    const base = await realpath(await tempFolder('kettu-files-mutate-'))
+    const root = path.join(base, 'project')
+    await mkdir(root)
+    const mutated: string[] = []
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async (entries) => {
+        for (const entry of entries) await rm(entry, { recursive: true, force: true })
+      },
+      onMutate: (mutatedRoot) => mutated.push(mutatedRoot),
+    })
+
+    await files.create(root, 'a.txt', 'file')
+    await files.rename(root, 'a.txt', 'b.txt')
+    await files.create(root, 'dir', 'folder')
+    await files.create(root, 'dir2', 'folder')
+    await files.copy(root, ['b.txt'], 'dir')
+    await files.move(root, ['b.txt'], 'dir2')
+    await files.upload(root, 'up.txt', { bytes: new TextEncoder().encode('hi').buffer }, false)
+    await files.save(root, 'saved.txt', Buffer.from('ok'), true)
+    await files.delete(root, ['saved.txt'], true)
+    await files.delete(root, ['up.txt'], false)
+
+    expect(mutated).toHaveLength(10)
+    expect(mutated.every((entry) => entry === root)).toBe(true)
+  })
+})

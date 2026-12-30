@@ -90,6 +90,8 @@ const BINARY_PROBE_BYTES = 8_000
 const SCAN_BATCH = 16
 const SCAN_BATCH_BYTES = 16 * 1024 * 1024
 const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set(['.git', 'node_modules'])
+// Generated cache folders kept collapsed as `partialFolders` in non-git walks until opened.
+const LAZY_DIRS: ReadonlySet<string> = new Set(['.gradle', '.cxx', '.godot', '__pycache__'])
 const EMPTY_SEARCH: FileSearch = { matches: [], truncated: false }
 // Copies named after a taken name: `name copy.ext`, then `name copy 2.ext` and on.
 const COPY_NAMES = 1_000
@@ -108,6 +110,8 @@ export interface FilesServiceDeps {
   describeMedia(real: string, info: Stats): Promise<Omit<MediaFile, 'path'> | null>
   /** Moves these absolute paths to the system's trash; throws when it could not. */
   trash(paths: string[]): Promise<void>
+  /** Notifies caches immediately after a host-side mutation changes entries under `root`. */
+  onMutate?(root: string): void
   /** Replaces the default limits, for tests. */
   limits?: Partial<FilesLimits>
   /** Overrides temp-file fchmod during atomic replacement, for tests. */
@@ -1062,10 +1066,16 @@ export class FilesService {
   }
 
   /** The files under `root`, relative and sorted. `root` is a canonical project path. */
-  async list(root: string): Promise<FileList> {
+  async list(root: string, options?: { lazyFolders?: ReadonlySet<string> }): Promise<FileList> {
     return (
-      (await this.listGit(root, this.limits.list, 0)) ?? (await this.walk(root, this.limits.list))
+      (await this.listGit(root, this.limits.list, 0)) ??
+      (await this.walk(root, this.limits.list, 0, this.limits.depth, options?.lazyFolders))
     ).list
+  }
+
+  private mutated<T>(root: string, value: T): T {
+    this.deps.onMutate?.(root)
+    return value
   }
 
   /**
@@ -1793,6 +1803,7 @@ export class FilesService {
       await this.removeEmptyFolders(created)
       throw this.taken(error, relative)
     }
+    this.deps.onMutate?.(root)
   }
 
   /**
@@ -1853,6 +1864,7 @@ export class FilesService {
       await this.removeEmptyFolders(created)
       throw this.nameTooLongError(error)
     }
+    this.deps.onMutate?.(root)
   }
 
   /**
@@ -2013,7 +2025,7 @@ export class FilesService {
           return moved.map((m) => m.target)
         },
       )
-      if (result !== null) return result
+      if (result !== null) return this.mutated(root, result)
     }
     throw new HostError('conflict', t('files.changedSinceRead', { path: into || '.' }))
   }
@@ -2118,7 +2130,7 @@ export class FilesService {
         }
         return copies
       })
-      if (result !== null) return result
+      if (result !== null) return this.mutated(root, result)
     }
     throw new HostError('conflict', t('files.changedSinceRead', { path: into || '.' }))
   }
@@ -2142,7 +2154,7 @@ export class FilesService {
     if ('bytes' in source) {
       const bytes = new Uint8Array(source.bytes)
       await this.putFile(parent, name, relative, replace, (at) => writeNew(at, bytes))
-      return
+      return this.deps.onMutate?.(root)
     }
     const from = source.path
     const info = await stat(from).catch((error: unknown) => {
@@ -2152,12 +2164,14 @@ export class FilesService {
       if (this.within(await realpath(from), this.paths.join(parent, name))) {
         throw invalidParams(t('files.copyIntoItself', { path: name }))
       }
-      return this.putFolder(from, parent, name, relative, replace)
+      await this.putFolder(from, parent, name, relative, replace)
+      return this.deps.onMutate?.(root)
     }
     if (!info.isFile()) throw invalidParams(t('files.notFileOrFolder', { path: name }))
-    return this.putFile(parent, name, relative, replace, (at) =>
+    await this.putFile(parent, name, relative, replace, (at) =>
       copyFile(from, at, constants.COPYFILE_EXCL),
     )
+    this.deps.onMutate?.(root)
   }
 
   /**
@@ -2206,7 +2220,7 @@ export class FilesService {
   ): Promise<{ mtime: number; size: number }> {
     const relative = this.editable(relativePath)
     const parent = await this.makeFolders(root, folderOf(relative))
-    return this.putFile(
+    const saved = await this.putFile(
       parent,
       nameOf(relative),
       relative,
@@ -2223,6 +2237,7 @@ export class FilesService {
           }
         : undefined,
     )
+    return this.mutated(root, saved)
   }
 
   /**
@@ -2323,8 +2338,12 @@ export class FilesService {
       entries.push(real)
     }
     if (entries.length === 0) return
-    if (!permanently) return this.deps.trash(entries)
-    for (const real of entries) await rm(real, { recursive: true, force: true })
+    if (!permanently) return this.mutated(root, await this.deps.trash(entries))
+    try {
+      for (const real of entries) await rm(real, { recursive: true, force: true })
+    } finally {
+      this.deps.onMutate?.(root)
+    }
   }
 
   /** Lines that contain `query`, ignoring case. The query is literal text, not a pattern. */
@@ -2385,6 +2404,7 @@ export class FilesService {
     limit: number,
     nestedDepth = 0,
     maxDepth = this.limits.depth,
+    lazyFolders?: ReadonlySet<string>,
   ): Promise<InternalFileList> {
     const top = await this.realRoot(root)
     const dirGroups = new Map<string, string[]>()
@@ -2467,6 +2487,10 @@ export class FilesService {
           const relative = directory === '' ? entry.name : `${directory}/${entry.name}`
           if (entry.isDirectory()) {
             if (!SKIPPED_DIRECTORIES.has(entry.name)) {
+              if ((directory === '' && lazyFolders?.has(entry.name)) || LAZY_DIRS.has(entry.name)) {
+                walkPartial.push(relative)
+                continue
+              }
               // At depth 0 each child folder is its own branch (and may be a git repo), so keep
               // queueing children even if root-level direct files overflowed.
               if (directory === '' || !overflowDirGroups.has(groupKey)) {
