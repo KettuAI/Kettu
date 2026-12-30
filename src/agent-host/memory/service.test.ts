@@ -221,6 +221,32 @@ describe('MemoryService store', () => {
     expect(await code(memory.save(scopeOf(), 'missing', draft('X'), BY))).toBe('not_found')
   })
 
+  it.each([
+    ['empty', ''],
+    [
+      'hand-edited',
+      '\uFEFF---\r\n# Keep\r\ntitle: Old\r\ncreated: 2026-01-01\r\n---\r\nCafé  \r\n',
+    ],
+  ])('rolls back an update if the index cannot be written (%s)', async (_, raw) => {
+    const memory = service()
+    const file = path.join(root, 'global', 'note.md')
+    const index = path.join(root, 'global', 'MEMORY.md')
+    await mkdir(index, { recursive: true })
+    await writeFile(file, raw)
+    await utimes(file, new Date(now), new Date(now))
+    const entry = await memory.get(GLOBAL, 'note')
+    const changed = vi.fn()
+    memory.onChange(changed)
+
+    const update = memory.save(GLOBAL, 'note', draft('Release'), BY)
+    await expect(update).rejects.toMatchObject({ syscall: 'rename', dest: index })
+    expect.soft(await readFile(file, 'utf8')).toBe(raw)
+    expect.soft(await memory.list(GLOBAL)).toEqual([entry])
+    expect.soft(await memory.get(GLOBAL, 'note')).toEqual(entry)
+    await expect(lstat(path.join(root, 'undo'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(changed).not.toHaveBeenCalled()
+  })
+
   it('gives unique ids per layer, and random ones for titles without ASCII', async () => {
     const memory = service()
     const a = await memory.save(scopeOf(), null, draft('Build: fast'), BY)
