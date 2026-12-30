@@ -499,6 +499,44 @@ describe('server startup and cleanup', () => {
     },
   )
 
+  it('stops waiting for the account server address on cancellation', async () => {
+    vi.useFakeTimers()
+    const { context, child, stopped } = stuckServer()
+    const cancel = new AbortController()
+    const starting = startAccountServer(context, cancel.signal).catch((error: unknown) => error)
+    expect(child.stdout!.listenerCount('data')).toBe(1)
+    cancel.abort()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(child.stdout!.listenerCount('data')).toBe(0)
+    expect(await starting).toBe(cancel.signal.reason)
+    expect(child.stdin!.writableEnded).toBe(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(stopped()).toBe(true)
+    child.emit('close', null, 'SIGTERM')
+  })
+
+  it('aborts the account server version request during shutdown', async () => {
+    vi.useFakeTimers()
+    const { context, child, stopped } = stuckServer()
+    const quit = new AbortController()
+    const requested = Promise.withResolvers<AbortSignal>()
+    const reply = Promise.withResolvers<Response>()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+      requested.resolve(init!.signal!)
+      return reply.promise
+    })
+    const starting = startAccountServer(context, quit.signal)
+    child.stdout!.emit('data', URL_LINE)
+    const signal = await requested.promise
+    quit.abort()
+    reply.reject(quit.signal.reason)
+    await expect(starting).rejects.toThrow()
+    await vi.advanceTimersByTimeAsync(1_000)
+    child.emit('close', null, 'SIGTERM')
+    expect(signal.aborted).toBe(true)
+    expect(stopped()).toBe(true)
+  })
+
   it('stops a temporary account server even if it ignores EOF after a successful start', async () => {
     vi.useFakeTimers()
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"version":"2.6.7"}'))

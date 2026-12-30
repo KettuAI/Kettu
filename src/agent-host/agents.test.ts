@@ -15,7 +15,7 @@ import { AgentOptionsStore, hasModelOption, type AgentOptionsFile } from './agen
 import { AgentManager } from './agents'
 import { agentError } from './agent-manager/errors'
 import { processLauncher, type AgentLauncher, type AgentManagerDeps } from './agent-manager/deps'
-import { signInCommandsIn } from './agent-manager/slot'
+import { signInCommandsIn, Slot } from './agent-manager/slot'
 import * as agentProcess from './agent-process'
 import type { ExitInfo, SpawnedAgent, SpawnImpl } from './agent-process'
 import { sleepWithAbort } from './spawn-retry'
@@ -3493,8 +3493,14 @@ describe('Harn retirement from active catalog (#7461)', () => {
   })
 })
 
+function openCodeRun(stdout = '', code: number | null = 0, stderr = '') {
+  const output = new TextRing(4096)
+  output.push(stderr)
+  return { code, signal: null, timedOut: false, aborted: false, output, stdout }
+}
+
 describe('OpenCode account requests', () => {
-  it.each(['refresh', 'activate'])(
+  it.each(['refresh', 'activate', 'refresh during quit'])(
     'waits for the binary version before a cold %s',
     async (action) => {
       let finish!: (answer: CliVersion) => void
@@ -3521,7 +3527,7 @@ describe('OpenCode account requests', () => {
       try {
         await agents.detectAll()
         const pending =
-          action === 'refresh'
+          action !== 'activate'
             ? agents.refreshLimits('opencode')
             : agents.providerAction({
                 agentId: 'opencode',
@@ -3533,6 +3539,14 @@ describe('OpenCode account requests', () => {
         await new Promise<void>((resolve) => setImmediate(resolve))
         expect(start).not.toHaveBeenCalled()
         expect(runProgram).not.toHaveBeenCalled()
+        if (action === 'refresh during quit') {
+          await agents.stopAll()
+          finish({ version: '2.6.7' })
+          await result
+          expect(start).not.toHaveBeenCalled()
+          expect(runProgram).not.toHaveBeenCalled()
+          return
+        }
         finish({ version: '2.6.7' })
         expect(await result).toBeUndefined()
         expect(agents.status('opencode').providers).toMatchObject([{ id: 'anthropic' }])
@@ -3548,18 +3562,18 @@ describe('OpenCode account requests', () => {
     },
   )
 
-  it.each([false, true])('owns a starting account server through quit (hung: %s)', async (hung) => {
+  async function startingAccountServer(hung = false) {
     const runProgram = vi.fn()
     const { agents } = await createManager({
       catalog: [OPENCODE],
       settings: () => makeSettings({ agents: { opencode: { enabled: true } } }),
       detect: async () => availableBinaryDetection('opencode'),
+      probeCli: async () => ({ version: '2.6.7' }),
       runProgram,
     })
     const slot = agents['slot']('opencode')
-    slot.h.detection = availableBinaryDetection('opencode')
-    slot.h.binaryVersion = '2.6.7'
-    agents['timings'].quitStopMs = 50
+    await agents.detectAll()
+    await slot.h.binaryVersionAsked
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(),
       stdout: new PassThrough(),
@@ -3579,7 +3593,7 @@ describe('OpenCode account requests', () => {
       return exited
     })
     const kill = vi.fn(async () => exit())
-    const spawn = vi.spyOn(agentProcess, 'spawnAgent').mockReturnValue({
+    const launched: SpawnedAgent = {
       child: child as unknown as ChildProcess,
       pid: 123,
       startedAt: 456,
@@ -3590,7 +3604,14 @@ describe('OpenCode account requests', () => {
       stop,
       kill,
       transport: { kind: 'stdio', stdin: child.stdin, stdout: child.stdout },
-    })
+    }
+    const spawn = vi.spyOn(agentProcess, 'spawnAgent').mockReturnValue(launched)
+    return { agents, slot, spawn, launched, stop, kill, exit, exited, runProgram }
+  }
+
+  it.each([false, true])('owns a starting account server through quit (hung: %s)', async (hung) => {
+    const { agents, slot, spawn, stop, kill, exit, runProgram } = await startingAccountServer(hung)
+    agents['timings'].quitStopMs = 50
     try {
       const client = agents['openCodeClient'](slot)
       const reading = client.providers().catch((error: unknown) => error)
@@ -3615,26 +3636,302 @@ describe('OpenCode account requests', () => {
     }
   })
 
-  it('skips a stopping or restarting server even when the client already exists', async () => {
+  it('scopes account shutdown to the removed agent until release', async () => {
+    const { agents, slot, spawn, stop, exit, runProgram } = await startingAccountServer()
+    const reading = agents['openCodeClient'](slot)
+      .providers()
+      .catch((error: unknown) => error)
+    try {
+      slot.h.binaryVersion = '2.0.32'
+      const sibling = new Slot('opencode~other', slot.h, null)
+      const other = agents['openCodeClient'](sibling)
+      runProgram.mockResolvedValue(openCodeRun('{"data":[{"id":"anthropic"}]}'))
+      await agents.prepareRemove(slot.id)
+      expect(stop).toHaveBeenCalledWith({ quitting: false })
+      expect(await reading).toBeInstanceOf(Error)
+      expect(agents.processes()).toEqual([])
+      await expect(agents['openCodeClient'](slot).providers()).rejects.toThrow()
+      expect(spawn).toHaveBeenCalledOnce()
+      expect(runProgram).not.toHaveBeenCalled()
+      await expect(other.providers()).resolves.toMatchObject([{ id: 'anthropic' }])
+      await agents.prepareRemove(slot.id, true)
+      await expect(agents['openCodeClient'](slot).providers()).resolves.toMatchObject([
+        { id: 'anthropic' },
+      ])
+    } finally {
+      exit()
+      spawn.mockRestore()
+      await agents.stopAll()
+      await reading
+    }
+  })
+
+  it('invalidates idle account clients on a Windows update and allows new ones afterwards', async () => {
+    const { agents, slot, spawn, runProgram } = await startingAccountServer()
+    agents['deps'].platform = 'win32'
+    spawn.mockImplementation(() => {
+      throw new Error('unexpected restart')
+    })
+    try {
+      const stale = agents['openCodeClient'](slot)
+      await agents['stopRunningForWindowsCliUpdate'](slot.h)
+      await expect(stale.providers()).rejects.toThrow()
+      expect(spawn).not.toHaveBeenCalled()
+      expect(runProgram).not.toHaveBeenCalled()
+      slot.h.binaryVersion = '2.0.32'
+      runProgram.mockResolvedValue(openCodeRun('{"data":[{"id":"anthropic"}]}'))
+      await expect(agents['openCodeClient'](slot).providers()).resolves.toMatchObject([
+        { id: 'anthropic' },
+      ])
+    } finally {
+      spawn.mockRestore()
+      await agents.stopAll()
+    }
+  })
+
+  it.each([false, true])(
+    'waits for account servers before a Windows CLI update (locked: %s)',
+    async (locked) => {
+      const { agents, slot, spawn, stop, exit, exited, runProgram } = await startingAccountServer()
+      agents['deps'].platform = 'win32'
+      agents['cliUpdatePlan'] = async () => ({
+        command: 'upgrade',
+        run: { program: 'upgrade', args: [] },
+      })
+      runProgram.mockResolvedValue(openCodeRun())
+      const release = Promise.withResolvers<void>()
+      stop.mockImplementation(async () => {
+        await release.promise
+        if (locked) return { code: null, signal: null, error: 'locked' }
+        exit()
+        return exited
+      })
+      const reading = agents['openCodeClient'](slot)
+        .providers()
+        .catch((error: unknown) => error)
+      const update = agents.updateCli(slot.id).catch((error: unknown) => error)
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(stop).toHaveBeenCalledWith({ quitting: false })
+        expect(runProgram).not.toHaveBeenCalled()
+        spawn.mockImplementationOnce(() => {
+          throw new Error('unexpected restart')
+        })
+        await expect(agents['openCodeClient'](slot).providers()).rejects.toThrow()
+        expect(spawn).toHaveBeenCalledOnce()
+        expect(runProgram).not.toHaveBeenCalled()
+        release.resolve()
+        if (locked) {
+          expect(await update).toBeInstanceOf(Error)
+          expect(runProgram).not.toHaveBeenCalled()
+          expect(agents.processes()).toHaveLength(1)
+        } else {
+          expect(await update).toBeUndefined()
+          expect(await reading).toBeInstanceOf(Error)
+          expect(agents.processes()).toEqual([])
+          expect(runProgram).toHaveBeenCalledOnce()
+          expect(runProgram).toHaveBeenCalledWith(expect.objectContaining({ program: 'upgrade' }))
+        }
+      } finally {
+        release.resolve()
+        exit()
+        await update
+        await reading
+        spawn.mockRestore()
+        await agents.stopAll()
+      }
+    },
+  )
+
+  function beginWindowsUpdate(slot: Slot) {
+    slot.h.task = {
+      kind: 'update',
+      state: 'running',
+      command: 'upgrade',
+      method: null,
+      error: null,
+    }
+  }
+
+  it.each(['refresh', 'activate'])(
+    'waits for a cancelled standalone %s without reopening dirty options on Windows',
+    async (action) => {
+      const { agents, slot, spawn, runProgram } = await startingAccountServer()
+      agents['deps'].platform = 'win32'
+      slot.h.binaryVersion = '2.0.32'
+      slot.openCodeOptionsDirty = true
+      const stale = vi.spyOn(agents['configWatch'], 'hasStaleConfigOptions').mockResolvedValue(true)
+      const options = vi.spyOn(agents, 'readOptions').mockResolvedValue(undefined)
+      const started = Promise.withResolvers<AbortSignal>()
+      const exit = Promise.withResolvers<void>()
+      runProgram.mockImplementationOnce(async ({ signal }) => {
+        started.resolve(signal)
+        await exit.promise
+        return { ...openCodeRun('', null), aborted: true }
+      })
+      const pending =
+        action === 'refresh'
+          ? agents.refreshLimits(slot.id, { force: true })
+          : agents.providerAction({
+              agentId: slot.id,
+              providerId: 'anthropic',
+              action: 'activate',
+              credentialId: 'cred_a',
+            })
+      const result = pending.catch((error: unknown) => error)
+      const stopped = vi.fn()
+      try {
+        const signal = await started.promise
+        beginWindowsUpdate(slot)
+        const update = agents['stopRunningForWindowsCliUpdate'](slot.h).then(stopped)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(signal.aborted).toBe(true)
+        expect.soft(stopped).not.toHaveBeenCalled()
+        exit.resolve()
+        if (action === 'refresh') expect(await result).toBeUndefined()
+        else expect(await result).toBeInstanceOf(Error)
+        await update
+        expect(stale).not.toHaveBeenCalled()
+        expect(options).not.toHaveBeenCalled()
+        expect(runProgram).toHaveBeenCalledOnce()
+      } finally {
+        exit.resolve()
+        await result
+        spawn.mockRestore()
+        await agents.stopAll()
+      }
+    },
+  )
+
+  it('prevents a late options read from starting OpenCode during a Windows update', async () => {
+    const { agents, slot, spawn, runProgram } = await startingAccountServer()
+    agents['deps'].platform = 'win32'
+    const launch = vi.spyOn(agents['deps'].launcher, 'launch')
+    spawn.mockImplementation(() => {
+      throw new Error('unexpected restart')
+    })
+    try {
+      const starting = agents.ensureReady(slot.id)
+      beginWindowsUpdate(slot)
+      await expect(starting).rejects.toMatchObject({ code: 'busy' })
+      expect(spawn).not.toHaveBeenCalled()
+      expect(launch).not.toHaveBeenCalled()
+      expect(runProgram).not.toHaveBeenCalled()
+    } finally {
+      spawn.mockRestore()
+      await agents.stopAll()
+    }
+  })
+
+  it.each(['update', 'removal', 'quit'])(
+    'discards a stale options check that crosses %s during cooldown',
+    async (action) => {
+      const { agents, slot, spawn, runProgram } = await startingAccountServer()
+      agents['deps'].platform = 'win32'
+      slot.providersNextReadAt = Infinity
+      slot.openCodeOptionsDirty = true
+      const started = Promise.withResolvers<void>()
+      const pending = Promise.withResolvers<boolean>()
+      const stale = vi
+        .spyOn(agents['configWatch'], 'hasStaleConfigOptions')
+        .mockResolvedValue(true)
+        .mockImplementationOnce(() => {
+          started.resolve()
+          return pending.promise
+        })
+      const options = vi.spyOn(agents, 'readOptions').mockResolvedValue(undefined)
+      try {
+        const refresh = agents.refreshLimits(slot.id)
+        await started.promise
+        if (action === 'quit') await agents.stopAll()
+        else if (action === 'removal') await agents.prepareRemove(slot.id)
+        else {
+          beginWindowsUpdate(slot)
+          await agents['stopRunningForWindowsCliUpdate'](slot.h)
+        }
+        await agents.refreshLimits(slot.id)
+        if (action === 'removal') await agents.prepareRemove(slot.id, true)
+        slot.h.task = null
+        pending.resolve(true)
+        await refresh
+        expect(stale).toHaveBeenCalledOnce()
+        expect(options).not.toHaveBeenCalled()
+        if (action === 'quit') return
+        await agents.refreshLimits(slot.id)
+        expect(options).toHaveBeenCalledOnce()
+        expect(runProgram).not.toHaveBeenCalled()
+      } finally {
+        pending.resolve(true)
+        spawn.mockRestore()
+        await agents.stopAll()
+      }
+    },
+  )
+
+  function accountFolders(server: FakeServer) {
+    return new OpenCodeFolders({ env: {}, hooks: {} } as unknown as HostedContext, async () => ({
+      api: server.api,
+      version: '2.3.2',
+      exited: new Promise(() => {}),
+      stop: () => {},
+    }))
+  }
+
+  it.each(['before', 'during'])(
+    'cancels an account GET that fails %s a slow Windows update stop',
+    async (when) => {
+      const { agents, slot, spawn, launched, stop, exit, exited, runProgram } =
+        await startingAccountServer()
+      agents['deps'].platform = 'win32'
+      const server = new FakeServer()
+      const folders = accountFolders(server)
+      const response = Promise.withResolvers<never>()
+      server.on('GET', /^\/api\/integration$/, () => response.promise)
+      const stopping = Promise.withResolvers<void>()
+      stop.mockImplementation(() => {
+        stopping.resolve()
+        return exited
+      })
+      runProgram.mockResolvedValue(openCodeRun('{"data":[{"id":"anthropic"}]}'))
+      let update: Promise<void> | undefined
+      try {
+        const init = await folders.initialize('0.0.0')
+        slot.runtime = { agentId: slot.id, connection: folders, init, kettu: false }
+        slot.launched = launched
+        slot.state = 'ready'
+        slot.providersError = 'previous error'
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const reading = agents['readProviders'](slot)
+        expect(server.sent.some(({ path }) => path === '/api/integration')).toBe(true)
+        if (when === 'before') {
+          response.reject(new TypeError('socket closed'))
+          await vi.advanceTimersByTimeAsync(0)
+        }
+        update = agents['stopRunningForWindowsCliUpdate'](slot.h)
+        await stopping.promise
+        if (when === 'during') response.reject(new TypeError('socket closed'))
+        await vi.advanceTimersByTimeAsync(150)
+        await reading
+        expect(runProgram).not.toHaveBeenCalled()
+        expect(slot.providersError).toBe('previous error')
+      } finally {
+        vi.useRealTimers()
+        exit()
+        await update
+        slot.launched = null
+        slot.runtime = null
+        folders.close()
+        spawn.mockRestore()
+        await agents.stopAll()
+      }
+    },
+  )
+
+  it.each([false, true])('skips retiring servers (known version: %s)', async (known) => {
     const server = new FakeServer()
     server.on('GET', /^\/api\/integration$/, () => ({ data: [{ id: 'anthropic' }] }))
-    const folders = new OpenCodeFolders(
-      { env: {}, hooks: {} } as unknown as HostedContext,
-      async () => ({
-        api: server.api,
-        version: '2.3.2',
-        exited: new Promise(() => {}),
-        stop: () => {},
-      }),
-    )
-    const runProgram = vi.fn(async () => ({
-      code: 0,
-      signal: null,
-      timedOut: false,
-      aborted: false,
-      output: new TextRing(4096),
-      stdout: '{"data":[{"id":"anthropic"}]}',
-    }))
+    const folders = accountFolders(server)
+    const runProgram = vi.fn(async () => openCodeRun('{"data":[{"id":"anthropic"}]}'))
     const { agents } = await createManager({
       catalog: [OPENCODE],
       settings: () => makeSettings({ agents: { opencode: { enabled: true } } }),
@@ -3642,7 +3939,18 @@ describe('OpenCode account requests', () => {
       runProgram,
     })
     const slot = agents['slot']('opencode')
+    const temporary = new FakeServer()
+    temporary.on('GET', /^\/api\/integration$/, () => ({ data: [{ id: 'anthropic' }] }))
+    const stop = vi.fn()
+    const start = vi.spyOn(openCodeServer, 'startAccountServer').mockResolvedValue({
+      api: temporary.api,
+      version: '2.6.7',
+      exited: new Promise(() => {}),
+      stop,
+    })
     try {
+      slot.h.detection = availableBinaryDetection('opencode')
+      if (known) slot.h.binaryVersion = '2.6.7'
       const init = await folders.initialize('0.0.0')
       slot.runtime = { agentId: slot.id, connection: folders, init, kettu: false }
       const client = agents['openCodeClient'](slot)
@@ -3661,15 +3969,20 @@ describe('OpenCode account requests', () => {
       await client.providers()
       slot.unhealthyRestartPending = false
       await client.providers()
-      expect(runProgram).toHaveBeenCalledTimes(4)
-      expect(runProgram).toHaveBeenCalledWith(
-        expect.objectContaining({
-          args: ['api', 'get', '/api/integration', '--standalone'],
-          env: expect.objectContaining({ OPENCODE_DISABLE_PROJECT_CONFIG: '1' }),
-        }),
-      )
+      expect(start).toHaveBeenCalledTimes(known ? 4 : 0)
+      expect(stop).toHaveBeenCalledTimes(known ? 4 : 0)
+      expect(runProgram).toHaveBeenCalledTimes(known ? 0 : 4)
+      if (!known) {
+        expect(runProgram).toHaveBeenCalledWith(
+          expect.objectContaining({
+            args: ['api', 'get', '/api/integration', '--standalone'],
+            env: expect.objectContaining({ OPENCODE_DISABLE_PROJECT_CONFIG: '1' }),
+          }),
+        )
+      }
       expect(server.sent.filter(({ path }) => path === '/api/integration')).toHaveLength(2)
     } finally {
+      start.mockRestore()
       slot.runtime = null
       slot.stopping = null
       folders.close()
@@ -3686,12 +3999,6 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
     let integrationCalls = 0
     let usageCalls = 0
     let credentialId = 'cred_oc_1'
-
-    const makeRun = (stdout = '', code: number | null = 0, stderr = '') => {
-      const output = new TextRing(4096)
-      output.push(stderr)
-      return { code, signal: null, timedOut: false, aborted: false, output, stdout }
-    }
 
     const agents = new AgentManager({
       catalog: [OPENCODE],
@@ -3730,8 +4037,8 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
         const [command, method, route] = options.args
         if (command === 'api' && method === 'get' && route === '/api/integration') {
           integrationCalls++
-          if (usageMode === 'cold') return makeRun('{"data":[]}')
-          return makeRun(
+          if (usageMode === 'cold') return openCodeRun('{"data":[]}')
+          return openCodeRun(
             JSON.stringify({
               data: [
                 {
@@ -3765,13 +4072,13 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
         if (command === 'api' && method === 'get' && route === '/api/experimental/usage/limits') {
           usageCalls++
           if (usageMode === 'error' || usageMode === 'logged-out') {
-            return makeRun(
+            return openCodeRun(
               '',
               1,
               usageMode === 'logged-out' ? 'HTTP 401\n' : 'network unreachable\n',
             )
           }
-          return makeRun(
+          return openCodeRun(
             JSON.stringify({
               data: {
                 workspace: { id: 'ws_1' },
