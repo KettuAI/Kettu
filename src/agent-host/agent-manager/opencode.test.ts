@@ -151,6 +151,47 @@ describe('OpenCode executable release on Windows', () => {
     expect(open).toHaveBeenCalledWith(binary, 'r+')
   })
 
+  it('blocks the installer when the NVM proxy is free but its npm target is locked', async () => {
+    const { agents, runProgram } = await shimManager()
+    const root = 'C:\\tools\\nvm'
+    const proxy = path.win32.join(root, '.nodejs', 'opencode.exe')
+    const prefix = 'D:\\versions\\v24.22.2'
+    const shim = path.win32.join(prefix, 'opencode.cmd')
+    const target = 'node_modules\\@opencode\\cli\\bin\\opencode.exe'
+    const binary = path.win32.join(prefix, target)
+    agents['deps'].detect = async () => detected(proxy)
+    agents['deps'].windowsNvmProxy = {
+      fs: {
+        isDir: async (dir) => dir === prefix,
+        isFile: async (file) => file === path.win32.join(root, 'proxy.exe') || file === shim,
+        realpath: async (file) => file.replace('.nodejs', '.shim'),
+        readDir: async () => [],
+        readText: async (file) => (file === shim ? '"%~dp0\\' + target + '" %*' : null),
+      },
+      readRegistry: async () => ({ installRoot: 'D:\\versions', activeVersion: '24.22.2' }),
+    }
+    open.mockImplementation(async (file) => {
+      if (file === binary) throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+      return { close: vi.fn() }
+    })
+    await agents.detectAll()
+    const { h } = agents['slot']('opencode')
+    expect(h.cliGlobal).toMatchObject({ manager: 'npm', dir: prefix })
+    // The install plan still names this prefix if NVM changes before the update.
+    agents['deps'].windowsNvmProxy.readRegistry = async () => null
+    fakeTimeouts()
+    const rejected = expect(agents.updateCli('opencode')).rejects.toMatchObject({ code: 'busy' })
+    await vi.runAllTimersAsync()
+    await rejected
+    expect(open).toHaveBeenCalledWith(binary, 'r+')
+    expect(open).not.toHaveBeenCalledWith(proxy, 'r+')
+    expect(runProgram).not.toHaveBeenCalled()
+
+    agents['deps'].detect = async () => detected(command)
+    await agents['detect'](h)
+    expect(h.cliInstallTarget).toBeNull()
+  })
+
   it.each(['EACCES', 'EPERM'])('leaves %s to the installer without retrying', async (code) => {
     open.mockRejectedValue({ code })
     await release()

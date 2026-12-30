@@ -916,6 +916,7 @@ export class AgentManager {
     h.installedCli = installedCli
     h.installPlans = plans
     h.cliMethod = route.method
+    h.cliInstallTarget = route.target ?? null
     h.cliGlobal = route.global
     h.cliBrewCask = route.brewCask
     h.cliExternallyManaged = route.externallyManaged
@@ -1026,6 +1027,7 @@ export class AgentManager {
       const brewCask = method === 'brew' ? brewCaskOf(installs, file, platform) : null
       return {
         method,
+        target: file,
         global: global?.manager === method ? withProject(global, file) : null,
         brewCask,
         externallyManaged: false,

@@ -39,7 +39,7 @@ export async function waitForOpenCodeRelease(
   // Standalone CLI children are not in the account server map.
   const runs = slots.flatMap((s) => [s.providersRun, s.providerActionRun])
   await settleRefreshes(runs.filter((run) => run !== null))
-  const command = binaryProgramOf(slot.def, slot.h.detection)
+  const command = slot.h.cliInstallTarget ?? binaryProgramOf(slot.def, slot.h.detection)
   if (!command || !path.win32.isAbsolute(command)) return
   const program = await unwrapDelegatedCommand(command)
   if (!/\.exe$/i.test(program) || isNodeBinary(program, 'win32')) return

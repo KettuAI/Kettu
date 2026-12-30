@@ -96,6 +96,8 @@ export class Harness {
   installedCli: string | null = null
   /** How the user's CLI was installed, told by where it lives. */
   cliMethod: ProgramMethod | null = null
+  /** The file selected with the update route, before a launcher can switch Node versions. */
+  cliInstallTarget: string | null = null
   /** The package manager's global install it lies in, and the folder its commands name. */
   cliGlobal: GlobalInstall | null = null
   /** The Homebrew cask token the user's CLI lives under in Caskroom (e.g. `claude-code@latest`). */
