@@ -150,6 +150,7 @@ const BRAND_FILES = [
   'src/renderer/src/assets/providers/apophiscode.svg',
   'src/renderer/src/assets/providers/codecat.svg',
   'src/renderer/src/assets/providers/hrouter.svg',
+  'src/renderer/src/assets/providers/hualong.svg',
   'src/renderer/src/assets/providers/infistar.svg',
   'src/renderer/src/assets/providers/lcayun.svg',
   'src/renderer/src/assets/providers/modelgo.svg',
