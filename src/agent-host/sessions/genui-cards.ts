@@ -267,7 +267,21 @@ export class GenUiCards {
       state: params.state,
       ...(params.payload !== undefined ? { payload: params.payload } : {}),
     })
-    await this.host.queue(params.sessionId, [{ type: 'text', text: notice }], portId, device)
+    try {
+      await this.host.queue(params.sessionId, [{ type: 'text', text: notice }], portId, device)
+    } catch (error) {
+      const target = this.host.live.get(live.id)
+      if (!target) throw error
+      const card = target.thread.byId[entry.id]
+      if (card?.kind === 'genui' && card.submission?.submittedAt === submission.submittedAt) {
+        const draft = { ...entry, state: params.state, artifactId: card.artifactId }
+        draft.fallbackMarkdown = buildGenUiFallbackMarkdown(entry.title, entry.spec, draft.state)
+        // Replace by ID so JSON clients also drop the failed submission and device.
+        this.host.emit(target, [{ op: 'entry.add', entry: draft }])
+        this.host.persist(target)
+      }
+      throw error
+    }
   }
 
   /** Dismisses a waiting or active GenUI card without submitting. */

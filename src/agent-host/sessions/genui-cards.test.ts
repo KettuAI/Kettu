@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ALREADY_ANSWERED } from '@shared/agent-host'
+import { applyPatchInPlace, type Patch, type ThreadState } from '@shared/thread'
 import { GenUiCards, type GenUiCardsHost } from './genui-cards'
 
 describe('GenUiCards.genuiUpdated (#14120)', () => {
@@ -36,46 +37,32 @@ describe('GenUiCards.genuiUpdated (#14120)', () => {
   })
 })
 
-describe('GenUiCards.submitGenUi (#13900)', () => {
-  const submit = { sessionId: 's1', entryId: 'g1', action: 'submit', state: { q1: 'C' } }
-  const setup = (status: 'active' | 'submitted' | 'dismissed') => {
-    const entry = { kind: 'genui', id: 'g1', title: 'Pick', interaction: 'passive', status }
-    const host = {
-      recordOf: vi.fn(),
-      revive: vi.fn(async () => ({ id: 's1', thread: { byId: { g1: entry } } })),
-      now: () => 1000,
-      genuiWaits: { has: () => false },
-      emit: vi.fn(() => true),
-      persist: vi.fn(),
-      touch: vi.fn(),
-      queue: vi.fn(async () => ({ itemId: 'q1' })),
-    }
-    return { cards: new GenUiCards(host as unknown as GenUiCardsHost), host }
-  }
-
-  it.each(['submitted', 'dismissed'] as const)(
-    'rejects a %s passive card with ALREADY_ANSWERED',
-    async (status) => {
-      const { cards, host } = setup(status)
-      await expect(cards.submitGenUi(submit)).rejects.toMatchObject({
-        code: 'not_found',
-        data: { reason: ALREADY_ANSWERED, device: null },
-      })
-      expect(host.emit).not.toHaveBeenCalled()
-      expect(host.persist).not.toHaveBeenCalled()
-      expect(host.touch).not.toHaveBeenCalled()
-      expect(host.queue).not.toHaveBeenCalled()
-    },
-  )
-
-  it('submits an active passive card and queues a follow-up turn', async () => {
-    const { cards, host } = setup('active')
-    await cards.submitGenUi(submit)
-    expect(host.emit).toHaveBeenCalledWith(expect.anything(), [
-      expect.objectContaining({ changes: expect.objectContaining({ status: 'submitted' }) }),
-    ])
-    expect(host.persist).toHaveBeenCalledTimes(1)
-    expect(host.touch).toHaveBeenCalledTimes(1)
-    expect(host.queue).toHaveBeenCalledTimes(1)
+it('allows retry only after a failed passive submission (#13900)', async () => {
+  const entry = { kind: 'genui', id: 'g1', title: 'Pick', interaction: 'passive', status: 'active' }
+  const byId = { g1: entry, g2: { ...entry, id: 'g2', status: 'dismissed' } }
+  let live = { id: 's1', thread: { order: ['g1', 'g2'], byId } as unknown as ThreadState }
+  const queue = vi.fn().mockImplementationOnce(async () => {
+    live = structuredClone(live)
+    throw new Error('disabled')
   })
+  const cards = new GenUiCards({
+    recordOf: vi.fn(),
+    live: { get: () => live },
+    revive: async () => live,
+    now: Date.now,
+    emit: (target: typeof live, [patch]: Patch[]) => applyPatchInPlace(target.thread, patch),
+    persist: vi.fn(),
+    touch: vi.fn(),
+    queue,
+  } as unknown as GenUiCardsHost)
+  const submit = { sessionId: 's1', entryId: 'g1', action: 'pick', state: { q1: 'B' } }
+  const answered = { code: 'not_found', data: { reason: ALREADY_ANSWERED } }
+
+  await expect(cards.submitGenUi(submit)).rejects.toThrow('disabled')
+  expect(live.thread.byId.g1).toMatchObject({ status: 'active', state: submit.state })
+  await cards.submitGenUi(submit)
+  await expect(cards.submitGenUi({ ...submit, state: { q1: 'C' } })).rejects.toMatchObject(answered)
+  expect(live.thread.byId.g1).toMatchObject({ status: 'submitted', state: submit.state })
+  await expect(cards.submitGenUi({ ...submit, entryId: 'g2' })).rejects.toMatchObject(answered)
+  expect(queue).toHaveBeenCalledTimes(2)
 })
