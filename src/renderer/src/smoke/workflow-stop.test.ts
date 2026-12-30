@@ -223,7 +223,7 @@ describe('shouldHideCancelledTaskDelivery', () => {
       shouldHideCancelledTaskDelivery({
         status: 'cancelled',
         taskId: 'task-1',
-        deliverables: [{ kind: 'file', title: 'Report', path: 'report.md' }],
+        deliverables: [{ kind: 'file', title: 'Report', detail: null, path: 'report.md' }],
         written: null,
         sessionId: 'sess-origin',
         thread: threadWithStartCard,
