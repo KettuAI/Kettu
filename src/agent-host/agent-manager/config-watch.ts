@@ -1259,7 +1259,7 @@ export class ConfigWatch {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
-    slot.proxyIdleFlush = (async () => {
+    slot.proxyIdleFlush = Promise.resolve().then(async () => {
       try {
         if (this.host.stopped() || !slot.proxyRestartPending) return
         if (busySessionCount(slot, this.host.hooks()) > 0) return
@@ -1275,7 +1275,7 @@ export class ConfigWatch {
       } finally {
         slot.proxyIdleFlush = null
       }
-    })()
+    })
   }
 
   async reconcileCodexRuntime(
@@ -1332,7 +1332,7 @@ export class ConfigWatch {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
-    slot.codexIdleFlush = (async () => {
+    slot.codexIdleFlush = Promise.resolve().then(async () => {
       try {
         if (this.host.stopped() || !slot.codexRestartPending) return
         if (busySessionCount(slot, this.host.hooks()) > 0) return
@@ -1381,7 +1381,7 @@ export class ConfigWatch {
       } finally {
         slot.codexIdleFlush = null
       }
-    })()
+    })
   }
 
   /** 检查 Claude Code（含附加配置账号）的用户级与可选项目级 settings*.json 指纹是否失效。 */
