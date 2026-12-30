@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { ConfigWatch, type ConfigWatchHost } from './config-watch'
 import type { Slot } from './slot'
 
@@ -8,21 +8,19 @@ describe('ConfigWatch pending flush re-entrancy (#14204)', () => {
     const run = (w: ConfigWatch, s: Slot) =>
       kind === 'codex' ? w.scheduleCodexPendingFlush(s) : w.scheduleProxyPendingFlush(s)
     const flushOf = (s: Slot) => (kind === 'codex' ? s.codexIdleFlush : s.proxyIdleFlush)
-    const accountChanged = vi.fn(async () => {
-      if (++calls < 3) run(watch, slot)
-      live = 0
-    })
     const slot = {
       id: 'codex',
       def: { id: 'codex' },
       codexRestartPending: kind === 'codex',
       proxyRestartPending: kind === 'proxy',
-      signIn: 'signed-in',
     } as unknown as Slot
     const hooks = {
       liveSessions: () => live,
       busySessions: () => 0,
-      accountChanged,
+      accountChanged: async () => {
+        if (++calls < 3) run(watch, slot)
+        live = 0
+      },
       optionsKnown: () => false,
     }
     const host = {
@@ -30,7 +28,7 @@ describe('ConfigWatch pending flush re-entrancy (#14204)', () => {
       stopped: () => false,
       isDisabled: () => false,
       hooks: () => hooks,
-      readOptions: vi.fn(async () => {}),
+      readOptions: async () => {},
     } as unknown as ConfigWatchHost
     const watch = new ConfigWatch(host)
     run(watch, slot)
