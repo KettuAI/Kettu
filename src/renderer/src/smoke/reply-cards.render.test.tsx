@@ -365,6 +365,22 @@ describe('checks count the label on the fraction (#12077)', () => {
     check('8/10 error handling tests failed: timeout', 2, 8, 'bad')
   })
 
+  it('keeps the qualifiers of an outcome together', () => {
+    for (const name of ['', 'error cases ']) {
+      check(`10/10 ${name}not failed`, 10, 0, 'ok')
+      check(`10/10 ${name}failed to pass`, 0, 10, 'bad')
+      check(`10/10 ${name}passed but slow`, 10, 0, 'warn')
+      check(`10/10 ${name}passed, but slow`, 10, 0, 'warn')
+    }
+    check('10/10 没有失败', 10, 0, 'ok')
+    check('8/10 异常用例未通过', 2, 8, 'bad')
+    check('10/10 异常用例通过，但变慢', 10, 0, 'warn')
+    check('2/10 failed test cases', 8, 2, 'bad')
+    check('10/10 error cases failed in test setup', 0, 10, 'bad')
+    check('10/10 failed login checks passed', 10, 0, 'ok')
+    check('5/10 项 测试中', 5, 5, 'run')
+  })
+
   it('applies a separate clause to the row without reversing the count', () => {
     for (const label of [
       '10/10, broken pipe',

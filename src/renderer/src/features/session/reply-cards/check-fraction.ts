@@ -1,19 +1,19 @@
 import { stateOf, type CardState } from '@shared/reply-cards'
 
-const UNITS = ['test', 'tests', 'check', 'checks', 'case', 'cases']
-const COUNTERS = ['项', '个', '条', '用例', '测试', '检查']
+const UNITS = ['test', 'tests', 'check', 'checks', 'case', 'cases', 'scenario', 'scenarios']
+const COUNTERS = ['项', '个', '条', '用例', '测试', '检查', '场景']
 const NEGATIVE = ['未通过', '不通过', '没通过', '没过', '失败', '出错']
 const RESULTS = [...NEGATIVE, '通过', '警告', '进行中', '运行中', '跳过']
 const ERRORS = ['错误', '异常', '故障']
 const ATTACHED = [...RESULTS, ...ERRORS]
 const AMBIGUOUS = ['error', 'fail', 'broken', ...ERRORS]
 const REPORTS = ['detected', 'found', 'reported', 'occurred']
-const OUTCOMES = ['pass', 'passed', 'ok', 'skipped', 'warn', 'running', 'fail', 'failed', 'failing']
 
 function unitLength(text: string, start: number): number {
   for (const word of COUNTERS) {
     if (text.startsWith(word, start)) return word.length
   }
+  if (start && text[start - 1]!.trim() && !isDigit(text[start - 1])) return 0
   for (const word of UNITS) {
     const end = start + word.length
     if (text.slice(start, end).toLowerCase() !== word) continue
@@ -31,26 +31,39 @@ export function checkState(text: string): CardState | null {
   return rest === text ? null : stateOf(rest)
 }
 
-// Count only explicit outcomes. An error-related subject such as "failover tests"
-// can start with a state word, and the same subject can either pass or fail.
-function countLabel(clause: string): CardState | null {
-  let end = 0
-  while (end < clause.length && !':：(（.。!！'.includes(clause[end]!)) end++
-  const text = clause.slice(0, end).trim().toLowerCase()
-  const label = text.slice(unitLength(text, 0)).trimStart()
-  const words = label.replaceAll('\t', ' ').split(' ').filter(Boolean)
-  const [first = '', next] = words
-  const last = words.at(-1) ?? ''
-  const outcome = RESULTS.find((word) => last.endsWith(word))
-  if (outcome) return stateOf(outcome)
-  if (OUTCOMES.includes(last)) return stateOf(last)
-  if (first === 'failed' || first === 'failing' || label === 'broken') return 'bad'
+// The subject in "error handling tests" is not itself a failure.
+function outcome(label: string, tail: string): CardState | null {
+  const state = stateOf(label)
+  if (state === 'ok' && tail) return stateOf(label + tail)
+  if (state !== 'bad') return state
+  const [first = '', next] = label.split(' ', 2)
+  if (['fail', 'failed', 'failing'].includes(first) || label === 'broken') return 'bad'
   if (['error', 'errors', 'failure', 'failures'].includes(first)) {
     return !next || REPORTS.includes(next) ? 'bad' : null
   }
   if (ERRORS.some((word) => label === word || label === word + '发生')) return 'bad'
-  if (AMBIGUOUS.some((word) => first.startsWith(word))) return null
-  return stateOf(text) ?? stateOf(label)
+  return AMBIGUOUS.some((word) => first.startsWith(word)) ? null : state
+}
+
+// Keep a result phrase intact after the name. Reading just its last word would
+// turn "not failed" into a failure and "failed to pass" into a pass.
+function countLabel(clause: string, tail = ''): CardState | null {
+  let end = 0
+  while (end < clause.length && !':：(（.。!！'.includes(clause[end]!)) end++
+  const text = clause
+    .slice(0, end)
+    .toLowerCase()
+    .replaceAll('\t', ' ')
+    .split(' ')
+    .filter(Boolean)
+    .join(' ')
+  for (let i = 0; i < text.length; i++) {
+    const length = unitLength(text, i)
+    if (!length || (i > 0 && length === 1) || i + length === text.length) continue
+    const state = outcome(text.slice(i + length).trimStart(), tail)
+    if (state) return state
+  }
+  return outcome(text, tail)
 }
 
 // A comma starts a separate row status. A second tally ("0 failed") has no such status.
@@ -104,12 +117,12 @@ export function checkFraction(cell: string): Fraction | null {
     // A separate clause describes the row, never the numerator.
     const suffix = cell.slice(end).trim().replaceAll('，', ',')
     const comma = suffix.indexOf(',')
-    const label = countLabel(comma < 0 ? suffix : suffix.slice(0, comma))
+    const label =
+      comma < 0 ? countLabel(suffix) : countLabel(suffix.slice(0, comma), suffix.slice(comma))
     const lost = label === 'bad' ? Math.min(got, total) : Math.max(0, total - got)
     const row = comma < 0 ? null : rowStatus(suffix.slice(comma + 1))
     let state = label
     if (label === 'bad' && got === 0 && total > 0) state = 'ok'
-    if (state === 'ok' && checkState(suffix) === 'warn') state = 'warn'
     if (row && state !== 'bad') state = row
     return { raw: cell.slice(start, end), passed: total - lost, lost, state }
   }
