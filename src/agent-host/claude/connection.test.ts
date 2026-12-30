@@ -1137,7 +1137,6 @@ describe('the Claude Agent SDK driver', () => {
       ...OWN_FLAGS,
       disableAllHooks: true,
     })
-    expect(sdk.last.options.includeHookEvents).toBeUndefined()
     const asked: FolderHooks[] = []
     let allowed = false
     const gate: ProjectHooksGate = {
@@ -5078,17 +5077,18 @@ describe('a turn', () => {
       await connection.newSession('/repo', options)
       return sdk.last.options.includeHookEvents
     }
-    expect(await asks('2.1.89')).toBe(true)
+    expect(await asks()).toBe(true)
     const first = sdk.last
     expect(await asks('2.1.88')).toBe(true)
-    expect(await asks('2.1.89')).toBeUndefined()
-    expect(await asks('2.1.89', { hidden: 'side' })).toBeUndefined()
+    expect(await asks('2.1.89')).toBe(false)
+    expect(await asks('2.1.89', { hidden: 'side' })).toBe(false)
     cli = '/another/claude'
-    expect(await asks()).toBeUndefined()
+    expect(await asks()).toBe(false)
     // A session that still runs the CLI before it says nothing about this one.
     first.emit({ type: 'system', subtype: 'init', claude_code_version: '2.1.89' } as SdkMessage)
     await settle()
-    expect(await asks()).toBeUndefined()
+    expect(await asks('2.1.89')).toBe(false)
+    expect(await asks()).toBe(true)
   })
 })
 

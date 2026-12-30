@@ -240,8 +240,8 @@ const AGENT_ID = /agentId:\s*([\w-]+)/
 const ENDED_TASKS_KEPT = 20
 const ACTIVE_HOOKS_LIMIT = 200
 const FAILED_HOOKS_LIMIT = 100
-/** The events on which exit code 2 is a hook's answer to Claude Code, such as a blocked call. */
-const ANSWERED_BY_2 = /^(Pre|PostTool|UserPrompt|Task|Teammate|Elicit|Config|(Subagent)?Stop$)/
+/** The events whose exit code 2 the thread already shows, on the blocked call or as a warning. */
+const EXIT_2_SHOWN: ReadonlySet<string> = new Set(['PreToolUse', 'UserPromptSubmit'])
 const TASK_TITLE_LIMIT = 300
 const TASK_SUMMARY_LIMIT = 1000
 const TASK_COMMAND_LIMIT = 2000
@@ -1731,13 +1731,10 @@ export class ClaudeMapper {
       command: hookString(message.command) ?? tracked?.command,
     })
     const { hookEvent, command } = hook
+    if (exitCode === 2 && EXIT_2_SHOWN.has(hookEvent ?? '')) return []
     const source = hookString(message.source) ?? tracked?.source ?? null
     const stderr = hookString(message.stderr) ?? (tracked?.stderr.trim() ? tracked.stderr : null)
     const stdout = hookString(message.stdout) ?? (tracked?.stdout.trim() ? tracked.stdout : null)
-    // Exit code 2 as an answer is no failure, unless Claude Code takes it for a missing script.
-    const scriptMayBeGone = !stdout && /(Stop|Completed|Idle|Submit)$/.test(hookEvent ?? '')
-    const gone = scriptMayBeGone && /no such file|can't open/i.test(stderr ?? '')
-    if (exitCode === 2 && !gone && ANSWERED_BY_2.test(hookEvent ?? '')) return []
     const outputText =
       hookString(message.output) ?? (tracked?.output.trim() ? tracked.output : null)
     const error = hookString(message.error)

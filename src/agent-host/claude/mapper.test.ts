@@ -879,14 +879,12 @@ describe('hook lifecycle events (#7029)', () => {
     expect(entries).toEqual([])
   })
 
-  it('shows exit code 2 only where it is no answer to Claude Code (#13980)', () => {
+  it('shows exit code 2 unless the thread already does (#13980)', () => {
     const failed = { type: 'system', subtype: 'hook_response', outcome: 'error', exit_code: 2 }
-    const rows = (hook_event: string, stderr: string) =>
-      run([{ ...failed, hook_event, stderr }]).entries
-    expect(rows('PreToolUse', "Blocked: can't open .env")).toEqual([])
-    expect(rows('Stop', 'Run the tests first')).toEqual([])
-    expect(rows('Stop', "python3: can't open file 'gone.py'")).toHaveLength(1)
-    expect(rows('SessionStart', '')[0]).toMatchObject({ title: 'Hook failed (SessionStart)' })
+    const rows = (hook_event: string) => run([{ ...failed, hook_event, stderr: 'No' }]).entries
+    expect([...rows('PreToolUse'), ...rows('UserPromptSubmit')]).toEqual([])
+    for (const event of ['Stop', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest'])
+      expect(rows(event)[0]).toMatchObject({ title: `Hook failed (${event})` })
   })
 
   it('preserves full PowerShell command, exit code, stderr, and stdout on failed hook_response', () => {

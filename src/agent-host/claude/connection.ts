@@ -564,7 +564,8 @@ interface Session {
   quiet: boolean
   /** Its Claude Code process, while it runs. */
   process: ChildProcess | null
-  /** That process's Claude Code version, when it says. */
+  /** The CLI that process was started from, and its version, when it says. */
+  cli?: string
   version: string | undefined
   /** 回合间隙后台任务自然结束后等待自动唤醒的交接保护定时器。 */
   wakeupHandoff: ReturnType<typeof setTimeout> | null
@@ -1261,7 +1262,7 @@ export class ClaudeConnection implements AgentConnection {
   private async runnableCli(): Promise<string> {
     const started = this.requireCli()
     const cli = this.context.currentCli ? await this.context.currentCli(started) : started
-    if (cli !== started) this.cliVersion = null // Another CLI, which may be older.
+    if (cli !== this.cli) this.cliVersion = null // Another CLI, which may be older.
     this.cli = cli
     return cli
   }
@@ -1977,6 +1978,7 @@ export class ClaudeConnection implements AgentConnection {
           ...(options.botContext ? [options.botContext] : []),
         ]
     const cli = await this.runnableCli()
+    session.cli = cli
     if (getEnv(env as Env, CLI_VARIABLE, cliPlatform) !== undefined) {
       deleteEnv(env as Env, CLI_VARIABLE, cliPlatform)
       env[CLI_VARIABLE] = cli
@@ -2078,9 +2080,7 @@ export class ClaudeConnection implements AgentConnection {
         return child
       },
       includePartialMessages: true,
-      ...(!flags.disableAllHooks && versionAtLeast(this.cliVersion, CLAUDE_HOOK_EVENTS_MIN_VERSION)
-        ? { includeHookEvents: true }
-        : {}),
+      includeHookEvents: !hidden && versionAtLeast(this.cliVersion, CLAUDE_HOOK_EVENTS_MIN_VERSION),
       forwardSubagentText: true,
       perTaskStopAffordance: true,
       ...(promptSuggestions ? { promptSuggestions: true } : {}),
@@ -2226,7 +2226,7 @@ export class ClaudeConnection implements AgentConnection {
     session.choices.fast = init.fast_mode_state !== undefined && init.fast_mode_state !== 'off'
     if (typeof init.claude_code_version === 'string') {
       session.version = init.claude_code_version
-      this.cliVersion = init.claude_code_version
+      if (cli === this.cli) this.cliVersion = init.claude_code_version
     }
     session.capabilities = collectCapabilities(init.capabilities)
     session.commands = init.commands ?? []
@@ -2402,7 +2402,7 @@ export class ClaudeConnection implements AgentConnection {
         collectCapabilities(system.capabilities, session.capabilities)
         const version = session.version ?? system.claude_code_version
         if (typeof version === 'string') {
-          if (session.version === undefined) this.cliVersion = version
+          if (session.cli === this.cli) this.cliVersion = version
           this.terminalCommands.remember(version, session.terminal)
         }
         this.publishCommands(session)
