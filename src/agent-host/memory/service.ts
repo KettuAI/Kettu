@@ -1352,7 +1352,7 @@ export class MemoryService {
         if (!entry) throw this.missing(id)
         const moved = await this.builtin.createPreservingId(
           to,
-          { title: entry.title, description: entry.description, body: entry.body },
+          this.clean(entry),
           entry.source,
           id,
           { createdAt: entry.createdAt, updatedAt: entry.updatedAt },
