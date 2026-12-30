@@ -2205,6 +2205,7 @@ export class ClaudeConnection implements AgentConnection {
       gateway && claudeGoesTo(gateway.address, env as Env, effectiveSettings, cliPlatform)
         ? gateway
         : null,
+      (name) => effectiveClaudeEnv(env as Env, effectiveSettings, name, cliPlatform),
     )
     const model =
       options.providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL ??
