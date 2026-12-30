@@ -92,13 +92,10 @@ function Tiles({
 
 function Partners({
   presets,
-  addedCounts,
   onPick,
-}: CatalogProps & { presets: readonly ProviderPreset[] }) {
-  const { t } = useTranslation('settings')
+}: Pick<CatalogProps, 'onPick'> & { presets: readonly ProviderPreset[] }) {
   // There is room for one strip; another partner that has one shows its card.
   const wide = presets.find((preset) => preset.banner)
-  const wideCount = wide && addedCounts?.get(wide.id)
   const cards = presets.filter((preset) => preset !== wide)
   const grid = (
     <div className="kmp-cat-ads">
@@ -126,7 +123,6 @@ function Partners({
               </span>
               {description && <small>{description}</small>}
             </span>
-            <AddedCount count={addedCounts?.get(preset.id)} />
           </button>
         )
       })}
@@ -135,12 +131,7 @@ function Partners({
   if (!wide?.banner) return grid
   return (
     <>
-      <PartnerStrip
-        preset={wide}
-        banner={wide.banner}
-        added={wideCount ? t('providers.catalog.addedCount', { count: wideCount }) : undefined}
-        onPick={onPick}
-      />
+      <PartnerStrip preset={wide} banner={wide.banner} onPick={onPick} />
       {cards.length > 0 && grid}
     </>
   )
@@ -197,7 +188,7 @@ export function ProviderCatalog({
             </button>
           }
         >
-          <Partners presets={partners} {...props} />
+          <Partners presets={partners} onPick={props.onPick} />
         </Group>
       )}
       {groups.map(
