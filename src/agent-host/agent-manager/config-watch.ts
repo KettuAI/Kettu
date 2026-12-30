@@ -1091,7 +1091,7 @@ export class ConfigWatch {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
-    slot.openCodeIdleFlush = (async () => {
+    slot.openCodeIdleFlush = Promise.resolve().then(async () => {
       try {
         if (this.host.stopped() || !slot.openCodeRestartPending) return
         if (liveSessionCount(slot, this.host.hooks()) > 0) return
@@ -1106,7 +1106,7 @@ export class ConfigWatch {
       } finally {
         slot.openCodeIdleFlush = null
       }
-    })()
+    })
   }
 
   async inspectCodexConfig(slot: Slot): Promise<CodexConfigCheck> {
@@ -1564,7 +1564,7 @@ export class ConfigWatch {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
-    slot.claudeIdleFlush = (async () => {
+    slot.claudeIdleFlush = Promise.resolve().then(async () => {
       try {
         if (this.host.stopped() || (!slot.claudeRefreshPending && !slot.claudeRestartPending))
           return
@@ -1616,11 +1616,14 @@ export class ConfigWatch {
           !this.host.stopped() &&
           slot.runtime &&
           liveSessionCount(slot, this.host.hooks()) === 0 &&
+          busySessionCount(slot, this.host.hooks()) === 0 &&
+          !slot.claudeRefreshPending &&
+          !slot.claudeRestartPending &&
           !slot.idleTimer
         ) {
           this.host.sessionsChanged(slot.id)
         }
       }
-    })()
+    })
   }
 }

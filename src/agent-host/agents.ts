@@ -5086,7 +5086,7 @@ export class AgentManager {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
-    slot.unhealthyIdleFlush = (async () => {
+    slot.unhealthyIdleFlush = Promise.resolve().then(async () => {
       try {
         if (this.stopped || !slot.unhealthyRestartPending) return
         if (liveSessionCount(slot, this.hooks) > 0) return
@@ -5099,7 +5099,7 @@ export class AgentManager {
       } finally {
         slot.unhealthyIdleFlush = null
       }
-    })()
+    })
   }
 
   /**
