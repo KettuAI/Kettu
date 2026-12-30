@@ -33,27 +33,32 @@ export const useBrowserExtensionUpdatesStore = create<BrowserExtensionUpdatesSto
 
 let initialized = false
 
-function applyExtensionUpdateStatus(next: BrowserExtensionUpdateStatus): void {
-  useBrowserExtensionUpdatesStore.setState((state) => {
-    const selected = state.dialogInitialInstances.filter(
-      (inst) => inst.target === state.dialogTarget,
+function isDialogComplete(state: BrowserExtensionUpdatesStore): boolean {
+  if (state.dialogCompleted) return true
+  const { status, dialogInitialVersion } = state
+  if (
+    !state.dialogOpen ||
+    dialogInitialVersion === null ||
+    status?.latest?.version !== dialogInitialVersion
+  ) {
+    return false
+  }
+  const selected = state.dialogInitialInstances.filter((inst) => inst.target === state.dialogTarget)
+  return (
+    selected.length > 0 &&
+    selected.every(({ instanceId, target }) =>
+      status.currentInstances.some(
+        (inst) => inst.instanceId === instanceId && inst.target === target,
+      ),
     )
-    const upgraded =
-      state.dialogOpen &&
-      !state.dialogCompleted &&
-      state.dialogInitialVersion !== null &&
-      next.latest?.version === state.dialogInitialVersion &&
-      selected.length > 0 &&
-      selected.every(({ instanceId, target }) =>
-        next.currentInstances.some(
-          (inst) => inst.instanceId === instanceId && inst.target === target,
-        ),
-      )
-    return {
-      status: next,
-      ...(upgraded ? { dialogCompleted: true } : {}),
-    }
-  })
+  )
+}
+
+function applyExtensionUpdateStatus(next: BrowserExtensionUpdateStatus): void {
+  useBrowserExtensionUpdatesStore.setState((state) => ({
+    status: next,
+    dialogCompleted: isDialogComplete({ ...state, status: next }),
+  }))
 }
 
 /** Loads the current extension update snapshot and binds main-process IPC listeners (once). */
@@ -103,7 +108,10 @@ export function closeBrowserExtensionUpdateDialog(): void {
 
 /** Switches which browser package (`chrome` / `edge`) the open dialog downloads and guides for. */
 export function setBrowserExtensionDialogTarget(target: BrowserExtensionDownloadTarget): void {
-  useBrowserExtensionUpdatesStore.setState({ dialogTarget: target })
+  useBrowserExtensionUpdatesStore.setState((state) => ({
+    dialogTarget: target,
+    dialogCompleted: isDialogComplete({ ...state, dialogTarget: target }),
+  }))
 }
 
 /** Triggers a manual check for the latest browser extension release. */
