@@ -2,6 +2,7 @@
 // lines, several options, a folder or file, an agent, a color, a key combination and a day. Each
 // hands what the user set to the host, which checks it again, and shows why it did not take it.
 
+import '@renderer/styles/affect/settings-appearance.css'
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowDown01Icon, Calendar03Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'

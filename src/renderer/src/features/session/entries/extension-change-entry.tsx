@@ -70,6 +70,7 @@ export const ExtensionChangeEntry = memo(function ExtensionChangeEntry({
 function tabForKind(kind: ExtensionKind): MarketplaceTab {
   if (kind === 'plugin') return 'plugins'
   if (kind === 'skill') return 'skills'
+  if (kind === 'bot-template' || kind === 'role') return 'templates'
   return 'themes'
 }
 
@@ -78,6 +79,11 @@ function openTargetOfInstall(
   install: ExtensionInstallPreview,
 ): { item: string; tab: MarketplaceTab } | null {
   const tab = tabForKind(install.kind)
+  if (install.kind === 'bot-template' || install.kind === 'role') {
+    return install.listingId
+      ? { item: itemKey({ kind: 'community', id: install.listingId }), tab }
+      : null
+  }
   if (install.installedId) {
     if (install.kind === 'plugin') {
       return { item: itemKey({ kind: 'plugin', id: install.installedId }), tab }
@@ -102,6 +108,9 @@ function openTargetOfSwitch(
   item: ExtensionSwitchItem,
 ): { item: string; tab: MarketplaceTab } | null {
   const tab = tabForKind(item.kind)
+  if (item.kind === 'bot-template' || item.kind === 'role') {
+    return { item: itemKey({ kind: 'community', id: item.id }), tab }
+  }
   if (item.kind === 'plugin') {
     return { item: itemKey({ kind: 'plugin', id: item.id }), tab }
   }
@@ -292,6 +301,26 @@ function InstallRows({
     rows.push({
       label: t('session:extensionChange.allowedTools'),
       value: install.allowedTools.join(', '),
+      mono: true,
+    })
+  }
+
+  if (install.rolePreview) {
+    rows.push({
+      label: t('session:extensionChange.rolePreview'),
+      value: install.rolePreview,
+    })
+  }
+
+  if (
+    install.suggestedTools &&
+    ((install.suggestedTools.skills?.length ?? 0) > 0 ||
+      (install.suggestedTools.mcp?.length ?? 0) > 0)
+  ) {
+    const tools = [...(install.suggestedTools.skills ?? []), ...(install.suggestedTools.mcp ?? [])]
+    rows.push({
+      label: t('session:extensionChange.suggestedTools'),
+      value: tools.join(', '),
       mono: true,
     })
   }
@@ -635,6 +664,11 @@ function SwitchLine({
       return item.to
         ? ('extensionChange.switched_plugin_on' as const)
         : ('extensionChange.switched_plugin_off' as const)
+    }
+    if (item.kind === 'role') {
+      return item.to
+        ? ('extensionChange.switched_role_on' as const)
+        : ('extensionChange.switched_role_off' as const)
     }
     return item.to
       ? ('extensionChange.switched_skill_on' as const)

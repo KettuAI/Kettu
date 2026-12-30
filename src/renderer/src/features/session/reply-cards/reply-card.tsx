@@ -309,7 +309,7 @@ function CardSection({
           <Settled card={card} answer={answer} onOpen={() => remember({ open: true })} />
         ) : (
           <>
-            {!large && (
+            {!large && (plain || card.type !== 'ask') && (
               <Head
                 card={card}
                 plain={plain}
@@ -317,7 +317,12 @@ function CardSection({
                 onEnlarge={() => setEnlarged(true)}
               />
             )}
-            <Body card={card} plain={plain} draftName={draftName} />
+            <Body
+              card={card}
+              plain={plain}
+              draftName={draftName}
+              onFold={answer !== null ? () => remember({ open: false }) : undefined}
+            />
             {card.set.note && !WAITS.has(type) && (
               <p className="rc-note">
                 <CardText>{card.set.note}</CardText>
@@ -550,10 +555,12 @@ function Body({
   card,
   plain,
   draftName,
+  onFold,
 }: {
   card: ReplyCard
   plain: boolean
   draftName: string | null
+  onFold?: () => void
 }) {
   const { memory } = useCard()
   if (plain) return <PlainBody card={card} />
@@ -599,7 +606,7 @@ function Body({
     case 'choice':
       return <Choice card={card} />
     case 'ask':
-      return <Ask card={card} />
+      return <Ask card={card} onFold={onFold} />
     case 'form':
       return <Form card={card} />
     case 'todo':

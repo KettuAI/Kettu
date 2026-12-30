@@ -1,7 +1,7 @@
 // The hooks of Kettu plugins in the Marketplace: reading the installed ones, starting an install,
 // and the names an item shows for where it came from.
 
-import { lazySoon } from '@renderer/components/lazy-part'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { useCallback, useEffect, useSyncExternalStore, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -33,7 +33,7 @@ import type { PluginInstall, PluginMeta } from './plugin-install'
 import { discardPlan, inspectPlugin, pluginBusy, sourceKey } from './plugin-actions'
 import { githubShort, pluginTitle, waitingSecrets } from './plugin-model'
 
-const PluginConsent = lazySoon(() =>
+const PluginConsent = lazyPart(() =>
   import('./plugin-install').then((module) => ({ default: module.PluginConsent })),
 )
 

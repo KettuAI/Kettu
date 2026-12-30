@@ -321,7 +321,10 @@ export function guidePrompt(
     : ''
   const diagrams =
     'Kettu draws mermaid and svg code blocks in replies as diagrams: draw a flowchart or any other ' +
-    'diagram with one of them, never as ASCII art or box-drawing characters.'
+    'diagram with one of them, never as ASCII art or box-drawing characters. For svg blocks, ' +
+    'omit outer background or border frames and use var(--kettu-text), var(--kettu-muted), ' +
+    'var(--kettu-edge), and var(--kettu-<hue>-fill|-stroke|-text|-wash) with hues blue, violet, ' +
+    'teal, coral, green, amber, red, or gray so colors adapt to light and dark themes.'
   const tieredText = hasGatewayTools && listing === 'tiered' ? tieredReach(flags) : ''
   const coreReach = (): string => {
     const hasTopics = guideTopics(flags).length > 0

@@ -1,3 +1,7 @@
+import '@renderer/styles/affect/settings-appearance.css'
+import '@renderer/styles/affect/settings-ssh.css'
+import '@renderer/styles/affect/settings-model-line.css'
+import '@renderer/styles/sync-settings.css'
 import { css as integrationsCss } from '@renderer/components/affect/integrations'
 import { css as modelsCss } from '@renderer/components/affect/settings-models'
 import { SETTINGS_CORE_STYLES } from '@renderer/features/settings/settings-styles'

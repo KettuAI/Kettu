@@ -42,9 +42,11 @@ import {
   syncLocalThemesAfterMutation,
   useThemesStore,
 } from '@renderer/stores/themes'
+import { CardsBeside } from './installed-cards'
 import { PackDialog } from './installed-pack-dialog'
 import { openPack, useShownPack } from './installed-pack-shown'
 import { usePackUsers, wearTheme } from './installed-parts'
+import { HereRow, RowList } from './installed-rows'
 import type { HereThing } from './installed-things'
 import { UseHereButton } from './installed-use-here'
 import type { InstalledWork } from './installed-work'
@@ -68,6 +70,7 @@ export function LooksList({ things, work }: { things: readonly HereThing[]; work
   const { chosen, failed, installed } = useThemesStore((s) => s.state)
   const themes = things.filter((thing) => thing.is === 'theme')
   const packs = things.filter((thing) => thing.is === 'pack')
+  const cards = things.filter((thing) => thing.is === 'card')
   const here = hostId === null
   const inUse = here
     ? themes.find((thing) => (thing.theme?.id ?? BUILTIN_THEME_ID) === (failed ? null : chosen))
@@ -99,6 +102,16 @@ export function LooksList({ things, work }: { things: readonly HereThing[]; work
           </CardGrid>
         </Shelf>
       )}
+      {cards.length > 0 && (
+        <Shelf title={t('market.uses.card')}>
+          <RowList>
+            {cards.map((thing) => (
+              <HereRow key={thing.key} thing={thing} work={work} />
+            ))}
+          </RowList>
+        </Shelf>
+      )}
+      <CardsBeside things={things} />
       {here && <MixShelf installed={installed} />}
       {here && <ThemeComponentsMix installed={installed} />}
       {here && !failed && chosen !== BUILTIN_THEME_ID && <BackToKettu />}

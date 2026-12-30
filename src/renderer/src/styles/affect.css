@@ -15,11 +15,6 @@
 @import './affect/pane-buttons.css';
 @import './affect/settings.css';
 @import './affect/settings-controls.css';
-@import './affect/settings-appearance.css';
-@import './affect/settings-shortcuts.css';
-@import './affect/settings-remote.css';
-@import './affect/settings-harnesses.css';
-@import './affect/settings-ssh.css';
 @import './affect/settings-updates.css';
 @import './affect/composer.css';
 @import './affect/tray.css';
@@ -31,11 +26,9 @@
 @import './affect/settings-memory.css';
 @import './affect/sidebar-order.css';
 @import './affect/settings-computers.css';
-@import './affect/settings-archived.css';
 @import './affect/settings-agents.css';
 @import './affect/agent-picker.css';
 @import './affect/settings-model-picker.css';
-@import './affect/settings-model-line.css';
 @import './affect/workflow-start.css';
 @import './affect/agent-trail.css';
 @import './affect/assign-picker.css';

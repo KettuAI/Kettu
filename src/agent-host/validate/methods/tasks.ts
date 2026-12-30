@@ -107,6 +107,18 @@ export function tasksValidators(
     'roles.listEditable': none,
     'roles.save': roleSave,
     'roles.delete': (params) => ({ slug: roleSlug(fields(params), 'slug') }),
+    'roles.listMarket': none,
+    'roles.previewMarketplace': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'roles.installMarketplace': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'roles.installFolder': (params) => ({
+      path: absolutePath(fields(params), 'path', platform),
+    }),
+    'roles.setMarketEnabled': (params) => {
+      const o = fields(params)
+      return { id: string(o, 'id', 64), enabled: flag(o, 'enabled') }
+    },
+    'roles.uninstallMarket': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'roles.preparePublish': (params) => ({ slug: roleSlug(fields(params), 'slug') }),
     'workflows.list': none,
     'workflows.read': (params) => ({ workflowId: workflowId(fields(params)) }),
     'workflows.add': workflowAddSource,

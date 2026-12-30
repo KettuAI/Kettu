@@ -443,11 +443,14 @@ import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
 import { PluginActivityStore } from './plugin-runtime/activity'
 import { botSshDeps, givenTools } from './host/bot-ssh'
 import { pluginCatalog } from './host/plugin-catalog'
-import { avatarHandlers } from './host/avatar-handlers'
-import { botGroupHandlers } from './host/bot-group-handlers'
-import { cardHandlers } from './host/card-handlers'
-import { CardDrafts } from './reply-cards/drafts'
-import { ReplyCardStore } from './reply-cards/store'
+import {
+  collectKeptMarketListingIds,
+  marketArtifactHandlers,
+  openMarketArtifactStores,
+  openRoleAndCommandServices,
+  templateExtensionDeps,
+  type MarketArtifactStores,
+} from './host/template-handlers'
 import { CardTools } from './reply-cards/tools'
 import { HostExternalBots } from './host/external-bots'
 import { pluginChoiceHandlers } from './host/plugin-choices'
@@ -890,8 +893,7 @@ export class AgentHost {
   /** Where each of the owner's devices last left each artifact. */
   private readonly artifactPositions: ArtifactPositionStore
   private readonly fileEncodings: FileEncodingStore
-  private readonly replyCards: ReplyCardStore
-  private readonly cardDrafts: CardDrafts
+  private readonly marketStores: MarketArtifactStores
   private readonly artifactProjectFiles: ArtifactProjectFiles
   /** Browser calls sent to the desktop apps that sent their turns. */
   private readonly deviceBrowser: DeviceBrowserCalls
@@ -1583,10 +1585,9 @@ export class AgentHost {
     this.deviceAccess = new DeviceAccessStore(options.userDataPath, log)
     this.artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
     this.fileEncodings = new FileEncodingStore(options.userDataPath, log)
-    this.replyCards = ReplyCardStore.open(options.userDataPath, log)
-    const cardsChanged = () => this.hub.broadcast({ type: 'cards.changed' })
-    this.replyCards.onChange = cardsChanged
-    this.cardDrafts = new CardDrafts(this.replyCards, cardsChanged)
+    this.marketStores = openMarketArtifactStores(options.userDataPath, log, (e) =>
+      this.hub.broadcast(e),
+    )
     this.publishDrafts = new PublishDrafts(options.userDataPath, log)
     this.publishStaging = new PublishStaging()
     this.githubPublish = new GithubPublish({
@@ -2007,6 +2008,12 @@ export class AgentHost {
           patch: { appearance: { colorTheme: id } },
         })
       },
+      ...templateExtensionDeps(() => ({
+        botTemplates: this.marketStores.botTemplates,
+        bots: this.bots,
+        roles: this.roles,
+        market: this.marketCommunity,
+      })),
       agents: () => this.agents.statuses(),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
@@ -2356,13 +2363,13 @@ export class AgentHost {
       account: () => this.marketAccount,
       catalogEnabled: () => this.settings.marketplaceCatalog !== false,
       call: (call) => this.marketCall(call),
-      kept: () => [
-        ...[...this.settings.marketplace.skills, ...this.settings.marketplace.mcp].flatMap(
-          (item) => listingIdOf(item.id) ?? [],
+      kept: () =>
+        collectKeptMarketListingIds(
+          this.settings.marketplace,
+          this.workflowLibrary,
+          this.marketStores,
+          this.roles,
         ),
-        ...this.workflowLibrary.listingIds(),
-        ...this.replyCards.listingIds(),
-      ],
       installWorkflow: (text, origin) => this.workflowLibrary.installListing(text, origin),
       approveWorkflow: (id, hash) => this.workflowLibrary.approve(id, hash),
       icon: (icon) => marketIcons.waited(icon),
@@ -2702,25 +2709,21 @@ export class AgentHost {
       },
       log,
     })
-    this.roles = new RolesService({
+    const roleServices = openRoleAndCommandServices({
       userDataPath: options.userDataPath,
-      plugins: () => this.plugins.resources('roles'),
+      pluginResources: (kind) => this.plugins.resources(kind),
       kept: () => ({
         skills: this.settings.marketplace.skills,
         mcp: this.settings.marketplace.mcp,
       }),
-      changed: () => this.pluginWorkspace.note('roles'),
+      onRolesChanged: () => {
+        this.pluginWorkspace.note('roles')
+        this.hub.broadcast({ type: 'roles.changed' })
+      },
       log,
     })
-    this.commands = new CommandsService({
-      userDataPath: options.userDataPath,
-      plugins: () => this.plugins.resources('commands'),
-      kept: () => ({
-        skills: this.settings.marketplace.skills,
-        mcp: this.settings.marketplace.mcp,
-      }),
-      log,
-    })
+    this.roles = roleServices.roles
+    this.commands = roleServices.commands
     this.dispatcher = new SessionDispatcher({
       userDataPath: options.userDataPath,
       platform,
@@ -2770,7 +2773,7 @@ export class AgentHost {
     })
     this.artifactService = new ArtifactService({
       platform,
-      replyCards: () => this.replyCards.told(this.settings.replyCards),
+      replyCards: () => this.marketStores.replyCards.told(this.settings.replyCards),
       workflow: {
         library: this.workflowLibrary,
         marketplace: this.marketCommunity,
@@ -3008,7 +3011,7 @@ export class AgentHost {
       mcp: this.mcpTools,
       bots: this.botTools,
       genui: this.genuiTools,
-      cards: new CardTools(this.cardDrafts, () => this.settings.replyCards !== 'off'),
+      cards: new CardTools(this.marketStores.cardDrafts, () => this.settings.replyCards !== 'off'),
       decision: this.decisionTools,
       inbox: this.inboxTools,
       fileAccess: this.fileAccessTools,
@@ -12246,9 +12249,15 @@ export class AgentHost {
           createdBotId,
         ),
       'bots.dismissIdle': ({ botIds }) => this.bots.dismissIdle(botIds),
-      ...botGroupHandlers(this.bots.groups),
-      ...avatarHandlers(this.bots, this.marketCommunity, this.marketIcons),
-      ...cardHandlers(this.replyCards, this.cardDrafts, this.marketCommunity),
+      ...marketArtifactHandlers(
+        this.bots,
+        this.marketStores,
+        this.roles,
+        this.commands,
+        this.marketCommunity,
+        this.marketIcons,
+        this.publishStaging,
+      ),
       ...this.externalBots.handlers(this.bots.external),
       ...botRemoteHandoffRpcHandlers(this.bots, sessions.sends),
       'bots.detachSession': ({ sessionId }) => this.bots.detachSession(sessionId),
@@ -12398,21 +12407,6 @@ export class AgentHost {
       'plugins.pendingProjectAdds': () => ({ asks: this.pluginProjectAdds.pendingAsks() }),
       'plugins.answerProjectAdd': ({ requestId, allow }, { portId }) =>
         this.pluginProjectAdds.answer(requestId, allow, portId),
-      'commands.list': async () => ({ commands: await this.commands.list() }),
-      'roles.list': async () => ({ roles: await this.roles.list() }),
-      'roles.listEditable': async () => {
-        const [roles, occupiedSlugs] = await Promise.all([
-          this.roles.listEditable(),
-          this.roles.listOccupiedUserSlugs(),
-        ])
-        return {
-          roles,
-          rolesDir: this.roles.userDir,
-          occupiedSlugs,
-        }
-      },
-      'roles.save': async (params) => ({ role: await this.roles.save(params) }),
-      'roles.delete': ({ slug }) => this.roles.delete(slug),
       'workflows.list': () => this.workflowLibrary.list(),
       'workflows.read': ({ workflowId }) => this.workflowLibrary.read(workflowId),
       'workflows.add': (source) => this.workflowLibrary.add(source),
