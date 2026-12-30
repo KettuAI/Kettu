@@ -39,7 +39,7 @@ import { useDark } from '@renderer/hooks/use-dark'
 import { i18n } from '@renderer/lib/i18n'
 import type { FileReviewItem } from '@renderer/stores/file-reviews'
 import { getBuffer, putBuffer, setDirty, type Buffer, type OpenFile } from '@renderer/stores/files'
-import { editorTheme } from './code-theme'
+import { editorTheme, resolvedEditorTheme } from './code-theme'
 import { mountCodeEditorView, reconfigureEditorThemeIfNeeded } from './code-editor-init'
 import {
   createLineBreaksExtension,
@@ -594,7 +594,7 @@ export default function CodeEditor({
   const codeTheme = isDark ? codeThemes.dark : codeThemes.light
   // The first theme loads with the editor, under its fallback; a later one while the last shows.
   const [first] = useState(() => editorTheme(codeTheme, isDark))
-  const colors = useRef(use(first))
+  const colors = useRef(resolvedEditorTheme(first) ?? use(first))
 
   const handleGutterSelect = useEffectEvent(
     (range: [number, number], anchor: GutterSelectionAnchor) => {

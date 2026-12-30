@@ -143,6 +143,50 @@ describe('answerFileList', () => {
   })
 })
 
+describe('FilesService list requests', () => {
+  it('shares one pending scan per root and never reuses a finished list', async () => {
+    const probes: (string | undefined)[] = []
+    const { root, outside, files } = await setup((cmd, args, options) => {
+      if (args.includes('--stage')) probes.push(options.cwd)
+      return noGit(cmd, args, options)
+    })
+    await writeFile(path.join(root, 'a.ts'), '')
+    const [a, b, other] = await Promise.all([
+      files.list(root),
+      files.list(root),
+      files.list(outside),
+    ])
+    expect(a.paths).toEqual(['a.ts'])
+    expect(b).toEqual(a)
+    expect(other.paths).toEqual([])
+    expect(probes.sort()).toEqual([root, outside].sort())
+
+    await writeFile(path.join(root, 'b.ts'), '')
+    expect((await files.list(root)).paths).toEqual(['a.ts', 'b.ts'])
+  })
+
+  it('starts a new scan once I/O has begun, even if the first scan fails', async () => {
+    const scanning = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    let first = true
+    const { root, files } = await setup(async (cmd, args, options) => {
+      if (first) {
+        first = false
+        scanning.resolve()
+        await gate.promise
+        throw new Error('scan failed')
+      }
+      return noGit(cmd, args, options)
+    })
+    const failed = Promise.allSettled([files.list(root), files.list(root)])
+    await scanning.promise
+    const next = files.list(root)
+    gate.resolve()
+    expect((await failed).map((result) => result.status)).toEqual(['rejected', 'rejected'])
+    expect((await next).paths).toEqual([])
+  })
+})
+
 describe('FilesService file operations', () => {
   it('creates a file or folder with the folders above it, and never replaces one', async () => {
     const { root, files } = await setup()
