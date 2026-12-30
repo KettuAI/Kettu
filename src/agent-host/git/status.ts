@@ -91,7 +91,7 @@ const NOT_A_REPOSITORY = /not a git repository|must be run in a work tree/i
 export const FINGERPRINT_FILES = 1000
 // Caps simultaneous lstat calls so a dirty repo cannot saturate Node's libuv threadpool.
 export const FINGERPRINT_STAT_CONCURRENCY = 32
-export const UNTRACKED_LIST_MAX_BUFFER = 1024 * 1024
+const UNTRACKED_LIST_MAX_BUFFER = 1024 * 1024
 
 export function emptyStatus(projectPath: string, now: number): GitStatus {
   return {

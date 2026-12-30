@@ -1224,11 +1224,9 @@ describe('staged deletion with coexisting same-name untracked file (#7530)', () 
     }
   })
 
-  it.each([
-    ['notes.txt', 'notes.txt', 1],
-    ['notes.txt', 'other.txt', 2],
-    ['ledger draft/pulse notes.txt', 'ledger draft/pulse notes.txt', 1],
-  ])('counts distinct paths after deleting %s and creating %s', async (deleted, created, count) => {
+  it.each(['a', 'b', 'c d/e f'])('counts distinct paths after recreating %s', async (created) => {
+    const deleted = created === 'b' ? 'a' : created
+    const count = created === deleted ? 1 : 2
     const { repo, exec, cleanup } = await createRepoFixture({ [deleted]: 'original\n' })
     cleanups.push(cleanup)
     gitSync(repo, 'rm', '--', deleted)
@@ -1241,6 +1239,7 @@ describe('staged deletion with coexisting same-name untracked file (#7530)', () 
     expect(changedCount).toBe(count)
     expect((await readRepositorySummary(exec, repo)).changed).toBe(count)
     await writeFile(path.join(repo, created + '.sibling'), 'sibling\n')
+    expect((await readStatus(ctx)).changedCount).toBe(count + 1)
     expect((await readRepositorySummary(exec, repo)).changed).toBe(count + 1)
   })
 
