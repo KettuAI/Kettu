@@ -96,10 +96,12 @@ export async function listBotsAcrossHosts(
   const localRef = deps.localHostRef?.()
   const localVisible = async (): Promise<BotView[]> => {
     const all = (await deps.list()).bots
-    return deps.canSeeBot ? all.filter((b) => deps.canSeeBot!(sessionId, b.id)) : all
+    return all.filter((b) => !b.relocatedTo && (!deps.canSeeBot || deps.canSeeBot(sessionId, b.id)))
   }
   const filterRemote = (bots: readonly BotView[]): BotView[] =>
-    deps.canSeeRemoteBot ? bots.filter((b) => deps.canSeeRemoteBot!(sessionId, b)) : [...bots]
+    bots.filter(
+      (b) => !b.relocatedTo && (!deps.canSeeRemoteBot || deps.canSeeRemoteBot(sessionId, b)),
+    )
 
   if (hostQuery !== undefined) {
     if (matchesLocalHost(hostQuery, localRef)) {
@@ -171,7 +173,7 @@ export async function resolveHandoffTarget(
   const findLocal = async (): Promise<BotView | null> => {
     const byHandle = await deps.findByHandle(clean)
     const found = byHandle ?? (await deps.get(clean).catch(() => null))
-    if (!found) return null
+    if (!found || found.relocatedTo) return null
     if (deps.canSeeBot && !deps.canSeeBot(sessionId, found.id)) return null
     return found
   }
@@ -196,7 +198,9 @@ export async function resolveHandoffTarget(
     }
     const found = matchedHost.bots.find(
       (b) =>
-        matchesBotRef(b, clean) && (!deps.canSeeRemoteBot || deps.canSeeRemoteBot(sessionId, b)),
+        !b.relocatedTo &&
+        matchesBotRef(b, clean) &&
+        (!deps.canSeeRemoteBot || deps.canSeeRemoteBot(sessionId, b)),
     )
     if (!found) {
       throw new Error(`Bot ${clean} not found on "${matchedHost.hostName}" (${matchedHost.hostId})`)
@@ -221,7 +225,7 @@ export async function resolveHandoffTarget(
   for (const host of remoteHosts) {
     if (!host.online) continue
     for (const bot of host.bots) {
-      if (!matchesBotRef(bot, clean)) continue
+      if (bot.relocatedTo || !matchesBotRef(bot, clean)) continue
       if (deps.canSeeRemoteBot && !deps.canSeeRemoteBot(sessionId, bot)) continue
       matches.push({
         kind: 'remote',

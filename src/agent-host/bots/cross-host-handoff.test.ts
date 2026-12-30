@@ -334,6 +334,25 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     expect(resultText(offline)).toContain('currently offline')
   })
 
+  it('skips relocated former-host stubs in list_bots and handoff_to_bot (#14116)', async () => {
+    const relocatedTo = { hostId: 'host-b', hostName: 'Host B', at: 5 }
+    const active = makeBotView({ id: 'bot-1', name: 'Helper', handle: 'helper-bot' })
+    const stub = makeBotView({ ...active, paused: true, relocatedTo })
+    const h = makeToolsHarness({
+      localBots: [stub],
+      remoteHosts: [
+        { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', online: true, bots: [active] },
+        { hostId: 'host-c', hostName: 'Host C', platform: 'linux', online: true, bots: [stub] },
+      ],
+    })
+    const listed = resultText(await h.tools.call(h.caller, LIST_BOTS, {}))
+    expect(listed).toContain('host=host-b (Host B)')
+    expect(listed).not.toContain('host-c')
+    expect(resultText(await h.tools.call(h.caller, LIST_BOTS, { host: 'local' }))).toContain('No ')
+    await h.tools.call(h.caller, HANDOFF_TO_BOT, { bot: '@helper-bot', text: 'Go' })
+    expect(h.remoteHandoffs).toHaveLength(1)
+  })
+
   it('routes unique remote @handle directly, requires host when ambiguous, and disambiguates with host parameter', async () => {
     const remoteHelper = makeBotView({ id: 'bot-b', name: 'Helper B', handle: 'helper-bot' })
     const localHelper = makeBotView({ id: 'bot-a', name: 'Helper A', handle: 'helper-bot' })
@@ -546,6 +565,11 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
           '- Never drop error context when reporting back.',
         ].join('\n'),
       })
+
+      const avatar = { kind: 'preset', preset: 'fox', palette: 'fox' } as const
+      const p = { ...remoteHelper, kind: 'bot_persona', agentId: 'codex', avatar } as const
+      await mgrA.syncUpsertPersona(p)
+      await mgrA.syncUpsertPersona({ ...p, relocatedTo: { hostId: 'b', hostName: 'B', at: 5 } })
 
       // 1. Mid-sentence mention lookup on Host A finds @helper-bot on Host B and produces host-qualified guidance.
       const mentions = await mgrA.mentionTargetsForSession('user-sess-1', ['helper-bot'])

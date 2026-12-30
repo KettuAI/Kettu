@@ -783,7 +783,7 @@ export class RemoteBotHandoffs {
       for (const host of remoteHosts) {
         if (!host.online) continue
         for (const bot of host.bots) {
-          if (bot.handle.toLowerCase() !== clean) continue
+          if (bot.relocatedTo || bot.handle.toLowerCase() !== clean) continue
           const dedupKey = `${host.hostId}\0${bot.id}`
           if (seenLocalKeys.has(dedupKey) || !this.canSeeRemoteBot(sessionId, bot)) continue
           seenLocalKeys.add(dedupKey)

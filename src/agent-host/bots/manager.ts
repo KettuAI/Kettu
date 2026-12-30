@@ -3557,7 +3557,9 @@ export class BotManager {
     const out: BotMentionTarget[] = []
     for (const handle of handles) {
       const bot = this.findByHandle(handle)
-      if (!bot || seen.has(bot.id) || !this.canSeeBot(sessionId, bot.id)) continue
+      if (!bot || bot.relocatedTo || seen.has(bot.id) || !this.canSeeBot(sessionId, bot.id)) {
+        continue
+      }
       seen.add(bot.id)
       out.push({
         id: bot.id,
