@@ -2,6 +2,7 @@
 // sidebar summaries, session directory tags, and cross-repository GitHub references.
 
 import type { Project, ProjectRepository, SessionSummary } from '@shared/agent-host'
+import { compactHomePath } from '@shared/compact-home-path'
 import {
   changedFileCount,
   type GitHubRepository,
@@ -54,16 +55,7 @@ export function compactDisplayPath(value: string, home?: string): string {
   const raw = hostPath(value)
   if (!home || hostOfPath(value) !== hostOfPath(home)) return raw
   const root = hostPath(home)
-  const windows = /^(?:[A-Za-z]:[\\/]|\\\\|\/\/)/.test(root)
-  if (!windows && !root.startsWith('/')) return raw
-  const path = windows ? raw.replace(/\\/g, '/') : raw
-  if (path.split('/').includes('..')) return raw
-  const prefix = (windows ? root.replace(/\\/g, '/') : root).replace(/\/+$/, '')
-  const target = path.replace(/\/+$/, '')
-  const key = windows ? target.toLowerCase() : target
-  const base = windows ? prefix.toLowerCase() : prefix
-  if (key === base) return '~'
-  return key.startsWith(base + '/') ? '~' + target.slice(prefix.length) : raw
+  return compactHomePath(raw, root)
 }
 
 export type RepoLocationKind = 'root' | 'relative' | 'external'
