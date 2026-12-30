@@ -105,8 +105,39 @@ describe('resolveBotWebhookRoute', () => {
     expect(b).toEqual(['access-key', 'webhooks', 'sync'])
     expect(caps.peek('https://relay.example.com', null)).toEqual(['access-key', 'webhooks', 'sync'])
 
-    clock += 11 * 60_000
+    clock += 10 * 60_000
+    expect(caps.peek('https://relay.example.com', null)).toBeNull()
     await caps.ensure('https://relay.example.com', null)
+    expect(fetchInfo).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns seeded features even to callers awaiting an older probe', async () => {
+    const url = 'https://relay.example.com'
+    const probe = Promise.withResolvers<unknown>()
+    const caps = new OwnRelayCapabilities(() => probe.promise)
+    const pending = caps.ensure(url, null)
+    caps.seed(`${url}/`, null, ['webhooks'])
+    probe.resolve({ relay: 'kettu', protocol: 1, features: [] })
+    expect(await pending).toEqual(['webhooks'])
+    expect(caps.peek(url, null)).toEqual(['webhooks'])
+    expect(await caps.ensure(url, null)).toEqual(['webhooks'])
+  })
+
+  it('discards a cleared probe without evicting its replacement', async () => {
+    const url = 'https://relay.example.com'
+    const old = Promise.withResolvers<unknown>()
+    const next = Promise.withResolvers<unknown>()
+    const fetchInfo = vi.fn(() => next.promise).mockReturnValueOnce(old.promise)
+    const caps = new OwnRelayCapabilities(fetchInfo)
+    const pending = caps.ensure(url, null)
+    caps.clear(url)
+    const replacement = caps.ensure(url, null)
+    old.resolve({ relay: 'kettu', protocol: 1, features: [] })
+    expect(await pending).toBeNull()
+    expect(caps.peek(url, null)).toBeNull()
+    const joined = caps.ensure(url, null)
+    next.resolve({ relay: 'kettu', protocol: 1, features: ['sync'] })
+    expect(await Promise.all([replacement, joined])).toEqual([['sync'], ['sync']])
     expect(fetchInfo).toHaveBeenCalledTimes(2)
   })
 

@@ -50,6 +50,7 @@ export class OwnRelayCapabilities {
   seed(url: string, pin: string | null, features: readonly string[] | undefined): void {
     if (!features) return
     const key = this.cacheKey(url, pin)
+    this.inflight.delete(key)
     this.cached.set(key, {
       key,
       features: [...features],
@@ -57,10 +58,11 @@ export class OwnRelayCapabilities {
     })
   }
 
-  /** Synchronously returns cached features for `(url, pin)`, or null if uncached. */
+  /** Synchronously returns fresh features for `(url, pin)`, or null if missing or expired. */
   peek(url: string, pin: string | null): string[] | null {
     const key = this.cacheKey(url, pin)
-    return this.cached.get(key)?.features ?? null
+    const hit = this.cached.get(key)
+    return hit && this.now() - hit.checkedAt < CAPABILITY_TTL_MS ? hit.features : null
   }
 
   /** Clears cached capabilities (for one `(url, pin)` when given, or all cached entries). */
@@ -77,12 +79,10 @@ export class OwnRelayCapabilities {
 
   /** Ensures features for `(url, pin)` are fetched (reusing a 10-minute cache per relay). */
   async ensure(url: string, pin: string | null): Promise<string[] | null> {
+    const hit = this.peek(url, pin)
+    if (hit) return hit
     const origin = url.replace(/\/+$/, '')
     const key = this.cacheKey(origin, pin)
-    const hit = this.cached.get(key)
-    if (hit && this.now() - hit.checkedAt < CAPABILITY_TTL_MS) {
-      return hit.features
-    }
     const existing = this.inflight.get(key)
     if (existing) {
       return existing
@@ -91,6 +91,7 @@ export class OwnRelayCapabilities {
     promise = (async (): Promise<string[] | null> => {
       try {
         const raw = await this.fetchInfo(`${origin}${relayInfoPath()}`, pin ?? undefined)
+        if (this.inflight.get(key) !== promise) return this.peek(url, pin)
         const info = parseRelayInfo(raw)
         if (!info) {
           // Do not poison the positive TTL cache on transient non-200/invalid responses so
@@ -101,6 +102,7 @@ export class OwnRelayCapabilities {
         this.cached.set(key, { key, features, checkedAt: this.now() })
         return features
       } catch {
+        if (this.inflight.get(key) !== promise) return this.peek(url, pin)
         // Keep last known features if any; otherwise leave null so callers can retry later.
         return this.cached.get(key)?.features ?? null
       } finally {
