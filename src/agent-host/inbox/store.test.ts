@@ -1848,4 +1848,34 @@ describe('AgentInboxStore', () => {
     expect(store.get(first.id)?.status).toBe('open')
     expect(store.get(first.id)?.sessionArchived).toBeUndefined()
   })
+
+  it('does not reuse answered same-turn items in add or upsertAutoArchiveSummary (#14130)', async () => {
+    const store = new AgentInboxStore({ file: agentInboxFile(await makeTempDir(), () => {}) })
+    const base = {
+      sessionId: 's-1',
+      kind: 'report' as const,
+      title: 'R',
+      taskTitle: 'T',
+      turnId: 't-1',
+    }
+    const first = store.add(base)
+    store.markAnswered(first.id, { text: 'First reply' })
+    const second = store.add({ ...base, title: 'R2' })
+    expect(second.id).not.toBe(first.id)
+    expect(store.get(first.id)).toMatchObject({
+      status: 'done',
+      done: { answer: { text: 'First reply' } },
+    })
+    store.markAnswered(second.id, { text: 'Second reply' })
+    const third = await store.upsertAutoArchiveSummary({
+      ...base,
+      title: 'R3',
+      autoArchiveSummary: true,
+    })
+    expect(third.id).not.toBe(second.id)
+    expect(store.get(second.id)).toMatchObject({
+      status: 'done',
+      done: { answer: { text: 'Second reply' } },
+    })
+  })
 })

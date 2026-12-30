@@ -597,6 +597,8 @@ export class AgentInboxStore {
       input.turnId && (input.autoArchiveSummary === true || input.kind === 'report')
         ? [...this.items.values()].find(
             (existing) =>
+              existing.status === 'open' &&
+              existing.done === undefined &&
               existing.sessionId === input.sessionId &&
               existing.turnId === input.turnId &&
               (existing.autoArchiveSummary === true || existing.kind === 'report'),
@@ -711,6 +713,8 @@ export class AgentInboxStore {
       input.turnId !== undefined && input.turnId !== ''
         ? sessionItems.find(
             (existing) =>
+              existing.status === 'open' &&
+              existing.done === undefined &&
               existing.turnId === input.turnId &&
               (existing.autoArchiveSummary === true || existing.kind === 'report'),
           )
