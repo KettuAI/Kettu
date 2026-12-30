@@ -14,6 +14,7 @@ import { commandSourceName } from './command-source'
 export function SlashItem({
   id,
   command,
+  displayName,
   agentId,
   hostId,
   highlighted,
@@ -22,15 +23,25 @@ export function SlashItem({
 }: {
   id: string
   command: SlashCommand
+  displayName?: string
   agentId: AgentId | null
   hostId: string | null
   highlighted: boolean
   onHighlight: () => void
   onChoose: () => void
 }) {
+  const { t } = useTranslation('composer')
+  const shownName = displayName ?? command.name
   const skill = isSkillCommand(command)
-  const lower = command.name.trim().toLowerCase()
+  const lower = shownName.trim().toLowerCase()
   const isSwarmEntry = lower === 'swarm' || lower === 'swarm board'
+  const description =
+    shownName === command.name && command.aliases?.length
+      ? t('slash.withAliases', {
+          description: command.description,
+          aliases: command.aliases.map((alias) => `/${alias}`).join(', '),
+        })
+      : command.description
   return (
     <div
       role="option"
@@ -52,10 +63,10 @@ export function SlashItem({
         )}
         <span className="truncate">
           <span className="text-tertiary">/</span>
-          {command.name}
+          {shownName}
         </span>
       </span>
-      <span className="truncate text-hint text-tertiary">{command.description}</span>
+      <span className="truncate text-hint text-tertiary">{description}</span>
       <SlashSource command={command} agentId={agentId} hostId={hostId} />
     </div>
   )

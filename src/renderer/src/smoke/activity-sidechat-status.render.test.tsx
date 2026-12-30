@@ -323,12 +323,15 @@ describe('Side-chat status propagation in sidebar, collapsed projects, and Activ
         bySession: {
           ...s.bySession,
           'main-2': {
-            open: true,
-            shown: 'side-2',
-            openingFresh: false,
+            floats: ['side-2'],
+            pending: [],
+            away: null,
+            front: {},
+            free: {},
+            zOrder: ['side-2'],
             setup: null,
-            error: null,
-            digesting: null,
+            cannotAskHome: null,
+            digesting: [],
           },
         },
       }))

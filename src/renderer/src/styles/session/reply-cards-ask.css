@@ -4,7 +4,7 @@
   display: flex;
   align-items: center;
   gap: calc(8 * var(--rc-px));
-  margin-top: calc(16 * var(--rc-px));
+  margin-top: calc(12 * var(--rc-px));
 }
 .rc-foot-hint {
   flex: 1;
@@ -16,13 +16,13 @@
 .rc-button {
   flex: none;
   max-width: 60%;
-  height: calc(32 * var(--rc-px));
-  padding-inline: calc(14 * var(--rc-px));
+  height: calc(28 * var(--rc-px));
+  padding-inline: calc(12 * var(--rc-px));
   overflow: hidden;
-  border-radius: calc(10 * var(--rc-r));
+  border-radius: calc(8 * var(--rc-r));
   background: var(--rc-blue-tint);
   color: var(--rc-blue-ink);
-  font-size: calc(13 * var(--rc-px));
+  font-size: calc(12.5 * var(--rc-px));
   font-weight: var(--weight-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -78,15 +78,15 @@
 .rc-options {
   display: flex;
   flex-direction: column;
-  gap: calc(8 * var(--rc-px));
+  gap: calc(6 * var(--rc-px));
 }
 .rc-option {
   display: grid;
   grid-template-columns: calc(17 * var(--rc-px)) minmax(0, 1fr);
-  gap: calc(12 * var(--rc-px));
+  gap: calc(10 * var(--rc-px));
   width: 100%;
-  padding: calc(11 * var(--rc-px)) calc(14 * var(--rc-px)) calc(12 * var(--rc-px));
-  border-radius: calc(12 * var(--rc-r));
+  padding: calc(7 * var(--rc-px)) calc(12 * var(--rc-px)) calc(8 * var(--rc-px));
+  border-radius: calc(9 * var(--rc-r));
   box-shadow: var(--tile-ring);
   transition: background-color var(--duration-xs) ease;
 }
@@ -113,18 +113,20 @@ button.rc-option[role='checkbox'][aria-checked='true'] {
 .rc-option-text {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 0;
   min-width: 0;
 }
 .rc-option-why {
   color: var(--text-secondary);
+  font-size: calc(12.5 * var(--rc-px));
+  line-height: calc(18 * var(--rc-px));
 }
 
 /* Questions. */
 .rc-questions {
   display: flex;
   flex-direction: column;
-  gap: calc(18 * var(--rc-px));
+  gap: calc(12 * var(--rc-px));
   margin-top: calc(-2 * var(--rc-px));
 }
 .rc-questions > fieldset {
@@ -150,14 +152,14 @@ button.rc-option[role='checkbox'][aria-checked='true'] {
 .rc-questions > fieldset > div:not(.rc-wait-row) {
   display: flex;
   flex-wrap: wrap;
-  gap: calc(7 * var(--rc-px));
-  margin-top: calc(8 * var(--rc-px));
+  gap: calc(6 * var(--rc-px));
+  margin-top: calc(5 * var(--rc-px));
 }
 .rc-chip {
   max-width: 100%;
-  min-height: calc(32 * var(--rc-px));
-  padding: calc(5 * var(--rc-px)) calc(13 * var(--rc-px));
-  border-radius: calc(10 * var(--rc-r));
+  min-height: calc(28 * var(--rc-px));
+  padding: calc(3 * var(--rc-px)) calc(11 * var(--rc-px));
+  border-radius: calc(8 * var(--rc-r));
   background: transparent;
   box-shadow: var(--tile-ring);
   line-height: calc(20 * var(--rc-px));
@@ -179,7 +181,7 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
 .rc input.rc-chip {
   box-sizing: border-box;
   width: calc(200 * var(--rc-px));
-  height: calc(32 * var(--rc-px));
+  height: calc(28 * var(--rc-px));
   outline: 0;
 }
 .rc input.rc-chip:focus {
@@ -190,7 +192,7 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
 .rc-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) calc(196 * var(--rc-px));
-  gap: calc(28 * var(--rc-px));
+  gap: calc(24 * var(--rc-px));
 }
 .rc-form[data-solo] {
   grid-template-columns: minmax(0, 1fr);
@@ -199,7 +201,7 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: calc(14 * var(--rc-px));
+  gap: calc(6 * var(--rc-px));
   min-width: 0;
 }
 .rc-field {
@@ -326,8 +328,8 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
 .rc-outputs {
   display: flex;
   flex-direction: column;
-  padding: calc(16 * var(--rc-px)) calc(18 * var(--rc-px));
-  border-radius: calc(12 * var(--rc-r));
+  padding: calc(11 * var(--rc-px)) calc(14 * var(--rc-px));
+  border-radius: calc(9 * var(--rc-r));
   background: var(--bg-subtle);
 }
 .rc-outputs > div > span {
@@ -340,10 +342,10 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
   display: flex;
   align-items: baseline;
   gap: calc(3 * var(--rc-px));
-  margin-top: calc(3 * var(--rc-px));
-  font-size: calc(32 * var(--rc-px));
+  margin-top: 0;
+  font-size: calc(25 * var(--rc-px));
   font-variant-numeric: normal;
-  line-height: calc(40 * var(--rc-px));
+  line-height: calc(32 * var(--rc-px));
 }
 .rc-outputs > div > b > small {
   color: var(--text-secondary);
@@ -353,8 +355,8 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
 .rc-outputs > div > b > small[data-currency] {
   align-self: flex-start;
   margin-top: 1px;
-  font-size: calc(16 * var(--rc-px));
-  line-height: calc(28 * var(--rc-px));
+  font-size: calc(14 * var(--rc-px));
+  line-height: calc(23 * var(--rc-px));
 }
 .rc-outputs em {
   display: block;
@@ -391,14 +393,11 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
 }
 
 /* Things only the user can do. */
-.rc-todo {
-  margin-top: calc(-6 * var(--rc-px));
-}
 .rc .rc-todo {
-  margin-top: calc(-6 * var(--rc-px));
+  margin-block: calc(-4 * var(--rc-px)) calc(-5 * var(--rc-px));
 }
 .rc-todo > li {
-  padding-block: calc(10 * var(--rc-px)) calc(11 * var(--rc-px));
+  padding-block: calc(7 * var(--rc-px)) calc(8 * var(--rc-px));
 }
 .rc-todo > li:where(:not(:first-child)) {
   border-top: var(--hairline) solid var(--border-subtle);
@@ -407,7 +406,8 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
   margin-inline-start: calc(29 * var(--rc-px));
 }
 .rc-todo > li > p {
-  margin-top: 1px;
+  font-size: calc(12.5 * var(--rc-px));
+  line-height: calc(18 * var(--rc-px));
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
@@ -441,7 +441,7 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
   display: flex;
   align-items: center;
   gap: calc(4 * var(--rc-px));
-  margin-top: calc(7 * var(--rc-px));
+  margin-top: calc(4 * var(--rc-px));
   padding: calc(4 * var(--rc-px)) calc(5 * var(--rc-px)) calc(4 * var(--rc-px))
     calc(12 * var(--rc-px));
   border-radius: calc(9 * var(--rc-r));
@@ -471,7 +471,7 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
   display: grid;
   grid-template-columns: var(--rc-name, calc(60 * var(--rc-px))) minmax(0, 1fr);
   align-items: baseline;
-  padding-block: calc(7 * var(--rc-px));
+  padding-block: calc(5 * var(--rc-px));
   border-bottom: var(--hairline) solid var(--border-subtle);
 }
 .rc-draft-head dt {
@@ -498,12 +498,12 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
   display: block;
   box-sizing: border-box;
   width: calc(100% + calc(16 * var(--rc-px)));
-  margin: calc(10 * var(--rc-px)) calc(-8 * var(--rc-px)) 0;
+  margin: calc(6 * var(--rc-px)) calc(-8 * var(--rc-px)) 0;
   padding: calc(3 * var(--rc-px)) calc(8 * var(--rc-px));
   border-radius: calc(9 * var(--rc-r));
   background: transparent;
-  font-size: calc(14 * var(--rc-px));
-  line-height: calc(24 * var(--rc-px));
+  font-size: calc(13 * var(--rc-px));
+  line-height: calc(21 * var(--rc-px));
 }
 .rc-head + .rc-draft-body {
   margin-top: calc(-4 * var(--rc-px));

@@ -28,6 +28,7 @@ export const REPORT_ORIGINS = [
   'silent',
   'crash',
   'recording',
+  'perf',
 ] as const
 export type ReportOrigin = (typeof REPORT_ORIGINS)[number]
 

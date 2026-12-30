@@ -172,13 +172,16 @@ function LookCard({
   const { t } = useTranslation('marketplace')
   const { theme, name } = thing
   const picks = useSettingsStore((s) => s.settings.appearance.themeComponents)
-  const update = work.updates.get(thing.key)
-  const note: CardNote = {
-    tone: 'dim',
-    text: update?.to
-      ? t('market.is.updateReady', { version: update.to })
-      : t(theme ? 'market.is.installed' : 'market.installed.builtIn'),
-  }
+  const update = work.themeUpdates.get(thing.key) ?? work.updates.get(thing.key)
+  const note: CardNote = update
+    ? {
+        tone: 'new',
+        text: update.to ? t('market.is.updateReady', { version: update.to }) : t('market.is.newer'),
+      }
+    : {
+        tone: 'dim',
+        text: t(theme ? 'market.is.installed' : 'market.installed.builtIn'),
+      }
   const drawn = here && theme && isComponentPack(theme) && packInUse(theme, picks)
   return (
     <MarketCard
@@ -191,7 +194,16 @@ function LookCard({
       note={note}
       onOpen={thing.open}
       action={
-        drawn ? (
+        here && update ? (
+          <CardButton
+            deed="new"
+            busy={work.busy.has(thing.key)}
+            disabled={work.offline}
+            label={t('market.do.update')}
+            ariaLabel={t('row.action', { action: t('market.do.update'), name })}
+            onClick={() => void update.run()}
+          />
+        ) : drawn ? (
           <CardState>{t('market.is.inUse')}</CardState>
         ) : here ? (
           <CardButton

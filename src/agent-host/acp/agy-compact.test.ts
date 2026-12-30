@@ -5,6 +5,7 @@ import {
   AGY_AUTO_COMPACT_RETRY_MIN_GROWTH_PERCENT,
   AGY_AUTO_COMPACT_RETRY_MIN_TURNS,
   AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
+  classifyAgyCompactText,
   compactsAgy,
   createAgyAutoCompactState,
   effectiveAgyContextUsage,
@@ -27,6 +28,13 @@ describe('agy-compact helpers', () => {
     expect(sentCompact([{ type: 'text', text: '/compact focus on auth' }])).toBe(true)
     expect(sentCompact([{ type: 'text', text: '/compactor' }])).toBe(false)
     expect(sentCompact([{ type: 'text', text: 'run /compact' }])).toBe(false)
+
+    expect(classifyAgyCompactText('/compact')).toBe('bare')
+    expect(classifyAgyCompactText('  /compact \n')).toBe('bare')
+    expect(classifyAgyCompactText('/compact focus on auth')).toBe('with_args')
+    expect(classifyAgyCompactText('/compactor')).toBeNull()
+    expect(classifyAgyCompactText('run /compact')).toBeNull()
+    expect(classifyAgyCompactText('')).toBeNull()
   })
 
   it('evaluates known context usage and the 85% threshold accurately', () => {
@@ -186,7 +194,7 @@ describe('shouldTriggerAgyAutoCompact anti-loop policy', () => {
     expect(shouldTriggerAgyAutoCompact(state, { used: 860_000, size: 1_000_000 })).toBe(true)
   })
 
-  it('allows immediate retry on the next clean turn when previous attempt yielded (aborted) or window changed', () => {
+  it('allows immediate retry on the next clean turn after abort, but keeps cooldown across window denominator flips', () => {
     const aborted = createAgyAutoCompactState()
     aborted.cleanTurnCount = 1
     aborted.eligibleTurn = 1
@@ -202,17 +210,40 @@ describe('shouldTriggerAgyAutoCompact anti-loop policy', () => {
     aborted.eligibleTurn = 2
     expect(shouldTriggerAgyAutoCompact(aborted, { used: 860_000, size: 1_000_000 })).toBe(true)
 
-    // Context window size change resets baseline comparison.
-    const resized = createAgyAutoCompactState()
-    resized.cleanTurnCount = 2
-    resized.eligibleTurn = 2
-    resized.lastAttempt = {
+    // Window denominator flip (e.g. SQLite 512K vs ACP 1M on the same model) must NOT bypass
+    // cooldown or +5% share growth (real model switches reset AgyAutoCompactState directly).
+    const flipped = createAgyAutoCompactState()
+    flipped.cleanTurnCount = 2
+    flipped.eligibleTurn = 2
+    flipped.lastAttempt = {
       turnCount: 1,
-      baselineUsed: 860_000,
-      baselineSize: 1_000_000,
+      baselineUsed: 440_320, // 86% of 512K
+      baselineSize: 512_000,
       outcome: 'failed',
     }
-    expect(shouldTriggerAgyAutoCompact(resized, { used: 180_000, size: 200_000 })).toBe(true)
+    expect(shouldTriggerAgyAutoCompact(flipped, { used: 900_000, size: 1_000_000 })).toBe(false)
+    // After 3 clean turns, +4% growth (90%) is still blocked, while +5% growth (91%) triggers.
+    flipped.cleanTurnCount = 4
+    flipped.eligibleTurn = 4
+    expect(shouldTriggerAgyAutoCompact(flipped, { used: 900_000, size: 1_000_000 })).toBe(false)
+    expect(shouldTriggerAgyAutoCompact(flipped, { used: 910_000, size: 1_000_000 })).toBe(true)
+
+    // Pending post-compact baseline adopts the first real measurement across denominator flips.
+    const pendingFlip = createAgyAutoCompactState()
+    pendingFlip.cleanTurnCount = 1
+    pendingFlip.lastAttempt = {
+      turnCount: 1,
+      baselineUsed: null,
+      baselineSize: 512_000,
+      outcome: 'succeeded',
+    }
+    observeAgyAutoCompactUsage(pendingFlip, { used: 880_000, size: 1_000_000 })
+    expect(pendingFlip.lastAttempt).toEqual({
+      turnCount: 1,
+      baselineUsed: 880_000,
+      baselineSize: 1_000_000,
+      outcome: 'succeeded',
+    })
   })
 
   it('honors a custom thresholdPercent and stops triggering when disabled (null)', () => {

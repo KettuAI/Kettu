@@ -1183,13 +1183,12 @@ function DraftComposer({
     return s.firstReads[agentKey(hostId, agentId)]?.reading === true
   })
   const task = startingTask
-  // Kettu's `/btw` asks about a conversation, and there is none yet; a task's message is its
+  // Side-chat commands ask about a conversation, and there is none yet; a task's message is its
   // requirement, never a command.
-  const agentCommands = useMemo(
-    () => (task || !reported ? NO_COMMANDS : reported.filter((c) => c.name !== 'btw')),
-    [task, reported],
-  )
-  const slashCommands = useSlashCommands(hostId, NO_COMMANDS, agentCommands)
+  const agentCommands = task || !reported ? NO_COMMANDS : reported
+  const slashCommands = useSlashCommands(hostId, NO_COMMANDS, agentCommands, {
+    omitSideChat: true,
+  })
   const commands = task ? NO_COMMANDS : slashCommands
   const commandsNote: SlashNote | null =
     !agentId || signIn || task ? null : !ready ? 'chooseProject' : opening ? 'loading' : null

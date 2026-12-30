@@ -18,6 +18,9 @@ interface TrayProfile {
 
 // Cached required-width profile per `${env}|${content}` so resizes pick a fold level by lookup.
 const profileCache = new Map<string, TrayProfile>()
+// Remembers the last tray width per stable split pane so remounted trays can apply a cached fold
+// profile before paint without forcing a synchronous `tray.clientWidth` layout read.
+const lastPaneTrayWidth = new WeakMap<Element, number>()
 let fontListenerAttached = false
 
 function ensureFontInvalidation(): void {
@@ -277,9 +280,11 @@ export function useTrayFold(): (tray: HTMLElement | null) => void {
   useLayoutEffect(() => {
     if (!tray) return
     ensureFontInvalidation()
+    const pane = tray.closest('[data-split-pane]')
     let currentLevel = 0
     let observedBorderWidth: number | null = null
     let observedContentWidth: number | null = null
+    let lastHintKey = ''
 
     const groups = () => tray.querySelectorAll<HTMLElement>(':scope > .kettu-tray__group')
     const resolveWidth = (profile: TrayProfile | undefined): number => {
@@ -294,11 +299,13 @@ export function useTrayFold(): (tray: HTMLElement | null) => void {
 
     const fit = () => {
       const hintKey = `${trayEnvSignature()}|${trayContentSignature(tray)}`
+      lastHintKey = hintKey
       let profile = profileCache.get(hintKey)
 
       if (profile) {
         const width = resolveWidth(profile)
         if (width <= 0) return
+        if (pane) lastPaneTrayWidth.set(pane, width)
         const nextLevel = pickLevel(width, profile.thresholds)
         setFoldLevel(tray, currentLevel, nextLevel)
         currentLevel = nextLevel
@@ -323,6 +330,7 @@ export function useTrayFold(): (tray: HTMLElement | null) => void {
         setFoldLevel(tray, measured.appliedLevel, currentLevel)
         return
       }
+      if (pane) lastPaneTrayWidth.set(pane, width)
       const nextLevel = pickLevel(width, profile.thresholds)
       setFoldLevel(tray, measured.appliedLevel, nextLevel)
       currentLevel = nextLevel
@@ -342,6 +350,7 @@ export function useTrayFold(): (tray: HTMLElement | null) => void {
     const resizeDefer = createShellResizeDeferrer(tray, schedule)
     const sizes = new ResizeObserver((entries) => {
       let relevant = false
+      let onlyTrayUpdated = true
       for (const entry of entries) {
         if (entry.target === tray) {
           const borderW = entry.borderBoxSize?.[0]?.inlineSize
@@ -360,11 +369,22 @@ export function useTrayFold(): (tray: HTMLElement | null) => void {
             }
           }
         } else {
+          onlyTrayUpdated = false
           relevant = true
         }
       }
       if (!relevant) return
       if (resizeDefer.defer()) return
+      if (onlyTrayUpdated && lastHintKey !== '') {
+        const cachedProfile = profileCache.get(lastHintKey)
+        if (cachedProfile) {
+          const width = resolveWidth(cachedProfile)
+          if (width > 0) {
+            if (pane) lastPaneTrayWidth.set(pane, width)
+            if (pickLevel(width, cachedProfile.thresholds) === currentLevel) return
+          }
+        }
+      }
       schedule()
     })
     const watch = () => {
@@ -384,7 +404,22 @@ export function useTrayFold(): (tray: HTMLElement | null) => void {
       schedule()
     })
     watch()
-    fit()
+    const initialHintKey = `${trayEnvSignature()}|${trayContentSignature(tray)}`
+    const initialProfile = profileCache.get(initialHintKey)
+    const cachedPaneWidth = pane ? lastPaneTrayWidth.get(pane) : undefined
+    if (
+      typeof ResizeObserver !== 'undefined' &&
+      initialProfile &&
+      cachedPaneWidth !== undefined &&
+      cachedPaneWidth > 0
+    ) {
+      lastHintKey = initialHintKey
+      const nextLevel = pickLevel(cachedPaneWidth, initialProfile.thresholds)
+      setFoldLevel(tray, currentLevel, nextLevel)
+      currentLevel = nextLevel
+    } else {
+      fit()
+    }
     return () => {
       cancelAnimationFrame(frame)
       resizeDefer.dispose()

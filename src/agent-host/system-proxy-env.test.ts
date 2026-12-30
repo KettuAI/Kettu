@@ -96,6 +96,8 @@ describe.each(PLATFORMS)('the variables of what the host starts, on %s', (platfo
       systemBypass: async () => ['*.lan', '<local>', '100.64.*', '169.254/16', 'intra.test'],
       services: () => [
         'http://192.168.1.20:11434/v1',
+        'http://[::1]:8080/mcp',
+        'http://[fd00::5]:11434/v1',
         'http://nas:8080/mcp',
         'https://example.com/v1',
       ],
@@ -125,8 +127,12 @@ describe.each(PLATFORMS)('the variables of what the host starts, on %s', (platfo
       expect(direct(`https://${host}/`), host).toBe(false)
     }
     const entries = NO_PROXY!.split(',')
-    // npm and many Node.js programs know no ranges, so these stand there by themselves.
-    expect(entries).toEqual(expect.arrayContaining(['127.0.0.1', '[::1]', '192.168.1.20', 'nas']))
+    // Standard HTTP clients (such as Python httpx) reject bracketed IPv6 and IPv6 CIDRs.
+    expect(entries).toEqual(
+      expect.arrayContaining(['127.0.0.1', '::1', '192.168.1.20', 'fd00::5', 'nas']),
+    )
+    expect(entries.filter((entry) => /[[\]]/.test(entry))).toEqual([])
+    expect(entries.filter((entry) => entry.includes(':') && entry.includes('/'))).toEqual([])
     // Codex, git and npm pass over these.
     expect(entries.filter((entry) => /[*<>\s]/.test(entry))).toEqual([])
   })
@@ -270,11 +276,25 @@ it.each([
   ['169.254/16', '169.254.0.0/16'],
   ['10.0.0.0/8', '10.0.0.0/8'],
   ['http://Intra.test', 'intra.test'],
+  ['[::1]', '::1'],
+  ['*[::1]', '::1'],
+  ['http://[::1]/', '::1'],
+  ['[0:0:0:0:0:0:0:1]', '::1'],
+  ['[FD00::1]', 'fd00::1'],
+  ['[::ffff:192.168.1.20]', ['::ffff:192.168.1.20', '192.168.1.20']],
+  ['[::FFFF:c0a8:114]', ['::ffff:c0a8:114', '192.168.1.20']],
+  ['[::1]:8080', null],
+  ['fc00::/7', null],
+  ['*fc00::/7', null],
+  ['[fc00::]/7', null],
+  ['[fc00::]/7:8080', null],
+  ['fc00::/7:8080', null],
+  ['fe80::/10', null],
   ['<local>', null],
   ['*', null],
   ['a*b.test', null],
 ])('writes the exception %s as %s', (entry, written) => {
-  expect(noProxyEntry(entry)).toBe(written)
+  expect(noProxyEntry(entry)).toEqual(written)
 })
 
 describe('macOS system PAC proxy handling (#11272)', () => {

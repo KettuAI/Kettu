@@ -13,6 +13,7 @@ import { isHardwareAccelerationActive } from './graphics'
 import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from './json-file'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
+import { markStartupStage, recordWindowUnresponsive } from './perf'
 import { holdUnread } from './unread-files'
 import type { StartMode } from './login-item'
 import { revivePage, watchPage } from './page-recovery'
@@ -764,13 +765,26 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     event.preventDefault()
     options?.onThemeSafeShortcut?.()
   })
+  markStartupStage('windowCreated')
+  let unresponsiveSince: number | null = null
+  const flushUnresponsive = (): void => {
+    if (unresponsiveSince === null) return
+    const durationMs = performance.now() - unresponsiveSince
+    unresponsiveSince = null
+    recordWindowUnresponsive(window.id, durationMs)
+  }
   window.on('unresponsive', () => {
+    if (unresponsiveSince === null) unresponsiveSince = performance.now()
     if (!window.isDestroyed()) options?.onWindowThemeIncident?.('hang', window)
   })
+  window.on('responsive', flushUnresponsive)
+  window.once('closed', flushUnresponsive)
   window.webContents.on('render-process-gone', () => {
+    flushUnresponsive()
     if (!window.isDestroyed()) options?.onWindowThemeIncident?.('crash', window)
   })
   window.webContents.on('did-finish-load', () => {
+    markStartupStage('didFinishLoad')
     if (!window.isDestroyed()) options?.onWindowThemeLoaded?.(window)
   })
 

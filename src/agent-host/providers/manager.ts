@@ -24,6 +24,7 @@ import type { Platform } from '@shared/platform'
 import {
   defaultProviderModelId,
   freeProviderName,
+  isModelMissingUpstream,
   providerModelsCleared,
   type ModelProvider,
   type ProviderProtocol,
@@ -369,7 +370,8 @@ export class AgentProviderManager {
       const candidateId = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length).trim() : trimmed
       if (!candidateId) return null
       const modelMeta = provider.models.find(
-        (m) => m.id === candidateId && (!requireEnabled || (m.enabled && !m.missingUpstream)),
+        (m) =>
+          m.id === candidateId && (!requireEnabled || (m.enabled && !isModelMissingUpstream(m))),
       )
       if (!modelMeta) return null
       if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
@@ -779,9 +781,9 @@ export class AgentProviderManager {
     if (fromBinding) return fromBinding
 
     const orderedModels = [
-      ...provider.models.filter((m) => m.enabled && !m.missingUpstream),
-      ...provider.models.filter((m) => !m.enabled && !m.missingUpstream),
-      ...provider.models.filter((m) => m.missingUpstream),
+      ...provider.models.filter((m) => m.enabled && !isModelMissingUpstream(m)),
+      ...provider.models.filter((m) => !m.enabled && !isModelMissingUpstream(m)),
+      ...provider.models.filter((m) => isModelMissingUpstream(m)),
     ]
     for (const model of orderedModels) {
       const hit = attempt(model.id)

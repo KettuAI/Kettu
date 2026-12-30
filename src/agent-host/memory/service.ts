@@ -1105,6 +1105,8 @@ export class MemoryService {
     id: string | null,
     draft: MemoryDraft,
     by: MemorySource,
+    /** Dates a new builtin entry, for an import that lists its entries in an order of its own. */
+    at?: number,
   ): Promise<{ entry: MemoryEntry; undo: string | null }> {
     const clean = this.clean(draft)
     return this.exclusive(async () => {
@@ -1131,6 +1133,7 @@ export class MemoryService {
           id,
           clean,
           by,
+          at,
         )
         const undo = await this.recordBuiltinUndo(layer, entry.id, before, after)
         this.deps.log(
@@ -1349,7 +1352,7 @@ export class MemoryService {
         if (!entry) throw this.missing(id)
         const moved = await this.builtin.createPreservingId(
           to,
-          { title: entry.title, description: entry.description, body: entry.body },
+          this.clean(entry),
           entry.source,
           id,
           { createdAt: entry.createdAt, updatedAt: entry.updatedAt },

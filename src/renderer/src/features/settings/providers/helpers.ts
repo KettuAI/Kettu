@@ -638,6 +638,22 @@ export function parseModelFamilyAndVariant(
     bareId = parts[parts.length - 1]!
   }
 
+  if (vendorRaw && vendorRaw.includes(':') && !resolveBrandKey(vendorRaw)) {
+    const tail = vendorRaw.slice(vendorRaw.lastIndexOf(':') + 1)
+    if (tail && resolveBrandKey(tail)) vendorRaw = tail
+  }
+
+  // Strip leading relay/channel routing prefixes like `cn:deepseek-v4.1-flash` or
+  // `vip:us:claude-opus-4-6`, while preserving model suffixes like `deepseek-r1:70b` or `:free`.
+  while (bareId.includes(':')) {
+    const colon = bareId.indexOf(':')
+    if (colon <= 0 || colon >= bareId.length - 1) break
+    const prefix = bareId.slice(0, colon)
+    const rest = bareId.slice(colon + 1)
+    if (brandKeyForModelFamily(prefix) !== null || brandKeyForModelFamily(rest) === null) break
+    bareId = rest
+  }
+
   // Strip AWS Bedrock prefixes like `anthropic.claude-...-v1:0` and cross-region `us.anthropic.claude-...`
   const bedrockMatch =
     /^(?:(?:us|eu|apac|global|au|jp)\.)?([a-z0-9-]+)\.(.+?)(?:-v\d+:\d+)?$/i.exec(bareId)

@@ -139,6 +139,9 @@
   color: var(--attention);
   font-variant-numeric: tabular-nums;
 }
+.mkt-nav .mkt-dot {
+  margin-left: 0;
+}
 .mkt-find {
   display: flex;
   flex: 0 999 200px;

@@ -22,6 +22,7 @@ export const CUSTOMIZABLE_SHORTCUT_IDS = [
   'toggleSwarm',
   'focusComposer',
   'sideChat',
+  'newSideChat',
   'toggleTerminal',
   'gitCommit',
   'gitCommitAndPush',
@@ -74,6 +75,7 @@ export const CUSTOMIZABLE_SHORTCUTS: readonly CustomizableShortcutDef[] = [
   { id: 'toggleSwarm', group: 'sessions', defaultKeys: 'Alt+S' },
   { id: 'focusComposer', group: 'composer', defaultKeys: 'Mod+L' },
   { id: 'sideChat', group: 'composer', defaultKeys: 'Mod+J' },
+  { id: 'newSideChat', group: 'composer', defaultKeys: 'Alt+J' },
   { id: 'toggleTerminal', group: 'terminal', defaultKeys: 'Ctrl+`' },
   { id: 'gitCommit', group: 'git', defaultKeys: 'Mod+Enter', focusScope: 'git-pane' },
   {
@@ -1243,7 +1245,7 @@ export function shouldAllowShortcutInFocus(
     if (!mac) return false
     // macOS 终端内仅放行原本使用 Cmd 且不带 Ctrl/Alt 的内置全局键（排除局部快捷键）。
     if (!parsed.mod || parsed.ctrl || parsed.alt) return false
-    if (id === 'jumpToMessage' || id === 'toggleSwarm') return false
+    if (id === 'jumpToMessage' || id === 'toggleSwarm' || id === 'newSideChat') return false
     return true
   }
 
@@ -1260,7 +1262,8 @@ export function shouldAllowShortcutInFocus(
       id === 'previousSession' ||
       id === 'nextSession' ||
       id === 'jumpToMessage' ||
-      id === 'toggleSwarm'
+      id === 'toggleSwarm' ||
+      id === 'newSideChat'
     ) {
       return false
     }
@@ -1284,9 +1287,9 @@ export function shouldAllowShortcutInFocus(
     }
     // 编辑与光标导航主键在会话输入框内绝不抢占。
     if (TEXT_EDITING_KEYS.has(parsed.key)) return false
-    // 保留未自定义时 Alt+S 在有 Swarm 会话内开关面板的既有行为；其余非 Mod 键在输入框内一律隔离。
+    // Keep unmodified Alt+S (Swarm) and Alt+J (New side chat) working inside the composer.
     if (!parsed.mod) {
-      return !isCustomized && id === 'toggleSwarm'
+      return !isCustomized && (id === 'toggleSwarm' || id === 'newSideChat')
     }
     // 带 Ctrl 的组合键在 macOS 文本框具 Emacs 行编辑语义，禁止抢占。
     if (mac && parsed.ctrl) return false
@@ -1427,6 +1430,7 @@ export type ShortcutAction =
   | 'newLine'
   | 'focusComposer'
   | 'sideChat'
+  | 'newSideChat'
   | 'addFiles'
   | 'addMenu'
   | 'captureArea'
@@ -1560,6 +1564,7 @@ export function buildShortcutList({
     // Composer: 2 editable, then 6 fixed.
     ...customItem('focusComposer'),
     ...customItem('sideChat'),
+    ...customItem('newSideChat'),
     { group: 'composer', action: 'send', keys: sendKey === 'enter' ? 'Enter' : 'Mod+Enter' },
     {
       group: 'composer',

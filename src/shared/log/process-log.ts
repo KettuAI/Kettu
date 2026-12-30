@@ -4,8 +4,11 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import os from 'node:os'
+import { PERF_PREFIX } from '../perf'
 import { createRedactor, type Redactor } from './redact'
 import { pruneLogFolder, RotatingFile, tightenLogFolder } from './rotating-file'
+
+export { PERF_PREFIX }
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 
@@ -21,6 +24,8 @@ export const LOG_LIMITS = {
   agentFiles: 2,
   verboseBytes: 10 * MB,
   verboseFiles: 3,
+  perfBytes: 10 * MB,
+  perfFiles: 3,
   serviceOutputBytes: 5 * MB,
   maxAgeMs: 14 * DAY_MS,
   verboseAgeMs: 3 * DAY_MS,
@@ -36,6 +41,7 @@ export const VERBOSE_PREFIX = 'verbose-'
 const ENV_DIR = 'KETTU_LOG_DIR'
 const ENV_LEVEL = 'KETTU_LOG_LEVEL'
 const ENV_VERBOSE = 'KETTU_LOG_VERBOSE'
+const ENV_PERF = 'KETTU_LOG_PERF'
 const ENV_ECHO = 'KETTU_LOG_ECHO'
 
 const BEFORE_OPEN_LIMIT = 1000
@@ -49,6 +55,8 @@ export interface ProcessLogOptions {
   level?: LogLevel
   /** Whether detailed records are written, which the debug level alone does not turn on. */
   verbose?: boolean
+  /** Whether L1 local performance sampling is active (debug mode, `--perf-log`, or recording). */
+  perf?: boolean
   /** Also prints each record, for a terminal or a development run. */
   echo?: boolean
   /** Destination for `echo` lines; defaults to `console.log`. */
@@ -86,6 +94,7 @@ const operations = new AsyncLocalStorage<string>()
 const secrets = new Set<string>()
 const rates = new Map<string, Rate>()
 const sideFiles = new Map<string, RotatingFile>()
+const perfListeners = new Set<(on: boolean) => void>()
 const beforeOpen: { record: Record<string, unknown>; urgent: boolean }[] = []
 const original = { log: console.log.bind(console) }
 
@@ -98,6 +107,7 @@ let dir: string | null = null
 let file: RotatingFile | null = null
 let level: LogLevel = 'info'
 let verbose = false
+let perfOn = false
 let echo = true
 let writeEcho: (line: string) => void = original.log
 let stderrLevel: LogLevel | null = null
@@ -117,6 +127,7 @@ export function openProcessLog(options: ProcessLogOptions): void {
   dir = options.dir
   level = options.level ?? 'info'
   verbose = options.verbose ?? false
+  perfOn = options.perf ?? false
   echo = options.echo ?? false
   writeEcho = options.writeEcho ?? original.log
   stderrLevel = options.stderrLevel ?? null
@@ -145,6 +156,7 @@ export function openProcessLog(options: ProcessLogOptions): void {
     pruneTimer.unref?.()
   }
   process.once('exit', flushLogSync)
+  if (perfOn) notifyPerfListeners(true)
 }
 
 /** Whether `writeLog` already prints records of `recordLevel` to stderr. */
@@ -170,6 +182,7 @@ export function resetProcessLogForTests(): void {
   dir = null
   level = 'info'
   verbose = false
+  perfOn = false
   echo = true
   writeEcho = original.log
   stderrLevel = null
@@ -188,11 +201,13 @@ export function openProcessLogFromEnv(name: string): void {
   const logDir = process.env[ENV_DIR]
   const envLevel = process.env[ENV_LEVEL]
   const envVerbose = process.env[ENV_VERBOSE] === '1'
+  const envPerf = process.env[ENV_PERF] === '1'
   const envEcho = process.env[ENV_ECHO] === '1'
   // Agents and shells get this process's environment; these are not theirs.
   delete process.env[ENV_DIR]
   delete process.env[ENV_LEVEL]
   delete process.env[ENV_VERBOSE]
+  delete process.env[ENV_PERF]
   delete process.env[ENV_ECHO]
   echo = envEcho
   if (!logDir) return
@@ -201,6 +216,7 @@ export function openProcessLogFromEnv(name: string): void {
     name,
     level: isLevel(envLevel) ? envLevel : 'info',
     verbose: envVerbose,
+    perf: envPerf,
     echo: envEcho,
   })
 }
@@ -212,6 +228,7 @@ export function logEnvironment(): Record<string, string> {
     [ENV_DIR]: dir,
     [ENV_LEVEL]: level,
     ...(verbose ? { [ENV_VERBOSE]: '1' } : {}),
+    ...(perfOn ? { [ENV_PERF]: '1' } : {}),
     ...(echo ? { [ENV_ECHO]: '1' } : {}),
   }
 }
@@ -241,6 +258,40 @@ export function setVerboseRecords(on: boolean): void {
 
 export function verboseRecords(): boolean {
   return verbose
+}
+
+function notifyPerfListeners(on: boolean): void {
+  for (const listener of perfListeners) {
+    try {
+      listener(on)
+    } catch {
+      // A perf subscriber must never interrupt logging or lifecycle transitions.
+    }
+  }
+}
+
+/** Turns L1 local performance sampling on or off and notifies active process samplers. */
+export function setPerfSampling(on: boolean): void {
+  if (perfOn === on) return
+  perfOn = on
+  notifyPerfListeners(on)
+  if (!on) {
+    for (const [name, side] of sideFiles) {
+      if (name.startsWith(PERF_PREFIX)) void side.flush()
+    }
+  }
+}
+
+export function perfSampling(): boolean {
+  return perfOn
+}
+
+/** Subscribes to L1 local performance sampling transitions; returns an unsubscribe callback. */
+export function onPerfSamplingChanged(listener: (on: boolean) => void): () => void {
+  perfListeners.add(listener)
+  return () => {
+    perfListeners.delete(listener)
+  }
 }
 
 /**
@@ -429,6 +480,43 @@ export function sideLog(kind: 'agent' | 'verbose', name: string): SideLog {
       side.write(serialize(record))
     },
   }
+}
+
+/**
+ * Writes one redacted performance diagnostic JSONL record into `perf-<target>.log`. The file is
+ * opened lazily on first write so quiet runs create no extra files.
+ */
+export function writePerfRecord(
+  target: string,
+  cat: string,
+  fields: Record<string, unknown>,
+  options?: { at?: number; urgent?: boolean },
+): void {
+  if (!dir) return
+  const fileName = `${PERF_PREFIX}${safeName(target)}`
+  if (!admit(`${fileName}:${cat}`)) return
+  let side = sideFiles.get(fileName)
+  if (!side) {
+    side = new RotatingFile({
+      dir,
+      name: fileName,
+      maxBytes: LOG_LIMITS.perfBytes,
+      files: LOG_LIMITS.perfFiles,
+      onRotate: prune,
+    })
+    sideFiles.set(fileName, side)
+  }
+  const at = options?.at ?? Date.now()
+  const op = operations.getStore()
+  const record: Record<string, unknown> = {
+    time: new Date(at).toISOString(),
+    mono: Math.round(performance.now()),
+    process: target,
+    cat,
+    ...(op ? { op } : {}),
+    ...fields,
+  }
+  side.write(serialize(record), options?.urgent ?? false)
 }
 
 /** Closes the detailed records' files, which stop growing once detailed records are off. */

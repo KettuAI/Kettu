@@ -24,6 +24,7 @@ const WHERE: Record<ReportOrigin, string> = {
   silent: "the notice that Kettu's agent host runs and does not answer",
   crash: 'the notice that Kettu quit unexpectedly the last time it ran',
   recording: 'the end of a recording of steps to reproduce a problem',
+  perf: 'the end of a local performance recording',
 }
 
 const INSTRUCTIONS = [

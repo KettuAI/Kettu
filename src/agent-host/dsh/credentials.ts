@@ -2,6 +2,7 @@
 // signs in on, and the API key Kettu hands it to keep. Kettu keeps no copy; it writes only
 // `refs.DEEPSEEK_API_KEY` and leaves what else the file holds as it was.
 
+import { createHash } from 'node:crypto'
 import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -70,12 +71,41 @@ export async function readProvider(env: Env, cwd?: string): Promise<Provider | n
   return null
 }
 
-/** When the credential file last changed, as when a route's key is set in dsh; 0 without one. */
+/** When `.credentials.yaml` or `.env` last changed, as when a route's key is set in dsh; 0 without either. */
 export async function credentialsStamp(env: Env): Promise<number> {
-  return stat(path.join(dshHome(env), FILE)).then(
-    (stats) => stats.mtimeMs,
-    () => 0,
-  )
+  const home = dshHome(env)
+  const [yamlStamp, envStamp] = await Promise.all([
+    stat(path.join(home, FILE)).then(
+      (stats) => stats.mtimeMs,
+      () => 0,
+    ),
+    stat(path.join(home, '.env')).then(
+      (stats) => stats.mtimeMs,
+      () => 0,
+    ),
+  ])
+  return Math.max(yamlStamp, envStamp)
+}
+
+/** Non-sensitive SHA-256 digest of DeepSeek Harness local credentials (`.credentials.yaml`, `.env`, env key). */
+export async function hashDshCredentials(env: Env): Promise<string> {
+  const home = dshHome(env)
+  const [yamlText, envText] = await Promise.all([
+    readText(path.join(home, FILE)),
+    readText(path.join(home, '.env')),
+  ])
+  return createHash('sha256')
+    .update(yamlText ?? '')
+    .update('\0')
+    .update(envText ?? '')
+    .update('\0')
+    .update(env[API_KEY]?.trim() ?? '')
+    .digest('hex')
+}
+
+/** Watch targets for DeepSeek Harness credential and dotenv files. */
+export function dshAuthWatchTargets(homeDir: string): { dir: string; names: string[] }[] {
+  return [{ dir: homeDir, names: [FILE, '.env'] }]
 }
 
 /**

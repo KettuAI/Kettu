@@ -61,6 +61,7 @@ export function MarketNav({
   showPublishing,
   disabled,
   installedNeeds,
+  installedUpdates = 0,
   publishNeeds,
   onAdd,
   onPrefetchInstalled,
@@ -76,6 +77,8 @@ export function MarketNav({
   disabled: boolean
   /** Things in Installed that wait for the user. */
   installedNeeds: number
+  /** Routine updates available in Installed (quiet blue dot when no blocking items wait). */
+  installedUpdates?: number
   /** Drafts sent back, and feedback nobody answered. */
   publishNeeds: number
   onAdd: () => void
@@ -148,7 +151,7 @@ export function MarketNav({
       observer?.disconnect()
       row.removeEventListener('scroll', onScroll)
     }
-  }, [i18n.language, ready, showPublishing, installedNeeds, publishNeeds])
+  }, [i18n.language, ready, showPublishing, installedNeeds, installedUpdates, publishNeeds])
 
   // In a narrow window the places scroll; keep the current one in sight on both sides.
   useEffect(() => {
@@ -174,11 +177,17 @@ export function MarketNav({
 
   const place = (
     tab: MarketplaceTab,
-    more?: { icon?: IconSvgElement; badge?: number; onPrefetch?: () => void },
+    more?: { icon?: IconSvgElement; badge?: number; updates?: number; onPrefetch?: () => void },
   ): ReactNode => {
     const label = word(tab)
     const badge = more?.badge ?? 0
-    const fullLabel = badge > 0 ? `${label} · ${badge}` : label
+    const updates = badge === 0 ? (more?.updates ?? 0) : 0
+    const fullLabel =
+      badge > 0
+        ? `${label} · ${badge}`
+        : updates > 0
+          ? `${label} · ${t('market.installed.nUpdates', { count: updates, value: updates })}`
+          : label
     const button = (
       <button
         type="button"
@@ -194,7 +203,11 @@ export function MarketNav({
       >
         {more?.icon && <Icon icon={more.icon} size={14} />}
         <SteadyWord>{label}</SteadyWord>
-        {badge > 0 && <i className="mkt-badge">{badge > 99 ? '99+' : badge}</i>}
+        {badge > 0 ? (
+          <i className="mkt-badge">{badge > 99 ? '99+' : badge}</i>
+        ) : (
+          updates > 0 && <i className="mkt-dot" data-tone="new" aria-hidden="true" />
+        )}
       </button>
     )
     if (!more?.icon) {
@@ -235,6 +248,7 @@ export function MarketNav({
         {place('installed', {
           icon: PackageIcon,
           badge: installedNeeds,
+          updates: installedUpdates,
           onPrefetch: onPrefetchInstalled,
         })}
         {showPublishing &&

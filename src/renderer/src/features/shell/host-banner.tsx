@@ -2,19 +2,24 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Alert02Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { RecordingPill } from '@renderer/features/report/report-status'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage, reloadAppWindow } from '@renderer/lib/host'
 import { fadeExit } from '@renderer/lib/motion'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { openReport } from '@renderer/stores/report'
+import { openReport, useReportStore } from '@renderer/stores/report'
 import { RefreshCacheButton } from '@renderer/web/refresh-cache-action'
 import { Glyph } from './glyph'
 import { setHostNoticeRoom } from './host-notice'
 import { usePhoneWindow } from './narrow'
 import { useHostNotice } from './use-host-notice'
+
+const RecordingPill = lazyPart(() =>
+  import('@renderer/features/report/report-status').then((m) => ({ default: m.RecordingPill })),
+)
 
 /** What is free above and below the notice, in pixels: it centers one line in the title row. */
 const GAP = 9
@@ -28,6 +33,7 @@ export function HostBanner() {
   const { t } = useTranslation('shell')
   const phone = usePhoneWindow()
   const notice = useHostNotice()
+  const hasRecording = useReportStore((s) => Boolean(s.recording || s.perfRecording))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // A browser is never told of a host that hangs.
@@ -139,7 +145,11 @@ export function HostBanner() {
           </motion.div>
         )}
       </AnimatePresence>
-      <RecordingPill />
+      {hasRecording && (
+        <PartBoundary>
+          <RecordingPill />
+        </PartBoundary>
+      )}
     </div>
   )
 }

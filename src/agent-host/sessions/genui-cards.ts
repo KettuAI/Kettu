@@ -112,6 +112,9 @@ export class GenUiCards {
     if (!live) return null
     const entry = live.thread.byId[entryId]
     if (entry?.kind !== 'genui') return null
+    if (entry.status === 'submitted') {
+      return { entryId, status: 'submitted', state: entry.state }
+    }
     const nextMode = req.mode ?? (req.html && !req.spec ? 'html' : entry.mode)
     const nextTitle = req.title ?? entry.title
     const nextSpec = req.spec ?? entry.spec

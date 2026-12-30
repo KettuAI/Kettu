@@ -45,7 +45,7 @@ import { press } from '@renderer/features/theme-components/press'
 import { Themed } from '@renderer/features/theme-components/themed'
 import { PANEL } from './helpers'
 import { cn } from '@renderer/lib/utils'
-import { SideRead } from '@renderer/features/side-window/side-thread'
+import { SideRead } from '@renderer/features/side-window/side-lazy'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -599,7 +599,7 @@ export const NoticeEntry = memo(function NoticeEntry({
       ? turnFailedNoticeState(s.replicas[sessionId]?.state, entryId)
       : null,
   )
-  if (!entry || entry.dismissed) return null
+  if (!entry || entry.dismissed || entry.backgroundEnded) return null
   if (entry.cause === 'turn_failed' && turnFailedState === 'recovered') {
     return (
       <RecoveredTurnFailedNotice
@@ -649,7 +649,7 @@ export const NoticeEntry = memo(function NoticeEntry({
       />
     )
   }
-  if (entry.restarted || entry.backgroundEnded || entry.runsOn) {
+  if (entry.restarted || entry.runsOn) {
     return (
       <Marker variant="separator" className={cn('text-xs', animation)}>
         <MarkerContent>

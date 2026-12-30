@@ -193,4 +193,23 @@ describe('CLI validation error escaping and truncation', () => {
       expect(agentsParsed.message).toContain('...')
     }
   })
+
+  it('parses perf on/off and validates --minutes bounds', () => {
+    expect(parseCommand(['perf', 'on'])).toEqual({ kind: 'perf', on: true })
+    expect(parseCommand(['perf', 'on', '--minutes', '45'])).toEqual({
+      kind: 'perf',
+      on: true,
+      minutes: 45,
+    })
+    expect(parseCommand(['perf', 'on', '--minutes=120'])).toEqual({
+      kind: 'perf',
+      on: true,
+      minutes: 120,
+    })
+    expect(parseCommand(['perf', 'off'])).toEqual({ kind: 'perf', on: false })
+    expect(parseCommand(['perf'])).toMatchObject({ kind: 'usage' })
+    expect(parseCommand(['perf', 'on', '--minutes', '0'])).toMatchObject({ kind: 'usage' })
+    expect(parseCommand(['perf', 'on', '--minutes', '1441'])).toMatchObject({ kind: 'usage' })
+    expect(parseCommand(['perf', 'off', '--minutes', '10'])).toMatchObject({ kind: 'usage' })
+  })
 })

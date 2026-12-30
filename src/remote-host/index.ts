@@ -4,6 +4,7 @@
 // file of the host that uses Electron.
 
 import { startHostInspector } from '@shared/log/debug-inspector'
+import { startNodePerfMonitor } from '@shared/log/perf-node'
 import { startHostLog } from '@shared/log/process-log'
 import type { MessagePortMain } from 'electron'
 import type { MainToRemoteHost, RemoteHostToMain } from '@shared/host-control'
@@ -15,6 +16,7 @@ import { startRemoteHost } from './start'
 
 startHostLog('remote-host')
 startHostInspector()
+startNodePerfMonitor({ name: 'remote-host' })
 
 const parentPort = process.parentPort
 

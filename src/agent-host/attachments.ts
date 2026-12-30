@@ -185,6 +185,9 @@ const OTHER_TYPES: Record<string, string> = {
   '.wav': 'audio/wav',
   '.m4a': 'audio/mp4',
   '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg',
+  '.weba': 'audio/webm',
   '.aac': 'audio/aac',
   '.flac': 'audio/flac',
   '.mp4': 'video/mp4',
@@ -202,6 +205,7 @@ const INLINE_AUDIO_TYPES: ReadonlySet<string> = new Set([
   'audio/m4a',
   'audio/aac',
   'audio/ogg',
+  'audio/opus',
   'audio/flac',
   'audio/webm',
 ])
@@ -215,8 +219,11 @@ const EMBEDDED_MEDIA_TYPES: ReadonlySet<string> = new Set([
   'video/ogg',
 ])
 
-function isInlineAudioType(mimeType: string | null): boolean {
-  return mimeType !== null && INLINE_AUDIO_TYPES.has(mimeType.toLowerCase())
+function inlineAudioType(mimeType: string | null): string | null {
+  const type = mimeType?.split(';', 1)[0].trim().toLowerCase()
+  if (type === 'audio/x-m4a') return 'audio/mp4'
+  if (type === 'audio/x-wav') return 'audio/wav'
+  return type && INLINE_AUDIO_TYPES.has(type) ? type : null
 }
 
 function isEmbeddedMediaType(mimeType: string | null): boolean {
@@ -239,8 +246,9 @@ function mediaBlockFromBytes(
   ) {
     return null
   }
-  const normalized = mimeType.toLowerCase()
-  if (isInlineAudioType(normalized)) {
+  const audio = inlineAudioType(mimeType)
+  const normalized = audio ?? mimeType.toLowerCase()
+  if (audio) {
     if (prompt.audio) {
       return { type: 'audio', mimeType: normalized, data: data.toString('base64'), uri }
     }
@@ -1217,7 +1225,7 @@ export async function embedFile(
     size > 0 &&
     size <= MEDIA_EMBED_BYTES &&
     sentBytes(size) <= remainingPromptBytes &&
-    ((isInlineAudioType(mimeType) &&
+    ((inlineAudioType(mimeType) &&
       (prompt.audio || (prompt.embeddedMedia && prompt.embeddedContext))) ||
       (isEmbeddedMediaType(mimeType) && prompt.embeddedMedia === true && prompt.embeddedContext))
   if (canEmbedMedia) {

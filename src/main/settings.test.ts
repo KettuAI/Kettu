@@ -6463,12 +6463,12 @@ describe('agents.pi.permissionModes setting', () => {
 })
 
 describe('agents.antigravity.autoCompactThreshold setting', () => {
-  it('defaults to 85% for omitted/old files, validates thresholds and off only for Antigravity, persists, and syncs to hosts', async () => {
+  it('defaults to off for omitted/old files, validates thresholds and off only for Antigravity, persists explicit percents including 85%, and syncs to hosts', async () => {
     const store = await SettingsStore.load(dir)
     expect(store.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
-    expect(antigravityAutoCompactThreshold(store.get())).toBe(85)
+    expect(antigravityAutoCompactThreshold(store.get())).toBeNull()
 
-    // Old settings file without the field keeps the default 85% threshold.
+    // Old settings file without the field or with explicit false resolves to off (null).
     const legacyDir = await mkdtemp(join(tmpdir(), 'kettu-settings-compact-legacy-'))
     try {
       await writeFile(
@@ -6477,7 +6477,18 @@ describe('agents.antigravity.autoCompactThreshold setting', () => {
       )
       const legacy = await SettingsStore.load(legacyDir)
       expect(legacy.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
-      expect(antigravityAutoCompactThreshold(legacy.get())).toBe(85)
+      expect(antigravityAutoCompactThreshold(legacy.get())).toBeNull()
+
+      await writeFile(
+        join(legacyDir, 'settings.json'),
+        JSON.stringify({
+          version: 1,
+          agents: { antigravity: { enabled: true, autoCompactThreshold: false } },
+        }),
+      )
+      const legacyOff = await SettingsStore.load(legacyDir)
+      expect(legacyOff.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
+      expect(antigravityAutoCompactThreshold(legacyOff.get())).toBeNull()
     } finally {
       await rm(legacyDir, { recursive: true, force: true })
     }
@@ -6522,21 +6533,20 @@ describe('agents.antigravity.autoCompactThreshold setting', () => {
     expect(antigravityAutoCompactThreshold(hostSettings(store.get(), 'en'))).toBe(70)
     expect(hostSettingsPart(store.get()).agents.antigravity?.autoCompactThreshold).toBe(70)
 
-    // Turning off stores false and resolves to null.
-    store.update({ agents: { antigravity: { autoCompactThreshold: false } } })
-    await store.flush()
-    expect(store.get().agents.antigravity?.autoCompactThreshold).toBe(false)
-    expect(antigravityAutoCompactThreshold(store.get())).toBeNull()
-    expect((await SettingsStore.load(dir)).get().agents.antigravity?.autoCompactThreshold).toBe(
-      false,
-    )
-    expect(antigravityAutoCompactThreshold(hostSettings(store.get(), 'en'))).toBeNull()
-
-    // Resetting to 85% (default) or null omits the stored key cleanly.
+    // Explicit 85% must also be persisted (no longer stripped as an implicit default).
     store.update({ agents: { antigravity: { autoCompactThreshold: 85 } } })
     await store.flush()
-    expect(store.get().agents.antigravity).toBeUndefined()
+    expect(store.get().agents.antigravity?.autoCompactThreshold).toBe(85)
     expect(antigravityAutoCompactThreshold(store.get())).toBe(85)
+    expect((await SettingsStore.load(dir)).get().agents.antigravity?.autoCompactThreshold).toBe(85)
+
+    // Turning off with false (or null) omits the stored key cleanly and resolves to null.
+    store.update({ agents: { antigravity: { autoCompactThreshold: false } } })
+    await store.flush()
+    expect(store.get().agents.antigravity).toBeUndefined()
+    expect(antigravityAutoCompactThreshold(store.get())).toBeNull()
+    expect((await SettingsStore.load(dir)).get().agents.antigravity).toBeUndefined()
+    expect(antigravityAutoCompactThreshold(hostSettings(store.get(), 'en'))).toBeNull()
 
     // On-disk invalid harness key is ignored while valid Antigravity values load.
     await save({

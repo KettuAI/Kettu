@@ -119,6 +119,11 @@ import {
   WAIT_EXIT_META,
   type AgySessionCleaner,
 } from '../agy-clean'
+import {
+  AgyReplayCompactionState,
+  createAgyCompactionOutput,
+  pendingCompactionUsagePatches,
+} from '../agy-compact'
 import { readAgyMcpState } from '../../sessions/mcp-bridge-fallback'
 import { agySkillCommandNames, scanAgySkillsOnDisk } from '../agy-context'
 import {
@@ -633,6 +638,7 @@ export class AcpV2Connection implements AgentConnection {
     string,
     { stripper: AgySystemMessageStripper; messageId: string | null }
   >()
+  private readonly agyReplayCompaction = new AgyReplayCompactionState()
   private readonly agyRestart = new AgyRestartState()
   private readonly muted = new Set<string>()
   /** CodeBuddy sessions whose reported initial model has not yet been sent back explicitly. */
@@ -907,10 +913,8 @@ export class AcpV2Connection implements AgentConnection {
           this.collectors.has(sessionId) &&
           ctx.params.mode === 'form'
         ) {
-          const detail =
-            'Interactive question cards are unavailable in hidden sessions; ask in plain text instead.'
-          hooks.log('info', `agy hidden session ${sessionId} form elicitation rejected`)
-          throw RequestError.invalidParams(undefined, detail)
+          hooks.log('info', `agy hidden session ${sessionId} form elicitation declined`)
+          return { action: 'decline' as const }
         }
         if (this.omp && asked && typeof sessionId === 'string') {
           let ompResponse
@@ -1016,6 +1020,7 @@ export class AcpV2Connection implements AgentConnection {
       this.agyStreamRetry?.stop()
       this.rejectAllActivePrompts()
       this.agySystemStrippers.clear()
+      this.agyReplayCompaction.clear()
     })
   }
 
@@ -1332,6 +1337,14 @@ export class AcpV2Connection implements AgentConnection {
     mode: 'end' | 'abort' | 'replay',
   ): void {
     if (!this.agy) return
+    if (mode === 'replay' || mode === 'abort') {
+      this.agyReplayCompaction.finish(
+        sessionId,
+        mode === 'replay' && target
+          ? () => target.apply(createAgyCompactionOutput(target.context()))
+          : undefined,
+      )
+    }
     const state = this.agySystemStrippers.get(sessionId)
     if (!state) return
     const messageId = state.messageId
@@ -1350,8 +1363,16 @@ export class AcpV2Connection implements AgentConnection {
     run: SessionRunState,
   ): void {
     let effectiveUpdate: SessionUpdate = update
+    let emitCompactionAfter = false
     if (this.agy) {
       if (this.agyRestart.shouldSuppressV2(sessionId, update)) return
+      const replayAction = target.context().replaying
+        ? this.agyReplayCompaction.onV2Update(sessionId, update, target, () =>
+            this.flushAgySystemBoundary(sessionId, target),
+          )
+        : 'passthrough'
+      if (replayAction === 'handled') return
+      emitCompactionAfter = replayAction === 'emit_after'
       if (!this.isReplayInProgress(sessionId, run) && matchesAgyV2ServerRestartUpdate(update)) {
         this.agyRestart.markNeedsReattach(this.rootOf(sessionId))
       }
@@ -1436,7 +1457,20 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
     const out = this.mapUpdate(sessionId, effectiveUpdate, target, run)
+    if (
+      this.agy &&
+      target.context().replaying &&
+      SessionUpdate.isUsageUpdate(effectiveUpdate) &&
+      this.agyReplayCompaction.isPendingUsage(sessionId)
+    ) {
+      out.patches = pendingCompactionUsagePatches(out.patches)
+    }
     if (out.patches.length > 0 || out.effects.length > 0) target.apply(out)
+    if (emitCompactionAfter) {
+      this.agyReplayCompaction.markEmittedAfter(sessionId, () =>
+        target.apply(createAgyCompactionOutput(target.context())),
+      )
+    }
   }
 
   private rejectAllActivePrompts(): void {
@@ -1940,6 +1974,7 @@ export class AcpV2Connection implements AgentConnection {
     this.acpMetrics.forget(sessionId)
     this.agyStreamRetry?.forget(sessionId)
     this.agySystemStrippers.delete(sessionId)
+    this.agyReplayCompaction.reset(sessionId)
     this.sessionProcesses.delete(sessionId)
     this.agySkillCwds.delete(sessionId)
     this.agyMcpServers.delete(sessionId)
@@ -1994,6 +2029,7 @@ export class AcpV2Connection implements AgentConnection {
     this.agyRawCommands.clear()
     this.agyStreamRetry?.stop()
     this.agySystemStrippers.clear()
+    this.agyReplayCompaction.clear()
     this.agyRestart.clear()
     this.muted.clear()
     this.codebuddyUnsyncedModels.clear()
@@ -3361,6 +3397,7 @@ export class AcpV2Connection implements AgentConnection {
     this.acpMetrics.forget(sessionId)
     this.agyStreamRetry?.forget(sessionId)
     this.agySystemStrippers.delete(sessionId)
+    this.agyReplayCompaction.reset(sessionId)
     this.sessionProcesses.delete(sessionId)
     this.agySkillCwds.delete(sessionId)
     this.agyMcpServers.delete(sessionId)

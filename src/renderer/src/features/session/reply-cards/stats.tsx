@@ -26,12 +26,9 @@ export function Stats({ card }: { card: ReplyCard }) {
   const count = Math.min(4, card.rows.length + waiting)
   const cols = narrow && count === 4 ? 2 : Math.max(1, count)
   const compact = narrow && count === 3
-  const tileInner = Math.max(
-    60,
-    (width - (compact ? 8 : 10) * (cols - 1)) / cols - (compact ? 26 : 38),
-  )
-  const baseFig = compact ? 21 : 27
-  const baseUnit = compact ? 12 : 14
+  const tileInner = Math.max(60, (width - 8 * (cols - 1)) / cols - (compact ? 26 : 34))
+  const baseFig = compact ? 19 : 23
+  const baseUnit = compact ? 12 : 13
   const widest = Math.max(
     0,
     ...card.rows.map((row) => {
@@ -77,7 +74,7 @@ export function Stats({ card }: { card: ReplyCard }) {
       {Array.from({ length: waiting }, (_, i) => (
         <div key={`wait-${i}`} className="rc-stat">
           <Wait width="56px" />
-          <Wait width="92px" height={22} className="rc-stat-wait" />
+          <Wait width="92px" height={18} className="rc-stat-wait" />
           <Wait width="48px" />
         </div>
       ))}

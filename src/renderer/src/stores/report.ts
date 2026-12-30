@@ -35,9 +35,14 @@ export interface ReportDialog {
 interface ReportState {
   dialog: ReportDialog | null
   recording: ReportRecording | null
+  perfRecording: ReportRecording | null
 }
 
-export const useReportStore = create<ReportState>()(() => ({ dialog: null, recording: null }))
+export const useReportStore = create<ReportState>()(() => ({
+  dialog: null,
+  recording: null,
+  perfRecording: null,
+}))
 
 const dialogSlot = createReportDialogSlot<ReportDialog>({
   get: () => useReportStore.getState().dialog,
@@ -101,8 +106,20 @@ export function isReportSaveOnly(params: {
   return !params.localSignedIn
 }
 
-/** Follows the recording of steps to reproduce, which main keeps across reloads. */
+/** Follows both step and performance recordings, which main keeps across reloads. */
 export function watchRecording(): () => void {
   void window.kettu.report.recording().then((recording) => useReportStore.setState({ recording }))
-  return window.kettu.report.onRecording((recording) => useReportStore.setState({ recording }))
+  void window.kettu.diagnostics
+    .perfRecording()
+    .then((perfRecording) => useReportStore.setState({ perfRecording }))
+  const stopSteps = window.kettu.report.onRecording((recording) =>
+    useReportStore.setState({ recording }),
+  )
+  const stopPerf = window.kettu.diagnostics.onPerfRecording((perfRecording) =>
+    useReportStore.setState({ perfRecording }),
+  )
+  return () => {
+    stopSteps()
+    stopPerf()
+  }
 }

@@ -165,6 +165,17 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ks-reply-foot__model {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-reply-foot__duration {
+  flex: none;
+  white-space: nowrap;
+}
 .ks-reply-foot__sep {
   flex: none;
   white-space: pre;
@@ -371,9 +382,15 @@
 }
 .ks-reply-foot .ui-mac {
   flex: 1;
+  min-width: 0;
+}
+.ks-reply-foot .ui-mac__bar {
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 .ks-reply-foot .ui-mac__after {
   display: inline-flex;
+  flex: 0 1 auto;
   align-items: center;
   max-width: 100%;
   min-width: 0;

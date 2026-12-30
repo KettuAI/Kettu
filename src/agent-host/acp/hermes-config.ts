@@ -162,6 +162,23 @@ export function resolveHermesConfigPaths(options: HermesConfigLocateOptions = {}
   return candidates
 }
 
+/** Directories and filenames watched for external Hermes `config.yaml` / `config.yml` edits. */
+export function hermesConfigWatchTargets(
+  options: HermesConfigLocateOptions = {},
+): { dir: string; names: string[] }[] {
+  const platform: Platform = options.platform ?? (process.platform as Platform)
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  const grouped = new Map<string, string[]>()
+  for (const file of resolveHermesConfigPaths(options)) {
+    const dir = pathApi.dirname(file)
+    const name = pathApi.basename(file)
+    const names = grouped.get(dir) ?? []
+    if (!names.includes(name)) names.push(name)
+    grouped.set(dir, names)
+  }
+  return [...grouped.entries()].map(([dir, names]) => ({ dir, names }))
+}
+
 function addModelEntry(
   byId: Map<string, HermesConfigModel>,
   entry: {

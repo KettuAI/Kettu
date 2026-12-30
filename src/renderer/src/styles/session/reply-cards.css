@@ -68,7 +68,7 @@
 .rc {
   --rc-px: calc(1px * var(--type-scale-small) * var(--ui-scale));
   --rc-r: calc(var(--radius) / 6);
-  --rc-pad: calc(20 * var(--rc-px));
+  --rc-pad: calc(16 * var(--rc-px));
   --rc-ease: var(--ease);
   position: relative;
   container-type: inline-size;
@@ -80,17 +80,17 @@
   text-align: start;
 }
 .rc[data-framed] {
-  padding: calc(17 * var(--rc-px)) var(--rc-pad) calc(19 * var(--rc-px));
+  padding: calc(12 * var(--rc-px)) var(--rc-pad) calc(13 * var(--rc-px));
   border: var(--hairline) solid var(--border-default);
-  border-radius: calc(16 * var(--rc-r));
+  border-radius: calc(12 * var(--rc-r));
   background: var(--bg-surface);
 }
 .rc[data-framed][data-narrow] {
-  --rc-pad: calc(16 * var(--rc-px));
-  padding-block: calc(15 * var(--rc-px)) calc(16 * var(--rc-px));
+  --rc-pad: calc(13 * var(--rc-px));
+  padding-block: calc(11 * var(--rc-px)) calc(12 * var(--rc-px));
 }
 .rc[data-waits] {
-  padding-bottom: calc(16 * var(--rc-px));
+  padding-bottom: calc(13 * var(--rc-px));
 }
 .rc :is(p, ol, ul, dl, dd, h4, figure, table) {
   margin: 0;
@@ -125,18 +125,18 @@
   align-items: baseline;
   gap: calc(12 * var(--rc-px));
   min-height: calc(20 * var(--rc-px));
-  margin-bottom: calc(14 * var(--rc-px));
+  margin-bottom: calc(8 * var(--rc-px));
 }
 .rc-head[data-bare] {
   position: absolute;
   z-index: 3;
-  top: calc(14 * var(--rc-px));
+  top: calc(10 * var(--rc-px));
   right: var(--rc-pad);
   min-height: 0;
   margin: 0;
 }
 .rc[data-card='stats'] > .rc-head {
-  margin-bottom: calc(10 * var(--rc-px));
+  margin-bottom: calc(8 * var(--rc-px));
 }
 .rc[data-card='stats'] > .rc-head[data-bare] {
   top: calc(8 * var(--rc-px));
@@ -145,7 +145,7 @@
 .rc-head > h4 {
   flex: 1;
   min-width: 0;
-  font-size: calc(14 * var(--rc-px));
+  font-size: calc(13.5 * var(--rc-px));
   line-height: calc(20 * var(--rc-px));
   text-wrap: pretty;
 }
@@ -208,7 +208,7 @@
   line-height: calc(18 * var(--rc-px));
 }
 .rc > .rc-note {
-  margin-top: calc(14 * var(--rc-px));
+  margin-top: calc(9 * var(--rc-px));
 }
 .rc-text {
   color: var(--text-primary);
@@ -329,7 +329,7 @@
   display: flex;
   align-items: center;
   gap: calc(4 * var(--rc-px));
-  margin-top: calc(12 * var(--rc-px));
+  margin-top: calc(7 * var(--rc-px));
   color: var(--text-secondary);
   font-size: calc(12.5 * var(--rc-px));
   line-height: calc(18 * var(--rc-px));
@@ -397,8 +397,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: calc(4 * var(--rc-px)) calc(18 * var(--rc-px));
-  margin: calc(-4 * var(--rc-px)) 0 calc(14 * var(--rc-px));
+  gap: calc(4 * var(--rc-px)) calc(14 * var(--rc-px));
+  margin: calc(-3 * var(--rc-px)) 0 calc(8 * var(--rc-px));
   color: var(--text-secondary);
   font-size: calc(12 * var(--rc-px));
   line-height: calc(18 * var(--rc-px));
@@ -406,7 +406,7 @@
 .rc-legend > span {
   display: inline-flex;
   align-items: center;
-  gap: calc(7 * var(--rc-px));
+  gap: calc(6 * var(--rc-px));
 }
 .rc-legend i {
   width: calc(8 * var(--rc-px));
@@ -421,6 +421,16 @@
   margin-inline-start: auto;
   color: var(--text-tertiary);
 }
+/* A name and what is said of it share a line while both fit on it. */
+.rc-steps > li > div,
+.rc-timeline > li > div:not(.rc-wait-row),
+.rc-link > .rc-lines,
+.rc-file > .rc-lines {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: baseline;
+  column-gap: calc(10 * var(--rc-px));
+}
 /* Rows that share the gliding hover reach a little past the text, so its fill has room. */
 .rc-row,
 .rc-table-box {
@@ -433,7 +443,7 @@
 .rc-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: calc(10 * var(--rc-px));
+  gap: calc(8 * var(--rc-px));
 }
 .rc-stats[data-count='1'] {
   grid-template-columns: minmax(0, 1fr);
@@ -449,14 +459,14 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: calc(14 * var(--rc-px)) calc(16 * var(--rc-px)) calc(15 * var(--rc-px));
+  padding: calc(10 * var(--rc-px)) calc(14 * var(--rc-px)) calc(11 * var(--rc-px));
   overflow: hidden;
   border: var(--hairline) solid var(--border-default);
-  border-radius: calc(14 * var(--rc-r));
+  border-radius: calc(12 * var(--rc-r));
   background: var(--bg-surface);
 }
 .rc-stats[data-tall] > .rc-stat {
-  padding-bottom: calc(56 * var(--rc-px));
+  padding-bottom: calc(42 * var(--rc-px));
 }
 .rc-stat-wait {
   margin-block: calc(11 * var(--rc-px)) calc(8 * var(--rc-px));
@@ -476,17 +486,17 @@
   display: flex;
   align-items: baseline;
   gap: calc(3 * var(--rc-px));
-  margin-block: calc(5 * var(--rc-px)) 1px;
+  margin-block: calc(2 * var(--rc-px)) 0;
   font-variant-numeric: normal;
   white-space: nowrap;
 }
 .rc-stat-value b {
-  font-size: var(--rc-value, calc(27 * var(--rc-px)));
+  font-size: var(--rc-value, calc(23 * var(--rc-px)));
   line-height: 1.26;
 }
 .rc-stat-value small {
   color: var(--text-secondary);
-  font-size: var(--rc-name, calc(14 * var(--rc-px)));
+  font-size: var(--rc-name, calc(13 * var(--rc-px)));
   font-weight: var(--weight-medium);
 }
 .rc-stats[data-wrap] .rc-stat-value {
@@ -513,7 +523,7 @@
   bottom: 0;
   left: 0;
   width: 100%;
-  height: calc(42 * var(--rc-px));
+  height: calc(32 * var(--rc-px));
   fill: var(--rc-context);
   stroke: var(--rc-context);
 }
@@ -531,7 +541,7 @@
   padding-inline: calc(12 * var(--rc-px)) calc(8 * var(--rc-px));
 }
 .rc[data-narrow] .rc-stats[data-count='3'] b {
-  font-size: var(--rc-value, calc(21 * var(--rc-px)));
+  font-size: var(--rc-value, calc(19 * var(--rc-px)));
   line-height: 1.33;
 }
 .rc[data-narrow] .rc-stats[data-count='3'] small {
@@ -547,13 +557,13 @@
 .rc-bars-in {
   display: flex;
   flex-direction: column;
-  gap: calc(4 * var(--rc-px));
+  gap: calc(3 * var(--rc-px));
 }
 .rc-bar-in {
   display: grid;
   grid-template-columns: minmax(0, 1fr) calc(var(--rc-now) + calc(16 * var(--rc-px)));
   align-items: center;
-  height: calc(32 * var(--rc-px));
+  height: calc(27 * var(--rc-px));
 }
 .rc-bar-in > .rc-bar-track {
   position: relative;
@@ -567,7 +577,7 @@
   inset-block: 0;
   inset-inline-start: 0;
   min-width: calc(4 * var(--rc-px));
-  border-radius: calc(8 * var(--rc-r));
+  border-radius: calc(6 * var(--rc-r));
   background: color-mix(in srgb, var(--rc-1) 15%, var(--bg-surface));
   transition: background-color var(--duration-xs) ease;
 }
@@ -602,7 +612,7 @@
   display: grid;
   grid-template-columns: var(--rc-name) minmax(0, 1fr);
   align-items: center;
-  padding-block: calc(7 * var(--rc-px));
+  padding-block: calc(5 * var(--rc-px));
 }
 .rc-bar-stack {
   display: flex;
@@ -642,26 +652,26 @@
     var(--rc-name) minmax(0, 1fr) var(--rc-was) calc(var(--rc-now) + calc(18 * var(--rc-px)))
     minmax(calc(52 * var(--rc-px)), auto);
   align-items: center;
-  height: calc(36 * var(--rc-px));
+  height: calc(28 * var(--rc-px));
 }
 .rc-bar-change > .rc-bar-track {
   position: relative;
-  height: calc(18 * var(--rc-px));
+  height: calc(14 * var(--rc-px));
   margin-inline-end: calc(22 * var(--rc-px));
 }
 .rc-bar-change i {
   position: absolute;
-  inset-block-start: calc(5 * var(--rc-px));
+  inset-block-start: calc(4 * var(--rc-px));
   inset-inline-start: 0;
   min-width: calc(3 * var(--rc-px));
-  height: calc(8 * var(--rc-px));
+  height: calc(6 * var(--rc-px));
   border-radius: calc(4 * var(--rc-r));
   background: var(--rc-1);
 }
 .rc-bar-change i[data-was] {
   inset-block-start: 0;
-  height: calc(18 * var(--rc-px));
-  border-radius: calc(5 * var(--rc-r));
+  height: calc(14 * var(--rc-px));
+  border-radius: calc(4 * var(--rc-r));
   background: var(--rc-ghost-strong);
 }
 .rc-bar-change > :is(b, em),
@@ -707,8 +717,8 @@
 .rc-share-bar {
   display: flex;
   gap: 2px;
-  height: calc(34 * var(--rc-px));
-  margin-bottom: calc(12 * var(--rc-px));
+  height: calc(26 * var(--rc-px));
+  margin-bottom: calc(8 * var(--rc-px));
 }
 .rc-share-bar i {
   display: flex;
@@ -740,7 +750,7 @@
 .rc-share-parts {
   display: grid;
   column-gap: calc(44 * var(--rc-px));
-  margin-bottom: calc(-6 * var(--rc-px));
+  margin-bottom: calc(-3 * var(--rc-px));
 }
 .rc-share-parts[data-two] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -750,7 +760,7 @@
   grid-template-columns: calc(8 * var(--rc-px)) minmax(0, 1fr) auto calc(40 * var(--rc-px));
   align-items: center;
   gap: calc(9 * var(--rc-px));
-  height: calc(32 * var(--rc-px));
+  height: calc(26 * var(--rc-px));
   transition: opacity var(--duration-xs) ease;
 }
 .rc-share-parts > div > span {
@@ -906,7 +916,7 @@
   scrollbar-width: none;
 }
 .rc[data-framed] > .rc-table-box:last-child {
-  margin-bottom: calc(-10 * var(--rc-px));
+  margin-bottom: calc(-7 * var(--rc-px));
 }
 /* The rows' lines end with the text; the fill of a hover reaches past it. */
 .rc-table-glide {
@@ -919,7 +929,7 @@
   border-collapse: collapse;
 }
 .rc-table th {
-  padding: 0 calc(20 * var(--rc-px)) calc(8 * var(--rc-px)) 0;
+  padding: 0 calc(20 * var(--rc-px)) calc(5 * var(--rc-px)) 0;
   border-bottom: var(--hairline) solid var(--border-default);
   color: var(--text-tertiary);
   font-size: calc(12 * var(--rc-px));
@@ -947,10 +957,10 @@
 }
 .rc-table td {
   box-sizing: border-box;
-  height: calc(40 * var(--rc-px));
-  padding: calc(9 * var(--rc-px)) calc(20 * var(--rc-px)) calc(9 * var(--rc-px)) 0;
+  height: calc(32 * var(--rc-px));
+  padding: calc(6 * var(--rc-px)) calc(20 * var(--rc-px)) calc(6 * var(--rc-px)) 0;
   border-bottom: var(--hairline) solid var(--border-subtle);
-  line-height: calc(21 * var(--rc-px));
+  line-height: calc(20 * var(--rc-px));
   vertical-align: top;
 }
 .rc-table tbody > tr:last-child > td {
@@ -1010,24 +1020,14 @@
 /* Checks. */
 .rc-cells {
   display: flex;
-  gap: calc(3 * var(--rc-px));
-  height: calc(22 * var(--rc-px));
-  margin-block: 1px calc(12 * var(--rc-px));
+  gap: 2px;
+  height: calc(4 * var(--rc-px));
+  margin-block: calc(2 * var(--rc-px)) calc(7 * var(--rc-px));
 }
 .rc-cells > i {
   flex: 1 1 0;
-  max-width: calc(18 * var(--rc-px));
-  border-radius: calc(3 * var(--rc-r));
-}
-.rc-cells[data-bar] {
-  height: calc(10 * var(--rc-px));
-}
-.rc-cells[data-bar] > i {
   min-width: calc(6 * var(--rc-px));
-  max-width: none;
-}
-.rc[data-narrow] .rc-cells {
-  gap: 2px;
+  border-radius: calc(2 * var(--rc-r));
 }
 .rc-cells > i[data-state='ok'],
 .rc-sum > [data-state='ok'] > i {
@@ -1046,57 +1046,75 @@
   background: var(--rc-ghost-strong);
 }
 .rc-sum {
+  gap: calc(4 * var(--rc-px)) calc(11 * var(--rc-px));
   margin-top: 0;
+}
+.rc-head-aside > .rc-sum {
+  flex-wrap: nowrap;
+  margin: 0;
 }
 .rc-sum > [data-state='bad'] > b {
   color: var(--danger);
 }
+/* The names share a column, so what is said of each starts on one line down the card. */
 .rc-checks {
-  margin-bottom: calc(-10 * var(--rc-px));
+  display: grid;
+  grid-template-columns: auto fit-content(42%) minmax(0, 1fr) auto;
+  margin-block: calc(-3 * var(--rc-px)) calc(-4 * var(--rc-px));
 }
-.rc-checks + .rc-more {
-  width: 100%;
-  margin-top: calc(10 * var(--rc-px));
-  padding-top: calc(13 * var(--rc-px));
-  border-top: var(--hairline) solid var(--border-subtle);
+.rc-checks > .rc-wait-row {
+  grid-column: 1 / -1;
 }
 .rc-check {
   display: grid;
-  grid-template-columns: calc(16 * var(--rc-px)) minmax(0, 1fr);
-  gap: calc(11 * var(--rc-px));
-  padding-block: calc(11 * var(--rc-px));
-}
-.rc-check:has(> .rc-aside) {
-  grid-template-columns: calc(16 * var(--rc-px)) minmax(0, 1fr) minmax(0, auto);
-}
-.rc-check > div {
-  min-width: 0;
-}
-/* The rule between two rows stands at the text's edges, and the fill lies over it. */
-.rc-check::before {
-  position: absolute;
-  z-index: -2;
-  height: var(--hairline);
-  margin-top: calc(-11 * var(--rc-px));
-  background: var(--border-subtle);
-  content: '';
-  inset-inline: 0;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+  padding-block: calc(4 * var(--rc-px));
 }
 .rc-check > :is(.rc-state-icon, .rc-spin) {
   align-self: start;
-  margin-top: calc(2 * var(--rc-px));
+  margin-block-start: calc(2.5 * var(--rc-px));
+  margin-inline-end: calc(9 * var(--rc-px));
+}
+.rc-check > .rc-name {
+  min-width: 0;
+  padding-inline-end: calc(14 * var(--rc-px));
+}
+.rc-check > .rc-name[data-alone] {
+  grid-column: 2 / 4;
 }
 .rc-check[data-state='ok'] .rc-name {
   font-weight: var(--weight-normal);
 }
-.rc-check p {
-  margin-top: 1px;
-  color: var(--text-secondary);
+.rc-check > .rc-detail {
+  min-width: 0;
+}
+.rc-check > .rc-aside {
+  grid-column: 4;
+  margin-inline-start: calc(12 * var(--rc-px));
+}
+.rc-check > .rc-output {
+  grid-column: 2 / -1;
+}
+.rc[data-narrow] .rc-checks {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.rc[data-narrow] .rc-check > .rc-name {
+  grid-column: 2;
+  padding-inline-end: 0;
+}
+.rc[data-narrow] .rc-check > .rc-detail {
+  grid-row: 2;
+  grid-column: 2 / -1;
+}
+.rc[data-narrow] .rc-check > .rc-aside {
+  grid-column: 3;
 }
 .rc-output {
-  margin-block: calc(9 * var(--rc-px)) calc(2 * var(--rc-px));
-  padding: calc(9 * var(--rc-px)) calc(13 * var(--rc-px));
-  border-radius: calc(10 * var(--rc-r));
+  margin-block: calc(5 * var(--rc-px)) calc(3 * var(--rc-px));
+  padding: calc(6 * var(--rc-px)) calc(10 * var(--rc-px));
+  border-radius: calc(8 * var(--rc-r));
   background: var(--bg-subtle);
 }
 .rc-output > p {
@@ -1104,6 +1122,7 @@
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: calc(12 * var(--rc-px));
+  line-height: calc(18 * var(--rc-px));
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -1114,9 +1133,9 @@
 /* Steps. */
 .rc-progress {
   display: flex;
-  gap: calc(4 * var(--rc-px));
-  height: calc(5 * var(--rc-px));
-  margin-block: 1px calc(18 * var(--rc-px));
+  gap: calc(3 * var(--rc-px));
+  height: calc(4 * var(--rc-px));
+  margin-block: calc(2 * var(--rc-px)) calc(10 * var(--rc-px));
 }
 .rc-progress > i {
   position: relative;
@@ -1163,8 +1182,8 @@
   position: relative;
   display: grid;
   grid-template-columns: calc(17 * var(--rc-px)) minmax(0, 1fr);
-  column-gap: calc(13 * var(--rc-px));
-  padding-bottom: calc(16 * var(--rc-px));
+  column-gap: calc(10 * var(--rc-px));
+  padding-bottom: calc(8 * var(--rc-px));
 }
 .rc-steps[data-timed] > li {
   grid-template-columns: var(--rc-name, calc(40 * var(--rc-px))) calc(17 * var(--rc-px)) minmax(
@@ -1197,19 +1216,20 @@
 }
 .rc-steps > li:not(:last-child)::after {
   position: absolute;
-  top: calc(23 * var(--rc-px));
-  bottom: calc(3 * var(--rc-px));
+  top: calc(20 * var(--rc-px));
+  bottom: 0;
   width: 1px;
   background: var(--border-default);
   content: '';
   inset-inline-start: calc(8 * var(--rc-px));
 }
 .rc-steps[data-timed] > li:not(:last-child)::after {
-  inset-inline-start: calc(var(--rc-name, calc(40 * var(--rc-px))) + calc(21 * var(--rc-px)));
+  inset-inline-start: calc(var(--rc-name, calc(40 * var(--rc-px))) + calc(18 * var(--rc-px)));
 }
 .rc-steps p {
-  margin-top: 1px;
   color: var(--text-secondary);
+  font-size: calc(12.5 * var(--rc-px));
+  line-height: calc(18 * var(--rc-px));
 }
 .rc-steps > li[data-state='run'] .rc-name {
   font-weight: var(--weight-semibold);
@@ -1222,22 +1242,19 @@
 /* Points. */
 .rc-points {
   display: grid;
-  margin-block: calc(-6 * var(--rc-px));
+  margin-block: calc(-4 * var(--rc-px));
 }
 .rc-points > li {
   display: grid;
-  grid-template-columns: calc(22 * var(--rc-px)) minmax(0, 1fr);
-  gap: calc(12 * var(--rc-px));
-  padding-block: calc(10 * var(--rc-px));
+  grid-template-columns: calc(18 * var(--rc-px)) minmax(0, 1fr);
+  gap: calc(10 * var(--rc-px));
+  padding-block: calc(5 * var(--rc-px));
 }
 .rc-points[data-figures] > li {
-  grid-template-columns: calc(22 * var(--rc-px)) minmax(0, 1fr) minmax(0, auto);
+  grid-template-columns: calc(18 * var(--rc-px)) minmax(0, 1fr) minmax(0, auto);
 }
 .rc-points > li > div {
   min-width: 0;
-}
-.rc-points > li:where(:not(:first-child)) {
-  border-top: var(--hairline) solid var(--border-subtle);
 }
 .rc-points > li[data-wait] {
   display: block;
@@ -1245,28 +1262,26 @@
 .rc-point-number {
   display: grid;
   place-items: center;
-  width: calc(22 * var(--rc-px));
-  height: calc(22 * var(--rc-px));
+  width: calc(18 * var(--rc-px));
+  height: calc(18 * var(--rc-px));
   border-radius: 50%;
   background: var(--rc-ghost);
-  font-size: calc(12 * var(--rc-px));
+  font-size: calc(11 * var(--rc-px));
   font-weight: var(--weight-semibold);
+  margin-top: 1px;
 }
 .rc-points > li[data-focus] > .rc-point-number {
   background: var(--control-on);
   color: var(--on-fill);
 }
-.rc-points .rc-name,
-.rc-point-figure {
-  line-height: calc(22 * var(--rc-px));
-}
 .rc-points p {
-  margin-top: 1px;
   color: var(--text-secondary);
+  font-size: calc(12.5 * var(--rc-px));
+  line-height: calc(18 * var(--rc-px));
   text-wrap: pretty;
 }
 .rc-points p + .rc-point-extra {
-  margin-top: calc(4 * var(--rc-px));
+  margin-top: calc(2 * var(--rc-px));
 }
 .rc-point-figure {
   max-width: min(calc(180 * var(--rc-px)), 36cqi);
@@ -1276,10 +1291,7 @@
 }
 .rc-points[data-two] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: calc(40 * var(--rc-px));
-}
-.rc-points[data-two] > li:nth-child(2) {
-  border-top: 0;
+  column-gap: calc(28 * var(--rc-px));
 }
 .rc-points[data-two] > li:last-child:nth-child(odd) {
   grid-column: 1 / -1;
@@ -1288,8 +1300,8 @@
 /* Facts. */
 .rc-facts {
   display: grid;
-  column-gap: calc(40 * var(--rc-px));
-  margin-block: calc(-8 * var(--rc-px));
+  column-gap: calc(28 * var(--rc-px));
+  margin-block: calc(-3 * var(--rc-px));
 }
 .rc-facts[data-two] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1298,17 +1310,13 @@
   display: grid;
   grid-template-columns: var(--rc-name) minmax(0, 1fr);
   min-width: 0;
-  padding-block: calc(8 * var(--rc-px));
-  border-bottom: var(--hairline) solid var(--border-subtle);
+  padding-block: calc(3 * var(--rc-px));
 }
 .rc-facts > div[data-wait] {
   display: block;
 }
 .rc-facts > div[data-whole] {
   grid-column: 1 / -1;
-}
-.rc-facts > div[data-last] {
-  border-bottom-color: transparent;
 }
 .rc-facts dt {
   padding-inline-end: calc(16 * var(--rc-px));
@@ -1336,7 +1344,7 @@
 .rc-usage {
   display: flex;
   flex-direction: column;
-  gap: calc(16 * var(--rc-px));
+  gap: calc(10 * var(--rc-px));
   margin-top: calc(-2 * var(--rc-px));
 }
 .rc-meter {
@@ -1371,8 +1379,8 @@
 }
 .rc-meter-track {
   grid-column: 1 / -1;
-  height: calc(8 * var(--rc-px));
-  margin-top: calc(6 * var(--rc-px));
+  height: calc(6 * var(--rc-px));
+  margin-top: calc(4 * var(--rc-px));
   overflow: hidden;
   border-radius: calc(5 * var(--rc-r));
   background: var(--rc-ghost);
@@ -1391,5 +1399,5 @@
 }
 .rc-meter > .rc-detail {
   grid-column: 1 / -1;
-  margin-top: calc(5 * var(--rc-px));
+  margin-top: calc(3 * var(--rc-px));
 }
