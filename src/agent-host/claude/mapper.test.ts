@@ -881,9 +881,8 @@ describe('hook lifecycle events (#7029)', () => {
 
   it('shows exit code 2 unless the thread already does (#13980)', () => {
     const failed = { type: 'system', subtype: 'hook_response', outcome: 'error', exit_code: 2 }
-    const rows = (...names: string[]) =>
-      names.flatMap((hook_name) => run([{ ...failed, hook_name, stderr: 'No' }]).entries)
-    expect(rows('PreToolUse:Bash', 'UserPromptSubmit')).toEqual([])
+    const rows = (...on: string[]) => run(on.map((hook_name) => ({ ...failed, hook_name }))).entries
+    expect(rows('PreToolUse:LS', 'PreToolUse:mcp__kettu__remember', 'UserPromptSubmit')).toEqual([])
     expect(rows('PreToolUse:TaskCreate', 'PreToolUse:mcp__kettu__set_plan')).toHaveLength(2)
     expect(rows('Stop', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest')).toHaveLength(4)
   })

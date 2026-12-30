@@ -1733,7 +1733,8 @@ export class ClaudeMapper {
     const { hookEvent, command } = hook
     const tool = hookEvent === 'PreToolUse' ? hook.hookMatcher : ''
     const rowless = tool === null || PLAN_TOOLS.has(tool) || isClaudeRowlessCall(tool)
-    if (exitCode === 2 && !rowless && EXIT_2_SHOWN.has(hookEvent ?? '')) return []
+    const shown = !rowless || isClaudeRowWhenFailed(tool ?? '')
+    if (exitCode === 2 && shown && EXIT_2_SHOWN.has(hookEvent ?? '')) return []
     const source = hookString(message.source) ?? tracked?.source ?? null
     const stderr = hookString(message.stderr) ?? (tracked?.stderr.trim() ? tracked.stderr : null)
     const stdout = hookString(message.stdout) ?? (tracked?.stdout.trim() ? tracked.stdout : null)
