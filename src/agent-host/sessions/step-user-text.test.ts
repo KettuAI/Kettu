@@ -49,6 +49,7 @@ describe('step-user-text helpers', () => {
     expect(isPreemptedCancelledStep('cancelled', false, false, 1, 0)).toBe(false)
     expect(isPreemptedCancelledStep('cancelled', true, false, 0, 0)).toBe(false)
     expect(isPreemptedCancelledStep('end_turn', true, false, 1, 0)).toBe(false)
+    expect(isPreemptedCancelledStep('end_turn', true, false, 1, 0, true)).toBe(true)
   })
 
   it('propagates cancelledByUser and userText into turnEnded payload', () => {

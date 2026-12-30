@@ -26,14 +26,18 @@ export function latestOwnUserText(entries: readonly ThreadEntry[]): string | nul
   return null
 }
 
-/** Whether a cancelled step turn was immediately preempted by a queued send-now / inter-session prompt. */
+/** Whether a step turn was immediately preempted by a queued send-now / inter-session / step-stop prompt. */
 export function isPreemptedCancelledStep(
   stopReason: string,
   chosen: boolean,
   chosenInterSession: boolean,
   queueLen: number,
   interLen: number,
+  preemptedByStepStop = false,
 ): boolean {
+  if (preemptedByStepStop && (stopReason === 'cancelled' || stopReason === 'end_turn')) {
+    return true
+  }
   return (
     stopReason === 'cancelled' && ((chosen && queueLen > 0) || (chosenInterSession && interLen > 0))
   )
@@ -61,8 +65,16 @@ export function stepTurnEndFlags(
   queueLen: number,
   interLen: number,
   userCancelled?: boolean,
+  preemptedByStepStop = false,
 ): { skip: boolean; cancelled: boolean; cancelledByUser: boolean } {
-  const skip = isPreemptedCancelledStep(stopReason, chosen, chosenInterSession, queueLen, interLen)
+  const skip = isPreemptedCancelledStep(
+    stopReason,
+    chosen,
+    chosenInterSession,
+    queueLen,
+    interLen,
+    preemptedByStepStop,
+  )
   const cancelled = stopReason === 'cancelled' && !chosen && !chosenInterSession
   return { skip, cancelled, cancelledByUser: cancelled && Boolean(userCancelled) }
 }
