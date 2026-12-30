@@ -3,7 +3,9 @@
 // renamed or removed; the files that came after it are read whole.
 
 import { promises as fs, type BigIntStats } from 'node:fs'
+import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { LOG_LIMITS } from '@shared/log/process-log'
 
 const READ_BYTES = 64 * 1024
 /** Default byte cap per `read()` / `readBatch()` call so large backlogs emit incrementally. */
@@ -78,10 +80,10 @@ export class LogTail {
     const found: OpenFile[] = []
     // Rotation shifts files to higher indexes, so scanning upward meets every file without
     // missing one that rotates while scanning.
-    for (let index = 0; ; index++) {
+    for (const index of await this.candidates(rotations)) {
       const file = await this.open(index)
       if (!file) {
-        if (index > rotations + 1) break
+        if (typeof index === 'number' && index > rotations + 1) break
         continue
       }
       if (found.some(({ stat }) => same(stat, file.stat))) {
@@ -192,8 +194,38 @@ export class LogTail {
     if (tail !== '') onLine(tail)
   }
 
-  private async open(index: number): Promise<OpenFile | null> {
-    const handle = await fs.open(this.fileAt(index), 'r').catch(() => null)
+  private async candidates(rotations: number): Promise<(number | string)[]> {
+    const slots = LOG_LIMITS.files
+    const files: (number | string)[] = Array.from({ length: slots }, (_, i) => i)
+    // readAll checks for a gap one slot beyond the possible successor.
+    if (rotations < slots) return [...files, slots, slots + 1]
+
+    // Only the rotation number changes between these two paths. Other digits belong to the name.
+    const { dir, base } = path.parse(this.fileAt(1))
+    const second = path.basename(this.fileAt(2))
+    const offset = base.split('').findIndex((char, i) => char !== second[i])
+    if (offset < 0) return files
+    const prefix = base.slice(0, offset)
+    const suffix = base.slice(offset + 1)
+
+    // Refresh before opening any handles, retrying a transient listing failure once.
+    const list = () => fs.readdir(dir || '.')
+    const indexes = new Set<bigint>()
+    for (const file of await list().catch(list)) {
+      if (!file.startsWith(prefix) || !file.endsWith(suffix)) continue
+      const digits = file.slice(offset, file.length - suffix.length)
+      if (!/^[1-9]\d*$/.test(digits)) continue
+      const index = BigInt(digits)
+      if (index >= slots) indexes.add(index)
+      if (index >= slots - 1) indexes.add(index + 1n)
+    }
+    const sorted = [...indexes].sort((a, b) => Number(a - b))
+    return files.concat(sorted.map((index) => path.join(dir, `${prefix}${index}${suffix}`)))
+  }
+
+  private async open(index: number | string): Promise<OpenFile | null> {
+    const file = typeof index === 'number' ? this.fileAt(index) : index
+    const handle = await fs.open(file, 'r').catch(() => null)
     const stat = await handle?.stat({ bigint: true }).catch(() => null)
     if (handle && stat) return { handle, stat }
     await handle?.close().catch(() => undefined)
@@ -206,9 +238,13 @@ export class LogTail {
    */
   private async newer(rotations: number): Promise<OpenFile[]> {
     const own = (await this.handle?.stat({ bigint: true }).catch(() => null)) ?? null
-    const found: (OpenFile & { index: number })[] = []
-    // One more than was listed, as another rotation may have happened since.
-    for (let index = 0; index <= rotations + 1; index++) {
+    if (own && rotations >= LOG_LIMITS.files) {
+      const active = await fs.stat(this.fileAt(0), { bigint: true }).catch(() => null)
+      if (active && same(active, own)) return []
+    }
+    const found: (OpenFile & { index: number | string })[] = []
+    for (const index of await this.candidates(rotations)) {
+      if (typeof index === 'number' && index > rotations + 1) break
       const file = await this.open(index)
       if (!file) continue
       if (own !== null && same(file.stat, own)) {
