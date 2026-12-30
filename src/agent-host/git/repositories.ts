@@ -152,9 +152,10 @@ async function readRepositorySummaryDetailed(
   const changed = new Set([...entries.paths, ...entries.untrackedPaths, ...entries.folders])
   const overlap = entries.folders.filter((dir) => entries.paths.some((p) => p.startsWith(dir)))
   if (overlap.length) {
-    const args = ['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--']
+    const args = ['ls-files', '--others', '--exclude-standard', '--full-name', '-z', '--']
+    args.push(...overlap.map((dir) => `:(top,literal)${dir}`))
     const listStartedAt = clock()
-    const listed = await run(exec, root, [...args, ...overlap], options.priority, 1024 * 1024)
+    const listed = await run(exec, root, args, options.priority, 1024 * 1024)
     statusDurationMs += listed?.durationMs ?? Math.max(0, clock() - listStartedAt)
     statusTimedOut = statusTimedOut || listed?.failure === 'timeout'
     if (listed?.failure === null && listed.code === 0 && listed.stdout) {
