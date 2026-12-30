@@ -192,6 +192,10 @@ export function buildBranchGraphLogArgs(options: BuildBranchGraphLogArgsOptions)
     includeCommitTime = false,
   } = options
 
+  // Limit -S to the requested paths: --full-diff would let unrelated files match.
+  // --pickaxe-all keeps the other touched paths in that set for the AND check.
+  const multiPathPickaxe =
+    includeChangedPaths && filter !== null && filter.text !== null && filter.paths.length > 1
   const args: string[] = []
   if (includeChangedPaths) {
     args.push('-c', 'core.quotepath=false')
@@ -252,7 +256,7 @@ export function buildBranchGraphLogArgs(options: BuildBranchGraphLogArgsOptions)
   if (includeChangedPaths) {
     args.push(
       '--diff-merges=first-parent',
-      '--full-diff',
+      multiPathPickaxe ? '--pickaxe-all' : '--full-diff',
       '--numstat',
       `--format=%x1e${recordFields}%x1f`,
     )
@@ -264,7 +268,9 @@ export function buildBranchGraphLogArgs(options: BuildBranchGraphLogArgsOptions)
 
   args.push('--')
 
-  if (filter !== null && filter.paths.length > 0) {
+  if (multiPathPickaxe) {
+    args.push(...filter.paths.map(buildPathspecArg))
+  } else if (filter !== null && filter.paths.length > 0) {
     const primary = includeChangedPaths ? pickPrimaryPath(filter.paths) : filter.paths[0]!
     if (primary !== null) args.push(buildPathspecArg(primary))
   }

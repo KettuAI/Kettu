@@ -23,7 +23,7 @@ import {
   type FilteredGraphLogEntry,
   type NormalizedBranchGraphFilter,
 } from './graph-filter'
-import { parseBranchGraphLog, parseBranchGraphRefs, parseOidLines } from './parse'
+import { parseBranchGraphLog, parseBranchGraphRefs, parseOidLines, parseShortstat } from './parse'
 
 const HEADS_PREFIX = 'refs/heads/'
 const NO_COMMITS_RE =
@@ -255,13 +255,13 @@ async function runLogClause(
     })
   }
 
-  // Multi-path AND filter: Git filters by the longest pathspec and emits changed paths via
-  // `--numstat` in bounded chunks so we verify every required path without exceeding maxBuffer.
-  const matched: FilteredGraphLogEntry[] = []
+  // Git matches any supplied pathspec, so verify every required path in bounded chunks.
+  // Git applies --skip before -S, so adjacent chunks can overlap. Count each commit once.
+  const matched = new Map<string, FilteredGraphLogEntry>()
   const chunkSize = Math.max(200, Math.min(500, need * 2))
   let rawSkip = 0
 
-  while (matched.length < need && rawSkip < MULTI_PATH_SCAN_CAP) {
+  while (matched.size < need && rawSkip < MULTI_PATH_SCAN_CAP) {
     if (signal?.aborted) return null
     const args = buildBranchGraphLogArgs({
       revArgs,
@@ -279,19 +279,19 @@ async function runLogClause(
     const chunk = parseFilteredGraphLog(expectOk('git log', log).stdout, {
       includeCommitTime: true,
       includeChangedPaths: true,
-      includeStats: stats,
+      includeStats: stats && filter.text === null,
     })
     for (const entry of chunk) {
       if (commitMatchesAllPaths(entry.changedPaths ?? [], filter.paths)) {
-        matched.push(entry)
-        if (matched.length >= need) break
+        matched.set(entry.oid, entry)
+        if (matched.size >= need) break
       }
     }
     if (chunk.length < chunkSize) break
     rawSkip += chunk.length
   }
 
-  return matched
+  return [...matched.values()]
 }
 
 /**
@@ -443,6 +443,28 @@ export async function readBranchGraph(
   const hasMore = merged.length > skip + limit
   const pageEntries = merged.slice(skip, skip + limit)
   const commits = mapEntriesToCommits(pageEntries, refsByOid, localOnlyOids)
+
+  if (stats && filter.text !== null && filter.paths.length > 1 && commits.length > 0) {
+    // The path-limited -S diff omits other files. Read whole-commit totals for this page only.
+    const args = [
+      'log',
+      '--no-walk=unsorted',
+      '--no-show-signature',
+      '--diff-merges=first-parent',
+      '--shortstat',
+      '--format=%x1e%H%x00',
+      ...commits.map((commit) => commit.oid),
+      '--',
+    ]
+    const log = await git(exec, root, args, timeoutMs, signal)
+    if (signal?.aborted) return cancelled(snapshot)
+    const records = expectOk('git log', log).stdout.split('\x1e')
+    for (const [index, commit] of commits.entries()) {
+      const [oid, summary] = records[index + 1]?.split('\0') ?? []
+      if (oid !== commit.oid || summary === undefined) throw new Error('Missing git log stats')
+      Object.assign(commit, parseShortstat(summary))
+    }
+  }
 
   return {
     commits,
