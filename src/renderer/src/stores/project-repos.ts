@@ -50,12 +50,18 @@ export function repoPathBasename(value: string): string {
   return slash >= 0 ? trimmed.slice(slash + 1) : trimmed
 }
 
-/** Only shorten paths under a known home on the same host. */
+/** Infer standard homes only when the caller omits the home argument entirely. */
 export function compactDisplayPath(value: string, home?: string): string {
   const raw = hostPath(value)
-  if (!home || hostOfPath(value) !== hostOfPath(home)) return raw
-  const root = hostPath(home)
-  return compactHomePath(raw, root)
+  if (arguments.length > 1) {
+    if (!home || hostOfPath(value) !== hostOfPath(home)) return raw
+    return compactHomePath(raw, hostPath(home))
+  }
+  const unixHome = /^\/(?:Users|home)\/[^/]+(\/.*)?$/.exec(raw)
+  if (unixHome) return `~${unixHome[1] ?? ''}`
+  const winHome = /^[A-Za-z]:\\Users\\[^\\]+(\\.*)?$/i.exec(raw)
+  if (winHome) return `~${(winHome[1] ?? '').replace(/\\/g, '/')}`
+  return raw
 }
 
 export type RepoLocationKind = 'root' | 'relative' | 'external'
