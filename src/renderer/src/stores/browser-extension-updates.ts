@@ -60,13 +60,11 @@ function resolveDialog(
         ? offer.primaryTarget
         : (instances[0]?.target ?? dialogTarget)
   }
-  // Freeze a late target's profiles on first selection, even if they later disconnect.
+  // Keep late profiles in the snapshot even if they disconnect before upgrading.
   const initial = state.dialogInitialInstances
-  if (target && targets.has(target) && !initial.some((inst) => inst.target === target)) {
-    state = {
-      ...state,
-      dialogInitialInstances: [...initial, ...instances.filter((inst) => inst.target === target)],
-    }
+  const added = instances.slice(initial.length).filter((inst) => inst.target === target)
+  if (added.length > 0) {
+    state = { ...state, dialogInitialInstances: [...initial, ...added] }
   }
   return {
     ...state,

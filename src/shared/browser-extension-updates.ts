@@ -90,7 +90,7 @@ export interface BrowserExtensionUpdateDialogState {
   dialogTarget: BrowserExtensionDownloadTarget | null
   /** Minimum release version for completion, even if the latest release changes. */
   dialogInitialVersion: string | null
-  /** Outdated instances captured when the dialog opened, retained for the auto-completed summary. */
+  /** Outdated instances seen at open or while their target was active, retained for the summary. */
   dialogInitialInstances: BrowserExtensionOutdatedInstance[]
   /** Release shown when the selected target completed, retained across status refreshes. */
   dialogCompletedVersion: string | null
@@ -108,6 +108,7 @@ export function getExtensionDialogCompletedVersion(
   const completed =
     compareExtensionVersions(status.latest.version, dialogInitialVersion) >= 0 &&
     selected.length > 0 &&
+    !status.outdatedInstances.some((inst) => inst.target === nextTarget) &&
     selected.every(({ instanceId, target }) =>
       status.currentInstances?.some(
         (inst) => inst.instanceId === instanceId && inst.target === target,
