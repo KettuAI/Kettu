@@ -20,7 +20,7 @@ export interface ScrollSteadyOptions {
   /** Whether the reader has the thread: it neither follows its end nor is being placed. */
   holds: () => boolean
   /** Tells how far a correction moved the scroll offset. */
-  onShift: (by: number) => void
+  onShift?: (by: number) => void
 }
 
 /**
@@ -156,7 +156,7 @@ export function attachScrollSteady({
     const from = viewport.scrollTop
     viewport.scrollTop = from + by + owed
     const moved = viewport.scrollTop - from
-    if (moved !== 0) onShift(moved)
+    if (moved !== 0) onShift?.(moved)
     const left = by + owed - moved
     remark()
     // At either end of the thread there is no room for the rest.

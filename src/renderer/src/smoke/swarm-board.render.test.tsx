@@ -39,6 +39,36 @@ function board(messages: StreamMessage[]) {
 const rows = () => [...document.querySelectorAll<HTMLElement>('.ui-crsc__msg')]
 const isOpen = () => rows().map((row) => row.dataset['open'] !== undefined)
 
+it('scrolls up across a taller preview without a nested update loop', () => {
+  const { container } = render(
+    board(Array.from({ length: 20 }, (_, i) => message(String(i), 'Hi'))),
+  )
+  const viewport = container.querySelector<HTMLElement>('.ui-crsc__scroll')!
+  Object.defineProperties(viewport, {
+    clientHeight: { value: 200 },
+    scrollHeight: { value: 20 * 144 },
+    scrollTop: { writable: true, value: 0 },
+  })
+  viewport.getBoundingClientRect = () => new DOMRect(0, 0, 400, 200)
+  // The row just above the window adds 24 px to the anchor's position when mounted.
+  for (const row of viewport.querySelectorAll<HTMLElement>('[data-message-id]')) {
+    row.getBoundingClientRect = () => {
+      const extra = viewport.querySelector('[data-message-id="15"]') ? 24 : 0
+      return new DOMRect(
+        0,
+        Number(row.dataset.messageId) * 144 + extra - viewport.scrollTop,
+        400,
+        144,
+      )
+    }
+    row.getClientRects = () => [row.getBoundingClientRect()] as unknown as DOMRectList
+  }
+  for (const offset of [5, -5]) {
+    viewport.scrollTop = 16 * 144 + viewport.clientHeight + offset
+    fireEvent.scroll(viewport)
+  }
+})
+
 it('draws a message as Markdown, closed without frames or stops for the Tab key', async () => {
   render(board([message('m1', LONG)]))
   await settle()

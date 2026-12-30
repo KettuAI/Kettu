@@ -4,6 +4,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createImeCompositionGuard, resolveCollaborationStreamFieldKey } from "@shared/ime-guard";
 import { swarmBoardMessageInvolvesMember } from "@shared/swarm";
+import { flushSync } from "react-dom";
+import { BoardWindow } from "@renderer/features/swarm/board-window";
+import { letSmoothScroll } from "@renderer/features/session/scroll-steady";
 
 /*
  * Collaboration Stream – what agents actually say to each other, in a single self-contained file.
@@ -432,7 +435,7 @@ export function CollaborationStream({
     // A message picked to read keeps its place, also at the end of the stream
     if (atEnd && !picked) el.scrollTo({ top: el.scrollHeight, behavior: reduced() || added <= 0 ? "auto" : "smooth" });
     else if (added > 0) setMissed((n) => n + added);
-  }, [messages.length, messages.at(-1)?.typing]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [messages.length, messages.at(-1)?.typing, maxHeight]); // eslint-disable-line react-hooks/exhaustive-deps
   const readEnd = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -444,6 +447,7 @@ export function CollaborationStream({
   useLayoutEffect(readEnd, [opened]);
   const toEnd = () => {
     const el = scrollRef.current;
+    if (el) letSmoothScroll(el);
     el?.scrollTo({ top: el.scrollHeight, behavior: reduced() ? "auto" : "smooth" });
     setMissed(0);
   };
@@ -453,13 +457,17 @@ export function CollaborationStream({
   const rowEls = useRef(new Map<string, HTMLDivElement>());
   const [active, setActive] = useState<string | null>(null);
   const activeId = active && byMsg.has(active) ? active : messages.at(-1)?.id;
+  const activate = (id: string) => {
+    if (rowEls.current.has(id)) setActive(id);
+    else flushSync(() => setActive(id));
+    return rowEls.current.get(id);
+  };
   const onRowKey = (e: KeyboardEvent<HTMLDivElement>, i: number) => {
     const to = e.key === "ArrowDown" ? i + 1 : e.key === "ArrowUp" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? messages.length - 1 : -2;
     if (to !== -2) {
       e.preventDefault();
       const m = messages[Math.max(0, Math.min(messages.length - 1, to))];
-      setActive(m.id);
-      rowEls.current.get(m.id)?.focus();
+      activate(m.id)?.focus();
       return;
     }
     // On a link or a button in the message the key is that one's
@@ -478,10 +486,10 @@ export function CollaborationStream({
   // A quoted message: scroll to it and let it light up for a moment
   const [flash, setFlash] = useState<string | null>(null);
   const jumpTo = (id: string) => {
-    const el = rowEls.current.get(id);
+    const el = activate(id);
     if (!el) return;
+    if (scrollRef.current) letSmoothScroll(scrollRef.current);
     el.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
-    setActive(id);
     setFlash(id);
     window.setTimeout(() => setFlash((f) => (f === id ? null : f)), 1400);
   };
@@ -706,8 +714,8 @@ export function CollaborationStream({
           {messages.length === 0 ? (
             <p className="ui-crsc__empty">{live ? labels.emptyLive : labels.emptyIdle}</p>
           ) : (
-            <div className="ui-crsc__stream" role="log" aria-label={title} aria-live={live ? "polite" : undefined}>
-              {messages.map((m, i) => {
+            <BoardWindow messages={messages} activeId={activeId} maxHeight={maxHeight} title={title} live={live}>
+              {(m, i) => {
                 const to = toList(m.to);
                 const toText = to.includes("all") ? labels.everyoneLower : to.map(nameOf).join(", ");
                 const prev = messages[i - 1];
@@ -913,8 +921,8 @@ export function CollaborationStream({
                     )}
                   </div>
                 );
-              })}
-            </div>
+              }}
+            </BoardWindow>
           )}
         </div>
         {missed > 0 && (

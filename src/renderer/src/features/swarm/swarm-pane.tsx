@@ -275,16 +275,17 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
     const modelByMember = new Map(
       snapshot.members.map((m) => [m.name.trim().toLowerCase(), modelOf(m.model)?.label] as const),
     )
+    const postLabel = t('swarm.board.factPost')
+    const channelLabel = t('swarm.board.factChannel')
+    const modelLabel = t('swarm.board.factModel')
     return boardMessages.map((msg) => {
       const model = modelByMember.get(msg.from.toLowerCase())
-      const facts: { label: string; value: string }[] = [
-        { label: t('swarm.board.factPost'), value: `#${msg.seq}` },
-      ]
+      const facts: { label: string; value: string }[] = [{ label: postLabel, value: `#${msg.seq}` }]
       if (msg.channel && msg.channel !== DEFAULT_SWARM_CHANNEL) {
-        facts.push({ label: t('swarm.board.factChannel'), value: `#${msg.channel}` })
+        facts.push({ label: channelLabel, value: `#${msg.channel}` })
       }
       if (model) {
-        facts.push({ label: t('swarm.board.factModel'), value: model })
+        facts.push({ label: modelLabel, value: model })
       }
       return {
         id: msg.id,
@@ -293,7 +294,10 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
         ...(msg.audience ? { audience: msg.audience } : {}),
         kind: msg.kind,
         text: msg.text,
-        plain: plainLine(msg.text),
+        // Only mounted rows and the messages they quote need plain text.
+        get plain() {
+          return plainLine(msg.text)
+        },
         ...(msg.at ? { at: msg.at } : {}),
         ...(msg.replyTo ? { replyTo: msg.replyTo } : {}),
         details: { facts },
