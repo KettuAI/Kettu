@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type MouseEvent } from 'react'
 import {
   AlertCircleIcon,
   ArrowRight01Icon,
@@ -29,9 +29,10 @@ import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import {
   getAgentProviderConfig,
   getHostProviderState,
-  openProvidersSettings,
+  officialSourceOff,
   usableBoundProvidersFor,
 } from '@renderer/stores/agent-providers'
+import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { dismissTurnFailedNotice, useThreadsStore } from '@renderer/stores/threads'
@@ -104,17 +105,22 @@ export function FailedTurnActions({
   )
 }
 
-/** Whether the session's agent has a provider on that the session does not use now. */
-function hasOtherProvider(sessionId: string): boolean {
+/** Whether the session's agent has a source on, its own account included, besides the one in use. */
+function hasOtherProvider(sessionId: string, hostId: string | null): boolean {
   const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
-  const summary = useSessionsStore.getState().byId[sessionId]
-  if (!session || !summary) return false
-  const hostId = hostOfSession(summary)
-  return usableBoundProvidersFor(
-    session.agentId,
-    getAgentProviderConfig(hostId, session.agentId),
-    getHostProviderState(hostId)?.providers ?? [],
-  ).some(({ provider }) => provider.id !== session.provider?.providerId)
+  if (!session) return false
+  const { agentId, provider: used } = session
+  const state = getHostProviderState(hostId)
+  // Not read yet: the menu reads them as it opens.
+  if (!state?.loaded) return !state?.unsupported
+  const config = getAgentProviderConfig(hostId, agentId)
+  const status = agentsOn(useAgentsStore.getState(), hostId).byId[agentId]
+  if (used && status && !officialSourceOff({ loaded: true, config }, status)) {
+    if (status.signIn !== 'required' && status.account?.kind !== 'none') return true
+  }
+  return usableBoundProvidersFor(agentId, config, state.providers).some(
+    ({ provider }) => provider.id !== used?.providerId,
+  )
 }
 
 /**
@@ -140,13 +146,15 @@ export function ProtocolConversionFailedActions({
       setRetrying(false)
     })
   }
-  const useAnotherProvider = (): void => {
-    // This session's composer only: split panes and kept sessions draw other ones beside it.
-    const trigger = document.querySelector<HTMLElement>(
-      `[data-composer-session="${CSS.escape(sessionId)}"] .kettu-agent-picker .ui-mdpc__trigger`,
-    )
-    if (trigger && hasOtherProvider(sessionId)) trigger.click()
-    else openProvidersSettings()
+  const useAnotherProvider = (event: MouseEvent<HTMLElement>): void => {
+    // The composer under this very thread: split panes and kept sessions draw other ones beside it.
+    const trigger = event.currentTarget
+      .closest('.ks-session')
+      ?.querySelector<HTMLElement>('.kettu-agent-picker .ui-mdpc__trigger:not(:disabled)')
+    const summary = useSessionsStore.getState().byId[sessionId]
+    const hostId = summary ? hostOfSession(summary) : null
+    if (trigger && hasOtherProvider(sessionId, hostId)) trigger.click()
+    else openHostSettingsItem(hostId, 'providers', null)
   }
   return (
     <>
