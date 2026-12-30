@@ -1203,10 +1203,10 @@ export class AgentManager {
         configuredChecks.push(this.readGlmSignIn(slot).catch(() => {}))
       } else if (slot.def.id === 'droid') {
         configuredChecks.push(
-          this.usageLimits
-            .syncDroidLocalConfig(slot)
-            .then(() => {})
-            .catch(() => {}),
+          this.usageLimits.syncDroidLocalConfig(slot).then(
+            () => {},
+            () => {},
+          ),
         )
       }
     }
@@ -5489,16 +5489,19 @@ export class AgentManager {
       },
       authState: (state) => {
         if (state === 'authenticated' || state === 'not_required') {
-          if (slot.def.id === 'droid') this.usageLimits.noteDroidAuthState(slot, state)
+          const before = accountSnapshot(slot)
+          const clearedCustomCatalog =
+            slot.def.id === 'droid' ? this.usageLimits.noteDroidAuthState(slot, state) : false
           slot.proxyAuthGuardSeq++
           slot.proxySuppressedAuth = false
-          const before = accountSnapshot(slot)
           slot.signIn = 'signed-in'
           slot.credentialExpired = false
           this.emit(slot)
           if (accountIdentityChanged(before, accountSnapshot(slot))) {
             this.usageLimits.resetLimitsBackoff(slot)
             void this.hooks.accountChanged(slot.id)
+          } else if (clearedCustomCatalog) {
+            void this.readOptions(slot.id)
           }
           return
         }
@@ -5539,12 +5542,7 @@ export class AgentManager {
         slot.accountRefused = true
         this.emit(slot)
       },
-      ...(slot.def.id === 'droid'
-        ? {
-            hasDroidPlan: () => this.usageLimits.droidPlanFlag(slot),
-            droidConfigOptions: () => this.usageLimits.droidConfigOptions(slot),
-          }
-        : {}),
+      ...this.usageLimits.droidHooks(slot),
       ...(slot.def.id === 'antigravity'
         ? {
             fetch: this.network.fetchFor(agentId),

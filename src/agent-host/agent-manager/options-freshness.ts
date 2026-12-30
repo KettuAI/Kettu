@@ -466,13 +466,13 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
       check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
     }
     if (check.planState === 'no-plan' && check.hasCustomModels) {
-      if (!force && known() && !check.stale) return
-      await host.usageLimits.importDroidCustomModels(slot, log)
-      return
+      if (!known() || check.stale || force) {
+        await host.usageLimits.importDroidCustomModels(slot, log)
+      }
+      if (!force || slot.droidNoPlanConfirmed) return
     }
     if (slot.signIn === 'required') return
     if (!force && known() && !check.stale) return
-    if (!slot.runtime && !force) return
     const runtime = slot.runtime ?? (await host.ensureReady(slot.id).catch(() => null))
     const afterStart = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
     if (afterStart.planState === 'no-plan' && afterStart.hasCustomModels) {
@@ -526,10 +526,9 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
       watch.computeGenericOptionsFingerprint(s),
     )
     if (!check.available || !check.stale) return false
-    const log = (message: string): void =>
-      host.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
-    if (check.planState === 'no-plan' && check.hasCustomModels) {
-      await host.usageLimits.importDroidCustomModels(slot, log)
+    if (check.planState === 'no-plan') {
+      await host.usageLimits.syncDroidLocalConfig(slot, { stopIdleOnChange: true })
+      return true
     }
     if (slot.runtime && liveSessionCount(slot, host.hooks()) === 0) {
       await host.stopProcess(slot)

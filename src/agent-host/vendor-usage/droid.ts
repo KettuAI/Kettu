@@ -41,9 +41,19 @@ export function parseFactoryLimits(value: unknown, now: number): VendorUsage | n
   return { limits, balances: extra }
 }
 
+function isRecognizedFactoryLimitsReply(value: unknown): boolean {
+  const root = object(value)
+  if (!root) return false
+  return 'limits' in root || 'extraUsageBalanceCents' in root || 'extraUsageAllowed' in root
+}
+
 async function hasConfiguredDroidCustomModels(place: SignInPlace): Promise<boolean> {
-  const home = variable(place, place.platform === 'win32' ? 'USERPROFILE' : 'HOME') ?? place.home
-  const read = await readDroidSettings({ env: place.env, home, platform: place.platform })
+  const read = await readDroidSettings({
+    env: place.env,
+    home: place.home || undefined,
+    platform: place.platform,
+    chosen: place.chosenConfigDir ?? null,
+  })
   return read.settings.customModels.length > 0
 }
 
@@ -66,8 +76,8 @@ export async function readFactoryLimits(place: SignInPlace): Promise<VendorUsage
   )
   const usage = parseFactoryLimits(reply, place.now)
   if (!usage) {
-    if (await hasConfiguredDroidCustomModels(place)) {
-      return { limits: [], balances: [], authoritativeEmpty: true }
+    if (isRecognizedFactoryLimitsReply(reply) && (await hasConfiguredDroidCustomModels(place))) {
+      return { limits: [], balances: [], authoritativeEmpty: true, billingQueried: true }
     }
     throw new UsageReadError(t('usageRead.noPlanUsage', { vendor: VENDOR }))
   }

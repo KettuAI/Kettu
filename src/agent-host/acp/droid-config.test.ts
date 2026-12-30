@@ -16,6 +16,7 @@ import {
   importDroidCustomModels,
   inspectDroidConfig,
   noteDroidRuntimeAuthState,
+  noteDroidUsageApplied,
   syncDroidLocalConfig,
   type DroidConfigSyncHost,
 } from '../agent-manager/droid-config-sync'
@@ -244,10 +245,13 @@ describe('parseDroidSettingsContent and readDroidSettings', () => {
             id: 'custom:chat-plain',
             model: 'plain-chat-v1',
             index: 0,
-            baseUrl: 'https://urluser:urlpass-secret-7788@proxy.example.com/v1',
+            baseUrl:
+              'https://urluser:urlpass%ZZ-secret-7788@proxy.example.com/v1?api_key=qkey%ZZ-1234&mode=fast',
             provider: 'generic-chat-completion-api',
             extraHeaders: {
-              Authorization: 'Bearer hdr-token-secret-9911',
+              Authorization: 'Bearer ${HDR_AUTH_ENV}',
+              'X-Workspace-Key': '${UNEXPANDED_WS_SECRET}',
+              'X-Client-Home': '${NON_SECRET_ENV}',
               'X-Client-Mode': 'local',
               'Content-Type': 'application/json',
             },
@@ -259,20 +263,29 @@ describe('parseDroidSettingsContent and readDroidSettings', () => {
           },
         ],
       }),
+      {
+        env: {
+          HDR_AUTH_ENV: 'hdr-token-secret-9911',
+          UNEXPANDED_WS_SECRET: 'ws-secret-should-not-expand',
+          NON_SECRET_ENV: 'production-mode-flag',
+        },
+        platform: HOST_PLATFORM,
+      },
     )
 
     expect(parsed.customModels.map((m) => m.id)).toEqual([
       'custom:chat-plain',
       'custom:oai-default',
     ])
-    // Embedded URL credentials are stripped from public settings and registered for log redaction.
-    expect(parsed.customModels[0]?.baseUrl).toBe('https://proxy.example.com/v1')
+    // Embedded malformed-% URL credentials and sensitive query params are stripped and redacted without throwing.
+    expect(parsed.customModels[0]?.baseUrl).toBe('https://proxy.example.com/v1?mode=fast')
     expect(parsed.customModels[0]?.hostLabel).toBe('proxy.example.com')
-    expect(redactLogText('leaked urlpass-secret-7788')).not.toContain('urlpass-secret-7788')
-    // Auth header bare token is redacted, while non-auth header values like 'local' are untouched.
+    expect(redactLogText('leaked urlpass%ZZ-secret-7788')).not.toContain('urlpass%ZZ-secret-7788')
+    expect(redactLogText('leaked qkey%ZZ-1234')).not.toContain('qkey%ZZ-1234')
+    // Auth header bare token is redacted, while non-auth env vars and plain values are untouched.
     expect(redactLogText('token=hdr-token-secret-9911')).not.toContain('hdr-token-secret-9911')
-    expect(redactLogText('mode=local type=application/json')).toBe(
-      'mode=local type=application/json',
+    expect(redactLogText('env=production-mode-flag mode=local type=application/json')).toBe(
+      'env=production-mode-flag mode=local type=application/json',
     )
 
     // Generic chat-completion models without reasoning config get null modelLevels; OpenAI gets base levels without xhigh/max.
@@ -448,16 +461,24 @@ describe('extractDroidFactoryModelLevels and reconcileDroidNoPlanSessionConfig',
     )
     expect(ignoredOpen.find((o) => o.category === 'model')?.value).toBe('claude-opus-4-6')
 
-    // When plan state is unknown (`null`), live models remain untouched; when active (`true`),
-    // official Factory models are preserved and customModels are merged/enriched alongside them.
-    const unknownSession = new DroidSessionConfig(() => ({
-      hasDroidPlan: () => null,
+    // When plan state starts unknown (`null`) during session open and later flips to `false`,
+    // `filter()` immediately restricts subsequent updates to `customModels` synchronously.
+    let dynamicPlanFlag: boolean | null = null
+    const dynamicSession = new DroidSessionConfig(() => ({
+      hasDroidPlan: () => dynamicPlanFlag,
       droidConfigOptions: () => ({ home: root, env: {}, platform: HOST_PLATFORM }),
       log: () => {},
     }))
-    expect(await unknownSession.onSessionOpened('s-unknown', liveConfig, {}, setModel)).toEqual(
+    expect(await dynamicSession.onSessionOpened('s-unknown', liveConfig, {}, setModel)).toEqual(
       liveConfig,
     )
+    dynamicPlanFlag = false
+    expect(
+      dynamicSession
+        .filter(liveConfig, 's-unknown')
+        .find((o) => o.category === 'model')
+        ?.choices?.map((c) => c.value),
+    ).toEqual(['custom:alpha-1', 'custom:beta-2'])
 
     const planSession = new DroidSessionConfig(() => ({
       hasDroidPlan: () => true,
@@ -473,6 +494,43 @@ describe('extractDroidFactoryModelLevels and reconcileDroidNoPlanSessionConfig',
       'custom:alpha-1',
       'custom:beta-2',
     ])
+    // Live plan-backed session using a removed custom:* model keeps its live value in `filter()`.
+    const removedLive: ConfigOption[] = [
+      liveConfig[0]!,
+      { ...liveConfig[1]!, value: 'custom:removed-99' },
+    ]
+    expect(
+      planSession.filter(removedLive, 's-plan').find((o) => o.category === 'model')?.value,
+    ).toBe('custom:removed-99')
+
+    // Switching to a non-reasoning custom model (`custom:alpha-1`) drops stale `thought_level`.
+    await writeFile(
+      path.join(factoryDir, 'settings.json'),
+      JSON.stringify({
+        customModels: parsed.customModels,
+        sessionDefaultSettings: { model: 'custom:alpha-1' },
+      }),
+      'utf8',
+    )
+    const liveWithStaleEffort: ConfigOption[] = [
+      ...liveConfig,
+      {
+        id: 'reasoning_effort',
+        name: 'Reasoning Effort',
+        category: 'thought_level',
+        type: 'select',
+        value: 'max',
+        choices: [{ value: 'max', name: 'Max' }],
+      },
+    ]
+    const switchedPlain = await sessionConfig.onSessionOpened(
+      's-plain',
+      liveWithStaleEffort,
+      {},
+      async (_id, model) => [liveConfig[0]!, { ...liveConfig[1]!, value: model }],
+    )
+    expect(switchedPlain.find((o) => o.category === 'model')?.value).toBe('custom:alpha-1')
+    expect(switchedPlain.some((o) => o.category === 'thought_level')).toBe(false)
 
     // Partial config_option_update without `model` or `thought_level` does NOT synthesize defaults.
     const partialAutonomyOnly: ConfigOption[] = [liveConfig[0]!]
@@ -838,5 +896,46 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     await syncDroidLocalConfig(host, cold, { stopIdleOnChange: true })
     expect(stoppedIdle).toBe(1)
     expect(cachedConfig[0]?.choices?.map((c) => c.value)).toEqual(['claude-opus-4-6'])
+
+    // 4. Keyless `authoritativeEmpty` usage polls do NOT reset runtime-confirmed `droidNoPlanConfirmed`,
+    //    and `not_required` auth status does NOT flip `hasDroidPlan` to true.
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:noplan-1',
+            model: 'grok-4.20',
+            baseUrl: 'https://relay.example.com/v1',
+            provider: 'openai',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const keylessSlot = makeSlot(true)
+    await syncDroidLocalConfig(host, keylessSlot)
+    expect(noteDroidRuntimeAuthState(host, keylessSlot, 'not_required')).toBe(false)
+    expect(hasDroidPlan(keylessSlot)).toBe(false)
+
+    expect(noteDroidRuntimeAuthState(host, keylessSlot, 'unauthenticated')).toBe(true)
+    expect(keylessSlot.droidNoPlanConfirmed).toBe(true)
+    expect(droidPlanFlag(host, keylessSlot)).toBe(false)
+
+    noteDroidUsageApplied(host, keylessSlot, { authoritativeEmpty: true }, false)
+    expect(keylessSlot.droidNoPlanConfirmed).toBe(true)
+    expect(droidPlanFlag(host, keylessSlot)).toBe(false)
+
+    // Actual billing API empty response confirms no-plan; active usage clears it; `authenticated`
+    // clears custom-only catalog and returns true so AgentManager triggers options refresh.
+    const apiSlot = makeSlot(true)
+    await syncDroidLocalConfig(host, apiSlot)
+    noteDroidUsageApplied(host, apiSlot, { authoritativeEmpty: true, billingQueried: true }, false)
+    expect(apiSlot.droidNoPlanConfirmed).toBe(true)
+    noteDroidUsageApplied(host, apiSlot, {}, true)
+    expect(apiSlot.droidNoPlanConfirmed).toBe(false)
+    apiSlot.launched = { pid: 456 } as never
+    expect(noteDroidRuntimeAuthState(host, apiSlot, 'authenticated')).toBe(true)
+    expect(apiSlot.account).toBeNull()
   })
 })

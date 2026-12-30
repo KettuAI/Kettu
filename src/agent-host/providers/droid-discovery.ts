@@ -2,7 +2,6 @@
 // Droid's `.factory/settings.json` (`customModels`).
 
 import path from 'node:path'
-import { addLogSecret } from '@shared/log/process-log'
 import {
   isLoopbackUrl,
   type DiscoveredConfigProvider,
@@ -12,6 +11,7 @@ import {
 import {
   isOfficialFactoryEndpoint,
   readDroidSettingsWithSecrets,
+  registerDroidUrlSecret,
   type DroidCustomProvider,
   type DroidDiscoveredModelEntry,
 } from '../acp/droid-config'
@@ -61,16 +61,21 @@ function resolveDroidEntryAuth(
   const xApiKeyHeader = findHeaderEntryInsensitive(cleanHeaders, 'x-api-key')
   // Never expose raw sensitive auth headers to the renderer or save them unencrypted on import.
   const safeHeaders = withoutSensitiveHeaders(cleanHeaders)
+  const droppedCount = Object.keys(cleanHeaders).length - Object.keys(safeHeaders).length
 
   if (entry.apiKey !== null) {
     const authKind: ProviderAuthKind =
-      entry.authMode === 'bearer' || authHeader !== null
+      entry.authMode === 'bearer'
         ? 'bearer'
-        : entry.authMode === 'x-api-key' || xApiKeyHeader !== null
+        : entry.authMode === 'x-api-key'
           ? 'x-api-key'
-          : protocol === 'anthropic'
-            ? 'x-api-key'
-            : 'bearer'
+          : authHeader !== null
+            ? 'bearer'
+            : xApiKeyHeader !== null
+              ? 'x-api-key'
+              : protocol === 'anthropic'
+                ? 'x-api-key'
+                : 'bearer'
     const keyField = entry.apiKeyEnvVar
       ? `${entry.apiKeyEnvVar} (${fieldPrefix}.apiKey)`
       : `${fieldPrefix}.apiKey`
@@ -86,13 +91,10 @@ function resolveDroidEntryAuth(
   if (authHeader) {
     const trimmed = authHeader.value.trim()
     const bearerMatch = /^Bearer\s+(\S+)$/i.exec(trimmed)
-    const bareToken = !bearerMatch && /^\S+$/.test(trimmed) ? trimmed : null
-    const token = bearerMatch?.[1] ?? bareToken
-    if (!token) {
-      // Unsupported multi-word auth scheme (e.g. Basic/Digest) cannot be represented safely without
-      // leaking raw credentials in `headers`; skip this entry rather than exposing or breaking it.
-      return null
-    }
+    const token = bearerMatch?.[1] ?? null
+    // Skip non-Bearer Authorization headers or entries with secondary sensitive headers (e.g.
+    // `x-api-key` or `Cookie`) that would be dropped without a host-only storage path.
+    if (!token || droppedCount > 1) return null
     return {
       authKind: 'bearer',
       apiKey: token,
@@ -104,7 +106,7 @@ function resolveDroidEntryAuth(
 
   if (xApiKeyHeader) {
     const token = xApiKeyHeader.value.trim()
-    if (token === '' || !/^\S+$/.test(token)) return null
+    if (token === '' || !/^\S+$/.test(token) || droppedCount > 1) return null
     return {
       authKind: 'x-api-key',
       apiKey: token,
@@ -113,6 +115,22 @@ function resolveDroidEntryAuth(
       keyDiscriminator: token,
     }
   }
+
+  if (entry.headerAuthEnvVar) {
+    if (droppedCount > 0) return null
+    const { authKind, envVar, headerName } = entry.headerAuthEnvVar
+    return {
+      authKind,
+      apiKey: null,
+      keyField: `${envVar} (${fieldPrefix}.extraHeaders.${headerName})`,
+      headers: safeHeaders,
+      keyDiscriminator: `$${envVar}`,
+    }
+  }
+
+  // Do not silently downgrade an entry that relied on stripped sensitive headers (e.g. Cookie /
+  // X-Auth-Token) to `authKind: 'none'`.
+  if (droppedCount > 0) return null
 
   return {
     authKind: 'none',
@@ -169,10 +187,10 @@ export async function scanDroidDiscoveredProviders(
       continue
     }
     if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') continue
-    // Reject URLs embedding plaintext username/password credentials so secrets never leak via baseUrl.
+    // Reject URLs embedding plaintext username/password or query-string credentials so secrets never leak via baseUrl.
     if (entry.hasUrlCredentials || parsedUrl.username !== '' || parsedUrl.password !== '') {
-      if (parsedUrl.password) addLogSecret(decodeURIComponent(parsedUrl.password))
-      if (parsedUrl.username) addLogSecret(decodeURIComponent(parsedUrl.username))
+      if (parsedUrl.password) registerDroidUrlSecret(parsedUrl.password)
+      if (parsedUrl.username) registerDroidUrlSecret(parsedUrl.username)
       continue
     }
 
@@ -243,6 +261,7 @@ export async function scanDroidDiscoveredProviders(
     }
 
     const primary = orderedEntries[0]!
+    const primaryFieldPrefix = `customModels[${primary.rawIndex}]`
     const matchedExisting = await matchExistingProvider(
       group.baseUrl,
       group.apiKey,
@@ -261,7 +280,7 @@ export async function scanDroidDiscoveredProviders(
       protocol: group.protocol,
       baseUrl: group.baseUrl,
       hostLabel: hostLabelOf(group.baseUrl),
-      endpointField: group.endpointField,
+      endpointField: `${primaryFieldPrefix}.baseUrl`,
       keyField: group.keyField,
       authKind: group.authKind,
       keyFound: group.apiKey !== null,
@@ -269,7 +288,7 @@ export async function scanDroidDiscoveredProviders(
       ...(Object.keys(group.headers).length > 0 ? { headers: group.headers } : {}),
       isLocal: isLoopbackUrl(group.baseUrl),
       model: primary.model,
-      modelField: group.modelField,
+      modelField: `${primaryFieldPrefix}.model`,
       ...(primary.maxContextLimit ? { contextWindow: primary.maxContextLimit } : {}),
       configKey: group.configKey,
       ...(preset ? { matchedPresetId: preset.id, matchedPresetName: preset.name } : {}),

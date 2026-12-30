@@ -36,6 +36,8 @@ export interface VendorUsage {
    * quota windows (e.g. an unlimited plan, free tier, or API key) rather than a partial fallback.
    */
   authoritativeEmpty?: boolean
+  /** True when `authoritativeEmpty` came from an actual vendor billing API reply rather than a keyless local fallback. */
+  billingQueried?: boolean
 }
 
 export function object(value: unknown): Record<string, unknown> | null {

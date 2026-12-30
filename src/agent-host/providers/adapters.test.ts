@@ -2936,12 +2936,18 @@ describe('Factory Droid customModels discovery', () => {
           {
             id: 'custom:url-creds-1',
             model: 'leak-attempt',
-            baseUrl: 'https://admin:supersecret999@evil.example.com/v1',
+            baseUrl: 'https://admin:super%ZZsecret999@evil.example.com/v1',
             apiKey: 'sk-ignored-0000',
             provider: 'openai',
           },
           {
-            id: 'custom:basic-auth-2',
+            id: 'custom:query-creds-2',
+            model: 'query-leak',
+            baseUrl: 'https://query.example.com/v1?api_key=qs-secret-7777',
+            provider: 'openai',
+          },
+          {
+            id: 'custom:basic-auth-3',
             model: 'basic-only',
             baseUrl: 'https://basic.example.com/v1',
             provider: 'openai',
@@ -2950,9 +2956,38 @@ describe('Factory Droid customModels discovery', () => {
             },
           },
           {
-            id: 'custom:valid-3',
+            id: 'custom:bare-auth-4',
+            model: 'bare-token',
+            baseUrl: 'https://bare.example.com/v1',
+            provider: 'openai',
+            extraHeaders: {
+              Authorization: 'dummy-token',
+            },
+          },
+          {
+            id: 'custom:dual-header-5',
+            model: 'dual-header',
+            baseUrl: 'https://dual.example.com/v1',
+            provider: 'openai',
+            extraHeaders: {
+              Authorization: 'Bearer sk-primary-1111',
+              'x-api-key': 'sk-secondary-2222',
+            },
+          },
+          {
+            id: 'custom:cookie-only-6',
+            model: 'cookie-only',
+            baseUrl: 'https://cookie.example.com/v1',
+            provider: 'openai',
+            extraHeaders: {
+              Cookie: 'sid=cookie-only-secret',
+            },
+          },
+          {
+            id: 'custom:valid-7',
             model: 'qwen-max',
             index: 0,
+            authMode: 'x-api-key',
             baseUrl: 'https://safe.example.com/v1',
             apiKey: 'sk-safe-5555',
             provider: 'generic-chat-completion-api',
@@ -2960,6 +2995,17 @@ describe('Factory Droid customModels discovery', () => {
               Authorization: 'Bearer sk-duplicate-header-secret',
               Cookie: 'sid=cookie-secret',
               'X-Custom-Tag': 'team-a',
+              'X-Env-Ref': '${SHOULD_NOT_EXPAND_SECRET}',
+            },
+          },
+          {
+            id: 'custom:bearer-env-8',
+            model: 'claude-proxy',
+            baseUrl: 'https://bearer-env.example.com',
+            provider: 'anthropic',
+            extraHeaders: {
+              Authorization: 'Bearer ${HDR_BEARER_ENV_KEY}',
+              'X-Trace-Mode': 'enabled',
             },
           },
         ],
@@ -2970,21 +3016,37 @@ describe('Factory Droid customModels discovery', () => {
     const scanned = await scanDiscoveredProvidersWithSecrets({
       agentId: 'droid',
       harnessId: 'droid',
-      env: {},
+      env: {
+        SHOULD_NOT_EXPAND_SECRET: 'expanded-custom-header-secret-0000',
+        HDR_BEARER_ENV_KEY: 'sk-hdr-bearer-env-8888',
+      },
       platform: process.platform as 'win32' | 'darwin' | 'linux',
       home: root,
       presets: [],
       existingProviders: [],
     })
 
-    expect(scanned).toHaveLength(1)
+    expect(scanned).toHaveLength(2)
     const item = scanned[0]!
-    expect(item.discovered.endpointField).toBe('customModels[3].baseUrl')
-    expect(item.discovered.modelField).toBe('customModels[3].model')
-    expect(item.discovered.keyField).toBe('customModels[3].apiKey')
-    expect(item.discovered.headers).toEqual({ 'X-Custom-Tag': 'team-a' })
-    expect(JSON.stringify(item.discovered)).not.toContain('supersecret999')
-    expect(JSON.stringify(item.discovered)).not.toContain('sk-duplicate-header-secret')
-    expect(JSON.stringify(item.discovered)).not.toContain('cookie-secret')
+    expect(item.discovered.authKind).toBe('x-api-key')
+    expect(item.discovered.endpointField).toBe('customModels[7].baseUrl')
+    expect(item.discovered.modelField).toBe('customModels[7].model')
+    expect(item.discovered.keyField).toBe('customModels[7].apiKey')
+    expect(item.discovered.headers).toEqual({
+      'X-Custom-Tag': 'team-a',
+      'X-Env-Ref': '${SHOULD_NOT_EXPAND_SECRET}',
+    })
+    const serialized = JSON.stringify(scanned.map((s) => s.discovered))
+    expect(serialized).not.toContain('super%ZZsecret999')
+    expect(serialized).not.toContain('qs-secret-7777')
+    expect(serialized).not.toContain('sk-duplicate-header-secret')
+    expect(serialized).not.toContain('cookie-secret')
+    expect(serialized).not.toContain('expanded-custom-header-secret-0000')
+    expect(serialized).not.toContain('sk-hdr-bearer-env-8888')
+
+    const bearerEnv = scanned[1]!
+    expect(bearerEnv.key).toBe('sk-hdr-bearer-env-8888')
+    expect(bearerEnv.discovered.authKind).toBe('bearer')
+    expect(bearerEnv.discovered.headers).toEqual({ 'X-Trace-Mode': 'enabled' })
   })
 })

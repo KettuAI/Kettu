@@ -22,6 +22,7 @@ import type { AgentRun, ExitInfo } from '../agent-process'
 import type { Provider as DshRoute } from '../dsh/credentials'
 import type { ClaudeConfigSnapshot } from '../claude/config-fingerprint'
 import type { CodexAuthSnapshot, CodexCatalogSnapshot } from '../codex/originator'
+import type { ParsedDroidSettings } from '../acp/droid-config'
 import type { GlobalInstall, InstallPlan } from '../binary-install'
 import type { AgentDefinition, AgentProtocol, Detection, LaunchSpec } from '../catalog'
 import type { AgentInit } from '../connection'
@@ -466,6 +467,8 @@ export class Slot {
   droidConfigFingerprint: string | null = null
   /** Last observed count of non-synthetic `customModels` in Factory Droid `.factory/settings.json`. */
   droidCustomModelsCount = 0
+  /** Latest parsed Factory Droid `.factory/settings.json` snapshot for synchronous ACP filtering. */
+  droidParsedSettings: ParsedDroidSettings | null = null
   /** True once Factory Droid has been confirmed to have no active Factory subscription plan. */
   droidNoPlanConfirmed = false
   /** Last observed ZCode `provider_config.json` stat fingerprint reflected in cached options. */

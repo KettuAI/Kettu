@@ -310,7 +310,11 @@ import {
   describeAgyForm,
   OpenAsks,
 } from './agy-questions'
-import { DroidSessionConfig, type DroidConfigLocateOptions } from './droid-config'
+import {
+  DroidSessionConfig,
+  type DroidConfigLocateOptions,
+  type ParsedDroidSettings,
+} from './droid-config'
 import { DROID_ELICITATION, handleDroidElicitation } from './droid-questions'
 import {
   AgySubagents,
@@ -627,6 +631,8 @@ export interface AcpOptions {
   hasDroidPlan?: () => boolean | null
   /** Locate options for Factory Droid's `.factory/settings.json` on this slot. */
   droidConfigOptions?: () => DroidConfigLocateOptions
+  /** Latest parsed `.factory/settings.json` snapshot cached on the slot for synchronous filtering. */
+  droidSettings?: () => ParsedDroidSettings | null
 }
 
 export type AcpHooks = ConnectionHooks & AcpOptions

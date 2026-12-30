@@ -1487,8 +1487,8 @@ describe('Factory Droid stored usage and no-plan customModels fallback', () => {
     // When `hasKnownPlan` is true, missing FACTORY_API_KEY still throws instead of erasing known usage.
     await expect(
       readFactoryLimits({
-        env: { [homeVar]: dir },
-        home: '/unused',
+        env: { [homeVar]: '/other-home' },
+        home: dir,
         platform: hostPlatform,
         now: 1_000,
         fetch: unsent,
@@ -1496,10 +1496,10 @@ describe('Factory Droid stored usage and no-plan customModels fallback', () => {
       }),
     ).rejects.toThrow(UsageReadError)
 
-    // Confirmed no-plan with customModels and no FACTORY_API_KEY returns authoritativeEmpty.
+    // Explicit `home` (and `chosenConfigDir`) are honored without env HOME/USERPROFILE overriding `home`.
     const noKeyUsage = await readFactoryLimits({
-      env: { [homeVar]: dir },
-      home: '/unused',
+      env: { [homeVar]: '/other-home' },
+      home: dir,
       platform: hostPlatform,
       now: 1_000,
       fetch: unsent,
@@ -1507,16 +1507,33 @@ describe('Factory Droid stored usage and no-plan customModels fallback', () => {
     expect(noKeyUsage).toEqual({ limits: [], balances: [], authoritativeEmpty: true })
     expect(unsent).not.toHaveBeenCalled()
 
-    // With FACTORY_API_KEY returning empty plan windows, falls back to authoritativeEmpty when customModels exist.
+    // With FACTORY_API_KEY returning recognized empty plan windows, marks `billingQueried: true`.
     const emptyPlanFetch = reply(JSON.stringify({ limits: { standard: {} } }))
     const emptyPlanUsage = await readFactoryLimits({
-      env: { FACTORY_API_KEY: SECRET, [homeVar]: dir },
+      env: { FACTORY_API_KEY: SECRET },
       home: dir,
       platform: hostPlatform,
       now: 1_000,
       fetch: emptyPlanFetch,
     })
-    expect(emptyPlanUsage).toEqual({ limits: [], balances: [], authoritativeEmpty: true })
+    expect(emptyPlanUsage).toEqual({
+      limits: [],
+      balances: [],
+      authoritativeEmpty: true,
+      billingQueried: true,
+    })
+
+    // Unrecognized / malformed billing responses still throw UsageReadError rather than confirming no-plan.
+    const malformedFetch = reply(JSON.stringify({ unexpected: 'gateway-error' }))
+    await expect(
+      readFactoryLimits({
+        env: { FACTORY_API_KEY: SECRET },
+        home: dir,
+        platform: hostPlatform,
+        now: 1_000,
+        fetch: malformedFetch,
+      }),
+    ).rejects.toThrow(UsageReadError)
 
     // With FACTORY_API_KEY returning active plan windows, reports plan limits normally.
     const activePlanFetch = reply(

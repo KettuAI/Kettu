@@ -629,7 +629,7 @@ export class ConfigWatch {
             targets,
             () => {
               if (this.host.stopped() || this.host.isDisabled(slot.id)) return
-              void this.onDroidConfigChanged(slot)
+              void this.onDroidConfigChanged(slot).catch(() => {})
             },
             OPENCODE_WATCH_DEBOUNCE_MS,
             (message) => this.host.deps.diagnostics.log('warn', `${slot.name}: ${message}`),
