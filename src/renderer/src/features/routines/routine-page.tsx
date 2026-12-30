@@ -24,7 +24,7 @@ import {
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
+import { decodeProviderModelChoice, resolveProviderEffortOption } from '@shared/agent-providers'
 import type { Project } from '@shared/agent-host'
 import { botRoutineGrantLevel } from '@shared/bot-routine-workspace'
 import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
@@ -95,6 +95,7 @@ import {
   useAgentOptionsStore,
   type OptionValues,
 } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, useAgentsStore, type AgentsStore } from '@renderer/stores/agents'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import { dropFormDraftIfMatching, readFormDraft } from '@renderer/stores/form-drafts'
@@ -786,20 +787,22 @@ function NewRoutineForm({
   const followedEntry = useAgentOptionsStore(
     (s) => followed && optionsOn(s, hostId)[followed.agentId],
   )
+  const { providers } = useHostModelProviders(hostId)
   if (followed && !creating) {
     const own = followed.agentId
     // What the Bot leaves to its agent is the agent's default, not what a session last used.
     const model = resolveSavedModel(followedEntry, followed.model) ?? null
-    const level = botPickerLevelsOn(followedEntry, model ?? undefined)
-    const custom = decodeProviderModelChoice(model ?? '') !== null
-    const effortId = (custom && providerEffortOptionId(harnessOf(own))) || level?.id || 'effort'
-    const effort = followed.effort ?? (custom ? null : level?.value)
-    const shown = applyMenuModelChoice(
-      followedEntry,
-      own,
-      effort ? { [effortId]: effort } : {},
-      model,
-    )
+    const custom = decodeProviderModelChoice(model ?? '')
+    const level = resolveProviderEffortOption({
+      harnessId: harnessOf(own),
+      providerView: custom && { providerId: custom.providerId, model: custom.modelId },
+      providerRecord: providers.find((provider) => provider.id === custom?.providerId),
+      knownLevels: followedEntry?.levels,
+      fallbackOption: botPickerLevelsOn(followedEntry, model ?? undefined),
+      pickedValue: followed.effort ?? undefined,
+    })
+    const seed = level ? { [level.id]: followed.effort ?? level.value } : {}
+    const shown = applyMenuModelChoice(followedEntry, own, seed, model)
     if (agentId !== own || JSON.stringify(values) !== JSON.stringify(shown)) {
       setAgentId(own)
       setValues(shown)
