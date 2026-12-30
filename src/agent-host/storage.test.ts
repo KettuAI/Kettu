@@ -605,6 +605,20 @@ describe('the host files', () => {
     }
   })
 
+  it('validates held MCP notice fingerprints independently', () => {
+    const batch = 'a'.repeat(64)
+    const parse = (heldMcpNotices: unknown) =>
+      parseSessionsFile({ sessions: [{ ...session, heldMcpNotices }] })
+    const mixed = { valid: batch, empty: '', invalid: 'x'.repeat(64), bad: 7 }
+    expect(parse(mixed)).toEqual({
+      version: 1,
+      sessions: [{ ...session, heldMcpNotices: { valid: batch } }],
+    })
+    for (const invalid of [{}, null, [batch], { bad: 'short' }]) {
+      expect(parse(invalid)).toEqual({ version: 1, sessions: [session] })
+    }
+  })
+
   it('validates every session field', () => {
     expect(parseSessionsFile({ sessions: [session] })).toEqual({ version: 1, sessions: [session] })
     for (const titleSource of ['agent', 'written', 'given'] as const) {

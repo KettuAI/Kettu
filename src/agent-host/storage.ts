@@ -839,6 +839,7 @@ export interface SessionRecord {
   manualContinue?: true
   /** 用户主动点击「不自动继续」取消自动续跑的限额窗口签名；仅在用户主动发起新回合/重试或限额窗口变更时清除。 */
   cancelledLimit?: CancelledLimitWindow
+  heldMcpNotices?: Record<string, string>
   /** An edit from a message set the turns from it aside; its agent's session is cut at the next send. */
   rewound?: RewoundRecord
   /** The latest takeover's carry and the prompt it went with, for an edit from that prompt. */
@@ -1563,6 +1564,15 @@ function roleOf(value: unknown): { role?: SessionRole } {
   return name !== '' && instructions.trim() !== '' ? { role: { name, title, instructions } } : {}
 }
 
+function heldMcpNoticesOf(value: unknown): Pick<SessionRecord, 'heldMcpNotices'> {
+  if (!isRecord(value) || Array.isArray(value)) return {}
+  const valid = Object.entries(value).filter(
+    (pair): pair is [string, string] =>
+      pair[0] !== '' && isString(pair[1]) && /^[a-f0-9]{64}$/.test(pair[1]),
+  )
+  return valid.length ? { heldMcpNotices: Object.fromEntries(valid) } : {}
+}
+
 function commandToolsOf(value: unknown): { commandTools?: SessionRecord['commandTools'] } {
   if (!isRecord(value)) return {}
   const names = (list: unknown): string[] =>
@@ -2271,6 +2281,7 @@ export function parseSessionsFile(
       ...rewoundOf(item.rewound),
       ...carriedOf(item.carried),
       ...commandToolsOf(item.commandTools),
+      ...heldMcpNoticesOf(item.heldMcpNotices),
       ...roleOf(item.role),
       ...(isString(item.memorySentAt) && item.memorySentAt !== ''
         ? { memorySentAt: item.memorySentAt }
