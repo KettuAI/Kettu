@@ -149,6 +149,12 @@ export function handleAskKeyDown(e: KeyboardEvent, cfg: AskKeyConfig): void {
   const inField = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
 
   if (e.key === 'Enter' && !e.shiftKey) {
+    // A held key must not run through the questions and send answers nobody has looked at.
+    if (e.repeat) {
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
     if (mod) {
       if (cfg.canPrimary) {
         e.preventDefault()
