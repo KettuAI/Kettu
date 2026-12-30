@@ -245,6 +245,33 @@ describe('Attachments.addFile', () => {
     return { root, store }
   }
 
+  it.each([
+    ['voice.opus', null, 'audio/ogg'],
+    ['voice.oga', null, 'audio/ogg'],
+    ['voice.weba', null, 'audio/webm'],
+    ['VOICE.OPUS', null, 'audio/ogg'],
+    ['voice.ogg', null, 'audio/ogg'],
+    ['voice.bin', 'audio/opus', 'audio/opus'],
+    ['voice.bin', 'audio/ogg; codecs=opus', 'audio/ogg'],
+    ['voice.bin', 'audio/webm;codecs=opus', 'audio/webm'],
+    ['voice.bin', 'audio/x-m4a', 'audio/mp4'],
+    ['voice.bin', 'audio/x-wav', 'audio/wav'],
+  ])('sends %s (%s) as audio only when supported', async (name, mime, mimeType) => {
+    const { root, store } = await makeStore()
+    const file = path.join(root, name)
+    const bytes = new ArrayBuffer(name === 'VOICE.OPUS' ? 2 * 1024 * 1024 : 32)
+    if (!mime) await writeFile(file, new Uint8Array(bytes))
+    const { id } = mime
+      ? await store.add({ name, bytes, mimeType: mime }, null)
+      : await store.addPath(file, 'file', null)
+    const prompt = { image: false, audio: true, embeddedContext: true }
+    const sent = await sendAttachment(store, store.get(id), prompt)
+    const linked = await sendAttachment(store, store.get(id), { ...prompt, audio: false })
+    await store.flush()
+    expect(sent.block).toMatchObject({ type: 'audio', mimeType })
+    expect(linked.block).toMatchObject({ type: 'resource_link', mimeType: mime ?? mimeType })
+  })
+
   it('attaches a readable outside text file, canonicalizes its path, embeds when supported, and releases cleanly', async () => {
     const { root, store } = await makeStore()
     const folder = path.join(root, 'outside-docs')
