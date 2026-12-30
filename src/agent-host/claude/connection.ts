@@ -992,8 +992,6 @@ function isTaskNotificationUser(message: UserMessage): boolean {
 
 /** First Claude Code CLI version that supports `set_prompt_suggestions_paused`. */
 export const CLAUDE_PROMPT_SUGGESTIONS_MIN_VERSION = '2.1.280'
-/** First Claude Code CLI version that starts with the flag `includeHookEvents` sets. */
-export const CLAUDE_HOOK_EVENTS_MIN_VERSION = '2.1.89'
 
 export interface ClaudeConnectionOptions {
   /** 覆盖后台任务结束后的唤醒交接保护窗口时长（毫秒），供测试注入。 */
@@ -2027,12 +2025,13 @@ export class ClaudeConnection implements AgentConnection {
     const STDERR_TAIL_LIMIT = 4 * 1024
     let stderrTail = ''
     const stderrCleanup: (() => void)[] = []
+    const cliVersion = cli === this.cli ? this.cliVersion : null
     // Gate native Claude Code promptSuggestions on CLI >= 2.1.280 so backgrounded sessions can
     // always be paused via `set_prompt_suggestions_paused`; older or unproven CLIs stay off.
     const promptSuggestions =
       options.suggestions === true &&
       !hidden &&
-      versionAtLeast(this.cliVersion, CLAUDE_PROMPT_SUGGESTIONS_MIN_VERSION)
+      versionAtLeast(cliVersion, CLAUDE_PROMPT_SUGGESTIONS_MIN_VERSION)
     session.suggestionsEnabled = promptSuggestions
     const queryOptions: QueryOptions = {
       cwd: options.resolveClaudeCwd ? await options.resolveClaudeCwd(cwd) : cwd,
@@ -2080,7 +2079,8 @@ export class ClaudeConnection implements AgentConnection {
         return child
       },
       includePartialMessages: true,
-      includeHookEvents: !hidden && versionAtLeast(this.cliVersion, CLAUDE_HOOK_EVENTS_MIN_VERSION),
+      // Claude Code before 2.1.89 does not start with the flag this sets.
+      includeHookEvents: !hidden && versionAtLeast(cliVersion, '2.1.89'),
       forwardSubagentText: true,
       perTaskStopAffordance: true,
       ...(promptSuggestions ? { promptSuggestions: true } : {}),

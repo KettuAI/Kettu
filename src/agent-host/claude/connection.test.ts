@@ -5072,23 +5072,21 @@ describe('a turn', () => {
   it('asks for the events of every hook only from a CLI known to take the option (#13980)', async () => {
     let cli = '/opt/claude/bin/claude'
     const { sdk, connection } = await setup({}, {}, { currentCli: async () => cli })
-    const asks = async (claude_code_version?: string, options = {}) => {
+    const asks = async (claude_code_version: string, options = {}) => {
       sdk.init = { ...sdk.init, claude_code_version }
       await connection.newSession('/repo', options)
       return sdk.last.options.includeHookEvents
     }
-    expect(await asks()).toBe(true)
-    const first = sdk.last
-    expect(await asks('2.1.88')).toBe(true)
-    expect(await asks('2.1.89')).toBe(false)
     expect(await asks('2.1.89', { hidden: 'side' })).toBe(false)
-    cli = '/another/claude'
-    expect(await asks()).toBe(false)
-    // A session that still runs the CLI before it says nothing about this one.
-    first.emit({ type: 'system', subtype: 'init', claude_code_version: '2.1.89' } as SdkMessage)
-    await settle()
-    expect(await asks('2.1.89')).toBe(false)
-    expect(await asks()).toBe(true)
+    const olderCliMeanwhile = async () => {
+      cli = '/older/claude'
+      expect(await asks('2.1.88')).toBe(false)
+      sdk.init = { ...sdk.init, claude_code_version: '2.1.89' }
+      return '/repo'
+    }
+    expect(await asks('2.1.89', { resolveClaudeCwd: olderCliMeanwhile })).toBe(true)
+    sdk.last.emit({ type: 'system', subtype: 'init' } as SdkMessage)
+    expect(await asks('2.1.88')).toBe(false)
   })
 })
 
