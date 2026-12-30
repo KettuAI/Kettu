@@ -177,8 +177,8 @@ export interface BuildBranchGraphLogArgsOptions {
 /**
  * Builds the complete `git` argv array for reading one commit history page. Every user-supplied
  * filter value is embedded inside a single option-safe argument (`--grep=`, `--author=`, `-S`,
- * `--since=`, `--until=`, or a `:(icase)*...*` pathspec strictly after `--`) so no value can ever
- * be parsed as a CLI option or revision.
+ * `--since-as-filter=`, `--until=`, or a `:(icase)*...*` pathspec strictly after `--`) so no value
+ * can ever be parsed as a CLI option or revision.
  */
 export function buildBranchGraphLogArgs(options: BuildBranchGraphLogArgsOptions): string[] {
   const {
@@ -239,7 +239,8 @@ export function buildBranchGraphLogArgs(options: BuildBranchGraphLogArgsOptions)
     }
 
     if (filter.since !== null) {
-      args.push(`--since=${new Date(filter.since).toISOString()}`)
+      // --since can stop at an older child before reaching a newer parent.
+      args.push(`--since-as-filter=${new Date(filter.since).toISOString()}`)
     }
     if (filter.until !== null) {
       args.push(`--until=${new Date(filter.until).toISOString()}`)

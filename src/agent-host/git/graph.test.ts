@@ -514,7 +514,7 @@ describe('readBranchGraph', () => {
     expect(primaryArgs).toContain('--grep=--exec=bad')
     expect(primaryArgs).toContain('--grep=-n1')
     expect(primaryArgs).toContain('-S--pretty=evil')
-    expect(primaryArgs).toContain(`--since=${new Date(1_735_000_000_000).toISOString()}`)
+    expect(primaryArgs).toContain(`--since-as-filter=${new Date(1_735_000_000_000).toISOString()}`)
     expect(primaryArgs).toContain(`--until=${new Date(1_736_000_000_000).toISOString()}`)
     expect(primaryArgs).not.toContain('--exec=bad')
     expect(primaryArgs).not.toContain('--all')
