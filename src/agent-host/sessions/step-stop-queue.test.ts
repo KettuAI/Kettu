@@ -63,6 +63,8 @@ async function createStepQueueHarness(options: {
   const agentId: AgentId = options.steering ? 'codex' : 'claude-code'
   const prompts: string[] = []
   const steers: string[] = []
+  const cancelAcpIds: string[] = []
+  const turnStoppedSessions: string[] = []
   let cancelCalls = 0
   let activePrompt: PromptDeferred | null = null
   let acpSeq = 0
@@ -120,8 +122,9 @@ async function createStepQueueHarness(options: {
           },
         }
       : {}),
-    cancel: async () => {
+    cancel: async (acpId: string) => {
       cancelCalls++
+      cancelAcpIds.push(acpId)
       const current = activePrompt
       activePrompt = null
       current?.resolve({
@@ -197,6 +200,9 @@ async function createStepQueueHarness(options: {
     git: () => null,
     task: taskHooks,
     workflowStepActive: (sessionId) => engineRef?.isActiveStepSession(sessionId) ?? false,
+    turnStopped: (sessionId) => {
+      turnStoppedSessions.push(sessionId)
+    },
     events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
     settings: () => ({ startModes: {} }) as never,
   })
@@ -328,6 +334,8 @@ async function createStepQueueHarness(options: {
     wfEntry,
     prompts,
     steers,
+    cancelAcpIds,
+    turnStoppedSessions,
     observedRoundStates,
     get cancelCalls() {
       return cancelCalls
@@ -340,7 +348,7 @@ async function createStepQueueHarness(options: {
 }
 
 describe('sessions.queue immediate stop for running workflow steps (#14446)', () => {
-  it('steers immediately on a steering-capable agent, holds as stopped, never flashes stuck, and keeps trailing queue paused', async () => {
+  it('interrupts instead of steering on a steering-capable agent, sends stop next, never flashes stuck, holds as stopped, and keeps trailing queue paused', async () => {
     const h = await createStepQueueHarness({ steering: true })
     const task = await h.engine.start({
       workflowId: h.wfEntry.id,
@@ -358,18 +366,23 @@ describe('sessions.queue immediate stop for running workflow steps (#14446)', ()
     expect(h.steers).toEqual([])
     expect(h.cancelCalls).toBe(0)
 
-    // Now send a stop message through sessions.queue (default queue send mode).
-    const stopRes = await h.sessions.queue(sid, [{ type: 'text', text: '太复杂了，停止' }])
-    expect(stopRes.itemId).toBeNull()
-    expect(h.steers).toEqual(['太复杂了，停止'])
-    expect(h.cancelCalls).toBe(0)
+    // Send a stop message via sessions.queue: must interrupt (never steer) and send stop next.
+    await h.sessions.queue(sid, [{ type: 'text', text: '太复杂了，停止' }])
+    expect(h.steers).toEqual([])
+    expect(h.cancelCalls).toBe(1)
+    expect(h.cancelAcpIds).toEqual(['acp-step-1'])
+    expect(h.turnStoppedSessions).toEqual([sid])
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
+    expect(h.prompts[1]).toBe('太复杂了，停止')
 
-    // Earlier queued item must stay queued and paused right away.
+    // Turn 1's cancellation must NOT have flashed stuck or unpaused the earlier queued item.
+    expect(h.observedRoundStates).not.toContain('stuck')
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({ state: 'working', stuck: null })
     const midSession = (await h.sessions.open(sid)).session
     expect(midSession.queue.map((q) => q.id)).toEqual([earlier.itemId])
     expect(midSession.queuePaused).toBe(true)
 
-    // Finish the steered turn without calling report_step.
+    // Finish Turn 2 (the stop reply turn) without calling report_step.
     h.resolveActiveTurn('end_turn')
     await vi.waitFor(() => expect(h.engine.get(task.id).rounds[0]?.heldByUser).toBe('stopped'))
 
@@ -380,8 +393,9 @@ describe('sessions.queue immediate stop for running workflow steps (#14446)', ()
       heldByUser: 'stopped',
     })
     expect(h.observedRoundStates).not.toContain('stuck')
-    // Only the initial step prompt was sent — no reminder and no auto-drained earlier item.
-    expect(h.prompts).toHaveLength(1)
+    // Only the initial step prompt + stop prompt ran — no steer, no reminder, no auto-drain.
+    expect(h.steers).toEqual([])
+    expect(h.prompts).toHaveLength(2)
     const afterSession = (await h.sessions.open(sid)).session
     expect(afterSession.queue.map((q) => q.id)).toEqual([earlier.itemId])
     expect(afterSession.queuePaused).toBe(true)
@@ -502,5 +516,25 @@ describe('sessions.queue immediate stop for running workflow steps (#14446)', ()
     const open = (await h.sessions.open(created.id)).session
     expect(open.queue.map((q) => q.id)).toEqual([queued.itemId])
     expect(open.queuePaused).toBe(false)
+  })
+
+  it('still steers an ordinary queued prompt via sessions.sendNow on a steering-capable agent', async () => {
+    const h = await createStepQueueHarness({ steering: true })
+    const task = await h.engine.start({
+      workflowId: h.wfEntry.id,
+      projectPath: h.repo,
+      text: 'Refactor module',
+      agentId: h.agentId,
+      options: {},
+    })
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
+    const sid = h.engine.get(task.id).rounds[0]!.sessionId!
+
+    const chatRes = await h.sessions.queue(sid, [{ type: 'text', text: '把停止按钮改成蓝色' }])
+    expect(chatRes.itemId).not.toBeNull()
+    await h.sessions.sendNow(sid, chatRes.itemId!)
+
+    expect(h.steers).toEqual(['把停止按钮改成蓝色'])
+    expect(h.cancelCalls).toBe(0)
   })
 })
