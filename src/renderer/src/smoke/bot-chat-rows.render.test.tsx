@@ -221,6 +221,10 @@ describe("a Bot's chat rows", () => {
       row('Fix ios#1099+#1100')?.querySelector('[role="img"][aria-label="Running"]'),
     ).not.toBeNull()
 
+    // Themes can tell which chat sent the work (#11437).
+    expect(mainRow?.hasAttribute('data-open-work')).toBe(true)
+    expect(row('second')?.hasAttribute('data-open-work')).toBe(false)
+
     // An escalated approval still surfaces the waiting dot on the owning chat row.
     act(() =>
       useBotsStore.setState((s) => ({
@@ -234,6 +238,18 @@ describe("a Bot's chat rows", () => {
       })),
     )
     expect(row('Main chat')?.querySelector('[data-status="waiting"]')).not.toBeNull()
+
+    // The mark goes once the work is done.
+    act(() => {
+      useBotsStore.setState((s) => ({
+        requestsById: {
+          ...s.requestsById,
+          'req-running': { ...s.requestsById['req-running']!, status: 'delivered' },
+        },
+      }))
+      setWork('Fix ios#1099+#1100', { status: 'ready' })
+    })
+    expect(row('Main chat')?.hasAttribute('data-open-work')).toBe(false)
 
     // A manual rename on the main chat is still honored.
     act(() =>

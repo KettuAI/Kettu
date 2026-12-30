@@ -30,6 +30,7 @@ import {
   botChats,
   botDefaultChat,
   botRequestChatSession,
+  botRequestSourceChat,
   isBotDefaultChat,
   isBotPrivate,
   type BotChannelView,
@@ -1152,6 +1153,7 @@ export const BotRow = memo(function BotRow({
           viewing={viewing}
           unreadChatIds={unreadState.unreadChatIds}
           work={openWork}
+          allWork={allOpenWork}
         />
       </SidebarFold>
 
@@ -1359,6 +1361,7 @@ function BotSubChats({
   viewing,
   unreadChatIds,
   work,
+  allWork,
 }: {
   bot: BotView
   home: string | null
@@ -1375,6 +1378,8 @@ function BotSubChats({
   unreadChatIds: ReadonlySet<string>
   /** The Bot's unlisted work sessions under way, listed below its chats. */
   work: readonly BotOpenWork[]
+  /** All open work, with what a project lists. */
+  allWork: readonly BotOpenWork[]
 }) {
   const { t } = useTranslation('bots')
   const archiveChat = useBotsStore((s) => s.archiveChat)
@@ -1486,6 +1491,11 @@ function BotSubChats({
     return waiting
   }, [bot, openChats, requests])
 
+  const openWorkChatIds = useMemo(
+    () => new Set(allWork.map(({ request }) => request && botRequestSourceChat(bot, request)?.id)),
+    [allWork, bot],
+  )
+
   const renderChat = (
     chat: BotChat,
     last: boolean,
@@ -1530,6 +1540,7 @@ function BotSubChats({
         isWaiting={isWaiting}
         isWorking={isPending}
         isUnread={!selected && unreadChatIds.has(chat.id)}
+        hasOpenWork={openWorkChatIds.has(chat.id)}
         at={at}
         channelView={channelView}
         onRename={setRenameTarget}
