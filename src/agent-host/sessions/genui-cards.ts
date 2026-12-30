@@ -237,6 +237,14 @@ export class GenUiCards {
       })
     }
 
+    const notice = formatGenUiActionNotice({
+      entryId: entry.id,
+      title: entry.title,
+      action: params.action,
+      summary: summary ?? params.action,
+      state: params.state,
+      ...(params.payload !== undefined ? { payload: params.payload } : {}),
+    })
     const fallbackMarkdown = buildGenUiFallbackMarkdown(
       entry.title,
       entry.spec,
@@ -259,14 +267,6 @@ export class GenUiCards {
     this.host.persist(live)
     this.host.touch(live.id)
 
-    const notice = formatGenUiActionNotice({
-      entryId: entry.id,
-      title: entry.title,
-      action: params.action,
-      summary: summary ?? params.action,
-      state: params.state,
-      ...(params.payload !== undefined ? { payload: params.payload } : {}),
-    })
     try {
       await this.host.queue(params.sessionId, [{ type: 'text', text: notice }], portId, device)
     } catch (error) {
@@ -278,14 +278,17 @@ export class GenUiCards {
         card.status === 'submitted' &&
         card.submission?.submittedAt === submission.submittedAt
       ) {
-        const draft = {
-          ...entry,
-          state: params.state,
-          fallbackMarkdown: buildGenUiFallbackMarkdown(entry.title, entry.spec, params.state),
-          ...(card.artifactId !== undefined ? { artifactId: card.artifactId } : {}),
-        }
-        // Replace by ID so JSON clients also drop the failed submission and device.
-        this.host.emit(target, [{ op: 'entry.add', entry: draft }])
+        this.host.emit(target, [
+          {
+            op: 'entry.update',
+            id: entry.id,
+            changes: {
+              status: 'active',
+              state: params.state,
+              fallbackMarkdown: buildGenUiFallbackMarkdown(card.title, card.spec, params.state),
+            },
+          },
+        ])
         this.host.persist(target)
       }
       throw error
