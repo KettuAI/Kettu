@@ -1278,7 +1278,6 @@ describe("A Bot main chat's permissions in its workspace", () => {
         new AbortController().signal,
       ),
     ).toEqual({ optionId: 'allow-once' })
-
     // What must be asked waits for the user even in a granted folder (#13979).
     const edit = makeToolPermissionRequest('asked', 'edit', [path.join(realShared, 'a.md')])
     void agyTarget.requestPermission({ ...edit, mustAsk: true }, new AbortController().signal)

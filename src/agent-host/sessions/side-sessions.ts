@@ -888,6 +888,7 @@ export class SideSessions {
     if (tool?.question !== undefined) return null
     const verdict = sideVerdict(live.record.agentId, tool, request)
     if (verdict === 'go') return null
+    if (verdict === 'run' && request.mustAsk) return null
     const kind = verdict === 'run' ? 'allow_once' : 'reject_once'
     const option = request.options.find((one) => one.kind === kind)
     if (verdict === 'run') return option ? { optionId: option.id } : null

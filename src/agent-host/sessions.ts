@@ -39267,7 +39267,7 @@ export class SessionManager {
     const entry = target.thread.byId[pending.toolEntryId]
     if (entry?.kind === 'tool' && entry.question !== undefined) return null
     if (entry?.kind === 'tool' && entry.permission?.risk === 'destructive') return null
-    if (entry?.kind === 'tool' && entry.permission?.mustAsk) return null
+    if (entry?.kind !== 'tool' || entry.permission?.mustAsk) return null
     if (this.isOutsideStepAllowedPaths(target, entry)) return null
     return pending.options.find((o) => o.kind === 'allow_once') ?? null
   }
