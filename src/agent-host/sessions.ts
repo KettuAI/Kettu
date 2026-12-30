@@ -924,9 +924,13 @@ import {
   UNUSABLE_STATES,
   MODELS_FRESH_MS,
   PAUSED,
-  DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY,
   DROPPED_CALLS_KEPT,
 } from './sessions/constants'
+import {
+  isActiveUpdateAutoResume,
+  isEligibleForUpdateAutoResume,
+  updateAutoResumeConcurrency,
+} from './sessions/update-auto-resume'
 import {
   sanitizedTitle,
   fallbackTitle,
@@ -46218,94 +46222,25 @@ export class SessionManager {
     )
   }
 
-  /** Configured max concurrent sessions auto-resumed after an update restart. */
-  private updateAutoResumeConcurrency(): number {
-    const configured = this.deps.updateAutoResumeConcurrency
-    if (typeof configured === 'number' && Number.isFinite(configured) && configured >= 1) {
-      return Math.floor(configured)
-    }
-    return DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY
-  }
-
   /** Removes a session from the pending post-update auto-resume queue if present. */
   private dropFromUpdateAutoResumeQueue(sessionId: string): void {
     const at = this.updateAutoResumeQueue.indexOf(sessionId)
     if (at >= 0) this.updateAutoResumeQueue.splice(at, 1)
   }
 
-  /**
-   * Walks `parentId` and `startedBy` ancestors to detect child sessions owned by a workflow step,
-   * routine, Bot work session, or paused Bot so startup auto-resume never re-triggers managed or
-   * already-completed step work.
-   */
-  private hasManagedNonAutoResumeAncestor(record: SessionRecord): boolean {
-    const seen = new Set<string>([record.id])
-    const queue: string[] = []
-    if (record.parentId) queue.push(record.parentId)
-    if (record.startedBy) queue.push(record.startedBy)
-    while (queue.length > 0) {
-      const id = queue.pop()!
-      if (seen.has(id)) continue
-      seen.add(id)
-      const ancestor = this.live.get(id)?.record ?? this.records.get(id)
-      if (!ancestor) continue
-      if (
-        ancestor.origin === 'task' ||
-        ancestor.origin === 'routine' ||
-        ancestor.origin === 'bot_work'
-      ) {
-        return true
-      }
-      if (
-        ancestor.origin === 'bot_main' &&
-        ancestor.bot?.botId &&
-        this.deps.botPaused?.(ancestor.bot.botId)
-      ) {
-        return true
-      }
-      if (ancestor.parentId) queue.push(ancestor.parentId)
-      if (ancestor.startedBy) queue.push(ancestor.startedBy)
-    }
-    return false
-  }
-
-  /**
-   * Whether a session is eligible for post-update auto-resume right now.
-   * Only `user` and non-paused `bot_main` sessions interrupted by an update (`reason === 'update'`)
-   * without `waitingForUser` qualify; `bot_work` is managed by `BotManager`, and workflow/routine
-   * sessions or child sessions owned by them are never auto-resumed here.
-   */
   private isEligibleForUpdateAutoResume(sessionId: string): boolean {
-    const record = this.records.get(sessionId)
-    if (!record) return false
-    if (record.origin !== 'user' && record.origin !== 'bot_main') return false
-    if (this.isArchived(record) || this.isProjectArchived(record)) return false
-    if (
-      record.origin === 'bot_main' &&
-      record.bot?.botId &&
-      this.deps.botPaused?.(record.bot.botId)
-    ) {
-      return false
-    }
-    if (this.hasManagedNonAutoResumeAncestor(record)) return false
-    const interrupted = record.interrupted
-    if (!interrupted || interrupted.reason !== 'update' || interrupted.waitingForUser === true) {
-      return false
-    }
-    if (record.worktree && record.worktree.removed !== undefined) return false
-    return true
+    return isEligibleForUpdateAutoResume(this.records.get(sessionId), {
+      isArchived: (record) => this.isArchived(record),
+      isProjectArchived: (record) => this.isProjectArchived(record),
+      lookup: (id) => this.live.get(id)?.record ?? this.records.get(id),
+      botPaused: this.deps.botPaused,
+    })
   }
 
-  /** Whether a tracked session still occupies an active foreground post-update auto-resume slot. */
   private isActiveUpdateAutoResume(sessionId: string): boolean {
-    if (this.updateAutoResumeLaunching.has(sessionId)) return true
-    const live = this.live.get(sessionId)
-    if (!live || live.closing || live.removing) return false
-    return (
-      live.turn !== null &&
-      !live.turn.ended &&
-      live.thread.session.status === 'running' &&
-      live.thread.session.waitingBackground !== true
+    return isActiveUpdateAutoResume(
+      this.live.get(sessionId),
+      this.updateAutoResumeLaunching.has(sessionId),
     )
   }
 
@@ -46409,7 +46344,7 @@ export class SessionManager {
           return
         }
         this.pruneUpdateAutoResuming()
-        const limit = this.updateAutoResumeConcurrency()
+        const limit = updateAutoResumeConcurrency(this.deps.updateAutoResumeConcurrency)
         const wave: Promise<void>[] = []
         while (
           !this.stopped &&
