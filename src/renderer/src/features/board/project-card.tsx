@@ -3,6 +3,7 @@ import { ArrowDown01Icon, Copy01Icon, GitBranchIcon, Tick02Icon } from '@hugeico
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { computeProjectCardRowLayout } from '@shared/board'
+import { effectiveContextWindow, modelContextWindow } from '@shared/context'
 import { changedFileCount } from '@shared/git'
 import { Bar } from '@renderer/components/ui/bar'
 import { Button } from '@renderer/components/ui/button'
@@ -162,11 +163,10 @@ export function ProjectCard({
   const changes = gitStatus ? changedFileCount(gitStatus.changes) : 0
 
   const effectiveUsage = shownUsage(usage, context?.breakdown ?? null)
-  const ctxPending = Boolean(effectiveUsage?.pending && effectiveUsage.size > 0)
+  const effectiveCap = effectiveContextWindow(effectiveUsage)
+  const ctxPending = Boolean(effectiveUsage?.pending && effectiveCap > 0)
   const ctx =
-    effectiveUsage && effectiveUsage.size > 0 && !ctxPending
-      ? contextSummary(effectiveUsage, null)
-      : null
+    effectiveUsage && effectiveCap > 0 && !ctxPending ? contextSummary(effectiveUsage, null) : null
   const clampedPercent = ctx ? Math.min(100, Math.max(0, ctx.percent)) : null
 
   const gitDetailParts: string[] = []
@@ -348,20 +348,13 @@ export function ProjectCard({
               <>
                 <dt>{t('project.context')}</dt>
                 {(() => {
-                  const autoCompact =
-                    ctx?.autoCompactWindow ??
-                    (typeof effectiveUsage.autoCompactWindow === 'number' &&
-                    Number.isFinite(effectiveUsage.autoCompactWindow) &&
-                    effectiveUsage.autoCompactWindow > 0 &&
-                    effectiveUsage.autoCompactWindow < effectiveUsage.size
-                      ? effectiveUsage.autoCompactWindow
-                      : null)
+                  const modelCap = ctx?.modelCap ?? modelContextWindow(effectiveUsage)
                   const detailTitle = [
                     ctx
                       ? `${exactCount(ctx.used)} / ${exactCount(ctx.cap)}`
-                      : exactCount(effectiveUsage.size),
-                    ...(autoCompact !== null
-                      ? [t('project.contextAutoCompact', { size: exactCount(autoCompact) })]
+                      : exactCount(effectiveCap),
+                    ...(modelCap !== null
+                      ? [t('project.contextModelTotal', { size: exactCount(modelCap) })]
                       : []),
                   ].join(' · ')
                   const detailText = [
@@ -372,10 +365,10 @@ export function ProjectCard({
                           cap: tokens(ctx.cap, tokenUnit),
                         })
                       : t('project.contextPendingDetail', {
-                          cap: tokens(effectiveUsage.size, tokenUnit),
+                          cap: tokens(effectiveCap, tokenUnit),
                         }),
-                    ...(autoCompact !== null
-                      ? [t('project.contextAutoCompact', { size: tokens(autoCompact, tokenUnit) })]
+                    ...(modelCap !== null
+                      ? [t('project.contextModelTotal', { size: tokens(modelCap, tokenUnit) })]
                       : []),
                   ].join(' · ')
                   return <dd title={detailTitle}>{detailText}</dd>

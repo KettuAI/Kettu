@@ -257,6 +257,7 @@ import {
   antigravityAutoCompactThreshold,
   DEFAULT_SETTINGS,
   piPermissionModesEnabled,
+  type HostSettings,
 } from '@shared/settings'
 import {
   MEMORY_PROPOSALS_WAITING,
@@ -606,6 +607,13 @@ import {
   OutsideTailTracker,
   snapshotCompactionMeta,
 } from './sessions/outside-tail'
+import {
+  applySessionSettingsChanged,
+  enrichAutoCompactPatches,
+  enrichBreakdownAutoCompact,
+  enrichUsageAutoCompact,
+  syncAttachedAutoCompact,
+} from './sessions/auto-compact-sync'
 import {
   isCompactCommand,
   isContextOverflowError,
@@ -11533,6 +11541,12 @@ export class SessionManager {
     connection.register(live.record.acpSessionId, live.target)
     this.kimiGoals.onAttach(live)
     this.syncPromptSuggestionsPaused(live)
+    void syncAttachedAutoCompact(
+      this.deps,
+      live,
+      () => this.live.get(live.id) === live,
+      (c) => this.update(live, c),
+    )
     // An agent that reports background tasks says so with a list, empty until it has any.
     if (
       reportsTasks(connection) &&
@@ -13268,7 +13282,7 @@ export class SessionManager {
         }
       }
     }
-    const patches =
+    const basePatches =
       this.deps.toolSkills || keepTitle || hasPendingModel || isCodex || isDroid
         ? output.patches.flatMap((patch): Patch[] => {
             if (patch.op !== 'session.update') return [patch]
@@ -13290,20 +13304,15 @@ export class SessionManager {
               changes = rest
             }
             if (this.deps.toolSkills && changes.commands) {
-              changes = {
-                ...changes,
-                commands: this.withToolSkills(live, changes.commands),
-              }
+              changes = { ...changes, commands: this.withToolSkills(live, changes.commands) }
             }
             if (hasPendingModel && changes.config) {
-              changes = {
-                ...changes,
-                config: this.withPendingModel(live, changes.config),
-              }
+              changes = { ...changes, config: this.withPendingModel(live, changes.config) }
             }
             return changes === patch.changes ? [patch] : [{ ...patch, changes }]
           })
         : output.patches
+    const patches = enrichAutoCompactPatches(live, basePatches, this.deps.settings())
     const finished = this.deps.plugins ? this.finishedTools(live, patches) : []
     const usageBefore = live.thread.session.usage
     const hadUsagePatch =
@@ -13409,10 +13418,13 @@ export class SessionManager {
       live.contextOverflowNoticeShown = false
       live.agyAutoCompact = createAgyAutoCompactState()
       const { context, usage } = contextAfterSwitch(this.deps, live)
+      const nextUsage = usage
+        ? enrichUsageAutoCompact(live, usage, this.deps.settings())
+        : undefined
       this.update(live, {
         context,
         // A count that came with the change is the new model's own.
-        ...(usage && !hadUsagePatch ? { usage } : {}),
+        ...(nextUsage && !hadUsagePatch ? { usage: nextUsage } : {}),
         ...(syncedProvider ? { provider: syncedProvider } : {}),
       })
       if (syncedProvider && live.saved && !hadConfigPatch) this.persist(live)
@@ -25937,11 +25949,12 @@ export class SessionManager {
    */
   private applyContextUsage(
     live: Live | undefined,
-    breakdown: ContextBreakdown,
+    rawBreakdown: ContextBreakdown,
     revision?: number,
     usageVersionAtStart?: number,
   ): void {
-    if (!live || breakdown.size <= 0 || !this.contextCurrent(live)) return
+    if (!live || rawBreakdown.size <= 0 || !this.contextCurrent(live)) return
+    const breakdown = enrichBreakdownAutoCompact(live, rawBreakdown, this.deps.settings())
     live.contextFailures = 0
     if (revision !== undefined && live.contextRevision !== revision) {
       // Remember the pre-step snapshot without advancing contextUsageVersion so later un-flushed reads stay flagged stale.
@@ -25995,7 +26008,7 @@ export class SessionManager {
     }
     this.update(live, changes)
     if (harnessOf(live.record.agentId) === 'antigravity' && live.proactiveCompact === null) {
-      const thresholdPercent = this.agyAutoCompactThreshold()
+      const thresholdPercent = antigravityAutoCompactThreshold(this.deps.settings())
       observeAgyAutoCompactUsage(live.agyAutoCompact, breakdown, thresholdPercent)
       if (thresholdPercent !== null && live.agyAutoCompact.eligibleTurn !== null) {
         this.maybeStartProactiveAgyAutoCompact(live)
@@ -32084,15 +32097,10 @@ export class SessionManager {
     return this.agentSupportsCompact(live)
   }
 
-  /** Configured Kettu post-turn threshold (%) for Antigravity `/compact`, or null when turned off. */
-  private agyAutoCompactThreshold(): number | null {
-    return antigravityAutoCompactThreshold(this.deps.settings())
-  }
-
   /** Triggers a post-turn threshold `/compact` for Antigravity if all gates and guards pass. */
   private maybeStartProactiveAgyAutoCompact(live: Live): boolean {
     if (harnessOf(live.record.agentId) !== 'antigravity') return false
-    const thresholdPercent = this.agyAutoCompactThreshold()
+    const thresholdPercent = antigravityAutoCompactThreshold(this.deps.settings())
     if (thresholdPercent === null) return false
     if (!this.canStartBackgroundCompact(live)) return false
     const usage = effectiveAgyContextUsage(
@@ -32119,7 +32127,7 @@ export class SessionManager {
               live.thread.session.usage,
               live.thread.session.context?.breakdown,
             ),
-            thresholdPercent: this.agyAutoCompactThreshold(),
+            thresholdPercent: antigravityAutoCompactThreshold(this.deps.settings()),
           }),
       },
     )
@@ -33199,6 +33207,17 @@ export class SessionManager {
     await this.atLimit.resumeContinue(sessionId)
   }
 
+  /** Reconciles live sessions after host settings change. */
+  settingsChanged(previous: HostSettings, next: HostSettings): void {
+    applySessionSettingsChanged(
+      previous,
+      next,
+      this.live.values(),
+      () => this.atLimit.settingChanged(),
+      (live, changes) => this.update(live, changes),
+    )
+  }
+
   /** Reconciles waiting and stopped sessions after per-agent atLimit settings change. */
   atLimitSettingChanged(): void {
     this.atLimit.settingChanged()
@@ -33580,7 +33599,7 @@ export class SessionManager {
     this.followAgentTurn(live)
     let startedProactiveCompact = false
     if (harnessOf(live.record.agentId) === 'antigravity') {
-      const thresholdPercent = this.agyAutoCompactThreshold()
+      const thresholdPercent = antigravityAutoCompactThreshold(this.deps.settings())
       const observedUsage = effectiveAgyContextUsage(
         effectiveUsage,
         live.thread.session.context?.breakdown,

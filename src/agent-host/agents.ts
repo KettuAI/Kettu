@@ -176,6 +176,7 @@ import {
 import { clearCodebuddyLocalCredentials } from './codebuddy/credentials'
 import { readCodebuddySite, shellOverrides, writeCodebuddySite } from './codebuddy/user-settings'
 import { readAutoCompact, writeAutoCompact, type CompactPlace } from './auto-compact/settings'
+import { readAutoCompactPolicy, type AutoCompactPolicy } from './auto-compact/effective-window'
 import { readCodexDefaultMode, resolveCodexHome, withCodexOriginator } from './codex/originator'
 import type { CodexRequest } from './codex/rpc'
 import { holderText, threadHolder } from './codex/thread-holder'
@@ -1265,6 +1266,7 @@ export class AgentManager {
    * agents removed.
    */
   async settingsChanged(previous: HostSettings, next: HostSettings): Promise<AgentId[]> {
+    this.autoCompactPolicies.clear()
     const previousSlots = new Map(this.slots)
     const removed = this.syncAgents(next.addedAgents, next.agents)
     for (const h of this.harnesses.values()) {
@@ -8865,6 +8867,8 @@ export class AgentManager {
     return slot
   }
 
+  private readonly autoCompactPolicies = new Map<AgentId, AutoCompactPolicy | null>()
+
   // When an agent's harness compacts on its own.
 
   /** The agent's auto-compact setting, from its harness's own configuration. */
@@ -8876,6 +8880,24 @@ export class AgentManager {
     return readAutoCompact(await this.compactPlace(agentId, config, codex))
   }
 
+  /**
+   * Cached effective auto-compact policy for a file-based harness (excluding Claude Code, Codex,
+   * and Pi, whose connections resolve their own session-scoped thresholds natively).
+   */
+  async autoCompactPolicy(agentId: AgentId): Promise<AutoCompactPolicy | null> {
+    if (this.autoCompactPolicies.has(agentId)) {
+      return this.autoCompactPolicies.get(agentId) ?? null
+    }
+    const slot = this.slots.get(agentId)
+    if (!slot || !takesAutoCompact(agentId)) return null
+    const harness = slot.def.id
+    if (harness === 'claude-code' || harness === 'codex' || harness === 'pi') return null
+    const file = await this.existingSettingsFile(slot).catch(() => null)
+    const policy = file ? await readAutoCompactPolicy(harness, file) : null
+    this.autoCompactPolicies.set(agentId, policy)
+    return policy
+  }
+
   /** Writes one value there; a session opened later reads it. */
   async setAutoCompact(
     agentId: AgentId,
@@ -8883,6 +8905,7 @@ export class AgentManager {
     codex: () => Promise<CodexRequest>,
   ): Promise<void> {
     await writeAutoCompact(await this.compactPlace(agentId, undefined, codex), change)
+    this.autoCompactPolicies.delete(agentId)
     this.deps.diagnostics.event(agentId, 'auto-compact', change.model === null ? 'all' : 'model')
   }
 
