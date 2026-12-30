@@ -309,6 +309,8 @@ describe('what a tool may not be used for', () => {
       ['install_extension', { source: 'https://github.com/a/b' }],
       ['install_extension', { kind: 'skill', source: 'https://github.com/a/b' }],
       ['install_extension', { kind: 'skill', source: '/work/app/skill' }],
+      ['install_extension', { kind: 'card', source: 'https://github.com/a/b' }],
+      ['install_extension', { kind: 'card', source: '/work/app/card' }],
       ['switch_extension', { changes: [{ kind: 'plugin', id: 'x', on: true }] }],
       [
         'switch_extension',
@@ -321,6 +323,15 @@ describe('what a tool may not be used for', () => {
       await expect(call(all, name, input), name).rejects.toThrow(/plugin/)
     }
     expect(runs).toHaveLength(0)
+    await call(all, 'install_extension', { kind: 'card', id: 'cardlist23' })
+    await call(all, 'switch_extension', {
+      changes: [{ kind: 'card', id: 'kettu-labs/heatmap', enabled: false }],
+    })
+    // A bare card id matching a plugin-owned skill name must not trip the skill ownership check.
+    await call(all, 'switch_extension', {
+      changes: [{ kind: 'card', id: 'own', enabled: false }],
+    })
+    expect(runs).toHaveLength(3)
   })
 
   it('is answering for the user: a setting that keeps them safe', async () => {

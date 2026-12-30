@@ -445,7 +445,7 @@ import { botSshDeps, givenTools } from './host/bot-ssh'
 import { pluginCatalog } from './host/plugin-catalog'
 import { avatarHandlers } from './host/avatar-handlers'
 import { botGroupHandlers } from './host/bot-group-handlers'
-import { cardHandlers } from './host/card-handlers'
+import { cardExtensionDeps, cardHandlers } from './host/card-handlers'
 import { CardDrafts } from './reply-cards/drafts'
 import { ReplyCardStore } from './reply-cards/store'
 import { CardTools } from './reply-cards/tools'
@@ -2003,11 +2003,9 @@ export class AgentHost {
         return res.removed
       },
       setActiveTheme: async (id) => {
-        await this.settingsCall({
-          kind: 'change',
-          patch: { appearance: { colorTheme: id } },
-        })
+        await this.settingsCall({ kind: 'change', patch: { appearance: { colorTheme: id } } })
       },
+      ...cardExtensionDeps(this.replyCards, () => this.marketCommunity),
       agents: () => this.agents.statuses(),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),

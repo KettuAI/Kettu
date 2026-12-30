@@ -2,6 +2,7 @@ import { gateFor, type AccessTier } from '../permission-gates'
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import type { HostThemeSummary } from '@shared/host-control'
+import type { InstalledCard } from '@shared/market-cards'
 import type { CommunityDirectory, CommunityItem, CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { BuiltinSkillInfo, CatalogSkill, MarketSkill } from '@shared/marketplace'
@@ -22,6 +23,7 @@ import {
   type ExtensionAsk,
   type ExtensionToolsDeps,
 } from './extension-tools'
+import { CardStaleError } from '../reply-cards/store'
 import type { AgentCall } from '../workflow/agent-approval'
 
 const CALLER = { sessionId: 'sess-1', project: '/repo' }
@@ -100,6 +102,30 @@ function makeInstalledPlugin(overrides: Partial<InstalledKettuPlugin> = {}): Ins
   }
 }
 
+function makeInstalledCard(overrides: Partial<InstalledCard> = {}): InstalledCard {
+  return {
+    id: 'heatmap',
+    ref: 'kettu-labs/heatmap',
+    author: 'kettu-labs',
+    version: '1.0.0',
+    name: 'Heatmap',
+    description: 'Activity heatmap card',
+    use: 'shows daily activity on a calendar grid',
+    columns: ['Date', 'Count'],
+    source: {
+      kind: 'marketplace',
+      listingId: 'cardlist23',
+      handle: 'kettu-labs',
+      slug: 'heatmap',
+      version: '1.0.0',
+    },
+    sample: 'title: Activity\n| Date | Count |\n|---|---|\n| 2026-01-01 | 4 |',
+    enabled: true,
+    installedAt: 1_000,
+    ...overrides,
+  }
+}
+
 function makeAgent(id: 'claude-code' | 'codex' | 'pi', name: string): AgentStatus {
   return {
     id,
@@ -122,11 +148,13 @@ function createHarness(
     disabledBuiltin?: string[]
     themes?: HostThemeSummary[]
     chosenTheme?: string
+    cards?: InstalledCard[]
     listings?: Record<string, CommunityListing>
     directory?: CommunityDirectory
     skillCatalog?: CatalogSkill[]
     inspectPlan?: (source: PluginPlan['source']) => PluginPlan
     previewLocalSkill?: ExtensionToolsDeps['previewLocalSkill']
+    previewLocalCard?: ExtensionToolsDeps['previewLocalCard']
     decision?: ExtensionAnswer['decision']
     agents?: AgentStatus[]
   } = {},
@@ -139,6 +167,7 @@ function createHarness(
     ...(options.themes ?? [{ id: 'kettu', name: 'Kettu', active: true, source: 'builtin' }]),
   ]
   let chosenTheme = options.chosenTheme ?? 'kettu'
+  let cards: InstalledCard[] = [...(options.cards ?? [])]
 
   const recorded: {
     ask: ExtensionAsk
@@ -344,6 +373,108 @@ function createHarness(
     setActiveTheme: async (id) => {
       chosenTheme = id
     },
+    listCards: async () => cards.map((c) => ({ ...c })),
+    previewLocalCard:
+      options.previewLocalCard ??
+      (async () => ({
+        ok: true,
+        manifest: {
+          format: 1,
+          id: 'local-gantt',
+          version: '1.0.0',
+          name: 'Local Gantt',
+          description: 'Local timeline card',
+          use: 'plans tasks with dates',
+          columns: ['Task', 'Start', 'End'],
+        },
+      })),
+    installMarketplaceCard: async (listingId) => {
+      const found = options.listings?.[listingId]
+      const listing = found?.state === 'listed' ? found.listing : null
+      const slug = listing?.slug ?? 'heatmap'
+      const handle = listing?.handle ?? 'kettu-labs'
+      const installed = makeInstalledCard({
+        id: slug,
+        ref: `${handle}/${slug}`,
+        author: handle,
+        name: listing?.name ?? 'Heatmap',
+        description: listing?.description ?? 'Activity heatmap card',
+        use: listing?.card?.use ?? 'shows daily activity on a calendar grid',
+        columns: listing?.card?.columns ?? ['Date', 'Count'],
+        source: {
+          kind: 'marketplace',
+          listingId,
+          handle,
+          slug,
+          version: listing?.version ?? '1.0.0',
+        },
+        installedAt: 2_000,
+      })
+      cards = [...cards.filter((c) => c.ref !== installed.ref), installed]
+      return { ...installed }
+    },
+    installLocalCard: async (folder) => {
+      const installed = makeInstalledCard({
+        id: 'local-gantt',
+        ref: 'me/local-gantt',
+        author: 'me',
+        name: 'Local Gantt',
+        description: 'Local timeline card',
+        use: 'plans tasks with dates',
+        columns: ['Task', 'Start', 'End'],
+        source: { kind: 'local', path: folder },
+        folder,
+        installedAt: 2_100,
+      })
+      cards = [...cards.filter((c) => c.ref !== installed.ref), installed]
+      return { ...installed }
+    },
+    installGithubCard: async (url) => {
+      const installed = makeInstalledCard({
+        id: 'gh-heatmap',
+        ref: 'me/gh-heatmap',
+        author: 'me',
+        name: 'GH Heatmap',
+        description: 'GitHub heatmap card',
+        use: 'shows daily activity on a calendar grid',
+        columns: ['Date', 'Count'],
+        source: { kind: 'github', url },
+        installedAt: 2_200,
+      })
+      cards = [...cards.filter((c) => c.ref !== installed.ref), installed]
+      return { ...installed }
+    },
+    removeCard: async (ref, expected) => {
+      if (expected) {
+        const current = cards.find((c) => c.ref === ref)
+        if (!current) throw new CardStaleError('The installed card is no longer present.')
+        if (
+          current.installedAt !== expected.installedAt ||
+          (expected.enabled !== undefined && current.enabled !== expected.enabled)
+        ) {
+          throw new CardStaleError(
+            `${current.name} was changed since it was installed, so nothing was undone.`,
+          )
+        }
+      }
+      cards = cards.filter((c) => c.ref !== ref)
+    },
+    setCardEnabled: async (ref, enabled, expected) => {
+      const target = cards.find((c) => c.ref === ref)
+      if (!target) {
+        throw expected
+          ? new CardStaleError('A card this change switched is no longer installed.')
+          : new Error('Card not found')
+      }
+      if (
+        expected &&
+        (target.installedAt !== expected.installedAt ||
+          (expected.enabled !== undefined && target.enabled !== expected.enabled))
+      ) {
+        throw new CardStaleError(`${target.name} was changed again since, so nothing was undone.`)
+      }
+      target.enabled = enabled
+    },
     agents: () =>
       options.agents ?? [makeAgent('claude-code', 'Claude Code'), makeAgent('codex', 'Codex')],
     directAccess: () => options.directAccess ?? true,
@@ -396,6 +527,7 @@ function createHarness(
     getSkills: () => skills,
     getDisabledBuiltin: () => disabledBuiltin,
     getThemes: () => ({ chosen: chosenTheme, themes }),
+    getCards: () => cards,
   }
 }
 
@@ -1830,4 +1962,433 @@ describe('ExtensionTools: switch_extension & Undo staleness', () => {
       expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(true)
     },
   )
+})
+
+describe('ExtensionTools: reply cards', () => {
+  const CARD_ID = 'cardlist23'
+
+  it('searches cards with when-used and columns, and marks installed cards', async () => {
+    const h = createHarness({
+      cards: [makeInstalledCard()],
+      directory: {
+        signedIn: true,
+        items: [
+          {
+            id: CARD_ID,
+            handle: 'kettu-labs',
+            slug: 'heatmap',
+            name: 'Heatmap',
+            kind: 'card',
+            description: 'Calendar heatmap',
+            visibility: 'public',
+            official: true,
+            version: '1.0.0',
+            installs: 25,
+            updatedAt: '2026-12-26T00:00:00Z',
+            card: {
+              use: 'shows daily activity on a calendar grid',
+              columns: ['Date', 'Count'],
+            },
+          },
+          {
+            id: 'cardgant24',
+            handle: 'alice',
+            slug: 'gantt',
+            name: 'Gantt',
+            kind: 'card',
+            description: 'Timeline chart',
+            visibility: 'public',
+            official: false,
+            version: '1.0.0',
+            installs: 8,
+            updatedAt: '2026-12-26T00:00:00Z',
+            card: {
+              use: 'plans tasks with dates',
+              columns: ['Task', 'Start', 'End'],
+            },
+          },
+        ],
+        next: null,
+        yours: [],
+        error: null,
+      },
+    })
+
+    const res = await h.tools.call(CALLER, SEARCH_MARKETPLACE, { kind: 'card' })
+    expect(res.isError).toBeUndefined()
+    const sc = res.structuredContent as { items: Array<Record<string, unknown>> }
+    expect(sc.items).toHaveLength(2)
+    expect(sc.items[0]).toMatchObject({
+      id: CARD_ID,
+      kind: 'card',
+      installed: true,
+      riskSummary: 'card',
+      use: 'shows daily activity on a calendar grid',
+      columns: ['Date', 'Count'],
+    })
+    expect(sc.items[1]).toMatchObject({
+      id: 'cardgant24',
+      kind: 'card',
+      installed: false,
+      riskSummary: 'card',
+      use: 'plans tasks with dates',
+      columns: ['Task', 'Start', 'End'],
+    })
+    const text = (res.content[0] as { text: string }).text
+    expect(text).toContain('Use: when the reply shows daily activity on a calendar grid')
+    expect(text).toContain('Columns: Date | Count')
+    expect(text).toContain('Use: when the reply plans tasks with dates')
+    expect(text).toContain('Columns: Task | Start | End')
+  })
+
+  it('lists installed cards with enabled state, use, and columns', async () => {
+    const h = createHarness({
+      cards: [
+        makeInstalledCard(),
+        makeInstalledCard({
+          id: 'gantt',
+          ref: 'me/gantt',
+          author: 'me',
+          name: 'Gantt',
+          use: 'plans tasks with dates',
+          columns: ['Task', 'Start', 'End'],
+          source: { kind: 'local', path: '/cards/gantt' },
+          enabled: false,
+        }),
+      ],
+    })
+
+    const res = await h.tools.call(CALLER, LIST_EXTENSIONS, { kind: 'card' })
+    expect(res.isError).toBeUndefined()
+    const sc = res.structuredContent as { cards: Array<Record<string, unknown>> }
+    expect(sc.cards).toHaveLength(2)
+    expect(sc.cards[0]).toMatchObject({
+      id: 'kettu-labs/heatmap',
+      name: 'Heatmap',
+      enabled: true,
+      use: 'shows daily activity on a calendar grid',
+      columns: ['Date', 'Count'],
+      listingId: CARD_ID,
+    })
+    expect(sc.cards[1]).toMatchObject({
+      id: 'me/gantt',
+      enabled: false,
+      source: '/cards/gantt',
+    })
+    const text = (res.content[0] as { text: string }).text
+    expect(text).toContain('kettu-labs/heatmap')
+    expect(text).toContain('when the reply shows daily activity on a calendar grid')
+    expect(text).toContain('Date | Count')
+  })
+
+  it('installs a Marketplace card directly with Undo and notes new sessions know it', async () => {
+    const h = createHarness({
+      directAccess: true,
+      listings: {
+        [CARD_ID]: {
+          state: 'listed',
+          listing: makeListing({
+            id: CARD_ID,
+            handle: 'alice',
+            slug: 'heatmap',
+            name: 'Heatmap',
+            kind: 'card',
+            official: false,
+            card: {
+              use: 'shows daily activity on a calendar grid',
+              columns: ['Date', 'Count'],
+            },
+          }),
+          server: null,
+          bundle: null,
+        },
+      },
+    })
+
+    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'card', id: CARD_ID })
+    expect(res.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(0)
+    expect(h.recorded).toHaveLength(1)
+    expect(h.getCards()).toHaveLength(1)
+    const text = (res.content[0] as { text: string }).text
+    expect(text).toContain('Sessions started from now on know this card')
+    expect(text).toContain('undo')
+
+    // Reinstalling the same card is refused
+    const dup = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'card', id: CARD_ID })
+    expect(dup.isError).toBe(true)
+
+    // Undo removes the installed card cleanly
+    await h.tools.undo(h.recorded[0]!.restore)
+    expect(h.getCards()).toHaveLength(0)
+  })
+
+  it('asks in a confirmation card for folder and GitHub cards below Auto, and installs directly in Auto', async () => {
+    // Folder card asks below Auto
+    const hFolder = createHarness({ directAccess: true, decision: 'confirm' })
+    const folderRes = await hFolder.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: '/cards/local-gantt',
+    })
+    expect(folderRes.isError).toBeUndefined()
+    expect(hFolder.asked).toHaveLength(1)
+    expect(hFolder.recorded).toHaveLength(0)
+    expect(hFolder.asked[0]!.ask.install).toMatchObject({
+      kind: 'card',
+      sourceKind: 'local',
+      trust: 'external',
+      risk: 'caution',
+    })
+    expect((folderRes.content[0] as { text: string }).text).toContain(
+      'Sessions started from now on know this card',
+    )
+    expect(hFolder.getCards().map((c) => c.ref)).toEqual(['me/local-gantt'])
+    await hFolder.tools.undo(hFolder.asked[0]!.settled!.restore!)
+    expect(hFolder.getCards()).toHaveLength(0)
+
+    // Invalid local card is refused before asking
+    const hBad = createHarness({
+      directAccess: true,
+      previewLocalCard: async () => ({
+        ok: false,
+        problems: [{ path: 'card.json', message: 'card.json must be valid JSON.' }],
+      }),
+    })
+    const badRes = await hBad.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: '/cards/broken',
+    })
+    expect(badRes.isError).toBe(true)
+    expect(hBad.asked).toHaveLength(0)
+
+    // GitHub card asks below Auto, and refuses non-GitHub URLs
+    const hGh = createHarness({ directAccess: true, decision: 'confirm' })
+    const nonGh = await hGh.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: 'https://example.com/cards/heatmap',
+    })
+    expect(nonGh.isError).toBe(true)
+    expect(hGh.asked).toHaveLength(0)
+
+    const ghRes = await hGh.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: 'https://github.com/acme/cards/tree/main/heatmap',
+    })
+    expect(ghRes.isError).toBeUndefined()
+    expect(hGh.asked).toHaveLength(1)
+    expect(hGh.asked[0]!.ask.install).toMatchObject({
+      kind: 'card',
+      sourceKind: 'github',
+      trust: 'external',
+    })
+    expect((ghRes.content[0] as { text: string }).text).toContain(
+      'Sessions started from now on know this card',
+    )
+    expect(hGh.getCards().map((c) => c.ref)).toEqual(['me/gh-heatmap'])
+
+    // GitHub owner/repo comparison is case-insensitive, while ref and folder path preserve case.
+    const ghDupCase = await hGh.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: 'https://github.com/ACME/Cards/tree/main/heatmap',
+    })
+    expect(ghDupCase.isError).toBe(true)
+
+    const ghDistinctPathCase = await hGh.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: 'https://github.com/acme/cards/tree/main/Heatmap',
+    })
+    expect(ghDistinctPathCase.isError).toBeUndefined()
+
+    // Auto mode installs folder/GitHub cards directly
+    const hAuto = createHarness({ directAccess: false, tier: 'auto' })
+    const autoRes = await hAuto.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: 'https://github.com/acme/cards/tree/main/heatmap',
+    })
+    expect(autoRes.isError).toBeUndefined()
+    expect(hAuto.asked).toHaveLength(0)
+    expect(hAuto.recorded).toHaveLength(1)
+  })
+
+  it('switches installed cards on/off with Undo and staleness checks', async () => {
+    const h = createHarness({
+      directAccess: true,
+      cards: [makeInstalledCard({ enabled: true })],
+    })
+
+    // Rejects invalid fields on card switches
+    const badAgents = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: 'kettu-labs/heatmap', enabled: false, agents: ['codex'] }],
+    })
+    expect(badAgents.isError).toBe(true)
+
+    // Matches by bare unambiguous id and turns off directly with Undo
+    const off = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: 'heatmap', enabled: false }],
+    })
+    expect(off.isError).toBeUndefined()
+    expect(h.recorded).toHaveLength(1)
+    expect(h.getCards()[0]!.enabled).toBe(false)
+    expect((off.content[0] as { text: string }).text).toContain('Sessions started from now on')
+
+    // Undo turns it back on
+    await h.tools.undo(h.recorded[0]!.restore)
+    expect(h.getCards()[0]!.enabled).toBe(true)
+
+    // Matches by listing id, and stale Undo fails if changed again
+    const off2 = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: CARD_ID, enabled: false }],
+    })
+    expect(off2.isError).toBeUndefined()
+    const restore = h.recorded[1]!.restore
+    await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: 'kettu-labs/heatmap', enabled: true }],
+    })
+    await expect(h.tools.undo(restore)).rejects.toBeInstanceOf(ExtensionStaleUndo)
+
+    // Undo also rejects a toggle receipt if the card was removed and reinstalled with a new installedAt.
+    const replacedRestore = h.recorded[2]!.restore
+    await h.tools.undo(replacedRestore) // turns off again cleanly first
+    const reenabled = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: 'kettu-labs/heatmap', enabled: true }],
+    })
+    expect(reenabled.isError).toBeUndefined()
+    const freshRestore = h.recorded[3]!.restore
+    h.getCards()[0]!.installedAt = 9_999
+    await expect(h.tools.undo(freshRestore)).rejects.toBeInstanceOf(ExtensionStaleUndo)
+  })
+
+  it('refreshes card state right before toggling in a batch so mid-batch user changes produce no restore', async () => {
+    const p1 = makeInstalledPlugin({ id: 'p111111111111', enabled: true })
+    const h = createHarness({
+      directAccess: true,
+      plugins: [p1],
+      cards: [makeInstalledCard({ enabled: true })],
+    })
+    const deps = (h.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    const realSetPluginEnabled = deps.setPluginEnabled
+    deps.setPluginEnabled = async (id, enabled) => {
+      const result = await realSetPluginEnabled(id, enabled)
+      // Simulate user disabling the card while the earlier plugin switch was awaiting.
+      await deps.setCardEnabled('kettu-labs/heatmap', false)
+      return result
+    }
+
+    const res = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [
+        { kind: 'plugin', id: p1.id, enabled: false },
+        { kind: 'card', id: 'kettu-labs/heatmap', enabled: false },
+      ],
+    })
+    expect(res.isError).toBeUndefined()
+    expect(h.recorded[0]!.restore).toEqual([
+      { kind: 'plugin_enabled', pluginId: p1.id, from: true, to: false },
+    ])
+  })
+
+  it('guards forward card switches, batch rollbacks, and batch Undo against concurrent card changes', async () => {
+    // 1. Forward switch passes expected installedAt/enabled and rejects a concurrent replacement.
+    const hForward = createHarness({
+      directAccess: true,
+      cards: [makeInstalledCard({ enabled: true, installedAt: 1_000 })],
+    })
+    const depsF = (hForward.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    const realSetCardF = depsF.setCardEnabled
+    depsF.setCardEnabled = async (ref, enabled, expected) => {
+      // Simulate replacement installing at the same ref right before the queued toggle runs.
+      hForward.getCards()[0]!.installedAt = 2_000
+      return realSetCardF(ref, enabled, expected)
+    }
+    const forwardRes = await hForward.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: 'kettu-labs/heatmap', enabled: false }],
+    })
+    expect(forwardRes.isError).toBe(true)
+    expect(hForward.getCards()[0]!.enabled).toBe(true)
+
+    // 2. Batch rollback closure guards against a replacement card when a later step fails.
+    const pFail = makeInstalledPlugin({ id: 'p222222222222', enabled: true })
+    const hRollback = createHarness({
+      directAccess: true,
+      plugins: [pFail],
+      cards: [makeInstalledCard({ enabled: true, installedAt: 1_000 })],
+    })
+    const depsR = (hRollback.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    depsR.setPluginEnabled = async () => {
+      // Replace the card with a new disabled installation before failing the plugin step.
+      hRollback.getCards()[0]!.installedAt = 3_000
+      hRollback.getCards()[0]!.enabled = false
+      throw new Error('plugin toggle failed')
+    }
+    const rollbackRes = await hRollback.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [
+        { kind: 'card', id: 'kettu-labs/heatmap', enabled: false },
+        { kind: 'plugin', id: pFail.id, enabled: false },
+      ],
+    })
+    expect(rollbackRes.isError).toBe(true)
+    expect(hRollback.getCards()[0]!.installedAt).toBe(3_000)
+    expect(hRollback.getCards()[0]!.enabled).toBe(false)
+
+    // 3. Batch Undo runs card restores atomically before plugins, and rolls back earlier cards if a later card is stale.
+    const pA = makeInstalledPlugin({ id: 'p333333333333', enabled: false })
+    const pB = makeInstalledPlugin({ id: 'p444444444444', enabled: false })
+    const c1 = makeInstalledCard({
+      ref: 'kettu-labs/card-a',
+      id: 'card-a',
+      name: 'Card A',
+      enabled: false,
+      installedAt: 1_000,
+    })
+    const c2 = makeInstalledCard({
+      ref: 'kettu-labs/card-b',
+      id: 'card-b',
+      name: 'Card B',
+      enabled: false,
+      installedAt: 1_000,
+    })
+    const hUndo = createHarness({
+      directAccess: true,
+      plugins: [pA, pB],
+      cards: [c1, c2],
+    })
+    const depsU = (hUndo.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    const realSetCardU = depsU.setCardEnabled
+    let flipSecond = true
+    depsU.setCardEnabled = async (ref, enabled, expected) => {
+      const result = await realSetCardU(ref, enabled, expected)
+      if (flipSecond && ref === 'kettu-labs/card-a') {
+        flipSecond = false
+        // User modifies card-b while card-a is being restored.
+        hUndo.getCards().find((c) => c.ref === 'kettu-labs/card-b')!.enabled = true
+      }
+      return result
+    }
+    const batchRestore: ExtensionRestore[] = [
+      { kind: 'plugin_enabled', pluginId: pA.id, from: true, to: false },
+      { kind: 'card_enabled', ref: 'kettu-labs/card-a', from: true, to: false, installedAt: 1_000 },
+      { kind: 'card_enabled', ref: 'kettu-labs/card-b', from: true, to: false, installedAt: 1_000 },
+      { kind: 'plugin_enabled', pluginId: pB.id, from: true, to: false },
+    ]
+    await expect(hUndo.tools.undo(batchRestore)).rejects.toBeInstanceOf(ExtensionStaleUndo)
+    // Nothing was partially left restored: card-a was rolled back and neither plugin was touched.
+    expect(hUndo.getCards().find((c) => c.ref === 'kettu-labs/card-a')!.enabled).toBe(false)
+    expect(hUndo.getPlugins().find((p) => p.id === pA.id)!.enabled).toBe(false)
+    expect(hUndo.getPlugins().find((p) => p.id === pB.id)!.enabled).toBe(false)
+
+    // If rolling back card-a also fails (card-a replaced too), throw a regular Error so host keeps receipt retryable.
+    hUndo.getCards().find((c) => c.ref === 'kettu-labs/card-b')!.enabled = false
+    let sabotageBoth = true
+    depsU.setCardEnabled = async (ref, enabled, expected) => {
+      const result = await realSetCardU(ref, enabled, expected)
+      if (sabotageBoth && ref === 'kettu-labs/card-a') {
+        sabotageBoth = false
+        hUndo.getCards().find((c) => c.ref === 'kettu-labs/card-a')!.installedAt = 9_999
+        hUndo.getCards().find((c) => c.ref === 'kettu-labs/card-b')!.enabled = true
+      }
+      return result
+    }
+    const err = await hUndo.tools.undo(batchRestore).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect(err).not.toBeInstanceOf(ExtensionStaleUndo)
+  })
 })

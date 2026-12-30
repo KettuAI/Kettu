@@ -73,8 +73,8 @@ A call rejects, and nothing runs, when the tool does not exist, is closed to plu
 - `browser_upload_file` needs `files.read` and `files.anywhere`, since a web page gets the file;
 - the `readRoots` of a Routine need `files.read`, and `files.anywhere` as well outside the user's projects;
 - an SSH server in a Bot's `grants` needs `ssh`;
-- `install_extension` and `switch_extension` take skills and themes only, and no tool changes a plugin's settings or switches what a plugin brought. What plugins may do is for the user to change;
-- `install_extension` takes a skill only by its Marketplace `id`, and none that Kettu asks the user about first: one of a publisher Kettu does not vouch for, or one with `allowed-tools`. [`extensions.addSkill`](./extensions.md) adds one of your own.
+- `install_extension` and `switch_extension` take skills, themes and cards only, and no tool changes a plugin's settings or switches what a plugin brought. What plugins may do is for the user to change;
+- `install_extension` takes a skill or card only by its Marketplace `id`, and no skill that Kettu asks the user about first: one of a publisher Kettu does not vouch for, or one with `allowed-tools`. [`extensions.addSkill`](./extensions.md) adds a skill of your own.
 
 A tool finds such a file as [the file calls](./files.md#what-is-never-reachable) do, so what is closed to them is closed here too, such as Kettu's own data and where keys and sign-ins are. A folder that is read as a whole must not have one of these in it.
 

@@ -585,12 +585,12 @@ export function serviceInstructions(
     ...(isGuideGroupEnabled('marketplace', flags)
       ? [
           (flags.extensions && flags.market
-            ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
+            ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills, themes and cards; ' +
               'install_extension and switch_extension act only when asked (below Auto, sensitive plugins/' +
               'external sources ask); create_plugin, reload_plugin and check_plugin write one; ' +
               'marketplace_* publishes only when asked.'
             : flags.extensions
-              ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
+              ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills, themes and cards; ' +
                 'install_extension and switch_extension act only when asked (below Auto, sensitive plugins/' +
                 'external sources ask); create_plugin, reload_plugin and check_plugin write one.'
               : "Marketplace: marketplace_* publishes the user's skills, workflows and MCP servers to the Kettu " +
