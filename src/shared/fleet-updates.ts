@@ -671,8 +671,14 @@ export function blocksLocalRestart(phase: FleetNodePhase, restartTimedOut = fals
 }
 
 /** Whether an update started on this node has not reached its download yet. */
-function isStartingFleetUpdate(node: FleetNodeSnapshot): boolean {
+export function isStartingFleetUpdate(node: FleetNodeSnapshot): boolean {
   return node.updating === true && (node.phase === 'checking' || node.phase === 'available')
+}
+
+/** Whether an update of this other computer, also one still starting, holds the local restart. */
+function holdsLocalRestart(node: FleetNodeSnapshot): boolean {
+  if (node.isSelf) return false
+  return isStartingFleetUpdate(node) || blocksLocalRestart(node.phase, node.restartTimedOut)
 }
 
 /**
@@ -1257,7 +1263,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         phase: 'checking',
         canTrigger: false,
         updating,
-        inPrimaryList: inBatch || updating,
+        inPrimaryList: (inBatch && !batchSkipped) || updating,
       }
     }
     case 'moving':
@@ -1536,7 +1542,7 @@ export function deriveFleetSummary(
   const remoteActivelyBlocking =
     options.extraRemoteBlocking === true ||
     extraBlockingHosts.length > 0 ||
-    rawNodes.some((node) => !node.isSelf && blocksLocalRestart(node.phase, node.restartTimedOut))
+    rawNodes.some(holdsLocalRestart)
   const remotePendingRestartInBatch =
     options.batchActive &&
     rawNodes.some((node) => !node.isSelf && node.inBatch === true && node.phase === 'ready')
@@ -1554,10 +1560,7 @@ export function deriveFleetSummary(
     }
     for (const node of rawNodes) {
       if (node.isSelf) continue
-      if (
-        blocksLocalRestart(node.phase, node.restartTimedOut) ||
-        (node.inBatch === true && node.phase === 'ready')
-      ) {
+      if (holdsLocalRestart(node) || (node.inBatch === true && node.phase === 'ready')) {
         addHoldHost(node.name)
       }
     }

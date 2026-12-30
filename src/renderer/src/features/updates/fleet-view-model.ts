@@ -26,6 +26,7 @@ import {
   FLEET_UPDATE_NOT_STARTED_ERROR,
   FLEET_WORK_CHECK_FAILED_ERROR,
   isActionableManualSkipReason,
+  isStartingFleetUpdate,
   type FleetNodeSnapshot,
 } from '@shared/fleet-updates'
 import type { AgentId, HarnessId } from '@shared/thread'
@@ -263,7 +264,8 @@ function activeNowDescriptor(
     return { host: hostLabelOf(installing.isSelf, installing.hostName, t), name: installing.name }
   }
   const activeClient = summary.primaryNodes.find(
-    (node) => node.phase === 'downloading' || node.phase === 'restarting',
+    (node) =>
+      node.phase === 'downloading' || node.phase === 'restarting' || isStartingFleetUpdate(node),
   )
   if (activeClient) {
     return { host: hostLabelOf(activeClient.isSelf, activeClient.name, t), name: 'Kettu' }

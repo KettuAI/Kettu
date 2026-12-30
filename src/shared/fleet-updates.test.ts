@@ -1535,6 +1535,28 @@ describe('a client that is checking (#13794)', () => {
     })
   })
 
+  it('does not settle while a client outside the batch, or every client, is checked', () => {
+    const outside = summarize([node('remote', check, { inBatch: false }), updated])
+    expect(outside.primaryNodes).toHaveLength(1)
+    expect(view(outside)).toMatchObject({ overallPhase: 'done', canSettle: false })
+    expect(view(summarize([updated])).canSettle).toBe(true)
+    expect(view(summarize([updated], true)).canSettle).toBe(false)
+  })
+
+  it('holds the local restart while an update of another computer starts', () => {
+    const self = node(null, { state: { kind: 'ready', version: '0.1.67' } })
+    for (const [status, more] of [
+      [check, { updating: true }],
+      [offer, { updating: true }],
+      [{ ...check, phase: 'accepted' }, {}],
+    ] as const) {
+      const starting = summarize([self, node('remote', status, more)])
+      expect(starting).toMatchObject({ overallPhase: 'running', shouldHoldSelfRestart: true })
+      expect(starting.selfRestartHoldHosts).toHaveLength(1)
+    }
+    expect(summarize([self, node('remote', check)]).overallPhase).toBe('self_ready')
+  })
+
   it('leaves a ready restart task up during a check', () => {
     const summary = summarize([node('remote', check), ready], true)
     const plan = deriveFleetRestartTaskPlan({
