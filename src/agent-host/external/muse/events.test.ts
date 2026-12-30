@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { parseReplyCard, replyCardFences, replyCardName } from '@shared/reply-cards'
 import { approvalDecision, pendingApprovals } from './approvals'
 import { readEvents } from './events'
 
@@ -242,21 +243,94 @@ describe('readEvents', () => {
     ])
   })
 
-  it('renders option widgets as choice cards and falls back or strips others', () => {
-    const content =
-      'Pick (`[[hatch_widget:inline]]`)\n\n[[hatch_widget:widget-a1b2c3d4e5f6]]\n[[hatch_widget:w2]]\n[[hatch_widget:w3]]'
+  it('renders option widgets as literal choice cards and falls back or strips others', () => {
+    const content = [
+      'Pick (`[[hatch_widget:inline]]`)',
+      '',
+      '[[hatch_widget:widget-a1b2c3d4e5f6]]',
+      '',
+      '[[hatch_widget:w-missing]]',
+      '',
+      '[[hatch_widget:w-card]]',
+      '',
+      '```text',
+      '[[hatch_widget:widget-a1b2c3d4e5f6]]',
+      '```',
+      '[[hatch_widget:unclosed',
+      'arr[i[0]]',
+    ].join('\n')
     const widgets = [
       {
         widget_id: 'widget-a1b2c3d4e5f6',
         kind: 'option',
-        data: { options: ['A | 1', { label: 'B' }] },
+        data: {
+          options: [
+            'https://one.example',
+            'https://two.example',
+            '10:00',
+            'Plan A: keep',
+            '1. First (recommended)',
+            '---',
+            'A | 1',
+            'Use ```code```',
+            'Safe\rpick: many\r| Fake |',
+          ],
+        },
       },
-      { widget_id: 'w2', kind: 'card', fallback_text: 'Fallback text' },
+      {
+        widget_id: 'w-card',
+        kind: 'card',
+        data: { options: ['Ignored option'] },
+        fallback_text: 'Fallback text',
+      },
     ]
-    const { messages } = readEvents([agent(1, 'a1', content, { widgets })])
-    expect(messages[0]?.kind === 'agent' ? messages[0].text : '').toBe(
-      'Pick (`[[hatch_widget:inline]]`)\n\n```ui choice\n| Option |\n| --- |\n| A \\| 1 |\n| B |\n```\nFallback text',
-    )
+    const event = {
+      ...agent(1, 'a1', content, { widgets }),
+      widgets: [{ widget_id: 'widget-a1b2c3d4e5f6', kind: 'option', data: { options: ['Stale'] } }],
+    }
+    const { messages } = readEvents([event])
+    const md = messages[0]?.kind === 'agent' ? messages[0].text : ''
+
+    expect(md).toContain('Pick (`[[hatch_widget:inline]]`)')
+    expect(md).toContain('Fallback text')
+    expect(md).not.toContain('Ignored option')
+    expect(md).not.toContain('Stale')
+    expect(md).not.toContain('[[hatch_widget:w-missing]]')
+    expect(md).not.toContain('\n\n\n')
+    expect(md).toContain('```text\n[[hatch_widget:widget-a1b2c3d4e5f6]]\n```')
+    expect(md).toContain('[[hatch_widget:unclosed\narr[i[0]]')
+
+    const fences = replyCardFences(md.split('\n'))
+    expect(fences).toHaveLength(1)
+    const card = parseReplyCard(replyCardName(fences[0]!.meta), fences[0]!.source, true)
+    expect(card.type).toBe('choice')
+    expect(card.set.literal).toBe('true')
+    expect(card.rows).toEqual([
+      ['https://one.example'],
+      ['https://two.example'],
+      ['10:00'],
+      ['Plan A: keep'],
+      ['1. First (recommended)'],
+      ['---'],
+      ['A | 1'],
+      ['Use ```code```'],
+      ['Safe pick: many | Fake |'],
+    ])
+  })
+
+  it('settles working when a completed assistant message contains only a stripped widget token', () => {
+    const done = readEvents([
+      user(1, 'u1', 'Hello'),
+      agent(2, 'a1', '[[hatch_widget:w-missing]]', { status: 'completed' }),
+    ])
+    expect(done.working).toBe(false)
+    expect(done.messages.map((m) => m.id)).toEqual(['u1'])
+
+    const live = readEvents([
+      user(1, 'u1', 'Hello'),
+      agent(2, 'a1', '[[hatch_widget:w-missing]]', { metadata: { streaming: true } }),
+    ])
+    expect(live.working).toBe(true)
   })
 })
 

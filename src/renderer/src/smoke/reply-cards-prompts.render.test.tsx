@@ -1009,3 +1009,37 @@ describe('#12982 unchecked steps with ing words render as wait', () => {
     expect(items[1]!.getAttribute('data-state')).toBe('ok')
   })
 })
+
+describe('#14219 literal choice card preserves URL and colon labels', () => {
+  it('selects distinct URL options and submits the exact literal value', async () => {
+    const source = [
+      'literal: true',
+      '| Option |',
+      '| --- |',
+      '| https://one.example |',
+      '| https://two.example |',
+      '| Plan A: keep `v1` |',
+    ].join('\n')
+    const view = await renderReply(`\`\`\`ui choice\n${source}\n\`\`\``)
+
+    const radios = [...view.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+    expect(radios).toHaveLength(3)
+    expect(view.container.querySelectorAll('[role="radio"] a')).toHaveLength(0)
+
+    fireEvent.click(radios[1]!)
+    expect(radios[0]!.getAttribute('aria-checked')).toBe('false')
+    expect(radios[1]!.getAttribute('aria-checked')).toBe('true')
+
+    const submit = view.container.querySelector<HTMLButtonElement>('.rc-foot .rc-button')!
+    fireEvent.click(submit)
+    await waitFor(() => expect(prompts).toHaveLength(1))
+    expect(prompts[0]!.text).toBe('https://two.example')
+
+    view.unmount()
+    useReplyCardsStore.setState({ byKey: {} })
+    const answered = await renderReply(`\`\`\`ui choice\n${source}\n\`\`\``, 'Plan A: keep `v1`')
+    const cardEl = answered.container.querySelector('[data-card="choice"]')!
+    expect(cardEl.hasAttribute('data-folded')).toBe(true)
+    expect(cardEl.textContent).toContain('Plan A: keep `v1`')
+  })
+})

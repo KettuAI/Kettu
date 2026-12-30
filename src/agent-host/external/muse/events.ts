@@ -35,35 +35,84 @@ const IMAGE_NAMES: Readonly<Record<string, string>> = {
 
 /** Where mused puts the paths of images it uploaded with a message. */
 const UPLOADED = /\n*\[Attached (?:image|file): [^\]\n]*\]\s*$/
-const WIDGET_LINE = /^[ \t]*\[\[hatch_widget:([^\]]+)\]\][ \t]*\r?$/gm
+const WIDGET_LINE = /^[ \t]*\[\[hatch_widget:([^\]\r\n]+)\]\][ \t]*$/
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/
+
+function isOptionWidget(widget: Json): boolean {
+  const kind = (text(widget.kind) ?? text(widget.type))?.trim().toLowerCase()
+  return kind === undefined || kind.includes('option') || kind.includes('choice')
+}
 
 function widgetOptions(widget: Json): string[] {
-  const items = [record(widget.data).options, widget.options, widget.choices].find(Array.isArray)
+  const data = record(widget.data)
+  const items = [data.options, data.choices, widget.options, widget.choices].find(Array.isArray)
   if (!items) return []
   return items.flatMap((item) => {
     const o = record(item)
     const label = [item, o.label, o.text, o.title, o.name, o.value].map(text).find(Boolean)
-    return label ? [label.trim()] : []
+    const clean = label?.replace(/[\r\n]+/g, ' ').trim()
+    return clean ? [clean] : []
   })
+}
+
+function safeFence(body: string): string {
+  let len = 3
+  for (const m of body.matchAll(/`+/g)) {
+    if (m[0].length + 1 > len) len = m[0].length + 1
+  }
+  return '`'.repeat(len)
+}
+
+function renderWidget(widget: Json): string {
+  if (isOptionWidget(widget)) {
+    const options = widgetOptions(widget)
+    if (options.length > 0) {
+      const rows = options.map((o) => `| ${o.replaceAll('|', '\\|')} |`).join('\n')
+      const fence = safeFence(rows)
+      return `${fence}ui choice\nliteral: true\n| Option |\n| --- |\n${rows}\n${fence}`
+    }
+  }
+  return text(widget.fallback_text) ?? text(widget.display_text) ?? ''
 }
 
 function resolveWidgets(raw: string, event: Json, payload: Json): string {
   if (!raw.includes('[[hatch_widget:')) return raw
   const byId = new Map<string, Json>()
-  for (const w of [...list(payload.widgets), ...list(event.widgets)]) {
+  for (const w of [...list(event.widgets), ...list(payload.widgets)]) {
     const id = text(w.widget_id) ?? text(w.id)
     if (id) byId.set(id.trim(), w)
   }
-  return raw.replace(WIDGET_LINE, (_, id: string) => {
-    const widget = byId.get(id.trim())
-    if (!widget) return ''
-    const options = widgetOptions(widget)
-    if (options.length === 0) return text(widget.fallback_text) ?? text(widget.display_text) ?? ''
-    const rows = options.map((o) => `| ${o.replace(/\r?\n+/g, ' ').replaceAll('|', '\\|')} |`)
-    const ticks = [...rows.join('\n').matchAll(/`+/g)].map((m) => m[0].length + 1)
-    const fence = '`'.repeat(Math.max(3, ...ticks))
-    return `${fence}ui choice\n| Option |\n| --- |\n${rows.join('\n')}\n${fence}`
-  })
+  const lines = raw.split(/\r?\n/)
+  const out: string[] = []
+  let fence: { char: string; len: number } | null = null
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (fence) {
+      out.push(line)
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1]
+      if (close && close[0] === fence.char && close.length >= fence.len) fence = null
+      continue
+    }
+    const open = FENCE_OPEN.exec(line)
+    if (open && (open[1]![0] !== '`' || !line.slice(open[0].length).includes('`'))) {
+      fence = { char: open[1]![0]!, len: open[1]!.length }
+      out.push(line)
+      continue
+    }
+    const match = WIDGET_LINE.exec(line)
+    if (!match) {
+      out.push(line)
+      continue
+    }
+    const widget = byId.get(match[1]!.trim())
+    const rendered = widget ? renderWidget(widget) : ''
+    if (rendered) {
+      out.push(rendered)
+    } else if (out.at(-1)?.trim() === '' && lines[i + 1]?.trim() === '') {
+      i++
+    }
+  }
+  return out.join('\n')
 }
 
 const metadataOf = (payload: Json): Json => {
@@ -227,19 +276,20 @@ export function readEvents(events: readonly Json[]): ExternalRead {
       continue
     }
     if (name !== 'message.assistant' || isAside(payload)) continue
-    const words = resolveWidgets(eventText(event), event, payload)
+    const rawWords = eventText(event)
     if (isCommentary(payload)) {
-      if (words.trim())
-        messages.push({ id: eventId(event), at, kind: 'thought', text: words.trim() })
+      if (rawWords.trim())
+        messages.push({ id: eventId(event), at, kind: 'thought', text: rawWords.trim() })
       continue
     }
+    const words = resolveWidgets(rawWords, event, payload)
     const streaming = isStreaming(event, payload)
     const proactive = isUnasked(payload)
     const rawFiles = eventFiles(event)
     const own = dedupeFiles(rawFiles, seenSources)
     if (!words.trim() && own.length === 0) {
       if (streaming) working = true
-      else if (rawFiles.length > 0 && !proactive) working = false
+      else if ((rawFiles.length > 0 || rawWords.trim() !== '') && !proactive) working = false
       continue
     }
     if (!proactive) working = streaming

@@ -65,7 +65,8 @@ function answered(
   t: TFunction<'session'>,
   draftName: string | null,
 ): string | null {
-  const names = card.rows.map((row) => plainCell(row[0] ?? ''))
+  const literal = card.type === 'choice' && card.set.literal === 'true'
+  const names = card.rows.map((row) => (literal ? (row[0] ?? '') : plainCell(row[0] ?? '')))
   switch (card.type) {
     case 'choice': {
       const parts = new Set([said, ...said.split(/\s*[、,，;；\n]\s*/)])
