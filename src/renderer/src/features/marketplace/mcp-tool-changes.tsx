@@ -14,12 +14,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { MarketServer } from '@shared/marketplace'
-import {
-  changedCount,
-  firstSentence,
-  type McpToolChanges,
-  type McpToolDiff,
-} from '@shared/mcp-insight'
+import { firstSentence, type McpToolChanges, type McpToolDiff } from '@shared/mcp-insight'
 import {
   plain,
   rowNotes,
@@ -48,16 +43,7 @@ import './mcp-tool-changes.css'
 
 const glideTools = rowGlide('.k-mcp-change__row')
 
-/** After a server's name: how many of its tools changed, and whether they are held back. */
-export function McpToolChangesTag({ changes }: { changes: McpToolChanges }) {
-  const { t } = useTranslation('marketplace')
-  const count = changedCount(changes)
-  return (
-    <span className="k-mcp-held-tag">
-      {t(changes.guard === 'hold' ? 'mcp.heldTag' : 'mcp.changedTag', { count })}
-    </span>
-  )
-}
+export { McpToolChangesTag } from './mcp-tool-changes-tag'
 
 export function McpToolChangesDialog({
   server,

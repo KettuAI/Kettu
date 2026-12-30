@@ -18,7 +18,7 @@ import { useTranslation } from 'react-i18next'
 import type { AgentAccount, ContextList, PlanLimit } from '@shared/agent-host'
 import { contextKey, type ContextDefinitionEstimate, type ContextReport } from '@shared/context'
 import { changedCount, type McpRunState, type SessionMcpServer } from '@shared/mcp-insight'
-import { McpToolChangesTag } from '@renderer/features/marketplace/mcp-tool-changes'
+import { McpToolChangesTag } from '@renderer/features/marketplace/mcp-tool-changes-tag'
 import { cacheHitShare } from '@shared/model-requests'
 import {
   FORK_SUGGESTION_CONTEXT_LIMIT,

@@ -4,6 +4,8 @@
 // - Lazy right detail pane (440px for workflows, 392px for sessions/Bots/routines)
 // - Pure local visibility/focus tracker driving the "While you were away" card
 
+import '@renderer/features/inbox/inbox.css'
+import './overview.css'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Archive03Icon,

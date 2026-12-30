@@ -1,4 +1,4 @@
-import { lazySoon } from '@renderer/components/lazy-part'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -106,7 +106,7 @@ import { ThemedChanges } from './themed-changes'
 import { cachedStats, diffsSettled, useDiffStats } from './use-diff-stats'
 import { rowGlide } from '@renderer/lib/row-glide'
 
-const TurnUndoDialog = lazySoon(() =>
+const TurnUndoDialog = lazyPart(() =>
   import('./turn-undo-dialog').then((module) => ({ default: module.TurnUndoDialog })),
 )
 

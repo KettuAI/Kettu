@@ -4,6 +4,7 @@
 // - Leaving Inbox or removing the last message while Inbox is open returns the sidebar to Sessions.
 // - Keyboard shortcuts: ArrowUp/ArrowDown switch sender in visual group order, R focuses reply input.
 
+import './inbox.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { InboxIcon, TickDouble02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
