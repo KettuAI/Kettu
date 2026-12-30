@@ -22,6 +22,7 @@ import {
 import { AnimatePresence, motion, useIsPresent, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import type { TaskSummary } from '@shared/workflow'
 import { botSessionTitle, isActiveBotRequest } from '@shared/bots'
 import { canArchiveSession } from '@shared/session-archive'
 import { subagentRunning } from '@shared/session-groups'
@@ -130,6 +131,7 @@ import { sessionPullRequests } from './session-prs'
 import { WorktreeRowMark } from '@renderer/features/session/worktree/worktree-tag'
 import { StepTitleDisplay } from '@renderer/features/tasks/step-title'
 import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
+import { StoppedWorkflowRow } from './task-row'
 import { PrBadge } from './pr-badge'
 import { SubagentBadge } from './subagent-badge'
 import { shownSessionOrder } from './shown-rows'
@@ -191,6 +193,7 @@ export const SessionRow = memo(function SessionRow({
   sortGroupKey,
   pastLimit = false,
   pickKey,
+  stoppedTasks,
 }: {
   node: SessionNode
   /** Prevents this duplicate row (e.g. Needs you) from claiming the list's single Tab stop. */
@@ -222,6 +225,8 @@ export const SessionRow = memo(function SessionRow({
   pastLimit?: boolean
   /** The row's key in Completed's selection, where a click picks it while selecting. */
   pickKey?: CompletedPickKey
+  /** Stopped workflows that started from this conversation, folded underneath it. */
+  stoppedTasks?: readonly TaskSummary[]
 }) {
   const { t } = useTranslation('sidebar')
   const { summary, children } = node
@@ -1314,9 +1319,11 @@ export const SessionRow = memo(function SessionRow({
     Boolean(reorderGroup) &&
     (sortState.groupSorting || sortState.groupSettling) &&
     !sortState.settlingSelf
+  const hasStoppedTasks = Boolean(stoppedTasks && stoppedTasks.length > 0 && !selecting)
   const deferPaint =
     !branch &&
     !expanded &&
+    !hasStoppedTasks &&
     !footer &&
     !menuOpen &&
     !menuMounted &&
@@ -1590,7 +1597,7 @@ export const SessionRow = memo(function SessionRow({
                 members={swarmMembers}
                 pad={pad + NESTED_STEP}
                 treeLeft={nestedChildTreeLeft(pad)}
-                hasFollowingSiblings={children.length > 0}
+                hasFollowingSiblings={children.length > 0 || hasStoppedTasks}
                 onOpen={onOpen}
               />
             )}
@@ -1603,12 +1610,29 @@ export const SessionRow = memo(function SessionRow({
                   onOpen={onOpen}
                   indent={indent}
                   depth={level + 1}
-                  branch={i === children.length - 1 ? 'last' : 'middle'}
+                  branch={i === children.length - 1 && !hasStoppedTasks ? 'last' : 'middle'}
                 />
               ))}
             </AnimatePresence>
           </ul>
         </SidebarFold>
+      )}
+      {hasStoppedTasks && stoppedTasks && (
+        <ul className="flex flex-col">
+          <AnimatePresence initial={false}>
+            {stoppedTasks.map((stoppedTask, i) => (
+              <StoppedWorkflowRow
+                key={stoppedTask.id}
+                task={stoppedTask}
+                parentPad={pad}
+                indent={indent}
+                last={i === stoppedTasks.length - 1}
+                tabStopDisabled={tabStopDisabled}
+                selecting={selecting}
+              />
+            ))}
+          </AnimatePresence>
+        </ul>
       )}
       {treeLeft !== null && <TreeLine last={branch === 'last'} left={treeLeft} />}
       <DeleteSessionDialog

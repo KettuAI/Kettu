@@ -593,6 +593,15 @@ export type RoundState =
   | 'done'
   | 'stopped'
 
+/** The user holds the step: they stopped it, or spoke into it. It waits until they let it go on. */
+export type HeldByUser = 'stopped' | 'talking'
+
+/** Normalizes a step or round's `heldByUser` value; unrecognized values are treated as `talking`. */
+export function normalizeHeldByUser(value: unknown): HeldByUser | null {
+  if (value === undefined || value === null) return null
+  return value === 'stopped' ? 'stopped' : 'talking'
+}
+
 export type StuckReason =
   | 'send_back_limit' // an arrow back was taken as often as it may be
   | 'no_report' // the session stopped without reporting: after a reminder, cancelled, or on an error
@@ -672,6 +681,8 @@ export interface RoundView {
   stuck: { reason: StuckReason; detail: string | null } | null
   /** The session asks the person something: a permission, a question or a plan. */
   asking: boolean
+  /** The user holds this step (stopped it or spoke into it); omitted when not held. */
+  heldByUser?: HeldByUser
   /** 仅交互式步骤：Agent 已正常结束本轮回复，正在等待用户在会话内继续多轮对话。 */
   awaitingUser?: boolean
   /** What it asked the user and waits for, with `asking` set; absent otherwise and before 0.1.103. */
@@ -896,6 +907,8 @@ export interface TaskStepSummary {
   /** Dynamic title of its latest round (separate from `prefix`). */
   generatedTitle?: string | null
   state: StepState
+  /** The user holds this step (stopped it or spoke into it); omitted when not held. */
+  heldByUser?: HeldByUser
   /** What it asked the user and waits for; absent otherwise and before 0.1.103. */
   question?: string
   rounds: number

@@ -55,7 +55,7 @@ export interface CollapsedSessionNode<
 
 /** Structural sidebar row shape compatible with `SidebarRow` in the renderer store. */
 export type CollapsedSidebarRow<TNode extends CollapsedSessionNode = CollapsedSessionNode> =
-  | { kind: 'session'; id: string; node: TNode }
+  | { kind: 'session'; id: string; node: TNode; stoppedTasks?: readonly TaskSummary[] }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
   | { kind: 'bot-work'; id: string; nodes: readonly TNode[] }
 
@@ -497,6 +497,14 @@ export function collectVisibleSidebarOrder<
     for (const row of rows) {
       if (row.kind === 'session') {
         pushTree(row.node, open)
+        if (open && row.stoppedTasks) {
+          for (const task of row.stoppedTasks) {
+            push(task.id)
+            if (expanded(task.id)) {
+              for (const step of buildWorkflowStepRows(task)) push(step.id)
+            }
+          }
+        }
       } else if (row.kind === 'bot-work') {
         // A Bot's folded row is no session of its own: its sessions show once it opens.
         if (open && expanded(row.id)) for (const node of row.nodes) pushTree(node, true)

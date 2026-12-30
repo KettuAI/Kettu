@@ -2987,13 +2987,26 @@
       "showDetails": "What Kettu said",
       "hideDetails": "Hide"
     },
+    "origin": {
+      "title": "Workflow",
+      "stoppedTitle": "Workflow stopped",
+      "running": "On step {{at}} of {{total}}: {{step}}",
+      "held": "Step {{at}}, “{{step}}”, has stopped",
+      "stoppedDone": "Finished {{steps}}",
+      "stoppedDoneChanges_one": "Finished {{steps}}, {{count}} uncommitted file",
+      "stoppedDoneChanges_other": "Finished {{steps}}, {{count}} uncommitted files",
+      "stoppedChanges_one": "{{count}} uncommitted file",
+      "stoppedChanges_other": "{{count}} uncommitted files",
+      "openStep": "Open step",
+      "viewChanges": "View changes"
+    },
     "delivery": {
       "done_one": "Task done · {{count}} step · {{time}}",
       "done_other": "Task done · {{count}} steps · {{time}}",
       "dropped_one": "Task ended as not worth doing · {{count}} step · {{time}}",
       "dropped_other": "Task ended as not worth doing · {{count}} steps · {{time}}",
-      "cancelled_one": "Task cancelled · {{count}} step · {{time}}",
-      "cancelled_other": "Task cancelled · {{count}} steps · {{time}}",
+      "cancelled_one": "Workflow stopped · {{count}} step · {{time}}",
+      "cancelled_other": "Workflow stopped · {{count}} steps · {{time}}",
       "openTask": "Open task",
       "written": "{{agent}} wrote this workflow for this task, and it worked:",
       "save": "Save as my workflow",

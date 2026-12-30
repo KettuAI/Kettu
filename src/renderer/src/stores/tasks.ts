@@ -166,6 +166,7 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
       s1.id !== s2.id ||
       s1.displayName !== s2.displayName ||
       s1.state !== s2.state ||
+      s1.heldByUser !== s2.heldByUser ||
       s1.rounds !== s2.rounds ||
       s1.agentId !== s2.agentId ||
       s1.sessionId !== s2.sessionId ||

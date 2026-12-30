@@ -63,7 +63,7 @@
       "openRoutine": "Open routine",
       "newSubsession": "New sub-session",
       "continue": "Continue",
-      "stopFlow": "Stop task…"
+      "stopFlow": "Stop workflow…"
     },
     "status": {
       "workflowStopped": "Stopped",
@@ -174,15 +174,17 @@
       "archiveCount_other": "Archive {{count}}"
     },
     "stopDialog": {
-      "singleFlowTitle": "Stop \"{{title}}\"?",
-      "singleFlowBody": "Running steps will stop and this task cannot resume. Step sessions, worktrees, and branches stay on disk.",
+      "singleFlowTitle": "Stop workflow “{{title}}”?",
+      "singleFlowBodyStep": "“{{step}}” stops, and the steps after it are not done. The changed files and every step's session stay.",
+      "singleFlowBody": "Running steps stop, and the steps after them are not done. The changed files and every step's session stay.",
       "singleSessionTitle": "Stop \"{{title}}\"?",
       "manyTitle_one": "Stop {{count}} item?",
       "manyTitle_other": "Stop {{count}} items?",
-      "mixedBody": "Sessions can continue later, while workflows stop permanently. Sessions, worktrees, and branches stay on disk.",
-      "manyFlowsBody": "Running steps will stop permanently. Step sessions, worktrees, and branches stay on disk.",
+      "mixedBody": "Sessions can continue later, while workflows stop permanently. Changed files and every step's session stay.",
+      "manyFlowsBody": "Running steps stop, and the steps after them are not done. The changed files and every step's session stay.",
       "manySessionsBody": "Active turns will stop and can continue later.",
-      "keepGoing": "Keep running"
+      "keepGoing": "Keep running",
+      "stopWorkflow": "Stop workflow"
     },
     "toast": {
       "sent": "Sent",
