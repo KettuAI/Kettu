@@ -199,7 +199,9 @@ export function buildBranchGraphLogArgs(options: BuildBranchGraphLogArgsOptions)
 
   args.push('log', ...revArgs)
 
-  if (filter === null) {
+  // A parent can be a separate branch tip. The first-parent walk from HEAD is already linear.
+  const orderClause = options.authorClause !== undefined && !revArgs.includes('--first-parent')
+  if (filter === null || orderClause) {
     args.push('--date-order')
   }
 

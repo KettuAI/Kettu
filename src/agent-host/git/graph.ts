@@ -210,16 +210,25 @@ function mapEntriesToCommits(
 
 function mergeClauseEntries(
   lists: readonly (readonly FilteredGraphLogEntry[])[],
+  need: number,
 ): FilteredGraphLogEntry[] {
+  // Git can visit a child before a parent with the same or a later timestamp. Compare only
+  // the first unseen entry of each clause so fetching a longer prefix cannot reorder a page.
+  const cursors = lists.map((list) => ({ list, index: 0 }))
+  const compare = (a: FilteredGraphLogEntry, b: FilteredGraphLogEntry) =>
+    b.commitTime - a.commitTime || b.time - a.time || a.oid.localeCompare(b.oid)
   const byOid = new Map<string, FilteredGraphLogEntry>()
-  for (const list of lists) {
-    for (const entry of list) {
-      if (!byOid.has(entry.oid)) byOid.set(entry.oid, entry)
+  while (byOid.size < need) {
+    let next: FilteredGraphLogEntry | undefined
+    for (const cursor of cursors) {
+      let entry = cursor.list[cursor.index]
+      while (entry && byOid.has(entry.oid)) entry = cursor.list[++cursor.index]
+      if (entry && (!next || compare(entry, next) < 0)) next = entry
     }
+    if (!next) break
+    byOid.set(next.oid, next)
   }
-  return [...byOid.values()].sort(
-    (a, b) => b.commitTime - a.commitTime || b.time - a.time || a.oid.localeCompare(b.oid),
-  )
+  return [...byOid.values()]
 }
 
 async function runLogClause(
@@ -439,7 +448,7 @@ export async function readBranchGraph(
     for (const list of settled) clauseLists.push(list!)
   }
 
-  const merged = mergeClauseEntries(clauseLists)
+  const merged = mergeClauseEntries(clauseLists, need)
   const hasMore = merged.length > skip + limit
   const pageEntries = merged.slice(skip, skip + limit)
   const commits = mapEntriesToCommits(pageEntries, refsByOid, localOnlyOids)
