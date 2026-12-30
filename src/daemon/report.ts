@@ -17,7 +17,7 @@ const RELAY_ERRORS: Record<string, string> = {
   replaced: 'another copy of Kettu signed in as this computer',
 }
 
-function relayLine({ connection }: RelayStatus): string {
+function relayLine({ connection }: Pick<RelayStatus, 'connection'>): string {
   switch (connection.state) {
     case 'connecting':
       return 'connecting'
@@ -35,7 +35,7 @@ function relayLine({ connection }: RelayStatus): string {
 }
 
 /** The rows `kettu status` shows for the relay: one per region while it is used. */
-function relayRows(relay: RelayReport | undefined): [string, string][] {
+function cloudRows(relay: RelayReport): [string, string][] {
   if (!relay) return []
   if (relay.state === 'off') return [['Kettu relay', 'off, devices connect directly']]
   if (relay.state === 'signed_out') {
@@ -44,6 +44,27 @@ function relayRows(relay: RelayReport | undefined): [string, string][] {
   }
   if (relay.relays.length === 0) return [['Kettu relay', 'starting']]
   return relay.relays.map((entry) => [`Relay ${entry.id}`, relayLine(entry)])
+}
+
+/** The rows `kettu status` shows for cloud relays and active self-hosted relays. */
+export function relayRows(relay: RelayReport | undefined): [string, string][] {
+  if (!relay) return []
+  const list = relay.ownRelays?.length ? relay.ownRelays : relay.own ? [relay.own] : []
+  const own = list
+    .filter((e) => e.enabled !== false)
+    .map((o): [string, string] => {
+      const st = o.connection
+        ? relayLine({ connection: o.connection })
+        : o.rtt !== null
+          ? 'connected'
+          : 'connecting'
+      const parts = [o.url, st, ...(o.rtt !== null && st === 'connected' ? [`${o.rtt} ms`] : [])]
+      if (o.version) parts.push(`relay ${o.version}`)
+      if (o.pinned) parts.push('certificate pinned')
+      return [`Self-hosted relay${o.name || o.id ? ` ${o.name || o.id}` : ''}`, parts.join(', ')]
+    })
+  if (relay.state === 'off' && own.length > 0) return own
+  return [...cloudRows(relay), ...own]
 }
 
 function host(status: HostStatus): string {
