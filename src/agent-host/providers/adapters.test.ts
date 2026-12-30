@@ -2790,7 +2790,7 @@ describe('Claude models on the Anthropic protocol of Pi', () => {
 })
 
 describe('Factory Droid customModels discovery', () => {
-  it('discovers and groups customModels from .factory/settings.json while skipping official Factory endpoints', async () => {
+  it('discovers and groups customModels, preserves path case, and extracts header-only credentials', async () => {
     const root = await makeTempDir()
     const factoryDir = path.join(root, '.factory')
     await mkdir(factoryDir, { recursive: true })
@@ -2813,20 +2813,29 @@ describe('Factory Droid customModels discovery', () => {
               id: 'custom:relay-b',
               model: 'gpt-5.2-codex',
               displayName: 'GPT-5.2 Codex',
-              baseUrl: 'https://relay.example.com/v1',
+              baseUrl: 'https://RELAY.EXAMPLE.COM/v1',
               apiKey: '${DROID_RELAY_KEY}',
               provider: 'openai',
               maxContextLimit: 400_000,
             },
             {
-              id: 'custom:anthropic-proxy',
+              id: 'custom:case-route',
+              model: 'tenant-model',
+              displayName: 'Tenant Route',
+              baseUrl: 'https://relay.example.com/V1',
+              apiKey: '${DROID_RELAY_KEY}',
+              provider: 'openai',
+            },
+            {
+              id: 'custom:header-only',
               model: 'claude-sonnet-4-6',
               displayName: 'Claude Sonnet 4.6',
-              baseUrl: 'http://127.0.0.1:8317',
-              apiKey: 'sk-local-proxy-9876',
+              baseUrl: 'https://hdr-proxy.example.com',
               provider: 'anthropic',
-              authMode: 'bearer',
-              extraHeaders: { 'X-Proxy-Source': 'local' },
+              extraHeaders: {
+                Authorization: 'Bearer sk-header-only-9876',
+                'X-Proxy-Source': 'local',
+              },
             },
             {
               id: 'custom:official-factory',
@@ -2857,7 +2866,7 @@ describe('Factory Droid customModels discovery', () => {
       agentId: 'droid' as const,
       harnessId: 'droid' as const,
       env: { DROID_RELAY_KEY: 'sk-env-relay-4321' },
-      platform: 'win32' as const,
+      platform: process.platform as 'win32' | 'darwin' | 'linux',
       home: root,
     }
     expect(terminalConfigPath(ctx)).toBeNull()
@@ -2867,7 +2876,7 @@ describe('Factory Droid customModels discovery', () => {
       presets: [],
       existingProviders: [],
     })
-    expect(scanned).toHaveLength(2)
+    expect(scanned).toHaveLength(3)
 
     const relay = scanned[0]!
     expect(relay.key).toBe('sk-env-relay-4321')
@@ -2887,16 +2896,23 @@ describe('Factory Droid customModels discovery', () => {
       { id: 'grok-4.20', name: 'Grok 4.20', contextWindow: 200_000, reasoning: true },
     ])
 
-    const localProxy = scanned[1]!
-    expect(localProxy.key).toBe('sk-local-proxy-9876')
-    expect(localProxy.discovered).toMatchObject({
-      id: 'droid:custom:anthropic-proxy',
+    // Distinct path case `/V1` stays in its own discovered group instead of merging into `/v1`.
+    expect(scanned[1]?.discovered).toMatchObject({
+      id: 'droid:custom:case-route',
+      baseUrl: 'https://relay.example.com/V1',
+      model: 'tenant-model',
+    })
+
+    // Header-only Bearer credential is extracted into `key` so the imported provider launches cleanly.
+    const headerOnly = scanned[2]!
+    expect(headerOnly.key).toBe('sk-header-only-9876')
+    expect(headerOnly.discovered).toMatchObject({
+      id: 'droid:custom:header-only',
       protocol: 'anthropic',
-      baseUrl: 'http://127.0.0.1:8317',
+      baseUrl: 'https://hdr-proxy.example.com',
       authKind: 'bearer',
       keyFound: true,
       keyLast4: '9876',
-      isLocal: true,
       headers: { 'X-Proxy-Source': 'local' },
       model: 'claude-sonnet-4-6',
     })

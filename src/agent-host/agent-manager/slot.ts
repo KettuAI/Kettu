@@ -466,6 +466,8 @@ export class Slot {
   droidConfigFingerprint: string | null = null
   /** Last observed count of non-synthetic `customModels` in Factory Droid `.factory/settings.json`. */
   droidCustomModelsCount = 0
+  /** True once Factory Droid has been confirmed to have no active Factory subscription plan. */
+  droidNoPlanConfirmed = false
   /** Last observed ZCode `provider_config.json` stat fingerprint reflected in cached options. */
   zcodeConfigFingerprint: string | null = null
   /** Last observed binary/version fingerprint reflected in cached options for generic agents. */

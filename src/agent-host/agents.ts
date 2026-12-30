@@ -5489,6 +5489,7 @@ export class AgentManager {
       },
       authState: (state) => {
         if (state === 'authenticated' || state === 'not_required') {
+          if (slot.def.id === 'droid') this.usageLimits.noteDroidAuthState(slot, state)
           slot.proxyAuthGuardSeq++
           slot.proxySuppressedAuth = false
           const before = accountSnapshot(slot)
@@ -5502,13 +5503,7 @@ export class AgentManager {
           return
         }
         if (state === 'unauthenticated') {
-          if (
-            slot.def.id === 'droid' &&
-            !this.usageLimits.hasDroidPlan(slot) &&
-            slot.droidCustomModelsCount > 0
-          ) {
-            return
-          }
+          if (slot.def.id === 'droid' && this.usageLimits.noteDroidAuthState(slot, state)) return
           this.guardAuthFlip(slot, () => {
             const before = accountSnapshot(slot)
             slot.signIn = 'required'
@@ -5546,7 +5541,7 @@ export class AgentManager {
       },
       ...(slot.def.id === 'droid'
         ? {
-            hasDroidPlan: () => this.usageLimits.hasDroidPlan(slot),
+            hasDroidPlan: () => this.usageLimits.droidPlanFlag(slot),
             droidConfigOptions: () => this.usageLimits.droidConfigOptions(slot),
           }
         : {}),

@@ -101,7 +101,7 @@ export interface DroidSessionHooks {
   readonly env?: Env
   readonly home?: string
   readonly platform?: Platform
-  hasDroidPlan?: () => boolean
+  hasDroidPlan?: () => boolean | null
   droidConfigOptions?: () => DroidConfigLocateOptions
   log: (level: 'info' | 'warn' | 'error', message: string) => void
 }
@@ -270,14 +270,24 @@ function extractSupportedEfforts(entry: Record<string, unknown>): readonly strin
   return list
 }
 
-function readHeadersRecord(entry: Record<string, unknown>): Record<string, string> {
+function readHeadersRecord(
+  entry: Record<string, unknown>,
+  options: DroidConfigLocateOptions,
+  platform: Platform,
+): Record<string, string> {
   const out: Record<string, string> = {}
   for (const field of [entry.extraHeaders, entry.headers, entry.customHeaders]) {
     if (!isRecord(field)) continue
     for (const [k, v] of Object.entries(field)) {
       const key = k.trim()
-      const val = nonEmptyString(v)
-      if (key && val) out[key] = val
+      const rawVal = nonEmptyString(v)
+      if (!key || !rawVal) continue
+      const { apiKey: resolved, apiKeyEnvVar } = resolveApiKeyValue(rawVal, options, platform)
+      const val = apiKeyEnvVar ? resolved : rawVal
+      if (val) {
+        addLogSecret(val)
+        out[key] = val
+      }
     }
   }
   return out
@@ -401,8 +411,7 @@ function parseDroidSettingsInternal(
       rawAuthMode === 'bearer' ? 'bearer' : rawAuthMode === 'x-api-key' ? 'x-api-key' : null
     const rawApiKey = nonEmptyString(item.apiKey) ?? nonEmptyString(item.api_key)
     const { apiKey, apiKeyEnvVar } = resolveApiKeyValue(rawApiKey, options, platform)
-    const headers = readHeadersRecord(item)
-    for (const headerVal of Object.values(headers)) addLogSecret(headerVal)
+    const headers = readHeadersRecord(item, options, platform)
 
     const publicModel: DroidCustomModel = {
       id,
@@ -741,6 +750,7 @@ export function extractDroidFactoryModelLevels(
 export function reconcileDroidNoPlanSessionConfig(
   liveConfig: readonly ConfigOption[],
   settings: ParsedDroidSettings,
+  options?: { preserveUnmatchedValue?: boolean },
 ): { config: ConfigOption[]; switchToModel: string | null; modelOptionId: string } {
   if (settings.customModels.length === 0) {
     return { config: [...liveConfig], switchToModel: null, modelOptionId: 'model' }
@@ -789,17 +799,19 @@ export function reconcileDroidNoPlanSessionConfig(
 
   const liveValue = typeof liveModel.value === 'string' ? liveModel.value : ''
   const keepsLive = choices.some((c) => c.value === liveValue)
-  const targetModel = keepsLive
-    ? liveValue
-    : resolvePreferredCustomModelId(settings.customModels, settings.defaultModel)
-  const switchToModel = keepsLive ? null : targetModel
+  const preferredModel = resolvePreferredCustomModelId(settings.customModels, settings.defaultModel)
+  const switchToModel = keepsLive ? null : preferredModel
+  const effectiveValue =
+    keepsLive || (options?.preserveUnmatchedValue === true && liveValue !== '')
+      ? liveValue
+      : preferredModel
 
   const next = liveConfig.map((opt, idx) =>
-    idx === modelIndex ? { ...liveModel, value: targetModel, choices } : opt,
+    idx === modelIndex ? { ...liveModel, value: effectiveValue, choices } : opt,
   )
 
   if (!next.some((opt) => opt.category === 'thought_level')) {
-    const targetCustom = byId.get(targetModel)
+    const targetCustom = byId.get(keepsLive ? liveValue : preferredModel)
     const effort = targetCustom
       ? buildEffortOptionForCustomModel(targetCustom, settings.defaultReasoningEffort)
       : null
@@ -811,7 +823,8 @@ export function reconcileDroidNoPlanSessionConfig(
 
 /**
  * Per-connection Droid no-plan config reconciler shared across ACP v1 and ACP v2 connections.
- * Inactive when `hasDroidPlan` is omitted or returns `true`, or during Kettu provider-run launches.
+ * Inactive when `hasDroidPlan` is omitted, unknown (`null`), or returns `true`, or during Kettu
+ * provider-run launches.
  */
 export class DroidSessionConfig {
   private cachedSettings: ParsedDroidSettings | null = null
@@ -826,7 +839,9 @@ export class DroidSessionConfig {
   filter(mapped: ConfigOption[], sessionId?: string): ConfigOption[] {
     if (!this.noPlanActive || !this.cachedSettings) return mapped
     if (sessionId && this.providerSessionIds.has(sessionId)) return mapped
-    return reconcileDroidNoPlanSessionConfig(mapped, this.cachedSettings).config
+    return reconcileDroidNoPlanSessionConfig(mapped, this.cachedSettings, {
+      preserveUnmatchedValue: true,
+    }).config
   }
 
   modelLevels(rawConfigOptions: unknown): { modelLevels?: Record<string, ConfigOption | null> } {
@@ -873,25 +888,40 @@ export class DroidSessionConfig {
     this.cachedSettings = read.settings
     if (read.settings.customModels.length === 0) return config
 
+    if (options.hidden === 'options' || options.hidden === 'limits') {
+      return reconcileDroidNoPlanSessionConfig(config, read.settings).config
+    }
+
     const {
-      config: reconciled,
+      config: preserved,
       switchToModel,
       modelOptionId,
-    } = reconcileDroidNoPlanSessionConfig(config, read.settings)
-    if (!switchToModel || options.hidden === 'options' || options.hidden === 'limits') {
-      return reconciled
-    }
+    } = reconcileDroidNoPlanSessionConfig(config, read.settings, {
+      preserveUnmatchedValue: true,
+    })
+    if (!switchToModel) return preserved
+
     try {
-      const updated = await setModel(modelOptionId, switchToModel, reconciled)
-      return reconcileDroidNoPlanSessionConfig(mergeConfig(reconciled, updated), read.settings)
-        .config
+      const updated = await setModel(modelOptionId, switchToModel, preserved)
+      const afterSwitch = reconcileDroidNoPlanSessionConfig(
+        mergeConfig(preserved, updated),
+        read.settings,
+        { preserveUnmatchedValue: true },
+      )
+      if (afterSwitch.switchToModel !== null) {
+        hooks.log(
+          'warn',
+          `Droid session ${sessionId} did not accept custom model ${switchToModel}; keeping remote selection`,
+        )
+      }
+      return afterSwitch.config
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
       hooks.log(
         'warn',
         `Droid session ${sessionId} could not switch default model to ${switchToModel}: ${detail}`,
       )
-      return reconciled
+      return preserved
     }
   }
 }

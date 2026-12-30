@@ -30,31 +30,111 @@ function protocolOfDroidProvider(provider: DroidCustomProvider): ProviderProtoco
   return 'chat'
 }
 
-function findHeaderInsensitive(headers: Record<string, string>, target: string): string | null {
+function findHeaderEntryInsensitive(
+  headers: Record<string, string>,
+  target: string,
+): { name: string; value: string } | null {
   const lower = target.toLowerCase()
   for (const [key, val] of Object.entries(headers)) {
-    if (key.toLowerCase() === lower) return val
+    if (key.toLowerCase() === lower) return { name: key, value: val }
   }
   return null
 }
 
-function inferDroidAuthKind(
+function withoutHeaderInsensitive(
+  headers: Record<string, string>,
+  target: string,
+): Record<string, string> {
+  const lower = target.toLowerCase()
+  const out: Record<string, string> = {}
+  for (const [key, val] of Object.entries(headers)) {
+    if (key.toLowerCase() !== lower) out[key] = val
+  }
+  return out
+}
+
+interface ResolvedDroidAuth {
+  authKind: ProviderAuthKind
+  apiKey: string | null
+  keyField: string | null
+  headers: Record<string, string>
+  keyDiscriminator: string
+}
+
+function resolveDroidEntryAuth(
   entry: DroidDiscoveredModelEntry,
   protocol: ProviderProtocol,
-): ProviderAuthKind {
-  const hasKey = entry.apiKey !== null || entry.apiKeyEnvVar !== null
-  if (!hasKey) {
-    if (findHeaderInsensitive(entry.headers, 'authorization')) return 'bearer'
-    if (findHeaderInsensitive(entry.headers, 'x-api-key')) return 'x-api-key'
-    return 'none'
+  fieldPrefix: string,
+): ResolvedDroidAuth {
+  const cleanHeaders = sanitizeCustomHeaders(entry.headers)
+  const authHeader = findHeaderEntryInsensitive(cleanHeaders, 'authorization')
+  const xApiKeyHeader = findHeaderEntryInsensitive(cleanHeaders, 'x-api-key')
+
+  if (entry.apiKey !== null) {
+    const authKind: ProviderAuthKind =
+      entry.authMode === 'bearer' || authHeader !== null
+        ? 'bearer'
+        : entry.authMode === 'x-api-key' || xApiKeyHeader !== null
+          ? 'x-api-key'
+          : protocol === 'anthropic'
+            ? 'x-api-key'
+            : 'bearer'
+    const keyField = entry.apiKeyEnvVar
+      ? `${entry.apiKeyEnvVar} (${fieldPrefix}.apiKey)`
+      : `${fieldPrefix}.apiKey`
+    return {
+      authKind,
+      apiKey: entry.apiKey,
+      keyField,
+      headers: cleanHeaders,
+      keyDiscriminator: entry.apiKey,
+    }
   }
-  if (entry.authMode === 'bearer' || findHeaderInsensitive(entry.headers, 'authorization')) {
-    return 'bearer'
+
+  // Extract header-only Bearer or x-api-key credentials into the provider's stored key so the
+  // imported provider passes launch-time credential checks; keep custom non-Bearer auth headers
+  // verbatim with `authKind: 'none'` so Kettu does not demand a missing separate API key.
+  if (authHeader) {
+    const bearerMatch = /^Bearer\s+(\S+)$/i.exec(authHeader.value.trim())
+    if (bearerMatch) {
+      const token = bearerMatch[1]!
+      return {
+        authKind: 'bearer',
+        apiKey: token,
+        keyField: `${fieldPrefix}.extraHeaders.${authHeader.name}`,
+        headers: withoutHeaderInsensitive(cleanHeaders, 'authorization'),
+        keyDiscriminator: token,
+      }
+    }
+    return {
+      authKind: 'none',
+      apiKey: null,
+      keyField: null,
+      headers: cleanHeaders,
+      keyDiscriminator: `hdr:${authHeader.value}`,
+    }
   }
-  if (entry.authMode === 'x-api-key' || findHeaderInsensitive(entry.headers, 'x-api-key')) {
-    return 'x-api-key'
+
+  if (xApiKeyHeader) {
+    const token = xApiKeyHeader.value.trim()
+    if (token !== '') {
+      return {
+        authKind: 'x-api-key',
+        apiKey: token,
+        keyField: `${fieldPrefix}.extraHeaders.${xApiKeyHeader.name}`,
+        headers: withoutHeaderInsensitive(cleanHeaders, 'x-api-key'),
+        keyDiscriminator: token,
+      }
+    }
   }
-  return protocol === 'anthropic' ? 'x-api-key' : 'bearer'
+
+  return {
+    authKind: 'none',
+    apiKey: null,
+    keyField: entry.apiKeyEnvVar ? `${entry.apiKeyEnvVar} (${fieldPrefix}.apiKey)` : null,
+    headers: cleanHeaders,
+    keyDiscriminator: entry.apiKeyEnvVar ? `$${entry.apiKeyEnvVar}` : '',
+  }
 }
 
 interface GroupedDroidProvider {
@@ -107,13 +187,13 @@ export async function scanDroidDiscoveredProviders(
 
     const baseUrl = rawUrl.replace(/\/+$/, '')
     const protocol = protocolOfDroidProvider(entry.provider)
-    const authKind = inferDroidAuthKind(entry, protocol)
-    const cleanHeaders = sanitizeCustomHeaders(entry.headers)
+    const fieldPrefix = `customModels[${i}]`
+    const auth = resolveDroidEntryAuth(entry, protocol, fieldPrefix)
     const headerSignature = JSON.stringify(
-      Object.entries(cleanHeaders).sort(([a], [b]) => a.localeCompare(b)),
+      Object.entries(auth.headers).sort(([a], [b]) => a.localeCompare(b)),
     )
-    const keyDiscriminator = entry.apiKey ?? (entry.apiKeyEnvVar ? `$${entry.apiKeyEnvVar}` : '')
-    const groupKey = `${protocol}|${baseUrl.toLowerCase()}|${authKind}|${keyDiscriminator}|${headerSignature}`
+    const endpointKey = `${parsedUrl.origin.toLowerCase()}${parsedUrl.pathname.replace(/\/+$/, '')}${parsedUrl.search}`
+    const groupKey = `${protocol}|${endpointKey}|${auth.authKind}|${auth.keyDiscriminator}|${headerSignature}`
 
     const existing = groups.get(groupKey)
     if (existing) {
@@ -121,23 +201,17 @@ export async function scanDroidDiscoveredProviders(
       continue
     }
 
-    const fieldPrefix = `customModels[${i}]`
-    const keyField = entry.apiKeyEnvVar
-      ? `${entry.apiKeyEnvVar} (${fieldPrefix}.apiKey)`
-      : entry.apiKey
-        ? `${fieldPrefix}.apiKey`
-        : null
     groups.set(groupKey, {
       groupKey,
       configKey: entry.id,
       protocol,
       baseUrl,
-      authKind,
-      apiKey: entry.apiKey,
-      keyField,
+      authKind: auth.authKind,
+      apiKey: auth.apiKey,
+      keyField: auth.keyField,
       endpointField: `${fieldPrefix}.baseUrl`,
       modelField: `${fieldPrefix}.model`,
-      headers: cleanHeaders,
+      headers: auth.headers,
       entries: [entry],
     })
   }

@@ -1455,18 +1455,19 @@ describe('Factory Droid stored usage and no-plan customModels fallback', () => {
     }
   })
 
-  it('returns authoritativeEmpty when .factory/settings.json defines customModels without FACTORY_API_KEY or plan usage', async () => {
+  it('returns authoritativeEmpty for confirmed no-plan customModels while preserving established plan usage', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-droid-usage-'))
     dirs.push(dir)
     const unsent = reply('{}')
+    const hostPlatform = process.platform as 'win32' | 'darwin' | 'linux'
+    const homeVar = hostPlatform === 'win32' ? 'USERPROFILE' : 'HOME'
 
     // Without FACTORY_API_KEY and without customModels, throws noFactoryKey.
     await expect(
-      readFactoryLimits({ env: {}, home: dir, platform: 'win32', now: 1_000, fetch: unsent }),
+      readFactoryLimits({ env: {}, home: dir, platform: hostPlatform, now: 1_000, fetch: unsent }),
     ).rejects.toThrow(UsageReadError)
     expect(unsent).not.toHaveBeenCalled()
 
-    // With customModels under %USERPROFILE%\.factory\settings.json and no FACTORY_API_KEY, succeeds with authoritativeEmpty.
     await mkdir(path.join(dir, '.factory'), { recursive: true })
     await writeFile(
       path.join(dir, '.factory', 'settings.json'),
@@ -1483,10 +1484,23 @@ describe('Factory Droid stored usage and no-plan customModels fallback', () => {
       'utf8',
     )
 
+    // When `hasKnownPlan` is true, missing FACTORY_API_KEY still throws instead of erasing known usage.
+    await expect(
+      readFactoryLimits({
+        env: { [homeVar]: dir },
+        home: '/unused',
+        platform: hostPlatform,
+        now: 1_000,
+        fetch: unsent,
+        hasKnownPlan: true,
+      }),
+    ).rejects.toThrow(UsageReadError)
+
+    // Confirmed no-plan with customModels and no FACTORY_API_KEY returns authoritativeEmpty.
     const noKeyUsage = await readFactoryLimits({
-      env: { USERPROFILE: dir },
+      env: { [homeVar]: dir },
       home: '/unused',
-      platform: 'win32',
+      platform: hostPlatform,
       now: 1_000,
       fetch: unsent,
     })
@@ -1496,9 +1510,9 @@ describe('Factory Droid stored usage and no-plan customModels fallback', () => {
     // With FACTORY_API_KEY returning empty plan windows, falls back to authoritativeEmpty when customModels exist.
     const emptyPlanFetch = reply(JSON.stringify({ limits: { standard: {} } }))
     const emptyPlanUsage = await readFactoryLimits({
-      env: { FACTORY_API_KEY: SECRET, USERPROFILE: dir },
+      env: { FACTORY_API_KEY: SECRET, [homeVar]: dir },
       home: dir,
-      platform: 'win32',
+      platform: hostPlatform,
       now: 1_000,
       fetch: emptyPlanFetch,
     })
@@ -1515,9 +1529,9 @@ describe('Factory Droid stored usage and no-plan customModels fallback', () => {
       }),
     )
     const activeUsage = await readFactoryLimits({
-      env: { FACTORY_API_KEY: SECRET, USERPROFILE: dir },
+      env: { FACTORY_API_KEY: SECRET, [homeVar]: dir },
       home: dir,
-      platform: 'win32',
+      platform: hostPlatform,
       now: 1_000,
       fetch: activePlanFetch,
     })

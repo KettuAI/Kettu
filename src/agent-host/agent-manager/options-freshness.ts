@@ -4,13 +4,14 @@
 
 import type { ConfigOption } from '@shared/thread'
 import { validAgyModelChoices } from '../acp/agy-model'
-import { fingerprintDroidSettings } from '../acp/droid-config'
+import { droidSettingsState } from '../acp/droid-config'
 import { fingerprintHermesConfig } from '../acp/hermes-config'
 import { hasModelOption } from '../agent-options'
 import type { AgentDefinition } from '../catalog'
 import { antigravityLimitsExpectMultipleModels } from '../vendor-usage/antigravity'
 import { fingerprintZCodeProviderConfig } from '../zcode/credentials'
 import type { ConfigWatch, ConfigWatchHost } from './config-watch'
+import { formatDroidCustomFingerprint, formatDroidLiveFingerprint } from './droid-config-sync'
 import { activeSessionCount, busySessionCount, liveSessionCount } from './hidden-activity'
 import type { ModelListCheck } from './model-lists'
 import type {
@@ -449,14 +450,20 @@ export const HERMES_OPTIONS_FRESHNESS: OptionsFreshness = {
 }
 
 export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
+  skipBackgroundWhenBusy: true,
   refreshAfterAccountCheck: true,
   manualRefreshRead: ({ host }, slot) => host.hooks().optionsKnown(slot.id),
-  async readFirst({ host }, slot, { force, known, log }) {
+  async readFirst({ watch, host }, slot, { force, known, log }) {
     await host.afterOpenings(slot)
     await slot.limitsRun?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
-    const check = await host.usageLimits.inspectDroidConfig(slot)
-    if (!host.usageLimits.hasDroidPlan(slot) && check.hasCustomModels) {
+    const computeRuntime = (s: Slot) => watch.computeGenericOptionsFingerprint(s)
+    let check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
+    if (check.planState === 'unknown' && host.usageLimits.hasDroidFactoryKey(slot)) {
+      await host.usageLimits.refreshLimits(slot.id).catch(() => {})
+      check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
+    }
+    if (check.planState === 'no-plan' && check.hasCustomModels) {
       if (!force && known() && !check.stale) return
       await host.usageLimits.importDroidCustomModels(slot, log)
       return
@@ -464,31 +471,58 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     if (slot.signIn === 'required') return
     if (!force && known() && !check.stale) return
     const runtime = slot.runtime ?? (await host.ensureReady(slot.id).catch(() => null))
-    if (!runtime?.connection.unpromptedSessions) return
-    await host.usageLimits.probeDroidOptions(slot, runtime, log, check.stale)
+    const afterStart = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
+    if (afterStart.planState === 'no-plan' && afterStart.hasCustomModels) {
+      if (!force && known() && !afterStart.stale) return
+      await host.usageLimits.importDroidCustomModels(slot, log)
+      return
+    }
+    if (!runtime?.connection.unpromptedSessions || (slot.signIn as string) === 'required') return
+    await host.usageLimits.probeDroidOptions(slot, runtime, log, afterStart.stale, computeRuntime)
   },
-  async readBackground({ host }, slot, { start, log }) {
-    const check = await host.usageLimits.inspectDroidConfig(slot)
-    if (!host.usageLimits.hasDroidPlan(slot) && check.hasCustomModels) {
+  async readBackground({ watch, host }, slot, { start, log }) {
+    const computeRuntime = (s: Slot) => watch.computeGenericOptionsFingerprint(s)
+    let check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
+    if (check.planState === 'unknown' && host.usageLimits.hasDroidFactoryKey(slot)) {
+      await host.usageLimits.refreshLimits(slot.id).catch(() => {})
+      check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
+    }
+    if (check.planState === 'no-plan' && check.hasCustomModels) {
       if (!start && host.hooks().optionsKnown(slot.id) && !check.stale) return null
       return await host.usageLimits.importDroidCustomModels(slot, log)
     }
     if (slot.signIn === 'required') return null
     if (!start && host.hooks().optionsKnown(slot.id) && !check.stale) return null
     const runtime = start ? await host.ensureReady(slot.id).catch(() => null) : slot.runtime
-    if (!runtime?.connection.unpromptedSessions) return null
-    return await host.usageLimits.probeDroidOptions(slot, runtime, log, check.stale)
+    const afterStart = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
+    if (afterStart.planState === 'no-plan' && afterStart.hasCustomModels) {
+      return await host.usageLimits.importDroidCustomModels(slot, log)
+    }
+    if (!runtime?.connection.unpromptedSessions || (slot.signIn as string) === 'required') {
+      return null
+    }
+    return await host.usageLimits.probeDroidOptions(
+      slot,
+      runtime,
+      log,
+      afterStart.stale,
+      computeRuntime,
+    )
   },
-  async isStale({ host }, slot) {
-    const check = await host.usageLimits.inspectDroidConfig(slot)
+  async isStale({ watch, host }, slot) {
+    const check = await host.usageLimits.inspectDroidConfig(slot, (s) =>
+      watch.computeGenericOptionsFingerprint(s),
+    )
     return check.stale
   },
-  async syncExternal({ host }, slot) {
-    const check = await host.usageLimits.inspectDroidConfig(slot)
+  async syncExternal({ watch, host }, slot) {
+    const check = await host.usageLimits.inspectDroidConfig(slot, (s) =>
+      watch.computeGenericOptionsFingerprint(s),
+    )
     if (!check.stale) return false
     const log = (message: string): void =>
       host.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
-    if (!host.usageLimits.hasDroidPlan(slot) && check.hasCustomModels) {
+    if (check.planState === 'no-plan' && check.hasCustomModels) {
       await host.usageLimits.importDroidCustomModels(slot, log)
     }
     if (slot.runtime && liveSessionCount(slot, host.hooks()) === 0) {
@@ -496,8 +530,15 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     }
     return true
   },
-  async noteObserved({ host }, slot) {
-    const fingerprint = await fingerprintDroidSettings(host.usageLimits.droidConfigOptions(slot))
+  async noteObserved({ watch, host }, slot) {
+    const [state, runtimeInfo] = await Promise.all([
+      droidSettingsState(host.usageLimits.droidConfigOptions(slot)),
+      watch.computeGenericOptionsFingerprint(slot),
+    ])
+    const fingerprint =
+      host.usageLimits.droidPlanFlag(slot) === false && slot.droidCustomModelsCount > 0
+        ? formatDroidCustomFingerprint(state.fingerprint)
+        : formatDroidLiveFingerprint(state.fingerprint, runtimeInfo.fingerprint)
     slot.droidConfigFingerprint = fingerprint
     host.hooks().optionsFingerprintSeen?.(slot.id, fingerprint)
   },

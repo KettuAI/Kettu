@@ -50,7 +50,7 @@ async function hasConfiguredDroidCustomModels(place: SignInPlace): Promise<boole
 export async function readFactoryLimits(place: SignInPlace): Promise<VendorUsage> {
   const key = variable(place, 'FACTORY_API_KEY')
   if (!key) {
-    if (await hasConfiguredDroidCustomModels(place)) {
+    if (!place.hasKnownPlan && (await hasConfiguredDroidCustomModels(place))) {
       return { limits: [], balances: [], authoritativeEmpty: true }
     }
     throw new UsageReadError(t('usageRead.noFactoryKey', { vendor: VENDOR }))

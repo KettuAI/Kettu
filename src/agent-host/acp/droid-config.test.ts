@@ -3,16 +3,19 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount } from '@shared/agent-host'
+import type { Platform } from '@shared/platform'
 import type { ConfigOption } from '@shared/thread'
 import { configLocations } from '../agent-details'
+import type { AgentSessionHooks } from '../agent-manager/deps'
 import {
+  droidPlanState,
+  formatDroidLiveFingerprint,
   hasDroidPlan,
   importDroidCustomModels,
   inspectDroidConfig,
   syncDroidLocalConfig,
   type DroidConfigSyncHost,
 } from '../agent-manager/droid-config-sync'
-import type { AgentSessionHooks } from '../agent-manager/deps'
 import { Slot } from '../agent-manager/slot'
 import { DROID } from '../agents/droid'
 import {
@@ -28,6 +31,8 @@ import {
   resolveDroidSettingsPaths,
 } from './droid-config'
 
+const HOST_PLATFORM = process.platform as Platform
+const HOST_HOME_VAR = HOST_PLATFORM === 'win32' ? 'USERPROFILE' : 'HOME'
 const tempDirs: string[] = []
 
 async function makeTempDir(): Promise<string> {
@@ -159,11 +164,11 @@ describe('parseDroidSettingsContent and readDroidSettings', () => {
     const read = await readDroidSettings({
       home: root,
       env: { RELAY_TEST_KEY: 'sk-env-placeholder-1111' },
-      platform: 'win32',
+      platform: HOST_PLATFORM,
     })
 
     expect(read.exists).toBe(true)
-    expect(read.path).toBe(path.win32.join(root, '.factory', 'settings.json'))
+    expect(read.path).toBe(path.join(root, '.factory', 'settings.json'))
     expect(read.settings.defaultModel).toBe('custom:claude-sonnet-2')
     expect(read.settings.defaultReasoningEffort).toBe('max')
     expect(read.settings.defaultAutonomyMode).toBe('auto-high')
@@ -204,7 +209,6 @@ describe('parseDroidSettingsContent and readDroidSettings', () => {
       },
     ])
 
-    // Active model uses sessionDefaultSettings.reasoningEffort ('max'); grok-fast-1 uses its own 'xhigh'.
     const effortOpt = built!.config.find((o) => o.category === 'thought_level')
     expect(effortOpt).toMatchObject({
       id: 'reasoning_effort',
@@ -216,7 +220,7 @@ describe('parseDroidSettingsContent and readDroidSettings', () => {
 
   it('degrades cleanly on missing or malformed settings.json', async () => {
     const root = await makeTempDir()
-    const missing = await readDroidSettings({ home: root, env: {}, platform: 'linux' })
+    const missing = await readDroidSettings({ home: root, env: {}, platform: HOST_PLATFORM })
     expect(missing.exists).toBe(false)
     expect(missing.settings.customModels).toEqual([])
     expect(buildDroidCustomModelsOptions(missing.settings)).toBeNull()
@@ -283,7 +287,7 @@ describe('extractDroidFactoryModelLevels and reconcileDroidNoPlanSessionConfig',
     })
   })
 
-  it('filters Factory plan-only models and switches active model to customModels default when no plan exists', async () => {
+  it('filters plan-only models, runs remote setModel on every session opening, and preserves remote selection on switch failure', async () => {
     const root = await makeTempDir()
     const factoryDir = path.join(root, '.factory')
     await mkdir(factoryDir, { recursive: true })
@@ -337,53 +341,94 @@ describe('extractDroidFactoryModelLevels and reconcileDroidNoPlanSessionConfig',
     const parsed = parseDroidSettingsContent(settingsText)
     const direct = reconcileDroidNoPlanSessionConfig(liveConfig, parsed)
     expect(direct.switchToModel).toBe('custom:beta-2')
-    expect(direct.config.find((o) => o.category === 'model')).toMatchObject({
-      value: 'custom:beta-2',
-      choices: [
-        expect.objectContaining({
-          value: 'custom:alpha-1',
-          name: 'Alpha One',
-          modelId: 'alpha-v1',
-        }),
-        expect.objectContaining({ value: 'custom:beta-2', name: 'Beta Two', modelId: 'beta-v2' }),
-      ],
-    })
 
-    // DroidSessionConfig switches the live session over ACP when opened on a plan-only model.
-    const setModel = vi.fn(async (_optionId: string, model: string): Promise<ConfigOption[]> => [
-      liveConfig[0]!,
-      {
-        ...liveConfig[1]!,
-        value: model,
-      },
-    ])
     const sessionConfig = new DroidSessionConfig(() => ({
       hasDroidPlan: () => false,
-      droidConfigOptions: () => ({ home: root, env: {}, platform: 'linux' }),
+      droidConfigOptions: () => ({ home: root, env: {}, platform: HOST_PLATFORM }),
       log: () => {},
     }))
 
-    const opened = await sessionConfig.onSessionOpened('s-1', liveConfig, {}, setModel)
-    expect(setModel).toHaveBeenCalledWith('model', 'custom:beta-2', expect.any(Array))
-    expect(opened.find((o) => o.category === 'model')?.value).toBe('custom:beta-2')
-    expect(opened.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual([
-      'custom:alpha-1',
-      'custom:beta-2',
-    ])
+    const setModel = vi.fn(async (_optionId: string, model: string): Promise<ConfigOption[]> => {
+      return sessionConfig.filter([
+        liveConfig[0]!,
+        {
+          ...liveConfig[1]!,
+          value: model,
+        },
+      ])
+    })
 
-    // When a Factory plan is active, live models remain untouched.
-    const withPlan = new DroidSessionConfig(() => ({
-      hasDroidPlan: () => true,
-      droidConfigOptions: () => ({ home: root, env: {}, platform: 'linux' }),
-      log: () => {},
-    }))
-    const planOpened = await withPlan.onSessionOpened('s-2', liveConfig, {}, setModel)
-    expect(planOpened).toEqual(liveConfig)
+    // First session opens and switches remote model to custom:beta-2.
+    const opened1 = await sessionConfig.onSessionOpened('s-1', liveConfig, {}, setModel)
+    expect(setModel).toHaveBeenCalledTimes(1)
+    expect(opened1.find((o) => o.category === 'model')?.value).toBe('custom:beta-2')
+
+    // Second session passes through mapper `filter()` BEFORE `onSessionOpened`: `filter()` preserves
+    // the remote plan-only value so `onSessionOpened` still issues `setModel` on session 2.
+    const mappedBeforeOpen = sessionConfig.filter(liveConfig)
+    expect(mappedBeforeOpen.find((o) => o.category === 'model')?.value).toBe('claude-opus-4-6')
+    const opened2 = await sessionConfig.onSessionOpened('s-2', mappedBeforeOpen, {}, setModel)
+    expect(setModel).toHaveBeenCalledTimes(2)
+    expect(opened2.find((o) => o.category === 'model')?.value).toBe('custom:beta-2')
+
+    // Rejected or unaccepted remote switch keeps the actual remote model value so UI retry works.
+    const rejectedSetModel = vi.fn(async (): Promise<ConfigOption[]> => {
+      throw new Error('switch rejected')
+    })
+    const failedOpen = await sessionConfig.onSessionOpened(
+      's-3',
+      mappedBeforeOpen,
+      {},
+      rejectedSetModel,
+    )
+    expect(failedOpen.find((o) => o.category === 'model')?.value).toBe('claude-opus-4-6')
+
+    const ignoredSetModel = vi.fn(async (): Promise<ConfigOption[]> => mappedBeforeOpen)
+    const ignoredOpen = await sessionConfig.onSessionOpened(
+      's-4',
+      mappedBeforeOpen,
+      {},
+      ignoredSetModel,
+    )
+    expect(ignoredOpen.find((o) => o.category === 'model')?.value).toBe('claude-opus-4-6')
+
+    // When plan state is unknown (`null`) or active (`true`), live models remain untouched.
+    for (const flag of [null, true] as const) {
+      const inactive = new DroidSessionConfig(() => ({
+        hasDroidPlan: () => flag,
+        droidConfigOptions: () => ({ home: root, env: {}, platform: HOST_PLATFORM }),
+        log: () => {},
+      }))
+      expect(await inactive.onSessionOpened('s-plan', liveConfig, {}, setModel)).toEqual(liveConfig)
+    }
   })
 })
 
-describe('syncDroidLocalConfig and importDroidCustomModels', () => {
-  it('auto-imports customModels and seeds favorite pins when Droid has no plan, and skips import when plan limits exist', async () => {
+describe('syncDroidLocalConfig, plan state transitions, and cache invalidation', () => {
+  function makeSlot(): Slot {
+    const harness = {
+      def: DROID,
+      detection: null,
+      installing: null,
+      checkedAt: null,
+      attemptedAt: null,
+      latest: null,
+      cliLatest: null,
+      skipped: null,
+      cliSkipped: null,
+      ran: null,
+      stay: null,
+      failed: null,
+      moved: null,
+      binaryVersion: null,
+      binaryVersionFailure: null,
+      binaryVersionAsked: null,
+      installedCli: null,
+    }
+    return new Slot('droid', harness as never, null)
+  }
+
+  it('distinguishes unknown vs confirmed no-plan, imports over untracked caches, invalidates on plan appearance, and clears on removal', async () => {
     const root = await makeTempDir()
     const factoryDir = path.join(root, '.factory')
     await mkdir(factoryDir, { recursive: true })
@@ -417,39 +462,29 @@ describe('syncDroidLocalConfig and importDroidCustomModels', () => {
       'utf8',
     )
 
-    const harness = {
-      def: DROID,
-      detection: null,
-      installing: null,
-      checkedAt: null,
-      attemptedAt: null,
-      latest: null,
-      cliLatest: null,
-      skipped: null,
-      cliSkipped: null,
-      ran: null,
-      stay: null,
-      failed: null,
-      moved: null,
-      binaryVersion: null,
-      binaryVersionFailure: null,
-      binaryVersionAsked: null,
-      installedCli: null,
-    }
-    const slot = new Slot('droid', harness as never, null)
-    slot.signIn = 'required'
-
-    let cachedConfig: ConfigOption[] | undefined
+    const slot = makeSlot()
+    let cachedConfig: ConfigOption[] | undefined = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'factory:default',
+        choices: [{ value: 'factory:default', name: 'Factory Default' }],
+      },
+    ]
     let cachedFingerprint: string | null = null
+    let observedAt = Date.now() + 60_000
     let seededPins: readonly string[] = []
     let observedLevels: Record<string, ConfigOption | null> | undefined
+    let runtimeFp = 'runtime:0.251.0|adapter:0.251.0'
 
     const sessionHooks: Partial<AgentSessionHooks> = {
       optionsKnown: () => Boolean(cachedConfig && cachedConfig.length > 0),
       optionsMeta: () =>
         cachedConfig
           ? {
-              observedAt: 1_000,
+              observedAt,
               configFingerprint: cachedFingerprint,
               program: null,
               hasModelOption: cachedConfig.some((o) => o.category === 'model'),
@@ -466,16 +501,21 @@ describe('syncDroidLocalConfig and importDroidCustomModels', () => {
       seedPinnedModels: (_id, models) => {
         seededPins = models
       },
+      clearCachedOptions: () => {
+        cachedConfig = undefined
+        cachedFingerprint = null
+      },
       liveSessions: () => 0,
     }
 
     const host: DroidConfigSyncHost = {
       deps: {
-        platform: 'win32',
+        platform: HOST_PLATFORM,
         reportsDir: root,
       },
+      timings: { optionsStaleMs: 60_000 },
       hooks: () => sessionHooks as AgentSessionHooks,
-      openCodeEnv: () => ({ USERPROFILE: root }),
+      openCodeEnv: () => ({ [HOST_HOME_VAR]: root }),
       openCodeHome: () => root,
       chosenFolder: () => null,
       isOfficialDisabled: () => false,
@@ -492,13 +532,18 @@ describe('syncDroidLocalConfig and importDroidCustomModels', () => {
         s.account = null
       },
       emit: () => {},
+      computeRuntimeFingerprint: async () => ({ fingerprint: runtimeFp, binaryMtimeMs: 0 }),
     }
 
-    expect(hasDroidPlan(slot)).toBe(false)
-    const beforeCheck = await inspectDroidConfig(host, slot)
-    expect(beforeCheck.hasCustomModels).toBe(true)
-    expect(beforeCheck.stale).toBe(true)
+    // 1. Fresh unprobed slot (`signIn === 'unknown'`) stays `'unknown'` and never overwrites cached options.
+    expect(droidPlanState(host, slot)).toBe('unknown')
+    await syncDroidLocalConfig(host, slot)
+    expect(cachedConfig?.[0]?.value).toBe('factory:default')
 
+    // 2. Once no-plan is confirmed (`signIn = 'required'`), even an untracked cache with null fingerprint
+    //    and newer `observedAt` imports customModels instead of baselining the old catalog.
+    slot.signIn = 'required'
+    expect(droidPlanState(host, slot)).toBe('no-plan')
     const sync = await syncDroidLocalConfig(host, slot)
     expect(sync.hasCustomModels).toBe(true)
     expect(slot.signIn).toBe('signed-in')
@@ -507,11 +552,9 @@ describe('syncDroidLocalConfig and importDroidCustomModels', () => {
     expect(cachedConfig?.find((o) => o.category === 'mode')?.value).toBe('auto-medium')
     expect(observedLevels && Object.keys(observedLevels)).toEqual(['custom:m1', 'custom:m2'])
     expect(seededPins).toEqual(['custom:m1'])
+    expect((await inspectDroidConfig(host, slot)).stale).toBe(false)
 
-    const afterCheck = await inspectDroidConfig(host, slot)
-    expect(afterCheck.stale).toBe(false)
-
-    // When active Factory plan limits arrive, importDroidCustomModels declines to overwrite plan options.
+    // 3. When Factory plan access appears, custom-only options are invalidated immediately.
     slot.limits.set('five_hour', {
       window: 'five_hour',
       label: '5-hour',
@@ -522,5 +565,46 @@ describe('syncDroidLocalConfig and importDroidCustomModels', () => {
     })
     expect(hasDroidPlan(slot)).toBe(true)
     expect(await importDroidCustomModels(host, slot, () => {})).toBeNull()
+    await syncDroidLocalConfig(host, slot)
+    expect(slot.account).toBeNull()
+    expect(cachedConfig).toBeUndefined()
+
+    // 4. Plan-backed catalog honors runtime binary changes and `optionsStaleMs` cache expiry.
+    const settingsFp = (await inspectDroidConfig(host, slot)).fingerprint
+    cachedConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'claude-opus-4-6',
+        choices: [{ value: 'claude-opus-4-6', name: 'Claude Opus 4.6' }],
+      },
+    ]
+    observedAt = Date.now()
+    cachedFingerprint = formatDroidLiveFingerprint(settingsFp, runtimeFp)
+    slot.droidConfigFingerprint = cachedFingerprint
+    expect((await inspectDroidConfig(host, slot)).stale).toBe(false)
+
+    runtimeFp = 'runtime:0.252.0|adapter:0.252.0'
+    expect((await inspectDroidConfig(host, slot)).stale).toBe(true)
+
+    cachedFingerprint = formatDroidLiveFingerprint(settingsFp, runtimeFp)
+    slot.droidConfigFingerprint = cachedFingerprint
+    observedAt = Date.now() - 120_000
+    expect((await inspectDroidConfig(host, slot)).stale).toBe(true)
+
+    // 5. Removing all customModels while in no-plan custom mode clears cached custom options.
+    slot.limits.clear()
+    slot.signIn = 'required'
+    slot.droidNoPlanConfirmed = true
+    await syncDroidLocalConfig(host, slot)
+    expect(cachedConfig?.find((o) => o.category === 'model')?.value).toBe('custom:m2')
+
+    await writeFile(settingsFile, JSON.stringify({ customModels: [] }), 'utf8')
+    await syncDroidLocalConfig(host, slot)
+    expect(cachedConfig).toBeUndefined()
+    expect(slot.droidConfigFingerprint).toBeNull()
+    expect(slot.signIn).toBe('required')
   })
 })

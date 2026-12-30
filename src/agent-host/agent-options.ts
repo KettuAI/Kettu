@@ -1561,6 +1561,34 @@ export class AgentOptionsStore {
     if (unique.length > 0) this.setPinned(agentId, unique)
   }
 
+  /** Clears cached native options and fingerprint for `agentId` while preserving user choices/pins. */
+  clearCachedConfig(agentId: AgentId): void {
+    this.fingerprints.delete(agentId)
+    const current = this.byAgent.get(agentId)
+    if (!current || (current.config.length === 0 && Object.keys(current.levels).length === 0)) {
+      this.saveFile()
+      return
+    }
+    const next: AgentOptions = {
+      agentId,
+      config: [],
+      remembered: current.remembered,
+      ...(current.rememberedEfforts ? { rememberedEfforts: current.rememberedEfforts } : {}),
+      levels: {},
+      ...(current.pinned ? { pinned: current.pinned } : {}),
+      ...(current.recent ? { recent: current.recent } : {}),
+      observedAt: this.now(),
+      provisional: true,
+    }
+    if (holdsNothing(next)) {
+      this.byAgent.delete(agentId)
+      this.saveFile()
+      this.deps.changed(next)
+      return
+    }
+    this.put(next)
+  }
+
   /** A session of the agent with these options is used, so its model leads the recent ones. */
   used(agentId: AgentId, config: readonly ConfigOption[]): void {
     const current = this.byAgent.get(agentId)

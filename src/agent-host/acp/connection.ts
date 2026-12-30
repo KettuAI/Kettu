@@ -623,8 +623,8 @@ export interface AcpOptions {
   stderr?: AcpStderrTracker
   /** Optional settle delay (ms) waiting for in-flight stderr on crow-cli `session/new` errors. */
   crowMcpStderrSettleMs?: number
-  /** Whether Factory Droid currently has an active subscription plan or extra-usage balance. */
-  hasDroidPlan?: () => boolean
+  /** Whether Factory Droid currently has an active subscription plan (`false` only when confirmed no-plan). */
+  hasDroidPlan?: () => boolean | null
   /** Locate options for Factory Droid's `.factory/settings.json` on this slot. */
   droidConfigOptions?: () => DroidConfigLocateOptions
 }
