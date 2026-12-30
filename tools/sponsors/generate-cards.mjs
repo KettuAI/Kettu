@@ -284,6 +284,20 @@ const SPONSORS = [
         '  </svg>',
       ].join('\n'),
   },
+  {
+    slug: 'hualong-ai',
+    name: { zh: '华龙算力', en: 'HuaLongAI' },
+    tag: { zh: '领$2 · 可开票', en: '$2 Free · Invoice' },
+    line1: {
+      zh: '华龙算力提供 GPT、DeepSeek 等模型',
+      en: 'HuaLongAI: GPT, DeepSeek & more',
+    },
+    line2: {
+      zh: '领 $2 体验金 · 支持对公开票 · 全协议接入',
+      en: '$2 trial credit · Business invoices · Sub2API',
+    },
+    icon: (idSuffix) => embedProviderIcon('hualong.svg', idSuffix),
+  },
 ]
 
 /** @param {string} value */

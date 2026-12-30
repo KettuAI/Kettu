@@ -1571,10 +1571,10 @@ describe('a saved key and the addresses it was entered for (#9003, #9080)', () =
   })
 })
 
-describe('bundled 51-provider catalog, single-address detection, and protocol error kinds', () => {
-  it('loads the bundled 51-entry catalog across all five groups including partner and local loopback presets', () => {
+describe('bundled 52-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 52-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
-    expect(manifest.presets.length).toBe(51)
+    expect(manifest.presets.length).toBe(52)
     expect(manifest.presets.filter((p) => p.category === 'partner').map((p) => p.id)).toEqual([
       'packycode',
       'modelgo',
@@ -1584,6 +1584,7 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
       'apophiscode',
       'codecat',
       'nexa-api',
+      'hualong-ai',
     ])
     const packycode = manifest.presets.find((p) => p.id === 'packycode')
     expect(packycode?.category).toBe('partner')
@@ -1733,6 +1734,26 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
       'claude-sonnet-5-6',
       'gemini-4-carbon',
       'deepseek-v4-pro',
+    ])
+    const hualong = manifest.presets.find((p) => p.id === 'hualong-ai')
+    expect(hualong?.category).toBe('partner')
+    expect(hualong?.iconSvg).toBeTruthy()
+    expect(hualong?.badge).toBe('$2 Free · Invoice')
+    expect(hualong?.zhBadge).toBe('领$2 · 可开票')
+    expect(hualong?.currency).toBe('USD')
+    expect(hualong?.balance).toEqual({ reader: 'sub2api' })
+    expect(hualong?.keyUrl).toBe('https://www.kettu.sh/go/hualong-ai/app-provider')
+    expect(hualong?.dashboardUrl).toBe('https://www.kettu.sh/go/hualong-ai/app-provider')
+    expect(hualong?.endpoints).toEqual({
+      anthropic: 'https://api.hualong-ai.com',
+      chat: 'https://api.hualong-ai.com/v1',
+      responses: 'https://api.hualong-ai.com/v1',
+      gemini: 'https://api.hualong-ai.com/v1beta',
+    })
+    expect(hualong?.models.map((m) => m.id)).toEqual([
+      'gpt-6.3-astra',
+      'gemini-4',
+      'deepseek-flash',
     ])
     const locals = manifest.presets.filter((p) => p.category === 'local')
     expect(locals.map((p) => p.id)).toEqual(['magpie', 'cliproxy', 'ollama', 'lmstudio', 'vllm'])
