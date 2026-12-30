@@ -1,4 +1,6 @@
+import { once } from 'node:events'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import https from 'node:https'
 import type { AddressInfo } from 'node:net'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -11,6 +13,7 @@ import {
   withProxyFetchGuard,
 } from './proxy-fetch'
 import { publicLookup } from './plugin-runtime/network'
+import { createProxyAgent } from './proxy-resolve'
 
 const servers: Server[] = []
 
@@ -56,6 +59,7 @@ async function proxy(answer: (seen: Seen, res: ServerResponse) => void): Promise
     })
   })
   server.on('connect', (req: IncomingMessage, socket) => {
+    seen.push({ method: 'CONNECT', url: req.url ?? '', headers: req.headers, body: '' })
     tunnels.push(req.url ?? '')
     socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
   })
@@ -107,6 +111,24 @@ describe('which requests take the proxy', () => {
 })
 
 describe('a fetch through the proxy', () => {
+  it.each([
+    ['b%40t:pa%25ss', 'b@t:pa%ss'],
+    ['bot%:pa%ss', 'bot%:pa%ss'],
+    ['b%40t%:p%40ss%zz', 'b@t%:p@ss%zz'],
+    ['%40%80%FF:%E0%A4', '@%80%FF:%E0%A4'],
+  ])('sends Basic credentials for %s over HTTP and CONNECT', async (raw, plain) => {
+    const via = await proxy((_, res) => res.end())
+    const url = via.url.replace('//', `//${raw}@`)
+    await (await proxyFetch(() => ({ HTTP_PROXY: url }))('http://kettu.test')).text()
+    const agent = createProxyAgent(url, true)
+    const [error] = await once(https.get('https://kettu.test', { agent }), 'error')
+    agent.destroy()
+    expect(error.message).toContain(`via ${via.url}: HTTP/1.1 403`)
+    for (const { headers } of via.seen) {
+      expect(Buffer.from(headers['proxy-authorization']!.slice(6), 'base64').toString()).toBe(plain)
+    }
+  })
+
   it('leaves a request with no proxy to the platform fetch', async () => {
     const platform = vi
       .spyOn(globalThis, 'fetch')

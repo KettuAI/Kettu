@@ -3,6 +3,7 @@
 // HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, and NO_PROXY), then the OS system proxy when configured
 // (via Electron's session.resolveProxy in the desktop app, or native OS queries in the daemon).
 
+import { isUtf8 } from 'node:buffer'
 import { execFile } from 'node:child_process'
 import http from 'node:http'
 import https from 'node:https'
@@ -80,6 +81,15 @@ export function normalizeProxyUrl(raw: string): string | null {
   if (hasProxyUrlPathQueryOrFragment(candidate, parsed)) return null
   if (parsed.protocol === 'socks:' || parsed.protocol === 'socks5h:') {
     parsed.protocol = 'socks5:'
+  } else if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    for (const key of ['username', 'password'] as const) {
+      // Keep one valid UTF-8 character and escape stray bytes before Node decodes the URL.
+      parsed[key] = parsed[key].replace(/%[\da-f]{2}(?:%[89ab][\da-f])*|%/gi, (part) => {
+        const bytes = Buffer.from(part.replaceAll('%', ''), 'hex')
+        const n = [1, 2, 3, 4].find((i) => i <= bytes.length && isUtf8(bytes.subarray(0, i))) ?? 0
+        return part.slice(0, n * 3) + part.slice(n * 3).replaceAll('%', '%25')
+      })
+    }
   }
   // Strip trailing slash from bare origin proxy URLs for cleaner agent/log formatting.
   if (parsed.pathname === '/' && !parsed.search && !parsed.hash) {
@@ -970,8 +980,19 @@ export function createProxyAgent(
   if (parsed.protocol === 'socks5:') {
     return isHttps ? new Socks5HttpsAgent(parsed, options) : new Socks5HttpAgent(parsed, options)
   }
+  proxyUrl = normalizeProxyUrl(proxyUrl) ?? ''
+  if (!proxyUrl) throw new Error(`Invalid proxy URL: ${parsed.origin}`)
   const proxyEnv = isHttps ? { HTTPS_PROXY: proxyUrl } : { HTTP_PROXY: proxyUrl }
-  return isHttps
+  const agent = isHttps
     ? new https.Agent({ proxyEnv, keepAlive: false })
     : new http.Agent({ proxyEnv, keepAlive: false })
+  if (!isHttps || (!parsed.username && !parsed.password)) return agent
+  const connect = agent.createConnection.bind(agent)
+  agent.createConnection = (opts, done) =>
+    connect(opts, (err, socket) => {
+      if (err) err.message = redactCredentialsInText(err.message)
+      if (err?.stack) err.stack = redactCredentialsInText(err.stack)
+      done?.(err, socket)
+    })
+  return agent
 }
