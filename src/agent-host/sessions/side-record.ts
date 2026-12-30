@@ -111,10 +111,17 @@ function passageOf(value: unknown): SidePassage[] {
 }
 
 /** The side chat's part of a stored record; none when it is missing or names no session. */
-export function sideRecordOf(value: unknown): { side?: SideRecord } {
-  if (typeof value !== 'object' || value === null) return {}
+export function sideRecordOf(
+  value: unknown,
+  kept?: unknown,
+): { side?: SideRecord; sideKept?: true } {
+  if (typeof value !== 'object' || value === null) {
+    return kept === true ? { sideKept: true as const } : {}
+  }
   const side = value as Record<string, unknown>
-  if (typeof side.of !== 'string' || side.of === '') return {}
+  if (typeof side.of !== 'string' || side.of === '') {
+    return kept === true ? { sideKept: true as const } : {}
+  }
   const passages = Array.isArray(side.passages)
     ? side.passages.flatMap(passageOf).slice(-SIDE_PASSAGES)
     : []
