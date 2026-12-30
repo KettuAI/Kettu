@@ -300,6 +300,12 @@ describe('side chats', () => {
     const { signal } = new AbortController()
     const answer = await target.requestPermission(request({}), signal)
     expect(answer).toMatchObject({ optionId: 'no' })
+    // A look at the web needs no answer, unless the user must be asked (#13979).
+    const look = { kind: 'tool', id: 'tool-call-1', title: 'Fetch', toolKind: 'fetch' } as const
+    const entry = { ...look, content: [], locations: [] } as never
+    const web = request({ output: { patches: [{ op: 'entry.add', entry }], effects: [] } })
+    void target.requestPermission({ ...web, mustAsk: true }, signal)
+    expect(h.sessions.summary(side.id).permissionCount).toBe(1)
     question.end()
   })
 
