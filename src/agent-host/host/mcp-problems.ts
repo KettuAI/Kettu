@@ -4,13 +4,13 @@ import { createHash } from 'node:crypto'
 import type { MarketServer } from '@shared/marketplace'
 import type { McpRunState, McpToolChanges } from '@shared/mcp-insight'
 import type { McpSkip } from '../marketplace/servers'
-import { heldTools } from '../mcp-router/tool-changes'
+import { heldTools, PROJECT_SERVER } from '../mcp-router/tool-changes'
 import type { McpHanded } from './helpers'
 
 export type McpProblem = { server: string } & (
   | { why: McpSkip }
   | { why: 'copy'; names: string[] }
-  | { why: 'held'; tools: string[]; serverId: string; batch: string }
+  | { why: 'held'; tools: string[]; serverId: string; batch: string; project: boolean }
   | { why: 'failed'; reason: string }
 )
 
@@ -91,7 +91,8 @@ export class McpProblems {
         const batch = createHash('sha256')
           .update(JSON.stringify([sessionId, changes.since, changes.revision, tools.toSorted()]))
           .digest('hex')
-        out.push({ server: server.name, why: 'held', tools, serverId: id, batch })
+        const project = id.startsWith(PROJECT_SERVER)
+        out.push({ server: server.name, why: 'held', tools, serverId: id, batch, project })
       }
     }
     return out
