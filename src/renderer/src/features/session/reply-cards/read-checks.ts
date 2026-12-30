@@ -17,8 +17,9 @@ const DURATION = /^[\d.,]+\s*(?:ms|s|sec|min|m|秒|毫秒|分|分钟|小时)$/i
 const PART = /(?<!\S)(\d+)\s*\/\s*(\d+)(?=$|[，,\s项个条]|(?:tests?|checks?)\b|失败|通过)/i
 const UNIT = /^\s*(?:项|个|条|(?:tests?|checks?)\b)\s*/i
 
-// "10/10 error cases" names the checks. Only a standalone error label counts failures.
-const ERROR_DESCRIPTION = /^(?:(?:errors?|broken)\b|异常|错误|故障)\s*\p{L}/iu
+// "10/10 error cases" names the checks, while "10/10 errors detected" reports failures.
+const CHECK_NAME =
+  /^(?:error[\s-]+(?:cases?|handling|tests?|checks?)\b|(?:异常|错误|故障)\s*(?:用例|处理|测试|检查))/i
 
 export function readChecks(card: ReplyCard): Check[] {
   const head = card.head ?? []
@@ -46,7 +47,7 @@ export function readChecks(card: ReplyCard): Check[] {
       : ''
     // After a comma the status describes the row, not the numerator.
     const text = suffix.replace(/^[，,]\s*/, '')
-    const label = ERROR_DESCRIPTION.test(text) ? null : stateOf(text)
+    const label = stateOf(text.replace(CHECK_NAME, '').replace(UNIT, ''))
     const countsFailures = label === 'bad' && text === suffix
     const lost = countsFailures ? Math.min(got, of) : Math.max(0, of - got)
     // A leading status describes the row even when the fraction says "0/10 failed".
