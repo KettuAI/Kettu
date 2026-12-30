@@ -1317,6 +1317,7 @@
       "notReadySummary": "尚未检测到 DevToolsActivePort。请打开 Chrome 144+ 并按上方步骤启用远程调试。",
       "errors": {
         "notConnected": "未连接到桌面 Chrome。请打开 Chrome 144+，前往 chrome://inspect/#remote-debugging 开启远程调试后重试。",
+        "portAccessDenied": "系统不允许 Kettu 读取浏览器的远程调试文件（DevToolsActivePort）。请检查 Kettu 的文件访问权限，或改用桌面扩展。",
         "authTimeout": "等待 Chrome 远程调试授权超时。请在 Chrome 弹窗中点击“允许”后重试。",
         "connectionClosed": "Chrome 已关闭或拒绝远程调试连接。请重新点击“测试连接”并在 Chrome 中点击“允许”。",
         "connectFailed": "无法连接到 Chrome 远程调试端口。请确认 Chrome 144+ 正在运行且已开启远程调试，然后重试。",

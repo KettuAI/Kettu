@@ -316,6 +316,7 @@ export function BrowserExternalConnectionRow() {
   const applyLatestStatus = useCallback((seq: number, next: ExternalBrowserStatus): void => {
     if (!mountedRef.current || statusSeq.current !== seq) return
     setStatus(next)
+    setTestError(next.connected ? null : next.error)
   }, [])
 
   const refresh = useCallback(async () => {
@@ -350,7 +351,7 @@ export function BrowserExternalConnectionRow() {
         .then((next) => {
           if (!mountedRef.current || statusSeq.current !== seq) return
           setStatus(next)
-          if (next.connected) setTestError(null)
+          setTestError(next.connected ? null : next.error)
         })
         .catch(() => {})
     }

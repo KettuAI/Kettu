@@ -355,7 +355,7 @@ export function ExternalBrowserPanel({
                     : t('external.offlineTitle')}
                 </div>
                 <div className="k-ext-card__sub">
-                  {state.error ??
+                  {(state.engine === 'autoconnect' ? reasonOf(state.error) : state.error) ??
                     (state.engine === 'extension'
                       ? t('external.extensionOfflineHint')
                       : t('external.offlineHint'))}

@@ -3,7 +3,17 @@
 
 import { access, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { PORT_ACCESS_DENIED } from '@shared/browser'
 import type { DetectedDesktopBrowser, ExternalDesktopBrowserId } from '@shared/browser'
+
+export class PortProbe {
+  error: string | null = null
+  failed = (error: unknown): null => {
+    if (!(error instanceof Error && error.message === PORT_ACCESS_DENIED)) throw error
+    this.error = error.message
+    return null
+  }
+}
 
 export interface AutoConnectEnv {
   platform: NodeJS.Platform
@@ -284,6 +294,7 @@ export async function findActivePort(
       ]
     : specs
 
+  let denied = false
   for (const spec of ordered) {
     if (!spec.supportsAutoConnect) continue
     for (const dir of spec.userDataDirs) {
@@ -291,7 +302,8 @@ export async function findActivePort(
       let raw: string
       try {
         raw = await readFile(portPath, 'utf8')
-      } catch {
+      } catch (error) {
+        denied ||= ['EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')
         continue
       }
       const parsed = parseDevToolsActivePort(raw)
@@ -304,5 +316,6 @@ export async function findActivePort(
       }
     }
   }
+  if (denied) throw new Error(PORT_ACCESS_DENIED)
   return null
 }
