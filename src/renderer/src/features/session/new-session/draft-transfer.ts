@@ -39,7 +39,7 @@ import {
   type StashedPrompt,
   type StashedPromptInput,
 } from '@renderer/stores/prompt-stash'
-import { sessionsShown, useViewStore } from '@renderer/stores/view'
+import { chooseNewSessionHost, sessionsShown, useViewStore } from '@renderer/stores/view'
 import {
   setDraftArtifactAttachments,
   type AttachedArtifact,
@@ -726,16 +726,20 @@ export function followFirstProject(): () => void {
     const to = targetFromNewSessionView(view, projectPath, state.projects)
     if (!to || to.draftKey === from.draftKey) return
     flushDraft(from.draftKey)
+    if (to.hostId !== from.hostId && readFullDraftSnapshot(from.draftKey).hasContent) {
+      // That project is on a paired computer: the draft stays on this one, and on show.
+      chooseNewSessionHost(from.hostId, null)
+      useViewStore.setState({ newSessionDraft: { ...view, hostId: from.hostId } })
+      return
+    }
     const moved = transferNewSessionDraft({
       fromDraftKey: from.draftKey,
       fromHostId: from.hostId,
       toDraftKey: to.draftKey,
       toHostId: to.hostId,
     })
-    // The first project may be on a paired computer, where files of this one cannot go.
-    const count = moved.skippedOtherHostCount
-    if (count === 0) return
-    const left = moved.keptInOriginForOtherHost ? 'crossHostKeptInOrigin' : 'crossHostSkipped'
-    toast(i18n.t(`composer:stash.${left}`, { count }), undefined, { tone: 'warning' })
+    if (!moved.stashedTargetEntryId) return
+    const where = moved.stashedTargetPersisted ? '' : 'MemoryOnly'
+    toast(i18n.t(`composer:stash.targetDraftStashed${where}`), undefined, { tone: 'info' })
   })
 }

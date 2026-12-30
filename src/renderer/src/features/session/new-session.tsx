@@ -65,6 +65,7 @@ import {
 } from '@shared/worktree-workspace'
 import { limitsForModel } from '@shared/plan-limits'
 import { startNewSession } from '@renderer/app/actions'
+import { emitAppEvent } from '@renderer/app/events'
 import { MissingProjectNote } from '@renderer/features/session/new-session/missing-project-note'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
@@ -1805,22 +1806,21 @@ function DraftComposer({
   const projects = useProjectsStore((s) => s.projects)
   const switchTarget = (change: NewSessionTargetChange, applyTarget: () => void) => {
     const nextTarget = predictNextNewSessionTarget(change)
-    // As it is now: the menu that calls this may have opened the first project since it was drawn,
-    // and the draft has moved there. The editor's text is only that of the draft it was drawn with.
-    const target = currentActiveNewSessionTarget()
+    // The menu may have opened a project since this was drawn, and the box then shows its draft.
+    const shown = currentActiveNewSessionTarget()?.draftKey === draftKey
     let result: TransferNewSessionDraftResult | null = null
-    if (nextTarget && target && nextTarget.draftKey !== target.draftKey) {
+    if (nextTarget && nextTarget.draftKey !== draftKey) {
       result = transferNewSessionDraft({
-        fromDraftKey: target.draftKey,
-        fromHostId: target.hostId,
+        fromDraftKey: draftKey,
+        fromHostId: hostId,
         toDraftKey: nextTarget.draftKey,
         toHostId: nextTarget.hostId,
         toBotId: change.botId ?? null,
-        liveText:
-          target.draftKey === draftKey ? (editor.current?.text() ?? box.source.text) : undefined,
+        liveText: shown ? (editor.current?.text() ?? box.source.text) : undefined,
         displaced: displacedRef.current,
       })
       displacedRef.current = result.displaced
+      if (!shown) emitAppEvent({ kind: 'draft-written', draft: nextTarget.draftKey })
     }
     applyTarget()
     if (result) {
