@@ -124,7 +124,7 @@ describe('promoteQuickReply unread-steer ordering and race handling (#13214)', (
     expect(requeue).not.toHaveBeenCalled()
   })
 
-  it('marks unread and requeues cancelled message when turn becomes unsteerable during cancelAsyncMessage', async () => {
+  it.each(['idle', 'finished', 'cancelled'])('requeues across turns (%s)', async (state) => {
     const cancelGate = deferred<boolean>()
     const session = makeSession(() => cancelGate.promise)
     const prompt: PromptBlock[] = [{ type: 'text', text: 'do not drop me' }]
@@ -161,8 +161,16 @@ describe('promoteQuickReply unread-steer ordering and race handling (#13214)', (
 
     // Turn settles while cancelAsyncMessage is in flight: must NOT prematurely mark read.
     const endedTurn = session.turn!
+    endedTurn.cancelled = state === 'cancelled'
     session.turn = null
     settleTurnSteers(session, endedTurn)
+    const nextRead = vi.fn()
+    if (state !== 'idle') {
+      session.turn = makeSession().turn!
+      const read = (p: Promise<boolean>) => void p.then(nextRead)
+      dispatchSteer(session, [], { quickReply: true, read }, () => 'qr-race')
+    }
+    const next = session.quickReplies.get('qr-race')
     await flushMicrotasks()
     expect(readState).toBe('pending')
 
@@ -172,7 +180,9 @@ describe('promoteQuickReply unread-steer ordering and race handling (#13214)', (
     await flushMicrotasks()
 
     expect(readState).toBe(false)
-    expect(session.quickReplies.has('qr-race')).toBe(false)
+    expect(nextRead).not.toHaveBeenCalled()
+    expect(session.quickReplies.get('qr-race')).toBe(next)
+    if (session.turn) expect(session.turn.pendingSteers).toEqual(new Set(['qr-race']))
     expect(send).not.toHaveBeenCalled()
     expect(requeued).toEqual([{ text: 'do not drop me', content: requeueContent }])
   })

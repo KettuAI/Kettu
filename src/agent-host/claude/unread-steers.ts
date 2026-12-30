@@ -27,9 +27,11 @@ export function steersRead(session: object, uuids: readonly (string | undefined)
   for (const uuid of uuids) if (uuid) settle(session, uuid, true)
 }
 
-/** One steered message was cancelled before Claude Code read it. */
-export function steerUnread(session: object, uuid: string): void {
-  settle(session, uuid, false)
+/** Bind a pending promotion to its own read promise, even if a later turn reuses the uuid. */
+export function bindSteer(session: object, uuid: string): (read: boolean) => void {
+  const resolve = unread.get(session)?.get(uuid)
+  return (read) =>
+    unread.get(session)?.get(uuid) === resolve ? settle(session, uuid, read) : resolve?.(read)
 }
 
 const waiting = (session: object): string[] => [...(unread.get(session)?.keys() ?? [])]
