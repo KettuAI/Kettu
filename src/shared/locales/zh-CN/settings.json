@@ -362,9 +362,16 @@
       "wide": "宽屏默认打开",
       "last": "记忆上次状态"
     },
+    "questionLayout": {
+      "name": "多个问题的展示方式",
+      "description": "智能体一次问几个问题时，一题一题来，还是全部列在一张卡片里。",
+      "keywords": "问答 卡片 展示方式 一步一步 全部平铺 单题 多题 列表 question layout steps all",
+      "steps": "一步一步",
+      "all": "全部平铺"
+    },
     "guidedQuestions": {
-      "name": "单选自动推进并汇总确认",
-      "description": "单选后自动跳下一题，答完先汇总确认再提交。",
+      "name": "单选后自动到下一题",
+      "description": "选好就跳到下一题，全部答完先看一遍再提交。",
       "keywords": "问答 卡片 单选 自动 下一题 汇总 确认 回顾 ask question auto advance review"
     },
     "autoTranslateThoughts": {
