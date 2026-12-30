@@ -273,9 +273,17 @@ export class GenUiCards {
       const target = this.host.live.get(live.id)
       if (!target) throw error
       const card = target.thread.byId[entry.id]
-      if (card?.kind === 'genui' && card.submission?.submittedAt === submission.submittedAt) {
-        const draft = { ...entry, state: params.state, artifactId: card.artifactId }
-        draft.fallbackMarkdown = buildGenUiFallbackMarkdown(entry.title, entry.spec, draft.state)
+      if (
+        card?.kind === 'genui' &&
+        card.status === 'submitted' &&
+        card.submission?.submittedAt === submission.submittedAt
+      ) {
+        const draft = {
+          ...entry,
+          state: params.state,
+          fallbackMarkdown: buildGenUiFallbackMarkdown(entry.title, entry.spec, params.state),
+          ...(card.artifactId !== undefined ? { artifactId: card.artifactId } : {}),
+        }
         // Replace by ID so JSON clients also drop the failed submission and device.
         this.host.emit(target, [{ op: 'entry.add', entry: draft }])
         this.host.persist(target)
