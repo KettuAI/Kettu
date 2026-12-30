@@ -26,6 +26,7 @@ describe('ConfigWatch pending flush re-entrancy (#14204)', () => {
       optionsKnown: () => false,
     }
     const host = {
+      deps: { reportsDir: '/tmp' },
       stopped: () => false,
       isDisabled: () => false,
       hooks: () => hooks,
