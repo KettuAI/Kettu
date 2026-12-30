@@ -717,7 +717,8 @@ export function carryActiveNewSessionDraftToProject(
  */
 export function followFirstProject(): () => void {
   return useProjectsStore.subscribe((state, previous) => {
-    if (!previous.loaded || state.projects === previous.projects) return
+    // What a launch lists is not new, unless a failed read has let New session show before it.
+    if ((!previous.loaded && !previous.error) || state.projects === previous.projects) return
     const { layout, newSessionDraft, projectPath } = useViewStore.getState()
     const view = newSessionPane(layout)?.view ?? newSessionDraft
     if (view?.kind !== 'new') return
