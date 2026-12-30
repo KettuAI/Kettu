@@ -506,6 +506,8 @@ describe('per-agent atLimit rules', () => {
       'wait',
       { codex: { mode: 'unknown', to: [] } },
       { codex: { mode: 'swap', to: 'bad' } },
+      { codex: { mode: 'swap', to: [], autoNext: 'yes' } },
+      { codex: { mode: 'swap', to: [], onFailure: 1 } },
       { codex: { mode: 'swap', to: [{ agent: 'codex' }] } },
       {
         codex: {
@@ -585,6 +587,19 @@ describe('per-agent atLimit rules', () => {
     expect(afterRemove.atLimit['claude-code']).toEqual({
       mode: 'swap',
       to: [{ agent: 'codex', model: 'gpt-5.4' }],
+    })
+
+    // Removing the only explicit step keeps swap mode when autoNext is enabled.
+    const withAutoNext = mergeSettings(withAdded, {
+      atLimit: {
+        codex: { mode: 'swap', to: [{ agent: 'codex~work' }], autoNext: true, onFailure: true },
+      },
+    })
+    expect(withoutAgent(withAutoNext, 'codex~work').atLimit.codex).toEqual({
+      mode: 'swap',
+      to: [],
+      autoNext: true,
+      onFailure: true,
     })
   })
 

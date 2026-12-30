@@ -41,6 +41,8 @@ export function normalizeAtLimitRule(rule: AtLimitRule): AtLimitRule {
   return {
     mode: rule.mode,
     to: rule.to.map(normalizeStep),
+    ...(rule.autoNext ? { autoNext: true } : {}),
+    ...(rule.onFailure ? { onFailure: true } : {}),
   }
 }
 
@@ -53,13 +55,19 @@ export function checkAtLimit(value: unknown, path: string): string | null {
     if (!isRecord(rule)) return `"${path}.${id}" must be an object or null`
 
     for (const key of Object.keys(rule)) {
-      if (key !== 'mode' && key !== 'to') {
+      if (key !== 'mode' && key !== 'to' && key !== 'autoNext' && key !== 'onFailure') {
         return `Unknown setting "${path}.${id}.${key}"`
       }
     }
 
     if (!isAtLimitMode(rule.mode)) {
       return `"${path}.${id}.mode" must be "wait", "swap" or "stop"`
+    }
+    if (rule.autoNext !== undefined && typeof rule.autoNext !== 'boolean') {
+      return `"${path}.${id}.autoNext" must be a boolean`
+    }
+    if (rule.onFailure !== undefined && typeof rule.onFailure !== 'boolean') {
+      return `"${path}.${id}.onFailure" must be a boolean`
     }
     if (!Array.isArray(rule.to)) {
       return `"${path}.${id}.to" must be an array`
@@ -175,7 +183,22 @@ export function readAtLimit(raw: unknown, problems: string[]): AtLimitSettings {
         })
       }
     }
-    rules[id] = { mode: rawRule.mode, to: cleanSteps }
+    let autoNext = false
+    if (rawRule.autoNext !== undefined) {
+      if (typeof rawRule.autoNext === 'boolean') autoNext = rawRule.autoNext
+      else problems.push(`"atLimit.${id}.autoNext" must be a boolean`)
+    }
+    let onFailure = false
+    if (rawRule.onFailure !== undefined) {
+      if (typeof rawRule.onFailure === 'boolean') onFailure = rawRule.onFailure
+      else problems.push(`"atLimit.${id}.onFailure" must be a boolean`)
+    }
+    rules[id] = {
+      mode: rawRule.mode,
+      to: cleanSteps,
+      ...(autoNext ? { autoNext: true } : {}),
+      ...(onFailure ? { onFailure: true } : {}),
+    }
   }
   return rules
 }
@@ -199,8 +222,10 @@ export function removeAgentFromAtLimit(atLimit: AtLimitSettings, agentId: AgentI
     const nextTo = rule.to.filter((step) => step.agent !== agentId)
     if (nextTo.length === rule.to.length) continue
     atLimit[id] = {
-      mode: rule.mode === 'swap' && nextTo.length === 0 ? 'wait' : rule.mode,
+      mode: rule.mode === 'swap' && nextTo.length === 0 && !rule.autoNext ? 'wait' : rule.mode,
       to: nextTo,
+      ...(rule.autoNext ? { autoNext: true } : {}),
+      ...(rule.onFailure ? { onFailure: true } : {}),
     }
   }
 }

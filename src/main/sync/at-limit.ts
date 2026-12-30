@@ -22,7 +22,9 @@ function sharedRule(value: unknown): Rule | null {
   const rule = ruleOf(value)
   if (!rule) return null
   const to = rule.to.filter(isShared)
-  if (rule.mode === 'swap' && to.length === 0 && rule.to.length > 0) return null
+  if (rule.mode === 'swap' && to.length === 0 && rule.to.length > 0 && rule.autoNext !== true) {
+    return null
+  }
   return { ...rule, to }
 }
 

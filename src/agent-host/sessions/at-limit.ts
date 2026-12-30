@@ -7,6 +7,7 @@ import {
   atLimitStandInChoices,
   chooseAtLimitTakeover,
   chooseAtLimitWait,
+  hasAtLimitSwapTargets,
   isQuotaLimitLastTurn,
   resolveAtLimitRule,
   type AtLimitCandidate,
@@ -60,6 +61,7 @@ import type { RoutedAccount } from './plugin-routing'
 import { CONTINUE_PROMPT, RETRY_CONTINUE_PROMPT, retryContinueFrom } from './resume'
 import { agentAddedNothing } from './thread-activity'
 import {
+  appendFailedTakeoverSkip,
   atLimitSettingsChanged,
   effectiveEffortValue,
   MAX_LIMIT_AUTO_SWITCHES,
@@ -240,13 +242,23 @@ export class AtLimitController {
       taskHooks.allowsAutoFallback!(record.id, agentId, model)
   }
 
-  private mayAutoSwitchRecord(record: SessionRecord, heldOutside: boolean): boolean {
+  /** Whether the session's home rule also auto-switches on unresponsive/failed turns. */
+  switchesOnFailure(record: SessionRecord, config?: readonly ConfigOption[]): boolean {
+    const rule = this.ruleFor(this.homeOf(record, config).agentId)
+    return rule.mode === 'swap' && rule.onFailure === true
+  }
+
+  private mayAutoSwitchRecord(
+    record: SessionRecord,
+    heldOutside: boolean,
+    ignoreInFlight = false,
+  ): boolean {
     if (this.host.isStopped()) return false
     if (record.origin === 'subagent' || record.origin === 'bot_work') return false
     if (this.host.isArchived(record) || record.provider || heldOutside) return false
     if (isExternalAgent(record.agentId)) return false
     if (record.worktree && isWorktreeUnreadable(record.worktree)) return false
-    if (this.autoSwitchingLimit.has(record.id)) return false
+    if (!ignoreInFlight && this.autoSwitchingLimit.has(record.id)) return false
     if (typeof this.host.deps.agents.statuses !== 'function') return false
     return true
   }
@@ -256,9 +268,10 @@ export class AtLimitController {
     record: SessionRecord,
     config: readonly ConfigOption[] | undefined,
     heldOutside: boolean,
+    options?: { ignoreInFlight?: boolean },
   ): { target: AtLimitTakeoverChoice | null; skipped: AtLimitSkippedStep[]; home: SessionHome } {
     const home = this.homeOf(record, config)
-    if (!this.mayAutoSwitchRecord(record, heldOutside)) {
+    if (!this.mayAutoSwitchRecord(record, heldOutside, options?.ignoreInFlight === true)) {
       return { target: null, skipped: [], home }
     }
     const rule = this.ruleFor(home.agentId)
@@ -353,7 +366,7 @@ export class AtLimitController {
     if (!this.host.deps.agents.has(params.agentId)) return null
 
     const rule = this.ruleFor(params.agentId)
-    if (rule.mode !== 'swap' || rule.to.length === 0) return null
+    if (!hasAtLimitSwapTargets(rule)) return null
 
     const resolvedProvider = this.host.resolveInitialProvider(
       params.agentId,
@@ -428,11 +441,13 @@ export class AtLimitController {
     const found = this.createStandIns(params)
     if (!found) return null
     const currentStatus = this.host.deps.agents.status(params.agentId)
+    const rule = this.ruleFor(params.agentId)
     const decision = evaluatePreSendAccountSwitch({
       registered: true,
       disabled: this.host.deps.agents.isDisabled?.(params.agentId) === true,
       status: currentStatus,
       model: found.model,
+      switchOnFailure: rule.onFailure === true,
       now: this.host.now(),
     })
     if (!decision) return null
@@ -508,7 +523,7 @@ export class AtLimitController {
         : this.host.deps.options?.get(record.agentId)?.config
     const home = this.homeOf(record, config)
     const rule = this.ruleFor(home.agentId)
-    if (rule.mode !== 'swap' || rule.to.length === 0) {
+    if (!hasAtLimitSwapTargets(rule)) {
       this.host.deps.agents.assertEnabled(record.agentId)
       return
     }
@@ -518,7 +533,7 @@ export class AtLimitController {
     // Cold session whose model lives only in stored thread config: allow revive to inspect it
     // if any step in the swap rule is enabled; tryPreSendAutoSwitch + assertEnabled still gate send.
     if (!live && !config && !record.model) {
-      const hasStep = rule.to.some(
+      const hasStep = [...rule.to, ...(rule.autoSteps ?? [])].some(
         (step) =>
           step.agent !== record.agentId &&
           this.host.deps.agents.has(step.agent) &&
@@ -546,7 +561,7 @@ export class AtLimitController {
         : this.host.deps.options?.get(record.agentId)?.config
     const home = this.homeOf(record, config)
     const rule = this.ruleFor(home.agentId)
-    if (rule.mode !== 'swap' || rule.to.length === 0) return null
+    if (!hasAtLimitSwapTargets(rule)) return null
 
     const model = this.host.modelOptionOf(config ?? [], record.model)
     const decision = evaluatePreSendAccountSwitch({
@@ -555,6 +570,7 @@ export class AtLimitController {
       status: this.host.deps.agents.status(record.agentId),
       sessionStatus: live.thread.session.status,
       model,
+      switchOnFailure: rule.onFailure === true,
       now: this.host.now(),
     })
     if (!decision) return null
@@ -582,7 +598,7 @@ export class AtLimitController {
     }
     const home = this.homeOf(live.record, live.thread.session.config)
     const rule = this.ruleFor(home.agentId)
-    return rule.mode === 'swap' && rule.to.length > 0
+    return hasAtLimitSwapTargets(rule)
   }
 
   routesNext(live: Live): boolean {
@@ -912,11 +928,11 @@ export class AtLimitController {
     return outcome !== 'none'
   }
 
-  /** Executes an automatic relay immediately after `failTurn` hit a limit or account error. */
+  /** Executes an automatic relay immediately after `failTurn` hit a limit, account error, or failure. */
   async runInlineAutoSwitchOnLimit(
     live: Live,
-    target: AtLimitTakeoverChoice,
-    skipped: AtLimitSkippedStep[],
+    initialTarget: AtLimitTakeoverChoice,
+    initialSkipped: AtLimitSkippedStep[],
     home: SessionHome,
     ctx: {
       turn: Turn
@@ -933,91 +949,127 @@ export class AtLimitController {
     const fromAgentId = live.record.agentId
     const fromName = this.host.deps.agents.name(fromAgentId)
     this.autoSwitchingLimit.add(sessionId)
-    this.recordRelayAttempt(sessionId, fromAgentId, target.agentId)
+    let target = initialTarget
+    let skipped = initialSkipped
     let handedOver = false
     let activeHandoff: { token: symbol; generation: number } | null = null
+    let lastError: unknown
     try {
-      const rule = this.ruleFor(home.agentId)
-      if (
-        this.host.isStopped() ||
-        live.closing ||
-        live.removing ||
-        this.host.live.get(sessionId) !== live ||
-        live.turn ||
-        this.host.hasActiveTransition(live) ||
-        this.host.isTeardownPending(sessionId) ||
-        live.opening ||
-        live.record.agentId !== fromAgentId ||
-        rule.mode !== 'swap' ||
-        !this.host.deps.agents.has(target.agentId) ||
-        this.host.deps.agents.isDisabled?.(target.agentId) === true
-      ) {
-        throw new Error('auto-switch preconditions no longer met')
-      }
-      activeHandoff = this.host.beginHandoff(live)
-      if (live.record.rewound) {
-        await this.host.applyRewind(live, { skipDanglingProvider: true })
-        if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
-          throw new Error('auto-switch preconditions no longer met')
+      for (;;) {
+        this.recordRelayAttempt(sessionId, fromAgentId, target.agentId)
+        activeHandoff = null
+        try {
+          const rule = this.ruleFor(home.agentId)
+          if (
+            this.host.isStopped() ||
+            live.closing ||
+            live.removing ||
+            this.host.live.get(sessionId) !== live ||
+            live.turn ||
+            this.host.hasActiveTransition(live) ||
+            this.host.isTeardownPending(sessionId) ||
+            live.opening ||
+            live.record.agentId !== fromAgentId ||
+            rule.mode !== 'swap' ||
+            !this.host.deps.agents.has(target.agentId) ||
+            this.host.deps.agents.isDisabled?.(target.agentId) === true
+          ) {
+            throw new Error('auto-switch preconditions no longer met')
+          }
+          activeHandoff = this.host.beginHandoff(live)
+          if (live.record.rewound) {
+            await this.host.applyRewind(live, { skipDanglingProvider: true })
+            if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
+              throw new Error('auto-switch preconditions no longer met')
+            }
+          }
+          const details = this.buildTakeoverDetails(
+            live,
+            fromAgentId,
+            fromName,
+            target,
+            skipped,
+            ctx.reason,
+          )
+          this.updateHomeForRelay(live.record, home, target.agentId)
+          await this.host.handOver(
+            live,
+            target.agentId,
+            target.options,
+            false,
+            null,
+            activeHandoff,
+            undefined,
+            target.maxRank,
+            details,
+          )
+          if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
+            throw new Error('auto-switch preconditions no longer met')
+          }
+          this.host.applyBotChatLevelToTakeover(live)
+          live.failure = null
+          handedOver = true
+          if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return
+          if (live.thread.session.queuePaused) this.host.update(live, { queuePaused: false })
+          live.used = true
+          delete live.record.cancelledLimit
+          delete live.record.manualContinue
+          this.notifyTookOver(live, fromName, target.agentId, target.name, ctx.reason)
+          if (ctx.canReplayDirect && ctx.turn.entryId !== null) {
+            this.host.startTurn(
+              live,
+              ctx.turn.content,
+              this.host.now(),
+              ctx.turn.entryId,
+              ctx.turn.portId,
+              ctx.turn.interSession,
+            )
+          } else {
+            this.host.sendPrompt(
+              live,
+              [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
+              retryContinueFrom(),
+              ctx.turn.portId ?? undefined,
+              undefined,
+              undefined,
+              true,
+            )
+          }
+          return
+        } catch (error) {
+          lastError = error
+          if (activeHandoff && live.handoff === activeHandoff.token) live.handoff = null
+          activeHandoff = null
+          this.host.deps.diagnostics.log(
+            'warn',
+            `Auto-switch backup handoff for session ${sessionId} (${fromAgentId} -> ${target.agentId}) fell back: ${(error as Error).message}`,
+          )
+          if (
+            !handedOver &&
+            !this.host.isStopped() &&
+            !live.closing &&
+            !live.removing &&
+            this.host.live.get(sessionId) === live &&
+            !live.turn &&
+            !live.opening &&
+            live.record.agentId === fromAgentId
+          ) {
+            const next = this.selectTakeover(
+              live.record,
+              live.thread.session.config,
+              live.thread.session.heldOutside === true,
+              { ignoreInFlight: true },
+            )
+            if (next.target) {
+              skipped = appendFailedTakeoverSkip(skipped, target, next.skipped)
+              target = next.target
+              continue
+            }
+          }
+          break
         }
       }
-      const details = this.buildTakeoverDetails(
-        live,
-        fromAgentId,
-        fromName,
-        target,
-        skipped,
-        ctx.reason,
-      )
-      this.updateHomeForRelay(live.record, home, target.agentId)
-      await this.host.handOver(
-        live,
-        target.agentId,
-        target.options,
-        false,
-        null,
-        activeHandoff,
-        undefined,
-        target.maxRank,
-        details,
-      )
-      if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
-        throw new Error('auto-switch preconditions no longer met')
-      }
-      this.host.applyBotChatLevelToTakeover(live)
-      live.failure = null
-      handedOver = true
-      if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return
-      if (live.thread.session.queuePaused) this.host.update(live, { queuePaused: false })
-      live.used = true
-      delete live.record.cancelledLimit
-      delete live.record.manualContinue
-      this.notifyTookOver(live, fromName, target.agentId, target.name, ctx.reason)
-      if (ctx.canReplayDirect && ctx.turn.entryId !== null) {
-        this.host.startTurn(
-          live,
-          ctx.turn.content,
-          this.host.now(),
-          ctx.turn.entryId,
-          ctx.turn.portId,
-          ctx.turn.interSession,
-        )
-      } else {
-        this.host.sendPrompt(
-          live,
-          [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
-          retryContinueFrom(),
-          ctx.turn.portId ?? undefined,
-          undefined,
-          undefined,
-          true,
-        )
-      }
-    } catch (error) {
-      this.host.deps.diagnostics.log(
-        'warn',
-        `Auto-switch backup handoff for session ${sessionId} (${fromAgentId} -> ${target.agentId}) fell back: ${(error as Error).message}`,
-      )
+      const error = lastError
       if (!handedOver && !live.closing && this.host.live.get(sessionId) === live && !live.turn) {
         const handoffDetail = sanitizeModelRetryError((error as Error)?.message ?? String(error))
         const noticeDetails = ctx.authRequired
@@ -1110,8 +1162,8 @@ export class AtLimitController {
   /** Executes an automatic relay after `turnLimited` or `failConnect`. */
   async runDelayedAutoSwitchOnLimit(
     sessionId: string,
-    target: AtLimitTakeoverChoice,
-    skipped: AtLimitSkippedStep[],
+    initialTarget: AtLimitTakeoverChoice,
+    initialSkipped: AtLimitSkippedStep[],
     home: SessionHome,
     info: {
       reason: PreSendAccountSwitchReason
@@ -1126,128 +1178,164 @@ export class AtLimitController {
     const fromAgentId = initialRecord.agentId
     const fromName = this.host.deps.agents.name(fromAgentId)
     this.autoSwitchingLimit.add(sessionId)
-    this.recordRelayAttempt(sessionId, fromAgentId, target.agentId)
+    let target = initialTarget
+    let skipped = initialSkipped
     let handedOver = false
     let handoffLive: Live | null = null
     let activeHandoff: { token: symbol; generation: number } | null = null
     try {
-      const live = this.host.live.get(sessionId) ?? (await this.host.revive(sessionId))
-      const rule = this.ruleFor(home.agentId)
-      if (
-        this.host.isStopped() ||
-        live.closing ||
-        live.removing ||
-        this.host.live.get(sessionId) !== live ||
-        live.turn ||
-        this.host.hasActiveTransition(live) ||
-        this.host.isTeardownPending(sessionId) ||
-        live.opening ||
-        live.record.agentId !== fromAgentId ||
-        (info.reason === 'limit' && !isQuotaLimitLastTurn(live.record.lastTurn)) ||
-        rule.mode !== 'swap' ||
-        !this.host.deps.agents.has(target.agentId) ||
-        this.host.deps.agents.isDisabled?.(target.agentId) === true
-      ) {
-        throw new Error('delayed auto-switch preconditions no longer met')
-      }
-      const status = live.thread.session.status
-      if (!canSend(status) && status !== 'failed' && status !== 'auth_required') {
-        throw new Error(`session status ${status} cannot auto-switch`)
-      }
-      const failed = canSend(status) ? retryableTurn(live.thread) : null
-      const failedAfterEnd = failed ? failedAfterTurnEnd(live.thread, failed) : false
-      const prevFailure = live.failure
-      const hadNoAgentOutput = failed
-        ? agentAddedNothing(live.thread, failed.prompt.id)
-        : prevFailure?.action === 'prompt'
-          ? agentAddedNothing(live.thread, prevFailure.entryId)
-          : false
-      const isInterSession: false | InterSessionKind = failed
-        ? this.host.interSessionKindOfEntry(live.thread, failed.prompt)
-        : prevFailure?.action === 'prompt'
-          ? (prevFailure.interSession ?? false)
-          : false
+      for (;;) {
+        this.recordRelayAttempt(sessionId, fromAgentId, target.agentId)
+        activeHandoff = null
+        try {
+          const live = this.host.live.get(sessionId) ?? (await this.host.revive(sessionId))
+          const rule = this.ruleFor(home.agentId)
+          if (
+            this.host.isStopped() ||
+            live.closing ||
+            live.removing ||
+            this.host.live.get(sessionId) !== live ||
+            live.turn ||
+            this.host.hasActiveTransition(live) ||
+            this.host.isTeardownPending(sessionId) ||
+            live.opening ||
+            live.record.agentId !== fromAgentId ||
+            (info.reason === 'limit' && !isQuotaLimitLastTurn(live.record.lastTurn)) ||
+            rule.mode !== 'swap' ||
+            !this.host.deps.agents.has(target.agentId) ||
+            this.host.deps.agents.isDisabled?.(target.agentId) === true
+          ) {
+            throw new Error('delayed auto-switch preconditions no longer met')
+          }
+          const status = live.thread.session.status
+          if (!canSend(status) && status !== 'failed' && status !== 'auth_required') {
+            throw new Error(`session status ${status} cannot auto-switch`)
+          }
+          const failed = canSend(status) ? retryableTurn(live.thread) : null
+          const failedAfterEnd = failed ? failedAfterTurnEnd(live.thread, failed) : false
+          const prevFailure = live.failure
+          const hadNoAgentOutput = failed
+            ? agentAddedNothing(live.thread, failed.prompt.id)
+            : prevFailure?.action === 'prompt'
+              ? agentAddedNothing(live.thread, prevFailure.entryId)
+              : false
+          const isInterSession: false | InterSessionKind = failed
+            ? this.host.interSessionKindOfEntry(live.thread, failed.prompt)
+            : prevFailure?.action === 'prompt'
+              ? (prevFailure.interSession ?? false)
+              : false
 
-      handoffLive = live
-      activeHandoff = this.host.beginHandoff(live)
-      if (live.record.rewound) {
-        await this.host.applyRewind(live, { skipDanglingProvider: true })
-        if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
-          throw new Error('delayed auto-switch preconditions no longer met')
+          handoffLive = live
+          activeHandoff = this.host.beginHandoff(live)
+          if (live.record.rewound) {
+            await this.host.applyRewind(live, { skipDanglingProvider: true })
+            if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
+              throw new Error('delayed auto-switch preconditions no longer met')
+            }
+          }
+          const details = this.buildTakeoverDetails(
+            live,
+            fromAgentId,
+            fromName,
+            target,
+            skipped,
+            info.reason,
+          )
+          this.updateHomeForRelay(live.record, home, target.agentId)
+          await this.host.handOver(
+            live,
+            target.agentId,
+            target.options,
+            false,
+            null,
+            activeHandoff,
+            undefined,
+            target.maxRank,
+            details,
+          )
+          if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
+            throw new Error('delayed auto-switch preconditions no longer met')
+          }
+          this.host.applyBotChatLevelToTakeover(live)
+          live.failure = null
+          handedOver = true
+          if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return
+          if (live.thread.session.queuePaused) this.host.update(live, { queuePaused: false })
+          live.used = true
+          delete live.record.cancelledLimit
+          delete live.record.manualContinue
+          this.notifyTookOver(live, fromName, target.agentId, target.name, info.reason)
+          if (info.queueFirst && live.thread.session.queue.length > 0) {
+            // The queue waits for a handoff under way, which is done here.
+            live.handoff = null
+            this.host.drainQueue(live)
+            if (live.turn) return
+          }
+          if (failed && hadNoAgentOutput && !failedAfterEnd) {
+            this.host.startTurn(
+              live,
+              failed.prompt.content,
+              this.host.now(),
+              failed.prompt.id,
+              null,
+              isInterSession,
+            )
+          } else if (prevFailure?.action === 'prompt' && hadNoAgentOutput) {
+            this.host.startTurn(
+              live,
+              prevFailure.content,
+              this.host.now(),
+              prevFailure.entryId,
+              null,
+              isInterSession,
+            )
+          } else {
+            this.host.sendPrompt(
+              live,
+              [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
+              retryContinueFrom(),
+              undefined,
+              undefined,
+              undefined,
+              true,
+            )
+          }
+          return
+        } catch (error) {
+          if (handoffLive && activeHandoff && handoffLive.handoff === activeHandoff.token) {
+            handoffLive.handoff = null
+          }
+          activeHandoff = null
+          this.host.deps.diagnostics.log(
+            'warn',
+            `Delayed auto-switch backup handoff for session ${sessionId} (${fromAgentId} -> ${target.agentId}) fell back: ${(error as Error).message}`,
+          )
+          const live = this.host.live.get(sessionId)
+          if (
+            !handedOver &&
+            live &&
+            !this.host.isStopped() &&
+            !live.closing &&
+            !live.removing &&
+            !live.turn &&
+            !live.opening &&
+            live.record.agentId === fromAgentId
+          ) {
+            const next = this.selectTakeover(
+              live.record,
+              live.thread.session.config,
+              live.thread.session.heldOutside === true,
+              { ignoreInFlight: true },
+            )
+            if (next.target) {
+              skipped = appendFailedTakeoverSkip(skipped, target, next.skipped)
+              target = next.target
+              continue
+            }
+          }
+          break
         }
       }
-      const details = this.buildTakeoverDetails(
-        live,
-        fromAgentId,
-        fromName,
-        target,
-        skipped,
-        info.reason,
-      )
-      this.updateHomeForRelay(live.record, home, target.agentId)
-      await this.host.handOver(
-        live,
-        target.agentId,
-        target.options,
-        false,
-        null,
-        activeHandoff,
-        undefined,
-        target.maxRank,
-        details,
-      )
-      if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
-        throw new Error('delayed auto-switch preconditions no longer met')
-      }
-      this.host.applyBotChatLevelToTakeover(live)
-      live.failure = null
-      handedOver = true
-      if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return
-      if (live.thread.session.queuePaused) this.host.update(live, { queuePaused: false })
-      live.used = true
-      delete live.record.cancelledLimit
-      delete live.record.manualContinue
-      this.notifyTookOver(live, fromName, target.agentId, target.name, info.reason)
-      if (info.queueFirst && live.thread.session.queue.length > 0) {
-        // The queue waits for a handoff under way, which is done here.
-        live.handoff = null
-        this.host.drainQueue(live)
-        if (live.turn) return
-      }
-      if (failed && hadNoAgentOutput && !failedAfterEnd) {
-        this.host.startTurn(
-          live,
-          failed.prompt.content,
-          this.host.now(),
-          failed.prompt.id,
-          null,
-          isInterSession,
-        )
-      } else if (prevFailure?.action === 'prompt' && hadNoAgentOutput) {
-        this.host.startTurn(
-          live,
-          prevFailure.content,
-          this.host.now(),
-          prevFailure.entryId,
-          null,
-          isInterSession,
-        )
-      } else {
-        this.host.sendPrompt(
-          live,
-          [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
-          retryContinueFrom(),
-          undefined,
-          undefined,
-          undefined,
-          true,
-        )
-      }
-    } catch (error) {
-      this.host.deps.diagnostics.log(
-        'warn',
-        `Delayed auto-switch backup handoff for session ${sessionId} (${fromAgentId} -> ${target.agentId}) fell back: ${(error as Error).message}`,
-      )
       if (!handedOver) {
         const live = this.host.live.get(sessionId)
         const record = live?.record ?? this.host.records.get(sessionId)
@@ -1828,7 +1916,11 @@ export class AtLimitController {
         ? 'notice.atLimit.tookOverDisabledBody'
         : reason === 'revoked'
           ? 'notice.atLimit.tookOverRevokedBody'
-          : 'notice.atLimit.tookOverBody'
+          : reason === 'unresponsive'
+            ? 'notice.atLimit.tookOverUnresponsiveBody'
+            : reason === 'failed'
+              ? 'notice.atLimit.tookOverFailedBody'
+              : 'notice.atLimit.tookOverBody'
     this.host.deps.events.planLimitNotice?.({
       sessionId: live.id,
       agentId: toAgentId,

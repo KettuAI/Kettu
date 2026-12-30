@@ -98,6 +98,42 @@
   color: var(--ink);
 }
 
+:is(.kettu-settings, .kettu-sd) .k-at-limit__opts {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--spacing-scale));
+  padding: 2px 16px 14px;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(12px * var(--spacing-scale));
+  min-width: 0;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__opt-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__opt-name {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__opt-desc {
+  font-size: calc(12px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--muted);
+  line-height: 1.35;
+}
+
 .k-at-limit__mark {
   flex: none;
 }

@@ -171,8 +171,8 @@ import {
   usedAtEnd,
 } from '@shared/rewind'
 import { firstLine } from '@shared/outline'
-import { isQuotaLimitLastTurn, type AtLimitTakeoverDetails } from '@shared/at-limit'
-import type { PreSendAccountSwitchReason } from '@shared/limit-account-fallback'
+import type { AtLimitTakeoverDetails } from '@shared/at-limit'
+import { resolveAutoSwitchReason } from './sessions/at-limit-helpers'
 import {
   classifyTurnError,
   inferredAntigravityQuotaLimit,
@@ -34184,19 +34184,23 @@ export class SessionManager {
             : {}),
         }
       : rawLastTurn
-    const canAutoSwitchBase =
-      !turn.cancelRequested &&
-      !conversionFailure &&
-      !contextOverflow &&
-      !isOutOfCredit(mapped) &&
-      !(error instanceof BotReportStallError)
-    const autoSwitchReason: PreSendAccountSwitchReason | null = !canAutoSwitchBase
-      ? null
-      : isQuotaLimitLastTurn(nextLastTurn)
-        ? 'limit'
-        : !live.record.provider && errorClass.kind === 'account_disabled_or_revoked'
-          ? (errorClass.accountIssue ?? (authRequired ? 'revoked' : 'disabled'))
-          : null
+    const autoSwitchReason = resolveAutoSwitchReason({
+      phase: 'turn',
+      cancelRequested: turn.cancelRequested,
+      conversionFailure: Boolean(conversionFailure),
+      contextOverflow,
+      outOfCredit: isOutOfCredit(mapped),
+      botReportStall: error instanceof BotReportStallError,
+      hasProvider: Boolean(live.record.provider),
+      authRequired,
+      closed,
+      errorClass,
+      lastTurn: nextLastTurn,
+      classifiedFailure,
+      errorMessage: failureText,
+      rawError,
+      onFailure: this.atLimit.switchesOnFailure(live.record, live.thread.session.config),
+    })
     const autoTakeover =
       autoSwitchReason !== null
         ? this.atLimit.selectTakeover(
@@ -34715,14 +34719,20 @@ export class SessionManager {
     })
     live.record.lastTurn = nextConnectLastTurn
     if (!allowLimit) this.nonLimitFailedTurns.add(live.id)
-    const connectSwitchReason: PreSendAccountSwitchReason | null = turn.cancelRequested
-      ? null
-      : isQuotaLimitLastTurn(live.record.lastTurn)
-        ? 'limit'
-        : !live.record.provider && connectErrorClass.kind === 'account_disabled_or_revoked'
-          ? (connectErrorClass.accountIssue ??
-            (failure.code === 'auth_required' ? 'revoked' : 'disabled'))
-          : null
+    const connectSwitchReason = resolveAutoSwitchReason({
+      phase: 'connect',
+      cancelRequested: turn.cancelRequested,
+      outOfCredit: isOutOfCredit(mappedConnect),
+      hasProvider: Boolean(live.record.provider),
+      authRequired: failure.code === 'auth_required' || mappedConnect.code === 'auth_required',
+      closed: mappedConnect.code === 'agent_unavailable',
+      errorClass: connectErrorClass,
+      lastTurn: live.record.lastTurn,
+      classifiedFailure: connectFailure,
+      errorMessage: mappedConnect.message,
+      rawError: rawConnectError,
+      onFailure: this.atLimit.switchesOnFailure(live.record, live.thread.session.config),
+    })
     const connectTakeover =
       connectSwitchReason !== null
         ? this.atLimit.selectTakeover(

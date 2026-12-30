@@ -33,13 +33,25 @@ export const atLimitEntries = {
         : file.general.continueAfterLimit
           ? 'wait'
           : 'stop'),
-    patch: (value, file, item): SettingsPatch => ({
-      atLimit: {
-        [item as AgentId]: {
-          mode: value as AtLimitMode,
-          to: file.atLimit?.[item as AgentId]?.to ?? [],
+    patch: (value, file, item): SettingsPatch => {
+      const existing = file.atLimit?.[item as AgentId]
+      const to = existing?.to ?? []
+      const autoNext =
+        existing?.autoNext !== undefined
+          ? existing.autoNext
+          : value === 'swap' && to.length === 0
+            ? true
+            : undefined
+      return {
+        atLimit: {
+          [item as AgentId]: {
+            mode: value as AtLimitMode,
+            to,
+            ...(autoNext ? { autoNext: true } : {}),
+            ...(existing?.onFailure ? { onFailure: true } : {}),
+          },
         },
-      },
-    }),
+      }
+    },
   },
 } satisfies Record<string, CatalogEntry>

@@ -1854,11 +1854,14 @@ export class AgentManager {
                     reject(
                       geminiUnverifiedOAuth
                         ? geminiOAuthAuthError('missing')
-                        : new Error(
-                            t('agent.initializeTimeout', {
-                              agent: slot.name,
-                              seconds: String(timeoutMs / 1000),
-                            }),
+                        : Object.assign(
+                            new Error(
+                              t('agent.initializeTimeout', {
+                                agent: slot.name,
+                                seconds: String(timeoutMs / 1000),
+                              }),
+                            ),
+                            { code: 'ETIMEDOUT' },
                           ),
                     )
                   }, timeoutMs)
@@ -2091,8 +2094,11 @@ export class AgentManager {
       const probe = connection.probeLiveness?.().catch(() => true)
       const alive = probe ? await Promise.race([lost, probe]) : slot.heard !== heard
       if (!alive) {
-        throw new Error(
-          t('agent.accountReadTimeout', { agent: slot.name, seconds: String(ms / 1000) }),
+        throw Object.assign(
+          new Error(
+            t('agent.accountReadTimeout', { agent: slot.name, seconds: String(ms / 1000) }),
+          ),
+          { code: 'ETIMEDOUT' },
         )
       }
       if (probe) break

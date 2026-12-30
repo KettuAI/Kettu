@@ -503,6 +503,8 @@
       "tookOverBody": "{{session}} · {{from}}额度用完",
       "tookOverDisabledBody": "{{session}} · {{from}}已停用",
       "tookOverRevokedBody": "{{session}} · {{from}}没登录",
+      "tookOverUnresponsiveBody": "{{session}} · {{from}}无响应",
+      "tookOverFailedBody": "{{session}} · {{from}}请求失败",
       "waitTitle": "{{time}} 自动继续",
       "waitOwnBody": "{{session}} · {{from}}额度用完",
       "waitOtherBody": "{{session}} · {{who}}最先刷新",

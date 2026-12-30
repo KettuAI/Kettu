@@ -6,11 +6,13 @@ import {
   chooseAtLimitTakeover,
   chooseAtLimitWait,
   defaultAtLimitSteps,
+  hasAtLimitSwapTargets,
   isQuotaLimitLastTurn,
   resolveAtLimitRule,
   type AtLimitCandidate,
   type SessionHome,
 } from './at-limit'
+import { evaluatePreSendAccountSwitch } from './limit-account-fallback'
 import type { AgentId, ConfigOption } from './thread'
 
 const NOW = Date.UTC(2026, 11, 27, 10, 0, 0)
@@ -184,6 +186,52 @@ describe('resolveAtLimitRule', () => {
         agentOrder: order,
       }),
     ).toEqual({ mode: 'wait', to: [], waitWhenAllExhausted: true, legacy: true })
+  })
+
+  it('resolves autoNext into agentOrder autoSteps after explicit steps and preserves onFailure only in swap mode', () => {
+    const withAuto = resolveAtLimitRule({
+      agentId: 'codex',
+      atLimit: {
+        codex: {
+          mode: 'swap',
+          to: [{ agent: 'antigravity', model: 'gemini-4-neon' }],
+          autoNext: true,
+          onFailure: true,
+        },
+      },
+      agentOrder: order,
+    })
+    expect(withAuto).toEqual({
+      mode: 'swap',
+      to: [{ agent: 'antigravity', model: 'gemini-4-neon' }],
+      autoNext: true,
+      autoSteps: [{ agent: 'claude-code' }, { agent: 'claude-code~alt' }],
+      onFailure: true,
+      waitWhenAllExhausted: true,
+      legacy: false,
+    })
+    expect(hasAtLimitSwapTargets(withAuto)).toBe(true)
+
+    const emptyExplicitWithAuto = resolveAtLimitRule({
+      agentId: 'codex',
+      atLimit: { codex: { mode: 'swap', to: [], autoNext: true } },
+      agentOrder: order,
+    })
+    expect(emptyExplicitWithAuto.autoSteps).toEqual([
+      { agent: 'claude-code' },
+      { agent: 'claude-code~alt' },
+      { agent: 'antigravity' },
+    ])
+    expect(hasAtLimitSwapTargets(emptyExplicitWithAuto)).toBe(true)
+
+    const waitMode = resolveAtLimitRule({
+      agentId: 'codex',
+      atLimit: { codex: { mode: 'wait', to: [], autoNext: true, onFailure: true } },
+      agentOrder: order,
+    })
+    expect(waitMode.autoNext).toBeUndefined()
+    expect(waitMode.onFailure).toBeUndefined()
+    expect(hasAtLimitSwapTargets(waitMode)).toBe(false)
   })
 })
 
@@ -614,6 +662,118 @@ describe('chooseAtLimitTakeover', () => {
       options: expect.objectContaining({ mode: 'plan' }),
     })
   })
+
+  it('auto-picks the next available agent in agentOrder when autoNext is enabled, including unopened cross-harness agents (#14297)', () => {
+    const autoRule = resolveAtLimitRule({
+      agentId: 'codex',
+      atLimit: {
+        codex: {
+          mode: 'swap',
+          to: [{ agent: 'claude-code', model: 'claude-opus-4-6' }],
+          autoNext: true,
+        },
+      },
+      agentOrder: ['codex', 'claude-code', 'codex~alt', 'antigravity'],
+    })
+
+    // Explicit step (claude-code) is exhausted, codex~alt is disabled -> falls through to unopened antigravity.
+    const result = chooseAtLimitTakeover({
+      home: codexHome,
+      currentAgentId: 'codex',
+      rule: autoRule,
+      candidates: [
+        candidate({
+          id: 'claude-code',
+          name: 'Claude Code',
+          config: [modelOpt('claude-opus-4-6', CLAUDE_MODELS)],
+          limits: [limit({ resetsAt: NOW + HOUR })],
+        }),
+        candidate({
+          id: 'codex~alt',
+          name: 'Codex Alt',
+          disabled: true,
+        }),
+        candidate({
+          id: 'antigravity',
+          name: 'Google Antigravity',
+          // Never opened: no cached config/models yet.
+          config: undefined,
+          limits: [],
+        }),
+      ],
+      now: NOW,
+    })
+
+    expect(result.target).toMatchObject({
+      agentId: 'antigravity',
+      modelValue: null,
+      maxRank: 2,
+    })
+    expect(result.skipped).toEqual([
+      {
+        agentId: 'claude-code',
+        agentName: 'Claude Code',
+        reason: 'exhausted',
+        resetsAt: NOW + HOUR,
+      },
+      { agentId: 'codex~alt', agentName: 'Codex Alt', reason: 'disabled' },
+    ])
+
+    // Explicit cross-harness step without a model (#14297) also uses the target's default official model.
+    const crossNoModelRule = resolveAtLimitRule({
+      agentId: 'claude-code',
+      atLimit: { 'claude-code': { mode: 'swap', to: [{ agent: 'codex' }] } },
+      agentOrder: ['claude-code', 'codex'],
+    })
+    const crossResult = chooseAtLimitTakeover({
+      home: { agentId: 'claude-code', model: 'claude-opus-4-6' },
+      currentAgentId: 'claude-code',
+      rule: crossNoModelRule,
+      candidates: [
+        candidate({
+          id: 'codex',
+          name: 'Codex',
+          config: [
+            modelOpt('gpt-5.4', [
+              { value: 'kettu-provider:custom:model', name: 'Custom' },
+              ...CODEX_MODELS,
+            ]),
+          ],
+          limits: [],
+        }),
+      ],
+      now: NOW,
+    })
+    expect(crossResult.target).toMatchObject({
+      agentId: 'codex',
+      modelValue: 'gpt-5.4',
+    })
+
+    // Same-harness autoNext step falls back to target default model when exact home model is absent.
+    const sameHarnessAutoRule = resolveAtLimitRule({
+      agentId: 'codex',
+      atLimit: { codex: { mode: 'swap', to: [], autoNext: true } },
+      agentOrder: ['codex', 'codex~alt'],
+    })
+    const sameHarnessAuto = chooseAtLimitTakeover({
+      home: codexHome,
+      currentAgentId: 'codex',
+      rule: sameHarnessAutoRule,
+      candidates: [
+        candidate({
+          id: 'codex~alt',
+          name: 'Codex Alt',
+          config: [modelOpt('gpt-5.3-codex', [{ value: 'gpt-5.3-codex', name: 'GPT-5.3 Codex' }])],
+          limits: [],
+        }),
+      ],
+      now: NOW,
+    })
+    expect(sameHarnessAuto.target).toMatchObject({
+      agentId: 'codex~alt',
+      modelValue: 'gpt-5.3-codex',
+    })
+  })
 })
 
 describe('chooseAtLimitWait', () => {
@@ -777,5 +937,22 @@ describe('isQuotaLimitLastTurn', () => {
     expect(isQuotaLimitLastTurn({ reason: 'failed', failureReason: 'out_of_credit' })).toBe(false)
     expect(isQuotaLimitLastTurn({ reason: 'failed', failureReason: 'auth_required' })).toBe(false)
     expect(isQuotaLimitLastTurn({ reason: 'end_turn' })).toBe(false)
+  })
+})
+
+describe('evaluatePreSendAccountSwitch with switchOnFailure', () => {
+  it('flags failed or uninstalled agents only when switchOnFailure is enabled', () => {
+    const failedStatus = { state: 'failed' as const, limits: [] }
+    expect(
+      evaluatePreSendAccountSwitch({ registered: true, status: failedStatus, now: NOW }),
+    ).toBeNull()
+    expect(
+      evaluatePreSendAccountSwitch({
+        registered: true,
+        status: failedStatus,
+        switchOnFailure: true,
+        now: NOW,
+      }),
+    ).toEqual({ reason: 'unresponsive', limit: null })
   })
 })

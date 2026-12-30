@@ -208,6 +208,8 @@ async function createHarness(opts: {
   limits?: Partial<Record<AgentId, PlanLimit[]>>
   storedThreads?: Map<string, StoredThread>
   failNextPrompt?: Partial<Record<AgentId, Error[]>>
+  failNextReady?: Partial<Record<AgentId, Error[]>>
+  states?: Partial<Record<AgentId, AgentStatus['state']>>
 }) {
   const dir = opts.dir ?? (await makeTempDir('kettu-at-limit-'))
   const repoDir = path.join(dir, 'repo')
@@ -224,6 +226,15 @@ async function createHarness(opts: {
       id as AgentId,
       [...(errs ?? [])],
     ]),
+  )
+  const readyFailQueues = new Map<AgentId, Error[]>(
+    Object.entries(opts.failNextReady ?? {}).map(([id, errs]) => [
+      id as AgentId,
+      [...(errs ?? [])],
+    ]),
+  )
+  const stateByAgent = new Map<AgentId, AgentStatus['state']>(
+    Object.entries(opts.states ?? {}) as [AgentId, AgentStatus['state']][],
   )
   const prompts: PromptRecord[] = []
   const planLimitNotices: PlanLimitNoticeRecord[] = []
@@ -368,7 +379,7 @@ async function createHarness(opts: {
       id,
       harnessId: id.includes('~') ? id.slice(0, id.indexOf('~')) : id,
       name: names[id] ?? id,
-      state: 'ready',
+      state: stateByAgent.get(id) ?? 'ready',
       cli: null,
       adapter: 'installed',
       registered: true,
@@ -416,7 +427,13 @@ async function createHarness(opts: {
       authRequired: () => {},
       signedIn: () => {},
       sessionsChanged: () => {},
-      ensureReady: async (id: AgentId) => runtimes.get(id)!,
+      ensureReady: async (id: AgentId) => {
+        const err = readyFailQueues.get(id)?.shift()
+        if (err) throw err
+        const rt = runtimes.get(id)!
+        ;(rt.connection as { isClosed: boolean }).isClosed = false
+        return rt
+      },
       runtime: (id: AgentId) => runtimes.get(id) ?? null,
       status: (id: AgentId) => statusFor(id),
       statuses: () => registeredAgents.map(statusFor),
@@ -504,10 +521,20 @@ async function createHarness(opts: {
     errorAttentions,
     storedThreads,
     setLimits: (id: AgentId, limits: PlanLimit[]) => limitsByAgent.set(id, limits),
+    setState: (id: AgentId, state: AgentStatus['state']) => stateByAgent.set(id, state),
+    disconnect: (id: AgentId) => {
+      const rt = runtimes.get(id)
+      if (rt) (rt.connection as { isClosed: boolean }).isClosed = true
+    },
     failNext: (id: AgentId, ...errors: Error[]) => {
       const q = failQueues.get(id) ?? []
       q.push(...errors)
       failQueues.set(id, q)
+    },
+    failNextReady: (id: AgentId, ...errors: Error[]) => {
+      const q = readyFailQueues.get(id) ?? []
+      q.push(...errors)
+      readyFailQueues.set(id, q)
     },
     updateSettings: (patch: Partial<HostSettings>) => {
       settings = { ...settings, ...patch }
@@ -1165,5 +1192,136 @@ describe('per-agent atLimit host behavior', () => {
     await vi.advanceTimersByTimeAsync(100)
     expect(sFromOpenCode.agentId).toBe(CLAUDE_ID)
     expect(hFromOpenCode.prompts.find((p) => p.agentId === CLAUDE_ID)?.options.mode).toBe('default')
+  })
+
+  it('auto-switches to the next available agent in agentOrder on limit or unresponsive/timeout failure', async () => {
+    vi.useFakeTimers()
+    const h = await createHarness({
+      settings: {
+        agentOrder: [CODEX_ID, CLAUDE_ID, AGY_ID],
+        atLimit: {
+          [CODEX_ID]: {
+            mode: 'swap',
+            to: [],
+            autoNext: true,
+            onFailure: true,
+          },
+        },
+      },
+    })
+
+    // 1. Codex becomes unresponsive (connection closed / timeout) -> hands over to Claude Code automatically.
+    const s = await h.sessions.create({ agentId: CODEX_ID, projectPath: h.repoDir })
+    h.failNext(
+      CODEX_ID,
+      Object.assign(new Error('Codex did not respond to initialize within 30s'), {
+        code: 'ETIMEDOUT',
+      }),
+    )
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'Recover from hang' }])
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(h.sessions.summary(s.id).agentId).toBe(CLAUDE_ID)
+    expect(h.sessions.summary(s.id).home?.agentId).toBe(CODEX_ID)
+    const entries = await h.entriesOf(s.id)
+    const takeovers = entries.filter((e): e is TakeoverEntry => e.kind === 'takeover')
+    expect(takeovers).toHaveLength(1)
+    expect(takeovers[0]!.atLimit).toMatchObject({
+      reason: 'unresponsive',
+      fromAgentId: CODEX_ID,
+      crossHarness: true,
+    })
+    expect(h.prompts.some((p) => p.agentId === CLAUDE_ID && p.text === 'Recover from hang')).toBe(
+      true,
+    )
+
+    // 2. Claude Code then hits a transient transport error -> follows home rule to next available (Antigravity).
+    h.setState(CODEX_ID, 'failed')
+    h.failNext(
+      CLAUDE_ID,
+      new AgentRequestError('agent_error', 'workspace routing discovery failed'),
+    )
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'Continue on next agent' }])
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(h.sessions.summary(s.id).agentId).toBe(AGY_ID)
+    expect(h.sessions.summary(s.id).home?.agentId).toBe(CODEX_ID)
+    const secondTakeover = (await h.entriesOf(s.id))
+      .filter((e): e is TakeoverEntry => e.kind === 'takeover')
+      .at(-1)!
+    expect(secondTakeover.atLimit).toMatchObject({
+      reason: 'failed',
+      fromAgentId: CLAUDE_ID,
+    })
+  })
+
+  it('cascades past a failing handover target on connect timeout and respects onFailure=false', async () => {
+    vi.useFakeTimers()
+    const h = await createHarness({
+      settings: {
+        agentOrder: [CODEX_ID, CLAUDE_ID, AGY_ID],
+        atLimit: {
+          [CODEX_ID]: { mode: 'swap', to: [], autoNext: true, onFailure: true },
+          [CLAUDE_ID]: { mode: 'swap', to: [], autoNext: true },
+        },
+      },
+    })
+
+    // Connect timeout on Codex (after idle release) + handover target Claude also fails ensureReady -> cascades to Antigravity.
+    const s = await h.sessions.create({ agentId: CODEX_ID, projectPath: h.repoDir })
+    h.disconnect(CODEX_ID)
+    h.failNextReady(
+      CODEX_ID,
+      Object.assign(new Error('Codex did not respond to initialize within 30s'), {
+        code: 'ETIMEDOUT',
+      }),
+    )
+    h.failNextReady(CLAUDE_ID, new Error('Claude Code failed to start'))
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'Start after timeout' }])
+    await vi.advanceTimersByTimeAsync(150)
+
+    expect(h.sessions.summary(s.id).agentId).toBe(AGY_ID)
+    expect(h.sessions.summary(s.id).home?.agentId).toBe(CODEX_ID)
+    const takeover = (await h.entriesOf(s.id)).find(
+      (e): e is TakeoverEntry => e.kind === 'takeover',
+    )
+    expect(takeover?.atLimit).toMatchObject({
+      reason: 'failed',
+      fromAgentId: CLAUDE_ID,
+    })
+    expect(h.prompts.some((p) => p.agentId === AGY_ID && p.text === 'Start after timeout')).toBe(
+      true,
+    )
+
+    // Pre-send switch skips a failed home agent when onFailure is enabled.
+    h.setState(CODEX_ID, 'failed')
+    const sPre = await h.sessions.create({
+      agentId: CODEX_ID,
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'Pre-send rescue' }],
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(sPre.agentId).toBe(CLAUDE_ID)
+
+    // Even with onFailure enabled, billing/out-of-credit failures never auto-switch.
+    h.setState(CODEX_ID, 'ready')
+    const sCredit = await h.sessions.create({ agentId: CODEX_ID, projectPath: h.repoDir })
+    h.failNext(
+      CODEX_ID,
+      new AgentRequestError('agent_error', 'Insufficient credits: your credit balance is too low'),
+    )
+    await h.sessions.prompt(sCredit.id, [{ type: 'text', text: 'Check credits' }])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(h.sessions.summary(sCredit.id).agentId).toBe(CODEX_ID)
+
+    // Without onFailure, timeout/crash stays on Claude Code instead of switching.
+    const sNoFail = await h.sessions.create({ agentId: CLAUDE_ID, projectPath: h.repoDir })
+    h.failNext(
+      CLAUDE_ID,
+      Object.assign(new Error('Claude did not respond within 30s'), { code: 'ETIMEDOUT' }),
+    )
+    await h.sessions.prompt(sNoFail.id, [{ type: 'text', text: 'Should stay on Claude' }])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(h.sessions.summary(sNoFail.id).agentId).toBe(CLAUDE_ID)
   })
 })
