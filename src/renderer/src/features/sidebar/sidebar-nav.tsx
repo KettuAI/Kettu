@@ -96,8 +96,16 @@ export function useSidebarNavModel(): SidebarNavModel {
     return pages.find((page) => page.shows(s.main))?.key ?? null
   })
   const openMarketplaceSmart = () => {
-    if (marketplaceSummary.attentionCount > 0 || marketplaceSummary.updateCount > 0) {
+    const { main, settings, marketplaceVisited } = useViewStore.getState()
+    if (
+      !marketplaceVisited &&
+      main.kind !== 'marketplace' &&
+      (marketplaceSummary.attentionCount > 0 || marketplaceSummary.updateCount > 0)
+    ) {
       openLocalMarketplaceInbox()
+      return
+    }
+    if (main.kind === 'marketplace' && !settings.open) {
       return
     }
     openMarketplace()
@@ -233,7 +241,9 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     artifacts: {},
     routines: { end: routines.end, ariaLabel: routines.name, detail: routines.name },
     marketplace: {
-      end: marketplaceSignal ? <MarketplaceSignalMark signal={marketplaceSignal} /> : undefined,
+      end: marketplaceSignal ? (
+        <MarketplaceSignalMark signal={marketplaceSignal} onClick={openLocalMarketplaceInbox} />
+      ) : undefined,
     },
     usage: { end: usageEnd },
     remoteDesktop: {

@@ -326,6 +326,11 @@
     "loadError": "Could not load this page.",
     "retry": "Retry"
   },
+  "infinite": {
+    "loadingMore": "Loading more…",
+    "loadError": "Could not load more items.",
+    "allShown": "Showing all {{total}} items"
+  },
   "notes": {
     "agentPlugins": "Couldn’t read {{agent}}’s plugins: {{error}}",
     "skills": "Couldn’t read the skills catalog, so it may be out of date: {{error}}",
@@ -4327,9 +4332,10 @@
       "addHint": "Bring something in from outside. Kettu works out what it is."
     },
     "kinds": {
-      "mcp": "MCP servers",
+      "mcp": "MCP",
       "skills": "Skills",
       "workflow": "Workflows",
+      "templates": "Templates",
       "plugins": "Plugins",
       "themes": "Appearance",
       "builtin": "Built in",
@@ -4339,8 +4345,9 @@
       "mcp": "Connect the services you use, so agents can read and write there.",
       "skills": "Teach agents a way of working. They use it when a task calls for it.",
       "workflow": "Split a job into steps that run in order and stop where you decide.",
+      "templates": "Ready-made Bots and agent roles you can start from right away.",
       "plugins": "Give Kettu something new, like answering you in Telegram.",
-      "themes": "Change the theme, or give your Bots new faces.",
+      "themes": "Change the theme, give Bots new faces, or add reply cards.",
       "cards": "What agents can draw in a reply when it fits."
     },
     "one": {
@@ -5193,7 +5200,10 @@
       "panels": "Panels",
       "desktop": "Desktop",
       "theme": "Themes",
-      "avatarPack": "Bot avatars"
+      "avatarPack": "Bot avatars",
+      "card": "Cards",
+      "botTemplate": "Bot templates",
+      "role": "Roles"
     },
     "empty": {
       "kind": "Nothing here yet",

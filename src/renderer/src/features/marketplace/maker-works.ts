@@ -55,7 +55,7 @@ const KIND_OF: Record<CommunityItem['kind'], SortableMarketCategory> = {
   'agent-plugin': 'plugins',
   theme: 'themes',
   'avatar-pack': 'themes',
-  card: 'cards',
+  card: 'themes',
 }
 
 /** The kind's page something is on. */

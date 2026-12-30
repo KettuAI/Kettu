@@ -17,7 +17,6 @@ import {
 } from '@renderer/stores/view'
 import { BuiltInPage, BuiltInShelf } from './builtin'
 import { AwayShelf } from './installed-away'
-import { CardsBeside } from './installed-cards'
 import { FoundShelf } from './installed-found'
 import { useFoundElsewhere } from './installed-parts'
 import { LooksList } from './installed-looks'
@@ -148,7 +147,6 @@ export function InstalledView({
               work={work}
               reading={kind === 'plugins' ? reading : kind === 'workflow' && !flowsRead}
             />
-            {kind === 'cards' && <CardsBeside things={things} />}
             {(kind === 'mcp' || kind === 'skills') && (
               <FoundShelf found={found} only={kind} onImportAll={() => onImport(hostId)} />
             )}
