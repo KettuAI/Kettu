@@ -58,10 +58,14 @@ export class OwnRelayCapabilities {
     })
   }
 
-  /** Synchronously returns fresh features for `(url, pin)`, or null if missing or expired. */
+  /** Synchronously returns cached features for `(url, pin)`, or null if uncached. */
   peek(url: string, pin: string | null): string[] | null {
     const key = this.cacheKey(url, pin)
-    const hit = this.cached.get(key)
+    return this.cached.get(key)?.features ?? null
+  }
+
+  peekFresh(url: string, pin: string | null): string[] | null {
+    const hit = this.cached.get(this.cacheKey(url, pin))
     return hit && this.now() - hit.checkedAt < CAPABILITY_TTL_MS ? hit.features : null
   }
 
@@ -79,7 +83,7 @@ export class OwnRelayCapabilities {
 
   /** Ensures features for `(url, pin)` are fetched (reusing a 10-minute cache per relay). */
   async ensure(url: string, pin: string | null): Promise<string[] | null> {
-    const hit = this.peek(url, pin)
+    const hit = this.peekFresh(url, pin)
     if (hit) return hit
     const origin = url.replace(/\/+$/, '')
     const key = this.cacheKey(origin, pin)
@@ -87,11 +91,12 @@ export class OwnRelayCapabilities {
     if (existing) {
       return existing
     }
-    let promise: Promise<string[] | null> | null = null
-    promise = (async (): Promise<string[] | null> => {
+    const { promise, resolve } = Promise.withResolvers<string[] | null>()
+    this.inflight.set(key, promise)
+    const probe = (async (): Promise<string[] | null> => {
       try {
         const raw = await this.fetchInfo(`${origin}${relayInfoPath()}`, pin ?? undefined)
-        if (this.inflight.get(key) !== promise) return this.peek(url, pin)
+        if (this.inflight.get(key) !== promise) return this.peekFresh(url, pin)
         const info = parseRelayInfo(raw)
         if (!info) {
           // Do not poison the positive TTL cache on transient non-200/invalid responses so
@@ -102,14 +107,14 @@ export class OwnRelayCapabilities {
         this.cached.set(key, { key, features, checkedAt: this.now() })
         return features
       } catch {
-        if (this.inflight.get(key) !== promise) return this.peek(url, pin)
+        if (this.inflight.get(key) !== promise) return this.peekFresh(url, pin)
         // Keep last known features if any; otherwise leave null so callers can retry later.
         return this.cached.get(key)?.features ?? null
       } finally {
         if (this.inflight.get(key) === promise) this.inflight.delete(key)
       }
     })()
-    this.inflight.set(key, promise)
+    resolve(probe)
     return promise
   }
 
