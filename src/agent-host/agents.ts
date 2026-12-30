@@ -77,7 +77,6 @@ import { AntigravityLoginManager } from './antigravity-login'
 import {
   AGY_FILE_TOKEN_ENV,
   AGY_ISOLATION_MIN_VERSION,
-  AgyLocalSignInRemovalError,
   antigravityUsageProbeHome,
   isAgyTransientNetworkError,
   probeAntigravityFolder,
@@ -384,7 +383,13 @@ import {
   REMOVAL_WAIT_MS,
   SIGN_IN_CHECK_MS,
 } from './agent-manager/timings'
-import { agentError, agentGone, handsOverPage } from './agent-manager/errors'
+import {
+  agentError,
+  agentGone,
+  agyLocalLogoutError,
+  agyRemoteLogoutError,
+  handsOverPage,
+} from './agent-manager/errors'
 import { UsageLimits } from './agent-manager/limits'
 import { mergeObserved } from './agent-manager/observed-limits'
 import { agentStatusBroadcastKey } from './agent-manager/status-dedup'
@@ -8247,7 +8252,7 @@ export class AgentManager {
           changed = true
         }
         if (changed) this.emit(slot)
-        throw this.agyLocalLogoutError(slot, error, { remoteLogoutSucceeded, remoteLogoutError })
+        throw agyLocalLogoutError(slot.name, error, { remoteLogoutSucceeded, remoteLogoutError })
       }
       slot.proxyAuthGuardSeq++
       slot.proxySuppressedAuth = false
@@ -8271,7 +8276,7 @@ export class AgentManager {
       await this.hooks.accountChanged(agentId)
       await this.stopIdleAgyAfterRelease(slot)
       if (remoteLogoutError !== null) {
-        throw this.agyRemoteLogoutError(slot, remoteLogoutError)
+        throw agyRemoteLogoutError(slot.name, remoteLogoutError)
       }
       return
     }
@@ -8332,62 +8337,6 @@ export class AgentManager {
     ) {
       await this.stopProcess(slot)
     }
-  }
-
-  private agyLocalLogoutError(
-    slot: Slot,
-    error: unknown,
-    remote: { remoteLogoutSucceeded: boolean; remoteLogoutError: unknown },
-  ): HostError {
-    const failedPaths =
-      error instanceof AgyLocalSignInRemovalError
-        ? error.failures.map((failure) => failure.path)
-        : []
-    const detail =
-      error instanceof AgyLocalSignInRemovalError
-        ? error.failures
-            .map((failure) =>
-              failure.code
-                ? `${failure.path} (${failure.code})`
-                : `${failure.path} (${failure.message})`,
-            )
-            .join(', ')
-        : error instanceof Error
-          ? error.message
-          : String(error)
-    const data = {
-      ...(failedPaths.length > 0 ? { failedPaths } : {}),
-      remoteLogoutSucceeded: remote.remoteLogoutSucceeded,
-    }
-    if (remote.remoteLogoutSucceeded) {
-      return new HostError(
-        'agent_error',
-        t('agent.agyLocalLogoutFailedAfterRemote', { agent: slot.name, detail }),
-        data,
-      )
-    }
-    if (remote.remoteLogoutError !== null) {
-      const remoteError = agentError(remote.remoteLogoutError).message
-      return new HostError(
-        'agent_error',
-        t('agent.agyLocalLogoutFailedWithRemote', { agent: slot.name, remoteError, detail }),
-        data,
-      )
-    }
-    return new HostError(
-      'agent_error',
-      t('agent.agyLocalLogoutFailed', { agent: slot.name, detail }),
-      data,
-    )
-  }
-
-  private agyRemoteLogoutError(slot: Slot, error: unknown): HostError {
-    const remoteError = agentError(error).message
-    return new HostError(
-      'agent_error',
-      t('agent.agyRemoteLogoutFailedAfterLocal', { agent: slot.name, remoteError }),
-      { localRemoved: true, remoteLogoutSucceeded: false },
-    )
   }
 
   /** Whether Kettu supports explicit local credential cleanup for this slot right now. */
