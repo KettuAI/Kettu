@@ -60,7 +60,7 @@ export function resolveTaskComposerStepId(
   return steps.find((step) => step.id === selectedStepId)?.id ?? steps[0]!.id
 }
 
-export type TaskStepSendMode = 'queue' | 'retrigger'
+export type TaskStepSendMode = 'queue' | 'retrigger' | 'blocked'
 
 export interface ResolveTaskStepSendModeInput {
   readonly taskStatus: TaskSummary['status']
@@ -70,11 +70,14 @@ export interface ResolveTaskStepSendModeInput {
 
 /**
  * Determines whether submitting the selected step's composer queues a text-only message into a
- * live local step session (`'queue'`) or retriggers the step with text and/or attachments
- * (`'retrigger'`).
+ * live local step session (`'queue'`), retriggers the step with text and/or attachments
+ * (`'retrigger'`), or is blocked (`'blocked'`) because the workflow has been stopped.
  */
 export function resolveTaskStepSendMode(input: ResolveTaskStepSendModeInput): TaskStepSendMode {
   const { taskStatus, viewStatus, round } = input
+  if (taskStatus === 'cancelled' || viewStatus === 'cancelled') {
+    return 'blocked'
+  }
   if (
     taskStatus === 'running' &&
     (viewStatus === undefined || viewStatus === 'running') &&
@@ -91,6 +94,7 @@ export function resolveTaskStepSendMode(input: ResolveTaskStepSendModeInput): Ta
 
 /**
  * Checks whether a step draft has valid submittable content for the current send mode.
+ * In `'blocked'` mode (stopped workflows), composer submission is always disallowed.
  * In `'queue'` (text-only) mode, attachments alone never enable submission so `sessions.queue`
  * can never receive an empty text payload.
  */
@@ -98,6 +102,7 @@ export function canSubmitTaskStepDraft<TAttachment extends TaskStepDraftAttachme
   mode: TaskStepSendMode,
   draft: Pick<TaskStepDraft<TAttachment>, 'text' | 'attachments'>,
 ): boolean {
+  if (mode === 'blocked') return false
   const hasText = draft.text.trim().length > 0
   if (mode === 'queue') return hasText
   return hasText || draft.attachments.length > 0

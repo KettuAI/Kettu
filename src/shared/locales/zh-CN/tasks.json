@@ -30,7 +30,8 @@
     "blocked": "开不了工",
     "needsYou": "等你处理",
     "failed": "卡住了",
-    "waiting": "等待中"
+    "waiting": "等待中",
+    "stopped": "已停止"
   },
   "ended": {
     "running": "进行中",
@@ -46,6 +47,7 @@
     "cancelBodyBranch": "正在做的步骤会停下，后面的步骤不再做。改好的文件和每一步的会话都留着。",
     "cancelConfirm": "停止工作流",
     "keepRunning": "继续做",
+    "restartStep": "重新开始这一步",
     "deleteBody": "需求和各步骤的会话会删掉，找不回来；归档可以留着它们。",
     "deleteBodyBranch": "需求和各步骤的会话会删掉，找不回来；分支 {{branch}} 和工作树会留着。",
     "renameTitle": "重命名需求",

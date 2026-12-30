@@ -901,6 +901,7 @@ function StateChip({ facts }: { facts: StepFacts }) {
     round?.startedAt != null ? runningFor((round.endedAt ?? now) - round.startedAt) : null
   if (facts.state === 'waiting') return <Badge variant="neutral">{t('state.waiting')}</Badge>
   if (!facts.word) return <Badge variant="neutral">{t('flow.notStarted')}</Badge>
+  if (facts.word === 'stopped') return <Badge variant="neutral">{t('state.stopped')}</Badge>
   const variant =
     facts.state === 'done'
       ? 'success'

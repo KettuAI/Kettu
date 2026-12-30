@@ -166,7 +166,7 @@ function defaultStepOf(view: TaskView): string {
  * - Right independent SHEET: TaskInspector with Step / Needs / Deliverables / Host & Pin.
  */
 export default function TaskPage({ taskId, flow }: { taskId: string; flow: boolean }) {
-  const { t } = useTranslation('tasks')
+  const { t, i18n } = useTranslation('tasks')
   const task = useTasksStore((s) => s.summaries[taskId])
   const away = isAway(useOtherHost(task ? hostOfPath(task.projectPath) : null)?.connection ?? null)
   const { view, error, retry } = useTaskView(taskId, !!task && !away)
@@ -184,9 +184,10 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [userTab, setUserTab] = useState<TaskInspectorTab | null>(null)
   const [focusNeed, setFocusNeed] = useState<{ key: string; nonce: number } | null>(null)
+  const [restartingStep, setRestartingStep] = useState(false)
 
   const hasNeeds = !!view && view.status === 'running' && view.needs.length > 0
-  const inspectorOpen = inspectorPref ?? (hasNeeds ? true : readInspectorOpen())
+  const inspectorOpen = inspectorPref ?? (narrow ? false : hasNeeds ? true : readInspectorOpen())
   const inspectorTab: TaskInspectorTab = userTab ?? 'step'
   const workbenchLayout = resolveTaskWorkbenchLayout({
     hasView: !!view,
@@ -302,6 +303,38 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     body = <ThreadSkeleton />
   }
 
+  const restartStep = async (stepId: string) => {
+    if (!task || !view || !stepId || away || restartingStep) return
+    const targetHostId =
+      taskHost(task.id) ??
+      useTasksStore.getState().hosts[task.id] ??
+      hostOfPath(task.projectPath) ??
+      null
+    const stepLabel = stepPrefixOf(view.workflow, stepId, i18n.language)
+    setRestartingStep(true)
+    try {
+      await sendOnce({
+        place: 'task-retrigger',
+        hostId: targetHostId,
+        scope: task.id,
+        sent: [stepId, '', []],
+        send: (requestId) =>
+          useTasksStore.getState().request(targetHostId, () =>
+            hostAt(targetHostId, 'tasks.retriggerStep', {
+              taskId: task.id,
+              stepId,
+              requestId,
+            }),
+          ),
+      })
+      toast(t('workbench.retriggerSuccess', { step: stepLabel }), undefined, { tone: 'success' })
+    } catch (reason) {
+      toast(sendErrorMessage(reason), undefined, { tone: 'warning' })
+    } finally {
+      setRestartingStep(false)
+    }
+  }
+
   const leftSheet = (
     <div className={cn(SHEET, 'ks-session flex h-full min-h-0 flex-1 flex-col')}>
       <TaskBar
@@ -310,6 +343,12 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         flow={flow}
         inspectorOpen={inspectorOpen}
         onToggleInspector={toggleInspector}
+        onRestartStep={
+          view && effectiveStepId && task.status === 'cancelled'
+            ? () => void restartStep(effectiveStepId)
+            : undefined
+        }
+        restartStepDisabled={away || restartingStep}
       />
       {/* Single pinned top guidance bar whenever any step needs attention (zero duplicate NeedCards) */}
       {view && hasNeeds && <PinnedNeedsBar view={view} onFocusNeed={handleFocusNeed} />}
@@ -340,13 +379,15 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2"
         >
           {task.status !== 'running' && <EndedLine task={task} view={view} />}
-          <StepActionComposer
-            key={task.id}
-            task={task}
-            view={view}
-            selectedStepId={effectiveStepId}
-            disabled={away}
-          />
+          {task.status !== 'cancelled' && view?.status !== 'cancelled' && (
+            <StepActionComposer
+              key={task.id}
+              task={task}
+              view={view}
+              selectedStepId={effectiveStepId}
+              disabled={away}
+            />
+          )}
         </div>
       </div>
     </div>
@@ -362,6 +403,8 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           tab={inspectorTab}
           onTabChange={setUserTab}
           focusNeed={focusNeed}
+          onRestartStep={view.status === 'cancelled' ? (id) => void restartStep(id) : undefined}
+          restartStepDisabled={away || restartingStep}
           onClose={() => {
             setInspectorPref(false)
             writeInspectorOpen(false)
@@ -494,12 +537,16 @@ function TaskBar({
   flow,
   inspectorOpen,
   onToggleInspector,
+  onRestartStep,
+  restartStepDisabled = false,
 }: {
   task: TaskSummary
   view: TaskView | undefined
   flow: boolean
   inspectorOpen: boolean
   onToggleInspector: () => void
+  onRestartStep?: () => void
+  restartStepDisabled?: boolean
 }) {
   const { t } = useTranslation('tasks')
   const titleRef = useRef<HTMLButtonElement>(null)
@@ -563,6 +610,8 @@ function TaskBar({
                 measure()
                 rename.menu.onRename()
               }}
+              onRestartStep={onRestartStep}
+              restartStepDisabled={restartStepDisabled}
               onCancel={() => setCancelling(true)}
               onDelete={() => setDeleting(true)}
             />

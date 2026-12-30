@@ -432,6 +432,28 @@ describe('task step send mode and empty-submit guards (#7079)', () => {
         round: { state: 'working', hostId: null, sessionId: 'sess-local-1' },
       }),
     ).toBe('retrigger')
+    // Stopped (cancelled) workflows must never retrigger from a composer.
+    expect(
+      resolveTaskStepSendMode({
+        taskStatus: 'cancelled',
+        viewStatus: 'cancelled',
+        round: { state: 'stopped', hostId: null, sessionId: 'sess-local-1' },
+      }),
+    ).toBe('blocked')
+    expect(
+      resolveTaskStepSendMode({
+        taskStatus: 'running',
+        viewStatus: 'cancelled',
+        round: { state: 'working', hostId: null, sessionId: 'sess-local-1' },
+      }),
+    ).toBe('blocked')
+    expect(
+      resolveTaskStepSendMode({
+        taskStatus: 'cancelled',
+        viewStatus: undefined,
+        round: undefined,
+      }),
+    ).toBe('blocked')
     expect(
       resolveTaskStepSendMode({
         taskStatus: 'running',
@@ -458,6 +480,11 @@ describe('task step send mode and empty-submit guards (#7079)', () => {
     expect(canSubmitTaskStepDraft('retrigger', whitespaceWithAttachment)).toBe(true)
     expect(canSubmitTaskStepDraft('retrigger', empty)).toBe(false)
     expect(canSubmitTaskStepDraft('retrigger', withText)).toBe(true)
+
+    // Blocked mode (cancelled workflow) disallows all composer submissions.
+    expect(canSubmitTaskStepDraft('blocked', attachmentOnly)).toBe(false)
+    expect(canSubmitTaskStepDraft('blocked', withText)).toBe(false)
+    expect(canSubmitTaskStepDraft('blocked', empty)).toBe(false)
   })
 })
 

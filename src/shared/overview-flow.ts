@@ -173,13 +173,22 @@ const VERTICAL_METRICS: FlowMetrics = {
   pad: 2,
 }
 
+/** Whether a step summary reflects at least one started round (used to distinguish stopped vs unreached). */
+export function wasWorkflowStepStarted(
+  step: Pick<TaskStepSummary, 'rounds' | 'startedAt' | 'sessionId'>,
+): boolean {
+  return step.rounds > 0 || step.startedAt !== null || step.sessionId !== null
+}
+
 /** Maps a host `StepState` + `TaskStatus` into the visual state used by Overview flowcharts. */
 export function overviewFlowStepState(
   state: StepState,
   taskStatus: TaskStatus,
+  step?: Pick<TaskStepSummary, 'rounds' | 'startedAt' | 'sessionId'>,
 ): OverviewFlowStepState {
   if (taskStatus === 'cancelled') {
     if (state === 'running' || state === 'needs_you' || state === 'waiting') return 'cut'
+    if (state === 'not_reached' && step !== undefined && wasWorkflowStepStarted(step)) return 'cut'
   }
   switch (state) {
     case 'done':
@@ -597,7 +606,7 @@ export function buildOverviewFlow(params: {
   const stepById = new Map<string, { step: TaskStepSummary; index: number }>()
 
   steps.forEach((step, index) => {
-    stateById.set(step.id, overviewFlowStepState(step.state, taskStatus))
+    stateById.set(step.id, overviewFlowStepState(step.state, taskStatus, step))
     labelById.set(step.id, summaryStepLabel(step))
     stepById.set(step.id, { step, index })
   })
@@ -1013,7 +1022,7 @@ export function defaultOverviewFlowStep(
   if (task.steps.length === 0) return null
   const states = task.steps.map((step) => ({
     id: step.id,
-    state: overviewFlowStepState(step.state, task.status),
+    state: overviewFlowStepState(step.state, task.status, step),
   }))
   for (const target of ['wait', 'error', 'now', 'cut'] as const) {
     const found = states.find((item) => item.state === target)

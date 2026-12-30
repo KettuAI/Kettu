@@ -30,7 +30,8 @@
     "blocked": "Can’t start",
     "needsYou": "Needs you",
     "failed": "Stuck",
-    "waiting": "Waiting"
+    "waiting": "Waiting",
+    "stopped": "Stopped"
   },
   "ended": {
     "running": "Running",
@@ -46,6 +47,7 @@
     "cancelBodyBranch": "Running steps stop, and the steps after them are not done. The changed files and every step's session stay.",
     "cancelConfirm": "Stop workflow",
     "keepRunning": "Keep running",
+    "restartStep": "Restart this step",
     "deleteBody": "The task and its steps’ sessions will be deleted and can’t be recovered. Archive keeps them.",
     "deleteBodyBranch": "The task and its steps’ sessions will be deleted and can’t be recovered. Branch {{branch}} and its worktree stay.",
     "renameTitle": "Rename task",
