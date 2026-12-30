@@ -10,6 +10,7 @@ import { openOverview, openSession, useViewStore } from '@renderer/stores/view'
 import { resolveAgentInboxSender } from '@shared/agent-inbox'
 import { agentInboxHostKey } from '@shared/home-inbox'
 import { rawSessionId } from '@shared/session-keys'
+import { rawBotId, rawRoutineId } from '@renderer/lib/host'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
@@ -559,7 +560,10 @@ export function openInboxItem(
   if (item) {
     const itemHostId = hosts[item.id] ?? hostId
     const sender = resolveAgentInboxSender(item)
-    const senderKey = `${agentInboxHostKey(itemHostId)}:${sender.kind}:${sender.id}`
+    const raw =
+      sender.kind === 'bot' ? rawBotId : sender.kind === 'routine' ? rawRoutineId : rawSessionId
+    const id = sender.kind === 'task' ? sender.id : raw(sender.id)
+    const senderKey = `${agentInboxHostKey(itemHostId)}:${sender.kind}:${id}`
     openInboxSender(senderKey)
     return
   }
