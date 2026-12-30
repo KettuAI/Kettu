@@ -894,7 +894,7 @@ export class MemoryService {
         params: { max: MEMORY_BODY_CHARS },
       })
     }
-    const secret = secretKind(`${title}\n${description}\n${body}\n${raw}`)
+    const secret = secretKind(`${title}\n${description}\n${body}`) ?? secretKind(raw)
     if (secret !== null) {
       throw new MemoryError(
         'secret',
