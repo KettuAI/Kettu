@@ -2,6 +2,7 @@
 // Multiplexes browser-level commands and per-tab attached sessions over one loopback WebSocket.
 
 import WebSocket from 'ws'
+import { CHROME_APPROVAL_URL, chromeOwnsSocket } from './autoconnect-port'
 import type { CdpMessageListener, CdpTarget } from './transport'
 
 const CONNECT_TIMEOUT_MS = 15_000
@@ -127,7 +128,17 @@ export class ExternalCdpClient {
     this.closed = false
     const timeoutMs = this.options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS
     await new Promise<void>((resolve, reject) => {
-      const socket = new WebSocket(this.options.wsUrl)
+      const socket = new WebSocket(this.options.wsUrl, {
+        finishRequest: (req) => {
+          if (this.options.wsUrl !== CHROME_APPROVAL_URL) return req.end()
+          req.once('socket', (tcp) => {
+            tcp.once('connect', async () => {
+              if (tcp.localPort && (await chromeOwnsSocket(tcp.localPort))) req.end()
+              else req.destroy(new Error('Could not verify the Chrome connection.'))
+            })
+          })
+        },
+      })
       let settled = false
       const timer = setTimeout(() => {
         if (settled) return

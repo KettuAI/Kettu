@@ -62,11 +62,6 @@ describe('findActivePort and detectDesktopBrowsers', () => {
     expect(chrome).toBeDefined()
     expect(chrome?.installed).toBe(true)
     expect(chrome?.devToolsActivePortFound).toBe(true)
-    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
-      await rm(join(chromeDir, 'DevToolsActivePort'))
-      await writeFile(join(chromeDir, 'DevToolsActivePort'), '', { mode: 0 })
-      await expect(findActivePort(env)).rejects.toThrow('denied access')
-    }
   })
 
   it('discovers Vivaldi, Chrome Beta and Chrome Canary DevToolsActivePort on macOS', async () => {

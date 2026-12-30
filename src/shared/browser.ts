@@ -1585,12 +1585,9 @@ export interface ExternalBrowserStatus {
   ipcPath: string | null
 }
 
-export const PORT_ACCESS_DENIED = 'OS denied access to DevToolsActivePort for remote debugging.'
-
 /** Known Chrome direct-connection error categories mapped to localized UI copy. */
 export const EXTERNAL_CHROME_ERROR_CODES = [
   'notConnected',
-  'portAccessDenied',
   'authTimeout',
   'connectionClosed',
   'connectFailed',
@@ -1612,7 +1609,6 @@ export function classifyExternalChromeError(
   if (!msg) return null
   const lower = msg.toLowerCase()
 
-  if (msg === PORT_ACCESS_DENIED) return 'portAccessDenied'
   if (lower.includes('external chrome is not connected') || lower.includes('devtoolsactiveport')) {
     return 'notConnected'
   }

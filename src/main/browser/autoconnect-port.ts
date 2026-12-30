@@ -3,17 +3,8 @@
 
 import { access, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { PORT_ACCESS_DENIED } from '@shared/browser'
 import type { DetectedDesktopBrowser, ExternalDesktopBrowserId } from '@shared/browser'
-
-export class PortProbe {
-  error: string | null = null
-  failed = (error: unknown): null => {
-    if (!(error instanceof Error && error.message === PORT_ACCESS_DENIED)) throw error
-    this.error = error.message
-    return null
-  }
-}
+import { runTool } from '../../agent-host/process-tree'
 
 export interface AutoConnectEnv {
   platform: NodeJS.Platform
@@ -32,7 +23,7 @@ export interface ParsedActivePort {
 export interface DiscoveredActivePort extends ParsedActivePort {
   browserId: ExternalDesktopBrowserId
   browserName: string
-  portPath: string
+  portPath: string | null
 }
 
 interface ChromiumBrowserSpec {
@@ -278,6 +269,26 @@ export async function detectDesktopBrowsers(
   return results.filter((browser) => browser.installed || browser.id === 'chrome')
 }
 
+export const CHROME_APPROVAL_URL = 'ws://127.0.0.1:9222/devtools/browser'
+
+// Check the listener during discovery and the actual peer before the WebSocket upgrade.
+export async function chromeOwnsSocket(peer?: number): Promise<boolean> {
+  const endpoint = 'n127.0.0.1:9222' + (peer ? `->127.0.0.1:${peer}` : '')
+  const args = ['-nP', '-a', '-u', String(process.getuid?.()), '-i4TCP:9222', '-Fpn']
+  try {
+    const list = await runTool('/usr/sbin/lsof', [...args, '-sTCP:LISTEN,ESTABLISHED'], 1500)
+    const owners = list.split(/^p/m).filter((row) => row.split('\n').includes(endpoint))
+    const pid = owners[0]?.split('\n')[0]
+    if (owners.length !== 1 || !pid || !/^\d+$/.test(pid)) return false
+    const requirement =
+      'anchor apple generic and identifier "com.google.Chrome" and certificate leaf[subject.OU] = "EQHXZ8M8AV"'
+    await runTool('/usr/bin/codesign', ['--verify', '-R=' + requirement, pid], 1500)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * Finds the first valid `DevToolsActivePort` across installed Chromium user data directories,
  * preferring Google Chrome first.
@@ -294,7 +305,7 @@ export async function findActivePort(
       ]
     : specs
 
-  let denied = false
+  let chromeDenied = false
   for (const spec of ordered) {
     if (!spec.supportsAutoConnect) continue
     for (const dir of spec.userDataDirs) {
@@ -303,7 +314,8 @@ export async function findActivePort(
       try {
         raw = await readFile(portPath, 'utf8')
       } catch (error) {
-        denied ||= ['EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')
+        const code = (error as NodeJS.ErrnoException).code
+        if (spec.id === 'chrome') chromeDenied = code === 'EPERM' || code === 'EACCES'
         continue
       }
       const parsed = parseDevToolsActivePort(raw)
@@ -316,6 +328,10 @@ export async function findActivePort(
       }
     }
   }
-  if (denied) throw new Error(PORT_ACCESS_DENIED)
+  // Chrome's approval-only server accepts this path without a browser GUID.
+  if (env.platform === 'darwin' && chromeDenied && (await chromeOwnsSocket())) {
+    const endpoint = { port: 9222, wsPath: '/devtools/browser', wsUrl: CHROME_APPROVAL_URL }
+    return { ...endpoint, browserId: 'chrome', browserName: 'Google Chrome', portPath: null }
+  }
   return null
 }

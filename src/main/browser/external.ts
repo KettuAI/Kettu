@@ -8,7 +8,6 @@ import {
   idleDetachMs,
   inferExternalBrowserIdFromName,
   MAX_SESSION_TABS,
-  PORT_ACCESS_DENIED,
   type BrowserCallAnswer,
   type BrowserCallResult,
   type BrowserCurrentTarget,
@@ -28,7 +27,6 @@ import type { SurfaceControl } from '@shared/control'
 import {
   detectDesktopBrowsers,
   findActivePort,
-  PortProbe,
   type DiscoveredActivePort,
 } from './autoconnect-port'
 import { ToolFailure, type LoadOutcome } from './cdp'
@@ -951,21 +949,19 @@ export class ExternalBrowserManager {
 
   /** Probes installed Chromium browsers, Chrome 144+ port readiness, and connected extensions. */
   async status(): Promise<ExternalBrowserStatus> {
-    const probe = new PortProbe()
     const [detectedBrowsers, discovered] = await Promise.all([
       detectDesktopBrowsers(this.deps.env),
-      this.discoverPort().catch(probe.failed),
+      this.discoverPort(),
     ])
     const autoConnected = this.client?.isConnected() ?? false
+    // Clear stale direct-connection errors when a fresh port probe contradicts them.
     if (
       !autoConnected &&
-      this.lastError !== probe.error &&
-      (probe.error !== null ||
-        this.lastError === PORT_ACCESS_DENIED ||
-        (discovered !== null && this.lastError === EXTERNAL_UNAVAILABLE) ||
+      this.lastError !== null &&
+      ((discovered !== null && this.lastError === EXTERNAL_UNAVAILABLE) ||
         (discovered === null && this.lastError !== EXTERNAL_UNAVAILABLE))
     ) {
-      this.lastError = probe.error
+      this.lastError = null
       this.emitAllSessions()
     }
     const extensionInstances = this.listExtensionInstances()
@@ -5863,9 +5859,8 @@ export class ExternalBrowserManager {
     const normalized = normalizeTargetLabel(query)
     const connections = this.extensionServer.listConnections()
     const autoConnected = this.client?.isConnected() ?? false
-    const probe = new PortProbe()
     const checkAutoConnect = async (): Promise<DiscoveredActivePort | null> =>
-      autoConnected ? this.activePort : await this.discoverPort().catch(probe.failed)
+      autoConnected ? this.activePort : await this.discoverPort().catch(() => null)
 
     if (lower === 'default') {
       if (this.defaultEngine() === 'autoconnect') {
@@ -5892,7 +5887,6 @@ export class ExternalBrowserManager {
         error: {
           code: 'unavailable',
           message:
-            probe.error ??
             'No external desktop browser target is currently connected. Call browser_targets to inspect available targets, or connect the Kettu Browser Extension first.',
         },
       }
@@ -5910,7 +5904,6 @@ export class ExternalBrowserManager {
         error: {
           code: 'unavailable',
           message:
-            probe.error ??
             'Chrome direct (autoconnect) is not available or offline. Call browser_targets to see connected browser profiles, or enable chrome://inspect/#remote-debugging.',
         },
       }

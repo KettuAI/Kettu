@@ -1316,11 +1316,10 @@
       "disconnect": "Disconnect",
       "recheck": "Re-check",
       "connectedSummary": "Connected to {{browser}} ({{version}}) · port {{port}}",
-      "readySummary": "Found DevToolsActivePort on port {{port}} · click Test connection to authorize",
+      "readySummary": "Found remote debugging on port {{port}} · click Test connection to authorize",
       "notReadySummary": "No active DevToolsActivePort found. Open Chrome 144+ and enable remote debugging above.",
       "errors": {
         "notConnected": "External Chrome is not connected. Open Chrome 144+ and enable remote debugging at chrome://inspect/#remote-debugging.",
-        "portAccessDenied": "Kettu cannot read the browser’s remote debugging file (DevToolsActivePort). Check file permissions for Kettu or use the desktop extension.",
         "authTimeout": "Timed out waiting for Chrome remote debugging authorization. Click Allow in Chrome and try again.",
         "connectionClosed": "Chrome closed or rejected the remote debugging connection. Click Test connection again and choose Allow in Chrome.",
         "connectFailed": "Could not connect to Chrome’s remote debugging port. Make sure Chrome 144+ is open with remote debugging enabled, then try again.",
