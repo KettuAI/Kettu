@@ -112,13 +112,13 @@ describe('agy-sqlite read-only guard', () => {
     ).rejects.toThrow('database is locked')
     expect(defaultAttempts).toBe(1)
 
-    // 后台扫描配置：busy_timeout 为 150ms，遇 SQLITE_BUSY 自动重试 1 次并在第 2 次成功。
+    // 后台扫描配置：busy_timeout 为 300ms，遇 SQLITE_BUSY 最多重试 2 次并在第 3 次成功。
     let bgAttempts = 0
     const bgTimeout = await withAgySqliteReadOnly(
       file,
       (conn) => {
         bgAttempts += 1
-        if (bgAttempts === 1) {
+        if (bgAttempts <= 2) {
           throw Object.assign(new Error('SQLITE_BUSY'), { errcode: 5 })
         }
         const row = conn.prepare('PRAGMA busy_timeout').get() as { timeout?: number } | undefined
@@ -126,7 +126,14 @@ describe('agy-sqlite read-only guard', () => {
       },
       BACKGROUND_AGY_SQLITE_OPTIONS,
     )
-    expect(bgAttempts).toBe(2)
-    expect(bgTimeout).toBe(150)
+    expect(bgAttempts).toBe(3)
+    expect(bgTimeout).toBe(300)
+
+    let calls = 0
+    const bg = BACKGROUND_AGY_SQLITE_OPTIONS
+    const fail = () => {
+      throw Object.assign(new Error(`SQLITE_BUSY:${++calls}`), { errcode: 5 })
+    }
+    await expect(withAgySqliteReadOnly(file, fail, bg)).rejects.toThrow('SQLITE_BUSY:3')
   })
 })

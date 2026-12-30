@@ -4,7 +4,9 @@ import type { SwarmMemberInfo, SwarmSnapshot } from '@shared/swarm'
 import { threadFromSnapshot, type ThreadState } from '@shared/thread'
 import type { SessionTarget } from '../connection'
 import { newTurnScope, type MapperEffect, type MapperOutput } from '../session-updates'
+import * as agySqlite from './agy-sqlite'
 import {
+  agyStore,
   AgySubagents,
   CHILD_ACTIVITY_GRACE_MS,
   FIRST_READ_MS,
@@ -1313,5 +1315,13 @@ describe('AgySubagents swarm kill and restart convergence (#5490)', () => {
     } finally {
       fx.subagents.stop()
     }
+  })
+
+  it('reads children with BACKGROUND_AGY_SQLITE_OPTIONS', async () => {
+    const s = vi.spyOn(agySqlite, 'statSqliteWithWal')
+    s.mockResolvedValueOnce({ size: 1, mtimeNs: 1n, bytes: 1 })
+    const r = vi.spyOn(agySqlite, 'withAgySqliteReadOnly').mockResolvedValueOnce([])
+    await agyStore('s.db')(['p-1']).finally(() => vi.restoreAllMocks())
+    expect(r.mock.calls[0]?.[2]).toBe(agySqlite.BACKGROUND_AGY_SQLITE_OPTIONS)
   })
 })
