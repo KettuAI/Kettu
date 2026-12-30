@@ -1361,3 +1361,17 @@ li[data-row-exit='dust'] > * {
   + .kettu-pg-project-slot {
   margin-top: 0;
 }
+
+/* Sidebar Projects header icon button matches AddProjectButton. */
+.kettu-import-sessions-btn {
+  flex: none;
+  margin: -4px 0;
+}
+
+.ui-as-app[data-collapsed] .kettu-import-sessions-btn {
+  display: none;
+}
+
+.kettu-ab-view__tools > .kettu-import-sessions-btn {
+  margin: 0;
+}
