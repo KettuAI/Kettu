@@ -1279,6 +1279,11 @@ describe("A Bot main chat's permissions in its workspace", () => {
       ),
     ).toEqual({ optionId: 'allow-once' })
 
+    // One that must be asked waits for the user even in a granted folder (#13979).
+    const edit = makeToolPermissionRequest('must-ask', 'edit', [path.join(realShared, 'a.md')])
+    const asked = agyTarget.requestPermission({ ...edit, mustAsk: true }, AbortSignal.timeout(20))
+    await expect(asked).rejects.toMatchObject({ name: 'TimeoutError' })
+
     // Ungranted project outside workspaceDir still waits for user approval.
     const ungrantedAbort = new AbortController()
     let ungrantedSettled = false

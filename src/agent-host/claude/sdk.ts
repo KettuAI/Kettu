@@ -257,10 +257,7 @@ export interface QueryOptions {
   permissionMode?: PermissionMode
   allowDangerouslySkipPermissions?: boolean
   canUseTool?: CanUseTool
-  /**
-   * Asks through `canUseTool` where auto mode's safety check does not run, such as behind a gateway
-   * that drops it. Without it Claude Code refuses every call that needs the check.
-   */
+  /** Asks where auto mode's check does not run, such as behind a gateway, instead of refusing. */
   askWhenAutoModeCannotCheck?: boolean
   /** Without it the SDK declines every MCP server's request that no hook answers. */
   onElicitation?: OnElicitation

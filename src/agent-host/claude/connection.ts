@@ -4338,6 +4338,7 @@ export class ClaudeConnection implements AgentConnection {
     const mcpAutoAllow = this.isAutoAllowedMcpTool(session, toolName, input)
     if (
       !blockedByStepPaths &&
+      !permission.autoModeUnchecked &&
       (mcpAutoAllow ||
         (session.choices.mode === 'bypassPermissions' &&
           toolName !== 'AskUserQuestion' &&

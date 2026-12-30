@@ -37168,6 +37168,7 @@ export class SessionManager {
     // 绝不绕过工作区内部原有的敏感文件或用户 ask 规则。
     if (
       !blockedByStepPaths &&
+      !request.mustAsk &&
       live.record.bot &&
       live.routineScope === null &&
       request.plan === undefined &&
