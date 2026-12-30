@@ -542,6 +542,9 @@ export class AgentInboxStore {
   list(
     filter: { status?: AgentInboxListStatus; limit?: number; includeFinished?: boolean } = {},
   ): AgentInboxItem[] {
+    if (filter.limit !== undefined && (!Number.isSafeInteger(filter.limit) || filter.limit < 1)) {
+      throw invalidParams('limit must be a positive integer')
+    }
     const status = filter.status ?? 'all'
     const includeFinished = filter.includeFinished ?? true
     const open: AgentInboxItem[] = []
