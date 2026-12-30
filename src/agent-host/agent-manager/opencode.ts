@@ -10,6 +10,7 @@ import { t } from '../i18n'
 import { OpenCodeClient, type OpenCodeClientOptions } from '../opencode/client'
 import { HELD_ENV, OpenCodeFolders } from '../opencode/folders'
 import { startAccountServer } from '../opencode/server'
+import { unwrapDelegatedCommand } from '../windows-nvm-proxy'
 import type { Slot } from './slot'
 
 function updating(slot: Slot): boolean {
@@ -27,8 +28,10 @@ function accountSignal(slot: Slot, options: OpenCodeClientOptions): AbortSignal 
 
 /** Windows can keep an executable locked briefly after the child reports both exit and close. */
 async function waitForRelease(slot: Slot): Promise<void> {
-  const program = binaryProgramOf(slot.def, slot.h.detection)
-  if (!program || !path.win32.isAbsolute(program) || !/\.exe$/i.test(program)) return
+  const command = binaryProgramOf(slot.def, slot.h.detection)
+  if (!command || !path.win32.isAbsolute(command)) return
+  const program = await unwrapDelegatedCommand(command)
+  if (!/\.exe$/i.test(program)) return
   for (const wait of [0, 25, 50, 100, 200, 400]) {
     if (wait) await delay(wait)
     try {

@@ -4889,7 +4889,8 @@ export class AgentManager {
         this.deps.diagnostics.event(h.def.id, `${kind} failed`, message)
         const network = isDownloadError(error) ? { network: true } : {}
         h.task = { kind, state: 'failed', command, method, error: message, ...network }
-        throw new HostError('agent_error', message, { agentId: h.def.id })
+        const busy = kind === 'update' && error instanceof HostError && error.code === 'busy'
+        throw new HostError(busy ? 'busy' : 'agent_error', message, { agentId: h.def.id })
       } finally {
         h.taskAbort = null
         this.emit(this.home(h))
