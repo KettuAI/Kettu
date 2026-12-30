@@ -143,6 +143,12 @@ export function highlightSpecs(theme: ThemeRegistrationResolved): TagStyle[] {
 }
 
 const loaded = new Map<string, Promise<Extension>>()
+const resolved = new WeakMap<Promise<Extension>, Extension>()
+
+/** Reading an already resolved promise through React for the first time can still suspend. */
+export function resolvedEditorTheme(theme: Promise<Extension>): Extension | undefined {
+  return resolved.get(theme)
+}
 
 /** On an editor with text selected, in which the line being edited has no color of its own. */
 const SELECTING = 'cm-selecting'
@@ -202,6 +208,11 @@ export function editorTheme(id: CodeTheme, dark: boolean): Promise<Extension> {
       ]
     })
     loaded.set(key, extension)
+    const pending = extension
+    void pending.then(
+      (value) => resolved.set(pending, value),
+      () => loaded.delete(key),
+    )
   }
   return extension
 }
