@@ -1636,7 +1636,8 @@ export function sanitizeCustomSkill(
 export function sanitizePluginItem(
   plugin: InstalledKettuPlugin | HostSyncInstalledPlugin,
 ): PortablePluginItem | null {
-  if (plugin.development || plugin.source.kind === 'local') return null
+  if (plugin.development || plugin.source.kind === 'local' || plugin.source.kind === 'git')
+    return null
 
   let source: PortablePluginItem['source']
   if (plugin.source.kind === 'kettu') {

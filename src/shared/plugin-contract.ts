@@ -10,6 +10,7 @@ import { PLUGIN_CLICK_METHODS, type PluginClickContract } from './plugin-slot-co
 import { PLUGIN_VIEW_METHODS, type PluginAsker, type PluginViewContract } from './plugin-views'
 import type {
   InstalledKettuPlugin,
+  PluginInstallResult,
   PluginLogEntry,
   PluginPlan,
   PluginProjectAddAsk,
@@ -29,12 +30,15 @@ export interface PluginContract
   // The user's yes to a plan's recall is its id; to the plugins it needs, their plans' tokens.
   'plugins.install': {
     params: { token: string; acceptRecall?: string; required?: string[] }
-    result: InstalledKettuPlugin
+    result: PluginInstallResult
   }
   'plugins.discard': { params: { token: string }; result: void }
   // Removes the plugin with every item it brought. An undoable uninstall keeps its folder, data
   // and secrets for a while, so plugins.restore brings it back as it was.
-  'plugins.uninstall': { params: { pluginId: string; undoable?: boolean }; result: void }
+  'plugins.uninstall': {
+    params: { pluginId: string; undoable?: boolean; undoInstall?: string }
+    result: void
+  }
   'plugins.restore': { params: { pluginId: string }; result: InstalledKettuPlugin }
   // A plugin a recall stopped is turned on only with that recall's id as the user's yes to it.
   'plugins.setEnabled': {
@@ -50,13 +54,19 @@ export interface PluginContract
     result: { plugins: InstalledKettuPlugin[] }
   }
   // The user's answer to an update that waits: install it, or stay on the version in place.
-  'plugins.applyUpdate': { params: { pluginId: string }; result: InstalledKettuPlugin }
+  'plugins.applyUpdate': {
+    params: { pluginId: string; revision?: string }
+    result: InstalledKettuPlugin
+  }
   // Skips the version that waits: it is not offered again until restoreUpdate, and a newer one
   // is offered as usual.
   'plugins.declineUpdate': { params: { pluginId: string }; result: InstalledKettuPlugin }
   'plugins.restoreUpdate': { params: { pluginId: string }; result: InstalledKettuPlugin }
   // Goes back to the version before the last update.
-  'plugins.rollBack': { params: { pluginId: string }; result: InstalledKettuPlugin }
+  'plugins.rollBack': {
+    params: { pluginId: string; undoInstall?: string }
+    result: InstalledKettuPlugin
+  }
   // What the plugins that are on declare for the composer's `@` menu and for links in replies.
   'plugins.refs': { params: void; result: { plugins: PluginRefSource[] } }
   // The items a plugin's mention source offers for what was typed after the `@`. A script that

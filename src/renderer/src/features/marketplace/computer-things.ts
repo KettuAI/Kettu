@@ -7,6 +7,7 @@ import { listingIdOf } from '@shared/market-community'
 import { type MarketServer, type MarketSkill, type SkillSource } from '@shared/marketplace'
 import { formatCatalogPublisher } from '@shared/marketplace-discover'
 import {
+  pluginSourceKey,
   thingKey,
   type ComputerFacts,
   type ComputerThing,
@@ -104,10 +105,7 @@ function skillMeta(skill: MarketSkill): string {
 /** The key a plugin has on every computer that holds it, from where it came. */
 export function pluginKeyOf(source: PluginSource): string {
   if (source.kind === 'kettu') return thingKey('plugins', source.id)
-  return thingKey(
-    'plugins',
-    `${source.kind}:${source.kind === 'github' ? source.url : source.path}`,
-  )
+  return thingKey('plugins', pluginSourceKey(source))
 }
 
 /** The key a Marketplace plugin listing has on every computer that holds it. */
@@ -259,7 +257,8 @@ function readHost(
         state: shaped,
         version: plugin.contents.version ?? plugin.revision,
         latest: plugin.enabled && hasUpdate ? (latest ?? plugin.revision) : null,
-        portable: plugin.source.kind !== 'local' && !plugin.development,
+        portable:
+          plugin.source.kind !== 'local' && plugin.source.kind !== 'git' && !plugin.development,
         ownToken: own,
         ask: 'consent',
       },

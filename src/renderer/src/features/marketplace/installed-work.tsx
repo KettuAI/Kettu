@@ -58,6 +58,7 @@ import {
   holdsProgramOnly,
   missingWords,
   programDown,
+  updateVersion,
   waitingSecrets,
 } from './plugin-model'
 import { PluginUpdateDialog } from './plugin-update'
@@ -568,6 +569,18 @@ export function useInstalledWork(things: readonly HereThing[]): InstalledWork {
           act: 'update',
           run: () => run([candidate]),
           skip,
+        })
+      } else if (thing.is === 'plugin' && thing.plugin.source.kind === 'git') {
+        const { plugin } = thing
+        if (!plugin.enabled || !plugin.availableUpdate) continue
+        found.set(key, {
+          key,
+          thing,
+          from: plugin.contents.version,
+          to: updateVersion(plugin, plugin.availableUpdate),
+          act: 'review',
+          run: async () => openPluginPage(plugin.id, { hostId: scope.hostId }),
+          skip: () => declineHeldUpdate(scope, plugin),
         })
       } else if (thing.is === 'workflow') {
         const { entry } = thing

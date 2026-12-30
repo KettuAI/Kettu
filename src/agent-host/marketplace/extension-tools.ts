@@ -1100,23 +1100,24 @@ export class ExtensionTools {
     ])
 
     const plugins = rawPlugins.map((p) => {
-      const needsSetup = missingSettings(p).map((s) => s.key)
-      const source =
-        p.source.kind === 'kettu'
-          ? `kettu:${p.source.id}`
-          : p.source.kind === 'github'
-            ? p.source.url
-            : p.source.path
+      const { source } = p
       return {
         id: p.id,
         name: p.contents.name,
         title: p.contents.title,
         enabled: p.enabled,
         runtimeTier: pluginRuntimeTier(p.contents),
-        source,
+        source:
+          source.kind === 'git'
+            ? 'git'
+            : source.kind === 'kettu'
+              ? `kettu:${source.id}`
+              : source.kind === 'github'
+                ? source.url
+                : source.path,
         origin: p.origin,
         status: pluginState(p),
-        needsSetup,
+        needsSetup: missingSettings(p).map((s) => s.key),
         toolAgents: p.toolAgents ?? 'all',
         counts: {
           skills: p.contents.skills.length,

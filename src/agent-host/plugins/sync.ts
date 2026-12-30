@@ -48,7 +48,7 @@ async function packageDirHasNativeBinary(dir: string, depth = 0): Promise<boolea
 
 /** 计算与主进程 `provider.ts` 对齐的非开发插件稳定同步标识。 */
 function stablePluginSyncId(source: PluginSource): string | null {
-  if (source.kind === 'local') return null
+  if (source.kind === 'local' || source.kind === 'git') return null
   if (source.kind === 'kettu') return `kettu:${source.id}`
   try {
     const parsed = new URL(source.url)
@@ -94,6 +94,7 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
     )
     const out: HostSyncInstalledPlugin[] = []
     for (const record of records) {
+      if (record.source.kind === 'git') continue
       // A recall is this host's own to act on, so what syncs is what the user chose.
       const enabled = record.recall?.wasEnabled ?? record.enabled
       // What a script added here comes back from the script, not from another computer.

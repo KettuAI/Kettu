@@ -2,6 +2,7 @@
 
 import type { McpImportChoice } from '@shared/mcp-discovery'
 import type { HostParams } from '@shared/agent-host'
+import { gitPluginSource } from '@shared/plugin-git'
 import { catalogSkillId, type SkillSource } from '@shared/marketplace'
 import {
   HANDLE,
@@ -258,9 +259,15 @@ export function skillSource(value: unknown, platform: Platform): SkillSource {
   throw invalidParams('source.kind must be catalog, github, local or kettu')
 }
 
-/** Where a plugin comes from: a folder on the host, a github.com URL or a listing. */
+/** Where a plugin comes from: a folder, a repository or a listing. */
 export function pluginSource(value: unknown, platform: Platform): PluginSource {
   const o = fields(value)
+  if (o.kind === 'git') {
+    const source = gitPluginSource(o)
+    if (!source)
+      throw invalidParams('Expected an HTTPS or SSH Git address, branch or tag and relative folder')
+    return source
+  }
   if (o.kind === 'local') return { kind: 'local', path: absolutePath(o, 'path', platform) }
   if (o.kind === 'github') {
     const url = string(o, 'url', URL_CHARS).trim()
@@ -270,7 +277,7 @@ export function pluginSource(value: unknown, platform: Platform): PluginSource {
     return { kind: 'github', url }
   }
   if (o.kind === 'kettu') return { kind: 'kettu', id: listingId(o) }
-  throw invalidParams('source.kind must be local, github or kettu')
+  throw invalidParams('source.kind must be local, github, git or kettu')
 }
 
 export function installedPlugin(params: unknown): { pluginId: string } {

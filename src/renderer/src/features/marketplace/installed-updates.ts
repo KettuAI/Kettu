@@ -181,7 +181,8 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
   }
 
   for (const plugin of src.plugins ?? []) {
-    if (!plugin.enabled || plugin.held || !plugin.availableUpdate) continue
+    if (plugin.source.kind === 'git' || !plugin.enabled || plugin.held || !plugin.availableUpdate)
+      continue
     const key = `plugin:${plugin.id}`
     if (!seen.has(key)) {
       seen.add(key)

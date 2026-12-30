@@ -20,7 +20,7 @@ import { MarketButton } from './market-ui'
 import { updateFor } from './model'
 import { applyAvailablePluginUpdate, checkPluginUpdate, pluginBusy } from './plugin-actions'
 import { latestError, type PluginLogsHandle } from './plugin-logs'
-import { heldWords, missingWords, programDown, settingRow } from './plugin-model'
+import { heldWords, missingWords, programDown, settingRow, updateVersion } from './plugin-model'
 import { PluginProgramBanner } from './plugin-program'
 import { PluginRecallPanel } from './plugin-recall-panel'
 import { PluginUpdateDialog } from './plugin-update'
@@ -135,7 +135,7 @@ export function usePluginNotice({
     )
   }
   const newer = plugin.availableUpdate
-    ? { version: plugin.availableUpdate.version }
+    ? { version: updateVersion(plugin, plugin.availableUpdate) }
     : listedNewer(plugin, listing)
       ? { version: listedNewer(plugin, listing) }
       : null

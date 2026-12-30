@@ -51,6 +51,7 @@ import { PluginPicture, PluginReadme } from './market-listing-plugin'
 import { usePluginComputers } from './plugin-computers'
 import { runsFact } from './plugin-facts'
 import { MarketButton, MarketStatus, Shelf, type MarketFact } from './market-ui'
+import { gitPluginLabel } from '@shared/plugin-git'
 import { homeShort, itemKey, keptItemKey } from './model'
 import { pluginBusy, setPluginOn } from './plugin-actions'
 import { PluginActivitySection } from './plugin-activity'
@@ -689,9 +690,11 @@ function PluginStatus({ plugin, state }: { plugin: InstalledKettuPlugin; state: 
 /** Where it came from: its folder, its repository, or the website its maker filled in. */
 function cameFrom(
   t: TFunction<'marketplace'>,
-  { source }: InstalledKettuPlugin,
+  { source, revision }: InstalledKettuPlugin,
   links: ReturnType<typeof authorLinks>,
 ): MarketFact | null {
+  if (source.kind === 'git')
+    return { label: t('market.facts.source'), value: gitPluginLabel(source, revision) }
   if (source.kind === 'local') {
     return { label: t('market.facts.source'), value: homeShort(source.path) }
   }

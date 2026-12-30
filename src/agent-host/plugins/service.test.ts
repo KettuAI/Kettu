@@ -11,6 +11,7 @@ import { PLUGIN_STATUS_CHARS, pluginItemId, pluginState } from '@shared/plugins'
 import { applyListEdit } from '@shared/settings'
 import { usableWorkflow } from '@shared/workflow'
 import { MarketSkillsService, skillFolder, skillsCatalogFile } from '../marketplace/skills'
+import { createExec, type Exec } from '../git/exec'
 import { checkFolder } from '../marketplace/publish-check'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../workflow/library'
 import { claudePluginFiles } from './claude-plugin-fixture'
@@ -87,6 +88,7 @@ async function host(
   data: PluginsFile = emptyPluginsFile(),
   options: {
     userDataPath?: string
+    exec?: Exec
     appVersion?: string
     autoUpdateSafeExtensions?: boolean
     removeDir?: (dir: string) => Promise<void>
@@ -158,6 +160,7 @@ async function host(
   })
   const plugins: PluginsService = new PluginsService({
     userDataPath: dir,
+    exec: options.exec,
     file: {
       load: async () => structuredClone(saved),
       save: (value) => {
@@ -239,6 +242,473 @@ async function installFolder(h: Awaited<ReturnType<typeof host>>, files = packag
 }
 
 const fromMarket = { kind: 'kettu', id: LISTING } as const
+
+async function gitFixture() {
+  const repo = path.join(root, 'repo')
+  await mkdir(repo)
+  const { exec } = createExec(() => process.env)
+  const run = async (...args: string[]) => {
+    const result = await exec(
+      'git',
+      [
+        '-c',
+        'core.hooksPath=/dev/null',
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.org',
+        ...args,
+      ],
+      {
+        cwd: repo,
+        timeoutMs: 10000,
+      },
+    )
+    expect(result.code, result.stderr).toBe(0)
+    return result.stdout.trim()
+  }
+  await run('init', '--initial-branch=main', '--template=')
+  const commit = async (version: string, script = false, permissions = ['tools']) => {
+    const manifest = {
+      $schema: SCHEMA,
+      name: 'review-kit',
+      version,
+      ...(script
+        ? {
+            extensions: {
+              'sh.kettu': {
+                format: 1,
+                script: './sh.kettu/main.js',
+                api: 1,
+                permissions,
+              },
+            },
+          }
+        : {}),
+    }
+    await writeTree(repo, {
+      'kit/plugin.json': JSON.stringify(manifest),
+      ...(script ? { 'kit/sh.kettu/main.js': 'export {}' } : {}),
+    })
+    await run('add', '--', '.')
+    await run('commit', '--no-gpg-sign', '-m', version)
+  }
+  const source = { kind: 'git', url: 'git@forge:team/repo.git', ref: 'main', path: 'kit' } as const
+  const transport = {
+    offline: false,
+    clones: 0,
+    onClone: undefined as (() => Promise<void>) | undefined,
+  }
+  const h = await host(undefined, {
+    exec: async (file, args, options) => {
+      if (!args.includes(source.url)) return exec(file, args, options)
+      expect(args[args.indexOf(source.url) - 1]).toBe('--')
+      if (args.includes('clone')) {
+        transport.clones++
+        await transport.onClone?.()
+        expect(args).toContain('--bare')
+      } else expect(args).toContain('ls-remote')
+      expect(args).toContain('core.hooksPath=/dev/null')
+      expect(options.env?.GIT_ALLOW_PROTOCOL).toBe('https:ssh')
+      if (transport.offline)
+        return { code: 128, stdout: '', stderr: source.url, message: source.url, failure: null }
+      // Replace only the transport: clone a real local fixture with the same options.
+      return exec(
+        file,
+        args.map((arg) => (arg === source.url ? repo : arg)),
+        { ...options, env: { ...options.env, GIT_ALLOW_PROTOCOL: 'file' } },
+      )
+    },
+  })
+  await writeTree(repo, {
+    'kit/mcp.json': JSON.stringify({
+      $schema: MCP_SCHEMA,
+      mcpServers: { review: { type: 'streamable-http', url: 'https://tracker.example.org/mcp' } },
+    }),
+    'kit/skills/review/SKILL.md': packageFiles()['skills/review/SKILL.md']!,
+  })
+  await commit('1.0.0')
+  await run('tag', 'v1')
+  return { h, repo, run, source, commit, transport }
+}
+
+async function restartPlugins(
+  h: Awaited<ReturnType<typeof host>>,
+  saved = JSON.parse(JSON.stringify(h.saved())),
+) {
+  h.plugins.stop()
+  const reopened = await host(parsePluginsFile(saved) as PluginsFile)
+  Object.assign(reopened.settings, h.settings)
+  return reopened
+}
+
+it.each(['intact', 'missing', 'removed', 'removed without settings'])(
+  'keeps Git access when packaged items become script registrations: %s',
+  async (scenario) => {
+    const { h, run, repo, commit, source } = await gitFixture()
+    const { id } = await h.plugins.install((await h.plugins.inspect(source)).token)
+    const server = {
+      on: scenario.startsWith('removed'),
+      agents: ['pi'],
+      projects: { mode: 'only', paths: [repo] },
+      terminal: false,
+      toolsOff: ['publish'],
+    }
+    const skill = { on: true, agents: ['codex'], projects: { mode: 'except', paths: [repo] } }
+    Object.assign(h.settings.servers[0]!, server)
+    Object.assign(h.settings.skills[0]!, skill)
+    await run('rm', '--', 'kit/mcp.json', 'kit/skills/review/SKILL.md')
+    await commit('1.1.0', true, ['extensions.register'])
+    await h.plugins.install((await h.plugins.inspect(source)).token)
+    const saved = JSON.parse(JSON.stringify(h.saved()))
+    if (scenario === 'missing') delete saved.plugins[id].previous.removed
+    let active = await restartPlugins(h, saved)
+    await active.plugins.extensions.addServer(id, 'review', {
+      type: 'streamable-http',
+      url: 'https://tracker.example.org/mcp',
+    })
+    await active.plugins.extensions.addSkill(id, {
+      files: [
+        {
+          path: 'SKILL.md',
+          data: Buffer.from(packageFiles()['skills/review/SKILL.md']!),
+          mode: 0o644,
+        },
+      ],
+    })
+    const closed = { on: false, agents: [] }
+    const check = () => {
+      expect(active.settings.servers[0]).toMatchObject(scenario === 'missing' ? closed : server)
+      expect(active.settings.skills[0]).toMatchObject(scenario === 'missing' ? closed : skill)
+    }
+    check()
+    if (scenario.startsWith('removed')) {
+      Object.assign(server, { on: false, agents: ['codex'], toolsOff: ['delete'] })
+      Object.assign(skill, { on: false, agents: ['pi'] })
+      Object.assign(active.settings.servers[0]!, server)
+      Object.assign(active.settings.skills[0]!, skill)
+      if (scenario === 'removed without settings') {
+        active.settings.servers = []
+        active.settings.skills = []
+      }
+      await active.plugins.extensions.remove(id, 'mcp', 'review')
+      await active.plugins.extensions.remove(id, 'skill', 'review')
+      active = await restartPlugins(active)
+    }
+    await active.plugins.rollBack(id)
+    if (scenario === 'removed without settings') {
+      expect(active.settings.servers[0]).toMatchObject({ ...closed, terminal: false })
+      expect(active.settings.skills[0]).toMatchObject(closed)
+      return
+    }
+    check()
+  },
+  30000,
+)
+
+it.each(['unchanged', 'edited', 'missing', 'invalid', 'second update', 'first in new version'])(
+  'keeps Git access when a script moves its MCP program before rollback: %s',
+  async (scenario) => {
+    const { h, repo, source, commit, run } = await gitFixture()
+    const permissions = ['extensions.register']
+    await writeTree(repo, { 'kit/bin/old': 'old' })
+    await commit('1.1.0', true, permissions)
+    const { id } = await h.plugins.install((await h.plugins.inspect(source)).token)
+    const register = (service: PluginsService, command: string) =>
+      service.extensions.addServer(id, 'dynamic', { type: 'stdio', command })
+    const firstInNew = scenario === 'first in new version'
+    const restricted = {
+      on: false,
+      agents: ['pi'],
+      projects: { mode: 'only', paths: [repo] },
+      toolsOff: ['publish'],
+      terminal: false,
+    }
+    const serverId = pluginItemId(id, 'dynamic')
+    if (!firstInNew) {
+      await register(h.plugins, './bin/old')
+      Object.assign(
+        h.settings.servers.find((item) => item.id === serverId)!,
+        restricted,
+      )
+    }
+    await run('mv', 'kit/bin/old', 'kit/bin/new')
+    await commit('1.2.0', true, permissions)
+    const [pending] = await h.plugins.checkUpdates()
+    await h.plugins.applyUpdate(id, (pending!.held ?? pending!.availableUpdate)!.revision)
+    expect(h.settings.servers.some((item) => item.id === serverId)).toBe(false)
+    if (scenario === 'second update') {
+      await commit('1.3.0', true, permissions)
+      await h.plugins.install((await h.plugins.inspect(source)).token)
+    }
+    const saved = JSON.parse(JSON.stringify(h.saved()))
+    const previous = saved.plugins[id].previous
+    if (scenario === 'missing') delete previous.removed
+    if (scenario === 'invalid') delete previous.removed.servers[serverId].projects
+    const active = await restartPlugins(h, saved)
+    await register(active.plugins, './bin/new')
+    const current = active.settings.servers.find((item) => item.id === serverId)!
+    if (firstInNew) Object.assign(current, restricted)
+    const expected =
+      scenario === 'missing' || scenario === 'invalid'
+        ? { on: false, agents: [], terminal: false }
+        : restricted
+    expect(current).toMatchObject(expected)
+    let latest = expected
+    if (scenario === 'edited') {
+      latest = { ...restricted, on: true, agents: ['codex'], toolsOff: ['delete'] }
+      Object.assign(current, latest)
+    }
+    await active.plugins.rollBack(id)
+    const reopened = await restartPlugins(active)
+    await register(reopened.plugins, scenario === 'second update' ? './bin/new' : './bin/old')
+    expect(reopened.settings.servers.find((item) => item.id === serverId)).toMatchObject(latest)
+  },
+  30000,
+)
+
+it.each([
+  'menu',
+  'restart',
+  'missing',
+  'invalid',
+  'missing after rollback',
+  'another update',
+  'packaged',
+])(
+  'restores Git access when a script registers items after rollback: %s',
+  async (scenario) => {
+    const { h, repo, source, commit } = await gitFixture()
+    await commit('1.1.0', true, ['extensions.register'])
+    const { id } = await h.plugins.install((await h.plugins.inspect(source)).token)
+    const entry = { type: 'streamable-http', url: 'https://dynamic.example.org/mcp' }
+    const files = [
+      {
+        path: 'SKILL.md',
+        data: Buffer.from('---\nname: dynamic\ndescription: Check.\n---\nCheck.'),
+        mode: 0o644,
+      },
+    ]
+    const register = async (service: PluginsService) => {
+      await service.extensions.addServer(id, 'dynamic', entry)
+      await service.extensions.addSkill(id, { files })
+    }
+    await register(h.plugins)
+    const server = h.settings.servers.find((item) => item.name === 'dynamic')!
+    const skill = h.settings.skills.find((item) => item.name === 'dynamic')!
+    server.on = false
+    server.agents = ['pi']
+    server.projects = { mode: 'only', paths: [repo] }
+    server.toolsOff = ['publish']
+    server.terminal = false
+    skill.agents = ['codex']
+    skill.projects = { mode: 'except', paths: [repo] }
+    if (scenario === 'packaged') {
+      await writeTree(repo, {
+        'kit/skills/dynamic/SKILL.md': files[0]!.data.toString(),
+        'kit/mcp.json': JSON.stringify({ $schema: MCP_SCHEMA, mcpServers: { dynamic: entry } }),
+      })
+    }
+    await commit('1.2.0', true, [])
+    const [pending] = await h.plugins.checkUpdates()
+    await h.plugins.applyUpdate(id, (pending!.held ?? pending!.availableUpdate)!.revision)
+    if (scenario === 'packaged') {
+      const current = h.settings.servers.find((item) => item.id === server.id)!
+      current.agents = ['codex']
+      server.agents = ['codex']
+      h.settings.skills.find((item) => item.id === skill.id)!.on = false
+      skill.on = false
+    } else {
+      expect(h.settings.servers.some((item) => item.id === server.id)).toBe(false)
+      expect(h.settings.skills.some((item) => item.id === skill.id)).toBe(false)
+      expect(JSON.stringify(h.saved())).not.toContain(entry.url)
+    }
+    let active = h
+    if (scenario !== 'menu' && scenario !== 'another update') {
+      const saved = JSON.parse(JSON.stringify(h.saved()))
+      const previous = saved.plugins[id].previous
+      if (scenario === 'missing') delete previous.removed
+      if (scenario === 'invalid') {
+        delete previous.removed.skills[skill.id].agents
+        previous.removed.servers[server.id].projects = { mode: 'only', paths: ['relative'] }
+      }
+      active = await restartPlugins(h, saved)
+    }
+    await active.plugins.rollBack(id)
+    if (scenario === 'another update') {
+      await commit('1.3.0', true, ['extensions.register'])
+      await active.plugins.install((await active.plugins.inspect(source)).token)
+      server.version = skill.version = '1.3.0'
+    }
+    if (scenario !== 'menu') {
+      const saved = JSON.parse(JSON.stringify(active.saved()))
+      expect(JSON.stringify(saved)).not.toContain(entry.url)
+      if (scenario === 'missing after rollback') delete saved.plugins[id].pendingAccess.choices
+      active = await restartPlugins(active, saved)
+    }
+    await register(active.plugins)
+    expect(active.saved().plugins[id]!.pendingAccess).toBeUndefined()
+    const restored = active.settings.servers.find((item) => item.id === server.id)!
+    const restoredSkill = active.settings.skills.find((item) => item.id === skill.id)!
+    if (scenario.startsWith('missing') || scenario === 'invalid') {
+      expect(restored).toMatchObject({ on: false, agents: [], terminal: false })
+      expect(restoredSkill).toMatchObject({ on: false, agents: [] })
+    } else {
+      expect(restored).toEqual(server)
+      expect(restoredSkill).toEqual(skill)
+    }
+    restoredSkill.on = false
+    if (scenario === 'restart') {
+      await active.plugins.extensions.remove(id, 'mcp', 'dynamic')
+      await active.plugins.extensions.remove(id, 'skill', 'dynamic')
+      active = await restartPlugins(active)
+    }
+    await register(active.plugins)
+    expect(active.settings.servers.find((item) => item.id === server.id)).toEqual(restored)
+    expect(active.settings.skills.find((item) => item.id === skill.id)).toEqual(restoredSkill)
+    expect(await active.plugins.extensions.addServer(id, 'new', entry)).toMatchObject({
+      on: true,
+      agents: 'all',
+    })
+  },
+  30000,
+)
+
+it.each(['menu', 'restart', 'server only', 'missing', 'invalid'])(
+  'keeps Git rollback item access bounded: %s',
+  async (scenario) => {
+    const { h, repo, run, source, commit } = await gitFixture()
+    const { id } = await h.plugins.install((await h.plugins.inspect(source)).token)
+    const server = h.settings.servers[0]!
+    server.on = scenario === 'server only'
+    server.agents = ['pi']
+    server.projects = { mode: 'only', paths: [repo] }
+    server.toolsOff = ['publish']
+    server.terminal = false
+    const skill = h.settings.skills[0]!
+    expect(skill.id).toBe(server.id)
+    skill.on = !server.on
+    skill.agents = ['codex']
+    skill.projects = { mode: 'except', paths: [repo] }
+    await run('rm', '--', 'kit/mcp.json', 'kit/skills/review/SKILL.md')
+    await commit('1.1.0')
+    const [pending] = await h.plugins.checkUpdates()
+    const updated = await h.plugins.applyUpdate(id, pending!.availableUpdate!.revision)
+    expect(h.settings).toEqual({ skills: [], servers: [] })
+    expect(updated.previous).not.toHaveProperty('removed')
+    let active = h
+    if (scenario !== 'menu') {
+      await h.plugins.setEnabled(id, false)
+      const saved = JSON.parse(JSON.stringify(h.saved()))
+      const previous = saved.plugins[id].previous
+      expect(JSON.stringify(previous)).not.toContain('tracker.example.org')
+      if (scenario === 'missing') delete previous.removed
+      if (scenario === 'invalid') {
+        previous.removed.skills[skill.id].projects = { mode: 'only', paths: ['relative'] }
+        delete previous.removed.servers[server.id].agents
+      }
+      active = await restartPlugins(h, saved)
+    }
+    await active.plugins.rollBack(id)
+    if (scenario !== 'menu') {
+      expect(active.settings.skills[0]?.on).toBe(false)
+      active = await restartPlugins(active)
+      await active.plugins.setEnabled(id, true)
+    }
+    if (scenario === 'missing' || scenario === 'invalid') {
+      expect(active.settings.servers[0]).toMatchObject({ on: false, agents: [] })
+      expect(active.settings.skills[0]).toMatchObject({ on: false, agents: [] })
+    } else {
+      expect(active.settings.servers).toEqual([server])
+      expect(active.settings.skills).toEqual([skill])
+    }
+    expect(active.saved().plugins[id]!.previous).toBeNull()
+  },
+  30000,
+)
+
+it('pins Git consent, isolates folders and keeps the previous package through failure and rollback', async () => {
+  const { h, repo, run, source, commit, transport } = await gitFixture()
+  const plan = await h.plugins.inspect(source)
+  expect(plan.commit).toBe(await run('rev-parse', 'HEAD'))
+  const { id, revision, undoInstall } = await h.plugins.install(plan.token)
+  expect(undoInstall).toBeTruthy()
+  expect(await h.plugins.listForSync()).toEqual([])
+  expect(parsePluginsFile({ ...h.saved() })).toMatchObject({
+    plugins: { [id]: { source, revision } },
+  })
+  await h.plugins.checkUpdates()
+  expect(transport.clones).toBe(1)
+  await writeTree(repo, { 'other.txt': 'other' })
+  await commit('1.0.0')
+  expect((await h.plugins.checkUpdates())[0]?.availableUpdate).toBeFalsy()
+  await h.plugins.checkUpdates()
+  expect(transport.clones).toBe(2)
+  await commit('1.1.0')
+  const pending = (await h.plugins.checkUpdates())[0]!
+  expect(pending.revision).toBe(revision)
+  expect(pending.availableUpdate?.version).toBe('1.1.0')
+  // Skipping while the fetch is in progress must win without waiting for the clone.
+  transport.onClone = async () => {
+    await h.plugins.declineUpdate(id)
+  }
+  await expect(h.plugins.applyUpdate(id, pending.availableUpdate!.revision)).rejects.toMatchObject({
+    code: 'conflict',
+  })
+  transport.onClone = undefined
+  expect((await h.plugins.restoreUpdate(id)).revision).toBe(revision)
+  await run('rm', '--', 'kit/mcp.json')
+  await commit('1.2.0', true)
+  await expect(h.plugins.applyUpdate(id, pending.availableUpdate!.revision)).rejects.toMatchObject({
+    code: 'conflict',
+  })
+  const held = (await h.plugins.list())[0]!.held!
+  expect(held).toMatchObject({ script: true, permissions: ['tools'] })
+  await expect(h.plugins.applyUpdate(id, pending.availableUpdate!.revision)).rejects.toMatchObject({
+    code: 'conflict',
+  })
+  transport.offline = true
+  await expect(h.plugins.applyUpdate(id, held.revision)).rejects.not.toThrow(source.url)
+  expect((await h.plugins.list())[0]?.revision).toBe(revision)
+  transport.offline = false
+  expect((await h.plugins.applyUpdate(id, held.revision)).contents.version).toBe('1.2.0')
+  expect((await h.plugins.rollBack(id)).revision).toBe(revision)
+  expect((await h.plugins.checkUpdates())[0]?.held).toBeNull()
+  h.settings.servers = h.settings.servers.map((server) => ({
+    ...server,
+    on: false,
+    agents: ['pi'],
+    projects: { mode: 'only', paths: [repo] },
+  }))
+  const restricted = structuredClone(h.settings.servers)
+  expect(restricted).toHaveLength(1)
+  const replacement = await h.plugins.inspect(source)
+  const replaced = await h.plugins.install(replacement.token)
+  expect(replaced.undoInstall).toBeTruthy()
+  expect(replaced.previous?.revision).toBe(revision)
+  expect(h.settings.servers).toHaveLength(0)
+  h.settings.skills[0]!.on = false
+  const same = await h.plugins.install((await h.plugins.inspect(source)).token)
+  expect(same.undoInstall).toBeUndefined()
+  await expect(h.plugins.uninstall(id, { undoInstall })).rejects.toMatchObject({ code: 'conflict' })
+  expect((await h.plugins.rollBack(id, replaced.undoInstall)).revision).toBe(revision)
+  expect(h.settings.servers).toEqual(restricted)
+  expect(h.settings.skills[0]!.on).toBe(false)
+  expect(h.told.removed).toEqual([])
+  const again = await h.plugins.install((await h.plugins.inspect(source)).token)
+  await expect(h.plugins.rollBack(id, replaced.undoInstall)).rejects.toMatchObject({
+    code: 'conflict',
+  })
+  expect((await h.plugins.list())[0]?.revision).toBe(again.revision)
+  const tagged = await h.plugins.install((await h.plugins.inspect({ ...source, ref: 'v1' })).token)
+  expect(tagged.contents.version).toBe('1.0.0')
+  await h.plugins.uninstall(tagged.id, { undoInstall: tagged.undoInstall, undoable: true })
+  expect(h.told.keptSecrets).toEqual([tagged.id])
+  const target = await run('hash-object', '-w', 'other.txt')
+  await run('update-index', '--add', '--cacheinfo', `120000,${target},kit/link`)
+  await run('commit', '--no-gpg-sign', '-m', 'link')
+  await expect(h.plugins.inspect(source)).rejects.toThrow(/link/i)
+}, 60000)
 
 describe('inspecting a plugin', () => {
   it('says what the package holds and would run, and writes nothing', async () => {

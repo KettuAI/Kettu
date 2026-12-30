@@ -41,6 +41,16 @@ import { currentLocale, i18n } from '@renderer/lib/i18n'
 // Bound to the namespace only: each call reads the language shown at the time.
 const tm = i18n.getFixedT(null, 'marketplace')
 
+/** Git commits can change without a new manifest version. */
+export function updateVersion(
+  plugin: InstalledKettuPlugin,
+  { version, revision }: { version: string | null; revision: string },
+): string | null {
+  return plugin.source.kind === 'git'
+    ? [version, revision.slice(0, 8)].filter(Boolean).join(' · ')
+    : version
+}
+
 /** The kinds of item a plugin holds, in the order its page lists them. */
 export const ITEM_KINDS = [
   'skill',

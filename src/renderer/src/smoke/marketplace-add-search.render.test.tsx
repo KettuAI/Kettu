@@ -4,6 +4,7 @@ import type { MarketInspectGithubResult, MarketInspectLocalResult } from '@share
 import type { CatalogSkill, MarketSkill } from '@shared/marketplace'
 import { BotToolsAddDialog } from '@renderer/features/bots/bot-tools-add-dialog'
 import { SmartAddDialog } from '@renderer/features/marketplace/add-dialogs'
+import { PluginInstallHost } from '@renderer/features/marketplace/plugin-install-host'
 import {
   buildSearchBuckets,
   searchFailedEmpty,
@@ -79,6 +80,50 @@ function deferred<T>() {
   })
   return { promise, resolve, reject }
 }
+
+it('previews Git plugins only after an explicit HTTPS or SSH request', async () => {
+  await applyLanguage('en')
+  seedStores()
+  const request = vi.fn(async () => {
+    throw new Error('Offline')
+  })
+  const close = vi.fn()
+  render(
+    <HostScopeContext.Provider value={makeScope(request)}>
+      <PluginInstallHost />
+      <SmartAddDialog
+        open
+        onOpenChange={close}
+        onInstallGithubItems={vi.fn()}
+        onInstallLocalItems={vi.fn()}
+        onOpenMcpPaste={vi.fn()}
+      />
+    </HostScopeContext.Provider>,
+  )
+  await settle()
+  fireEvent.click(screen.getByText('Git plugin'))
+  const url = screen.getByPlaceholderText('HTTPS or SSH clone URL')
+  const preview = screen.getByRole('button', { name: 'Preview plugin' })
+  fireEvent.change(url, { target: { value: 'http://forge.example.org/repo' } })
+  fireEvent.click(preview)
+  expect(screen.getByRole('alert').textContent).toContain('HTTPS or SSH')
+  expect(close).not.toHaveBeenCalled()
+  fireEvent.change(url, { target: { value: 'git@forge:team/repo.git' } })
+  fireEvent.change(screen.getByLabelText(/Branch or tag/), { target: { value: 'release/v1' } })
+  fireEvent.change(screen.getByLabelText(/Plugin subfolder/), { target: { value: 'tools/review' } })
+  expect(request).not.toHaveBeenCalled()
+  fireEvent.click(preview)
+  await settle()
+  expect(request).toHaveBeenCalledExactlyOnceWith('plugins.inspect', {
+    source: {
+      kind: 'git',
+      url: 'git@forge:team/repo.git',
+      ref: 'release/v1',
+      path: 'tools/review',
+    },
+  })
+  expect(close).toHaveBeenCalledWith(false)
+})
 
 describe('SmartAddDialog GitHub URL binding (#11429)', () => {
   it('invalidates previous scan results, selection, and errors when the URL changes or clears', async () => {

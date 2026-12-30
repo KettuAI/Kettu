@@ -3,6 +3,7 @@
 // `sh.kettu`: that entry of the manifest's `extensions`, and the top-level `sh.kettu/` folder.
 
 import type { AgentId } from './agents'
+import type { GitPluginSource } from './plugin-git'
 import { pickLocalized } from './listing-locale'
 import { LISTING_METADATA_LIMITS } from './listing-manifest'
 import type { ArtifactTypeName } from './artifact-types'
@@ -196,6 +197,7 @@ export function isPluginHookEvent(name: string): name is PluginHookEvent {
 
 /** Where a plugin comes from. */
 export type PluginSource =
+  | GitPluginSource
   | {
       kind: 'local'
       /** A folder on the host with a plugin.json, in development; or the .zip it was added from. */
@@ -427,6 +429,8 @@ export interface PluginPlan {
   /** Names the held package for plugins.install or plugins.discard. */
   token: string
   source: PluginSource
+  /** The exact Git commit in the inspected package. */
+  commit?: string
   contents: PluginContents
   /** The installed plugin this would replace, when the source is installed already. */
   replaces: string | null
@@ -554,6 +558,9 @@ export interface PluginAdded {
   skills: { name: string; description: string }[]
   commands: { name: string; description: string }[]
 }
+
+/** Only a Git install that changed the package returns an undo target. */
+export type PluginInstallResult = InstalledKettuPlugin & { undoInstall?: string }
 
 /** A plugin installed on the host. */
 export interface InstalledKettuPlugin {

@@ -793,6 +793,11 @@ describe('createValidators', () => {
       undoable: true,
     })
     rejects(() => posix['plugins.uninstall']({ pluginId, undoable: 'yes' }))
+    const undo = { pluginId, undoInstall: 'v-123456789abc:123' }
+    for (const method of ['plugins.uninstall', 'plugins.rollBack'] as const) {
+      expect(posix[method](undo)).toEqual(undo)
+      rejects(() => posix[method]({ pluginId, undoInstall: '' }))
+    }
     for (const method of [
       'plugins.uninstall',
       'plugins.restore',

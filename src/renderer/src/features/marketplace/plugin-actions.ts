@@ -2,10 +2,12 @@
 // confirmed, and changing an installed one. Each works on the host of the scope it is given.
 
 import type { AgentId } from '@shared/agents'
+export { pluginSourceKey as sourceKey } from '@shared/marketplace-computers'
 import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
 import {
   settingTitle,
   type InstalledKettuPlugin,
+  type PluginInstallResult,
   type PluginPlan,
   type PluginSource,
 } from '@shared/plugins'
@@ -22,15 +24,6 @@ const t = i18n.getFixedT(null, 'marketplace')
 /** The key a plugin's busy state is kept under: its id, or its source before it has one. */
 export function pluginBusy(key: string): string {
   return busyKey('plugin', key)
-}
-
-/** A source's stable name, which busy states and the add controls share. */
-export function sourceKey(source: PluginSource): string {
-  return source.kind === 'local'
-    ? `local:${source.path}`
-    : source.kind === 'github'
-      ? `github:${source.url}`
-      : `kettu:${source.id}`
 }
 
 /** Reads a package without installing anything; the answer waits for the user's confirmation. */
@@ -52,7 +45,7 @@ export function discardPlan(scope: HostScope, token: string): void {
 export async function installPlan(
   scope: HostScope,
   plan: PluginPlan,
-): Promise<InstalledKettuPlugin> {
+): Promise<PluginInstallResult> {
   const required = plan.requires?.flatMap((needed) => needed.plan?.token ?? []) ?? []
   const plugin = await scope.request('plugins.install', {
     token: plan.token,
@@ -221,7 +214,30 @@ export async function checkPluginUpdate(
   }
 }
 
-/** Installs an unchanged-permission available update when safe auto-update is off. */
+async function applyReviewedUpdate(
+  scope: HostScope,
+  plugin: InstalledKettuPlugin,
+  revision: string | undefined,
+  silent = false,
+): Promise<void> {
+  const next = await scope.request('plugins.applyUpdate', {
+    pluginId: plugin.id,
+    ...(plugin.source.kind === 'git' ? { revision } : {}),
+  })
+  scope.useMarketplaceStore.getState().putPlugin(next)
+  if (!silent) {
+    toast(
+      t('plugin.toast.updated', {
+        name: pluginTitle(next.contents, currentLocale()),
+        version: next.contents.version ?? '',
+      }),
+      undefined,
+      { tone: 'success' },
+    )
+  }
+}
+
+/** Installs an available update with no new permissions. */
 export async function applyAvailablePluginUpdate(
   scope: HostScope,
   plugin: InstalledKettuPlugin,
@@ -233,18 +249,12 @@ export async function applyAvailablePluginUpdate(
   if (market.getState().busy.includes(busy)) return 'skipped'
   setBusy(market, busy, true)
   try {
-    const next = await scope.request('plugins.applyUpdate', { pluginId: plugin.id })
-    market.getState().putPlugin(next)
-    if (!options?.silentSuccess) {
-      toast(
-        t('plugin.toast.updated', {
-          name: pluginTitle(next.contents, currentLocale()),
-          version: next.contents.version ?? '',
-        }),
-        undefined,
-        { tone: 'success' },
-      )
-    }
+    await applyReviewedUpdate(
+      scope,
+      plugin,
+      plugin.availableUpdate?.revision,
+      options?.silentSuccess,
+    )
     return 'updated'
   } catch (error) {
     await market.getState().loadPlugins()
@@ -273,16 +283,7 @@ export async function applyHeldUpdate(
   plugin: InstalledKettuPlugin,
 ): Promise<void> {
   try {
-    const next = await scope.request('plugins.applyUpdate', { pluginId: plugin.id })
-    scope.useMarketplaceStore.getState().putPlugin(next)
-    toast(
-      t('plugin.toast.updated', {
-        name: pluginTitle(next.contents, currentLocale()),
-        version: next.contents.version ?? '',
-      }),
-      undefined,
-      { tone: 'success' },
-    )
+    await applyReviewedUpdate(scope, plugin, plugin.held?.revision)
   } catch (error) {
     // The update may have grown since it was shown; the plugin is read again so the card says so.
     void scope.useMarketplaceStore.getState().loadPlugins()
@@ -317,11 +318,16 @@ export async function declineHeldUpdate(
 export async function rollBackPlugin(
   scope: HostScope,
   plugin: InstalledKettuPlugin,
+  undoInstall?: string,
 ): Promise<void> {
   const next = await change(
     scope,
     plugin,
-    () => scope.request('plugins.rollBack', { pluginId: plugin.id }),
+    () =>
+      scope.request('plugins.rollBack', {
+        pluginId: plugin.id,
+        ...(undoInstall ? { undoInstall } : {}),
+      }),
     'plugin.toast.rollBackFailed',
   )
   if (next) {
@@ -336,15 +342,32 @@ export async function rollBackPlugin(
   }
 }
 
+/** Use the host's actual install result: the plugin may have changed since inspection. */
+export function installUndo(
+  scope: HostScope,
+  plugin: PluginInstallResult,
+): (() => void) | undefined {
+  const { undoInstall } = plugin
+  if (plugin.source.kind === 'git') {
+    if (!undoInstall) return undefined
+    if (plugin.previous) return () => void rollBackPlugin(scope, plugin, undoInstall)
+  }
+  return () =>
+    void uninstallPlugin(scope, plugin, { undoable: !!undoInstall, undoInstall }).catch(
+      (error: unknown) => warn(errorMessage(error)),
+    )
+}
+
 /** Removes a plugin with every item it brought. Throws when it could not. */
 export async function uninstallPlugin(
   scope: HostScope,
   plugin: InstalledKettuPlugin,
-  options?: { undoable?: boolean },
+  options?: { undoable?: boolean; undoInstall?: string },
 ): Promise<void> {
   const undoable = options?.undoable === true
   await scope.request('plugins.uninstall', {
     pluginId: plugin.id,
+    ...(options?.undoInstall ? { undoInstall: options.undoInstall } : {}),
     ...(undoable ? { undoable: true } : {}),
   })
   const market = scope.useMarketplaceStore.getState()

@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { PluginPlan, PluginSource } from '@shared/plugins'
+import type { InstalledKettuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
 import type { HostsStatus } from '@shared/remote/hosts'
 import { Toaster } from '@renderer/components/ui/toast'
+import { toast } from '@renderer/components/affect/toaster'
 import { PluginAsk } from '@renderer/features/marketplace/plugin-ask'
 import {
   pluginInstallHostClosed,
@@ -12,6 +13,7 @@ import {
   useSourceReading,
 } from '@renderer/features/marketplace/plugin-hooks'
 import { PluginInstallHost } from '@renderer/features/marketplace/plugin-install-host'
+import { PluginUpdateDialog } from '@renderer/features/marketplace/plugin-update'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { HostScopeContext, LOCAL_SCOPE, type HostScope } from '@renderer/stores/host-scope'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -190,11 +192,103 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup()
+  toast.dismiss()
   // Flush the 1-tick StrictMode unmount defer so coordinator state resets cleanly between tests.
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
   vi.restoreAllMocks()
+})
+
+const gitSource: PluginSource = {
+  kind: 'git',
+  url: 'https://forge.example.org/team/plugin',
+  ref: '',
+  path: '',
+}
+
+function gitPlugin(): InstalledKettuPlugin {
+  return {
+    id: 'p0123456789ab',
+    source: gitSource,
+    development: false,
+    enabled: true,
+    installedAt: 1,
+    updatedAt: 2,
+    revision: 'abc:def',
+    origin: null,
+    contents: makePlan().contents,
+    kept: { skills: [], servers: [], workflows: [] },
+    previous: null,
+    held: null,
+    updateError: null,
+  }
+}
+
+it.each(['first', 'replacement', 'unchanged'])('offers safe Git install undo: %s', async (kind) => {
+  const plugin = gitPlugin()
+  if (kind !== 'first') plugin.previous = { version: '0.9.0', revision: 'old:tree' }
+  const plan = makePlan('git-plan', 'Theme Widgets', gitSource)
+  const host = makeHost(async () => plan)
+  host.request.mockImplementation(async (method) => {
+    if (method === 'plugins.inspect') return plan
+    if (method === 'plugins.install')
+      return kind === 'unchanged' ? plugin : { ...plugin, undoInstall: 'install-1' }
+    if (method === 'plugins.rollBack') return plugin
+  })
+  render(<Harness scope={host.scope} />)
+  // A dismissed toast stays in the DOM during its exit animation.
+  await waitFor(() => expect(screen.queryAllByRole('button', { name: 'Undo' })).toHaveLength(0))
+  fireEvent.click(screen.getByRole('button', { name: 'Install from list' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Install' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  if (kind === 'unchanged') {
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    return
+  }
+  fireEvent.click(await screen.findByRole('button', { name: 'Undo' }))
+  const guard = { pluginId: plugin.id, undoInstall: 'install-1' }
+  if (kind === 'first') {
+    expect(host.request).toHaveBeenCalledWith('plugins.uninstall', { ...guard, undoable: true })
+  } else {
+    expect(host.request).toHaveBeenCalledWith('plugins.rollBack', guard)
+    expect(host.request.mock.calls.some(([method]) => method === 'plugins.uninstall')).toBe(false)
+  }
+})
+
+it('invalidates an open Git review when the same version moves to another commit', async () => {
+  const host = makeHost(async () => makePlan())
+  const held = {
+    version: '1.1.0',
+    revision: 'aaaaaaaa:tree',
+    permissions: ['tools'],
+    script: true,
+    foundAt: 1,
+  }
+  const show = (revision: string, open = true) => (
+    <HostScopeContext.Provider value={host.scope}>
+      <PluginUpdateDialog
+        plugin={{ ...gitPlugin(), held: { ...held, revision } }}
+        open={open}
+        onOpenChange={vi.fn()}
+      />
+    </HostScopeContext.Provider>
+  )
+  const { rerender } = render(show(held.revision))
+  const update = await screen.findByRole('button', { name: 'Update' })
+  rerender(show('bbbbbbbb:tree'))
+  expect(screen.getByRole('dialog').textContent).toContain('aaaaaaaa')
+  expect(screen.getByRole('alert').textContent).toContain('Review')
+  fireEvent.click(update)
+  expect(host.request).not.toHaveBeenCalled()
+  rerender(show('bbbbbbbb:tree', false))
+  rerender(show('bbbbbbbb:tree'))
+  host.request.mockResolvedValue(gitPlugin())
+  fireEvent.click(await screen.findByRole('button', { name: 'Update' }))
+  expect(host.request).toHaveBeenCalledWith('plugins.applyUpdate', {
+    pluginId: gitPlugin().id,
+    revision: 'bbbbbbbb:tree',
+  })
 })
 
 it('opens the consent dialog when navigating from list to detail before inspect completes', async () => {

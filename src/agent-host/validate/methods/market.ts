@@ -130,6 +130,11 @@ function shownTools(value: unknown): McpShownTool[] {
   })
 }
 
+function installTarget(params: unknown) {
+  const undoInstall = optionalString(fields(params), 'undoInstall', 64)
+  return { ...installedPlugin(params), ...(undoInstall ? { undoInstall } : {}) }
+}
+
 /** Checks the parameters of the `mcp.*`, `market.*`, `avatarPacks.*`, `plugins.*`, `star.*` methods. */
 export function marketValidators(
   platform: Platform,
@@ -867,12 +872,12 @@ export function marketValidators(
     'plugins.install': (params) => ({ ...pluginInstall(params), ...acceptedRecall(params) }),
     'plugins.discard': pluginToken,
     'plugins.uninstall': (params) => {
-      const { pluginId } = installedPlugin(params)
+      const target = installTarget(params)
       const { undoable } = fields(params)
       if (undoable !== undefined && typeof undoable !== 'boolean') {
         throw invalidParams('undoable must be a boolean')
       }
-      return undoable === undefined ? { pluginId } : { pluginId, undoable }
+      return undoable === undefined ? target : { ...target, undoable }
     },
     'plugins.restore': installedPlugin,
     'plugins.setEnabled': (params) => ({
@@ -906,10 +911,15 @@ export function marketValidators(
       params === undefined || params === null || fields(params).pluginId === undefined
         ? {}
         : installedPlugin(params),
-    'plugins.applyUpdate': installedPlugin,
+    'plugins.applyUpdate': (params) => {
+      const revision = optionalString(fields(params), 'revision', 129)
+      return revision === undefined
+        ? installedPlugin(params)
+        : { ...installedPlugin(params), revision }
+    },
     'plugins.declineUpdate': installedPlugin,
     'plugins.restoreUpdate': installedPlugin,
-    'plugins.rollBack': installedPlugin,
+    'plugins.rollBack': installTarget,
     'plugins.startProgram': installedPlugin,
     'plugins.viewData': (params) => pluginViewData(params, platform),
     'plugins.viewAction': (params) => pluginViewAction(params, platform),

@@ -33,6 +33,7 @@ import {
   holdsProgramOnly,
   permissionRows,
   pluginTitle,
+  updateVersion,
   SCRIPT_ICON,
 } from './plugin-model'
 import { kettuPluginSubject } from './tile-art'
@@ -75,33 +76,32 @@ export function PluginUpdateDialog({
         if (!busy) onOpenChange(next)
       }}
     >
-      <UpdateForm
-        plugin={plugin}
-        held={plugin.held}
-        onBusy={setBusy}
-        onDone={() => onOpenChange(false)}
-      />
+      <UpdateForm current={plugin} onBusy={setBusy} onDone={() => onOpenChange(false)} />
     </MarketDialog>
   )
 }
 
 function UpdateForm({
-  plugin,
-  held,
+  current,
   onBusy,
   onDone,
 }: {
-  plugin: InstalledKettuPlugin
-  held: NonNullable<InstalledKettuPlugin['held']>
+  current: InstalledKettuPlugin
   onBusy: (busy: boolean) => void
   onDone: () => void
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  // MarketDialog mounts a new form on every open. Never swap in a new Git grant mid-review.
+  const [opened] = useState(current)
+  const plugin = opened.source.kind === 'git' ? opened : current
+  const held = plugin.held!
+  const changed = plugin.id !== current.id || held.revision !== current.held?.revision
   const [busy, setBusy] = useState<'apply' | 'skip' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [shown, setShown] = useState(false)
   const notes = useVersionNotes(plugin, held.version)
+  const version = updateVersion(plugin, held)
   const name = pluginTitle(plugin.contents, currentLocale())
   const { added, unchanged } = updateSplit(plugin)
   const addedRows = permissionRows(added)
@@ -114,6 +114,7 @@ function UpdateForm({
   const onlyPermissions = !nowScript && servers.length === 0 && !native && !program
   const nothing = onlyPermissions && addedRows.length === 0 && !held.allows?.length
   const run = async (which: 'apply' | 'skip') => {
+    if (changed) return
     setBusy(which)
     onBusy(true)
     setError(null)
@@ -140,8 +141,8 @@ function UpdateForm({
           />
         }
         title={
-          held.version
-            ? t('market.update.title', { name, version: held.version })
+          version
+            ? t('market.update.title', { name, version })
             : t('plugin.update.titleNoVersion', { name })
         }
         line={
@@ -244,14 +245,14 @@ function UpdateForm({
             )}
           </div>
         )}
-        <MarketDialogError>{error}</MarketDialogError>
+        <MarketDialogError>{changed ? t('plugin.update.gitChanged') : error}</MarketDialogError>
       </MarketDialogBody>
       <MarketDialogFoot
         start={
           <MarketButton
             look="quiet"
             busy={busy === 'skip'}
-            disabled={busy !== null}
+            disabled={changed || busy !== null}
             onClick={() => void run('skip')}
           >
             {t('market.update.skip')}
@@ -265,7 +266,7 @@ function UpdateForm({
           look="main"
           deed="warn"
           busy={busy === 'apply'}
-          disabled={busy !== null}
+          disabled={changed || busy !== null}
           onClick={() => void run('apply')}
         >
           {t('market.do.update')}

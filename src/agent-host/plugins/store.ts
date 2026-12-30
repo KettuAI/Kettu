@@ -3,6 +3,7 @@
 
 import path from 'node:path'
 import { isArtifactTypeName } from '@shared/artifact-types'
+import { gitPluginSource } from '@shared/plugin-git'
 import { LISTING_ID, MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
@@ -61,6 +62,12 @@ import {
   parseViews,
 } from './manifest'
 import { addedOf, type AddedExtensions } from './added'
+import {
+  readRemovedSettings,
+  type DynamicIds,
+  type PendingAccess,
+  type RemovedSettings,
+} from './install-undo'
 import { parsePrograms, type ProgramArchive } from './native-manifest'
 import { parseSlots, type SlotContext } from './slots'
 import { safePackagePath } from './package'
@@ -132,12 +139,15 @@ export interface PluginRecord {
   kept: { skills: string[]; servers: string[]; workflows: string[] }
   /** What its script added while it ran, whose ids are in `kept` too. */
   added?: AddedExtensions
+  pendingAccess?: PendingAccess
   /** Its skills left out of `kept`, since a skill from elsewhere has the name. */
   skipped: PluginSkippedSkill[]
   /** The skills and servers that were on when the plugin was turned off, turned on again with it. */
   wasOn: string[]
   previous: {
     dir: string
+    removed?: RemovedSettings
+    dynamic?: DynamicIds
     version: string | null
     revision: string | null
     automatic?: boolean
@@ -290,6 +300,7 @@ const nullableText = (value: unknown): string | null => (text(value) ? value : n
 
 function sourceOf(value: unknown): PluginSource | null {
   if (!isRecord(value)) return null
+  if (value.kind === 'git') return gitPluginSource(value)
   if (value.kind === 'local' && text(value.path) && isAbsolutePath(value.path, process.platform)) {
     const zip = typeof value.zip === 'string' && PLUGIN_NAME.test(value.zip) ? value.zip : null
     return { kind: 'local', path: value.path, ...(zip === null ? {} : { zip }) }
@@ -701,10 +712,12 @@ function toolAgentsOf(value: unknown): 'all' | AgentId[] {
   return [...new Set(value.filter(isAgentId))]
 }
 
-function ids(value: unknown, pluginId: string): string[] {
+function ids(value: unknown, pluginId: string, gitSwitches = false): string[] {
   if (!Array.isArray(value)) return []
   return value.filter(
-    (item): item is string => typeof item === 'string' && pluginItem(item)?.pluginId === pluginId,
+    (item): item is string =>
+      typeof item === 'string' &&
+      pluginItem(gitSwitches ? item.replace(/^mcp:/, '') : item)?.pluginId === pluginId,
   )
 }
 
@@ -851,6 +864,10 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
     const kept = isRecord(raw.kept) ? raw.kept : {}
     const program = keptProgramOf(raw.program)
     const previousProgram = keptProgramOf(isRecord(raw.previous) ? raw.previous.program : null)
+    const dynamicIds = (value: Record<string, unknown>): DynamicIds => ({
+      skills: ids(value.skills, id),
+      servers: ids(value.servers, id),
+    })
     const previous =
       isRecord(raw.previous) &&
       typeof raw.previous.dir === 'string' &&
@@ -860,6 +877,14 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
             dir: raw.previous.dir,
             version: nullableText(raw.previous.version),
             revision: nullableText(raw.previous.revision),
+            ...(source.kind === 'git'
+              ? {
+                  removed: readRemovedSettings(raw.previous.removed, id),
+                  ...(isRecord(raw.previous.dynamic)
+                    ? { dynamic: dynamicIds(raw.previous.dynamic) }
+                    : {}),
+                }
+              : {}),
             ...(raw.previous.automatic === true ? { automatic: true } : {}),
             ...(previousProgram ? { program: previousProgram } : {}),
           }
@@ -890,8 +915,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       ...(recall ? { recall } : {}),
       ...(recallsAccepted.length > 0 ? { recallsAccepted } : {}),
       kept: {
-        skills: ids(kept.skills, id),
-        servers: ids(kept.servers, id),
+        ...dynamicIds(kept),
         workflows: Array.isArray(kept.workflows)
           ? kept.workflows.filter(
               (item): item is string => typeof item === 'string' && WORKFLOW_ID.test(item),
@@ -899,8 +923,16 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
           : [],
       },
       ...(addedOf(raw.added) ? { added: addedOf(raw.added) } : {}),
+      ...(source.kind === 'git' && isRecord(raw.pendingAccess)
+        ? {
+            pendingAccess: {
+              ...dynamicIds(raw.pendingAccess),
+              choices: readRemovedSettings(raw.pendingAccess.choices, id),
+            },
+          }
+        : {}),
       skipped: skippedOf(raw.skipped, contents),
-      wasOn: ids(raw.wasOn, id),
+      wasOn: ids(raw.wasOn, id, source.kind === 'git'),
       previous,
       held: heldOf(raw.held),
       availableUpdate: availableUpdateOf(raw.availableUpdate),

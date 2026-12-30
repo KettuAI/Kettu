@@ -66,7 +66,10 @@ export function usePluginMenu(
       ))
   // A host older than recalls reports a listing only.
   const canReport =
-    !cloudOff && !listing?.mine && (source.kind === 'kettu' || plugin.recall !== undefined)
+    source.kind !== 'git' &&
+    !cloudOff &&
+    !listing?.mine &&
+    (source.kind === 'kettu' || plugin.recall !== undefined)
   return {
     actions: [
       share.action,

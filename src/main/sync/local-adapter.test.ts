@@ -856,6 +856,36 @@ function makeStandardPackages(): Record<string, MarketPackageSpec> {
 }
 
 describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测试', () => {
+  it('keeps secrets outside the plugin sync snapshot local, including when offline', async () => {
+    const device = await createDesktopDevice({
+      deviceId: 'device-a',
+      deviceName: 'Desktop',
+      vault: new FakeSyncVaultServer(),
+      marketPackages: makeStandardPackages(),
+      projects: [],
+      enableNewDomains: true,
+    })
+    try {
+      const plan = await device.plugins.inspect({ kind: 'kettu', id: 'pkg-plain' })
+      const { id } = await device.plugins.install(plan.token)
+      device.pluginSecrets[id] = { apiToken: 'shared' }
+      // Private Git plugins are omitted from listForSync.
+      device.pluginSecrets.p123456789abc = { apiToken: 'local-only' }
+      expect((await device.adapter.readLocalInput()).secretsVault?.pluginSecrets).toEqual({
+        [id]: device.pluginSecrets[id],
+      })
+      device.setAgentHostOnline(false)
+      const offline = await device.adapter.readLocalInput()
+      expect(offline.secretsVault?.pluginSecrets).toEqual({})
+      expect(offline.failedItems).toContainEqual({
+        domain: 'secrets',
+        itemId: `plugin-secret:${id}`,
+      })
+    } finally {
+      await device.dispose()
+    }
+  })
+
   it('5 个新同步域完整闭环（导出->E2EE加密->跨机解密->落盘）并坚守全部安全红线', async () => {
     const vault = new FakeSyncVaultServer()
     const packages = makeStandardPackages()

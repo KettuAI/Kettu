@@ -682,7 +682,16 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           vault.mcpValues = push.values
           vault.mcpOauth = push.oauth
           vault.agentEnv = push.agentEnv
-          vault.pluginSecrets = push.pluginSecrets
+          // Git plugins are absent from the host's sync snapshot. Never export an
+          // unclassified secret, or treat a missing snapshot as a deletion.
+          const ids = new Set(hostSnapshot?.plugins.map((plugin) => plugin.id))
+          vault.pluginSecrets = Object.fromEntries(
+            Object.entries(push.pluginSecrets).filter(([id]) => {
+              if (!this.deps.agentHost || ids.has(id)) return true
+              failedItems.push({ domain: 'secrets', itemId: `plugin-secret:${id}` })
+              return false
+            }),
+          )
           if (push.botWebhookSecrets) vault.botWebhookSecrets = push.botWebhookSecrets
           if (push.botChannelSecrets) vault.botChannelSecrets = push.botChannelSecrets
         }

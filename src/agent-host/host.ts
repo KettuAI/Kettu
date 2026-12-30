@@ -2629,6 +2629,7 @@ export class AgentHost {
       log: (level, message) => writeLog(level, 'plugins', message),
     })
     this.plugins = new PluginsService({
+      exec: this.execRunner.exec,
       userDataPath: options.userDataPath,
       file: kettuPluginsFile(options.userDataPath, log),
       unpacked: this.marketSkills.unpacked,
@@ -2669,8 +2670,7 @@ export class AgentHost {
       },
       count: (id, version, reason) => void this.marketCommunity.count(id, version, reason),
       page: (pluginId) => this.pluginDomains.page(pluginId),
-      scriptState: (pluginId) =>
-        this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state ?? 'idle',
+      scriptState: (id) => this.pluginHost.status().find((p) => p.id === id)?.state ?? 'idle',
       desktop: options.isDesktopApp === true,
       program: (pluginId) => this.pluginNative.programs.status(pluginId),
       secretsSet: (pluginId) => Object.keys(this.pluginSecrets[pluginId] ?? {}),
@@ -12315,8 +12315,8 @@ export class AgentHost {
         return plugin
       },
       'plugins.discard': ({ token }) => this.plugins.discard(token),
-      'plugins.uninstall': async ({ pluginId, undoable }) => {
-        await this.plugins.uninstall(pluginId, { undoable: undoable === true })
+      'plugins.uninstall': async ({ pluginId, ...options }) => {
+        await this.plugins.uninstall(pluginId, options)
         await this.pluginScripts.whenReady()
       },
       'plugins.restore': async ({ pluginId }) => {
@@ -12345,15 +12345,15 @@ export class AgentHost {
         await this.pluginScripts.whenReady()
         return { plugins }
       },
-      'plugins.applyUpdate': async ({ pluginId }) => {
-        const plugin = await this.plugins.applyUpdate(pluginId)
+      'plugins.applyUpdate': async ({ pluginId, revision }) => {
+        const plugin = await this.plugins.applyUpdate(pluginId, revision)
         await this.pluginScripts.whenReady()
         return plugin
       },
       'plugins.declineUpdate': ({ pluginId }) => this.plugins.declineUpdate(pluginId),
       'plugins.restoreUpdate': ({ pluginId }) => this.plugins.restoreUpdate(pluginId),
-      'plugins.rollBack': async ({ pluginId }) => {
-        const plugin = await this.plugins.rollBack(pluginId)
+      'plugins.rollBack': async ({ pluginId, undoInstall }) => {
+        const plugin = await this.plugins.rollBack(pluginId, undoInstall)
         await this.pluginScripts.whenReady()
         return plugin
       },
