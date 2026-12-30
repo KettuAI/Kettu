@@ -211,7 +211,7 @@ const SPONSORS = [
   },
   {
     slug: 'codecat',
-    name: { zh: 'Codecat', en: 'Codecat' },
+    name: { zh: '安稳猫 API', en: 'Anwenmao API' },
     tag: { zh: '企业级 · 最高送 ¥6', en: 'Up to ¥6 Free' },
     line1: {
       zh: '满血 Claude / GPT / Gemini，高效少返工',

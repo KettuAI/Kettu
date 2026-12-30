@@ -1,6 +1,6 @@
 {
-  "sequence": 17,
-  "updatedAt": "2026-12-30T00:00:00Z",
+  "sequence": 18,
+  "updatedAt": "2026-12-30T16:30:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -624,8 +624,8 @@
     },
     {
       "id": "codecat",
-      "name": "Codecat",
-      "zhName": "Codecat",
+      "name": "Anwenmao API",
+      "zhName": "安稳猫 API",
       "icon": "codecat",
       "category": "partner",
       "catalogGroup": "partner",
@@ -635,14 +635,14 @@
       "zhDescription": "满血不降智 · 企业级专线 · 一键接入",
       "currency": "CNY",
       "keyUrl": "https://www.kettu.sh/go/codecat/app-provider",
-      "consoleName": "Codecat",
-      "zhConsoleName": "Codecat",
+      "consoleName": "Anwenmao API",
+      "zhConsoleName": "安稳猫 API",
       "dashboardUrl": "https://www.kettu.sh/go/codecat/app-provider",
       "endpoints": {
-        "anthropic": "https://api.codecat.fun",
-        "chat": "https://api.codecat.fun/v1",
-        "responses": "https://api.codecat.fun/v1",
-        "gemini": "https://api.codecat.fun/v1beta"
+        "anthropic": "https://ai.anwenapi.com",
+        "chat": "https://ai.anwenapi.com/v1",
+        "responses": "https://ai.anwenapi.com/v1",
+        "gemini": "https://ai.anwenapi.com/v1beta"
       },
       "authKind": "bearer",
       "balance": {

@@ -1692,6 +1692,10 @@ describe('bundled 52-provider catalog, single-address detection, and protocol er
       { id: 'hk', chat: 'https://hk.apophiscode.com/v1' },
     ])
     const codecat = manifest.presets.find((p) => p.id === 'codecat')
+    expect(codecat?.name).toBe('Anwenmao API')
+    expect(codecat?.zhName).toBe('安稳猫 API')
+    expect(codecat?.consoleName).toBe('Anwenmao API')
+    expect(codecat?.zhConsoleName).toBe('安稳猫 API')
     expect(codecat?.category).toBe('partner')
     expect(codecat?.badge).toBe('Up to ¥6 Free')
     expect(codecat?.zhBadge).toBe('最高送 ¥6')
@@ -1700,10 +1704,10 @@ describe('bundled 52-provider catalog, single-address detection, and protocol er
     expect(codecat?.keyUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
     expect(codecat?.dashboardUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
     expect(codecat?.endpoints).toEqual({
-      anthropic: 'https://api.codecat.fun',
-      chat: 'https://api.codecat.fun/v1',
-      responses: 'https://api.codecat.fun/v1',
-      gemini: 'https://api.codecat.fun/v1beta',
+      anthropic: 'https://ai.anwenapi.com',
+      chat: 'https://ai.anwenapi.com/v1',
+      responses: 'https://ai.anwenapi.com/v1',
+      gemini: 'https://ai.anwenapi.com/v1beta',
     })
     expect(codecat?.endpointHint).toBeUndefined()
     expect(codecat?.zhEndpointHint).toBeUndefined()
