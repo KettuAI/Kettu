@@ -1,4 +1,5 @@
 import { stateOf, type CardState, type ReplyCard } from '@shared/reply-cards'
+import { checkFraction, checkState } from './check-fraction'
 
 export interface Check {
   name: string
@@ -13,67 +14,57 @@ export interface Check {
   parts: { passed: number; lost: number } | null
 }
 
-const DURATION = /^[\d.,]+\s*(?:ms|s|sec|min|m|秒|毫秒|分|分钟|小时)$/i
-const PART = /(?<!\S)(\d+)\s*\/\s*(\d+)(?=$|[，,\s项个条]|(?:tests?|checks?)\b|失败|通过)/i
-const UNIT = /^\s*(?:项|个|条|(?:tests?|checks?)\b)\s*/i
+const STATE_HEADERS = ['状态', '结果', 'status', 'result', 'state']
+const COUNT_HEADERS = ['数量', '项数', '个数', 'count', 'tests', 'cases']
+const PASSED = ['通过', '全部通过', 'pass', 'passed', 'all pass', 'all passed']
+const TIME_UNITS = ['ms', 's', 'sec', 'min', 'm', '秒', '毫秒', '分', '分钟', '小时']
 
-// "10/10 error cases" names the checks, while "10/10 errors detected" reports failures.
-const CHECK_NAME =
-  /^(?:error[\s-]+(?:cases?|handling|tests?|checks?)\b|(?:异常|错误|故障)\s*(?:用例|处理|测试|检查))/i
+function isDuration(text: string): boolean {
+  let end = 0
+  while (end < text.length && '0123456789.,'.includes(text[end]!)) end++
+  return end > 0 && TIME_UNITS.includes(text.slice(end).trimStart().toLowerCase())
+}
 
 export function readChecks(card: ReplyCard): Check[] {
-  const head = card.head ?? []
+  const head = card.head?.map((name) => name.toLowerCase()) ?? []
   const columns = head.map((_, i) => i).slice(1)
   const stateColumn =
+    columns.find((i) => STATE_HEADERS.includes(head[i]!)) ??
     columns.find(
       (i) => card.rows.length > 0 && card.rows.every((row) => stateOf(row[i]) !== null),
     ) ??
-    columns.find((i) => /^(?:状态|结果|status|result|state)$/i.test(head[i]!)) ??
     1
-  const countColumn = columns.find((i) => /^(?:数量|项数|个数|count|tests|cases)$/i.test(head[i]!))
+  const countColumn = columns.find((i) => COUNT_HEADERS.includes(head[i]!))
   return card.rows.map((row) => {
     const said = row[stateColumn] ?? ''
     const rest = columns
       .filter((i) => i !== stateColumn && i !== countColumn)
       .map((i) => row[i] ?? '')
       .filter((cell) => cell !== '')
-    const part = [said, ...rest].map((cell) => PART.exec(cell)).find((match) => match !== null)
-    const [got, of] = part ? [Number(part[1]), Number(part[2])] : [0, 0]
-    const suffix = part
-      ? part.input
-          .slice(part.index + part[0].length)
-          .replace(UNIT, '')
-          .trim()
-      : ''
-    // After a comma the status describes the row, not the numerator.
-    const text = suffix.replace(/^[，,]\s*/, '')
-    const label = stateOf(text.replace(CHECK_NAME, '').replace(UNIT, ''))
-    const countsFailures = label === 'bad' && text === suffix
-    const lost = countsFailures ? Math.min(got, of) : Math.max(0, of - got)
-    // A leading status describes the row even when the fraction says "0/10 failed".
-    let state = stateOf(said) ?? stateOf(said.replace(UNIT, '').replace(/^[，,]\s*/, ''))
-    if (state === null && part?.input === said) {
-      state = countsFailures && got === 0 && of > 0 ? 'ok' : label
-    }
-    if (lost > 0 && (state === null || state === 'ok')) state = 'bad'
-    state ??= part ? 'ok' : 'wait'
-    const took = rest.find((cell) => DURATION.test(cell))
-    const alone = part && !rest.some((cell) => cell.includes(part[0]) && cell !== part[0])
+    const score = checkFraction(said)
+    const part = score ?? rest.map(checkFraction).find((value) => value !== null)
+    // A detail can supply the count, but its description is not the row's status.
+    let state = checkState(said) ?? score?.state ?? (part ? 'ok' : 'wait')
+    if (part && part.lost > 0 && state === 'ok') state = 'bad'
+    const took = rest.find(isDuration)
+    const alone = part && !rest.some((cell) => cell.includes(part.raw) && cell !== part.raw)
     return {
       name: row[0] ?? '',
       state,
-      aside: [alone ? `${of - lost}/${of}` : '', took ?? ''].filter(Boolean).join(' · '),
+      aside: [alone ? `${part.passed}/${part.passed + part.lost}` : '', took ?? '']
+        .filter(Boolean)
+        .join(' · '),
       detail: rest
         .filter(
           (cell) =>
             cell !== took &&
-            cell !== part?.[0] &&
-            !(state === 'ok' && /^(?:全部)?通过$|^(?:all )?pass(?:ed)?$/i.test(cell)),
+            cell !== part?.raw &&
+            !(state === 'ok' && PASSED.includes(cell.toLowerCase())),
         )
         .join(' · '),
       count:
         part || countColumn === undefined ? 1 : Number.parseInt(row[countColumn] ?? '', 10) || 1,
-      parts: part ? { passed: of - lost, lost } : null,
+      parts: part ? { passed: part.passed, lost: part.lost } : null,
     }
   })
 }

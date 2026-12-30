@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { Fragment } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { parseReplyCard, REPLY_CARD_KINDS } from '@shared/reply-cards'
+import { parseReplyCard, REPLY_CARD_KINDS, type CardState } from '@shared/reply-cards'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { Markdown } from '@renderer/features/session/markdown'
 import { countChecks, readChecks } from '@renderer/features/session/reply-cards/read-checks'
@@ -299,52 +299,117 @@ describe('#12081 turning reply cards Off preserves draft bodies, code, and app s
 })
 
 describe('checks count the label on the fraction (#12077)', () => {
-  it.each([
-    ['10/10 failed', '', 0, 10, 'bad'],
-    ['10/10 失败', '', 0, 10, 'bad'],
-    ['10/10 tests failed', '', 0, 10, 'bad'],
-    ['10/10 项 失败', '', 0, 10, 'bad'],
-    ['10/10项失败', '', 0, 10, 'bad'],
-    ['0/10失败', '', 10, 0, 'ok'],
-    ['8/10 failed', '', 2, 8, 'bad'],
-    ['2/10 failed', '', 8, 2, 'bad'],
-    ['0/10 failed', '', 10, 0, 'ok'],
-    ['0/0 failed', '', 0, 0, 'bad'],
-    ['12/10 failed', '', 0, 10, 'bad'],
-    ['8/10', '', 8, 2, 'bad'],
-    ['10/10 passed', '', 10, 0, 'ok'],
-    ['12/10 passed', '', 10, 0, 'ok'],
-    ['❌ 10/10 passed', '', 10, 0, 'bad'],
-    ['❌ 0/10 passed', '', 0, 10, 'bad'],
-    ['❌ 8/10 passed', '', 8, 2, 'bad'],
-    ['failed 0/10', '', 0, 10, 'bad'],
-    ['failed', '8/10', 8, 2, 'bad'],
-    ['failed', '10/10 failed', 0, 10, 'bad'],
-    ['failed', '46/48, broken pipe', 46, 2, 'bad'],
-    ['10/10 errors detected', '', 0, 10, 'bad'],
-    ['failed', '8/10 errors detected', 2, 8, 'bad'],
-    ['10/10, broken pipe', '', 10, 0, 'bad'],
-    ['10/10，错误发生', '', 10, 0, 'bad'],
-    ['10/10 error handling tests', '', 10, 0, 'ok'],
-    ['10/10, error cases', '', 10, 0, 'ok'],
-    ['10/10，异常处理', '', 10, 0, 'ok'],
-    ['10/10 error handling tests failed', '', 0, 10, 'bad'],
-    ['2/10 异常用例失败', '', 8, 2, 'bad'],
-    ['failed', '8/10 error cases failed', 2, 8, 'bad'],
-    ['passed', '10/10，异常处理', 10, 0, 'ok'],
-    ['passed', '10/10 error cases', 10, 0, 'ok'],
-    ['10/10 error cases', '', 10, 0, 'ok'],
-    ['10/10, skipped', '', 10, 0, 'wait'],
-    ['8/10，失败', '', 8, 2, 'bad'],
-    ['passed', '10/10 异常用例', 10, 0, 'ok'],
-    ['failed', '2026/04/12 8/10 failed', 2, 8, 'bad'],
-    ['共 0/0 失败', '', 0, 0, 'bad'],
-    ['共 5/10 进行中', '', 5, 5, 'run'],
-  ])('reads %s with detail "%s"', (label, detail, passed, lost, state) => {
+  function check(label: string, passed: number, lost: number, state: CardState, detail = '') {
     const source = `| Name | State | Detail |\n|---|---|---|\n| API | ${label} | ${detail} |`
     const checks = readChecks(parseReplyCard('checks', source, true))
-    expect(checks).toMatchObject([{ state, parts: { passed, lost } }])
-    expect(countChecks(checks)).toEqual({ ok: passed, bad: lost, warn: 0, wait: 0 })
+    const context = `${label} | ${detail}`
+    expect(checks, context).toMatchObject([{ state, parts: { passed, lost } }])
+    const warn = state === 'warn' ? passed : 0
+    expect(countChecks(checks), context).toEqual({ ok: passed - warn, bad: lost, warn, wait: 0 })
+  }
+
+  it('counts failures only when the fraction says so and clamps them to the total', () => {
+    for (const suffix of [
+      ' failed',
+      ' 失败',
+      ' tests failed',
+      ' 项 失败',
+      '项失败',
+      '未通过',
+      '错误',
+      '异常',
+      ' errors detected',
+    ]) {
+      check('10/10' + suffix, 0, 10, 'bad')
+    }
+    for (const n of [0, 2, 8, 10]) {
+      check(`${n}/10 failed`, 10 - n, n, n ? 'bad' : 'ok')
+      check(`${n}/10`, n, 10 - n, n === 10 ? 'ok' : 'bad')
+    }
+    check('0/10失败', 10, 0, 'ok')
+    check('0/0 failed', 0, 0, 'bad')
+    check('共 0/0 失败', 0, 0, 'bad')
+    check('12/10 failed', 0, 10, 'bad')
+    check('12/10 passed', 10, 0, 'ok')
+    check('10/10 passed', 10, 0, 'ok')
+    check('共 5/10 进行中', 5, 5, 'run')
+    check('8 / 10 CHECKS FAILED', 2, 8, 'bad')
+    check('2/10 failing checks', 8, 2, 'bad')
+    check('8/10 失敗', 2, 8, 'bad')
+  })
+
+  it('keeps a leading status separate from the count', () => {
+    for (const n of [0, 8, 10]) check(`❌ ${n}/10 passed`, n, 10 - n, 'bad')
+    check('failed 0/10', 0, 10, 'bad')
+    check('warn', 10, 0, 'warn', '0/10 failed')
+    check('running', 10, 0, 'run', '0/10 failed')
+    check('failed', 10, 0, 'bad', '0/10 failed')
+    check('⚠️ 0/10 failed', 10, 0, 'warn')
+    check('tests warn 0/10 failed', 10, 0, 'warn')
+    check('❌ 0/10 failed', 10, 0, 'bad')
+  })
+
+  it('separates a check name from its explicit outcome', () => {
+    for (const name of [
+      'error cases',
+      'error handling tests',
+      'broken link checks',
+      'error handling cases',
+    ]) {
+      check(`10/10 ${name}`, 10, 0, 'ok')
+      check(`10/10 ${name} passed`, 10, 0, 'ok')
+      check(`10/10 ${name} failed`, 0, 10, 'bad')
+    }
+    check('2/10 异常用例失败', 8, 2, 'bad')
+    check('10/10 异常处理用例失败', 0, 10, 'bad')
+    check('8/10 error handling tests failed: timeout', 2, 8, 'bad')
+  })
+
+  it('applies a separate clause to the row without reversing the count', () => {
+    for (const label of [
+      '10/10, broken pipe',
+      '10/10，错误发生',
+      '10/10 error cases, broken pipe',
+      '10/10 error handling tests, failed',
+      '10/10 异常用例，失败',
+      '10/10, tests failed',
+    ]) {
+      check(label, 10, 0, 'bad')
+    }
+    for (const label of ['10/10, error cases', '10/10，异常处理', '10/10 passed, 0 failed']) {
+      check(label, 10, 0, 'ok')
+    }
+    for (const label of [
+      '10/10, warn',
+      '10/10，警告',
+      '10/10 error cases, warn',
+      '10/10 passed, but slow',
+    ]) {
+      check(label, 10, 0, 'warn')
+    }
+    check('10/10, skipped', 10, 0, 'wait')
+    check('8/10，失败', 8, 2, 'bad')
+    check('8/10 failed, timeout', 2, 8, 'bad')
+  })
+
+  it('takes counts from a detail without treating its subject as the row status', () => {
+    for (const detail of [
+      '10/10，异常处理',
+      '10/10 error cases',
+      '10/10 异常用例',
+      '10/10 errors fixed',
+      '10/10 error scenarios',
+      '10/10 broken link checks passed',
+    ]) {
+      check('passed', 10, 0, 'ok', detail)
+    }
+    check('ok', 10, 0, 'ok', '10/10 异常场景')
+    check('failed', 8, 2, 'bad', '8/10')
+    check('failed', 0, 10, 'bad', '10/10 failed')
+    check('failed', 46, 2, 'bad', '46/48, broken pipe')
+    check('failed', 2, 8, 'bad', '8/10 errors detected')
+    check('failed', 2, 8, 'bad', '8/10 error cases failed')
+    check('failed', 2, 8, 'bad', '2026/04/12 8/10 failed')
   })
 
   it('recognizes a status after a unit without a fraction', () => {
@@ -354,26 +419,38 @@ describe('checks count the label on the fraction (#12077)', () => {
     expect(countChecks(checks)).toEqual({ ok: 1, bad: 1, warn: 0, wait: 0 })
   })
 
-  it.each([
-    ['10/10, warn', '', 'warn'],
-    ['10/10，警告', '', 'warn'],
-    ['warn', '0/10 failed', 'warn'],
-    ['running', '0/10 failed', 'run'],
-    ['failed', '0/10 failed', 'bad'],
-    ['⚠️ 0/10 failed', '', 'warn'],
-    ['tests warn 0/10 failed', '', 'warn'],
-    ['❌ 0/10 failed', '', 'bad'],
-  ])('keeps the explicit state %s when no checks failed', (label, detail, state) => {
-    const source = `| Name | State | Detail |\n|---|---|---|\n| API | ${label} | ${detail} |`
+  it('respects explicit state and count columns when a detail resembles a status', () => {
+    const source = [
+      '| Name | Detail | State | Count |',
+      '|---|---|---|---|',
+      '| API | error scenarios | passed | 10 |',
+      '| UI | ok on retry | failed | 2 |',
+    ].join('\n')
     const checks = readChecks(parseReplyCard('checks', source, true))
-    expect(checks).toMatchObject([{ state, parts: { passed: 10, lost: 0 } }])
-    const warn = state === 'warn' ? 10 : 0
-    expect(countChecks(checks)).toEqual({ ok: 10 - warn, bad: 0, warn, wait: 0 })
+    expect(countChecks(checks)).toEqual({ ok: 10, bad: 2, warn: 0, wait: 0 })
   })
 
-  it('shows the passed count alongside the duration', () => {
-    const source = '| Name | State | Time |\n|---|---|---|\n| API | 8/10 failed | 2 s |'
-    expect(readChecks(parseReplyCard('checks', source, true))[0]?.aside).toBe('2/10 · 2 s')
+  it('keeps dates and paths out of the counts', () => {
+    for (const detail of ['2026/04/12', 'v1/2', 'dir/8/10', '8/10ms', '1/2.5', '1/2秒', '1.5/2']) {
+      const source = `| Name | State | Detail |\n|---|---|---|\n| API | passed | ${detail} |`
+      expect(readChecks(parseReplyCard('checks', source, true))[0]?.parts, detail).toBeNull()
+    }
+  })
+
+  it('sums mixed rows and shows the passed count beside the duration only when needed', () => {
+    const source = [
+      '| Name | State | Detail | Time |',
+      '|---|---|---|---|',
+      '| API | 8/10 failed | | 2 s |',
+      '| UI | failed | 46/48, broken pipe | 3 ms |',
+      '| Web | 10/10 error cases, warn | | |',
+      '| CLI | passed | 10/10 errors fixed | |',
+      '| Docs | skipped | | |',
+    ].join('\n')
+    const checks = readChecks(parseReplyCard('checks', source, true))
+    expect(checks.map((check) => check.aside)).toEqual(['2/10 · 2 s', '3 ms', '10/10', '', ''])
+    expect(checks[1]?.detail).toBe('46/48, broken pipe')
+    expect(countChecks(checks)).toEqual({ ok: 58, bad: 10, warn: 10, wait: 1 })
   })
 })
 
