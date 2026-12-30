@@ -6099,7 +6099,6 @@ export class BotManager {
       projectName: req.projectName,
       snapshot: {
         ...snapshot,
-        requiresUser: snapshot.requiresUser || snapshot.permission.mustAsk === true,
         hostId: req.targetHostId,
         hostName: req.targetHostName,
       },

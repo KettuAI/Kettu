@@ -4338,11 +4338,11 @@ export class ClaudeConnection implements AgentConnection {
       }
       return { behavior: 'allow', updatedInput: input, toolUseID: permission.toolUseID }
     }
-    const blockedByStepPaths = this.isOutsideStepAllowedPaths(session, toolName, input)
+    const userOnly =
+      permission.autoModeUnchecked || this.isOutsideStepAllowedPaths(session, toolName, input)
     const mcpAutoAllow = this.isAutoAllowedMcpTool(session, toolName, input)
     if (
-      !blockedByStepPaths &&
-      !permission.autoModeUnchecked &&
+      !userOnly &&
       (mcpAutoAllow ||
         (session.choices.mode === 'bypassPermissions' &&
           toolName !== 'AskUserQuestion' &&
@@ -4405,7 +4405,7 @@ export class ClaudeConnection implements AgentConnection {
       targetId,
       toolName,
       input,
-      blockedByStepPaths ? { ...permission, suppressAlwaysAllowRule: true } : permission,
+      userOnly ? { ...permission, suppressAlwaysAllowRule: true } : permission,
     )
   }
 

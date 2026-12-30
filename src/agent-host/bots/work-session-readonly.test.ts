@@ -3268,9 +3268,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     // 4. A request that must be asked is left to the user by the policy and by the Bot (#13979).
     const asked = { botId: bot.id, workSessionId: fullWork.sessionId!, requestId: 'must-ask-1' }
     const permission = { requestId: 'must-ask-1', options: ALLOW_AND_DENY, mustAsk: true as const }
-    await h.manager.onWorkPermissionRequested(
-      makePermissionSnapshot({ ...asked, permission, reason: 'other', requiresUser: false }),
-    )
+    await h.manager.onWorkPermissionRequested(makePermissionSnapshot({ ...asked, permission }))
     await expect(
       h.manager.answerWorkRequestFromBot({ ...asked, answer: { optionId: 'allow-once' } }),
     ).rejects.toMatchObject({ code: 'restricted' })

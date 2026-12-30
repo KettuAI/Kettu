@@ -5901,17 +5901,21 @@ describe('permissions', () => {
   it('leaves every call auto mode could not check to the user (#13979)', async () => {
     const kettu = { type: 'http' as const, name: 'kettu', url: 'http://127.0.0.1:9/mcp' }
     const mcpServers = [{ ...kettu, headers: [], autoAllow: ['set_plan'] }]
-    const { sessionId } = await s.connection.newSession('/repo', { mcpServers })
+    const { sessionId } = await s.connection.newSession('/repo', { mcpServers, fullAccess: true })
     const { askWhenAutoModeCannotCheck, canUseTool } = s.sdk.last.options
     expect(askWhenAutoModeCannotCheck).toBe(true)
     for (const id of [sessionId, 'child']) s.connection.register(id, target)
     ;(s.connection as unknown as { children: Map<string, string> }).children.set('child', sessionId)
-    const unchecked = { signal: new AbortController().signal, autoModeUnchecked: true }
+    const always = { type: 'addRules', behavior: 'allow', destination: 'localSettings' } as const
+    const suggestions = [{ ...always, rules: [{ toolName: 'Bash', ruleContent: 'npm test:*' }] }]
+    const unchecked = { signal: new AbortController().signal, autoModeUnchecked: true, suggestions }
     void canUseTool!('Bash', {}, { ...unchecked, toolUseID: 't1' })
     void canUseTool!('Bash', {}, { ...unchecked, toolUseID: 't2', agentID: 'child' })
     void canUseTool!('mcp__kettu__set_plan', {}, { ...unchecked, toolUseID: 't3' })
     await settle()
-    expect(target.asked.map(({ request }) => request.mustAsk)).toEqual([true, true, true])
+    // With only Allow once and Deny to choose from.
+    const asked = target.asked.map(({ request }) => [request.mustAsk, request.options.length])
+    expect(asked).toEqual(Array(3).fill([true, 2]))
     await s.connection.newSession('/repo', { hidden: 'side' })
     expect(s.sdk.last.options.askWhenAutoModeCannotCheck).toBeUndefined()
   })
