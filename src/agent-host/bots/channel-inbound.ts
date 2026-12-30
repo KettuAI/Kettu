@@ -23,6 +23,7 @@ import { hostReachable } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import { FROM_CHANNEL_QUOTE_CHARS, type FromChannel, type FromSession } from '@shared/thread'
 import { cutText, repairCutText } from '@shared/whole-text'
+import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { BotSessionBridge, DispatchParams } from './manager-deps'
 import type { ChannelCommandPlace } from './channels/inbound-fields'
@@ -56,6 +57,7 @@ export interface InboundAnswer {
   accepted: boolean
   reply?: string
   reason?: string
+  permanent?: boolean
 }
 
 /** What it needs of the Bot manager. */
@@ -145,6 +147,11 @@ const TOLD_OR_MEANT = new Set([
   'paused',
   'private',
 ])
+const PERMANENT_REASONS = new Set(['agent_gone', 'agent_unknown', 'agent_unusable'])
+function permanentTag(error: unknown): { permanent?: true } {
+  const reason = error instanceof HostError ? (error.data as { reason?: unknown })?.reason : null
+  return typeof reason === 'string' && PERMANENT_REASONS.has(reason) ? { permanent: true } : {}
+}
 
 function firstWords(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim()
@@ -495,7 +502,8 @@ export class ChannelInbound {
         : { accepted: true, reply: t('bot.channel.reply.received') }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
-      return { accepted: false, reply: this.unavailable(bot, message, reason), reason }
+      const reply = this.unavailable(bot, message, reason)
+      return { accepted: false, reply, reason, ...permanentTag(error) }
     }
   }
 
@@ -629,7 +637,8 @@ export class ChannelInbound {
       return { accepted: true, ...(later ? {} : { reply }) }
     } catch (error) {
       const reason = (error as Error).message
-      return { accepted: false, reply: this.unavailable(bot, message, reason), reason }
+      const reply = this.unavailable(bot, message, reason)
+      return { accepted: false, reply, reason, ...permanentTag(error) }
     }
   }
 
@@ -696,6 +705,7 @@ export class ChannelInbound {
         accepted: false,
         ...(turn.later ? {} : { reply: outsideReason(error) }),
         reason: cause ?? (error as Error).message,
+        ...permanentTag(error),
       }
     }
   }

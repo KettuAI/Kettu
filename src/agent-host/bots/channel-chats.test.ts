@@ -20,6 +20,8 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotChannelReplyEntry, FromChannel, ThreadEntry, UserContent } from '@shared/thread'
 import type { PluginHookReply } from '@shared/plugin-host'
 import { OutboundFiles, type OutboundFile } from '../plugin-runtime/outbound-files'
+import { agentGone } from '../agent-manager/errors'
+import { HostError, invalidParams } from '../errors'
 import { setLocale } from '../i18n'
 import type { InstalledBotChannel } from '../plugins/service'
 import {
@@ -352,11 +354,13 @@ describe('channel chats of a Bot', () => {
   /** Whether the Telegram plugin declares that it sends files, and those it was given. */
   let sendsFiles: boolean
   let lent: OutboundFile[]
+  let openError: Error | null
   let manager: BotManager
 
   function makeManager(over: Partial<BotManagerDeps> = {}): BotManager {
     const bridge: BotSessionBridge = {
       createMainSession: vi.fn(async ({ level, outside }) => {
+        if (openError) throw openError
         const sessionId = `chat-${++seq}`
         created.push({ sessionId, level, outside: outside === true })
         return { sessionId }
@@ -475,6 +479,7 @@ describe('channel chats of a Bot', () => {
     replyWays = []
     sendsFiles = true
     lent = []
+    openError = null
     manager = makeManager()
     await manager.load()
   })
@@ -543,6 +548,22 @@ describe('channel chats of a Bot', () => {
     manager = makeManager()
     await manager.load()
   }
+
+  it('commits 24h dedup on permanent agent errors and retries transient ones', async () => {
+    const { say } = await botWithTelegram()
+    const attempt = async (err: Error, dedupId: string) => {
+      openError = err
+      const first = await say('hi', { dedupId })
+      openError = null
+      const second = await say('hi', { dedupId })
+      return [first.accepted, second.accepted, second.action] as const
+    }
+    expect(await attempt(agentGone('claude-code'), 'p-gone')).toEqual([false, false, 'deduped'])
+    const unknown = invalidParams('Unknown agent x', { reason: 'agent_unknown' })
+    expect(await attempt(unknown, 'p-unknown')).toEqual([false, false, 'deduped'])
+    const transient = new HostError('agent_unavailable', 'stopped')
+    expect(await attempt(transient, 't-1')).toEqual([false, true, 'routed'])
+  })
 
   it('keeps one chat for the private chat, carrying on until it is archived', async () => {
     const { botId, say } = await botWithTelegram()
