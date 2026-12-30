@@ -3,11 +3,13 @@ import type { Workflow } from '@shared/workflow'
 import type { RoundRecord, TaskRecord } from './model'
 import {
   againPrompt,
+  continueHeldPrompt,
   localStructuredAgainPrompt,
   localStructuredStepPrompt,
   remoteAgainPrompt,
   remoteStepPrompt,
   stepPrompt,
+  structuredContinueHeldPrompt,
 } from './prompts'
 
 const LOOP_WORKFLOW: Workflow = {
@@ -456,5 +458,66 @@ describe('workflow round 2+ reuse prompt builders', () => {
       expect(remotePrompt).toContain('stored on coordinator "main-mac"')
       expect(remotePrompt).not.toContain('/host/attachments/sent/')
     }
+  })
+
+  it('instructs agents in every step prompt to stop immediately when the user asks to stop', () => {
+    const draftRound = makeRound({
+      id: 'r1',
+      stepId: 'draft',
+      n: 1,
+      state: 'working',
+      outcome: null,
+      endedAt: null,
+    })
+    const task = makeTask([draftRound])
+    const interactiveTask = makeTask([draftRound])
+    interactiveTask.workflow = {
+      ...LOOP_WORKFLOW,
+      steps: LOOP_WORKFLOW.steps.map((s) =>
+        s.id === 'draft' ? { ...s, mode: 'collab' as const } : s,
+      ),
+    }
+
+    const prompts = [
+      stepPrompt(task, draftRound, { folder: '/wt/task', branch: null }),
+      stepPrompt(interactiveTask, draftRound, { folder: '/wt/task', branch: null }),
+      localStructuredStepPrompt(task, draftRound, { folder: '/wt/task', branch: null }),
+      remoteStepPrompt(task, draftRound, {
+        hostName: 'worker-mac',
+        coordinatorName: 'main-mac',
+        folder: '/remote/repo',
+      }),
+    ]
+    for (const prompt of prompts) {
+      expect(prompt).toContain('If the user asks you to stop')
+      expect(prompt).toContain('do not report')
+      expect(prompt).toContain('do not continue working')
+    }
+  })
+
+  it('builds calm non-nagging continuation prompts when resuming a user-held round', () => {
+    const workMsg = continueHeldPrompt(false, false)
+    expect(workMsg).toContain('keep going')
+    expect(workMsg).toContain('where you stopped')
+    expect(workMsg).toContain('report_step')
+    expect(workMsg).not.toContain('not reported')
+    expect(workMsg).not.toContain('stops the task for the user')
+
+    const pickMsg = continueHeldPrompt(true, false)
+    expect(pickMsg).toContain('keep going')
+    expect(pickMsg).toContain('pick_step_agents')
+    expect(pickMsg).not.toContain('stops the task for the user')
+
+    const interactiveMsg = continueHeldPrompt(false, true)
+    expect(interactiveMsg).toContain('only after the user confirms')
+
+    const structuredMsg = structuredContinueHeldPrompt(false)
+    expect(structuredMsg).toContain('keep going')
+    expect(structuredMsg).toContain('where you stopped')
+    expect(structuredMsg).toContain('kettu-step-report')
+    expect(structuredMsg).not.toContain('stops the task for the user')
+
+    const structuredInteractiveMsg = structuredContinueHeldPrompt(true)
+    expect(structuredInteractiveMsg).toContain('only after the user confirms')
   })
 })

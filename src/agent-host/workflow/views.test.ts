@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { WORKFLOW_FORMAT, type Workflow } from '@shared/workflow'
 import type { TaskRecord } from './model'
-import { summaryOf } from './views'
+import { canPinStep, needsOf, summaryOf, viewOf } from './views'
 
 function makeTask(workflow: Workflow, overrides?: Partial<TaskRecord>): TaskRecord {
   return {
@@ -216,5 +216,130 @@ describe('summaryOf workflow edges and step metadata', () => {
     expect(ruleStep.rounds).toBe(2)
     expect(ruleStep.startedAt).toBe(1100)
     expect(ruleStep.roundStartedAt).toBe(2200)
+  })
+
+  it('projects heldByUser rounds as waiting, non-running, non-needing, and pinnable', () => {
+    const workflow: Workflow = {
+      format: WORKFLOW_FORMAT,
+      name: 'Two Branch',
+      description: 'Parallel branches',
+      locales: {},
+      sendBackLimit: 3,
+      steps: [
+        {
+          id: 'front',
+          name: 'Frontend',
+          prompt: '',
+          by: 'agent',
+          handIn: 'note',
+          youReview: false,
+          outcomes: [{ name: 'Done', to: [], end: 'done', limit: null }],
+          hint: null,
+          reviewOf: [],
+          tools: { mcp: [], skills: [] },
+        },
+        {
+          id: 'back',
+          name: 'Backend',
+          prompt: '',
+          by: 'agent',
+          handIn: 'note',
+          youReview: false,
+          outcomes: [{ name: 'Done', to: [], end: 'done', limit: null }],
+          hint: null,
+          reviewOf: [],
+          tools: { mcp: [], skills: [] },
+        },
+      ],
+    }
+
+    const baseRound = {
+      by: { agentId: 'claude-code' as const, model: null, effort: null },
+      pickedBy: { kind: 'first' as const },
+      reason: null,
+      lane: 'main',
+      queuedAt: 1000,
+      startedAt: 1100,
+      endedAt: null,
+      outcome: null,
+      note: null,
+      document: null,
+      sentBack: null,
+      retryNote: null,
+      stuck: null,
+      asking: false,
+      merge: null,
+      reminded: false,
+      turned: true,
+      picks: null,
+      reviewShared: false,
+    }
+
+    const heldOnly = makeTask(workflow, {
+      rounds: [
+        {
+          ...baseRound,
+          id: 'r1',
+          stepId: 'front',
+          n: 1,
+          state: 'working',
+          sessionId: 's-front',
+          heldByUser: 'stopped',
+        },
+      ],
+    })
+    const heldSummary = summaryOf(heldOnly)
+    expect(heldSummary.status).toBe('running')
+    expect(heldSummary.running).toBe(false)
+    expect(heldSummary.needsYou).toBe(false)
+    expect(heldSummary.needKinds).toEqual([])
+    expect(heldSummary.error).toBe(false)
+    expect(heldSummary.steps[0]).toMatchObject({
+      id: 'front',
+      state: 'waiting',
+      heldByUser: 'stopped',
+    })
+    expect(needsOf(heldOnly)).toEqual([])
+    expect(viewOf(heldOnly).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      heldByUser: 'stopped',
+    })
+    expect(canPinStep(heldOnly, 'front')).toBe(true)
+
+    // When a sibling branch is still actively working, the task stays running while the held step waits.
+    const mixed = makeTask(workflow, {
+      rounds: [
+        {
+          ...baseRound,
+          id: 'r1',
+          stepId: 'front',
+          n: 1,
+          state: 'picking',
+          sessionId: 's-front',
+          heldByUser: 'talking',
+        },
+        {
+          ...baseRound,
+          id: 'r2',
+          stepId: 'back',
+          n: 1,
+          state: 'working',
+          sessionId: 's-back',
+        },
+      ],
+    })
+    const mixedSummary = summaryOf(mixed)
+    expect(mixedSummary.running).toBe(true)
+    expect(mixedSummary.needsYou).toBe(false)
+    expect(mixedSummary.steps[0]).toMatchObject({
+      id: 'front',
+      state: 'waiting',
+      heldByUser: 'talking',
+    })
+    expect(mixedSummary.steps[1]).toMatchObject({ id: 'back', state: 'running' })
+    expect(mixedSummary.steps[1]?.heldByUser).toBeUndefined()
+    expect(canPinStep(mixed, 'front')).toBe(true)
+    expect(canPinStep(mixed, 'back')).toBe(false)
   })
 })

@@ -194,6 +194,26 @@ describe('bot sidebar live working state & workflow attribution (#3981)', () => 
     expect(waitState.liveWaitingCount).toBe(1)
     expect(waitState.waitingWorkflowTitle).toBe('Approve deploy')
     expect(waitState.effectiveStatus).toBe('needs_you')
+
+    const heldTask = makeTask('t-held', {
+      title: 'Paused deploy',
+      status: 'running',
+      running: false,
+      needsYou: false,
+    })
+    const heldState = resolveBotLiveSidebarState({
+      bot,
+      openChats: bot.chats!,
+      chatSummaries: {},
+      workSummaries: [],
+      workflowTasks: [heldTask],
+      hasPendingSend: false,
+      away: false,
+    })
+    expect(heldState.isLiveWorking).toBe(false)
+    expect(heldState.liveWorkingCount).toBe(0)
+    expect(heldState.liveWaitingCount).toBe(0)
+    expect(heldState.effectiveStatus).toBe('idle')
   })
 
   it('collects running workflow tasks started by any Bot chat or work request', () => {

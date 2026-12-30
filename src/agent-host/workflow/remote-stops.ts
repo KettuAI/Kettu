@@ -67,11 +67,22 @@ export function noteRemoteTurn(
   if (summary.userTurnAt !== undefined) {
     userTurnAt = summary.userTurnAt
   }
-  if (startedAt === undefined && userTurnAt === undefined) return false
-  if (prev && prev.startedAt === startedAt && prev.userTurnAt === userTurnAt) return false
+  const handledUserTurnAt = prev?.handledUserTurnAt
+  if (startedAt === undefined && userTurnAt === undefined && handledUserTurnAt === undefined) {
+    return false
+  }
+  if (
+    prev &&
+    prev.startedAt === startedAt &&
+    prev.userTurnAt === userTurnAt &&
+    prev.handledUserTurnAt === handledUserTurnAt
+  ) {
+    return false
+  }
   round.remoteTurn = {
     ...(startedAt !== undefined ? { startedAt } : {}),
     ...(userTurnAt !== undefined ? { userTurnAt } : {}),
+    ...(handledUserTurnAt !== undefined ? { handledUserTurnAt } : {}),
   }
   return true
 }
@@ -83,6 +94,9 @@ export function resetRemoteTurnForSend(round: RoundRecord | undefined): void {
     startedAt: null,
     ...(round.remoteTurn.userTurnAt !== undefined
       ? { userTurnAt: round.remoteTurn.userTurnAt }
+      : {}),
+    ...(round.remoteTurn.handledUserTurnAt !== undefined
+      ? { handledUserTurnAt: round.remoteTurn.handledUserTurnAt }
       : {}),
   }
 }
