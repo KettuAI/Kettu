@@ -206,6 +206,7 @@ export interface BotSessionBridge {
       kettu?: true
       from?: FromSession
       channel?: FromChannel
+      language?: string
       portId?: string
       device?: FromDevice
     },

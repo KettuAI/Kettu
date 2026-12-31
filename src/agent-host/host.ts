@@ -12193,8 +12193,13 @@ export class AgentHost {
           ...(agentId !== undefined ? { agentId } : {}),
           ...(model !== undefined ? { model } : {}),
         }),
-      'bots.sendChat': ({ requestId, ...params }, { portId, device }) => {
-        const send = () => this.bots.sendChat(params, { portId, device: fromDevice(device) })
+      'bots.sendChat': ({ requestId, language, ...params }, { portId, device }) => {
+        const send = () =>
+          this.bots.sendChat(params, {
+            portId,
+            device: fromDevice(device),
+            ...(language !== undefined ? { language } : {}),
+          })
         const again = async (sessionId: string | null) => ({
           sessionId: sessionId!,
           bot: await this.bots.get(params.botId),

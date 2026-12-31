@@ -8248,6 +8248,17 @@ export class BotManager {
     }
   }
 
+  private sendChatBlocks(
+    sessionId: string,
+    blocks: UserContent[],
+    sender?: { portId?: string; device?: FromDevice; language?: string },
+  ): Promise<void> {
+    const { portId, device, language } = sender ?? {}
+    return portId !== undefined || device !== undefined || language !== undefined
+      ? this.deps.sessions.sendMessage(sessionId, blocks, sender)
+      : this.deps.sessions.sendMessage(sessionId, blocks)
+  }
+
   /** Sends the user's message into one of the Bot's chats, opening its session on the first one. */
   async sendChat(
     params: {
@@ -8258,7 +8269,7 @@ export class BotManager {
       start?: BotChatStart
       preparedId?: string
     },
-    sender?: { portId?: string; device?: FromDevice },
+    sender?: { portId?: string; device?: FromDevice; language?: string },
   ): Promise<{ sessionId: string; bot: BotView }> {
     await this.load()
     const bot = this.bots.get(params.botId)
@@ -8293,11 +8304,7 @@ export class BotManager {
     this.siblingOpeningTurns.delete(sessionId)
     this.recordBotWork(bot.id)
     try {
-      if (sender && (sender.portId !== undefined || sender.device !== undefined)) {
-        await this.deps.sessions.sendMessage(sessionId, blocks, sender)
-      } else {
-        await this.deps.sessions.sendMessage(sessionId, blocks)
-      }
+      await this.sendChatBlocks(sessionId, blocks, sender)
     } catch (error) {
       if (!hadSession) {
         const latest = this.bots.get(bot.id)
@@ -9068,7 +9075,7 @@ export class BotManager {
       trackAsOther: boolean
       start?: BotChatStart
       preparedId?: string
-      sender?: { portId?: string; device?: FromDevice }
+      sender?: { portId?: string; device?: FromDevice; language?: string }
       /** The chat it goes to although another may be the main one by now. */
       into?: string
     },
@@ -9102,14 +9109,7 @@ export class BotManager {
     }
     this.mainTurns.arm(sessionId)
     try {
-      if (
-        options.sender &&
-        (options.sender.portId !== undefined || options.sender.device !== undefined)
-      ) {
-        await this.deps.sessions.sendMessage(sessionId, blocks, options.sender)
-      } else {
-        await this.deps.sessions.sendMessage(sessionId, blocks)
-      }
+      await this.sendChatBlocks(sessionId, blocks, options.sender)
     } catch (error) {
       if (!hadMain) {
         const latest = this.bots.get(bot.id)

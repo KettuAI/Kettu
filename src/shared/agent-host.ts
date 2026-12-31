@@ -3185,6 +3185,7 @@ export interface HostContract
       botId: string
       chatId: string
       text: string
+      language?: string
       content?: UserContent[]
       start?: BotChatStart
       preparedId?: string
