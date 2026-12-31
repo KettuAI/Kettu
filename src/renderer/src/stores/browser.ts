@@ -156,6 +156,7 @@ export const useBrowserStore = create<BrowserStore>()((set) => ({
     })
   },
   forget(sessionId) {
+    dismissBrowserNote(sessionId)
     set((s) => {
       const bySession = { ...s.bySession }
       const externalBySession = { ...s.externalBySession }
@@ -355,6 +356,8 @@ export async function transferDraftBrowserToSession(
  */
 export function commitDraftBrowserTransfer(fromPanel: string, toSessionId: string): void {
   if (!isDraftBrowserSession(fromPanel) || fromPanel === toSessionId) return
+  // The first send owns the old draft's annotations; do not reopen its note editor.
+  dismissBrowserNote(fromPanel)
   useBrowserStore.setState((s) => {
     const bySession = { ...s.bySession }
     const externalBySession = { ...s.externalBySession }

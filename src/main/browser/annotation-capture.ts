@@ -1,14 +1,14 @@
 import type { WebContents, WebContentsView } from 'electron'
 import type { BrowserElementRect } from '@shared/browser'
 import { createLogger } from '../log'
-import { annotationCaptureBounds } from './annotate'
+import { ANNOTATION_CAPTURE_TIMEOUT_MS, annotationCaptureBounds } from './annotate'
 
 const log = createLogger('browser')
 /** How long a still of a page may take; a page that draws no frame gets no cover. */
 const STILL_MS = 500
 
 /** How long a screenshot for a message may take before it gives up. */
-export const CAPTURE_TIMEOUT_MS = 10_000
+export const CAPTURE_TIMEOUT_MS = ANNOTATION_CAPTURE_TIMEOUT_MS
 
 /** What a page's view shows now, or null when it cannot be read in time. */
 export function stillOf(contents: WebContents): Promise<Electron.NativeImage | null> {
@@ -35,6 +35,8 @@ export async function captureAnnotationRegion({
   rect,
   pageScale,
   contextId,
+  token,
+  request,
   drawnScale,
   isSameOverlay,
   isCurrent,
@@ -44,6 +46,8 @@ export async function captureAnnotationRegion({
   rect: BrowserElementRect
   pageScale: number
   contextId: number
+  token: string
+  request: number
   drawnScale: () => number
   isSameOverlay: () => boolean
   isCurrent: () => boolean
@@ -77,7 +81,7 @@ export async function captureAnnotationRegion({
     if (isSameOverlay()) {
       void contents.debugger
         .sendCommand('Runtime.evaluate', {
-          expression: 'globalThis.__kettuRegionReady?.()',
+          expression: `globalThis.__kettuRegionReady?.(${JSON.stringify(token)}, ${request})`,
           contextId,
         })
         .catch((error: unknown) => log.warn(`Could not resume region annotation: ${String(error)}`))

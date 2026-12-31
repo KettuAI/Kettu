@@ -1,5 +1,39 @@
 import { describe, expect, it } from 'vitest'
-import { readTextThumb, textThumb } from './attachments'
+import {
+  attachmentPromptParts,
+  browserRegionCaption,
+  readTextThumb,
+  textThumb,
+} from './attachments'
+import type { Attachment } from './thread'
+
+it('sends older hosts ordered screenshot captions without relying on unknown attachment fields', () => {
+  const image: Attachment = {
+    id: 'first',
+    type: 'image',
+    name: 'region.png',
+    mimeType: 'image/png',
+    size: 42,
+    uri: null,
+    sent: null,
+    thumb: null,
+    blob: null,
+  }
+  const annotated = { ...image, browserNote: '左边' }
+  const second = { ...image, id: 'second' }
+  expect([
+    ...attachmentPromptParts(annotated, false),
+    ...attachmentPromptParts({ ...second, browserNote: '右边' }, false),
+  ]).toEqual([
+    { type: 'text', text: browserRegionCaption('左边') },
+    { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+    { type: 'text', text: browserRegionCaption('右边') },
+    { type: 'ref', ref: { kind: 'attachment', attachment: second } },
+  ])
+  expect(attachmentPromptParts(annotated, true)).toEqual([
+    { type: 'ref', ref: { kind: 'attachment', attachment: annotated } },
+  ])
+})
 
 describe('textThumb', () => {
   it('truncates lines on whole UTF-16 characters so emoji at the 120-unit boundary does not throw', () => {

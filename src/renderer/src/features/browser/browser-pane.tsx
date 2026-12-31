@@ -142,6 +142,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const draftHostId = persistedSessionId === null ? newSessionPanelHost(panel) : null
   const state = useBrowserStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
   const noteTarget = useBrowserNoteTarget((s) => (sessionId ? s.bySession[sessionId] : undefined))
+  const annotateBar = useRef<HTMLDivElement>(null)
+  const noteBar = useRef<HTMLFormElement>(null)
   const externalState = useBrowserStore((s) =>
     sessionId ? s.externalBySession[sessionId] : undefined,
   )
@@ -706,6 +708,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     pageMinHeight,
     devtoolsMinHeight,
     state?.annotating,
+    state?.annotatingRegion,
+    noteTarget,
     readOnly,
     maximized,
     state?.notice,
@@ -724,6 +728,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     if (!element) return
     const observer = new ResizeObserver(frameChanged)
     observer.observe(element)
+    if (annotateBar.current) observer.observe(annotateBar.current)
+    if (noteBar.current) observer.observe(noteBar.current)
     const main = element.closest('.ui-as-main')
     if (main && main !== element) observer.observe(main)
     window.addEventListener('resize', frameChanged)
@@ -731,7 +737,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       observer.disconnect()
       window.removeEventListener('resize', frameChanged)
     }
-  }, [frameChanged, showsPage])
+  }, [frameChanged, showsPage, state?.annotating, noteTarget])
 
   useEffect(() => {
     checkCover()
@@ -823,6 +829,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     (next: boolean | 'region') => {
       if (!sessionId || readOnly) return
       if (next && !canAnnotate) return
+      dismissBrowserNote(sessionId)
       void window.kettu.browser
         .setAnnotate(sessionId, next)
         .then((active) => {
@@ -1094,7 +1101,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
             </ThemePart>
             {!readOnly && annotating && sessionId && (
               <>
-                <div className="kp-annotate-bar" data-browser-annotate-bar="">
+                <div ref={annotateBar} className="kp-annotate-bar" data-browser-annotate-bar="">
                   <span role="status" className="kp-annotate-bar__text">
                     <PaneIcon
                       icon={CursorRectangleSelection01Icon}
@@ -1119,7 +1126,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                   </div>
                 </div>
                 {noteTarget?.tabId === state.selected && (
-                  <BrowserAnnotationNote target={noteTarget} onDone={closeNote} />
+                  <BrowserAnnotationNote formRef={noteBar} target={noteTarget} onDone={closeNote} />
                 )}
               </>
             )}

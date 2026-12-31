@@ -3,6 +3,7 @@
 
 import { cutText, repairCutText } from './whole-text'
 import { utf8ByteLength } from './file-name'
+import type { Attachment, UserContent } from './thread'
 
 /** Attachments in one prompt. */
 export const ATTACHMENT_LIMIT = 20
@@ -89,6 +90,21 @@ interface Sendable {
 /** Caption placed immediately before the associated region image in the agent's prompt. */
 export function browserRegionCaption(note: string): string {
   return `Note for the following browser region screenshot: ${note}`
+}
+
+/** Preserve the note on the wire even when an older host strips attachment metadata. */
+export function attachmentPromptParts(
+  attachment: Attachment,
+  supportsBrowserNotes: boolean,
+): UserContent[] {
+  const { browserNote, ...legacyAttachment } = attachment
+  if (!browserNote || supportsBrowserNotes) {
+    return [{ type: 'ref', ref: { kind: 'attachment', attachment } }]
+  }
+  return [
+    { type: 'text', text: browserRegionCaption(browserNote) },
+    { type: 'ref', ref: { kind: 'attachment', attachment: legacyAttachment } },
+  ]
 }
 
 /** Whether a file goes with its contents to an agent that takes embedded context. */

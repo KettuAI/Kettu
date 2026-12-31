@@ -66,15 +66,9 @@ import { isAuxiliaryWindow } from '../window'
 import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
 import type { AllowedSites } from '@shared/ipc'
 import { keepTree } from './accessibility-tree'
-import {
-  ANNOTATE_BINDING,
-  ANNOTATE_WORLD,
-  buildAnnotateInstallScript,
-  buildAnnotateTeardownScript,
-  parseBindingMessage,
-  sanitizeAnnotatedPayload,
-} from './annotate'
+import { ANNOTATE_BINDING, parseBindingMessage, sanitizeAnnotatedPayload } from './annotate'
 import { CAPTURE_TIMEOUT_MS, captureAnnotationRegion, stillOf } from './annotation-capture'
+import { installAnnotationOverlay, removeAnnotationOverlay } from './annotation-overlay'
 import {
   BrowserCertExceptions,
   buildBrowserCertError,
@@ -1806,69 +1800,32 @@ export class BrowserViews {
     const contents = this.contentsOf(tab)
     if (!contents || !contents.debugger.isAttached()) return false
     const op = ++tab.annotateOp
-    // A mode switch replaces the overlay without resizing the pane through an intermediate
-    // "off" state. Invalidate the old binding before installing its replacement.
+    const previousToken = tab.annotateToken
     const previousContextId = tab.annotateContextId
     const token = randomUUID()
     tab.annotateToken = token
-    let contextId: number | null = null
+    const current = () =>
+      tab.annotateOp === op && this.contentsOf(tab) === contents && this.canAnnotate(tab)
     try {
-      await contents.debugger.sendCommand('Runtime.enable')
-      const frameTree = (await contents.debugger.sendCommand('Page.getFrameTree')) as {
-        frameTree?: { frame?: { id?: string } }
+      if (previousToken !== null) {
+        await removeAnnotationOverlay(contents, previousContextId, previousToken)
       }
-      const frameId = frameTree?.frameTree?.frame?.id
-      if (typeof frameId === 'string' && frameId.length > 0) {
-        const world = (await contents.debugger.sendCommand('Page.createIsolatedWorld', {
-          frameId,
-          worldName: ANNOTATE_WORLD,
-        })) as { executionContextId?: number }
-        if (typeof world?.executionContextId === 'number') {
-          contextId = world.executionContextId
-        }
-      }
-      if (region && contextId === null) throw new Error('No isolated world for region annotation')
-      await contents.debugger.sendCommand(
-        'Runtime.addBinding',
-        contextId !== null
-          ? { name: ANNOTATE_BINDING, executionContextName: ANNOTATE_WORLD }
-          : { name: ANNOTATE_BINDING },
-      )
-      const installed = (await contents.debugger.sendCommand('Runtime.evaluate', {
-        expression: buildAnnotateInstallScript(token, region),
-        ...(contextId !== null ? { contextId } : {}),
-        returnByValue: true,
-      })) as { result?: { value?: boolean }; exceptionDetails?: unknown }
-      if (installed.exceptionDetails || (region && installed.result?.value !== true)) {
-        throw new Error('Could not install annotation overlay')
-      }
-      if (tab.annotateOp !== op || this.contentsOf(tab) !== contents || !this.canAnnotate(tab)) {
-        void contents.debugger
-          .sendCommand('Runtime.evaluate', {
-            expression: buildAnnotateTeardownScript(token),
-            ...(contextId !== null ? { contextId } : {}),
-            returnByValue: true,
-          })
-          .catch(() => {})
-        if (tab.annotateOp === op) {
-          tab.annotating = false
-          tab.annotateToken = null
-          tab.annotateContextId = null
-          this.emitTab(tab)
-        }
+      const installed = current()
+        ? await installAnnotationOverlay(contents, token, region, current)
+        : null
+      if (!installed || !current()) {
+        if (installed) await removeAnnotationOverlay(contents, installed.contextId, token)
+        if (tab.annotateOp === op) await this.disableAnnotate(tab, false)
         return false
       }
       tab.annotating = true
       tab.annotatingRegion = region ? true : undefined
-      tab.annotateContextId = contextId
+      tab.annotateContextId = installed.contextId
       this.emitTab(tab)
       return true
     } catch (error) {
       log.warn(`Could not start page annotation: ${(error as Error).message}`)
-      if (tab.annotateOp === op) {
-        tab.annotateContextId = contextId ?? previousContextId
-        await this.disableAnnotate(tab)
-      }
+      if (tab.annotateOp === op) await this.disableAnnotate(tab, false)
       return false
     }
   }
@@ -4709,12 +4666,7 @@ export class BrowserViews {
       this.deps.dialogOpened?.(tabId, type, accepted)
       return
     }
-    if (tab.annotating || tab.annotateToken !== null) {
-      tab.annotateOp += 1
-      tab.annotating = false
-      tab.annotateToken = null
-      tab.annotateContextId = null
-    }
+    if (tab.annotating || tab.annotateToken !== null) void this.disableAnnotate(tab)
     tab.dialog = {
       id: this.nextDialogId++,
       tabId,
@@ -4827,7 +4779,8 @@ export class BrowserViews {
   /** Exits annotation mode on `tab`, tearing down injected overlay DOM and listeners when live. */
   private async disableAnnotate(tab: Tab, teardown = true): Promise<void> {
     tab.annotateOp += 1
-    const wasActive = tab.annotating || tab.annotateToken !== null
+    const token = tab.annotateToken
+    const wasActive = tab.annotating || token !== null
     const contextId = tab.annotateContextId
     tab.annotating = false
     tab.annotatingRegion = undefined
@@ -4836,18 +4789,8 @@ export class BrowserViews {
     if (!wasActive) return
     // Emit immediately so renderer toolbar state updates synchronously while CDP teardown runs.
     this.emitTab(tab)
-    if (teardown) {
-      const contents = this.contentsOf(tab)
-      if (contents?.debugger.isAttached()) {
-        await contents.debugger
-          .sendCommand('Runtime.evaluate', {
-            expression: buildAnnotateTeardownScript(),
-            ...(contextId !== null ? { contextId } : {}),
-            returnByValue: true,
-          })
-          .catch(() => {})
-      }
-    }
+    const contents = teardown && token !== null ? this.contentsOf(tab) : null
+    if (contents && token !== null) await removeAnnotationOverlay(contents, contextId, token)
   }
 
   /** Exits annotation mode on every tab of `browser`. */
@@ -4868,26 +4811,40 @@ export class BrowserViews {
     if (!tab || !tab.annotating) return
     const context = tab.annotateContextId
     if (context !== null && contextId !== context) return
-    const message = parseBindingMessage(payload, tab.annotateToken)
+    const token = tab.annotateToken
+    if (token === null) return
+    const message = parseBindingMessage(payload, token)
     if (!message) return
     if (message.type === 'exit') return this.disableAnnotate(tab)
     const sessionId = tab.sessionId
-    const focusHost = () => liveContents(tab.hostWindow ?? this.deps.window(tab.sessionId))?.focus()
+    const focusHost = () => {
+      const window = tab.hostWindow ?? this.deps.window(tab.sessionId)
+      if (this.isHostWindowFocused(window)) liveContents(window)?.focus()
+    }
     if (message.type === 'region') {
       const contents = this.contentsOf(tab)
       if (!tab.annotatingRegion || !contents || !tab.view || context === null) return
       const url = contents.getURL()
       const op = tab.annotateOp
       const isSameOverlay = () =>
-        tab.annotateOp === op && this.contentsOf(tab) === contents && contents.getURL() === url
+        tab.annotateOp === op &&
+        tab.annotateContextId === context &&
+        this.contentsOf(tab) === contents &&
+        contents.debugger.isAttached()
       const isCurrent = () =>
-        isSameOverlay() && tab.sessionId === sessionId && this.isShown(tab) && this.canAnnotate(tab)
+        isSameOverlay() &&
+        tab.sessionId === sessionId &&
+        contents.getURL() === url &&
+        this.isShown(tab) &&
+        this.canAnnotate(tab)
       const bytes = await captureAnnotationRegion({
         contents,
         view: tab.view,
         rect: message.rect,
         pageScale: message.pageScale,
         contextId: context,
+        token,
+        request: message.request,
         drawnScale: () => this.drawnScale(tab),
         isSameOverlay,
         isCurrent,

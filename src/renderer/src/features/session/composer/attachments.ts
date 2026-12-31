@@ -7,12 +7,14 @@
 import {
   ATTACHMENT_BYTES,
   ATTACHMENT_LIMIT,
+  attachmentPromptParts,
   PASTED_TEXT_CHARS,
   PROMPT_BYTES,
   promptShare,
   textThumb,
   type GrantedAttachment,
 } from '@shared/attachments'
+import { MAX_BROWSER_NOTE_CHARS } from '@shared/browser'
 import {
   putBackAt,
   resolveRemoteFileAttachmentPath,
@@ -20,6 +22,7 @@ import {
 } from '@shared/composer-attachments'
 import { resolveProjectRelativeAttachmentPath } from '@shared/composer-restore'
 import type { Platform } from '@shared/platform'
+import { BROWSER_ATTACHMENT_NOTES_FEATURE } from '@shared/remote/protocol'
 import type { Attachment, UserContent } from '@shared/thread'
 import { fileUrlPath } from '@renderer/lib/format'
 import {
@@ -33,7 +36,7 @@ import {
 import { hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import type { Incoming } from '@renderer/features/files/upload'
-import { hostPlatform } from '@renderer/lib/platform'
+import { hostPlatform, isWeb } from '@renderer/lib/platform'
 import {
   draftAttachments,
   findAttachmentDraft,
@@ -46,6 +49,7 @@ import { useBrowserStore } from '@renderer/stores/browser'
 import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { stashedAttachmentIdsByHost, stashedPrompts } from '@renderer/stores/prompt-stash'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { base64Bytes } from '../media/carried'
 import { pictureFile, type MessagePictureRef } from '../media/picture-source'
 import {
@@ -159,7 +163,9 @@ export function attachBrowserRegion(
 }
 
 export function setDraftRegionNote(draft: string, key: string, note: string): void {
-  patchDraftAttachment(draft, key, { browserNote: note || undefined })
+  patchDraftAttachment(draft, key, {
+    browserNote: note.replaceAll('\0', '').slice(0, MAX_BROWSER_NOTE_CHARS) || undefined,
+  })
 }
 
 /**
@@ -935,8 +941,26 @@ export function attachmentsBlock(
 export function attachmentContent(items: readonly DraftAttachment[]): UserContent[] {
   return items.flatMap((item) => {
     const attachment = attachmentWithNote(item)
-    return attachment ? [{ type: 'ref', ref: { kind: 'attachment', attachment } }] : []
+    return attachment
+      ? attachmentPromptParts(
+          attachment,
+          !attachment.browserNote || supportsBrowserNotes(attachment.id),
+        )
+      : []
   })
+}
+
+function supportsBrowserNotes(id: string): boolean {
+  const hostId = attachmentHost(id)
+  if (hostId === null && !isWeb) return true
+  const connection =
+    hostId === null
+      ? useWebHostStore.getState().host?.connection
+      : useHostsStore.getState().status?.hosts?.find((host) => host.id === hostId)?.connection
+  return (
+    connection?.state === 'online' &&
+    connection.features?.includes(BROWSER_ATTACHMENT_NOTES_FEATURE) === true
+  )
 }
 
 function attachmentWithNote(item: DraftAttachment): Attachment | null {

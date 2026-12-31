@@ -17,6 +17,8 @@ import { BrowserTabsReporter } from './tabs-reporter'
 
 class FakeDebugger extends EventEmitter {
   private attached = false
+  contextId: number | undefined = 101
+  failInstall = false
   readonly commands: { method: string; params?: Record<string, unknown> }[] = []
 
   isAttached(): boolean {
@@ -34,7 +36,14 @@ class FakeDebugger extends EventEmitter {
   async sendCommand(method: string, params?: Record<string, unknown>): Promise<unknown> {
     this.commands.push({ method, params })
     if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } }
-    if (method === 'Page.createIsolatedWorld') return { executionContextId: 101 }
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: this.contextId }
+    if (
+      method === 'Runtime.evaluate' &&
+      this.failInstall &&
+      String(params?.expression).includes('attachShadow')
+    ) {
+      return { exceptionDetails: {} }
+    }
     if (method === 'Runtime.evaluate') return { result: { value: true } }
     return {}
   }
@@ -409,7 +418,7 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
       webContents.debugger.emit('message', {}, 'Runtime.bindingCalled', {
         name: '__kettuAnnotateReport',
         executionContextId,
-        payload: JSON.stringify({ token, type: 'region', rect, pageScale }),
+        payload: JSON.stringify({ token, type: 'region', rect, pageScale, request: 1 }),
       })
     const rect = { x: 200, y: 120, width: 40, height: 40 }
     send({ ...rect, x: -0.1 })
@@ -460,6 +469,7 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
     const expression = commands.findLast((command) => command.method === 'Runtime.evaluate')?.params
       ?.expression
     const token = /const token = "([0-9a-f-]+)"/i.exec(String(expression))?.[1]
+    let request = 0
     const send = () =>
       webContents.debugger.emit('message', {}, 'Runtime.bindingCalled', {
         name: '__kettuAnnotateReport',
@@ -469,11 +479,12 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
           type: 'region',
           rect: { x: 500, y: 300, width: 100, height: 80 },
           pageScale: 1,
+          request: ++request,
         }),
       })
     const resumes = () =>
-      commands.filter(
-        (command) => command.params?.expression === 'globalThis.__kettuRegionReady?.()',
+      commands.filter((command) =>
+        String(command.params?.expression).startsWith('globalThis.__kettuRegionReady?.('),
       ).length
     const image = {
       isEmpty: () => false,
@@ -491,12 +502,20 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
     await vi.waitFor(() => expect(resumes()).toBe(1))
     expect(annotated).toHaveLength(0)
 
+    const beforePushState = Promise.withResolvers<typeof image>()
+    capturePage.mockReturnValueOnce(beforePushState.promise)
+    send()
+    webContents.url += '#new-location'
+    beforePushState.resolve(image)
+    await vi.waitFor(() => expect(resumes()).toBe(2))
+    expect(annotated).toHaveLength(0)
+
     vi.useFakeTimers()
     try {
       capturePage.mockReturnValueOnce(new Promise(() => {}))
       send()
       await vi.advanceTimersByTimeAsync(CAPTURE_TIMEOUT_MS)
-      expect(resumes()).toBe(2)
+      expect(resumes()).toBe(3)
       expect(states.at(-1)?.annotatingRegion).toBe(true)
       expect(webContents.debugger.isAttached()).toBe(true)
       expect(annotated).toHaveLength(0)
@@ -506,6 +525,32 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
     capturePage.mockResolvedValueOnce(image)
     send()
     await vi.waitFor(() => expect(annotated[0]?.sessionId).toBe('session'))
+  })
+
+  it('cleans up the old world before a mode switch and a failed install in the new world', async () => {
+    const { views, states } = await setup()
+    const session = 'switch-worlds'
+    views.show(session, null, false)
+    views.newTab(session)
+    views.navigate(session, 'https://preview.example.com/')
+    const contents = createdViews[0]!.webContents
+    contents.emit('did-stop-loading')
+    const cdp = contents.debugger
+    cdp.contextId = undefined
+    expect(await views.setAnnotate(session, true)).toBe(true)
+    const previous = cdp.commands.length
+
+    cdp.contextId = 102
+    cdp.failInstall = true
+    expect(await views.setAnnotate(session, 'region')).toBe(false)
+    const evaluates = cdp.commands
+      .slice(previous)
+      .filter(({ method }) => method === 'Runtime.evaluate')
+    expect(evaluates.map(({ params }) => params?.contextId)).toEqual([undefined, 102, 102])
+    expect(evaluates[0]?.params?.expression).toContain('cleanup.token ===')
+    expect(evaluates[2]?.params?.expression).toContain('cleanup.token ===')
+    expect(states.at(-1)?.annotating).toBe(false)
+    expect(states.at(-1)?.annotatingRegion).toBeUndefined()
   })
 
   it('returns false when transferring a draft key that has no open browser', async () => {

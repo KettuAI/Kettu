@@ -8,6 +8,7 @@ import {
   isAnnotatableBrowserUrl,
   isBrowserNote,
   MAX_BROWSER_ANNOTATIONS,
+  MAX_BROWSER_NOTE_CHARS,
   type BrowserElementAnnotation,
   type BrowserElementAttributes,
 } from '@shared/browser'
@@ -116,10 +117,11 @@ export function addDraftBrowserAnnotation(
 }
 
 export function setDraftBrowserNote(draft: string, id: string, note: string): void {
+  const normalized = note.replaceAll('\0', '').slice(0, MAX_BROWSER_NOTE_CHARS) || undefined
   setDraftBrowserAnnotations(
     draft,
     draftBrowserAnnotations(draft).map((item) =>
-      item.id === id ? { ...item, note: note || undefined } : item,
+      item.id === id ? { ...item, note: normalized } : item,
     ),
   )
 }

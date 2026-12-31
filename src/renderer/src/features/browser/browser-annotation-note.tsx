@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef } from 'react'
+import { useId, useLayoutEffect, useRef, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MAX_BROWSER_NOTE_CHARS } from '@shared/browser'
 import { Input } from '@renderer/components/ui/input'
@@ -15,9 +15,11 @@ import type { BrowserNoteTarget } from '@renderer/stores/browser'
 export function BrowserAnnotationNote({
   target,
   onDone,
+  formRef,
 }: {
   target: BrowserNoteTarget
   onDone: () => void
+  formRef: Ref<HTMLFormElement>
 }) {
   const { t } = useTranslation('browser')
   const inputId = useId()
@@ -36,6 +38,7 @@ export function BrowserAnnotationNote({
   if (label === undefined) return null
   return (
     <form
+      ref={formRef}
       className="kp-annotate-bar"
       onSubmit={(event) => {
         event.preventDefault()
@@ -64,7 +67,7 @@ export function BrowserAnnotationNote({
           maxLength={MAX_BROWSER_NOTE_CHARS}
           value={element?.note ?? region?.browserNote ?? ''}
           onChange={(event) => {
-            const note = event.currentTarget.value.replaceAll('\0', '')
+            const note = event.currentTarget.value
             if (kind === 'element') setDraftBrowserNote(draft, id, note)
             else setDraftRegionNote(draft, id, note)
           }}

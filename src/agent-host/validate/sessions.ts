@@ -13,6 +13,7 @@ import { isTerminalTarget, type McpTerminalTarget } from '@shared/mcp-terminal'
 import { STEP_ALLOWED_PATH_CHARS, normalizeStepAllowedPath } from '@shared/workflow'
 import {
   ATTACHMENT_LIMIT,
+  browserRegionCaption,
   IMAGE_BYTES,
   MODEL_IMAGE_TYPES,
   PROMPT_BYTES,
@@ -370,7 +371,9 @@ function contentRef(value: unknown, at: string): { ref: ContentRef; bytes: numbe
       }
       return {
         ref: { kind: 'attachment', attachment },
-        bytes: Buffer.byteLength(attachment.browserNote ?? '', 'utf8'),
+        bytes: attachment.browserNote
+          ? Buffer.byteLength(browserRegionCaption(attachment.browserNote), 'utf8')
+          : 0,
       }
     }
     default:

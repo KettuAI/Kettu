@@ -18409,11 +18409,11 @@ export class SessionManager {
         return item
       }
       if (!store) throw invalidParams(t('session.noAttachments'))
-      const attachment = store.view(item.ref.attachment.id)
-      if (item.ref.attachment.browserNote !== undefined) {
-        if (attachment.type !== 'image') throw invalidParams('A browser note requires an image')
-        attachment.browserNote = item.ref.attachment.browserNote
-      }
+      const { id, browserNote } = item.ref.attachment
+      const held = store.view(id)
+      if (browserNote !== undefined && held.type !== 'image')
+        throw invalidParams('A browser note requires an image')
+      const attachment = browserNote === undefined ? held : { ...held, browserNote }
       bytes += promptShare(attachment)
       return { type: 'ref', ref: { kind: 'attachment', attachment } }
     })
@@ -18502,6 +18502,8 @@ export class SessionManager {
       const record = store.get(item.ref.attachment.id)
       if (live.record.bot?.role === 'main') await this.keepInBotSpace(live.id, store, record)
       const fileAccess = this.deps.fileAccess
+      const { browserNote } = item.ref.attachment
+      if (browserNote) wire.push({ type: 'text', text: browserRegionCaption(browserNote) })
       const usedPromptBytes = wire.reduce((sum, block) => sum + blockBytes(block), 0)
       const sent = await sendAttachment(store, record, prompt, {
         sessionId: live.id,
@@ -18521,8 +18523,6 @@ export class SessionManager {
       })
       ids.push(record.id)
       if (sent.blob) blobs.push(sent.blob)
-      const { browserNote } = item.ref.attachment
-      if (browserNote) wire.push({ type: 'text', text: browserRegionCaption(browserNote) })
       attach(sent.block)
       shown.push({
         type: 'ref',

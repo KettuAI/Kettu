@@ -126,6 +126,9 @@ export const SESSION_LIST_DELTA_FEATURE = 'session-list-delta'
  */
 export const ARCHIVED_SESSIONS_LAZY_FEATURE = 'archived-sessions-lazy'
 
+/** Hosts with this feature preserve notes carried on browser screenshot attachments. */
+export const BROWSER_ATTACHMENT_NOTES_FEATURE = 'browser-attachment-notes'
+
 /**
  * Explicit device list polling capability: hosts advertise this in `welcome.features` to indicate
  * support for `devices.watchList` / `devices.unwatchList`, and clients advertising it in
