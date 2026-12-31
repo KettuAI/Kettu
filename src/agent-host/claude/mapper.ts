@@ -91,8 +91,8 @@ import {
   assistantContextUsedPatch,
   assistantLastRequestPatch,
   contextTokens,
-  effectiveAutoCompact,
   isStreamingPlaceholderUsage,
+  streamingWindow,
   type StreamingUsageMeta,
 } from './streaming-usage'
 import { ThinkingTokens } from './thinking-tokens'
@@ -621,24 +621,24 @@ export class ClaudeMapper {
     const out = output()
     if (ctx.replaying) return out
     const previous = ctx.thread.session.usage
-    const size = window?.size ?? previous?.size ?? 0
+    const { size, autoCompactWindow, cap } = streamingWindow(window, previous)
     const placeholder =
       usage !== undefined &&
-      isStreamingPlaceholderUsage(usage, { size, previousUsed: previous?.used ?? 0 })
+      isStreamingPlaceholderUsage(usage, { size: cap, previousUsed: previous?.used ?? 0 })
     // A provider that counts no request tokens sends zeros; that is no count, not an empty context.
-    const counted = usage && !placeholder ? contextTokens(usage) : null
+    const counted = usage ? contextTokens(usage) : null
     // Preserve pending post-compaction usage until real non-zero request tokens arrive.
     if (previous?.pending && (counted === null || counted === 0)) return out
-    const used = counted === 0 && (previous?.used ?? 0) > 0 ? null : counted
+    const used = placeholder || (counted === 0 && (previous?.used ?? 0) > 0) ? null : counted
     const counts = !ctx.cancelling
     if (used === null && !counts) return out
-    const autoCompactWindow = effectiveAutoCompact(window, previous, size)
     out.patches.push({
       op: 'session.update',
       changes: {
         usage: {
           used: used ?? previous?.used ?? 0,
           size,
+          ...(previous?.pending && placeholder ? { pending: true } : {}),
           ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
           cost: previous?.cost ?? null,
           tokens: previous?.tokens ?? null,
@@ -839,8 +839,7 @@ export class ClaudeMapper {
           const out = output()
           const usage = ctx.thread.session.usage
           if (!usage) return out
-          const size = resolved.size ?? usage.size
-          const autoCompactWindow = effectiveAutoCompact(resolved, usage, size)
+          const { size, autoCompactWindow } = streamingWindow(resolved, usage)
           if (usage.size !== size || usage.autoCompactWindow !== autoCompactWindow) {
             const nextUsage = { ...usage, size }
             if (autoCompactWindow !== undefined) nextUsage.autoCompactWindow = autoCompactWindow

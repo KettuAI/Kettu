@@ -2878,3 +2878,34 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
     expect(remoteDesktopRouteCopyKey('local', false)).toBe('viewer.route.local')
   })
 })
+
+it('retries screen window loads and caches success', async ({ onTestFinished }) => {
+  const path = '@renderer/stores/screen-windows'
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  onTestFinished(() => {
+    vi.doUnmock(path)
+    vi.unstubAllGlobals()
+    log.mockRestore()
+  })
+  const list = async () => []
+  const screenWindows = { list, onChanged: vi.fn(), onOpenFailed: vi.fn(), onLastFrame: vi.fn() }
+  vi.stubGlobal('window', { kettu: { screenWindows } })
+  const screens = await import('@renderer/stores/screen-windows-init')
+  screens.initScreenWindows()
+  const host = { hostId: 'h', hostName: 'PC' }
+  const handover: ScreenHandover = { ...host, mode: 'view', quality: 'auto', routeKind: null }
+  const mod = { receiveScreenWindows: vi.fn(), takeScreenBack: vi.fn() }
+  const load = vi.fn(async () => mod)
+  vi.doMock(path, load.mockRejectedValueOnce(new Error('offline')))
+  screens.queueScreenHandover(handover)
+  screenWindows.onChanged.mock.calls[0][0]([{ ...host, taken: true }])
+  await vi.dynamicImportSettled()
+  expect(log).toHaveBeenCalledTimes(1)
+  expect(mod.receiveScreenWindows).toHaveBeenCalledExactlyOnceWith([{ ...host, taken: true }])
+
+  vi.doMock(path, load) // Reset Vitest's module cache so another import would call the factory.
+  screens.queueScreenHandover(handover)
+  await vi.dynamicImportSettled()
+  expect(load).toHaveBeenCalledTimes(2)
+  expect(mod.takeScreenBack).toHaveBeenCalledExactlyOnceWith(handover)
+})

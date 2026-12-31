@@ -35,7 +35,7 @@ import {
 } from '@shared/plugin-memory'
 import type { InstalledMemoryBackend } from '../plugins/service'
 import { writeFileAtomicExclusive } from '../storage'
-import { BuiltinMarkdownDriver, sha256 } from './builtin-driver'
+import { BuiltinMarkdownDriver, contentKey, sha256 } from './builtin-driver'
 import { ClaudeMemoryCache, claudeMemoryDir, readClaudeMemory } from './claude-import'
 import { isMemoryIndexFile, isReservedMemoryId, isValidBuiltinMemoryId, newId } from './entry-file'
 import { INDEX_BYTES } from './index-text'
@@ -924,15 +924,19 @@ describe('MemoryService store', () => {
     expect(await code(driver.removeEntry(driver.globalLayer(), 'memory'))).toBe('not_found')
     expect(await driver.delete({ layer: 'global' }, 'memory')).toBe(false)
 
-    // syncUpsert / syncDelete ignore reserved "memory" id without touching MEMORY.md.
-    await memory.syncUpsert(GLOBAL, {
-      id: 'memory',
-      title: 'Memory',
-      description: 'synced reserved',
-      body: 'should not touch index',
-      source: USER,
-      updatedAt: now + 1000,
-    })
+    // A rejected upsert and an idempotent delete must both leave MEMORY.md intact.
+    expect(
+      await code(
+        memory.syncUpsert(GLOBAL, {
+          id: 'memory',
+          title: 'Memory',
+          description: 'synced reserved',
+          body: 'should not touch index',
+          source: USER,
+          updatedAt: now + 1000,
+        }),
+      ),
+    ).toBe('invalid')
     await memory.syncDelete(GLOBAL, 'memory')
     expect(await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')).toBe(indexBefore)
     expect(await readFile(path.join(projectDir, 'MEMORY.md'), 'utf8')).toBe(projIndexBefore)
@@ -1368,6 +1372,53 @@ describe('MemoryService undo', () => {
     expect(moved.id).toBe(projSaved.entry.id)
     expect(await memory.get(scopeOf(), projSaved.entry.id)).toBeNull()
     expect((await memory.get(GLOBAL, moved.id))?.body).toBe('Stay safe.')
+  })
+
+  it.each(['removeWithRaw', 'delete'] as const)(
+    'records the deletion when the layer scan misses the entry during %s',
+    async (method) => {
+      const driver = new BuiltinMarkdownDriver({
+        root,
+        log: vi.fn(),
+        projects: () => projects,
+        now: () => now,
+      })
+      const layer = driver.globalLayer()
+      const { entry } = await driver.saveWithRaw(layer, null, draft('Recipe', 'Oven 180'), USER)
+      const read = driver.readEntry.bind(driver)
+      const scan = vi.spyOn(driver, 'readEntry')
+      if (method === 'delete') scan.mockImplementationOnce(read)
+      scan.mockRejectedValueOnce(Object.assign(new Error('read failed'), { code: 'EIO' }))
+
+      if (method === 'removeWithRaw') {
+        const removed = await driver.removeWithRaw(layer, entry.id)
+        expect(removed.before).toContain('Oven 180')
+      } else {
+        expect(await driver.delete({ layer: 'global' }, entry.id)).toBe(true)
+      }
+      expect(await read(layer, entry.id)).toBeNull()
+      expect(await driver.deletions(layer)).toEqual([
+        { id: entry.id, content: sha256(contentKey(entry)) },
+      ])
+    },
+  )
+
+  it('restores a missed entry to the index if deleting its file fails', async () => {
+    const driver = new BuiltinMarkdownDriver({
+      root,
+      log: vi.fn(),
+      projects: () => projects,
+      now: () => now,
+      removeFile: async () => {
+        throw new Error('unlink failed')
+      },
+    })
+    const layer = driver.globalLayer()
+    const { entry } = await driver.saveWithRaw(layer, null, draft('Recipe'), USER)
+    vi.spyOn(driver, 'readEntry').mockRejectedValueOnce(new Error('read failed'))
+    await expect(driver.removeWithRaw(layer, entry.id)).rejects.toThrow('unlink failed')
+    expect(await readFile(path.join(layer.dir, 'MEMORY.md'), 'utf8')).toContain(`(${entry.id}.md)`)
+    expect(await driver.deletions(layer)).toEqual([])
   })
 
   it('rolls back MEMORY.md when unlinking an entry file fails after index update (#7562)', async () => {

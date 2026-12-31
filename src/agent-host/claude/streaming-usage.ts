@@ -1,3 +1,4 @@
+import { effectiveContextWindow } from '@shared/context'
 import type { Patch, PromptCache, SessionUsage } from '@shared/thread'
 import type { LastRequest } from '@shared/model-requests'
 import type { ResolvedContextWindow } from './compact-window'
@@ -16,14 +17,16 @@ export function contextTokens(usage: {
   )
 }
 
-export function effectiveAutoCompact(
+export function streamingWindow(
   window: ResolvedContextWindow | null,
-  previous: { autoCompactWindow?: number } | null | undefined,
-  size: number,
-): number | undefined {
-  const candidate =
-    window !== null ? window.autoCompactWindow : (previous?.autoCompactWindow ?? null)
-  return candidate !== null && candidate > 0 && candidate < size ? candidate : undefined
+  previous: SessionUsage | null | undefined,
+) {
+  const size = window?.size ?? previous?.size ?? 0
+  const cap = effectiveContextWindow({
+    size,
+    autoCompactWindow: window ? window.autoCompactWindow : previous?.autoCompactWindow,
+  })
+  return { size, autoCompactWindow: cap < size ? cap : undefined, cap }
 }
 
 export interface StreamingUsageMeta {
@@ -52,7 +55,7 @@ export function isStreamingPlaceholderUsage(
   if ((usage.cache_creation_input_tokens ?? 0) > 0) return false
   if ((usage.output_tokens ?? 0) > 0) return false
   if (context.stopReason) return false
-  if (context.size > 0 && input > context.size) return true
+  if (context.size > 0 && input >= context.size) return true
   if (context.fromAssistant) {
     if (context.previousUsed > 0 && input !== context.previousUsed) return true
     if (context.streaming && context.previousUsed === 0) return true
@@ -73,7 +76,7 @@ export function assistantLastRequestPatch(
     !last ||
     contextTokens(usage) === 0 ||
     isStreamingPlaceholderUsage(usage, {
-      size: window?.size ?? previous?.size ?? 0,
+      size: streamingWindow(window, previous).cap,
       previousUsed: previous?.used ?? 0,
       fromAssistant: true,
       ...meta,
@@ -101,10 +104,10 @@ export function assistantContextUsedPatch(
   cache: PromptCache | undefined = previous?.cache,
   meta?: StreamingUsageMeta,
 ): Patch | null {
-  const size = window?.size ?? previous?.size ?? 0
+  const { size, autoCompactWindow, cap } = streamingWindow(window, previous)
   if (
     isStreamingPlaceholderUsage(usage, {
-      size,
+      size: cap,
       previousUsed: previous?.used ?? 0,
       fromAssistant: true,
       ...meta,
@@ -116,7 +119,6 @@ export function assistantContextUsedPatch(
   // A provider that counts no request tokens sends zeros; that is no count, not an empty context.
   if (counted === 0 && ((previous?.used ?? 0) > 0 || previous?.pending)) return null
   const used = counted + (usage.output_tokens ?? 0)
-  const autoCompactWindow = effectiveAutoCompact(window, previous, size)
   if (
     previous?.used === used &&
     previous.size === size &&

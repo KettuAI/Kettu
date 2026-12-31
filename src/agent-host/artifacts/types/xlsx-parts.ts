@@ -55,6 +55,11 @@ const OPERATOR_OUT: Record<FilterOperator, string> = {
   '<=': 'lessThanOrEqual',
 }
 
+function filterValue(op: FilterOperator, value: string | number): string {
+  const text = String(value)
+  return escapeXml(op === '=' || op === '!=' ? text.replace(/[~*?]/g, '~$&') : text)
+}
+
 function filterXml(filter: SheetFilter): string | null {
   const range = parseRange(filter.range)
   if (!range) return null
@@ -71,7 +76,7 @@ function filterXml(filter: SheetFilter): string | null {
           : `<customFilters${column.and ? ' and="1"' : ''}>${column.rules
               .map(
                 (rule) =>
-                  `<customFilter operator="${OPERATOR_OUT[rule.op]}" val="${escapeXml(String(rule.value))}"/>`,
+                  `<customFilter operator="${OPERATOR_OUT[rule.op]}" val="${filterValue(rule.op, rule.value)}"/>`,
               )
               .join('')}</customFilters>`
       return `<filterColumn colId="${offset}">${inner}</filterColumn>`
