@@ -3,6 +3,7 @@
 
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { HostMemory } from '@shared/host-control'
 import { PERF_THRESHOLDS } from '@shared/perf'
 import {
   PerfOpRing,
@@ -11,6 +12,7 @@ import {
   type NodePerfMonitorHandle,
 } from '@shared/log/perf-node'
 import { onPerfSamplingChanged, perfSampling, writePerfRecord } from '@shared/log/process-log'
+import { countSpawn, flushSpawnCounts, startSpawnCounts } from './spawn-counts'
 
 const MB = 1024 * 1024
 const STUCK_RPC_WARN_MS = 10_000
@@ -67,6 +69,7 @@ export function flushAgentHostPerf(): void {
   dbAggregator.flush()
   gitAggregator.flush()
   flushPacerWindow()
+  flushSpawnCounts()
   monitorHandle?.sampleNow()
 }
 
@@ -143,6 +146,9 @@ export function recordHostGitTiming(
 ): void {
   const ms = Math.max(0, Math.round(durationMs))
   const q = Math.max(0, Math.round(queueMs))
+  if (failure !== 'not-found' && failure !== 'cwd-missing' && failure !== 'spawn') {
+    countSpawn(pool === 'gh' ? 'gh' : 'git', ms + q)
+  }
   if (ms >= PERF_THRESHOLDS.slowGitMs || failure === 'timeout') {
     writePerfRecord('agent-host', 'git.slow', {
       pool,
@@ -195,6 +201,12 @@ export function noteHostAliveProbe(): void {
   )
 }
 
+/** What this process holds, which goes along with each sign of life. */
+export function hostMemory(): HostMemory {
+  const { heapUsed, rss } = process.memoryUsage()
+  return { heapMb: Math.round(heapUsed / MB), rssMb: Math.round(rss / MB) }
+}
+
 async function fileSizeMb(filePath: string): Promise<number | null> {
   const info = await stat(filePath).catch(() => null)
   return info ? round1(info.size / MB) : null
@@ -233,7 +245,10 @@ export function computePerfScaleCounts(
   return { activeSessions, archivedSessions, projects: projects.size }
 }
 
-/** Starts the `agent-host` Node event-loop/memory/GC perf monitor (idle-free when L1 is off). */
+/**
+ * Starts the `agent-host` Node event-loop/memory/GC perf monitor (idle-free when L1 is off) and the
+ * hourly record of the processes the host started.
+ */
 export function startAgentHostPerf(options: {
   getUserDataPath: () => string | null
   getScale?: () => { activeSessions: number; archivedSessions: number; projects: number } | null
@@ -244,7 +259,7 @@ export function startAgentHostPerf(options: {
     if (!dir) return
     void emitHostScaleBaseline(dir, options.getScale?.() ?? undefined)
   }
-  monitorHandle = startNodePerfMonitor({
+  const monitor = startNodePerfMonitor({
     name: 'agent-host',
     extra: () => ({
       activeRpcs: rpcOpRing.activeCount,
@@ -252,5 +267,13 @@ export function startAgentHostPerf(options: {
     }),
     onSamplingStart: emitScale,
   })
+  const stopSpawnCounts = startSpawnCounts()
+  monitorHandle = {
+    sampleNow: () => monitor.sampleNow(),
+    stop: () => {
+      stopSpawnCounts()
+      monitor.stop()
+    },
+  }
   return monitorHandle
 }

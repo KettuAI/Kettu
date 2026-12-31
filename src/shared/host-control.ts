@@ -127,6 +127,12 @@ export interface BusyCounts {
   waiting: number
 }
 
+/** The memory of the host's process in MB: its JavaScript heap, and all of it. */
+export interface HostMemory {
+  heapMb: number
+  rssMb: number
+}
+
 /**
  * The program that runs a script as Node.js, for the shell probe and the agents that are scripts:
  * Electron's binary (its LSUIElement Helper binary on macOS) with ELECTRON_RUN_AS_NODE in the
@@ -772,8 +778,8 @@ export type HostToMain =
   // Makes the key store's backup key if it has none; main pushes host:market-keys with it, then answers.
   | { type: 'host:mcp-backup-key'; callId: number }
   | { type: 'host:ready' }
-  /** The answer to main's own `host:alive`. */
-  | { type: 'host:alive' }
+  /** The answer to main's own `host:alive`, with what the process holds. */
+  | ({ type: 'host:alive' } & HostMemory)
   // The harnesses whose user program the host's first start found, in the order to add them: the
   // settings' owner adds their default agents and records the first start as done.
   | { type: 'host:first-start'; harnesses: HarnessId[] }
