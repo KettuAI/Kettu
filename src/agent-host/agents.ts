@@ -31,6 +31,7 @@ import type {
   ResetSpendCode,
   VersionMoveReason,
 } from '@shared/agent-host'
+import { hasCodebuddyPlanPrefix } from './vendor-usage/codebuddy'
 import { GROK_CACHED_SIGN_IN } from './vendor-usage/grok'
 import { inspectKiroTokenState, type KiroTokenState } from './vendor-usage/kiro'
 import { cursorPoolOf } from './vendor-usage/cursor'
@@ -5668,7 +5669,7 @@ export class AgentManager {
     let enriched =
       agyWithoutAuthStatus && knownAgyEmail ? { ...account, email: knownAgyEmail } : account
     const idDiffers = Boolean(before?.id && enriched.id && before.id !== enriched.id)
-    // Legacy billing labels have no source marker. Only replace a known nickname on sign-in.
+    // An unmarked legacy nickname with the billing prefix is indistinguishable from a plan.
     if (
       slot.def.id === 'codebuddy' &&
       enriched.id &&
@@ -5677,7 +5678,8 @@ export class AgentManager {
       enriched.kind === 'account' &&
       (before.email === null || enriched.email === null || before.email === enriched.email)
     ) {
-      const keepPlan = enriched.nicknameLabel && before.label && !before.nicknameLabel
+      const keepPlan =
+        enriched.nicknameLabel && !before.nicknameLabel && hasCodebuddyPlanPrefix(before.label)
       enriched = { ...(keepPlan ? before : enriched), email: enriched.email ?? before.email }
     }
     // Grok's sign-in names no plan: the one its billing gave the same account stays.

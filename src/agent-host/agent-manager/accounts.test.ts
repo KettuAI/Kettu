@@ -13,7 +13,9 @@ import type { AgentConnection, AgentInit } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { ProcessDriver } from '../driver'
 import { EnvironmentService } from '../shell-env'
+import { parseAgentsFile } from '../storage'
 import { tempFolder } from '../testing/temp'
+import { parseCodebuddyPersonalSummary } from '../vendor-usage/codebuddy'
 import type { VendorUsage } from '../vendor-usage/common'
 import { accountIdentityChanged, accountModelsMayHaveChanged, accountSnapshot } from './accounts'
 import type { Slot } from './slot'
@@ -314,6 +316,36 @@ describe('accountModelsMayHaveChanged', () => {
 })
 
 describe('CodeBuddy cold-start account reconciliation (#14552)', () => {
+  it.each(['Bob', 'Codebuddy Dev'])(
+    'migrates an unmarked nickname to %s without probing',
+    async (name) => {
+      const h = await createCodebuddyHarness(name)
+      const id = await h.writeCreds('u-123')
+      const restore = (entry: unknown) => {
+        const file = parseAgentsFile({ agents: { codebuddy: entry } })
+        if (typeof file === 'string') throw new Error(file)
+        return file.agents.codebuddy!.account
+      }
+      h.slot.signIn = 'signed-in'
+      h.slot.account = restore({
+        account: { kind: 'account', label: 'Alice', email: null, id },
+        limits: [],
+      })
+      expect(h.slot.account?.nicknameLabel).toBeUndefined()
+      await h.agents.ensureReady('codebuddy')
+      h.slot.account = restore(JSON.parse(h.slot.remembered))
+      expect(h.slot.account).toMatchObject({ id, label: name, nicknameLabel: true })
+      h.setAccount({ kind: 'account', id, label: 'Carol', email: null, nicknameLabel: true })
+      expect(restore(JSON.parse(h.slot.remembered))).toMatchObject({
+        id,
+        label: 'Carol',
+        nicknameLabel: true,
+      })
+      expect(h.accountChanged).not.toHaveBeenCalled()
+      expect(h.schedule.mock.calls).toHaveLength(0)
+    },
+  )
+
   it.each([
     ['Alice', false],
     ['Codebuddy Dev', true],
@@ -324,9 +356,11 @@ describe('CodeBuddy cold-start account reconciliation (#14552)', () => {
 
     h.slot.signIn = 'signed-in'
     // Legacy persisted state has plan label with no separate `tier`.
+    const billing = parseCodebuddyPersonalSummary({ data: { SubscriptionPackageName: 'Standard' } })
+    if (billing.kind !== 'ok') throw new Error('Missing CodeBuddy plan')
     h.slot.account = {
       kind: 'account',
-      label: 'Codebuddy Standard',
+      label: billing.summary.tier!,
       email: null,
       id: accountId,
     }
@@ -338,6 +372,7 @@ describe('CodeBuddy cold-start account reconciliation (#14552)', () => {
     expect(h.slot.account?.email).toBeNull()
     expect(h.slot.account?.tier).toBeUndefined()
     expect(h.slot.account?.label).toBe('Codebuddy Standard')
+    expect(h.slot.account?.nicknameLabel).toBeUndefined()
     expect(h.slot.account?.id).toBe(accountId)
 
     // Plan upgrade via applyVendorUsage updates label cleanly and triggers model refresh detection.
