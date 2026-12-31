@@ -197,3 +197,30 @@ describe.each(['en', 'zh-CN'] as const)('the card of a started workflow in %s', 
     guard.expectNoCrash(`${name} in ${language}`)
   })
 })
+
+it('offers to answer the next question of a step whose last one was just answered', async () => {
+  const ask = (question: string): Case => ({ steps: after({ state: 'needs_you', question }) })
+  const press = (name: string) =>
+    act(async () => fireEvent.click(screen.getByRole('button', { name })))
+  seed(ask('Refunds too?'))
+  render(
+    <TooltipProvider>
+      <StartedWorkflowCard card={card} taskId="task-1" agent="Claude Code" />
+    </TooltipProvider>,
+    guard.rootOptions,
+  )
+  await settle()
+  // The folded title line has the button too.
+  await act(async () => fireEvent.click(screen.getAllByRole('button', { name: 'Answer' }).at(-1)!))
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Yes' } })
+  await press('Send')
+  await settle()
+  expect(screen.queryAllByRole('button', { name: 'Answer' })).toHaveLength(0)
+
+  // It asked again before its work in between ever showed.
+  await act(async () => seed(ask('Shipping too?')))
+  await settle()
+  expect(screen.getByText('Shipping too?')).toBeTruthy()
+  expect(screen.getAllByRole('button', { name: 'Answer' }).length).toBeGreaterThan(0)
+  guard.expectNoCrash('the next question')
+})

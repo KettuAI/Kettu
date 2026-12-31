@@ -113,7 +113,9 @@
       "edit": "编辑",
       "delete": "删除",
       "move": "移动",
-      "run": "运行"
+      "run": "运行",
+      "search": "搜索",
+      "fetch": "获取"
     },
     "verbDone": {
       "read": "读取了",

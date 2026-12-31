@@ -53,7 +53,8 @@ export function useRunChanges(
     changes: repo ? changes : undefined,
     count: repo && changes ? changedFileCount(changes) : 0,
     clean: Boolean(repo && changes && changedFileCount(changes) === 0),
-    canOpen: repo === undefined ? own !== null || inRepository : repo !== null,
+    // A worktree of several repositories is a folder that holds them, and no repository itself.
+    canOpen: own !== null || (repo === undefined ? inRepository : repo !== null),
     open,
     openFile,
   }

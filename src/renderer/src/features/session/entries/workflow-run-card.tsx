@@ -4,15 +4,17 @@
 import { useContext, useRef, useState, type ReactNode } from 'react'
 import { CheckmarkCircle02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import { sessionKey } from '@shared/session-keys'
 import type { SessionSummary } from '@shared/agent-host'
 import type { TaskDeliveryEntry } from '@shared/thread'
-import type {
-  TaskStepSummary,
-  TaskSummary,
-  TaskView,
-  Workflow,
-  WorkflowSuggestion,
+import {
+  doneSteps,
+  type TaskStepSummary,
+  type TaskSummary,
+  type TaskView,
+  type Workflow,
+  type WorkflowSuggestion,
 } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
@@ -39,7 +41,7 @@ import { openTaskOn } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { foldWorkflowCard, useWorkflowCardFold } from '@renderer/stores/workflow-card-fold'
-import { doingText } from '../doing-text'
+import { doingOf, type Doing } from '../doing-text'
 import { WorkflowPlacesContext } from '../workflow-places'
 import { StepAnswer } from './workflow-run-answer'
 import { useRunChanges } from './workflow-run-changes'
@@ -87,8 +89,8 @@ function sessionOf(
   return (step.hostId && byId[sessionKey(step.hostId, id)]) || byId[id]
 }
 
-const useDoing = (step: TaskStepSummary | undefined): string =>
-  useSessionsStore((s) => doingText(sessionOf(s.byId, step)))
+const useDoing = (step: TaskStepSummary | undefined): Doing =>
+  useSessionsStore(useShallow((s) => doingOf(sessionOf(s.byId, step))))
 
 /** The card a suggestion becomes once its workflow started. */
 export function StartedWorkflowCard({
@@ -179,7 +181,9 @@ export function WorkflowRunCard({
   const setShut = (next: boolean) =>
     foldWorkflowCard(taskId, next ? 'shut' : 'open', result ? 'below' : above ? 'above' : undefined)
   const [stopping, setStopping] = useState(false)
-  const [answer, setAnswer] = useState<{ stepId: string; sent: boolean } | null>(null)
+  const [answer, setAnswer] = useState<{ stepId: string; asked: string; sent: boolean } | null>(
+    null,
+  )
   const [seen, setSeen] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -190,13 +194,6 @@ export function WorkflowRunCard({
   const begun = task?.steps.filter((step) => ['run', 'held'].includes(stepLook(step, over))) ?? []
   useTaskSessions(taskId, begun.map((step) => step.sessionId ?? '').join(' '), !over)
   const changes = useRunChanges(sessionId, hostId, task)
-  // An answer is over once its step goes on, so the next question gets its button again.
-  if (
-    answer &&
-    !task?.steps.some((step) => step.id === answer.stepId && stepLook(step, over) === 'ask')
-  ) {
-    setAnswer(null)
-  }
 
   const nameOf = (step: TaskStepSummary) =>
     stepTitle(view?.workflow ?? workflow, step.id, step.displayName ?? step.name)
@@ -221,6 +218,12 @@ export function WorkflowRunCard({
     const look = stepLook(step, over)
     if (look !== 'ask' && look !== 'bad') return null
     return stepHelp(step, look, view, hostId, now, nameOf(step))
+  }
+  // An answer belongs to the one question it was opened for. An agent that asks again at once may
+  // never show here as at work in between, and its next question needs the button.
+  const answered = answer && task?.steps.find((step) => step.id === answer.stepId)
+  if (answer && (!answered || askedBy(answered, helpOf(answered)) !== answer.asked)) {
+    setAnswer(null)
   }
   // The button of a question is gone while its field is open, and takes the focus back after it.
   const refocus = useRef(false)
@@ -250,16 +253,16 @@ export function WorkflowRunCard({
         size="compact"
         onClick={() => {
           setShut(false)
-          setAnswer({ stepId: step.id, sent: false })
+          setAnswer({ stepId: step.id, asked: askedBy(step, help), sent: false })
         }}
       >
         {t('workflow.run.answer')}
       </Button>
     )
   }
-  const answered = (step: TaskStepSummary, sent: boolean) => {
+  const closeAnswer = (step: TaskStepSummary, help: StepHelp, sent: boolean) => {
     refocus.current = !sent
-    setAnswer(sent ? { stepId: step.id, sent } : null)
+    setAnswer(sent ? { stepId: step.id, asked: askedBy(step, help), sent } : null)
   }
 
   const first = focus?.steps[0]
@@ -284,16 +287,14 @@ export function WorkflowRunCard({
               sessionId={step.sessionId}
               name={nameOf(step)}
               open={open}
-              onDone={(sent) => answered(step, sent)}
+              onDone={(sent) => closeAnswer(step, help, sent)}
             />
           ),
         }
       }}
     />
   )
-  const stepCount = task
-    ? task.steps.filter((step) => step.state === 'done' && !step.skipped).length
-    : (entry?.steps ?? 0)
+  const stepCount = task ? doneSteps(task.steps) : (entry?.steps ?? 0)
 
   return (
     <>
@@ -397,6 +398,10 @@ interface StepHelp {
   asks: boolean
 }
 
+/** Tells a question from the next one of its step: by its round and its words. */
+const askedBy = (step: TaskStepSummary, help: StepHelp | null): string =>
+  help?.press === 'answer' ? `${step.rounds} ${help.text}` : ''
+
 function stepHelp(
   step: TaskStepSummary,
   look: 'ask' | 'bad',
@@ -489,7 +494,7 @@ function BriefLine({
         ? t('workflow.run.doingSeveral', {
             steps: focus.steps.map(nameOf).join(t('cards.listSeparator')),
           })
-        : t('workflow.run.doing', { step, text: doing })
+        : t('workflow.run.doing', { step, text: doing.text })
   }
 }
 
@@ -593,7 +598,7 @@ function Step({
       state = t('tasks:state.done')
       break
     case 'run':
-      text = doing
+      text = doing.text
       state = t('tasks:state.running')
       break
     case 'held':
@@ -627,6 +632,7 @@ function Step({
       onOpen={onOpen}
       text={text}
       textKey={text}
+      whole={look === 'run' ? doing.whole : undefined}
       end={
         help?.button ||
         (worked && step.agentId && (

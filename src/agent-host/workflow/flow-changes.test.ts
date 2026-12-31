@@ -9,6 +9,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { StepState, TaskStart, TaskView, WorkflowDefaultStepAgent } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
+import { endedBody } from './brought-about'
 import { TaskEngine, type TaskEngineDeps, type TaskStepStart } from './engine'
 import type { MergeResult } from './git'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
@@ -396,6 +397,7 @@ describe('leaving a step out', () => {
     expect(h.ran()).toEqual(['plan', 'ship'])
     await h.report('ship')
     expect(h.view().status).toBe('done')
+    expect(endedBody('Line', h.view().steps)).toBe('Line · 2 steps')
   })
 
   it('stops a step at work and goes on in its folder', async () => {
@@ -952,6 +954,7 @@ describe('ending a task early', () => {
       steps: 2,
       result: 'Wrote the plan. It has two parts.',
     })
+    expect(endedBody('Line', view.steps)).toBe('Line · 1 step')
     // How long the workflow takes is not told by a task that was cut short.
     expect(h.engine.pastRuns(view.workflowId).runs).toBe(0)
     await expect(h.finishEarly()).rejects.toMatchObject({ code: 'conflict' })
@@ -1162,14 +1165,28 @@ describe('what a step and a task brought about, in one line', () => {
     const h = await open({ workflow: LINE })
     await h.start()
     await h.report('plan', null, '## Summary\n\n- Moved `app.config.ts` to **v0.2.3**. Then more.')
-    expect(h.step('plan').did).toBe('Moved app.config.ts to v0.2.3.')
+    expect(h.step('plan').did).toBe('Moved app.config.ts to v0.2.3')
     await h.report('build', null, `${'word '.repeat(40)}end.`)
     expect(h.step('build').did!.length).toBeLessThanOrEqual(80)
     await h.report('check', 'Pass', '把导出按钮做成了蓝色。顺手改了样式。')
-    expect(h.step('check').did).toBe('把导出按钮做成了蓝色。')
+    expect(h.step('check').did).toBe('把导出按钮做成了蓝色')
     expect(h.view().result).toBeUndefined()
     await h.report('ship', null, '发出去了！[看这里](https://example.com/a.b)。别的没动。')
     expect(h.view().result).toBe('发出去了！看这里。')
     expect(h.view().endedEarly).toBeUndefined()
+  })
+
+  it('leaves out the full stop of a step alone', async () => {
+    const h = await open({ workflow: LINE })
+    await h.start()
+    await h.report('plan', null, 'Which one do we keep?')
+    expect(h.step('plan').did).toBe('Which one do we keep?')
+    await h.report('build', null, 'Still looking...')
+    expect(h.step('build').did).toBe('Still looking...')
+    await h.report('check', 'Pass', '全都过了！')
+    expect(h.step('check').did).toBe('全都过了！')
+    await h.report('ship', null, '发出去了。')
+    expect(h.step('ship').did).toBe('发出去了')
+    expect(h.view().result).toBe('发出去了。')
   })
 })

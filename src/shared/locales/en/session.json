@@ -136,7 +136,9 @@
       "edit": "Edit",
       "delete": "Delete",
       "move": "Move",
-      "run": "Run"
+      "run": "Run",
+      "search": "Search",
+      "fetch": "Fetch"
     },
     "verbDone": {
       "read": "Read",

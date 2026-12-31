@@ -22,13 +22,18 @@ import type { StepLook } from './workflow-run-model'
 
 const rows = rowGlide('.ks-flow__row')
 
-/** Names a cut text in full on hover, and only then. */
+/** Names on hover, in full, what the row cuts or shows short, and only that. */
 function nameCut(event: PointerEvent<HTMLElement>): void {
   const row = event.currentTarget
-  const cut = [...(row.parentElement?.querySelectorAll('[data-cut]') ?? [])].filter(
-    (el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1,
-  )
-  row.title = cut.map((el) => el.textContent).join('\n')
+  const parts = [...(row.parentElement?.querySelectorAll<HTMLElement>('[data-cut]') ?? [])]
+  row.title = parts
+    .map((el) => {
+      if (el.dataset.whole) return el.dataset.whole
+      const cut = el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1
+      return cut ? el.textContent : ''
+    })
+    .filter(Boolean)
+    .join('\n')
 }
 
 /** A part that opens and closes in place: its height and its content move together. */
@@ -175,6 +180,7 @@ export function RunStepRow({
   onOpen,
   text,
   textKey,
+  whole,
   end,
   below,
 }: {
@@ -189,6 +195,8 @@ export function RunStepRow({
   text: ReactNode
   /** Changes with `text`, which then comes in anew. */
   textKey?: string
+  /** The text in full, when what the row shows is short for it. */
+  whole?: string
   /** Who did it and how long it took, or the button that helps it on. */
   end: ReactNode
   /** What opens under the row. */
@@ -212,7 +220,7 @@ export function RunStepRow({
         </span>
         <span className="ks-flow__did">
           {text && (
-            <span key={textKey} data-cut>
+            <span key={textKey} data-cut data-whole={whole}>
               {text}
             </span>
           )}
