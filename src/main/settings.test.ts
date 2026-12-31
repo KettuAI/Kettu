@@ -6603,6 +6603,17 @@ describe('agents.antigravity.autoCompactThreshold setting', () => {
 })
 
 describe('notifications.islandSnapshotTitles setting', () => {
+  it('keeps titles private when the setting is missing or invalid on disk', async () => {
+    for (const notifications of [
+      {},
+      { islandSnapshotTitles: 'true' },
+      { islandSnapshotTitles: 1 },
+    ]) {
+      await save({ version: 1, notifications })
+      expect((await SettingsStore.load(dir)).get().notifications.islandSnapshotTitles).toBe(false)
+    }
+  })
+
   it('requires an explicit boolean and keeps the opt-in on this desktop', async () => {
     const store = await SettingsStore.load(dir)
     expect(store.get().notifications.islandSnapshotTitles).toBe(false)

@@ -69,6 +69,36 @@ function makeHostInput(
 }
 
 describe('buildIslandSnapshot', () => {
+  it.each([
+    ['Review https://github.com/org/repo/pull/123', 'Review https://github.com/org/repo/pull/123'],
+    ['Debug http://localhost:3000', 'Debug http://localhost:3000'],
+    ['See https://example.org/~/docs/guide', 'See https://example.org/~/docs/guide'],
+    ['/compact /plan /swarm /api Fix (/swarm)', '/compact /plan /swarm /api Fix (/swarm)'],
+    ['Use openai/gpt-5.4 and org/team/repo', 'Use openai/gpt-5.4 and org/team/repo'],
+    ['file_C:\\Users\\alice\\secret.txt, [C:/Users/me/key];', 'file_, [];'],
+    ['Copy (D:\\data\\file.txt) to C:/temp/file.txt;', 'Copy () to ;'],
+    ['Check ~/file, (~/secrets/key); 检查~/secrets/key', 'Check , (); 检查'],
+    ['修复/Users/alice/.env, [/home/me/key]; (/var/log)', '修复, []; ()'],
+    ['x'.repeat(120), 'x'.repeat(120)],
+    ['x'.repeat(121), 'x'.repeat(119) + '…'],
+  ])('sanitizes opt-in titles without corrupting commands or links: %s', (title, expected) => {
+    const session = makeSession({ id: 's', agentId: 'codex', status: 'running', title })
+    const host = makeHostInput({
+      id: 'paired',
+      name: 'PC',
+      platform: 'linux',
+      sessions: new Map([[session.id, session]]),
+    })
+    const snapshot = buildIslandSnapshot({
+      now: NOW,
+      appVersion: '1',
+      quotaDisplayMode: 'used',
+      hosts: [host],
+      includeSessionTitles: true,
+    })
+    expect(snapshot.activeSessions[0]?.title).toBe(expected)
+  })
+
   it('resolves the owning Bot across hosts and only replaces its own workspace name', () => {
     const running = { agentId: 'codex', status: 'running' } as const
     const bot = { botId: 'b', role: 'work', botName: 'Saved alice@example.com' } as const
@@ -93,7 +123,7 @@ describe('buildIslandSnapshot', () => {
         ...work,
         id: 'missing',
         bot: { ...bot, homeHostId: 'offline' },
-        projectPath: '/repos/workspace',
+        projectPath: '/repos/Bots/b/workspace',
         title: 'Bearer secretvalue',
       }),
     ]
@@ -101,12 +131,13 @@ describe('buildIslandSnapshot', () => {
       makeSession({
         ...work,
         id: 'work',
-        projectPath: 'D:\\app\\bots\\b\\workspace\\',
+        projectPath: '  D:\\app\\Bots\\b\\Workspace\\  ',
         title: 'Review Bearer xyz987 C:\\Private\\app.ts',
       }),
       makeSession({
         ...running,
         id: 'user',
+        origin: undefined,
         projectPath: '/repo/workspace',
         title: 'Build\n api_key=private ~/secret/file C:/Users/bob/doc',
       }),
@@ -1194,12 +1225,28 @@ describe('IslandBridge snapshot integration across platforms', () => {
         summary: {
           ...localSession,
           origin: 'bot_work',
-          bot: { botId: 'b', role: 'work', homeHostId: 'host-mac' },
+          bot: { botId: 'b', role: 'work', homeHostId: 'host-mac', botName: 'Saved Bot' },
+          projectPath: '/data/bots/b/workspace',
         },
       })
-      await writer.flush()
-      const dispatched = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
-      expect(dispatched.activeSessions.find((s) => s.hostId === 'local')?.botName).toBe('Live Bot')
+      const expectBot = async (name: string) => {
+        await writer.flush()
+        const snapshot = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+        expect(snapshot.activeSessions.find((s) => s.hostId === 'local')).toMatchObject({
+          botName: name,
+          project: name,
+          title: null,
+        })
+      }
+      await expectBot('Live Bot')
+      const rename = (name: string) =>
+        bridge.remoteEvent('host-mac', { type: 'bot.changed', bot: { id: 'b', name } })
+      rename('alice@example.com')
+      await expectBot('Saved Bot')
+      rename('Renamed Bot')
+      await expectBot('Renamed Bot')
+      bridge.remoteEvent('host-mac', { type: 'bot.removed', botId: 'b' })
+      await expectBot('Saved Bot')
 
       // Local agent-host restart reconnects on non-macOS while snapshot export is active.
       clock += 5_000

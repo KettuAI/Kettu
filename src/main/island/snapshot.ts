@@ -190,9 +190,10 @@ const TOKEN_PREFIX_RE =
   /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9]{8,}\b/g
 const SECRET_KV_RE =
   /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token)\s*[:=]\s*\S+/gi
-const WIN_PATH_RE = /\b[A-Za-z]:[\\/][^\s"'<>|]+/g
+const WIN_PATH_RE = /[A-Za-z]:(?:\\|\/(?!\/))[^\s"'<>|),;\]]+/g
 const UNC_PATH_RE = /\\\\[^\s"'\\]+\\[^\s"']+/g
-const UNIX_ABS_PATH_RE = /(^|[\s"'(=:])~?\/[^\s"']+/g
+const HOME_PATH_RE = /(^|[^\w./-])~\/[^\s"'<>|),;\]]+/g
+const UNIX_ABS_PATH_RE = /(^|[^\w.:/~%#?&@+-])\/[^\s"'<>|),;\]/]+\/[^\s"'<>|),;\]]+/g
 
 /**
  * Strips control characters, redacts accidental emails/secrets/filesystem paths, collapses
@@ -207,6 +208,7 @@ function sanitizeText(raw: string, maxChars: number): string {
     .replace(EMAIL_RE, '')
     .replace(UNC_PATH_RE, '')
     .replace(WIN_PATH_RE, '')
+    .replace(HOME_PATH_RE, '$1')
     .replace(UNIX_ABS_PATH_RE, '$1')
     .replace(/\s+/g, ' ')
     .trim()
@@ -232,11 +234,12 @@ export function basenameOnly(rawPath: string): string {
   return sanitizeText(leaf, MAX_PROJECT_NAME_CHARS)
 }
 
-function projectDisplayName(summary: SessionSummary, botName: string | null): string {
+function projectDisplayName(summary: SessionSummary, botName: string | null, win: boolean): string {
   if (botName && summary.bot) {
-    const path = summary.projectPath.replace(/[\\/]+/g, '/').replace(/\/$/, '')
-    const workspace = `/bots/${summary.bot.botId}/workspace`
-    if (summary.origin === 'bot_main' || path.endsWith(workspace)) return botName
+    const path = summary.projectPath.trim().replace(/[\\/]+/g, '/')
+    const workspace = win ? /\/bots\/([^/]+)\/workspace\/?$/i : /\/bots\/([^/]+)\/workspace\/?$/
+    const botId = workspace.exec(path)?.[1]
+    if (summary.origin === 'bot_main' || botId === summary.bot.botId) return botName
   }
   return summary.scratch ? '' : basenameOnly(summary.projectPath)
 }
@@ -414,6 +417,7 @@ function finiteTimestamp(value: number | null | undefined): number | null {
 export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnapshot {
   const hosts: IslandSnapshotHost[] = []
   const hostsById = new Map(input.hosts.map((host) => [host.id, host]))
+  const cleanName = (name?: string) => name && sanitizeText(name, MAX_PROJECT_NAME_CHARS)
   const candidates: {
     session: IslandSnapshotSession
     updatedAt: number
@@ -502,8 +506,8 @@ export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnap
               : safeRunningActivity(summary, summary.activity ?? null)
 
       const model = summary.model ? sanitizeText(summary.model, MAX_MODEL_CHARS) || null : null
-      const name = liveBotName(host, summary, hostsById) ?? summary.bot?.botName
-      const botName = name ? sanitizeText(name, MAX_PROJECT_NAME_CHARS) || null : null
+      const name = liveBotName(host, summary, hostsById)
+      const botName = cleanName(name) || cleanName(summary.bot?.botName) || null
       const title = input.includeSessionTitles && summary.title
       const plan =
         summary.plan && summary.plan.total > 0
@@ -517,12 +521,12 @@ export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnap
           hostId: host.id,
           hostName,
           sessionId: summary.id,
-          origin: summary.origin,
+          origin: summary.origin ?? 'user',
           botName,
           title: title ? sanitizeText(title, MAX_TITLE_CHARS) || null : null,
           agentId: summary.agentId,
           model,
-          project: projectDisplayName(summary, botName),
+          project: projectDisplayName(summary, botName, platform === 'win32'),
           status,
           waitingForUser,
           waitingKind,

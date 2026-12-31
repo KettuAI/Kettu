@@ -1506,6 +1506,7 @@ const ENTRIES = {
     description: 'notifications.islandSnapshotTitles.description',
     keywords: 'notifications.islandSnapshotTitles.keywords',
     part: 'desktop',
+    on: (ctx) => ctx.desktop,
     access: 'ask',
     plugins: 'closed',
     ...flag(
