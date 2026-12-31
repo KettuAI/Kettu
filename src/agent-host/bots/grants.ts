@@ -1,20 +1,32 @@
 // What a Bot may do and where, as text and as checks.
 
+import type { Project } from '@shared/agent-host'
 import {
   botGrantHold,
+  checkBotExtraFolderSafety,
   sameBotGrantRef,
   deriveLegacyTargetsFromAuthorizedHosts,
   isBotPlaceGrant,
+  resolveAuthorizedTarget,
   type Bot,
   type BotGrant,
   type BotGrantLevel,
   type BotGrantRef,
+  type BotHostTarget,
   type BotTargetPolicy,
   type BotTemporaryGrant,
   type BotView,
 } from '@shared/bots'
-import { authorizedHostsFromGrants, highestGrantLevel, scopeOfLevel } from '@shared/bot-grants'
+import {
+  authorizedHostsFromGrants,
+  grantLevelForTarget,
+  highestGrantLevel,
+  scopeOfLevel,
+} from '@shared/bot-grants'
+import type { Platform } from '@shared/platform'
 import type { PermissionScope } from '@shared/routines'
+import type { BotManagerDeps } from './manager-deps'
+import { projectListToTargetProjects } from './target-cache'
 
 /** Harnesses that gate each tool call, so a main chat's automatic allows stay in the Bot's folder. */
 export const WORKSPACE_SCOPED_HARNESSES = new Set(['claude-code', 'codex'])
@@ -110,4 +122,86 @@ export function botAuthorizesRemoteHost(
 export function normalizeScopeBasename(scope: string): string {
   const part = scope.split('/').pop() ?? scope
   return part.trim().toLowerCase()
+}
+
+/**
+ * Resolves a Bot's raw grant level for `(hostId, projectPath)` using the target's real source
+ * (`project` vs `extra_folder`) via `resolveAuthorizedTarget`, without widening existing grants.
+ */
+export function resolveUserSessionGrantLevel(
+  bot: Bot,
+  temporary: readonly BotTemporaryGrant[],
+  target: { hostId: string | null; projectPath: string; platform?: Platform },
+  deps: Pick<BotManagerDeps, 'hostName' | 'platform' | 'projects'>,
+  remoteTargets: readonly BotHostTarget[],
+): BotGrantLevel | null {
+  const cleanPath = target.projectPath.trim()
+  if (!cleanPath) return null
+  const cachedRemote =
+    target.hostId === null ? undefined : remoteTargets.find((host) => host.hostId === target.hostId)
+  const platform = target.platform ?? cachedRemote?.platform ?? deps.platform
+  const localProjects: readonly Project[] = target.hostId === null ? deps.projects() : []
+  const hostTarget: BotHostTarget =
+    target.hostId === null
+      ? {
+          hostId: null,
+          name: deps.hostName(),
+          platform,
+          online: true,
+          self: true,
+          projects: projectListToTargetProjects(localProjects, platform),
+          agents: [],
+          load: { cpuPct: null, memPct: null, workingSessions: 0 },
+        }
+      : cachedRemote
+        ? { ...cachedRemote, platform }
+        : {
+            hostId: target.hostId,
+            name: target.hostId,
+            platform,
+            online: false,
+            self: false,
+            projects: [],
+            agents: [],
+            load: { cpuPct: null, memPct: null, workingSessions: 0 },
+          }
+  const verdict = resolveAuthorizedTarget(
+    targetPolicy(bot),
+    target.hostId,
+    cleanPath,
+    [hostTarget],
+    temporary,
+  )
+  if (verdict.ok) {
+    return grantLevelForTarget(
+      bot.grants,
+      temporary,
+      {
+        hostId: target.hostId,
+        path: verdict.project.path,
+        source: verdict.source,
+        ...(verdict.inheritedProjectPath
+          ? { inheritedProjectPath: verdict.inheritedProjectPath }
+          : {}),
+      },
+      platform,
+    )
+  }
+  // Cold remote cache fallback: allow an existing computer grant on a non-traversal safe path
+  // until that paired host's registered project list has been cached.
+  if (
+    target.hostId !== null &&
+    !cachedRemote &&
+    verdict.code === 'host_offline_unknown' &&
+    !/(?:^|[\\/])\.\.(?:$|[\\/])/.test(cleanPath) &&
+    checkBotExtraFolderSafety(cleanPath, platform).ok
+  ) {
+    return grantLevelForTarget(
+      bot.grants,
+      temporary,
+      { hostId: target.hostId, path: cleanPath, source: 'project' },
+      platform,
+    )
+  }
+  return null
 }

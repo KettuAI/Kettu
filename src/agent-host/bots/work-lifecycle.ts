@@ -80,9 +80,11 @@ export function applyPausedSessionStop(request: BotRequest, now: number): void {
 }
 
 /**
- * Whether an owner-direct Bot chat may elevate an in-flight (or paused) Bot work request's
- * permission ceiling in place: requires an unarchived, non-terminal, non-outside, non-routine
- * work request belonging to `bot`, plus an existing `full` grant covering the request's target.
+ * Whether an owner-direct Bot chat may elevate an in-flight, paused, or idle delivered Bot work
+ * request's permission ceiling in place: requires an unarchived, non-outside, non-routine,
+ * non-workspace work request belonging to `bot`, plus an existing `full` grant covering the
+ * request's target. Terminal statuses other than idle `delivered` (such as `cancelled`, `failed`,
+ * or `expired`) remain strictly rejected.
  */
 export function canElevateBotWorkRequest(params: {
   bot: Bot
@@ -91,11 +93,16 @@ export function canElevateBotWorkRequest(params: {
   platform: Platform
   isOwnerDirectChat: boolean
   isFromOutside: boolean
+  isIdle?: boolean
 }): boolean {
-  const { bot, request, temporaryGrants, platform, isOwnerDirectChat, isFromOutside } = params
+  const { bot, request, temporaryGrants, platform, isOwnerDirectChat, isFromOutside, isIdle } =
+    params
   if (!isOwnerDirectChat || isFromOutside) return false
   if (request.botId !== bot.id) return false
-  if (request.archivedAt !== null || BOT_TERMINAL_STATUSES.has(request.status)) return false
+  if (request.archivedAt !== null) return false
+  if (BOT_TERMINAL_STATUSES.has(request.status)) {
+    if (request.status !== 'delivered' || isIdle === false) return false
+  }
   if (request.source.kind === 'routine' || request.handoffOrigin === 'routine') return false
   if (request.handoffOrigin === 'outside') return false
   if (request.workspace) return false
@@ -188,6 +195,11 @@ export function canElevateWorkOrder(
     callerBotId === bot.id &&
     !host.isOutsideChat(bot, callerSessionId) &&
     !host.isNarrowTurn(callerSessionId)
+  const isIdle =
+    request.targetHostId !== null || !request.sessionId
+      ? true
+      : !host.deps.sessions.isSessionRunning(request.sessionId) &&
+        host.deps.sessions.isSessionWaiting?.(request.sessionId) !== true
   return canElevateBotWorkRequest({
     bot,
     request,
@@ -195,6 +207,7 @@ export function canElevateWorkOrder(
     platform: host.platformForTarget(request.targetHostId, request.targetPlatform),
     isOwnerDirectChat,
     isFromOutside: host.isRequestFromOutside(request),
+    isIdle,
   })
 }
 

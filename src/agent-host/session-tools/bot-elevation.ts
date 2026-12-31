@@ -5,7 +5,12 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { BotGrantLevel } from '@shared/bots'
 import { grantLevelRank } from '@shared/bot-grants'
 import type { AgentId, FromBot } from '@shared/thread'
-import { FULL_ACCESS_RANK, type ModeRank, type StartedScope } from '../started-mode'
+import {
+  FULL_ACCESS_RANK,
+  isSafeUnrankedMode,
+  type ModeRank,
+  type StartedScope,
+} from '../started-mode'
 import { LEVEL_NAMES } from './schema'
 import { choicesText, infoOf, modeText, result, titleOf, worktreeText } from './text'
 import type { SessionToolsDeps, ToolSession, ToolSwitchAgentResult } from './types'
@@ -60,19 +65,53 @@ export async function maybeElevateBotWorkPermission(params: {
   canElevate: boolean
   rawWantedMode: string | undefined
   explicitMode: string | undefined
+  targetRanked?: boolean
   callerSessionId: string
   targetHostId: string | null
   sessionId: string
   agentId: AgentId
 }): Promise<void> {
   if (!params.canElevate || params.rawWantedMode === undefined || !params.explicitMode) return
+  const mode =
+    params.targetRanked === false && !isSafeUnrankedMode(params.explicitMode)
+      ? 'full-access'
+      : params.explicitMode
   await params.deps.elevateBotWorkPermission?.({
     callerSessionId: params.callerSessionId,
     targetHostId: params.targetHostId,
     sessionId: params.sessionId,
     agentId: params.agentId,
-    mode: params.explicitMode,
+    mode,
   })
+}
+
+/**
+ * Whether an unranked target agent was narrowed to an asking/read-only mode (such as `plan`) by
+ * `effectiveCeiling < FULL_ACCESS_RANK` during `switch_session_agent`, when the caller did not
+ * explicitly request a mode and the session was previously broader than rank 1 / asking.
+ */
+export function isUnrankedSwitchModeLowered(params: {
+  targetRanked: boolean
+  rawWantedMode: string | undefined
+  effectiveCeiling: ModeRank
+  targetCurrentRank: ModeRank | null
+  currentModeId: string | null | undefined
+  outcomeModeId: string | null | undefined
+}): boolean {
+  const {
+    targetRanked,
+    rawWantedMode,
+    effectiveCeiling,
+    targetCurrentRank,
+    currentModeId,
+    outcomeModeId,
+  } = params
+  if (targetRanked || rawWantedMode !== undefined) return false
+  if (effectiveCeiling >= FULL_ACCESS_RANK) return false
+  if (!outcomeModeId || !isSafeUnrankedMode(outcomeModeId)) return false
+  if (targetCurrentRank !== null) return targetCurrentRank > 1
+  if (currentModeId) return !isSafeUnrankedMode(currentModeId)
+  return false
 }
 
 export function formatSwitchAgentToolResult(params: {

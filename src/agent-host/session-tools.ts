@@ -67,6 +67,7 @@ import {
   inheritedMode,
   isRanked,
   isSafeUnrankedMode,
+  matchUnrankedMode,
   modeLabel,
   modeRank,
   normalizeModeAlias,
@@ -183,6 +184,7 @@ import {
 import { agentListText } from './session-tools/agent-list'
 import {
   formatSwitchAgentToolResult,
+  isUnrankedSwitchModeLowered,
   maybeElevateBotWorkPermission,
   resolveBotSwitchElevation,
 } from './session-tools/bot-elevation'
@@ -1403,11 +1405,7 @@ export class SessionTools {
           `The mode of ${name} cannot be chosen here. Leave mode out.`,
         )
       }
-      const trimmed = value.trim()
-      const lower = trimmed.toLowerCase()
-      const matched =
-        unranked.modes.find((m) => m.id === trimmed) ??
-        unranked.modes.find((m) => m.id.toLowerCase() === lower || m.name.toLowerCase() === lower)
+      const matched = matchUnrankedMode(unranked.modes, value, agentId)
       if (!matched) {
         throw new SessionToolError(
           'not_allowed',
@@ -1416,7 +1414,7 @@ export class SessionTools {
         )
       }
       const ceiling = unrankedCeiling(starter, scope)
-      if (!unrankedModeAllowed(matched.id, ceiling)) {
+      if (!unrankedModeAllowed(matched.id, ceiling, agentId)) {
         throw new SessionToolError(
           'not_allowed',
           `${name} mode ${matched.id} ${pastCeiling(caller, ceiling)}. ` +
@@ -3729,18 +3727,14 @@ export class SessionTools {
             `The mode of ${chosenAgent.name} on "${remoteHost.name}" cannot be chosen here. Leave mode out.`,
           )
         }
-        const trimmed = params.rawWantedMode.trim()
-        const lower = trimmed.toLowerCase()
-        const matched =
-          unrankedModes.find((m) => m.id === trimmed) ??
-          unrankedModes.find((m) => m.id.toLowerCase() === lower || m.name.toLowerCase() === lower)
+        const matched = matchUnrankedMode(unrankedModes, params.rawWantedMode, chosenAgent.id)
         if (!matched) {
           throw new SessionToolError(
             'not_allowed',
             `${chosenAgent.name} on "${remoteHost.name}" has no mode ${params.rawWantedMode}.`,
           )
         }
-        if (!unrankedModeAllowed(matched.id, unrankedCap)) {
+        if (!unrankedModeAllowed(matched.id, unrankedCap, chosenAgent.id)) {
           throw new SessionToolError(
             'not_allowed',
             `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} ${pastCeiling(caller, unrankedCap)}.`,
@@ -4557,7 +4551,7 @@ export class SessionTools {
         }
         resolvedRankedMode = resolved.mode
       } else {
-        if (!unrankedModeAllowed(resolved.value, effectiveCeiling)) {
+        if (!unrankedModeAllowed(resolved.value, effectiveCeiling, targetAgentId)) {
           throw notAllowed(
             `${targetAgentName} mode ${resolved.value} ${pastCeiling(caller, effectiveCeiling)}.`,
           )
@@ -4666,11 +4660,26 @@ export class SessionTools {
       })
     }
 
+    if (
+      !modeLowered &&
+      isUnrankedSwitchModeLowered({
+        targetRanked,
+        rawWantedMode,
+        effectiveCeiling,
+        targetCurrentRank,
+        currentModeId: currentMode?.id,
+        outcomeModeId: outcome.mode?.id,
+      })
+    ) {
+      modeLowered = true
+    }
+
     await maybeElevateBotWorkPermission({
       deps: this.deps,
       canElevate: canElevateBotWork,
       rawWantedMode,
       explicitMode: resolvedRankedMode ?? unrankedModeEntry?.value,
+      targetRanked,
       callerSessionId: caller.sessionId,
       targetHostId: null,
       sessionId: session.id,
@@ -4876,17 +4885,13 @@ export class SessionTools {
             `The mode of ${chosenAgent.name} on "${remoteHost.name}" cannot be chosen here. Leave mode out.`,
           )
         }
-        const trimmed = params.rawWantedMode.trim()
-        const lower = trimmed.toLowerCase()
-        const matched =
-          unrankedModes.find((m) => m.id === trimmed) ??
-          unrankedModes.find((m) => m.id.toLowerCase() === lower || m.name.toLowerCase() === lower)
+        const matched = matchUnrankedMode(unrankedModes, params.rawWantedMode, chosenAgent.id)
         if (!matched) {
           throw notAllowed(
             `${chosenAgent.name} on "${remoteHost.name}" has no mode ${params.rawWantedMode}.`,
           )
         }
-        if (!unrankedModeAllowed(matched.id, effectiveCeiling)) {
+        if (!unrankedModeAllowed(matched.id, effectiveCeiling, chosenAgent.id)) {
           throw notAllowed(
             `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} ${pastCeiling(caller, effectiveCeiling)}.`,
           )
@@ -4988,11 +4993,26 @@ export class SessionTools {
       })
     }
 
+    if (
+      !modeLowered &&
+      isUnrankedSwitchModeLowered({
+        targetRanked,
+        rawWantedMode: params.rawWantedMode,
+        effectiveCeiling,
+        targetCurrentRank,
+        currentModeId: inspected.mode?.id,
+        outcomeModeId: outcome.mode?.id,
+      })
+    ) {
+      modeLowered = true
+    }
+
     await maybeElevateBotWorkPermission({
       deps: this.deps,
       canElevate: canElevateBotWork,
       rawWantedMode: params.rawWantedMode,
       explicitMode: resolvedMode,
+      targetRanked,
       callerSessionId: caller.sessionId,
       targetHostId: remoteHost.hostId,
       sessionId: targetId,
