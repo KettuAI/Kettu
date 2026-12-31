@@ -111,6 +111,7 @@ import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, limitPhrase, longAgo, resetTime } from '@renderer/lib/format'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { useLaunchContent } from '@renderer/lib/launch-content'
 import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
@@ -1265,6 +1266,7 @@ function DraftComposer({
     if (consumeSkipNewSessionAutoFocus()) return
     if (!isPhoneWindow()) editor.current?.focus()
   }, [editor])
+  useLaunchContent('new')
 
   // Attach after `usePromptBox`'s draft-switch effect so `box.source` already holds `draftKey`'s text.
   useEffect(() => {

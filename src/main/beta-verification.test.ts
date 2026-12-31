@@ -11,12 +11,14 @@ import {
 } from '@shared/updates'
 import { AccountNetworkError, AccountServiceError } from './account/service'
 import { NotSignedIn } from './account'
-import { AppStateStore } from './app-state'
+import { AppStateStore, type AppState } from './app-state'
 import { BetaVerificationService, parseBetaVoteRequest } from './beta-verification'
+import { JsonFileWriter } from './json-file'
 
 const tempDirs: string[] = []
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -132,6 +134,49 @@ describe('BetaVerificationService', () => {
     expect(serviceUpgraded.snapshot().activeMinutes).toBe(0)
     expect(upgradedStore.get().versionActiveMinutes).toEqual({ version: '0.1.79', minutes: 0 })
     await upgradedStore.flush()
+  })
+
+  it('saves the minutes every ten, and the rest with another change, for sleep and at a quit', async () => {
+    const { dir, store } = await makeTempStore()
+    const service = new BetaVerificationService({
+      appState: store,
+      currentVersion: () => '0.1.78',
+      isSignedIn: () => false,
+      isCloudEnabled: () => false,
+      fetchStatus: async () => makeStatus(),
+      submitVote: async () => makeStatus(),
+    })
+    await store.flush()
+    const count = (minutes: number): void => {
+      for (let i = 0; i < minutes; i++) service.recordActiveMinute()
+    }
+    const schedule = vi.spyOn(JsonFileWriter.prototype, 'schedule')
+    /** The minutes in each state handed to the file since this was asked last. */
+    const saved = (): unknown[] => {
+      const states = schedule.mock.calls.map(([state]) => state as AppState)
+      schedule.mockClear()
+      return states.map((state) => state.versionActiveMinutes?.minutes)
+    }
+
+    count(9)
+    expect(service.snapshot().activeMinutes).toBe(9)
+    expect(saved()).toEqual([])
+    count(1)
+    expect(saved()).toEqual([10])
+    count(3)
+    expect(saved()).toEqual([])
+    store.update({ dismissedUpdate: '0.1.79' })
+    expect(saved()).toEqual([13])
+    count(1)
+    service.pause()
+    expect(saved()).toEqual([14])
+    await store.flush()
+    expect(saved()).toEqual([])
+    count(1)
+    await store.flush()
+    expect(saved()).toEqual([15])
+    const { versionActiveMinutes } = (await AppStateStore.load(dir)).get()
+    expect(versionActiveMinutes).toEqual({ version: '0.1.78', minutes: 15 })
   })
 
   it('tracks prompt eligibility and scopes prompt dismissal to the running version', async () => {

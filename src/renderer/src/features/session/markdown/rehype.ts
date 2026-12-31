@@ -6,6 +6,7 @@ import { bindPluginTuple } from './bind-plugin'
 import { githubAlerts } from './github-alerts'
 import { rehypeInlineImages, withInlineSources } from './inline-images'
 import { rehypeLocalImages } from './local-images'
+import { rehypeTableIds } from './table-ids'
 
 export { rehypeIconLinkGaps }
 
@@ -26,4 +27,5 @@ export const rehypePlugins: RehypePlugins = [
   githubAlerts,
   rehypeWebImages,
   rehypeIconLinkGaps,
+  rehypeTableIds,
 ]

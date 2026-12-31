@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { usualCaretBlink, type CaretSystem } from './caret-blink'
+import { describe, expect, it, vi } from 'vitest'
+import { keptBlink, usualCaretBlink, type CaretSystem } from './caret-blink'
 
 const base: CaretSystem = {
   platform: 'linux',
@@ -73,4 +73,32 @@ describe('usualCaretBlink', () => {
   it('asks no macOS before 15 for the setting it does not have', async () => {
     expect(await usualCaretBlink(mac('', 0, 0, '14.6'))).toBe(500)
   })
+})
+
+it('answers what it read last, and tells what a later read found', async () => {
+  let answer = Promise.withResolvers<number | null>()
+  const read = vi.fn(() => answer.promise)
+  const changed = vi.fn()
+  const blink = keptBlink(read, changed)
+  const finish = async (ms: number | null): Promise<void> => {
+    const reading = answer
+    answer = Promise.withResolvers()
+    reading.resolve(ms)
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+
+  const first = Promise.all([blink(), blink()])
+  expect(read).toHaveBeenCalledTimes(1)
+  await finish(500)
+  expect(await first).toEqual([500, 500])
+
+  // The system is still being read when these are answered.
+  expect(await blink()).toBe(500)
+  await finish(500)
+  expect(changed).not.toHaveBeenCalled()
+  expect(await blink()).toBe(500)
+  await finish(null)
+  expect(changed.mock.calls).toEqual([[null]])
+  expect(await blink()).toBeNull()
+  expect(read).toHaveBeenCalledTimes(4)
 })

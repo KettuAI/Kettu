@@ -236,6 +236,8 @@ class AppStateWriter extends JsonFileWriter {
 export class AppStateStore {
   private held = false
   private heldUpdates: Partial<AppState> = {}
+  /** Whether a change made with `saveLater` is not on its way to the file yet. */
+  private unsaved = false
 
   private constructor(
     private state: AppState,
@@ -304,7 +306,8 @@ export class AppStateStore {
     return seed
   }
 
-  update(changes: Partial<AppState>): void {
+  /** With `saveLater` a change waits in memory for the next one without it, or for `flush`. */
+  update(changes: Partial<AppState>, { saveLater = false } = {}): void {
     const next = { ...this.state, ...changes }
     const askedClients = next.askedClients.slice(-MAX_ASKED)
     if (this.held) {
@@ -331,14 +334,17 @@ export class AppStateStore {
       return
     }
     this.state = { ...next, askedClients }
-    this.schedulePersist()
+    if (saveLater) this.unsaved = true
+    else this.schedulePersist()
   }
 
   flush(options?: JsonFileFlushOptions): Promise<void> {
+    if (this.unsaved) this.schedulePersist()
     return this.writer.flush(options)
   }
 
   private schedulePersist(): void {
+    this.unsaved = false
     const file: AppStateFile = { version: 1, ...this.state }
     this.writer.schedule(file)
   }

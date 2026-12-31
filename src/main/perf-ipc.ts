@@ -4,13 +4,16 @@ import { BrowserWindow, type IpcMainEvent } from 'electron'
 import { parseRendererPerfBatch, type PerfSends } from '@shared/perf'
 import { writePerfRecord } from '@shared/log/process-log'
 import { createLogger } from './log'
+import { hostMemory, processSizes } from './memory-log'
 import type { SafeIpcHandle } from './native-plugins/ipc'
 import {
   isMainPerfSampling,
+  markLaunchContent,
   perfRecordingState,
   startPerfRecordingSession,
   stopPerfRecordingSession,
 } from './perf'
+import { isSessionWindow } from './window'
 
 const log = createLogger('ipc')
 
@@ -30,13 +33,20 @@ export function registerPerfIpc(handle: SafeIpcHandle, on: PerfIpcOn): void {
   })
   on('perf:records', (event, batch) => {
     const { records, rejected } = parseRendererPerfBatch(batch, Date.now())
-    const windowId = BrowserWindow.fromWebContents(event.sender)?.id ?? null
+    const window = BrowserWindow.fromWebContents(event.sender)
     for (const record of records) {
+      // The windows of single sessions come back beside the main one, which the start is about.
+      if (record.cat === 'launch' && window && !isSessionWindow(window)) markLaunchContent(record)
       const { cat, at, ...rest } = record
       writePerfRecord(
         'renderer',
         cat,
-        { ...rest, ...(windowId !== null ? { window: windowId } : {}) },
+        {
+          ...rest,
+          ...(window ? { window: window.id } : {}),
+          // What no page can tell of itself.
+          ...(cat === 'memory' && { ...processSizes(event.sender), ...hostMemory() }),
+        },
         { at },
       )
     }

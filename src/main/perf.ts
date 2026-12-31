@@ -5,7 +5,7 @@
 import { app, powerMonitor, screen } from 'electron'
 import os from 'node:os'
 import type { DebugStatus } from '@shared/debug'
-import { PERF_THRESHOLDS, type PerfRecording } from '@shared/perf'
+import { PERF_THRESHOLDS, type PerfRecording, type RendererLaunchRecord } from '@shared/perf'
 import type { DiagnosticsStatus, RecordedSpan } from '@shared/remote/host-admin'
 import { RECORDING_MAX_MS } from '@shared/report'
 import {
@@ -36,9 +36,10 @@ let perfRecordingChange: ((recording: PerfRecording | null) => void) | null = nu
 let perfRecorded: ((span: RecordedSpan) => void) | null = null
 let monitor: NodePerfMonitorHandle | null = null
 let ipcAggregator: PerfWindowAggregator | null = null
-let startupEmitted = false
 let envEmitted = false
+/** When each step of the start was over, and how long the measured ones took, in ms. */
 const startupStages: Record<string, number> = {}
+const startupTook: Record<string, number> = {}
 const perfSubscribers = new Set<(on: boolean) => void>()
 
 function round1(value: number): number {
@@ -340,15 +341,51 @@ export function createMainDiagnostics(deps: {
   }
 }
 
+function uptimeMs(): number {
+  return process.uptime() * 1000
+}
+
+/** Writes all that is known of the start; a later record of the same start has all of it too. */
+function writeStartup(): void {
+  writePerfRecord('main', 'startup', {
+    stages: { ...startupStages },
+    took: { ...startupTook },
+  })
+}
+
 /** Records a cold-start milestone once; emits `perf.startup` when `firstInteractive` arrives. */
 export function markStartupStage(stage: string): void {
   if (stage in startupStages) return
-  startupStages[stage] = Math.round(process.uptime() * 1000)
-  if (stage === 'firstInteractive' && !startupEmitted) {
-    startupEmitted = true
-    writePerfRecord('main', 'startup', { stages: { ...startupStages } })
-    if (!envEmitted && app.isReady()) emitMainEnvBaseline('startup')
+  startupStages[stage] = Math.round(uptimeMs())
+  if (stage !== 'firstInteractive') return
+  writeStartup()
+  if (!envEmitted && app.isReady()) emitMainEnvBaseline('startup')
+}
+
+/** Runs one step of the start and records when it was over and how long it took. */
+export async function startupStep<T>(name: string, run: () => T | Promise<T>): Promise<T> {
+  const since = uptimeMs()
+  try {
+    return await run()
+  } finally {
+    startupTook[name] ??= Math.round(uptimeMs() - since)
+    markStartupStage(name)
   }
+}
+
+/**
+ * Records when the first window showed its session, or New session took input. Only the page of the
+ * start itself counts: one that loaded again, or another window, tells the same.
+ */
+export function markLaunchContent({ shown, ms, at }: RendererLaunchRecord): void {
+  const stage = shown === 'session' ? 'sessionPainted' : 'newSessionReady'
+  if (stage in startupStages) return
+  const when = uptimeMs() - Math.max(0, Date.now() - at)
+  const interactive = startupStages['firstInteractive']
+  if (interactive !== undefined && when - ms > interactive) return
+  startupStages[stage] = Math.round(when)
+  // Otherwise the record of `firstInteractive`, which is still to come, has it.
+  if (interactive !== undefined) writeStartup()
 }
 
 /** Records a main-process IPC handler duration (L0 slow capture + L1 windowed aggregation). */

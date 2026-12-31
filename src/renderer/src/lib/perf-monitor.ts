@@ -1,15 +1,17 @@
 // Local-only renderer performance monitor:
-// - L0 (always on, zero timers): native PerformanceObserver for severe Long Animation Frames /
-//   Long Tasks (>= 200 ms), tagged with current view, last action, and stripped script basename.
+// - L0 (always on): native PerformanceObserver for severe Long Animation Frames / Long Tasks
+//   (>= 200 ms), with the slowest scripts, the last action, and the heap; and one record of what
+//   the page holds every half hour (`memory-log.ts`).
 // - L1 (active only in debug mode, `--perf-log`, or while recording steps, AND only while the
 //   window is visible): rAF frame jank summaries (5 s), slow event interactions, and DOM/JS heap
 //   snapshots (15 s). Sent in batches to main's local log folder; never uploaded automatically.
 
+import { frameScripts, type FrameScriptTiming } from '@shared/long-frame'
 import { PERF_THRESHOLDS, type RendererPerfRecord } from '@shared/perf'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
-import { lastRecordedAction } from '@renderer/lib/action-log'
+import { lastActionBefore } from '@renderer/lib/action-log'
+import { heapUsedMb, loadedThreads, startMemoryLog } from '@renderer/lib/memory-log'
 import { startPerfSpans } from '@renderer/lib/perf-navigation'
-import { useThreadsStore } from '@renderer/stores/threads'
 import { placeOf, useViewStore } from '@renderer/stores/view'
 
 const FLUSH_MS = 2_000
@@ -17,16 +19,10 @@ const FLUSH_COUNT = 32
 const FRAME_TARGET_MS = 20
 const MAX_FRAME_SAMPLES = 360
 
-interface LoafScriptEntry {
-  sourceURL?: string
-  invoker?: string
-  sourceFunctionName?: string
-}
-
 interface LoafEntry extends PerformanceEntry {
   blockingDuration?: number
   styleAndLayoutStart?: number
-  scripts?: readonly LoafScriptEntry[]
+  scripts?: readonly FrameScriptTiming[]
 }
 
 interface EventTimingEntry extends PerformanceEntry {
@@ -47,29 +43,6 @@ function currentViewKind(): string {
   } catch {
     return 'unknown'
   }
-}
-
-/** Strips protocol, directories, query strings, and unsafe chars so paths never enter perf logs. */
-function sanitizeScriptLabel(scripts: readonly LoafScriptEntry[] | undefined): string | undefined {
-  if (!scripts || scripts.length === 0) return undefined
-  const first = scripts[0]
-  if (!first) return undefined
-  let base = ''
-  if (typeof first.sourceURL === 'string' && first.sourceURL.length > 0) {
-    const cleanUrl = first.sourceURL.split(/[?#]/)[0] ?? ''
-    const segment = cleanUrl.split('/').pop() ?? ''
-    base = segment
-  }
-  const fn =
-    typeof first.sourceFunctionName === 'string' && first.sourceFunctionName.length > 0
-      ? first.sourceFunctionName
-      : typeof first.invoker === 'string' && first.invoker.length > 0
-        ? first.invoker
-        : ''
-  const combined = base && fn ? `${base}:${fn}` : base || fn
-  if (!combined) return undefined
-  const safe = combined.replace(/[^A-Za-z0-9._:@/-]+/g, '_').slice(0, 80)
-  return safe.length > 0 ? safe : undefined
 }
 
 function percentile(values: readonly number[], ratio: number): number {
@@ -185,19 +158,6 @@ export function startRendererPerfMonitor(): () => void {
 
   const emitDomSnapshot = (): void => {
     if (disposed || !sampling || isPageHidden()) return
-    let sessions = 0
-    let entries = 0
-    let longestSession = 0
-    try {
-      for (const { state } of Object.values(useThreadsStore.getState().replicas)) {
-        const count = state?.order.length ?? 0
-        sessions++
-        entries += count
-        if (count > longestSession) longestSession = count
-      }
-    } catch {
-      // Ignore transient store state during shutdown.
-    }
     const nodes = document.getElementsByTagName('*').length
     const images = document.getElementsByTagName('img').length
     const canvases = document.getElementsByTagName('canvas').length
@@ -212,9 +172,7 @@ export function startRendererPerfMonitor(): () => void {
             heapLimitMb: Math.round(mem.jsHeapSizeLimit / (1024 * 1024)),
           }
         : {}),
-      sessions,
-      entries,
-      longestSession,
+      ...loadedThreads(),
       images,
       canvases,
       view: currentViewKind(),
@@ -316,17 +274,23 @@ export function startRendererPerfMonitor(): () => void {
               typeof entry.styleAndLayoutStart === 'number' && entry.styleAndLayoutStart > 0
                 ? Math.max(0, entry.startTime + entry.duration - entry.styleAndLayoutStart)
                 : undefined
-            const lastAction = lastRecordedAction()
-            const script = sanitizeScriptLabel(entry.scripts)
+            const lastAction = lastActionBefore(entry.startTime + entry.duration)
+            const heapMb = heapUsedMb()
             enqueue({
               cat: 'loaf',
               at: Date.now(),
               ms: Math.round(entry.duration),
               blockMs: Math.round(blockMs),
               ...(layoutMs !== undefined ? { layoutMs: Math.round(layoutMs) } : {}),
+              ...(entry.scripts ? frameScripts(entry.scripts, location.href) : {}),
               view: currentViewKind(),
-              ...(lastAction ? { lastAction } : {}),
-              ...(script ? { script } : {}),
+              ...(lastAction
+                ? {
+                    lastAction: lastAction.name,
+                    lastActionAgoMs: Math.round(Math.max(0, entry.startTime - lastAction.at)),
+                  }
+                : {}),
+              ...(heapMb !== undefined ? { heapMb } : {}),
             })
           }
         })
@@ -337,6 +301,7 @@ export function startRendererPerfMonitor(): () => void {
     }
   }
 
+  const stopMemoryLog = startMemoryLog(enqueue, currentViewKind)
   const unsubVisibility = subscribePageVisibility(() => syncL1())
   const spans = startPerfSpans({
     emit: enqueue,
@@ -369,6 +334,7 @@ export function startRendererPerfMonitor(): () => void {
   return () => {
     disposed = true
     window.removeEventListener('pagehide', onPageHide)
+    stopMemoryLog()
     unsubVisibility()
     unsubSampling()
     spans.stop()

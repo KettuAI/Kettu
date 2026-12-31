@@ -50,9 +50,14 @@ export interface Arrival {
   userInput?: StepUserInput | null
 }
 
+export interface ChangeOptions {
+  /** Whoever makes the change gets the state after it as the answer, so an end needs no report. */
+  answered?: boolean
+}
+
 /** What it needs of the engine. Everything runs under the engine's lock. */
 export interface FlowChangesHost {
-  locked<T>(run: () => Promise<T>): Promise<T>
+  locked<T>(run: () => Promise<T>, options?: ChangeOptions): Promise<T>
   task(taskId: string): TaskRecord
   view(task: TaskRecord): TaskView
   now(): number
@@ -140,7 +145,12 @@ export class FlowChanges {
   constructor(private readonly host: FlowChangesHost) {}
 
   /** Leaves a step out, or takes it in again. */
-  skipStep(taskId: string, stepId: string, skip: boolean): Promise<TaskView> {
+  skipStep(
+    taskId: string,
+    stepId: string,
+    skip: boolean,
+    options?: ChangeOptions,
+  ): Promise<TaskView> {
     return this.host.locked(async () => {
       const task = this.running(taskId)
       const step = stepOf(task.workflow, stepId)
@@ -151,7 +161,7 @@ export class FlowChanges {
         await this.goOn(task)
       }
       return this.host.view(task)
-    })
+    }, options)
   }
 
   private async leaveOut(task: TaskRecord, step: WorkflowStep): Promise<void> {
@@ -448,7 +458,7 @@ export class FlowChanges {
   }
 
   /** Ends the task as done where it is; the branches that are finished are merged first. */
-  finishEarly(taskId: string): Promise<TaskView> {
+  finishEarly(taskId: string, options?: ChangeOptions): Promise<TaskView> {
     return this.host.locked(async () => {
       const task = this.running(taskId)
       if (!task.rounds.some((r) => r.state === 'done')) throw refused(t('tasks.finishEarlyNoDone'))
@@ -482,7 +492,7 @@ export class FlowChanges {
       this.host.save(task)
       this.host.pump()
       return this.host.view(task)
-    })
+    }, options)
   }
 
   /** Merges branches into the task's folder. One that does not merge keeps its own folder. */
@@ -526,6 +536,7 @@ export class FlowChanges {
     stepId: string,
     outcomeName: string,
     note: string | null,
+    options?: ChangeOptions,
   ): Promise<TaskView> {
     return this.host.locked(async () => {
       const task = this.host.task(taskId)
@@ -577,7 +588,7 @@ export class FlowChanges {
       }
       await this.host.follow(task, round)
       return this.host.view(task)
-    })
+    }, options)
   }
 
   /** Stops what would lead to the step once more, such as the work it had sent back. */

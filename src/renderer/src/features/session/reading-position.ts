@@ -65,6 +65,31 @@ export function leaveThread(sessionId: string, position: ReadingPosition | null)
   }
 }
 
+// How each thread in view reads its own place, for what cannot wait until the thread is left.
+const readers = new Map<string, () => ReadingPosition | null | undefined>()
+
+/**
+ * Follows where the thread in view is read: `read` gives its place, null at its end and undefined
+ * before it has one. The place is kept once the returned function ends it.
+ */
+export function followReading(
+  sessionId: string,
+  read: () => ReadingPosition | null | undefined,
+): () => void {
+  readers.set(sessionId, read)
+  return () => {
+    if (readers.get(sessionId) === read) readers.delete(sessionId)
+    const left = read()
+    if (left !== undefined) leaveThread(sessionId, left)
+  }
+}
+
+/** Where the session is read now, or was when it was left; null at its end. */
+export function currentReading(sessionId: string): ReadingPosition | null {
+  const now = readers.get(sessionId)?.()
+  return now === undefined ? (positions.get(sessionId) ?? null) : now
+}
+
 export function forgetReadingPosition(sessionId: string): void {
   positions.delete(sessionId)
 }

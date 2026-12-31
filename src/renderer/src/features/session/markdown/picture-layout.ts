@@ -111,9 +111,7 @@ export function retainPictureControls(el: Element): () => void {
  */
 export function findPictureViewport(el: HTMLElement): HTMLElement | null {
   if (!el.closest('.ks-answer')) return null
-  if (
-    el.closest('.markdown-compact, .ks-user, .ui-tcc, blockquote, td, th, [data-table-modal-body]')
-  ) {
+  if (el.closest('.markdown-compact, .ks-user, .ui-tcc, blockquote, td, th, .table-dialog-body')) {
     return null
   }
   const viewport = el.closest<HTMLElement>('[data-slot="message-scroller-viewport"]')

@@ -38,6 +38,7 @@ import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
+import { ownSession } from '@renderer/lib/window-role'
 import { notePanel } from '@renderer/stores/files'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -422,7 +423,7 @@ export function SidePanelArea({
     setOpensAt({ open: !!held, size: held ? openSize : opensAt.size })
   }
   const layout = useDefaultLayout({
-    id: 'side-panel',
+    id: ownSession() ? 'own-window-side-panel' : 'side-panel',
     panelIds: held ? ['content', PANEL.id] : ['content'],
     storage: layoutStorage,
     onlySaveAfterUserInteractions: true,

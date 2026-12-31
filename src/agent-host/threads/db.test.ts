@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -20,7 +20,7 @@ import { RECENT_RUNS, RUN_DIGEST_OUTPUT_CHARS, type RoutineRun } from '@shared/r
 import type { ContentRef, SessionView, ThreadEntry } from '@shared/thread'
 import { WORKFLOW_SOURCES } from '@shared/workflow'
 import { contentHash, contentPath } from '../artifacts/content'
-import { schemaAt, SCHEMA_VERSION, ThreadDb, ThreadDbError } from './db'
+import { schemaAt, SCHEMA_VERSION, ThreadDb, ThreadDbError, type ThreadStorageOptions } from './db'
 import {
   changesStored,
   EMPTY_SESSION,
@@ -49,11 +49,16 @@ function tempFile(): string {
   return path.join(dir, 'state', 'threads.db')
 }
 
-function open(file = tempFile()): ThreadDb {
+/** The rows and images the versions before 0.1.112 wrote, which every version still reads. */
+const LEGACY: ThreadStorageOptions = { entryFormat: 'legacy', externalBlobs: false }
+
+function open(file = tempFile(), storage?: ThreadStorageOptions): ThreadDb {
   return ThreadDb.open(
     file,
     (level, message) => logs.push({ level, message }),
     () => 0,
+    null,
+    storage,
   )
 }
 
@@ -892,7 +897,7 @@ describe('the thread database', () => {
     db.close()
 
     const raw = new DatabaseSync(file)
-    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs').get()!.n).toBe(1)
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM blob_refs').get()!.n).toBe(1)
     const json = raw.prepare("SELECT json FROM entries WHERE entry_id = 't1'").get()!.json
     raw.close()
     expect(String(json)).not.toContain(big.slice(0, 64))
@@ -929,7 +934,7 @@ describe('the thread database', () => {
 
     const raw = new DatabaseSync(file)
     // The same bytes once, whatever kind each ref says they are.
-    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs').get()!.n).toBe(1)
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM blob_refs').get()!.n).toBe(1)
     const json = String(raw.prepare("SELECT json FROM entries WHERE entry_id = 'a'").get()!.json)
     raw.close()
     expect(json).not.toContain(big.slice(0, 64))
@@ -1522,7 +1527,9 @@ describe('the thread database', () => {
     db.close()
 
     const raw = new DatabaseSync(file)
-    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs WHERE session_id = ?').get('s1')).toEqual({
+    expect(
+      raw.prepare('SELECT COUNT(*) AS n FROM blob_refs WHERE session_id = ?').get('s1'),
+    ).toEqual({
       n: 1,
     })
     expect(
@@ -1541,7 +1548,7 @@ describe('the thread database', () => {
     const long: ThreadEntry = {
       kind: 'agent',
       id: 'a1',
-      markdown: 'x'.repeat(1_000_000),
+      markdown: randomBytes(750_000).toString('base64'),
       attachments: [],
       streaming: false,
     }
@@ -1714,7 +1721,7 @@ describe('the thread database', () => {
     expect(db.page('s2', null)).not.toBeNull()
     db.close()
     const raw = new DatabaseSync(file)
-    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs').get()!.n).toBe(0)
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM blob_refs').get()!.n).toBe(0)
     expect(raw.prepare("SELECT COUNT(*) AS n FROM entries WHERE session_id = 's1'").get()!.n).toBe(
       0,
     )
@@ -3845,7 +3852,7 @@ describe("the thread database's token counts", () => {
 
   it('transparently compresses large settled tool, thought, and agent entries as KTGZ while reading back losslessly across all paths', () => {
     const file = tempFile()
-    const db = open(file)
+    const db = open(file, LEGACY)
     const bigLog = 'BUILD_LOG_TOKEN compiling module alpha-beta-gamma\n'.repeat(1_800)
     const bigTool: ThreadEntry = {
       ...(tool('tool-big') as Extract<ThreadEntry, { kind: 'tool' }>),
@@ -3981,7 +3988,7 @@ describe("the thread database's token counts", () => {
 
   it('compresses 4–16 KB settled tool/thought/agent entries at the 4 KB threshold while skipping <4 KB and incompressible rows (#6539)', () => {
     const file = tempFile()
-    const db = open(file)
+    const db = open(file, LEGACY)
     // ~6 KB payloads (between 4 KB and 16 KB) for settled tool, thought, and agent.
     const mediumLog = 'MEDIUM_TOOL_OUTPUT_LINE_0123456789abcdef\n'.repeat(160)
     const mediumTool: ThreadEntry = {
@@ -4041,7 +4048,7 @@ describe("the thread database's token counts", () => {
 
   it('compresses entries mentioning literal "blob" text while keeping actual stored blob refs uncompressed and serving KTGZ outputs/mentions', () => {
     const file = tempFile()
-    const db = open(file)
+    const db = open(file, LEGACY)
     const bigBlobHash = 'a'.repeat(64)
     const bigImageBase64 = Buffer.alloc(INLINE_MEDIA_LIMIT + 1024, 0x55).toString('base64')
     const codeMentioningBlob = 'const sample = { "blob": "literal-field-name" };\n'.repeat(600)

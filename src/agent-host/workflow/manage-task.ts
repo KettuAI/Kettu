@@ -14,7 +14,10 @@ import {
 import type { Caller } from '../artifacts/tools'
 import { HostError } from '../errors'
 import { currentLocale } from '../i18n'
+import { formatDeliverableLine } from './completion-report'
+import { cutShortState, halfwayLines } from './cut-short'
 import type { TaskEngine } from './engine'
+import type { ChangeOptions } from './flow-changes'
 import { objectOf, result, text, WorkflowToolError } from './tool-input'
 
 export const MANAGE_TASK_TOOL = 'manage_task'
@@ -116,8 +119,9 @@ const STATES: Record<StepState, string> = {
 function stateOf(view: TaskView): { text: string; task: Record<string, unknown> } {
   const locale = currentLocale()
   const steps = view.steps.map((step) => {
+    const cutShort = cutShortState(step)
     let state = STATES[step.state]
-    if (step.skipped) state = 'left out by the user'
+    if (cutShort) state = cutShort
     else if (step.heldByUser) state = 'held until the user lets it go on'
     else if (step.state === 'not_reached' && view.status !== 'running') state = 'not done'
     return {
@@ -134,6 +138,12 @@ function stateOf(view: TaskView): { text: string; task: Record<string, unknown> 
     ({ id, name, state, asks, did }) =>
       `- ${name} (${id}): ${state}${asks ? `, asks: ${asks}` : ''}${did ? `. ${did}` : ''}`,
   )
+  lines.push(...halfwayLines(view, (step) => stepName(view.workflow, step.id, locale)))
+  const deliverables = view.status === 'running' ? [] : (view.deliverables ?? [])
+  if (view.result) lines.push(`Result: ${view.result}`)
+  if (deliverables.length > 0) {
+    lines.push('Deliverables:', ...deliverables.map(formatDeliverableLine))
+  }
   return {
     text: `Now the task "${view.title}" is ${status}:\n${lines.join('\n')}`,
     task: {
@@ -141,10 +151,19 @@ function stateOf(view: TaskView): { text: string; task: Record<string, unknown> 
       title: view.title,
       status: view.status,
       ...(view.endedEarly ? { ended_early: true } : {}),
+      ...(view.result ? { result: view.result } : {}),
       steps,
+      ...(deliverables.length > 0 ? { deliverables } : {}),
     },
   }
 }
+
+/** The answer says how the task stands, so an end it brings about is not reported once more. */
+const ANSWERED: ChangeOptions = { answered: true }
+
+const NO_REPORT =
+  'The task has ended with that. Kettu sends no report of it here, so tell the user now how it ' +
+  'ended, as it stands below.'
 
 function refusal(message: string): WorkflowToolError {
   return new WorkflowToolError('not_allowed', message)
@@ -188,7 +207,10 @@ async function change(
   const ended = view.status !== 'running'
   switch (action) {
     case 'skip_step':
-      return { said: `${name} is left out.`, view: await engine.skipStep(view.id, id, true) }
+      return {
+        said: `${name} is left out.`,
+        view: await engine.skipStep(view.id, id, true, ANSWERED),
+      }
     case 'restore_step':
       return {
         said: `${name} is part of the task again.`,
@@ -229,17 +251,15 @@ async function change(
           'steps stay as they are; redo_step with the requirement does one again.',
         view: await engine.note(view.id, words),
       }
-    case 'change_outcome':
-      return {
-        said: `${name} now has the outcome "${outcome}", and the task goes on from there.`,
-        view: await engine.changeOutcome(view.id, id, outcome, words || null),
-      }
+    case 'change_outcome': {
+      const after = await engine.changeOutcome(view.id, id, outcome, words || null, ANSWERED)
+      const goesOn = after.status === 'running' ? ', and the task goes on from there' : ''
+      return { said: `${name} now has the outcome "${outcome}"${goesOn}.`, view: after }
+    }
     case 'finish_early':
       return {
-        said:
-          'The task is ended as done, as it is. Kettu sends its report here as a message of its ' +
-          'own; do not wait for it.',
-        view: await engine.finishEarly(view.id),
+        said: 'The task is ended as done, as it is.',
+        view: await engine.finishEarly(view.id, ANSWERED),
       }
     case 'stop':
       if (ended) throw refusal('The task had ended already.')
@@ -293,7 +313,11 @@ export async function manageTask(
   try {
     const changed = await change(engine, view, action, args, step)
     const now = stateOf(changed.view)
-    return result(`${changed.said}\n${now.text}`, { action, changed: true, task: now.task })
+    const said =
+      action !== 'stop' && changed.view.status !== 'running'
+        ? `${changed.said} ${NO_REPORT}`
+        : changed.said
+    return result(`${said}\n${now.text}`, { action, changed: true, task: now.task })
   } catch (error) {
     // The engine and the checks above refuse before they change anything.
     if (!(error instanceof HostError) && !(error instanceof WorkflowToolError)) throw error

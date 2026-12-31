@@ -107,13 +107,14 @@ describe('BotGroups', () => {
   it('keeps the groups as they were when a change cannot be written', async () => {
     const groups = open()
     const ops = await groups.create('Ops', ['a'])
+    const infra = await groups.create('Infra')
     const before = await groups.list()
     heard = []
     await failWrites()
     await expect(groups.create('Review')).rejects.toMatchObject({ code: 'unavailable' })
     await expect(groups.rename(ops.id, 'Lost')).rejects.toMatchObject({ code: 'unavailable' })
     await expect(groups.assign('b', ops.id)).rejects.toMatchObject({ code: 'unavailable' })
-    await expect(groups.reorder([ops.id])).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(groups.reorder([infra.id, ops.id])).rejects.toMatchObject({ code: 'unavailable' })
     await expect(groups.delete(ops.id)).rejects.toMatchObject({ code: 'unavailable' })
     expect(await groups.list()).toEqual(before)
     expect(heard).toEqual([])

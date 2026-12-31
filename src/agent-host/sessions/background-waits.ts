@@ -92,6 +92,7 @@ export interface BackgroundWaitsHost {
   closeStreamingEntries(live: Live, flush?: boolean, now?: number): void
   waitingCountOf(live: Live, now?: number): number
   skipTurnEndUnread(live: Live, suppress: boolean): boolean
+  shouldSuppressTurnEndedAttention(live: Live, turn: Turn, stopReason: StopReason): boolean
   shouldPrioritizeUserQueueOverInterSession(live: Live): boolean
   drainWaitingQueue(live: Live): Promise<void>
   scheduleInterSessionDelivery(live: Live, immediate?: boolean): void
@@ -395,7 +396,12 @@ export class BackgroundWaits {
       this.host.deps.agents.sessionActivityChanged?.(live.record.agentId)
       if (reply !== null) {
         if (suppressTurnEndUnread) this.host.deps.events.seen(live.id)
-        else this.emitTurnEndedAttention(live, 'end_turn', reply, changedFiles(live.thread))
+        else if (
+          turn === null ||
+          !this.host.shouldSuppressTurnEndedAttention(live, turn, 'end_turn')
+        ) {
+          this.emitTurnEndedAttention(live, 'end_turn', reply, changedFiles(live.thread))
+        }
       }
       if (this.host.shouldPrioritizeUserQueueOverInterSession(live)) {
         void this.host.drainWaitingQueue(live)
