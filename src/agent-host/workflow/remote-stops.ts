@@ -101,7 +101,17 @@ export function resetRemoteTurnForSend(round: RoundRecord | undefined): void {
   }
 }
 
-/** Whether any live, unpaused round across all running tasks currently owns `(hostId, sessionId)`. */
+/** Whether a round's session is meant to work; one the user stopped or a limit paused is not. */
+function worksOn(round: RoundRecord): boolean {
+  return (
+    LIVE.has(round.state) &&
+    !round.pausedByCircuitBreaker &&
+    round.heldByUser !== 'stopped' &&
+    round.state !== 'stuck'
+  )
+}
+
+/** Whether a round at work in any running task currently owns `(hostId, sessionId)`. */
 function hasActiveLocalOwner(
   tasks: ReadonlyMap<string, TaskRecord>,
   hostId: string,
@@ -111,9 +121,7 @@ function hasActiveLocalOwner(
     if (task.status !== 'running') continue
     for (const round of task.rounds) {
       if (round.hostId !== hostId || round.sessionId !== sessionId) continue
-      if (LIVE.has(round.state) && !round.pausedByCircuitBreaker && round.state !== 'stuck') {
-        return true
-      }
+      if (worksOn(round)) return true
     }
   }
   return false
@@ -138,14 +146,7 @@ export function isPendingRemoteStopStillValid(
   ) {
     return false
   }
-  if (
-    task.status === 'running' &&
-    LIVE.has(round.state) &&
-    !round.pausedByCircuitBreaker &&
-    round.state !== 'stuck'
-  ) {
-    return false
-  }
+  if (task.status === 'running' && worksOn(round)) return false
   return !hasActiveLocalOwner(tasks, entry.hostId, entry.sessionId)
 }
 

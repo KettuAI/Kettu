@@ -231,6 +231,21 @@ export function tasksValidators(
         ...optionalRequestId(o),
       }
     },
+    'tasks.skipStep': (params) => {
+      const o = fields(params)
+      return { taskId: taskId(o), stepId: stepId(o), skip: flag(o, 'skip') }
+    },
+    'tasks.finishEarly': (params) => ({ taskId: taskId(fields(params)) }),
+    'tasks.changeOutcome': (params) => {
+      const o = fields(params)
+      const note = optionalNote(o, 'note', TASK_NOTE_CHARS)
+      return {
+        taskId: taskId(o),
+        stepId: stepId(o),
+        outcome: string(o, 'outcome', 60),
+        ...(note === undefined ? {} : { note }),
+      }
+    },
     'tasks.retry': (params) => {
       const o = fields(params)
       const note = optionalNote(o, 'note', TASK_NOTE_CHARS)

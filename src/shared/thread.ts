@@ -4992,6 +4992,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.steps === 'number' &&
         typeof value.durationMs === 'number' &&
         isListOf(value.deliverables, isTaskDeliverable) &&
+        (value.result === undefined || typeof value.result === 'string') &&
         (value.written === null || (isRecord(value.written) && isAgentId(value.written.agentId))) &&
         (value.publishAsked === undefined || typeof value.publishAsked === 'number') &&
         (value.after === null || typeof value.after === 'string')

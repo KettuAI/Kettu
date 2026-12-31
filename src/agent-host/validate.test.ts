@@ -5638,6 +5638,56 @@ describe('worktree requests', () => {
     }
   })
 
+  it('takes the steps the user leaves out only as a list of step ids', () => {
+    const start = {
+      projectPath: '/repo',
+      workflowId: 'reviewed',
+      text: 'Ship feature',
+      agentId: 'codex',
+    }
+    const answer = { id: 'wfs-aaaaaaaaaaaa', answer: 'start' }
+    const skip = ['review', 'test', 'review']
+    expect(posix['tasks.start']({ ...start, skip })).toMatchObject({ skip: ['review', 'test'] })
+    expect(posix['workflows.answerSuggestion']({ ...answer, skip })).toEqual({
+      ...answer,
+      skip: ['review', 'test'],
+    })
+    expect(posix['tasks.start'](start)).not.toHaveProperty('skip')
+    const many = Array.from({ length: 200 }, (_, i) => `step-${i}`)
+    for (const bad of ['review', null, [''], [1], ['a'.repeat(65)], many]) {
+      rejects(() => posix['tasks.start']({ ...start, skip: bad }))
+      rejects(() => posix['workflows.answerSuggestion']({ ...answer, skip: bad }))
+    }
+  })
+
+  it('checks what changes a running task: a step left out, an early end, another outcome', () => {
+    const taskId = 't-0123456789ab'
+    const skipped = { taskId, stepId: 'review', skip: true }
+    expect(posix['tasks.skipStep']({ ...skipped, more: 1 })).toEqual(skipped)
+    for (const bad of [{ skip: undefined }, { skip: 'yes' }, { stepId: '' }, { taskId: '../x' }]) {
+      rejects(() => posix['tasks.skipStep']({ ...skipped, ...bad }))
+    }
+
+    expect(posix['tasks.finishEarly']({ taskId })).toEqual({ taskId })
+    rejects(() => posix['tasks.finishEarly']({}))
+
+    const changed = { taskId, stepId: 'review', outcome: 'Fail' }
+    expect(posix['tasks.changeOutcome'](changed)).toEqual(changed)
+    expect(posix['tasks.changeOutcome']({ ...changed, note: 'Make it blue' })).toEqual({
+      ...changed,
+      note: 'Make it blue',
+    })
+    for (const bad of [
+      { outcome: '' },
+      { outcome: 'x'.repeat(61) },
+      { note: 5 },
+      { note: 'x'.repeat(200_000) },
+      { stepId: undefined },
+    ]) {
+      rejects(() => posix['tasks.changeOutcome']({ ...changed, ...bad }))
+    }
+  })
+
   it('validates permissionMode on tasks.update', () => {
     for (const permissionMode of ['ask', 'accept-edits', 'auto', 'full-access']) {
       expect(
