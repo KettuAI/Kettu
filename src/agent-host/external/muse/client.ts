@@ -127,24 +127,26 @@ export class MuseClient implements ExternalClient {
     if (conversation === MAIN_CONVERSATION) {
       this.mainId ??= events.map(eventSession).find((id) => id !== null) ?? null
     }
-    const read = readEvents(events)
+    const { unshown, ...read } = readEvents(events)
     if (!read.working) {
       this.growing.delete(conversation)
       return read
     }
     const lastUser = read.messages.findLastIndex((item) => item.kind === 'user')
     const tail = read.messages.slice(lastUser + 1)
-    const replied = tail.some((item) => item.kind === 'agent' && !item.proactive)
+    const replied =
+      unshown.length > 0 || tail.some((item) => item.kind === 'agent' && !item.proactive)
     const streaming = tail.filter(
       (item): item is Extract<ExternalMessage, { kind: 'agent' }> =>
         item.kind === 'agent' && item.streaming,
     )
-    if (streaming.length > 0) {
+    if (streaming.length > 0 || unshown.length > 0) {
       const signature = streaming
         .map(
           (item) =>
             `${item.id}\0${item.text}\0${item.files.map((file) => file.source ?? file.name).join('\x1f')}`,
         )
+        .concat(unshown)
         .join('\0\0')
       if (this.growing.get(conversation) !== signature) {
         this.growing.set(conversation, signature)
