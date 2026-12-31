@@ -13438,7 +13438,7 @@ describe('Bot worktree workContext ROLE.md isolation (#6363)', () => {
       expect(mainPreamble).toContain('Omit mode by default to inherit effective permissions')
       expect(mainPreamble).toContain('"inspect without editing" in the start_session prompt')
       expect(mainPreamble).toContain(
-        'Pass mode: "read-only" only when the user explicitly requests read-only permissions',
+        'Pass mode: "read-only" only when the user explicitly requests read-only permissions or a stated policy requires isolation.',
       )
 
       // 2. Local writable worktree session dispatched for a prompt-level read-only inspection task
