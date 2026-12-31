@@ -30,6 +30,7 @@ import { begun, stoppedHalfway } from './cut-short'
 import { arrowKey, stepOf } from './graph'
 import { isLeftOut } from './left-out'
 import type { LaneRecord, RoundRecord, TaskRecord } from './model'
+import { hasHandedIn } from './round-state'
 
 /** Rounds that still belong to the flow: they can go on, so a join waits for them. */
 export const LIVE: ReadonlySet<RoundState> = new Set([
@@ -92,7 +93,7 @@ function stepState(task: TaskRecord, stepId: string): StepState {
     case 'stuck':
       return 'error'
     case 'done':
-      return 'done'
+      return round.notRedone ? 'not_reached' : 'done'
     case 'stopped':
       return 'not_reached'
   }
@@ -186,6 +187,18 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
   return needs
 }
 
+/**
+ * Whether ending the task early cut the step short. What it handed in before it was to be done
+ * again does not count then.
+ */
+function cutByEnd(task: TaskRecord, stepId: string): boolean {
+  return (
+    task.endedEarly === true &&
+    !isLeftOut(task, stepId) &&
+    stoppedHalfway(task.rounds.filter((round) => round.stepId === stepId))
+  )
+}
+
 export function summaryOf(task: TaskRecord): TaskSummary {
   const locale = currentLocale()
   const steps: TaskStepSummary[] = task.workflow.steps.map((step) => {
@@ -200,9 +213,9 @@ export function summaryOf(task: TaskRecord): TaskSummary {
       last?.projectPath !== undefined ? last.projectPath : latestWithSession?.projectPath
     const generatedTitle = last?.generatedTitle ?? latestWithSession?.generatedTitle ?? null
     const localizedName = stepName(task.workflow, step.id, locale)
-    const did = didOf(rounds)
     const leftOut = isLeftOut(task, step.id)
     const halfway = (leftOut || task.status !== 'running') && stoppedHalfway(rounds)
+    const did = cutByEnd(task, step.id) ? null : didOf(rounds)
     return {
       id: step.id,
       name: step.name,
@@ -217,6 +230,7 @@ export function summaryOf(task: TaskRecord): TaskSummary {
       ...(task.status === 'running' && last?.question ? { question: last.question } : {}),
       ...(leftOut ? { skipped: true as const } : {}),
       ...(halfway ? { stoppedHalfway: true as const } : {}),
+      ...(!leftOut && last && hasHandedIn(last) ? { handedIn: true as const } : {}),
       ...(did ? { did } : {}),
       rounds: (leftOut ? rounds.filter(begun) : rounds).length,
       agentId: last?.by?.agentId ?? latestWithSession?.agentId ?? null,
@@ -255,8 +269,8 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     if (round.by && !agents.includes(round.by.agentId)) agents.push(round.by.agentId)
   }
   const main = laneOf(task, 'main')
-  const cutShort = steps.some((step) => step.stoppedHalfway && !step.skipped)
-  const result = task.endedEarly && cutShort ? null : resultOf(task)
+  const cutShort = task.workflow.steps.some((step) => cutByEnd(task, step.id))
+  const result = cutShort ? null : resultOf(task)
   return {
     id: task.id,
     projectPath: task.projectPath,
@@ -416,7 +430,7 @@ export function deliverablesOf(
   for (const url of pullRequests) add(`pr:${url}`, { kind: 'pull_request', url })
   const reported = task.workflow.steps.flatMap((step) => {
     const round = task.rounds.findLast((r) => r.stepId === step.id && r.outcome !== null)
-    return round ? [round] : []
+    return round && !cutByEnd(task, step.id) ? [round] : []
   })
   for (const round of reported) {
     for (const item of round.deliverables ?? []) {
