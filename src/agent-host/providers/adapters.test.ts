@@ -3203,6 +3203,18 @@ describe('Factory Droid customModels discovery', () => {
             apiKey: 'sk-valid-key-7777',
             provider: 'generic-chat-completion-api',
           },
+          {
+            model: 'valid-after-bad',
+            baseUrl: 'https://ep-bad-model.example.com/v1',
+            apiKey: 'sk-valid-key-7777',
+            provider: 'generic-chat-completion-api',
+          },
+          {
+            model: 'bad\u0007solo-model',
+            baseUrl: 'https://ep-bad-solo.example.com/v1',
+            apiKey: 'sk-valid-key-8888',
+            provider: 'generic-chat-completion-api',
+          },
         ],
       }),
       'utf8',
@@ -3216,13 +3228,17 @@ describe('Factory Droid customModels discovery', () => {
       presets: [],
       existingProviders: [],
     })
-    expect(collisionScanned).toHaveLength(4)
+    expect(collisionScanned).toHaveLength(5)
     expect(collisionScanned.map((s) => s.discovered.id)).toEqual([
       'droid:custom:m#2',
       'droid:custom:m',
       'droid:custom:m#3',
       'droid:custom:tenant-m1',
+      'droid:custom:valid-after-bad',
     ])
     expect(collisionScanned[3]?.discovered.modelIds).toEqual(['tenant-m1', 'tenant-m2'])
+    expect(collisionScanned[4]?.discovered.model).toBe('valid-after-bad')
+    expect(collisionScanned[4]?.discovered.modelIds).toEqual(['valid-after-bad'])
+    expect(collisionScanned[4]?.discovered.modelField).toBe('customModels[8].model')
   })
 })

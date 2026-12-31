@@ -17,7 +17,6 @@ import type { Platform } from '@shared/platform'
 import type { ConfigOption } from '@shared/thread'
 import type { SessionOptions, SessionTarget } from '../connection'
 import { getEnv, type Env } from '../find-command'
-import { mergeConfig } from '../session-updates'
 import { modeLabel } from '../started-mode'
 
 const DROID_MODES = ['normal', 'auto-low', 'auto-medium', 'spec', 'auto-high'] as const
@@ -1137,6 +1136,49 @@ function findSelectModelOption(config: readonly ConfigOption[]): ConfigOption | 
   )
 }
 
+function isModelSelectOption(opt: ConfigOption): boolean {
+  return opt.type === 'select' && (opt.category === 'model' || opt.id === 'model')
+}
+
+function isReasoningOption(opt: ConfigOption): boolean {
+  return opt.category === 'thought_level' || opt.id === 'reasoning_effort'
+}
+
+/**
+ * Applies only the confirmed model and reasoning options from `updated` onto `latestLive` so
+ * unrelated concurrent session edits (such as ACP v2 `mode` / autonomy updates completed while
+ * `setModel` was awaiting) are never overwritten by an older RPC snapshot.
+ */
+function applyUpdatedModelAndReasoning(
+  latestLive: readonly ConfigOption[],
+  updated: readonly ConfigOption[],
+): ConfigOption[] {
+  if (updated.length === 0) return latestLive.filter((opt) => !isReasoningOption(opt))
+  const updatedModel = updated.find(isModelSelectOption)
+  const updatedReasoning = updated.filter(isReasoningOption)
+  const out: ConfigOption[] = []
+  let insertedModel = false
+  let insertedReasoning = false
+  for (const opt of latestLive) {
+    if (isModelSelectOption(opt)) {
+      out.push(updatedModel ?? opt)
+      insertedModel = true
+      continue
+    }
+    if (isReasoningOption(opt)) {
+      if (!insertedReasoning && updatedReasoning.length > 0) {
+        out.push(...updatedReasoning)
+        insertedReasoning = true
+      }
+      continue
+    }
+    out.push(opt)
+  }
+  if (!insertedModel && updatedModel) out.push(updatedModel)
+  if (!insertedReasoning && updatedReasoning.length > 0) out.push(...updatedReasoning)
+  return out
+}
+
 function hasOfficialDroidChoices(
   config: readonly ConfigOption[],
   settings: ParsedDroidSettings,
@@ -1423,18 +1465,10 @@ export class DroidSessionConfig {
       const latestLive = readLatestLiveConfig ? readLatestLiveConfig() : preserved
       if (!latestLive) return null
       const latestModel = findSelectModelOption(latestLive)?.value
-      let merged =
+      const merged =
         latestModel !== undefined && latestModel !== preSwitchModel && latestModel !== switchToModel
           ? latestLive
-          : mergeConfig(latestLive, updated)
-      if (
-        (latestModel === undefined ||
-          latestModel === preSwitchModel ||
-          latestModel === switchToModel) &&
-        !updated.some((opt) => opt.category === 'thought_level')
-      ) {
-        merged = merged.filter((opt) => opt.category !== 'thought_level')
-      }
+          : applyUpdatedModelAndReasoning(latestLive, updated)
       const afterSwitch = reconcileDroidNoPlanSessionConfig(merged, settings, {
         preserveUnmatchedValue: true,
         synthesizeMissing: false,

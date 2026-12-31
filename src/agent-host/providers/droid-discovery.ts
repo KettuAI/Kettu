@@ -225,6 +225,7 @@ export async function scanDroidDiscoveredProviders(
   const groups = new Map<string, GroupedDroidProvider>()
 
   for (const entry of read.entries) {
+    if (!isValidModelId(entry.model)) continue
     const rawUrl = entry.baseUrl?.trim() ?? ''
     if (!rawUrl || isOfficialFactoryEndpoint(rawUrl)) continue
     let parsedUrl: URL
@@ -296,7 +297,7 @@ export async function scanDroidDiscoveredProviders(
     const seenModels = new Set<string>()
     const models: NonNullable<ImportProviderPayload['models']>[number][] = []
     for (const item of orderedEntries) {
-      if (!isValidModelId(item.model) || seenModels.has(item.model)) continue
+      if (seenModels.has(item.model)) continue
       seenModels.add(item.model)
       const hasReasoning =
         item.reasoningEffort !== null &&

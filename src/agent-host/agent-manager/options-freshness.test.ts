@@ -153,6 +153,7 @@ async function setupHarness(options: {
   } as unknown as HostSettings
 
   const platform = process.platform === 'win32' ? 'win32' : process.platform
+  const extraEnv: Record<string, string> = {}
   const baseEnv = {
     PATH: '',
     HOME: dir,
@@ -232,6 +233,7 @@ async function setupHarness(options: {
       'zcode-cli': driver,
     },
     settings: () => settings,
+    launchEnv: (_agentId, base) => ({ ...base, ...extraEnv }),
     reportsDir: path.join(dir, 'reports'),
     adaptersDir: dir,
     probeCli: async () => ({ version }),
@@ -282,7 +284,7 @@ async function setupHarness(options: {
       ?.config.find((option) => option.category === 'model')
       ?.choices?.map((choice) => choice.value)
 
-  return { dir, agents, store, vendor, counts, settings, models }
+  return { dir, agents, store, vendor, counts, settings, extraEnv, models }
 }
 
 describe('opencode options freshness paths', () => {
@@ -774,6 +776,8 @@ describe('generic options freshness path', () => {
         {
           signIn: string
           account: unknown
+          launched: unknown
+          authenticatedRun: unknown
           droidConfigFingerprint: string | null
           droidNoPlanConfirmed: boolean
           droidAuthEpoch: number
@@ -783,6 +787,12 @@ describe('generic options freshness path', () => {
         }
       >
       usageLimits: {
+        hasDroidPlan: (slot: unknown) => boolean
+        hasDroidFactoryKey: (slot: unknown) => boolean
+        noteDroidAuthState: (
+          slot: unknown,
+          state: 'authenticated' | 'unauthenticated' | 'not_required' | 'unknown',
+        ) => boolean
         applyVendorUsage: (
           slot: unknown,
           usage: unknown,
@@ -808,12 +818,9 @@ describe('generic options freshness path', () => {
     }
     slot.droidReconcilers.add(reconciler)
 
-    ;(
-      h.settings.agents as Record<string, { enabled: boolean; env?: Record<string, string> }>
-    ).droid = {
-      enabled: true,
-      env: { FACTORY_API_KEY: 'fk-subscribed-test-key' },
-    }
+    expect(internal.usageLimits.hasDroidFactoryKey(slot)).toBe(false)
+    h.extraEnv.FACTORY_API_KEY = 'fk-subscribed-test-key'
+    expect(internal.usageLimits.hasDroidFactoryKey(slot)).toBe(true)
     internal.usageLimits.applyVendorUsage(
       slot,
       {
@@ -832,40 +839,67 @@ describe('generic options freshness path', () => {
     // 2. Must-Fix 2: Probe live options via `refreshOptions('droid')` without manually touching
     //    `slot.droidAppliedCustomIds`, then remove `local-qwen` from `.factory/settings.json`.
     //    `syncDroidLocalConfig` must prune `local-qwen` from cached options while keeping official models.
-    expect(await h.agents.refreshOptions('droid')).toBe('read')
-    expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'local-qwen'])
-
-    await writeFile(
-      path.join(h.dir, '.factory', 'settings.json'),
-      JSON.stringify({
-        customModels: [
-          {
-            id: 'custom:fallback-only',
-            model: 'deepseek-v3',
-            displayName: 'Fallback DeepSeek',
-            baseUrl: 'https://relay.example.com/v1',
-            provider: 'generic-chat-completion-api',
-          },
-        ],
-      }),
-      'utf8',
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ extraUsageBalanceCents: 2500 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
     )
-    await internal.usageLimits.syncDroidLocalConfig(slot)
-    expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'custom:fallback-only'])
+    try {
+      h.counts.liveSessions = 1
+      expect(await h.agents.refreshOptions('droid')).toBe('read')
+      expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'local-qwen'])
 
-    // 3. Must-Fix 4: Removing `FACTORY_API_KEY` via `agentEnvChanged('droid')` clears `slot.balances`,
-    //    increments `slot.droidAuthEpoch`, and falls back to `customModels` instead of remaining stuck
-    //    in `hasDroidPlan(slot) === true` from stale Extra usage balances.
-    h.store.clearCachedConfig('droid')
-    slot.droidConfigFingerprint = null
-    expect(slot.balances).toHaveLength(1)
-    const prevAuthEpoch = slot.droidAuthEpoch
-    ;(
-      h.settings.agents as Record<string, { enabled: boolean; env?: Record<string, string> }>
-    ).droid = { enabled: true }
-    await h.agents.agentEnvChanged('droid')
-    expect(slot.balances).toEqual([])
-    expect(slot.droidAuthEpoch).toBeGreaterThan(prevAuthEpoch)
-    expect(h.models()).toEqual(['custom:fallback-only'])
+      await writeFile(
+        path.join(h.dir, '.factory', 'settings.json'),
+        JSON.stringify({
+          customModels: [
+            {
+              id: 'custom:fallback-only',
+              model: 'deepseek-v3',
+              displayName: 'Fallback DeepSeek',
+              baseUrl: 'https://relay.example.com/v1',
+              provider: 'generic-chat-completion-api',
+            },
+          ],
+        }),
+        'utf8',
+      )
+      await internal.usageLimits.syncDroidLocalConfig(slot)
+      expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'custom:fallback-only'])
+
+      // 3. Must-Fix 4 & key-sourced `authenticatedRun`: Removing `FACTORY_API_KEY` from the effective
+      //    environment via `agentEnvChanged('droid')` clears `slot.balances` and key-sourced
+      //    `authenticatedRun` (even while `liveSessions > 0` keeps the process running), increments
+      //    `slot.droidAuthEpoch`, and falls back to `customModels`, while preserving OAuth-sourced
+      //    `authenticatedRun` markers recorded without a key.
+      expect(slot.launched).not.toBeNull()
+      internal.usageLimits.noteDroidAuthState(slot, 'authenticated')
+      expect(slot.authenticatedRun).toBe(slot.launched)
+      expect(internal.usageLimits.hasDroidFactoryKey(slot)).toBe(true)
+
+      h.store.clearCachedConfig('droid')
+      slot.droidConfigFingerprint = null
+      expect(slot.balances).toHaveLength(1)
+      const prevAuthEpoch = slot.droidAuthEpoch
+      delete h.extraEnv.FACTORY_API_KEY
+      await h.agents.agentEnvChanged('droid')
+      expect(internal.usageLimits.hasDroidFactoryKey(slot)).toBe(false)
+      expect(slot.authenticatedRun).toBeNull()
+      expect(slot.balances).toEqual([])
+      expect(slot.droidAuthEpoch).toBeGreaterThan(prevAuthEpoch)
+      expect(h.models()).toEqual(['custom:fallback-only'])
+
+      // OAuth-only `authenticated` marker (recorded when `FACTORY_API_KEY` is absent) is preserved.
+      internal.usageLimits.noteDroidAuthState(slot, 'authenticated')
+      expect(slot.authenticatedRun).toBe(slot.launched)
+      await h.agents.agentEnvChanged('droid')
+      expect(slot.authenticatedRun).toBe(slot.launched)
+      expect(internal.usageLimits.hasDroidPlan(slot)).toBe(true)
+    } finally {
+      h.counts.liveSessions = 0
+      fetchSpy.mockRestore()
+    }
   })
 })

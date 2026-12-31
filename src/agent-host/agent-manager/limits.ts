@@ -1147,6 +1147,8 @@ export class UsageLimits {
 
   hasDroidPlan = (slot: Slot): boolean => droidSync.hasDroidPlan(slot)
   hasDroidFactoryKey = (slot: Slot): boolean => droidSync.hasDroidFactoryEnvKey(this.host, slot)
+  resetDroidCredentials = (slot: Slot, options?: { logout?: boolean }) =>
+    droidSync.resetDroidCredentials(this.host, slot, options)
   droidPlanFlag = (slot: Slot): boolean | null => droidSync.droidPlanFlag(this.host, slot)
   droidConfigOptions = (slot: Slot) => droidSync.droidConfigOptions(this.host, slot)
   droidHooks = (slot: Slot) => droidSync.droidConnectionHooks(this.host, slot)

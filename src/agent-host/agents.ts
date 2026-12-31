@@ -5496,9 +5496,7 @@ export class AgentManager {
             this.usageLimits.resetLimitsBackoff(slot)
             void this.hooks.accountChanged(slot.id)
           }
-          if (clearedCustomCatalog) {
-            this.scheduleOptionsRefresh(slot)
-          }
+          if (clearedCustomCatalog) this.scheduleOptionsRefresh(slot)
           return
         }
         if (state === 'unauthenticated') {
@@ -8298,9 +8296,7 @@ export class AgentManager {
     slot.account = null
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false
-    slot.droidAuthEpoch++
-    slot.droidNoPlanConfirmed = false
-    slot.droidConfirmedNoPlanKey = null
+    this.usageLimits.resetDroidCredentials(slot, { logout: true })
     slot.grokIdentityCache = null
     accountMoved(slot)
     processMoved(slot, this.hooks)
@@ -9012,9 +9008,7 @@ export class AgentManager {
     slot.account = null
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false
-    slot.droidAuthEpoch++
-    slot.droidNoPlanConfirmed = false
-    slot.droidConfirmedNoPlanKey = null
+    this.usageLimits.resetDroidCredentials(slot)
     slot.providersReadAt = 0
     slot.providersNextReadAt = 0
     slot.balances = []

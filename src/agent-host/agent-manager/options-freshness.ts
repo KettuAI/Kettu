@@ -641,7 +641,11 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     const fingerprint =
       host.usageLimits.droidPlanFlag(slot) === false && slot.droidCustomModelsCount > 0
         ? formatDroidCustomFingerprint(settingsFp)
-        : formatDroidLiveFingerprint(settingsFp, runtimeInfo.fingerprint)
+        : formatDroidLiveFingerprint(
+            settingsFp,
+            runtimeInfo.fingerprint,
+            slot.droidAppliedCustomIds,
+          )
     slot.droidConfigFingerprint = fingerprint
     host.hooks().optionsFingerprintSeen?.(slot.id, fingerprint)
   },

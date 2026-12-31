@@ -1104,6 +1104,77 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     await syncDroidLocalConfig(host, parseSlot)
     expect(cachedConfig[0]?.choices?.map((c) => c.value)).toEqual(['claude-opus-4-6'])
 
+    // 6b. Across a cold restart (`droidAppliedCustomIds` empty, `droidAppliedSettingsJson === null`),
+    //     a persisted `droid:live:` fingerprint encoding `custom=...` recovers the deleted explicit
+    //     custom ID (`local-a`) and prunes it immediately, while a legacy `droid:live:` fingerprint
+    //     without `custom=` leaves the catalog stale and schedules a live refresh.
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'local-a',
+            model: 'qwen-local',
+            baseUrl: 'https://relay.example.com/v1',
+            provider: 'generic-chat-completion-api',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const preRestartFp = (
+      await readDroidSettings({
+        env: { [HOST_HOME_VAR]: root },
+        home: root,
+        platform: HOST_PLATFORM,
+      })
+    ).fingerprint
+    // User edits settings.json while Kettu is closed, removing `local-a`.
+    await writeFile(settingsFile, JSON.stringify({ customModels: [] }), 'utf8')
+
+    // Case A: Persisted fingerprint includes `custom=local-a`.
+    const restartSlotA = makeSlot(true)
+    restartSlotA.account = { kind: 'account', label: 'Factory Pro', email: 'pro@example.com' }
+    cachedConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'claude-opus-4-6',
+        choices: [
+          { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+          { value: 'local-a', name: 'qwen-local' },
+        ],
+      },
+    ]
+    cachedFingerprint = formatDroidLiveFingerprint(preRestartFp, null, ['local-a'])
+    await syncDroidLocalConfig(host, restartSlotA)
+    expect(cachedConfig[0]?.choices?.map((c) => c.value)).toEqual(['claude-opus-4-6'])
+    expect((await inspectDroidConfig(host, restartSlotA)).stale).toBe(false)
+
+    // Case B: Legacy persisted fingerprint lacks `custom=...`; catalog stays stale and schedules refresh.
+    const restartSlotB = makeSlot(true)
+    restartSlotB.account = { kind: 'account', label: 'Factory Pro', email: 'pro@example.com' }
+    cachedConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'claude-opus-4-6',
+        choices: [
+          { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+          { value: 'local-a', name: 'qwen-local' },
+        ],
+      },
+    ]
+    cachedFingerprint = formatDroidLiveFingerprint(preRestartFp, null)
+    const refreshesBefore = scheduledRefreshes
+    await syncDroidLocalConfig(host, restartSlotB)
+    expect(scheduledRefreshes).toBe(refreshesBefore + 1)
+    expect((await inspectDroidConfig(host, restartSlotB)).stale).toBe(true)
+
     // 7. `droidConfirmedNoPlanKey` stores a SHA-256 hash (never raw key), resets on key removal,
     //    and ignores stale in-flight billing responses when `requestKeyToken` no longer matches.
     const hashSlot = makeSlot(true)
@@ -1561,6 +1632,88 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     expect(afterDelete.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual([
       'claude-opus-4-6',
     ])
+
+    // 5d. During a single no-plan reconciliation pass, an ACP v2 autonomy (`mode`) edit completing
+    //     while `setModel` is awaiting is preserved rather than overwritten by `setModel`'s snapshot.
+    planFlag = false
+    let releaseModeRace: (() => void) | null = null
+    let singlePassConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Autonomy',
+        category: 'mode',
+        type: 'select',
+        value: 'normal',
+        choices: [
+          { value: 'normal', name: 'Normal' },
+          { value: 'auto-high', name: 'Auto (High)' },
+        ],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'custom:old-m',
+        choices: [{ value: 'custom:old-m', name: 'old-m' }],
+      },
+    ]
+    const singlePassTarget = {
+      context: () => ({
+        thread: { session: { status: 'idle', config: singlePassConfig } },
+      }),
+      apply: (out: { patches: { op: string; changes?: { config?: ConfigOption[] } }[] }) => {
+        for (const p of out.patches) {
+          if (p.op === 'session.update' && p.changes?.config) singlePassConfig = p.changes.config
+        }
+      },
+    }
+    const staleModeSetModel = vi.fn(
+      async (_optId: string, model: string, snapshot?: ConfigOption[]): Promise<ConfigOption[]> => {
+        if (model === 'custom:new-m') {
+          await new Promise<void>((resolve) => {
+            releaseModeRace = resolve
+          })
+        }
+        // Echoes the pre-await `snapshot` where `mode` was still `'normal'`.
+        return (snapshot ?? singlePassConfig).map((o) =>
+          o.type === 'select' && o.category === 'model' ? { ...o, value: model } : o,
+        )
+      },
+    )
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [
+          { id: 'custom:old-m', model: 'm1', baseUrl: 'https://relay.example.com/v1' },
+        ],
+      }),
+      'utf8',
+    )
+    singlePassConfig = await sessionCfg.onSessionOpened(
+      's-mode-race',
+      singlePassConfig,
+      {},
+      staleModeSetModel,
+      () => singlePassTarget as never,
+    )
+    activeSettings = parseDroidSettingsContent(
+      JSON.stringify({
+        customModels: [
+          { id: 'custom:new-m', model: 'm2', baseUrl: 'https://relay.example.com/v1' },
+        ],
+      }),
+    )
+    const singlePassRun = reconciler!()
+    await vi.waitFor(() => expect(releaseModeRace).not.toBeNull())
+    // User concurrently changes `mode` from `'normal'` to `'auto-high'` on the live session.
+    singlePassConfig = singlePassConfig.map((o) =>
+      o.type === 'select' && o.category === 'mode' ? { ...o, value: 'auto-high' } : o,
+    )
+    releaseModeRace!()
+    await singlePassRun
+    expect(singlePassConfig.find((o) => o.category === 'model')?.value).toBe('custom:new-m')
+    expect(singlePassConfig.find((o) => o.category === 'mode')?.value).toBe('auto-high')
 
     // 6. `clear()` unregisters the slot reconciler (as invoked on transport `connection.closed`).
     sessionCfg.clear()
