@@ -74,17 +74,15 @@ import {
 } from '@renderer/stores/view'
 import { fileNewBot } from '@renderer/features/sidebar/bot-group-actions'
 import { AgentModelPicker, type AgentChoice } from './agent-model-picker'
-import {
-  AvatarPicker,
-  type PendingAvatarUpload,
-  type PendingPackAvatarSelection,
-} from './avatar-picker'
+import type { PendingAvatarUpload } from './avatar-image'
+import { AvatarPicker, type PendingPackAvatarSelection } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
 import { BotDescriptionField } from './bot-description-field'
 import { BotSettingsStyles } from './bot-settings-styles'
 import { mergeGrants, useBotAgentChoices, useBotTargets, useSshServers } from './bot-page-model'
 import { ExternalConnectPage, NewBotKind } from './external/connect-page'
 import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
+import { addTemplateRoutines } from './template-extras'
 import './bot-pages.css'
 import './bot-template.css'
 
@@ -234,7 +232,7 @@ function NewBotForm({
       handleTouched: Boolean(prefill),
       avatar: prefill?.avatar ?? start?.avatar ?? DEFAULT_AVATAR,
       avatarTouched: Boolean(prefill?.avatar),
-      upload: null,
+      upload: prefill?.upload ?? null,
       pendingPack: null,
       role: prefill ? prefill.roleMarkdown : start ? t(`examples.${start.id}.role`) : '',
       ownDescription: prefill?.description || null,
@@ -490,6 +488,13 @@ function NewBotForm({
         ).catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
       }
       if (groupName) fileNewBot(home, outcome.bot, groupName)
+      if (prefill?.templateMeta) {
+        void addTemplateRoutines(
+          { id: outcome.bot.id, agentId: choice.agentId, timeLimit: limits.timeLimitMinutes },
+          home,
+          prefill.templateMeta.routines,
+        )
+      }
       const completion = resolveCreateCompletion({
         mounted: mountedRef.current,
         submitted: submittedDraft,
@@ -581,6 +586,13 @@ function NewBotForm({
                 <p className="kbn-tpl-card__line">
                   {t('create.templateRoutinesHint', {
                     count: prefill.templateMeta.routines.length,
+                  })}
+                </p>
+              )}
+              {prefill.templateMeta.incompleteRoutines.length > 0 && (
+                <p className="kbn-tpl-card__line">
+                  {t('create.templateRoutinesIncomplete', {
+                    names: prefill.templateMeta.incompleteRoutines,
                   })}
                 </p>
               )}

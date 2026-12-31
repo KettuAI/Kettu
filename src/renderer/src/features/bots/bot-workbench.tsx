@@ -200,6 +200,7 @@ import { BotWorkRecord } from './bot-work-record'
 import { useBotOpenWork } from './use-bot-open-work'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { BotUnavailable } from './bot-unavailable'
+import { useTemplateStarters } from './template-extras'
 import { ExternalColumn } from './external/column'
 import { ExternalComposer, ExternalNewChat } from './external/composer'
 import { ExternalStateBanner } from './external/state-banner'
@@ -1396,6 +1397,7 @@ export function BotEmptyComposer({
     [bot.id, shownChat.id, isMain, hostIdProp],
   )
   const { hostId, chatKey, draft } = composerTarget
+  const ownStarters = useTemplateStarters(bot.fromTemplate, hostId)
   const savedStart = useBotsStore((s) => s.emptyStart[chatKey] ?? null)
   const setEmptyStart = useBotsStore((s) => s.setEmptyStart)
   const clearEmptyStart = useBotsStore((s) => s.clearEmptyStart)
@@ -1709,10 +1711,10 @@ export function BotEmptyComposer({
         : t('workbench.grantsCount', { count: grantCount })
   const highestGrant = highestGrantLevel(grants)
   const starters = showHero
-    ? [
+    ? (ownStarters?.map((text) => ({ text, icon: SparklesIcon })) ?? [
         { text: t('workbench.starter1'), icon: SparklesIcon },
         { text: t('workbench.starter2'), icon: Task01Icon },
-      ]
+      ])
     : [
         { text: t('chats.starterWork'), icon: Task01Icon },
         { text: t('chats.starterWeek'), icon: Note01Icon },

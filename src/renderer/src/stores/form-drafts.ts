@@ -53,12 +53,18 @@ export function newBotDraftKey(
   hostId: string | null,
   { example, prefill }: { example?: string | null; prefill?: BotPrefill | null } = {},
 ): string {
-  const brought = prefill ? `card:${prefill.proposal?.entryId ?? ''}` : `example:${example ?? ''}`
+  const template = prefill?.fromTemplate?.templateId
+  const brought = template
+    ? `template:${template}`
+    : prefill
+      ? `card:${prefill.proposal?.entryId ?? ''}`
+      : `example:${example ?? ''}`
   return `bot:${hostId ?? ''}:${brought}`
 }
 
 interface BotPrefill {
   proposal?: { entryId: string }
+  fromTemplate?: { templateId: string }
 }
 
 export function newWorkflowDraftKey(hostId: string | null): string {
