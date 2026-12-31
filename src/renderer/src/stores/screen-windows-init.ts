@@ -2,7 +2,7 @@
 // `screen-windows.ts` + `remote-desktop-sessions.ts` client pool until a screen window actually
 // exists or emits an event.
 
-import type { ScreenWindowError, ScreenWindowState } from '@shared/screen-window'
+import type { ScreenHandover, ScreenWindowError, ScreenWindowState } from '@shared/screen-window'
 
 type ScreenWindowsModule = typeof import('./screen-windows')
 
@@ -10,7 +10,12 @@ let modulePromise: Promise<ScreenWindowsModule> | null = null
 let queue: Promise<void> = Promise.resolve()
 
 function loadScreenWindows(): Promise<ScreenWindowsModule> {
-  return (modulePromise ??= import('./screen-windows'))
+  if (modulePromise) return modulePromise
+  const pending = Promise.resolve().then(() => import('./screen-windows'))
+  pending.catch(() => {
+    if (modulePromise === pending) modulePromise = null
+  })
+  return (modulePromise = pending)
 }
 
 function enqueue(run: (mod: ScreenWindowsModule) => void): void {
@@ -18,6 +23,10 @@ function enqueue(run: (mod: ScreenWindowsModule) => void): void {
     .then(loadScreenWindows)
     .then(run)
     .catch((error: unknown) => console.error('Could not handle screen window update', error))
+}
+
+export function queueScreenHandover(handover: ScreenHandover): void {
+  enqueue((mod) => mod.takeScreenBack(handover))
 }
 
 /** Follows separate screen windows without pulling remote-desktop transport code into startup. */
