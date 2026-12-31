@@ -131,7 +131,7 @@ import {
   recoverStrandedEnding,
   syncUserEndMergeOnBoot,
 } from './end-merge'
-import { firstStep, FlowChanges } from './flow-changes'
+import { firstStep, FlowChanges, type ChangeOptions } from './flow-changes'
 import type { TaskGit } from './git'
 import { parseWorkflow } from './format'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
@@ -408,9 +408,10 @@ export interface TaskEvents {
   attention(task: TaskSummary, kind: 'needs-you' | 'ended'): void
   /**
    * The task ended, done, dropped or cancelled, as it stands then; `written` when it ran on a
-   * workflow an agent wrote for it alone.
+   * workflow an agent wrote for it alone, `answered` when the agent of the conversation it started
+   * from ended it itself and has that state as its tool's answer.
    */
-  ended?(view: TaskView, written: boolean): void
+  ended?(view: TaskView, written: boolean, answered: boolean): void
   /** 工作流步骤会话完成绑定时触发，用于向已连接的 MCP 会话推送工具列表更新通知。 */
   sessionBound?(sessionId: string): void
 }
@@ -905,6 +906,8 @@ export class TaskEngine implements TaskSessionHooks {
   /** Aborted when `close()` runs so in-flight git commands exit cleanly. */
   private readonly closeController = new AbortController()
   private chain: Promise<unknown> = Promise.resolve()
+  /** Whether the change that holds the lock answers with the state after it. */
+  private endAnswered = false
   private timer: ReturnType<typeof setTimeout> | null = null
   private breakerTimer: ReturnType<typeof setTimeout> | null = null
   private closed = false
@@ -935,7 +938,8 @@ export class TaskEngine implements TaskSessionHooks {
       log: (level, message) => deps.log(level, message),
     })
     this.changes = new FlowChanges({
-      locked: (run) => this.locked(run),
+      locked: (run, options) =>
+        this.locked(options?.answered ? () => this.withEndAnswered(run) : run),
       task: (taskId) => this.task(taskId),
       view: (task) => this.view(task),
       now: () => this.now(),
@@ -1244,6 +1248,16 @@ export class TaskEngine implements TaskSessionHooks {
     const run = this.chain.then(fn, fn)
     this.chain = run.catch(() => {})
     return run
+  }
+
+  /** Runs a change, under the lock, whose caller gets the state after it as the answer. */
+  private async withEndAnswered<T>(run: () => Promise<T>): Promise<T> {
+    this.endAnswered = true
+    try {
+      return await run()
+    } finally {
+      this.endAnswered = false
+    }
   }
 
   /** Serializes mutating git merges per worktree without acquiring `this.locked()` inside `fn`. */
@@ -6897,7 +6911,8 @@ export class TaskEngine implements TaskSessionHooks {
   private deliver(task: TaskRecord): void {
     if (!task.from) return
     try {
-      this.deps.events.ended?.(this.view(task), task.workflowSource === 'agent')
+      const written = task.workflowSource === 'agent'
+      this.deps.events.ended?.(this.view(task), written, this.endAnswered)
     } catch (error) {
       this.deps.log('warn', `Could not deliver task ${task.id}: ${(error as Error).message}`)
     }
@@ -7443,13 +7458,18 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   /** Leaves a step out, or takes it in again. */
-  skipStep(taskId: string, stepId: string, skip: boolean): Promise<TaskView> {
-    return this.changes.skipStep(taskId, stepId, skip)
+  skipStep(
+    taskId: string,
+    stepId: string,
+    skip: boolean,
+    options?: ChangeOptions,
+  ): Promise<TaskView> {
+    return this.changes.skipStep(taskId, stepId, skip, options)
   }
 
   /** Ends the task as done where it is. */
-  finishEarly(taskId: string): Promise<TaskView> {
-    return this.changes.finishEarly(taskId)
+  finishEarly(taskId: string, options?: ChangeOptions): Promise<TaskView> {
+    return this.changes.finishEarly(taskId, options)
   }
 
   /** Gives a finished step another of its outcomes, and goes on from there. */
@@ -7458,8 +7478,9 @@ export class TaskEngine implements TaskSessionHooks {
     stepId: string,
     outcome: string,
     note: string | null,
+    options?: ChangeOptions,
   ): Promise<TaskView> {
-    return this.changes.changeOutcome(taskId, stepId, outcome, note)
+    return this.changes.changeOutcome(taskId, stepId, outcome, note, options)
   }
 
   /** Called when the user renames a step session, locking its dynamic title suffix while preserving prefix. */

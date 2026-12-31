@@ -96,6 +96,11 @@ const CASES: Record<string, Case> = {
     },
   },
   'ended early': { steps: [done(0), step(1, {})], ended: 'done', own: { endedEarly: true } },
+  'ended early, two steps halfway': {
+    steps: [done(0), begun(1, { stoppedHalfway: true }), begun(2, { stoppedHalfway: true })],
+    ended: 'done',
+    own: { endedEarly: true },
+  },
   stopped: { steps: after({ state: 'not_reached' }), ended: 'cancelled' },
   dropped: { steps: [done(0), step(1, {})], ended: 'dropped' },
   'done, with its result below': {

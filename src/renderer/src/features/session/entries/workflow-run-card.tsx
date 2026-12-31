@@ -358,6 +358,7 @@ export function WorkflowRunCard({
               hostId={hostId}
               status={status}
               says={task?.result ?? entry?.result}
+              halfway={task ? cutShort(task).map(nameOf) : []}
               deliverables={entry?.deliverables ?? []}
               changes={changes.own || !place?.past ? changes : null}
             />
@@ -384,6 +385,10 @@ export function WorkflowRunCard({
     </>
   )
 }
+
+/** The steps the end cut short, of a workflow the user ended as good as it is. */
+const cutShort = (task: TaskSummary): TaskStepSummary[] =>
+  task.endedEarly ? task.steps.filter((step) => step.stoppedHalfway && !step.skipped) : []
 
 function lastDone(task: TaskSummary, nameOf: (step: TaskStepSummary) => string): string | null {
   const step = task.steps.findLast((one) => one.state === 'done' && !one.skipped)

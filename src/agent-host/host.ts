@@ -5024,9 +5024,9 @@ export class AgentHost {
             .taskEvent({ id, title, workflow, project }, project)
             .then(({ task, extra }) => this.pluginHooks.emit(name, null, { task, step }, {}, extra))
         },
-        ended: (view, written) => {
+        ended: (view, written, answered) => {
           this.scheduleActivity()
-          void this.taskEnded(view, written)
+          void this.taskEnded(view, written, answered)
         },
         sessionBound: (sessionId) => {
           this.scheduleActivity()
@@ -5879,8 +5879,11 @@ export class AgentHost {
     })
   }
 
-  /** A task that ended tells the conversation it started from what it delivered. */
-  private async taskEnded(view: TaskView, written: boolean): Promise<void> {
+  /**
+   * A task that ended tells the conversation it started from what it delivered, and its agent, but
+   * for one that ended the task itself and was answered with how it stands.
+   */
+  private async taskEnded(view: TaskView, written: boolean, answered: boolean): Promise<void> {
     const from = view.from
     if (!from) return
     const writtenBy = written
@@ -5892,7 +5895,7 @@ export class AgentHost {
     } catch (error) {
       this.diagnostics.log('warn', `Could not deliver task ${view.id}: ${(error as Error).message}`)
     }
-    if (view.status !== 'done' && view.status !== 'dropped') return
+    if (answered || (view.status !== 'done' && view.status !== 'dropped')) return
     try {
       const finalRounds = selectFinalTaskRounds(view)
       const finalSteps: FinalStepOutcome[] = await Promise.all(

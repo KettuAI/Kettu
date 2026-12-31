@@ -9,6 +9,7 @@ import type { ManageTaskDeps } from './manage-task'
 import { MANAGE_TASK_TOOL, WorkflowTools, type WorkflowToolsDeps } from './tools'
 
 const HERE: Caller = { sessionId: 'talk', project: '/repo' }
+const ANSWERED = { answered: true }
 
 function taskView(over: Partial<TaskView> = {}): TaskView {
   const step = (id: string, by: 'agent' | 'you', state: StepState) => ({ id, name: id, by, state })
@@ -70,7 +71,7 @@ function open(options: { view?: TaskView; userTurn?: boolean; refuse?: string } 
 
 describe('manage_task', () => {
   it.each([
-    [{ action: 'skip_step', step_id: 'check' }, ['skipStep', 't-1', 'check', true]],
+    [{ action: 'skip_step', step_id: 'check' }, ['skipStep', 't-1', 'check', true, ANSWERED]],
     [{ action: 'restore_step', step_id: 'check' }, ['skipStep', 't-1', 'check', false]],
     [{ action: 'redo_step', step_id: 'build' }, ['retriggerStep', 't-1', { stepId: 'build' }]],
     [
@@ -80,13 +81,13 @@ describe('manage_task', () => {
     [{ action: 'add_requirement', text: 'In blue' }, ['note', 't-1', 'In blue']],
     [
       { action: 'change_outcome', step_id: 'build', outcome: 'Done' },
-      ['changeOutcome', 't-1', 'build', 'Done', null],
+      ['changeOutcome', 't-1', 'build', 'Done', null, ANSWERED],
     ],
     [
       { action: 'change_outcome', step_id: 'build', outcome: 'Done', text: 'Good' },
-      ['changeOutcome', 't-1', 'build', 'Done', 'Good'],
+      ['changeOutcome', 't-1', 'build', 'Done', 'Good', ANSWERED],
     ],
-    [{ action: 'finish_early' }, ['finishEarly', 't-1']],
+    [{ action: 'finish_early' }, ['finishEarly', 't-1', ANSWERED]],
     [{ action: 'stop' }, ['cancel', 't-1']],
   ])('%j goes to the engine, and the state after it comes back', async (input, call) => {
     const h = open()

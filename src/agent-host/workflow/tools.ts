@@ -58,6 +58,7 @@ import type { WorkflowLibrary } from './library'
 import type { PickInput } from './picks'
 import { SuggestionRefused, type SuggestReason, type WorkflowSuggestions } from './suggestions'
 import { questionOf, WAIT_FIELD } from './ask-user'
+import { halfwayLines, toolStepState } from './cut-short'
 import { MANAGE_TASK, MANAGE_TASK_TOOL, manageTask, type ManageTaskDeps } from './manage-task'
 import { PICK_TOOL, REPORT_TOOL } from './prompts'
 import { failure, objectOf, result, text, WorkflowToolError } from './tool-input'
@@ -1381,7 +1382,7 @@ export class WorkflowTools {
           return {
             id: step.id,
             name: stepName(view.workflow, step.id, locale),
-            state: sum?.state ?? 'not_reached',
+            state: toolStepState(sum),
             ...(sum?.heldByUser ? { held_by_user: sum.heldByUser } : {}),
             role: step.role ?? null,
             permission: perm.effective,
@@ -1467,7 +1468,7 @@ export class WorkflowTools {
         output: step.output ?? (step.handIn === 'document' ? 'document' : 'note'),
         by: step.by,
         you_review: step.youReview,
-        state: summary?.state ?? 'not_reached',
+        state: toolStepState(summary),
         ...(summary?.skipped ? { left_out: true } : {}),
         ...(summary?.did ? { did: summary.did } : {}),
         ...(summary?.question ? { asks_user: summary.question } : {}),
@@ -1593,6 +1594,7 @@ export class WorkflowTools {
           '\n  ',
         )
       }),
+      ...halfwayLines(view, (step) => stepName(view.workflow, step.id, locale)),
     ]
     if (view.circuitBreaker?.tripped) {
       lines.push(
