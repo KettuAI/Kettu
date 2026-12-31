@@ -178,6 +178,7 @@ describe("the daemon's own requests", () => {
       [{ HTTPS_PROXY: 'socks4://127.0.0.1:1080' }, /not supported/i],
       [{ HTTP_PROXY: 'http://alice:p/w@127.0.0.1:3128' }, /path, query, or fragment|http/i],
       [{ HTTPS_PROXY: 'http://alice:p#ss@proxy.test:8' }, /http.*https.*socks5/i],
+      [{ HTTPS_PROXY: 'http://alice:123#p#ss@proxy.test:8' }, /path, query, or fragment/i],
     ] as Array<[NodeJS.ProcessEnv, RegExp]>) {
       resetDaemonProcessProxyForTests()
       const warnings: string[] = []
