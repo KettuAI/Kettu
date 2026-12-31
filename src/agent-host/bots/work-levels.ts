@@ -72,13 +72,6 @@ export function lacksOwnCopy(request: BotRequest, level: BotGrantLevel): boolean
   )
 }
 
-/** Gives work the level of the message that sends it on; in an extra folder it then writes there. */
-export function setWorkLevel(request: BotRequest, level: BotGrantLevel): void {
-  request.level = level
-  request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
-  if (request.extraFolder && level !== 'read') request.inPlace = true
-}
-
 export class WorkLevels {
   constructor(private readonly host: WorkLevelsHost) {}
 

@@ -30,6 +30,8 @@ let autoInboxResolved: string[][]
 let loweredWorkCalls: { sessionId: string; level: string }[]
 /** Whether a session can be put at the level it is asked to. */
 let sessionFollows: boolean
+/** What happens while a raise looks whether the project has a repository. */
+let whileLooking: (() => Promise<unknown>) | undefined
 let cachedAgentOptions: Partial<Record<AgentId, AgentOptions>>
 let platform: Platform
 let projectPaths: string[]
@@ -75,6 +77,7 @@ beforeEach(async () => {
   autoInboxResolved = []
   loweredWorkCalls = []
   sessionFollows = true
+  whileLooking = undefined
   cachedAgentOptions = {}
   platform = 'darwin'
   projectPaths = ['/repo/app']
@@ -93,7 +96,10 @@ beforeEach(async () => {
     deleteSession: vi.fn(async () => {}),
     stopSession: vi.fn(async () => {}),
     detachSession: vi.fn(async () => true),
-    hasRepository: async () => false,
+    hasRepository: async () => {
+      await whileLooking?.()
+      return false
+    },
     lowerBotWork: vi.fn(async (sessionId, level) => {
       loweredWorkCalls.push({ sessionId, level })
       return sessionFollows
@@ -389,18 +395,6 @@ describe('Resumable stop_session(cascade: false) and in-place full-grant elevati
     })
     expect((await manager.workOf(bot.id, req.id))[0]?.status).toBe('paused')
 
-    // So must a card still open in it, also while what it started goes on.
-    for (const workPending of [false, true]) {
-      await manager.onLocalSessionUpdate({
-        sessionId: workSessionId,
-        status: 'ready',
-        permissionCount: 1,
-        directPermissionCount: 1,
-        workPending,
-      })
-      expect((await manager.workOf(bot.id, req.id))[0]?.status).toBe('paused')
-    }
-
     // Rollback on rearmForRework restores paused cleanly.
     const handle1 = await manager.rearmForRework(null, workSessionId)
     expect(handle1).not.toBeNull()
@@ -618,6 +612,55 @@ describe('Permission of delivered work in a switch (#13887)', () => {
     expect(await work.now()).toMatchObject({ level: 'full', worktree: false, inPlace: true })
     // Asked again, there is nothing left to raise, which is no refusal.
     expect(await work.raise()).toBe(true)
+  })
+
+  it('does not raise under a grant that was lowered while the raise was looked at', async () => {
+    const app = path.join(root, 'app')
+    await mkdir(app)
+    projectPaths = [app]
+    const work = await delivered([grant('project', app, 'full')], app, 'read-only')
+    whileLooking = () => manager.update(work.bot.id, { grants: [grant('project', app, 'read')] })
+    expect(await work.raise()).toBe(false)
+    expect(await work.now()).toMatchObject({ level: 'read', worktree: false })
+    expect((await work.now()).inPlace).toBeUndefined()
+    expect(loweredWorkCalls).toEqual([])
+  })
+
+  it('lets only one of two raises at once change the folder', async () => {
+    const app = path.join(root, 'app')
+    await mkdir(app)
+    projectPaths = [app]
+    const grants = [grant('project', app, 'full')]
+    const bot = await manager.create({ name: 'Dev', handle: 'dev', agentId: 'codex', grants })
+    const mainId = await manager.ensureMainSession(bot.id)
+    const look = (title: string) =>
+      manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: app,
+        title,
+        prompt: 'Look',
+        mode: 'read-only',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+    const works = [await look('One'), await look('Two')]
+    const raises = works.map(({ sessionId }) =>
+      manager.elevateWorkPermission({
+        callerSessionId: mainId,
+        targetHostId: null,
+        sessionId: sessionId!,
+        agentId: 'codex',
+        mode: 'agent-full-access',
+      }),
+    )
+    const outcomes = await Promise.allSettled(raises)
+    expect(outcomes).toEqual([
+      { status: 'fulfilled', value: true },
+      { status: 'rejected', reason: expect.objectContaining({ code: 'busy' }) },
+    ])
+    const orders = await manager.workOf(bot.id)
+    const levels = works.map(({ id }) => orders.find((order) => order.id === id)!.level)
+    expect(levels).toEqual(['full', 'read'])
   })
 
   it('does not take the wider grant of a project around the one the folder is in', async () => {

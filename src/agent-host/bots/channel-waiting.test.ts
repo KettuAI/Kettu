@@ -74,7 +74,6 @@ function setup(over: Partial<BotRequest> = {}) {
   const state = {
     probe: { kind: 'offline' } as WorkProbe,
     disposed: false,
-    folderTaken: false,
     hand: async (): Promise<Handover> => 'handed',
   }
   const handed: string[] = []
@@ -90,7 +89,6 @@ function setup(over: Partial<BotRequest> = {}) {
     disposed: () => state.disposed,
     log: () => {},
     settling: () => false,
-    folderTaken: () => state.folderTaken,
     reporting: () => false,
     probe,
     gone,
@@ -136,19 +134,6 @@ describe('a message for work whose session cannot be looked at', () => {
     expect(await h.waiting.look(h.request)).toBe('free')
     expect(h.waiting.isLost(h.request)).toBe(true)
     expect(h.gone).not.toHaveBeenCalled()
-  })
-
-  it('waits while other work changes the folder of its work', async () => {
-    const h = setup({ status: 'delivered' })
-    h.state.probe = { kind: 'found', state: IDLE }
-    h.state.folderTaken = true
-    await h.add('m1')
-    await h.waiting.settled()
-    expect(h.handed).toEqual([])
-    h.state.folderTaken = false
-    h.waiting.wakeAll()
-    await h.waiting.settled()
-    expect(h.handed).toEqual(['m1'])
   })
 
   it('waits for open work that has no session yet', async () => {

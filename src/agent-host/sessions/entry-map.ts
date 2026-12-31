@@ -15,10 +15,6 @@ export class SessionEntryMap<V> {
     return this.bySession.get(sessionId)?.has(entryId) ?? false
   }
 
-  hasAny(sessionId: string): boolean {
-    return this.bySession.has(sessionId)
-  }
-
   get(sessionId: string, entryId: string): V | undefined {
     return this.bySession.get(sessionId)?.get(entryId)
   }

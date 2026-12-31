@@ -1145,12 +1145,7 @@ import {
   queuedAttachments,
 } from './sessions/prompt-queue'
 import { planProgress } from './sessions/plan-progress'
-import {
-  isOwnPrompt,
-  mayUseCommands,
-  refuseIfNotDue,
-  type QueueOptions,
-} from './sessions/prompt-sender'
+import { isOwnPrompt, mayUseCommands } from './sessions/prompt-sender'
 import { joinNeeds, sessionRole, kettuAhead, compacted } from './sessions/session-values'
 import { RoundBreaks, segmentEnd } from './sessions/round-breaks'
 import { RoutineOwnerTurns } from './sessions/routine-owner-turns'
@@ -1190,7 +1185,7 @@ import { LibraryChanges } from './sessions/library-changes'
 import { botSessionAbove, missingToolsNote } from './sessions/session-tool-sets'
 import { SideQuestions } from './sessions/side-questions'
 import { SideSessions } from './sessions/side-sessions'
-import { BotLevels, CARD_APPROVAL, type WorkRaiseStep } from './sessions/bot-levels'
+import { BotLevels, type WorkRaiseStep } from './sessions/bot-levels'
 import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
 import { holdWithoutSession, pluginHold, routineHoldOfTurn } from './sessions/routine-holds'
 import {
@@ -1247,7 +1242,6 @@ import {
 import { SubagentRecords } from './sessions/subagent-records'
 import { subagentTurnUsage } from './sessions/subagent-turn-usage'
 import { tellOwnPlan } from './sessions/own-plan'
-import { stopCheck, stopUnsent, takesMore, unlessStoppedSince } from './sessions/unsent'
 import { UserActions } from './sessions/user-actions'
 import {
   applyLocalOption,
@@ -1468,7 +1462,7 @@ export class SessionManager {
   /** Reports on their way to each session, until they are queued there or given up. */
   private readonly reportsOwed = new Map<string, number>()
   /** Monotonic per-session stop epoch used to cancel in-flight report microtasks after `stop_session`. */
-  readonly reportStopEpoch = new Map<string, number>()
+  private readonly reportStopEpoch = new Map<string, number>()
   private readonly idleReports: IdleReportController
   /** Whether each started session last counted as unfinished work for its starter or parent. */
   private readonly busyShown = new Map<string, boolean>()
@@ -2210,7 +2204,6 @@ export class SessionManager {
       live: this.live,
       decisionWaits: this.decisionWaits,
       decisionDispatches: this.decisionDispatches,
-      sendOnWork: (...args) => this.botLevels.sendOn(...args),
       timings: this.timings,
       now: this.now,
       recordOf: (sessionId) => this.recordOf(sessionId),
@@ -4348,7 +4341,7 @@ export class SessionManager {
 
   /**
    * Whether a Bot's session waits, between its turns, on work it started: its subagents, the
-   * sessions it started and theirs, and answers, reports and SSH outcomes on their way to it. Its work is
+   * sessions it started and theirs, and reports and SSH outcomes on their way to it. Its work is
    * done only once none is left, except when its own turn failed and paused without draining queued
    * messages.
    */
@@ -4357,7 +4350,6 @@ export class SessionManager {
     if (status !== 'ready' && status !== 'closed') return false
     const live = this.live.get(record.id)
     if (live && (live.handoffSendNext || this.goesOnAfterRestart(live))) return true
-    if (this.decisions.isAnswerOnItsWay(record.id)) return true
     if (this.hasPausedTurnFailure(record, live)) return false
     return this.familyBusy(record.id, false)
   }
@@ -15759,13 +15751,12 @@ export class SessionManager {
   }
 
   /**
-   * The user's answer on a card in the thread: no bubble of theirs, since the card already says it.
-   * An `outcome` is what came of a card later, which does not send cancelled work on again.
+   * The user's answer on a card the session's thread shows, such as Do it here on a workflow's:
+   * the agent gets it, but it is no bubble of the user's, since the card already says it.
    */
-  async sendCardAnswer(sessionId: string, text: string, outcome = false): Promise<void> {
-    const send = async () =>
-      this.sendForUser(await this.revive(sessionId), text, { approval: true })
-    await this.botLevels.sendOn(sessionId, CARD_APPROVAL, send, outcome)
+  async sendCardAnswer(sessionId: string, text: string): Promise<void> {
+    const live = await this.revive(sessionId)
+    this.sendForUser(live, text, { approval: true })
   }
 
   /**
@@ -21388,7 +21379,7 @@ export class SessionManager {
           this.clearPendingConfig(live)
         }
       }
-      const cut = turn !== null && !turn.cancelRequested && !turn.suppressReport
+      const cut = turn !== null && !turn.cancelRequested
       if (turn && !cut) {
         // The user had stopped it, so it ends stopped rather than cut short. The session closes
         // with its agent, so a prompt Send now chose waits first in the paused queue.
@@ -27070,7 +27061,6 @@ export class SessionManager {
     this.reportsSent.delete(sessionId)
     this.atLimit.clearRelayChain(sessionId)
     const hydrated = this.hydrate(params.content)
-    const beforeSend = unlessStoppedSince(this.reportStopEpoch, sessionId)
     const live = await this.reviveForSend(sessionId)
     if (live.closing || live.removing || this.live.get(sessionId) !== live) {
       throw busyError(live.thread.session.status)
@@ -27150,7 +27140,6 @@ export class SessionManager {
         }
         this.applyBotChatLevelToTakeover(live)
       }
-      await beforeSend()
       if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
         throw busyError(live.thread.session.status)
       }
@@ -28398,7 +28387,14 @@ export class SessionManager {
     portId?: string,
     device?: FromDevice,
     comments?: QueuedComments,
-    options?: QueueOptions,
+    options?: {
+      kettu?: true
+      from?: FromSession
+      language?: string
+      channel?: FromChannel
+      requestId?: string
+      commentBatch?: CommentBatchMessage
+    },
   ): Promise<{ itemId: string | null }> {
     this.atLimit.assertRegisteredOrPreSendRescuable(sessionId)
     await this.assertSubagentCanPrompt(sessionId)
@@ -28417,7 +28413,14 @@ export class SessionManager {
     portId?: string,
     device?: FromDevice,
     comments?: QueuedComments,
-    options?: QueueOptions,
+    options?: {
+      kettu?: true
+      from?: FromSession
+      language?: string
+      channel?: FromChannel
+      requestId?: string
+      commentBatch?: CommentBatchMessage
+    },
   ): Promise<{ itemId: string | null }> {
     this.refuseIfCannotSend(sessionId, {
       allowRecoverGoneWorktree: isOwnPrompt(options),
@@ -28517,7 +28520,6 @@ export class SessionManager {
       const { status, queue, queuePaused } = live.thread.session
       // A prompt queued in a session being archived, closed or deleted would be lost with it.
       this.refuseIfClosing(sessionId)
-      refuseIfNotDue(options)
       if (
         canSend(status) &&
         !this.restartHoldsTurns(live) &&
@@ -28583,7 +28585,7 @@ export class SessionManager {
       // While the agent is idle waiting on background work, steer the follow-up straight in instead
       // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
       if (!stepStop && queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
-        return await this.tryAutoSteer(live, item, portId, language, options)
+        return await this.tryAutoSteer(live, item, portId, language)
       }
       return await enqueueQueuedPrompt(this.stepStopQueueHost(), live, item, {
         kettu,
@@ -28618,10 +28620,8 @@ export class SessionManager {
     item: QueuedPrompt,
     portId?: string,
     language?: string,
-    options?: QueueOptions,
   ): Promise<{ itemId: string | null }> {
     const queueAtFront = (tryDrain = true): { itemId: string | null } => {
-      refuseIfNotDue(options)
       // Archived or deleted while the message was being steered: it is refused, not lost.
       this.refuseIfClosing(live.id)
       if (!this.has(live.id) || this.isArchived(live.record)) {
@@ -28685,11 +28685,10 @@ export class SessionManager {
         this.dirtyBotContextSessions.has(live.id)
           ? await this.botMainContextFor(live.id, live.record)
           : null
-      if (!takesMore(live.turn) || !live.connection) return queueAtFront()
+      if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       if (!(await this.outsideTurns.join(live, item))) return queueAtFront()
-      if (!takesMore(live.turn) || !live.connection) return queueAtFront()
+      if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       if (isAutomatic(item) && this.blocksSteer(live, item)) return queueAtFront()
-      refuseIfNotDue(options)
       // Ensure the prior reply segment is closed before starting the new user turn.
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
         this.emitWaitingTurnEnd(live, live.turn, this.now())
@@ -31180,7 +31179,7 @@ export class SessionManager {
     const isTurnStale = (): boolean => turn.ended || live.turn !== turn || isSessionStale()
     const cancelledBeforePrompt = (): boolean => {
       if (isTurnStale()) return true
-      if (turn.cancelRequested || turn.suppressReport || live.startSignal?.aborted) {
+      if (turn.cancelRequested || live.startSignal?.aborted) {
         this.endTurn(live, turn, 'cancelled', null)
         return true
       }
@@ -31361,7 +31360,7 @@ export class SessionManager {
       if (cancelledBeforePrompt()) return
       if (this.botLevels.checksTurn(live) || live.outsideTurn || live.record.botTurnRestore) {
         const unheld =
-          (await this.botLevels.refusesTurn(live, turn)) ?? (await this.outsideTurns.apply(live))
+          (await this.botLevels.refusesTurn(live)) ?? (await this.outsideTurns.apply(live))
         if (cancelledBeforePrompt()) return
         if (unheld) {
           this.failTurn(live, turn, unheld)
@@ -31985,7 +31984,7 @@ export class SessionManager {
   private blocksSteer(live: Live, item: QueuedPrompt, byUser = false): boolean {
     if (isAutomatic(item) && this.blockingWaitingCount(live) > 0) return true
     if (isAutomatic(item) && !byUser && this.stepMessages.allowedCallRuns(live)) return true
-    return live.turn?.suppressReport === true || this.hasUnsteerableBlockingWait(live)
+    return this.hasUnsteerableBlockingWait(live)
   }
 
   /** Whether follow-up messages can be steered straight into an open prompt waiting on background work. */
@@ -32001,7 +32000,8 @@ export class SessionManager {
       live.applyingPendingSwitch === null &&
       live.thread.session.waitingBackground === true &&
       live.thread.session.status === 'running' &&
-      takesMore(live.turn) &&
+      live.turn !== null &&
+      !live.turn.ended &&
       live.turn.promptDispatched === true &&
       !live.turn.autoCompact &&
       !this.hasActiveCompaction(live) &&
@@ -32056,7 +32056,7 @@ export class SessionManager {
       live.record.origin === 'subagent' ||
       isUncontinuedOneOff(live.record) ||
       live.record.rewound !== undefined ||
-      live.record.botWorkRaise !== undefined ||
+      this.botLevels.checksTurn(live) ||
       live.replaying ||
       live.proactiveCompact !== null ||
       live.backgroundCompactInFlight > 0 ||
@@ -32568,7 +32568,8 @@ export class SessionManager {
       !live.wakingInterruptible &&
       !live.deliveringInterSession &&
       live.thread.session.status === 'running' &&
-      takesMore(live.turn) &&
+      live.turn !== null &&
+      !live.turn.ended &&
       live.connection !== null &&
       this.blockingWaitingCount(live) === 0 &&
       this.hasInterruptibleWait(live) &&
@@ -34072,8 +34073,7 @@ export class SessionManager {
       closed ||
       (harnessOf(live.record.agentId) === 'antigravity' &&
         (isAgyProcessLostError(error) || /\bThe agent process exited\b/i.test(mapped.message)))
-    if (turn.suppressReport && !closed) return this.endTurn(live, turn, 'cancelled', null)
-    if (closed && (turn.cancelRequested || turn.suppressReport)) {
+    if (closed && turn.cancelRequested) {
       // The user had stopped it before the agent exited, so it ends stopped, as on the exit event,
       // and a prompt Send now chose waits first in the paused queue.
       if (live.connection && !live.connection.isClosed && live.record.acpSessionId !== '') {
@@ -34618,7 +34618,6 @@ export class SessionManager {
 
   /** The session could not attach for the turn: it fails as a start does, and Retry sends again. */
   private failConnect(live: Live, turn: Turn, error: unknown): void {
-    if (turn.suppressReport) return this.endTurn(live, turn, 'cancelled', null)
     const conversionFailure = this.resolveConversionFailure(live, error)
     if (conversionFailure) {
       // Sidecar startup failure ends this turn with the dedicated protocol conversion notice
@@ -35840,12 +35839,8 @@ export class SessionManager {
 
   async cancel(sessionId: string, options?: { byUser?: boolean }): Promise<void> {
     const live = this.live.get(sessionId)
-    // Stopped only for something else to go on at once, the session still gets what was answered.
-    const goesOn = live?.sendNext || live?.sendNextInterSession || live?.restart?.now
-    if (!goesOn) this.decisions.stopAnswers(sessionId)
     // Nothing runs in a session that is not live.
     if (!live) return void this.recordOf(sessionId)
-    this.decisions.stopTurnAnswer(live)
     if (
       live.record.origin === 'subagent' &&
       !(live.turn && !live.turn.ended && this.isLiveDirectPromptableSwarmWorker(sessionId))
@@ -41975,7 +41970,8 @@ export class SessionManager {
       !this.hasActiveTransition(live) &&
       !this.isTeardownPending(live.id) &&
       live.thread.session.status === 'running' &&
-      takesMore(live.turn) &&
+      live.turn !== null &&
+      !live.turn.ended &&
       // A message that stops the turn starts the next one; it must not join the one it stops.
       !(live.turn.cancelRequested && live.sendNextInterSession) &&
       live.turn.promptDispatched === true &&
@@ -42241,7 +42237,7 @@ export class SessionManager {
         ? await this.botMainContextFor(live.id, live.record)
         : null
     if (!(await this.outsideTurns.join(live, batch[0]!))) return 'promptRequired'
-    if (!takesMore(live.turn) || !live.connection) return 'promptRequired'
+    if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     // A question asked while this was prepared would take the report for its answer.
     if (this.blockingWaitingCount(live) > 0) return 'promptRequired'
     if (fromWaiting && !live.turn.settledByWait) {
@@ -42472,7 +42468,6 @@ export class SessionManager {
       throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
     }
     const content: UserContent[] = [{ type: 'text', text }]
-    const refuseIfStopped = stopCheck(this.reportStopEpoch, sessionId)
     await this.unarchive(sessionId)
     const live = await this.reviveForSend(sessionId)
     if (live.record.worktree?.removed === 'branch') {
@@ -42486,7 +42481,6 @@ export class SessionManager {
     const effectiveFrom = givenFrom && this.withOrigin(givenFrom)
     this.followedBrowser.refresh(live, givenFrom)
     if (canSend(live.thread.session.status)) await this.botLevels.capChat(sessionId)
-    refuseIfStopped(live.turn)
     const { status } = live.thread.session
     const working = status === 'running' || status === 'awaiting_permission'
     if (!canSend(status) && !working) {
@@ -42674,9 +42668,7 @@ export class SessionManager {
     if (record.worktree?.removed === 'branch') {
       throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
     }
-    const refuseIfStopped = stopCheck(this.reportStopEpoch, sessionId)
     const live = await this.revive(sessionId)
-    refuseIfStopped(live.turn)
     if (live.record.worktree?.removed === 'branch') {
       throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
     }
@@ -42914,7 +42906,6 @@ export class SessionManager {
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
     }
     this.deps.agents.assertEnabled(params.agentId)
-    const beforeSend = unlessStoppedSince(this.reportStopEpoch, sessionId, params.beforeSend)
 
     let effectiveMaxRank = params.maxRank
     if (params.botUserSession && params.from?.bot) {
@@ -43097,7 +43088,7 @@ export class SessionManager {
           undefined,
           effectiveMaxRank,
         )
-        if (params.text !== undefined) await beforeSend()
+        await params.beforeSend?.()
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
           throw busyError(live.thread.session.status)
         }
@@ -43155,7 +43146,7 @@ export class SessionManager {
         }
       }
       if (params.text !== undefined) {
-        await beforeSend()
+        await params.beforeSend?.()
         if (params.botUserSession && params.from?.bot) {
           delivery = await this.sendFromBot(sessionId, params.text, params.from)
         } else {
@@ -43199,6 +43190,7 @@ export class SessionManager {
     const stoppedSubagents: StoppedSessionRef[] = []
     const stoppedSessions: StoppedSessionRef[] = []
     const stoppedTasks: string[] = []
+    let clearedQueue = 0
 
     const descendants = cascade ? this.cascadeDescendants(sessionId) : []
     const subagentRecords = descendants.filter((item) => item.origin === 'subagent')
@@ -43228,13 +43220,13 @@ export class SessionManager {
       this.dropPendingReports(starterId, stoppedSessionIds, null)
     }
 
+    // Clear queued prompts and scheduled continuations first so stopping a turn never
+    // immediately drains the next queued prompt.
+    for (const item of [...childSessionRecords, record]) {
+      clearedQueue += this.clearQueuedForStop(item.id)
+    }
+
     const needsDetach = new Set<string>()
-    const { cleared: clearedQueue, stopped: atWork } = await stopUnsent(stoppedSessionIds, {
-      live: this.live,
-      clearQueue: (id) => this.clearQueuedForStop(id),
-      dropStoredAnswers: (id) => this.decisions.dropStoredAnswers(id),
-      stopTurn: (live) => this.stopLiveTurnForStop(live, cascade, needsDetach),
-    })
     const stoppedSubagentRoots = new Set<string>()
 
     if (cascade) {
@@ -43295,7 +43287,7 @@ export class SessionManager {
         )
         stoppedTasks.push(...childTasks)
         const childTurnStopped = await this.stopLiveTurnForStop(childLive, true, needsDetach)
-        if (childTurnStopped || atWork.has(childLive.id) || childTasks.length > 0) {
+        if (childTurnStopped || childTasks.length > 0) {
           stoppedSessions.push({
             id: childLive.id,
             title:
@@ -43325,7 +43317,7 @@ export class SessionManager {
 
     // 3. Stop the target session itself.
     const targetLive = this.live.get(sessionId)
-    let stoppedTurn = atWork.has(sessionId)
+    let stoppedTurn = false
     if (targetLive) {
       let targetTasks: string[] = []
       if (cascade) {
@@ -43336,7 +43328,7 @@ export class SessionManager {
         )
         stoppedTasks.push(...targetTasks)
       }
-      if (await this.stopLiveTurnForStop(targetLive, cascade, needsDetach)) stoppedTurn = true
+      stoppedTurn = await this.stopLiveTurnForStop(targetLive, cascade, needsDetach)
       if (cascade) {
         if (needsDetach.has(targetLive.id)) {
           await this.detachAfterCascadeStop(targetLive)
@@ -43408,7 +43400,6 @@ export class SessionManager {
 
   /** Clears queued prompts and scheduled continuations on `sessionId`; returns cleared prompt count. */
   private clearQueuedForStop(sessionId: string): number {
-    this.decisions.stopAnswers(sessionId, true)
     this.atLimit.dropContinue(sessionId)
     void this.discardHeldUnqueued(sessionId)
     this.discardHeldEdit(sessionId)

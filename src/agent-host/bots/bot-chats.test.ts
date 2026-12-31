@@ -1293,7 +1293,7 @@ describe('BotManager chats', () => {
     expect(h.sessions.get(second.sessionId)?.title).toBe('架构专题讨论')
 
     // 2. 手动改名后派发新项目任务、工作区任务以及返工均绝不覆盖用户自定义名称。
-    const secondWork = await manager.dispatch({
+    await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
       projectPath: '/Users/dev/app',
@@ -1309,17 +1309,6 @@ describe('BotManager chats', () => {
       title: '第三项工作区任务',
       prompt: '执行第三项工作区任务',
       source: { kind: 'main', sessionId: second.sessionId, hostId: null },
-    })
-    // Both change the same folder, so the earlier work goes on once this one has ended.
-    await manager.onLocalSessionUpdate({
-      sessionId: secondWork.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-    })
-    await vi.waitFor(async () => {
-      expect((await manager.workOf(bot.id)).find((r) => r.id === secondWork.id)?.status).toBe(
-        'delivered',
-      )
     })
     await manager.sendToWorkSession(firstWork.id, '补充验证')
     view = await manager.get(bot.id)
@@ -3234,24 +3223,13 @@ describe('BotManager chats', () => {
     ).toBe(true)
     h.sessions.get(chat.sessionId)!.title = 'Regenerated topic title'
 
-    const newWork = await manager.dispatch({
+    await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
       projectPath: '/Users/dev/app',
       title: 'New task after regenerate',
       prompt: 'Should not overwrite regenerated title',
       source: { kind: 'main', sessionId: chat.sessionId, hostId: null },
-    })
-    // Both change the same folder, so the earlier work goes on once this one has ended.
-    await manager.onLocalSessionUpdate({
-      sessionId: newWork.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-    })
-    await vi.waitFor(async () => {
-      expect((await manager.workOf(bot.id)).find((r) => r.id === newWork.id)?.status).toBe(
-        'delivered',
-      )
     })
     const rearmed = await manager.rearmForRework(null, priorWork.sessionId!)
     expect(rearmed).not.toBeNull()

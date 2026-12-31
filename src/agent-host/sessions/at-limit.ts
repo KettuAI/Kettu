@@ -38,7 +38,6 @@ import {
   type UserContent,
 } from '@shared/thread'
 import type { BotSessionRef } from '@shared/bots'
-import { isFolderBusy } from '../bots/folder-busy'
 import { mergeStartValues } from '../agent-options'
 import { agentEntryBefore } from '../artifacts/entries'
 import { HostError } from '../errors'
@@ -1620,7 +1619,6 @@ export class AtLimitController {
     }
 
     // Same agent reset: queued user messages go first.
-    const byUser = live.record.manualContinue === true
     delete live.record.manualContinue
     if (queue.length > 0) {
       if (queuePaused) this.host.update(live, { queuePaused: false })
@@ -1632,23 +1630,12 @@ export class AtLimitController {
     }
     try {
       let sent = false
-      const send = () =>
-        this.host.sendFromKettu(sessionId, CONTINUE_PROMPT, () => {
-          const last = this.host.records.get(sessionId)?.lastTurn
-          const ok = isQuotaLimitLastTurn(last) && last.endedAt === current.endedAt
-          if (ok) sent = true
-          return ok
-        })
-      // Planned by the user, it sends a Bot's work on that had ended, as a message of theirs does.
-      // With its folder taken it goes all the same: its turn fails then, which the user sees.
-      const { botWorkSend } = this.host.deps
-      if (!byUser || !botWorkSend) await send()
-      else {
-        await botWorkSend(sessionId, send).catch((error: unknown) => {
-          if (!isFolderBusy(error)) throw error
-          return send()
-        })
-      }
+      await this.host.sendFromKettu(sessionId, CONTINUE_PROMPT, () => {
+        const last = this.host.records.get(sessionId)?.lastTurn
+        const ok = isQuotaLimitLastTurn(last) && last.endedAt === current.endedAt
+        if (ok) sent = true
+        return ok
+      })
       if (sent) this.notifyResumed(live)
     } catch (error) {
       this.host.deps.diagnostics.log(
@@ -1703,13 +1690,7 @@ export class AtLimitController {
     this.continueRetries.delete(sessionId)
     const live = this.host.live.get(sessionId)
     const record = live?.record ?? this.host.records.get(sessionId)
-    const asked = record?.manualContinue === true
-    // Also when nothing is planned now, or a later limit would count as one the user goes on after.
-    if (record) delete record.manualContinue
-    if (!record?.lastTurn || record.lastTurn.continuesAt == null) {
-      if (asked) this.host.saveIndex(sessionId)
-      return
-    }
+    if (!record?.lastTurn || record.lastTurn.continuesAt == null) return
     const nextLastTurn: LastTurn = {
       ...record.lastTurn,
       continuesAt: null,
@@ -1717,6 +1698,7 @@ export class AtLimitController {
     delete nextLastTurn.continuesBy
     delete nextLastTurn.continuePaused
     record.lastTurn = nextLastTurn
+    delete record.manualContinue
     if (live) this.host.persist(live)
     else this.host.saveIndex(sessionId)
     this.host.touch(sessionId)

@@ -488,6 +488,11 @@ it('raises a read-only order for the mode an unranked agent works freely in (#13
 })
 
 it('keeps the full level of work an unranked agent began in its widest mode (#13887)', () => {
+  const ceiling = (agentId: AgentId, requestedMode: string) =>
+    workPermissionCeiling(stored({ agentId, level: 'full', requestedMode }))
+  expect(ceiling('opencode', 'build')).toBe('full')
+  expect(ceiling('cline', 'act')).toBe('full')
+  expect(ceiling('zcode', 'build')).toBe('commands')
   const levelAfter = (requestedMode: string) => {
     const request = stored({ agentId: 'opencode', level: 'full', requestedMode })
     expect(noteWorker(request, { agentId: 'claude-code', model: 'opus' })).toBe(true)

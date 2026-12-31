@@ -22,10 +22,8 @@ import {
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { HostError } from '../errors'
-import { t } from '../i18n'
 import type { RemoteStops } from '../sessions/remote-cascade'
 import type { BotTargets } from './bot-targets'
-import { folderBusy } from './folder-busy'
 import type { BotManagerDeps } from './manager-deps'
 import { queuedBotIds } from './queue-drainer'
 import type { RequestLedger } from './request-ledger'
@@ -94,22 +92,6 @@ export function applyPausedSessionStop(request: BotRequest, now: number): void {
 }
 
 /**
- * Whether paused work here, which gave its folder up, stays so whatever its session does: while
- * other work has the folder, as a turn that starts then is refused (see `workHeldUp`), and while
- * the session only shows a card to answer, which is no turn.
- */
-export function staysPaused(
-  request: BotRequest,
-  session: { status: string; permissionCount: number },
-  folderTaken: boolean,
-): boolean {
-  if (request.status !== 'paused' || request.targetHostId !== null) return false
-  if (folderTaken) return true
-  const runs = ['running', 'starting', 'awaiting_permission'].includes(session.status)
-  return !runs && session.permissionCount > 0
-}
-
-/**
  * Whether an owner-direct Bot chat may elevate a Bot work request's permission ceiling in place:
  * requires an unarchived, non-outside, non-routine work request belonging to `bot` that is open, or
  * delivered on this computer, plus an existing `full` grant covering the request's target.
@@ -137,6 +119,10 @@ export function canElevateBotWorkRequest(params: {
   return grant === 'full'
 }
 
+/** A project or folder whose sessions a Bot reaches; a project unless `source` says otherwise. */
+export type SwitchTarget = Partial<BotGrantTarget> &
+  Pick<BotGrantTarget, 'hostId'> & { projectPath: string; platform?: Platform }
+
 /** Narrow host contract for `BotWorkLifecycle`, keeping `manager.ts` cohesive and below cap. */
 export interface WorkLifecycleHost {
   readonly deps: BotManagerDeps
@@ -160,12 +146,10 @@ export interface WorkLifecycleHost {
     botId: string,
     sessionId: string,
     ref: BotSessionRef | null,
-    target: BotGrantTarget & { projectPath: string; platform: Platform },
+    target: SwitchTarget,
   ): BotGrantLevel | null
   /** The work changing files in the same folder that `work` must wait for. */
   writerAhead(work: WriterProbe): BotRequest | null
-  /** The work that one which stopped waits for before it changes its folder again. */
-  folderWriter(request: BotRequest): BotRequest | null
   findLatestRequestForSession(
     targetHostId: string | null,
     sessionId: string,
@@ -177,7 +161,6 @@ export interface WorkLifecycleHost {
   isRequestFromOutside(request: BotRequest): boolean
   temporaryGrantsFor(botId: string, sessionId: string): readonly BotTemporaryGrant[]
   chatSessionOfRequest(bot: Bot, request: BotRequest): string | null
-  isStoppingSession(targetHostId: string | null, sessionId: string): boolean
   releaseStopGuard(stopId: string | undefined): void
   collectStoppedRequests(
     targetHostId: string | null,
@@ -321,23 +304,78 @@ async function assertNeedsNoWorktree(
   )
 }
 
+/** A raise whose slow checks are done. */
+interface ReadyRaise {
+  request: BotRequest
+  /**
+   * Whether the order may be raised at this moment. Grants and other work change while anything is
+   * awaited, so it is asked right before the order changes. Fails while other work changes files in
+   * the folder that the raised work would.
+   */
+  allowed(): boolean
+}
+
 /**
- * Whether an order may go as far as `mode`. Read-only work has no copy of its own, so it will change
- * the folder itself, and may not while other work does.
+ * Looks up what a raise of a work order needs, for `raise` when given. Fails where the raised work
+ * would need a worktree it does not have. Null when there is no such order.
  */
-async function raiseFor(
+async function readyRaise(
+  host: WorkLifecycleHost,
+  callerSessionId: string,
+  targetHostId: string | null,
+  sessionId: string,
+  raise?: RaiseMode,
+): Promise<ReadyRaise | null> {
+  const order = await workOrderOf(host, targetHostId, sessionId)
+  if (!order) return null
+  const { request } = order
+  const grantsNow = () => host.temporaryGrantsFor(request.botId, callerSessionId)
+  const target = await workTargetNow(host, order.bot, request, grantsNow())
+  const mayRaise = () => {
+    const bot = host.bots.get(request.botId)
+    if (!bot || !target) return false
+    if (host.findLatestRequestForSession(targetHostId, sessionId) !== request) return false
+    const callerBotId =
+      host.botIdOfChat(callerSessionId) ?? host.botIdOfMainSession(callerSessionId)
+    return canElevateBotWorkRequest({
+      bot,
+      request,
+      grant: grantLevelForTarget(bot.grants, grantsNow(), target, target.platform),
+      isOwnerDirectChat:
+        callerBotId === bot.id &&
+        !host.isOutsideChat(bot, callerSessionId) &&
+        !host.isNarrowTurn(callerSessionId),
+      isFromOutside: host.isRequestFromOutside(request),
+    })
+  }
+  if (!raise) return { request, allowed: mayRaise }
+  // Read-only work has no copy of its own, so once raised it changes the folder itself.
+  const needsFolder = () =>
+    !coversMode(request, raise.agentId, raise.mode) &&
+    !request.worktree &&
+    workPermissionCeiling(request) === 'read'
+  const level = levelForMode(raise.agentId, raise.mode)
+  if (mayRaise() && level !== null && needsFolder()) {
+    await assertNeedsNoWorktree(host, request, target)
+  }
+  const allowed = () => {
+    if (!mayRaise()) return false
+    if (coversMode(request, raise.agentId, raise.mode)) return true
+    if (level === null) return false
+    if (needsFolder()) assertFolderFree(host, request, level)
+    return true
+  }
+  return { request, allowed }
+}
+
+/** Fails while other work changes files in the folder that `request` would at `level`. */
+function assertFolderFree(
   host: WorkLifecycleHost,
   request: BotRequest,
-  target: Awaited<ReturnType<typeof workTargetNow>>,
-  { agentId, mode }: RaiseMode,
-): Promise<boolean> {
-  if (coversMode(request, agentId, mode)) return true
-  const level = levelForMode(agentId, mode)
-  if (level === null) return false
-  if (request.worktree || workPermissionCeiling(request) !== 'read') return true
-  await assertNeedsNoWorktree(host, request, target)
+  level: BotGrantLevel,
+): void {
   const ahead = host.writerAhead({ ...request, level, requestedMode: null, inPlace: true })
-  if (!ahead) return true
+  if (!ahead) return
   throw new HostError(
     'busy',
     `"${ahead.title}" is changing files in the same folder. Raise this work once that has ended.`,
@@ -356,66 +394,8 @@ export async function canElevateWorkOrder(
   sessionId: string,
   raise?: RaiseMode,
 ): Promise<boolean> {
-  const order = await workOrderOf(host, targetHostId, sessionId)
-  if (!order) return false
-  const { request } = order
-  const temporaryGrants = host.temporaryGrantsFor(request.botId, callerSessionId)
-  const target = await workTargetNow(host, order.bot, request, temporaryGrants)
-  // Its grants may have changed meanwhile.
-  const bot = host.bots.get(request.botId)
-  if (!bot) return false
-  const callerBotId = host.botIdOfChat(callerSessionId) ?? host.botIdOfMainSession(callerSessionId)
-  const isOwnerDirectChat =
-    callerBotId === bot.id &&
-    !host.isOutsideChat(bot, callerSessionId) &&
-    !host.isNarrowTurn(callerSessionId)
-  const allowed = canElevateBotWorkRequest({
-    bot,
-    request,
-    grant: target && grantLevelForTarget(bot.grants, temporaryGrants, target, target.platform),
-    isOwnerDirectChat,
-    isFromOutside: host.isRequestFromOutside(request),
-  })
-  return allowed && (!raise || raiseFor(host, request, target, raise))
-}
-
-/** Whether a work session here is no longer the Bot's, such as one the user took over. */
-export function hasLeftBot(
-  { sessions }: Pick<BotManagerDeps, 'sessions'>,
-  { botId, targetHostId }: BotRequest,
-  sessionId: string,
-): boolean {
-  if (targetHostId !== null || !sessions.botRefOf) return false
-  const ref = sessions.botRefOf(sessionId)
-  return ref?.role !== 'work' || ref.botId !== botId
-}
-
-/**
- * Why no turn may start in a work session here now: other work is changing the folder that its own
- * work changes too. Null for any other session, and while its own work is changing the folder. For
- * `starts`, see `botWorkHeldUp`.
- */
-export async function workHeldUp(
-  host: WorkLifecycleHost,
-  sessionId: string,
-  starts?: 'now' | 'later',
-): Promise<HostError | null> {
-  const order = await workOrderOf(host, null, sessionId)
-  if (!order || hasLeftBot(host.deps, order.request, sessionId)) return null
-  const { request } = order
-  // While it is being stopped its order still says what it was before.
-  if (starts && (request.status === 'cancelled' || host.isStoppingSession(null, sessionId))) {
-    return new HostError('conflict', t('session.waiting.decision.stopped'))
-  }
-  const ahead = host.folderWriter(request)
-  if (!ahead && starts === 'now' && request.status === 'paused' && request.archivedAt === null) {
-    request.status = 'running'
-    request.updatedAt = host.now()
-    host.syncClock(request)
-    host.emitRequest(request)
-    await host.persistRequests()
-  }
-  return ahead ? folderBusy(ahead.title) : null
+  const ready = await readyRaise(host, callerSessionId, targetHostId, sessionId, raise)
+  return ready?.allowed() ?? false
 }
 
 /**
@@ -442,12 +422,10 @@ export async function elevateWorkOrder(
   params: WorkRaise,
 ): Promise<boolean> {
   const { callerSessionId, targetHostId, sessionId, agentId, mode } = params
-  if (!(await canElevateWorkOrder(host, callerSessionId, targetHostId, sessionId, params))) {
-    return false
-  }
-  const request = host.findLatestRequestForSession(targetHostId, sessionId)
-  const bot = request ? host.bots.get(request.botId) : undefined
-  if (!request || !bot) return false
+  const ready = await readyRaise(host, callerSessionId, targetHostId, sessionId, params)
+  // Nothing is awaited from here until the order has changed.
+  if (!ready?.allowed()) return false
+  const { request } = ready
   const { sessions } = host.deps
   const asked = levelForMode(agentId, mode)
   if (coversMode(request, agentId, mode)) {
@@ -476,9 +454,10 @@ export async function elevateWorkOrder(
       return false
     }
   }
-  host.syncMainDispatchCard(bot, request)
+  const bot = host.bots.get(request.botId)
+  if (bot) host.syncMainDispatchCard(bot, request)
   host.emitRequest(request)
-  await host.emitBotChanged(bot)
+  if (bot) await host.emitBotChanged(bot)
   return true
 }
 
@@ -557,6 +536,7 @@ export async function finalizeStoppedWork(
   },
 ): Promise<RemoteStops> {
   const elsewhere: RemoteStops = { stopped: [], failed: [] }
+  host.releaseStopGuard(params.stopId)
   if (host.disposed()) return elsewhere
   await host.load()
   if (host.disposed()) return elsewhere
@@ -680,8 +660,6 @@ export async function finalizeStoppedWork(
     if (bot) host.syncMainDispatchCard(bot, request)
     host.emitRequest(request)
   }
-  // Not before: until its order is settled, only this keeps a session from starting a turn.
-  host.releaseStopGuard(params.stopId)
 
   // Also drop any queued reports in the caller's Bot main session if the stopped session was
   // outside the Bot request ledger.

@@ -27,7 +27,8 @@ export function workPermissionCeiling(request: BotRequest): BotGrantLevel {
   const modeLevel = requestedModeGrantLevel(request.agentId, request.requestedMode)
   if (modeLevel !== null) return minGrantLevel(base, modeLevel)
   const mode = request.requestedMode?.trim()
-  return mode && !isFullAccessMode(mode) && base === 'full' ? 'commands' : base
+  if (!mode || base !== 'full') return base
+  return isFullAccessMode(mode) || isUnrankedWidestMode(mode, request.agentId) ? base : 'commands'
 }
 
 /** The level work needs for `mode`; null when Kettu cannot tell how far the mode goes. */
@@ -69,10 +70,7 @@ export function noteWorker(request: BotRequest, seen: SeenWorker): boolean {
   if (switched) {
     if (harnessOf(worker.agentId) !== harnessOf(request.agentId)) {
       // A mode and a speed are the old agent's own. What the mode held the work to stays its level.
-      const mode = request.requestedMode
-      if (mode && !isUnrankedWidestMode(mode, request.agentId)) {
-        request.level = workPermissionCeiling(request)
-      }
+      if (request.requestedMode) request.level = workPermissionCeiling(request)
       delete request.requestedMode
       delete request.serviceTier
     }

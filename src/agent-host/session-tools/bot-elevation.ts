@@ -18,8 +18,7 @@ import {
   type StartedScope,
 } from '../started-mode'
 import type { WorkRaise } from '../bots/work-lifecycle'
-import { t } from '../i18n'
-import { mapHostError, notAllowed, SessionToolError } from './errors'
+import { mapHostError, notAllowed } from './errors'
 import { LEVEL_NAMES } from './schema'
 import { choicesText, infoOf, modeText, result, titleOf, worktreeText } from './text'
 import type { SessionToolsDeps, ToolMode, ToolSession, ToolSwitchAgentResult } from './types'
@@ -156,6 +155,11 @@ export class BotWorkElevation {
     this.raise = canElevate && asked.mode ? { ...asked, mode: asked.mode } : null
   }
 
+  /** Whether the switch is to raise the work too, which a follow-up then has to wait for. */
+  get wanted(): boolean {
+    return this.raise !== null
+  }
+
   /** Refuses the switch before it is made when the work cannot be raised for it now. */
   async check(): Promise<void> {
     if (!this.raise) return
@@ -203,49 +207,6 @@ export class BotWorkElevation {
   }
 }
 
-/**
- * Sends ended work on for a message that a tool sends only once it has prepared it. Made as soon as
- * the session is known: work stopped since then stays so, and the message must not go.
- */
-export class WorkRearm {
-  private stops: number | undefined
-
-  constructor(
-    private readonly deps: Pick<SessionToolsDeps, 'rearmBotWork' | 'stopsOf'>,
-    private readonly hostId: string | null,
-    private sessionId: string,
-  ) {
-    this.stops = deps.stopsOf?.(hostId, sessionId)
-  }
-
-  /** The other computer told that the session goes by another id than the one that was asked for. */
-  found(sessionId: string): void {
-    if (sessionId === this.sessionId) return
-    this.sessionId = sessionId
-    this.stops = this.deps.stopsOf?.(this.hostId, sessionId)
-  }
-
-  /** Fails once the session was stopped. */
-  check(): void {
-    if (this.deps.stopsOf?.(this.hostId, this.sessionId) === this.stops) return
-    throw new SessionToolError('busy', t('session.waiting.decision.stopped'))
-  }
-
-  /** Puts the work back to work, or says why it cannot go on now. */
-  async rearm(): Promise<{ rollback(): Promise<void> } | null> {
-    this.check()
-    const asked = Promise.resolve(this.deps.rearmBotWork?.(this.hostId, this.sessionId))
-    const rearmed = (await asked.catch((error: unknown) => mapHostError(error))) ?? null
-    try {
-      this.check()
-    } catch (error) {
-      await rearmed?.rollback().catch(() => {})
-      throw error
-    }
-    return rearmed
-  }
-}
-
 export function formatSwitchAgentToolResult(params: {
   updated: ToolSession
   ownerId: string
@@ -268,7 +229,9 @@ export function formatSwitchAgentToolResult(params: {
       : `"${titleOf(updated)}" (id: ${updated.id}, agent: ${updated.agentId}${where}) already matches the requested configuration`
   const details = `${modeText(outcome.mode)}${choicesText(outcome.choices)}${worktreeText(updated)}.`
   const loweredNote = modeLowered
-    ? " Permission mode was narrowed: this agent has no equal one within your session's permission ceiling."
+    ? isRanked(harnessOf(updated.agentId))
+      ? " Permission mode was narrowed to stay within your session's permission ceiling."
+      : " Permission mode was narrowed: this agent has no equal one within your session's permission ceiling."
     : ''
   let followUpNote = ''
   if (followUpSent && outcome.delivery) {

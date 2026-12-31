@@ -189,7 +189,6 @@ import {
   resolveBotSwitchElevation,
   sessionModeRank,
   unrankedModeLowered,
-  WorkRearm,
 } from './session-tools/bot-elevation'
 import {
   callingPlugin,
@@ -4049,7 +4048,6 @@ export class SessionTools {
         id(o, true)!,
         'send messages to',
       )
-      const work = new WorkRearm(this.deps, remoteHost.hostId, targetId)
       if (this.deps.remoteHandoffFollowUp) {
         const delivery = await this.deps
           .remoteHandoffFollowUp(caller.sessionId, remoteHost.hostId, targetId, value, urgent)
@@ -4074,7 +4072,6 @@ export class SessionTools {
       if (botId) {
         const { session, mode } = await this.inspectForBot(remoteHost, targetId, caller)
         targetId = session.id
-        work.found(targetId)
         remoteBotSession = session
         remoteOrigin = session.origin
         remoteSessionError = session.error ?? null
@@ -4104,8 +4101,7 @@ export class SessionTools {
       const shouldRearm =
         !bot && (!botId || remoteOrigin === 'bot_work' || remoteOrigin === undefined)
       const sendTo = async (sid: string, activeBot?: FromBot): Promise<ToolDelivery> => {
-        work.found(sid)
-        const rearmed = shouldRearm ? await work.rearm() : null
+        const rearmed = shouldRearm ? await this.deps.rearmBotWork?.(remoteHost.hostId, sid) : null
         const reportFlag = followUpReport(
           this.deps,
           remoteHost.hostId,
@@ -4126,7 +4122,6 @@ export class SessionTools {
             report: reportFlag,
             ...(attributedBot ? { bot: attributedBot } : {}),
             ...(!activeBot && ownWorkBot ? { ownBotWork: true } : {}),
-            refuseIfStopped: () => work.check(),
           })
         } catch (error) {
           await rearmed?.rollback().catch(() => {})
@@ -4195,7 +4190,6 @@ export class SessionTools {
     }
 
     const session = this.localTarget(caller, id(o, true))
-    const work = new WorkRearm(this.deps, null, session.id)
     this.ensureExternalOwnership(caller, session, 'send messages to')
     if (session.id === caller.sessionId) {
       throw notAllowed('You cannot send a message to your own session.')
@@ -4236,7 +4230,9 @@ export class SessionTools {
         }
         const ownerDirect = this.isOwnerDirectBot(caller)
         const allowNow = ownerDirect && level !== 'read'
-        const rearmed = isCollaborativeOwnWork ? await work.rearm() : null
+        const rearmed = isCollaborativeOwnWork
+          ? await this.deps.rearmBotWork?.(null, session.id)
+          : null
         const botReportFlag = isCollaborativeOwnWork
           ? followUpReport(this.deps, null, session.id, caller.sessionId, reported, rearmed)
           : reported
@@ -4295,7 +4291,8 @@ export class SessionTools {
       }
     }
     // 鉴权通过且未走 handoffFollowUp / sendFromBot 时，向本地 bot_work 返工前显式重新武装任务状态。
-    const rearmed = session.origin === 'bot_work' ? await work.rearm() : null
+    const rearmed =
+      session.origin === 'bot_work' ? await this.deps.rearmBotWork?.(null, session.id) : null
     const localReportFlag =
       session.origin === 'bot_work'
         ? followUpReport(this.deps, null, session.id, ownerId, reported, rearmed)
@@ -4408,7 +4405,6 @@ export class SessionTools {
     }
 
     const session = this.localTarget(caller, rawTargetId)
-    const work = new WorkRearm(this.deps, null, session.id)
     this.ensureExternalOwnership(caller, session, 'switch')
     if (!external && session.id === caller.sessionId) {
       throw notAllowed('You cannot switch your own session.')
@@ -4643,7 +4639,7 @@ export class SessionTools {
       }
     } else if (followUpText !== undefined) {
       if (session.origin === 'bot_work') {
-        rearmed = await work.rearm()
+        rearmed = (await this.deps.rearmBotWork?.(null, session.id)) ?? null
       }
       const localReportFlag =
         session.origin === 'bot_work'
@@ -4664,7 +4660,6 @@ export class SessionTools {
     let outcome: ToolSwitchAgentResult
     try {
       await raise.start()
-      if (followUpText !== undefined) work.check()
       outcome = await this.deps.switchAgent(session.id, {
         agentId: targetAgentId,
         ...(Object.keys(options).length > 0 ? { options } : {}),
@@ -4726,7 +4721,6 @@ export class SessionTools {
       params.rawTargetId,
       'switch',
     )
-    const work = new WorkRearm(this.deps, remoteHost.hostId, targetId)
 
     let inspected: Awaited<ReturnType<SessionDispatcher['inspectRemoteSession']>>
     try {
@@ -4734,7 +4728,6 @@ export class SessionTools {
         dispatcher.inspectRemoteSession(remoteHost.hostId!, sid),
       )
       targetId = res.id
-      work.found(targetId)
       inspected = res.value
     } catch (error) {
       mapHostError(error, { host: remoteHost })
@@ -4980,7 +4973,9 @@ export class SessionTools {
       params.followUpText !== undefined &&
       !bot &&
       (!botId || remoteSession.origin === 'bot_work' || remoteSession.origin === undefined)
-    const rearmed = shouldRearm ? await work.rearm() : null
+    const rearmed = shouldRearm
+      ? ((await this.deps.rearmBotWork?.(remoteHost.hostId, targetId)) ?? null)
+      : null
     const reportFlag =
       params.followUpText !== undefined
         ? this.deps.botReportsWorkTo?.(remoteHost.hostId, targetId, ownerId) === true
@@ -4989,37 +4984,35 @@ export class SessionTools {
         : false
     const attributedBot = bot ?? ownWorkBot
 
-    let outcome: ToolSwitchAgentResult
+    // Once sent, it cannot be called back, so it goes after the work was raised.
+    const sendLater = raise.wanted ? params.followUpText : undefined
+    const sendNow = raise.wanted ? undefined : params.followUpText
+    const to = { originSessionId: ownerId, targetHost: remoteHost, targetSessionId: targetId }
+    let outcome: ToolSwitchAgentResult | undefined
     try {
       outcome = await dispatcher.switchRemoteSessionAgentFromTool({
-        originSessionId: ownerId,
-        targetHost: remoteHost,
-        targetSessionId: targetId,
+        ...to,
         agentId: chosenAgent.id,
         agentName: chosenAgent.name,
         ...(Object.keys(options).length > 0 ? { options } : {}),
         ...(resolvedMode !== undefined ? { mode: resolvedMode } : {}),
         maxRank: effectiveCeiling,
         ...(params.summarize ? { summarize: true } : {}),
-        ...(params.followUpText !== undefined ? { text: params.followUpText } : {}),
+        ...(sendNow !== undefined ? { text: sendNow } : {}),
         report: reportFlag,
         ...(attributedBot ? { bot: attributedBot } : {}),
         ...(botUserSession ? { botUserSession: true } : {}),
-        refuseIfStopped: () => work.check(),
       })
+      await raise.apply()
+      if (sendLater !== undefined) {
+        const sent = { ...to, text: sendLater, now: false, report: reportFlag, bot: attributedBot }
+        const delivery = await dispatcher.sendRemoteFromTool({ ...sent, ownBotWork: !bot })
+        outcome = { ...outcome, delivery }
+      }
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
-      mapHostError(error, {
-        host: remoteHost,
-        sessionError: remoteSession.error ?? null,
-      })
-    }
-
-    try {
-      await raise.apply()
-    } catch (error) {
-      await raise.undo()
-      mapHostError(error, { host: remoteHost })
+      if (outcome) await raise.undo()
+      mapHostError(error, { host: remoteHost, sessionError: remoteSession.error ?? null })
     }
     if (crossAgent && !targetRanked && params.rawWantedMode === undefined) {
       modeLowered = unrankedModeLowered(before, outcome.mode)

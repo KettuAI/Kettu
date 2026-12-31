@@ -433,8 +433,6 @@ export interface SessionToolsDeps {
     text: string,
     now?: boolean,
   ): Promise<ToolDelivery | null>
-  /** How often a session was stopped since Kettu started, from here if on another computer. */
-  stopsOf?(targetHostId: string | null, sessionId: string): number
   /**
    * 显式重新武装处于终态或已归档的 Bot 工作任务，供 `send_message` 返工使用；
    * 返回幂等回滚句柄，供后续消息投递失败时恢复任务原状态。

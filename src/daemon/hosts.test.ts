@@ -225,9 +225,6 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
             result: { ok: true, path: '/Users/dev/repo', name: 'repo' },
           })
           return
-        case 'sessions.checkSend':
-          remote.send({ type: 'response', id: msg.id, result: { sent: true } })
-          return
         case 'sessions.toolSend':
         case 'sessions.toolArchive':
         case 'sessions.deleteBotWork':
@@ -367,12 +364,6 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         text: 'Resume task',
         from: { sessionId: 'bot-main-1', title: 'Ops' },
       },
-      check_send: {
-        kind: 'check_send',
-        hostId: HOST_ONLINE,
-        sessionId: 'work-remote-1',
-        requestId: 'send-1',
-      },
       archive_session: {
         kind: 'archive_session',
         hostId: HOST_ONLINE,
@@ -471,7 +462,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(22)
+    expect(kinds).toHaveLength(21)
 
     for (const kind of kinds) {
       const answer = await hosts.runBotRemoteCall(allCalls[kind])

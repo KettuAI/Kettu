@@ -21,7 +21,9 @@ import type {
 } from '../decision/tools'
 import {
   harnessOf,
+  type FromChannel,
   type FromDevice,
+  type FromSession,
   type Patch,
   type QueuedComments,
   type SessionView,
@@ -44,9 +46,8 @@ import { t } from '../i18n'
 import type { JsonFileSaveOptions, SessionRecord } from '../storage'
 import type { StoredBlob, StoredThread } from '../threads/model'
 import type { Live, Turn } from './live'
-import { SessionEntryMap } from './entry-map'
+import type { SessionEntryMap } from './entry-map'
 import type { SessionTimings, SessionManagerDeps } from './deps'
-import type { QueueOptions } from './prompt-sender'
 
 /** What it needs of the session manager. */
 export interface DecisionCardsHost {
@@ -91,144 +92,21 @@ export interface DecisionCardsHost {
     portId?: string,
     device?: FromDevice,
     comments?: QueuedComments,
-    options?: QueueOptions,
+    options?: {
+      kettu?: true
+      from?: FromSession
+      language?: string
+      channel?: FromChannel
+      requestId?: string
+    },
   ): Promise<{ itemId: string | null }>
   cancelPreparingSteer(live: Live, itemId?: string, includeSending?: boolean): void
   stopWaiting(live: Live): void
-  sendOnWork(sessionId: string, card: string, send: () => Promise<unknown>): Promise<unknown>
-}
-
-/** What the user did with a card, on its way to the session from their click on. */
-interface Delivery {
-  sessionId: string
-  /** The session was stopped meanwhile, so it must not get this any more. */
-  stopped: boolean
-}
-
-/** The card a message answers, if it answers one. */
-function answeredCard({ from }: Pick<QueuedPrompt, 'from'>): string[] {
-  return from?.event?.kind === 'decision_answer' ? [from.event.decisionId] : []
 }
 
 /** Cards that ask the user to pick one of a few options, from asking to the agent hearing the answer. */
 export class DecisionCards {
-  /** Answers and answers taken back that are being taken in, or that the session does not have yet. */
-  private readonly sending = new Set<Delivery>()
-
   constructor(private readonly host: DecisionCardsHost) {}
-
-  /** Whether the user's answer to a card is still on its way to the session. */
-  isAnswerOnItsWay(sessionId: string): boolean {
-    if (this.host.decisionDispatches.hasAny(sessionId)) return true
-    return [...this.sending].some((delivery) => delivery.sessionId === sessionId)
-  }
-
-  /**
-   * Keeps answers a Bot's work session does not have yet from it once it is stopped, or they would
-   * set it to work again. Their cards wait for an answer as before, which starts the work anew;
-   * one that holds up the turn ends with it. With `queued` that goes for answers in the queue too,
-   * which is about to be emptied.
-   */
-  stopAnswers(sessionId: string, queued = false): void {
-    const live = this.host.live.get(sessionId)
-    if ((live?.record ?? this.host.records.get(sessionId))?.origin !== 'bot_work') return
-    for (const delivery of this.sending) {
-      if (delivery.sessionId === sessionId) delivery.stopped = true
-    }
-    const cards: string[] = []
-    for (const [entryId, { timer }] of this.host.decisionDispatches.takeSession(sessionId)) {
-      clearTimeout(timer)
-      cards.push(entryId)
-    }
-    if (!live) return
-    if (queued) cards.push(...live.thread.session.queue.flatMap(answeredCard))
-    this.reopenAll(live, cards)
-  }
-
-  /**
-   * Has the card wait again whose answer opened the turn being cancelled, if the agent did not get
-   * it yet: that turn never comes back, also when the session goes on with something else.
-   */
-  stopTurnAnswer(live: Live): void {
-    const { turn, thread, record } = live
-    if (record.origin !== 'bot_work' || !turn?.entryId) return
-    if (turn.ended || turn.promptDispatched !== false) return
-    const first = thread.byId[turn.entryId]
-    if (first?.kind === 'user') this.reopenAll(live, answeredCard(first))
-  }
-
-  /**
-   * Takes the answers to cards from the queue of a Bot's work session that is not live, and has
-   * their cards wait again; returns how many there were.
-   */
-  async dropStoredAnswers(sessionId: string): Promise<number> {
-    const record = this.host.records.get(sessionId)
-    const cards = record?.queue?.flatMap(answeredCard) ?? []
-    if (!record?.queue || record.origin !== 'bot_work' || cards.length === 0) return 0
-    // At once, as the session may be on its way to being opened. The other messages wait there.
-    const rest = record.queue.filter((item) => answeredCard(item).length === 0)
-    if (rest.length > 0) record.queue = rest
-    else delete record.queue
-    this.host.saveIndex(sessionId)
-    const live = await this.host.revive(sessionId).catch(() => null)
-    if (live) this.reopenAll(live, cards)
-    return cards.length
-  }
-
-  private reopenAll(live: Live, cards: readonly string[]): void {
-    for (const id of cards) {
-      const entry = live.thread.byId[id]
-      if (entry?.kind === 'decision' && entry.status === 'answered') this.reopen(live, entry)
-    }
-  }
-
-  /** Has an answered card wait for an answer again, and its turn too if that still does. */
-  private reopen(live: Live, entry: DecisionEntry): void {
-    const { id } = entry
-    const blocking = entry.blocking && this.host.decisionWaits.has(live.id, id)
-    const fallbackMarkdown = buildDecisionFallbackMarkdown(
-      entry.title,
-      entry.context,
-      entry.options,
-      null,
-    )
-    this.host.emit(live, [
-      {
-        op: 'entry.update',
-        id,
-        changes: { status: 'waiting', answer: null, blocking, fallbackMarkdown },
-      },
-    ])
-    live.origins.set(`decision:${id}`, id)
-    if (blocking) {
-      live.lateCards.delete(id)
-      const { status } = live.thread.session
-      if (status === 'running' || status === 'ready') {
-        this.host.update(live, { status: 'awaiting_permission' })
-      }
-    } else {
-      live.lateCards.add(id)
-    }
-    this.syncWaitingDecisionsRecord(live)
-    this.host.persist(live)
-    this.host.touch(live.id)
-    this.host.updateBadge()
-  }
-
-  /** Runs `deliver` with what it brings the session counted as on its way until it is done. */
-  private async onItsWay<T>(
-    sessionId: string,
-    deliver: (delivery: Delivery) => Promise<T>,
-  ): Promise<T> {
-    const delivery: Delivery = { sessionId, stopped: false }
-    this.sending.add(delivery)
-    try {
-      return await deliver(delivery)
-    } finally {
-      this.sending.delete(delivery)
-      this.host.touch(sessionId)
-    }
-  }
 
   /** Creates a visual decision card in the session thread; non-blocking by default. */
   decisionCreated(
@@ -697,7 +575,8 @@ export class DecisionCards {
     portId?: string,
     device?: FromDevice,
   ): Promise<{ answeredAt: number; undoUntil: number }> {
-    const live = await this.liveFor(params.sessionId, () => true)
+    this.host.recordOf(params.sessionId)
+    const live = await this.host.revive(params.sessionId)
     const entry = live.thread.byId[params.entryId]
     if (entry?.kind !== 'decision') throw notFound(t('session.waiting.decision.gone'))
 
@@ -739,29 +618,6 @@ export class DecisionCards {
       answer,
     )
 
-    // Before the card stops waiting, or a Bot's work would count as done and give up its folder.
-    this.cancelDecisionDispatch(params.sessionId, params.entryId)
-    const pending: {
-      timer: ReturnType<typeof setTimeout>
-      answer: DecisionAnswer
-      portId?: string
-      device?: FromDevice
-    } = {
-      timer: undefined as unknown as ReturnType<typeof setTimeout>,
-      answer,
-      portId,
-      device,
-    }
-    pending.timer = setTimeout(() => {
-      if (this.host.decisionDispatches.get(params.sessionId, params.entryId) === pending) {
-        this.host.decisionDispatches.delete(params.sessionId, params.entryId)
-      }
-      void this.onItsWay(params.sessionId, (delivery) =>
-        this.commitDecisionAnswer(delivery, params.entryId, answer, portId, device),
-      )
-    }, graceMs)
-    this.host.decisionDispatches.set(params.sessionId, params.entryId, pending)
-
     live.origins.delete(`decision:${entry.id}`)
     live.lateCards.delete(entry.id)
     this.host.emit(live, [
@@ -780,6 +636,26 @@ export class DecisionCards {
     this.host.persist(live)
     this.host.touch(live.id)
     this.host.updateBadge()
+
+    this.cancelDecisionDispatch(params.sessionId, params.entryId)
+    const pending: {
+      timer: ReturnType<typeof setTimeout>
+      answer: DecisionAnswer
+      portId?: string
+      device?: FromDevice
+    } = {
+      timer: undefined as unknown as ReturnType<typeof setTimeout>,
+      answer,
+      portId,
+      device,
+    }
+    pending.timer = setTimeout(() => {
+      if (this.host.decisionDispatches.get(params.sessionId, params.entryId) === pending) {
+        this.host.decisionDispatches.delete(params.sessionId, params.entryId)
+      }
+      void this.commitDecisionAnswer(params.sessionId, params.entryId, answer, portId, device)
+    }, graceMs)
+    this.host.decisionDispatches.set(params.sessionId, params.entryId, pending)
     return { answeredAt, undoUntil }
   }
 
@@ -793,83 +669,103 @@ export class DecisionCards {
     portId?: string,
     device?: FromDevice,
   ): Promise<{ dispatched: boolean }> {
-    // Within the grace window nothing is sent, so nothing can be in its way.
-    const live = await this.liveFor(
-      sessionId,
-      () => !this.host.decisionDispatches.has(sessionId, entryId),
-    )
+    this.host.recordOf(sessionId)
+    const live = await this.host.revive(sessionId)
     const entry = live.thread.byId[entryId]
     if (entry?.kind !== 'decision') throw notFound(t('session.waiting.decision.gone'))
     if (entry.status !== 'answered') {
       throw new HostError('conflict', t('session.waiting.decision.cannotUndo'))
     }
 
-    const unsent = this.cancelDecisionDispatch(sessionId, entryId)
-    this.reopen(live, entry)
-    if (unsent) return { dispatched: false }
+    const pending = this.host.decisionDispatches.take(sessionId, entryId)
+    const fallbackMarkdown = buildDecisionFallbackMarkdown(
+      entry.title,
+      entry.context,
+      entry.options,
+      null,
+    )
 
-    // Already dispatched: tell the session to pause before carrying out the undone choice.
-    const undoText = formatDecisionUndoPrompt(entry)
-    const event = {
-      kind: 'decision_undo' as const,
-      decisionId: entry.id,
-      title: entry.title,
-    }
-    await this.onItsWay(sessionId, async (delivery) => {
-      try {
-        await this.tell(delivery, undoText, event, portId, device)
-      } catch (error) {
-        // A session that was stopped has nothing left to hold.
-        if (!delivery.stopped) throw error
+    if (pending) {
+      clearTimeout(pending.timer)
+      const stillBlocking = entry.blocking && this.host.decisionWaits.has(sessionId, entryId)
+      this.host.emit(live, [
+        {
+          op: 'entry.update',
+          id: entryId,
+          changes: {
+            status: 'waiting',
+            answer: null,
+            blocking: stillBlocking,
+            fallbackMarkdown,
+          },
+        },
+      ])
+      live.origins.set(`decision:${entryId}`, entryId)
+      if (stillBlocking) {
+        live.lateCards.delete(entryId)
+        const status = live.thread.session.status
+        if (status === 'running' || status === 'ready') {
+          this.host.update(live, { status: 'awaiting_permission' })
+        }
+      } else {
+        live.lateCards.add(entryId)
       }
-    })
+      this.syncWaitingDecisionsRecord(live)
+      this.host.persist(live)
+      this.host.touch(live.id)
+      this.host.updateBadge()
+      return { dispatched: false }
+    }
+
+    // Already dispatched: reopen the card (non-blocking since any blocking wait already resolved)
+    // and tell the session to pause before carrying out the undone choice.
+    this.host.emit(live, [
+      {
+        op: 'entry.update',
+        id: entryId,
+        changes: {
+          status: 'waiting',
+          answer: null,
+          blocking: false,
+          fallbackMarkdown,
+        },
+      },
+    ])
+    live.origins.set(`decision:${entryId}`, entryId)
+    live.lateCards.add(entryId)
+    this.syncWaitingDecisionsRecord(live)
+    this.host.persist(live)
+    this.host.touch(live.id)
+    this.host.updateBadge()
+
+    const undoText = formatDecisionUndoPrompt(entry)
+    await this.host.queue(
+      sessionId,
+      [{ type: 'text', text: undoText }],
+      portId,
+      device,
+      undefined,
+      {
+        kettu: true,
+        from: {
+          sessionId: '',
+          title: '',
+          report: false,
+          event: {
+            kind: 'decision_undo',
+            decisionId: entry.id,
+            title: entry.title,
+          },
+        },
+      },
+    )
     return { dispatched: true }
   }
 
-  /**
-   * The session of a card the user did something with, once its folder is free if `sends` says that
-   * this sends it on. Fails when it was stopped meanwhile: what the user did came before that.
-   */
-  private liveFor(sessionId: string, sends: () => boolean): Promise<Live> {
-    this.host.recordOf(sessionId)
-    return this.onItsWay(sessionId, async (delivery) => {
-      const live = await this.host.revive(sessionId)
-      if (sends()) await this.refuseIfHeldUp(sessionId)
-      if (delivery.stopped) throw new HostError('conflict', t('session.waiting.decision.stopped'))
-      return live
-    })
-  }
-
-  /** Refuses what would send a Bot's work on while other work is changing its folder. */
-  private async refuseIfHeldUp(sessionId: string): Promise<void> {
-    const held = await this.host.deps.botWorkHeldUp?.(sessionId)
-    if (held) throw held
-  }
-
-  /** Tells the session what the user did with a card, as a message of theirs. */
-  private async tell(
-    delivery: Delivery,
-    text: string,
-    event: Extract<FromKettuEvent, { kind: 'decision_answer' | 'decision_undo' }>,
-    portId?: string,
-    device?: FromDevice,
-  ): Promise<void> {
-    const { sessionId } = delivery
-    await this.host.sendOnWork(sessionId, event.decisionId, () =>
-      this.host.queue(sessionId, [{ type: 'text', text }], portId, device, undefined, {
-        kettu: true,
-        from: { sessionId: '', title: '', report: false, event },
-        isDue: () => !delivery.stopped,
-      }),
-    )
-  }
-
-  /** Calls off an answer that was not sent yet; false when there is none. */
-  private cancelDecisionDispatch(sessionId: string, entryId: string): boolean {
+  private cancelDecisionDispatch(sessionId: string, entryId: string): void {
     const pending = this.host.decisionDispatches.take(sessionId, entryId)
-    if (!pending) return false
+    if (!pending) return
     clearTimeout(pending.timer)
-    return true
   }
 
   /** Drops queued `decision_answer` / `decision_undo` prompts targeting any of `entryIds`. */
@@ -978,13 +874,12 @@ export class DecisionCards {
   }
 
   private async commitDecisionAnswer(
-    delivery: Delivery,
+    sessionId: string,
     entryId: string,
     answer: DecisionAnswer,
     portId?: string,
     device?: FromDevice,
   ): Promise<void> {
-    const { sessionId } = delivery
     const record = this.host.records.get(sessionId)
     if (!record || record.archivedAt !== undefined) return
     const live =
@@ -992,7 +887,6 @@ export class DecisionCards {
     if (!live) return
     const entry = live.thread.byId[entryId]
     if (entry?.kind !== 'decision' || entry.status !== 'answered') return
-    if (delivery.stopped) return this.reopen(live, entry)
 
     const committedAnswer: DecisionAnswer = { ...answer }
     delete committedAnswer.pendingDispatch
@@ -1023,8 +917,8 @@ export class DecisionCards {
     }
 
     const prompt = formatDecisionResumePrompt(entry, committedAnswer)
-    const event = {
-      kind: 'decision_answer' as const,
+    const event: FromKettuEvent = {
+      kind: 'decision_answer',
       decisionId: entry.id,
       answer: committedAnswer.kind,
       ...(committedAnswer.optionId !== undefined ? { optionId: committedAnswer.optionId } : {}),
@@ -1034,20 +928,22 @@ export class DecisionCards {
       ...(committedAnswer.note !== undefined ? { note: committedAnswer.note } : {}),
     }
     try {
-      await this.tell(delivery, prompt, event, portId, device)
+      await this.host.queue(
+        sessionId,
+        [{ type: 'text', text: prompt }],
+        portId,
+        device,
+        undefined,
+        {
+          kettu: true,
+          from: { sessionId: '', title: '', report: false, event },
+        },
+      )
     } catch (error) {
-      if (!delivery.stopped) {
-        this.host.deps.diagnostics.log(
-          'warn',
-          `Could not deliver decision answer for ${sessionId}/${entryId}: ${(error as Error).message}`,
-        )
-      }
-      // The session never got the answer, so the card takes it again.
-      const now = this.host.live.get(sessionId)
-      const card = now?.thread.byId[entryId]
-      if (!now || now.closing || now.removing || this.host.isArchived(now.record)) return
-      if (card?.kind !== 'decision' || card.status !== 'answered') return
-      if (card.answer?.answeredAt === answer.answeredAt) this.reopen(now, card)
+      this.host.deps.diagnostics.log(
+        'warn',
+        `Could not deliver decision answer for ${sessionId}/${entryId}: ${(error as Error).message}`,
+      )
     }
   }
 

@@ -155,7 +155,8 @@ export interface BotSessionBridge {
   /**
    * Lowers a local work session before its work goes on; false when its agent cannot be. With
    * `raise`, takes one through a raise of its work instead: `start` before it changes, then `done`
-   * with the new level, `covered` when its order needs none, or `undo` with the old one. Until then it runs no message above its level.
+   * with the new level, `covered` when its order needs none, or `undo` with the old one. Until then
+   * it runs no message above its level.
    */
   lowerBotWork?(sessionId: string, level: BotGrantLevel, raise?: WorkRaiseStep): Promise<boolean>
   /** Whether a worktree could be made from the folder, so a dispatch gives work its own. */

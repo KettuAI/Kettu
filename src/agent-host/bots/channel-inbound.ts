@@ -44,21 +44,18 @@ import {
   type Unseen,
 } from './channel-waiting'
 import { makeId } from './chat-text'
-import { isFolderBusy } from './folder-busy'
 import { normalizeScopeBasename } from './grants'
 import { ASKED_CHARS } from './manager-timings'
 import { namedCause, outsideReason } from './outside-reasons'
 import type { RequestLedger } from './request-ledger'
 import { isHostOutdated } from './webhook-fields'
-import { lacksOwnCopy, setWorkLevel } from './work-levels'
+import { lacksOwnCopy } from './work-levels'
 import type { LogFn } from '../storage'
 
 export interface InboundAnswer {
   accepted: boolean
   reply?: string
   reason?: string
-  /** Other work took the folder just before it was sent, so it waits as if never handed on. */
-  waits?: true
 }
 
 /** What it needs of the Bot manager. */
@@ -105,6 +102,7 @@ export interface ChannelInboundHost {
     request: BotRequest,
     asked: { source: BotRequestSource; level: BotGrantLevel },
   ): BotGrantLevel | null
+  setLevel(request: BotRequest, level: BotGrantLevel): void
   workFrom(bot: Bot, request: BotRequest, level: BotGrantLevel): FromSession
   sendToWork(requestId: string, text: string, from: FromSession): Promise<unknown>
   /** Whether answers to this sender stay in Kettu or wait for the owner, so nothing is said yet. */
@@ -195,10 +193,7 @@ export class ChannelInbound {
     return this.order.run(conversationOf(message), async () => {
       const work = host.requests.get(requestId)
       // Something else went on in the work while the message got in order.
-      if (work && work.archivedAt === null) {
-        if (this.waiting.isTurnOpen(work)) return 'wait'
-        if (this.waiting.isFolderTaken(work, item.level)) return 'wait'
-      }
+      if (work && work.archivedAt === null && this.waiting.isTurnOpen(work)) return 'wait'
       let answer: InboundAnswer
       try {
         answer = await this.hand(message, message, true, work)
@@ -209,7 +204,6 @@ export class ChannelInbound {
       }
       if (answer.accepted) return 'handed'
       if (host.disposed()) return 'stopped'
-      if (answer.waits) return 'wait'
       const { reply, reason = '' } = answer
       const bot = host.bots.get(message.botId)
       // Nobody waits for this answer any more, so the owner hears what the channel would have.
@@ -591,15 +585,11 @@ export class ChannelInbound {
     if (existing && levelNow() !== null) {
       const busy = this.waiting.holds(existing) || (await this.waiting.look(existing)) !== 'free'
       const level = levelNow()
-      if (level !== null) {
-        if (!busy && !this.waiting.isFolderTaken(existing, level)) {
-          const turn = { source, sender, level, later }
-          const answer = await this.goOn(bot, existing, message, turn)
-          if (!answer.waits) return answer
-        }
+      if (level !== null && busy) {
         await this.waiting.add({ requestId: existing.id, at: host.now(), level, message })
         return { accepted: true }
       }
+      if (level !== null) return this.goOn(bot, existing, message, { source, sender, level, later })
     }
 
     const target = await this.resolveTarget(bot, message)
@@ -673,7 +663,7 @@ export class ChannelInbound {
     const before = { source: request.source, level: effectiveBotRequestLevel(request) }
     const source = { ...request.source, ...turn.source }
     request.source = source
-    setWorkLevel(request, turn.level)
+    host.setLevel(request, turn.level)
     await host.persistRequests()
     try {
       const { role, access } = message
@@ -693,10 +683,9 @@ export class ChannelInbound {
       // Whatever took the work over meanwhile keeps its own.
       if (request.source === source) {
         request.source = before.source
-        setWorkLevel(request, before.level)
+        host.setLevel(request, before.level)
         await host.persistRequests()
       }
-      if (isFolderBusy(error)) return { accepted: false, waits: true }
       const cause = namedCause(error)
       if (isHostOutdated(error)) {
         // Said even where answers wait for a review: the message reached no one.

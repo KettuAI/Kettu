@@ -1,14 +1,11 @@
 // How far a Bot's own work may go when `switch_session_agent` moves it, on another computer too
 // (#13887).
 
-import { mkdtemp, rm } from 'node:fs/promises'
-import os from 'node:os'
-import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { BotGrantLevel } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { HostError } from '../errors'
-import { SessionDispatcher } from '../session-dispatcher'
+import type { SessionDispatcher } from '../session-dispatcher'
 import { SessionTools } from '../session-tools'
 import type { ModeRank } from '../started-mode'
 import { resolveBotSwitchElevation, sessionModeRank } from './bot-elevation'
@@ -132,8 +129,6 @@ describe('an unranked agent on another computer', () => {
     )
     const start = vi.fn(async () => ({ summary, delegationId: 'd1' }))
     const sent = vi.fn<(params: object) => Promise<object>>(async () => ({ delivered: 'sent' }))
-    /** That computer reads which agents it has. */
-    const reads = vi.fn(async () => {})
     const tools = new SessionTools({
       info: () => ({ id: 'caller', agentId: 'claude-code', startedBy: null, parentId: null }),
       list: () => [],
@@ -147,7 +142,7 @@ describe('an unranked agent on another computer', () => {
         resolveHost: async () => REMOTE,
         resolveTarget: async () => REMOTE,
         resolveProject: () => ({ path: '/srv/app', name: 'app' }),
-        listRemoteAgents: async () => (await reads(), catalog),
+        listRemoteAgents: async () => catalog,
         listRemoteSessions: async () => [{ ...summary, acpSessionId: 'acp-there' }],
         isRemoteStartedBy: () => true,
         inspectRemoteSession: async (_hostId: string, id: string) => {
@@ -163,7 +158,7 @@ describe('an unranked agent on another computer', () => {
     } as unknown as SessionToolsDeps)
     const call = (name: string, input: Record<string, unknown>) =>
       tools.call({ sessionId: 'caller', project: '/repo' }, name, { host: 'far', ...input })
-    return { call, switched, start, sent, reads, summary }
+    return { call, switched, start, sent }
   }
 
   it('takes full-access for its widest mode, within the ceiling', async () => {
@@ -256,127 +251,46 @@ describe('an unranked agent on another computer', () => {
     expect(lowered.structuredContent).toMatchObject({ mode: { id: 'auto' }, mode_lowered: true })
   })
 
-  it.each([
-    { tool: 'switch_session_agent', when: 'being got ready' },
-    { tool: 'switch_session_agent', when: 'sending its work on' },
-    { tool: 'send_message', when: 'sending its work on' },
-  ])('$tool sends nothing to work stopped while it is $when', async ({ tool, when }) => {
-    let stops = 0
-    let go!: () => void
-    const held = new Promise<void>((resolve) => (go = resolve))
-    const waiting = vi.fn(() => held)
+  it('sends the message only once the work was raised, and not when it was not', async () => {
+    const steps: string[] = []
     const rollback = vi.fn(async () => {})
-    const rearmBotWork = vi.fn(async () => {
-      if (when === 'sending its work on') await waiting()
-      return { rollback }
-    })
+    let raises = false
     const h = far(4, 'claude-code', 'plan', {
       botIdOfSession: () => 'bot-1',
       isOwnerDirectBot: () => true,
       botUserSessionLevel: () => 'full',
-      botWorkSwitchLevel: async () => 'full',
-      rearmBotWork,
-      stopsOf: (hostId, id) => (hostId === 'far' && id === 'there' ? stops : 0),
+      botWorkSwitchLevel: async () => 'read',
+      botCanElevateWork: async () => true,
+      elevateBotWorkPermission: async () => {
+        steps.push('raise')
+        return raises
+      },
+      holdBotWork: async () => false,
+      rearmBotWork: async () => ({ rollback }),
     })
-    if (when === 'being got ready') h.reads.mockImplementationOnce(waiting)
-    const input = { id: 'there', text: 'Go on' }
-    const ask = () =>
-      h.call(tool, tool === 'send_message' ? input : { ...input, agent: 'opencode' })
-    const asked = ask()
-    await vi.waitFor(() => expect(waiting).toHaveBeenCalled())
-    stops += 1
-    go()
-    expect(await asked).toMatchObject({ isError: true })
-    expect(h.switched).not.toHaveBeenCalled()
-    expect(h.sent).not.toHaveBeenCalled()
-    const rearmed = when === 'being got ready' ? 0 : 1
-    expect(rearmBotWork).toHaveBeenCalledTimes(rearmed)
-    expect(rollback).toHaveBeenCalledTimes(rearmed)
-
-    // Asked for after that, it goes.
-    expect((await ask()).isError).toBeUndefined()
-    expect(h.switched.mock.calls.length + h.sent.mock.calls.length).toBe(1)
-  })
-
-  it.each(['switch_session_agent', 'send_message'])(
-    '%s sends nothing to work stopped while that computer is asked for its state',
-    async (tool) => {
-      let stops = 0
-      const rollback = vi.fn(async () => {})
-      const h = far(4, 'claude-code', 'plan', {
-        botIdOfSession: () => 'bot-1',
-        isOwnerDirectBot: () => true,
-        botUserSessionLevel: () => 'full',
-        botWorkSwitchLevel: async () => 'full',
-        rearmBotWork: async () => ({ rollback }),
-        stopsOf: () => stops,
-      })
-      const calls: string[] = []
-      let whileAsked = () => {}
-      const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-elevation-'))
-      const dispatcher = new SessionDispatcher({
-        userDataPath: dir,
-        platform: 'linux',
-        hostId: () => 'here',
-        hostName: () => 'Here',
-        projects: () => [],
-        agents: () => [],
-        localWorkingSessions: () => 0,
-        sessionTitle: () => 'Chat',
-        log: () => {},
-        now: () => 1000,
-        recordDelegation: async () => ({ entryId: 'notice' }),
-        deliverRemoteReport: async () => {},
-        createLocalSession: async () => {
-          throw new Error('Nothing starts here')
-        },
-        onEventsNeeded: () => {},
-        bridge: async (call) => {
-          calls.push(call.kind)
-          if (call.kind === 'inspect_session') whileAsked()
-          const data = { summary: h.summary, delivered: 'sent', switched: true, mode: null }
-          return { ok: true, data }
-        },
-      } as ConstructorParameters<typeof SessionDispatcher>[0])
-      h.sent.mockImplementation((params) => dispatcher.sendRemoteFromTool(params as never))
-      h.switched.mockImplementation(
-        (params) => dispatcher.switchRemoteSessionAgentFromTool(params as never) as never,
-      )
-      const input = { id: 'there', text: 'Go on' }
-      const ask = () =>
-        h.call(tool, tool === 'send_message' ? input : { ...input, agent: 'opencode' })
-      try {
-        whileAsked = () => void (stops += 1)
-        expect(await ask()).toMatchObject({ isError: true })
-        expect(calls).toEqual(['inspect_session'])
-        expect(rollback).toHaveBeenCalledOnce()
-
-        // Asked for after that, it goes.
-        whileAsked = () => {}
-        await ask()
-        expect(calls.at(-1)).toBe(tool === 'send_message' ? 'send_session' : tool)
-      } finally {
-        await dispatcher.flush()
-        await rm(dir, { recursive: true, force: true })
-      }
-    },
-  )
-
-  it('sends the work on by the id its session has there', async () => {
-    const rearmBotWork = vi.fn(async () => null)
-    const h = far(4, 'claude-code', 'plan', {
-      botIdOfSession: () => 'bot-1',
-      isOwnerDirectBot: () => true,
-      botUserSessionLevel: () => 'full',
-      botWorkSwitchLevel: async () => 'full',
-      rearmBotWork,
-      stopsOf: () => 0,
+    h.sent.mockImplementation(async () => {
+      steps.push('send')
+      return { delivered: 'sent' }
     })
-    // Named by the id that its agent gave it.
-    const input = { id: 'acp-there', agent: 'opencode', text: 'Go on' }
+    const input = { id: 'there', agent: 'opencode', mode: 'full-access', text: 'Fix it' }
+    expect((await h.call('switch_session_agent', input)).isError).toBe(true)
+    expect(h.switched).toHaveBeenCalledWith(expect.not.objectContaining({ text: 'Fix it' }))
+    expect(steps).toEqual(['raise'])
+    expect(rollback).toHaveBeenCalledOnce()
+
+    raises = true
+    steps.length = 0
     const out = await h.call('switch_session_agent', input)
-    expect(out.isError, JSON.stringify(out.content)).toBeUndefined()
-    expect(rearmBotWork).toHaveBeenCalledWith('far', 'there')
+    expect(out.structuredContent).toMatchObject({ mode: { id: 'build' }, delivered: 'sent' })
+    expect(steps).toEqual(['raise', 'send'])
+    expect(h.sent).toHaveBeenCalledWith(
+      expect.objectContaining({ targetSessionId: 'there', text: 'Fix it', ownBotWork: true }),
+    )
+    expect(rollback).toHaveBeenCalledOnce()
+    // Without a raise the message goes along with the switch, as before.
+    await h.call('switch_session_agent', { id: 'there', agent: 'claude-code', text: 'Look' })
+    expect(h.switched).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Look' }))
+    expect(h.sent).toHaveBeenCalledOnce()
   })
 
   it("holds a Bot's work to the level it was given under a wider grant", async () => {

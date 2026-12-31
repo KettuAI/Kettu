@@ -636,7 +636,6 @@ export async function checkRemoteBotFolder(params: {
 
 export type BotStopRemoteCall = Extract<BotRemoteCall, { kind: 'stop_session' }>
 export type BotSendRemoteCall = Extract<BotRemoteCall, { kind: 'send_session' }>
-export type BotCheckSendRemoteCall = Extract<BotRemoteCall, { kind: 'check_send' }>
 export type BotArchiveRemoteCall = Extract<BotRemoteCall, { kind: 'archive_session' }>
 export type BotDeleteRemoteCall = Extract<BotRemoteCall, { kind: 'delete_session' }>
 export type BotDetachRemoteCall = Extract<BotRemoteCall, { kind: 'detach_session' }>
@@ -664,31 +663,6 @@ export async function remoteBotWorkDelivery(params: {
   return { ok: true, data: await callHost(call.hostId, 'sessions.botWorkDelivery', payload) }
 }
 
-/** Asks a computer whether a message to a Bot's work session there, whose answer was lost, arrived. */
-export async function checkRemoteBotSend(params: {
-  call: BotCheckSendRemoteCall
-  hosts: readonly HostStatus[]
-  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
-}): Promise<BotRemoteAnswer> {
-  const { call, hosts, callHost } = params
-  const unsure = (): BotRemoteAnswer => ({
-    ok: false,
-    code: 'unsure',
-    message: resumeUnsure(hosts, call.hostId),
-  })
-  if (!tellsRepeats(hosts, call.hostId)) return unsure()
-  try {
-    const { sent } = (await callHost(call.hostId, 'sessions.checkSend', {
-      scope: call.sessionId,
-      requestId: call.requestId,
-    })) as { sent: boolean }
-    return { ok: true, data: { sent } }
-  } catch (error) {
-    if (!isUnknownRemoteMethod(error)) throw error
-    return unsure()
-  }
-}
-
 /**
  * Sends a follow-up message from a Bot to its remote work session. A host that cannot take who it
  * comes from and its level gets nothing: its plain queue would run the text as the user's own.
@@ -699,13 +673,32 @@ export async function sendRemoteBotSession(params: {
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
   const { call, hosts, callHost } = params
+  const { requestId } = call
+  if (call.again && requestId !== undefined) {
+    const unsure = (): BotRemoteAnswer => ({
+      ok: false,
+      code: 'unsure',
+      message: resumeUnsure(hosts, call.hostId),
+    })
+    if (!tellsRepeats(hosts, call.hostId)) return unsure()
+    try {
+      const { sent } = (await callHost(call.hostId, 'sessions.checkSend', {
+        scope: call.sessionId,
+        requestId,
+      })) as { sent: boolean }
+      if (sent) return { ok: true, data: { delivered: 'queued', arrived: true } }
+    } catch (error) {
+      if (!isUnknownRemoteMethod(error)) throw error
+      return unsure()
+    }
+  }
   try {
     const delivery = await callHost(call.hostId, 'sessions.toolSend', {
       sessionId: call.sessionId,
       text: call.text,
       ...(call.from ? { from: call.from } : {}),
       now: call.now === true,
-      ...(call.requestId !== undefined ? { requestId: call.requestId } : {}),
+      ...(requestId !== undefined ? { requestId } : {}),
     })
     return { ok: true, data: delivery ?? null }
   } catch (error) {
@@ -1296,8 +1289,6 @@ export async function handleBotRemoteCall(params: {
       }
       case 'send_session':
         return await sendRemoteBotSession({ call, hosts, callHost })
-      case 'check_send':
-        return await checkRemoteBotSend({ call, hosts, callHost })
       case 'stop_session':
         return await stopRemoteBotSession({ call, callHost })
       case 'move_bot':

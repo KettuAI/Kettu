@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { botChats, type BotRequest } from '@shared/bots'
+import { botChats } from '@shared/bots'
 import { botChannelKey } from '@shared/plugin-bot-channels'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromChannel, UserContent } from '@shared/thread'
@@ -85,7 +85,6 @@ describe('messages of one channel conversation', () => {
   let cancelled: string[]
   let works: number
   let opensFailing: number
-  let sendsFailing: number
   /** What holds a file's save, by its name; a save that is held up has begun. */
   let holds: Map<string, Promise<void>>
   let saving: string[]
@@ -98,7 +97,6 @@ describe('messages of one channel conversation', () => {
     cancelled = []
     works = 0
     opensFailing = 0
-    sendsFailing = 0
     holds = new Map()
     saving = []
     const addToSpace = BotStorage.prototype.addToSpace
@@ -128,9 +126,6 @@ describe('messages of one channel conversation', () => {
           return { sessionId: `work-${++seq}`, branch: null }
         },
         sendMessage: async (sessionId, content, options) => {
-          if (sessionId.startsWith('work') && sendsFailing-- > 0) {
-            throw new Error('The session did not take it')
-          }
           const text = content.map((c: UserContent) => (c.type === 'text' ? c.text : '')).join('\n')
           sent.push({ sessionId, text, channel: options?.channel })
         },
@@ -274,66 +269,6 @@ describe('messages of one channel conversation', () => {
     })
     await vi.waitFor(() => expect(sent).toMatchObject([{ sessionId: work[0]!.sessionId }]))
     expect(sent[0]!.text).toContain('second')
-  })
-
-  /** Ended work of two threads that changes the same folder, which a third is changing now. */
-  async function threeInOneFolder() {
-    const { botId, comment } = await onGitHub()
-    await manager.configureChannel(GH_KEY, { ownerIds: ['octo'] })
-    const { requests } = manager as unknown as { requests: Map<string, BotRequest> }
-    const threads = ['pr-1', 'pr-2', 'pr-3']
-    for (const threadId of threads) await comment(`open ${threadId}`, { threadId })
-    const [one, two, third] = threads.map((id) =>
-      [...requests.values()].find((item) => item.source.threadId === id)!,
-    )
-    const inFolder = { workspace: false, projectPath: dir, worktree: false, inPlace: true }
-    for (const work of [one!, two!, third!]) Object.assign(work, inFolder, { level: 'full' })
-    const end = (work: BotRequest) =>
-      manager.onLocalSessionUpdate({
-        sessionId: work.sessionId!,
-        permissionCount: 0,
-        status: 'ready',
-        lastTurnEndedAt: Date.now() + 1,
-        lastTurnReason: 'end_turn',
-      })
-    await end(one!)
-    await end(two!)
-    expect([one!.status, two!.status, third!.status]).toEqual(['delivered', 'delivered', 'running'])
-    for (const threadId of ['pr-1', 'pr-2']) {
-      expect(await comment(`fix ${threadId}`, { threadId })).toMatchObject({ accepted: true })
-    }
-    expect(sent).toEqual([])
-    // Besides these, the owner's chat hears what ended.
-    const fixes = () => sent.filter((item) => /fix pr-\d/.test(item.text))
-    return { botId, one: one!, two: two!, third: third!, end, fixes }
-  }
-
-  it('hands on messages of two threads that waited for the same folder one after the other', async () => {
-    const { one, two, third, end, fixes } = await threeInOneFolder()
-    await end(third)
-    await vi.waitFor(() => expect(fixes()).toHaveLength(1))
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(fixes()).toHaveLength(1)
-    const first = [one, two].find((work) => work.sessionId === fixes()[0]!.sessionId)!
-    expect(first.status).toBe('running')
-
-    await end(first)
-    await vi.waitFor(() => expect(fixes()).toHaveLength(2))
-    const sessions = [one, two].map((work) => work.sessionId)
-    expect(
-      fixes()
-        .map((item) => item.sessionId)
-        .sort(),
-    ).toEqual(sessions.sort())
-    expect(works).toBe(3)
-  })
-
-  it('hands on the other message when the first could not be sent after all', async () => {
-    const { third, end, fixes } = await threeInOneFolder()
-    sendsFailing = 1
-    await end(third)
-    await vi.waitFor(() => expect(fixes()).toHaveLength(1))
-    expect(works).toBe(3)
   })
 
   it('lets other conversations and /stop through while one waits', async () => {

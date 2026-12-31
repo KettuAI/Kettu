@@ -87,7 +87,6 @@
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
     "levelNotHeld": "The agent could not be set to ask you first, so this message was not run. Pick another agent for the Bot, or let this sender's messages run directly.",
-    "workFolderBusy": "Other work is changing files in the same folder, so this message did not run. Send it again once that work has ended.",
     "workLevelNotHeld": "This session could not be put back at the permissions of its work, so this message was not run. Pick a narrower mode for it, or give the Bot new work.",
     "readNotHeld": "{{agent}} cannot be kept to reading only, so this work was not started. Pick one of these agents for the Bot instead: {{agents}}.",
     "runNotHeld": "{{agent}} cannot be kept to reading only, so this run was not started. Pick one of these agents for the routine instead: {{agents}}.",
@@ -207,8 +206,7 @@
         "answered": "This decision was already answered",
         "invalidOption": "Selected option does not exist on this decision card",
         "noteRequired": "Add a note saying what to change before asking for another version",
-        "cannotUndo": "This decision cannot be undone",
-        "stopped": "The session was stopped meanwhile, so nothing was sent. Try again to send it on."
+        "cannotUndo": "This decision cannot be undone"
       },
       "routine": {
         "gone": "This Routine card is no longer waiting for an answer",
@@ -3193,7 +3191,6 @@
       "deliveryStuckBody": "“{{title}}” did not finish delivering; the change is still in its worktree.",
       "stillRunning": "This session is still working, so its change was not discarded. The worktree and branch are untouched.",
       "wentOn": "The work has gone on since this delivery, so this card no longer applies. The worktree and branch are untouched.",
-      "folderBusy": "Other work, “{{title}}”, is changing files in the same folder. Try again once it has ended.",
       "expiredTitle": "{{bot}}’s work expired",
       "expiredBody": "{{host}} did not come back online within 24 hours, so “{{title}}” expired.",
       "approvalExpiredBody": "Nobody answered about “{{title}}” within 24 hours, so it expired.",

@@ -576,7 +576,6 @@ describe("send_message to a Bot's job", () => {
       report: true,
       bot: { id: 'bot-a', name: 'Github Issue', avatar, level: 'write' },
       ownBotWork: true,
-      refuseIfStopped: expect.any(Function),
     })
   })
 })

@@ -9,15 +9,13 @@ import { grantLevelOfScope, grantLevelRank, minGrantLevel } from '@shared/bot-gr
 import { readHoldOf } from '@shared/bot-read-agents'
 import type { BotGrantLevel } from '@shared/bots'
 import type { PermissionScope } from '@shared/routines'
-import type { ConfigOption, ThreadEntry } from '@shared/thread'
-import { isFolderBusy } from '../bots/folder-busy'
+import type { ConfigOption } from '@shared/thread'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { isRanked, isUnrankedWidestMode } from '../started-mode'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
-import type { Live, Turn } from './live'
-import { SessionEntryMap } from './entry-map'
+import type { Live } from './live'
 import { isTakeoverCarry } from './fork'
 import { storedModeOfRecord } from './native-caller'
 import { isOutsideWork } from './read-hold'
@@ -46,17 +44,6 @@ export interface BotLevelsHost {
   pauseQueue(live: Live): void
   drainQueue(live: Live, chosen: boolean): void
   drainInterSessionSync(live: Live): boolean
-}
-
-/** Stands for the card of a message that only says it is the answer to one. */
-export const CARD_APPROVAL = 'approval'
-
-/** The card that a message of the thread answers; null for any other message. */
-function cardOf(entry: ThreadEntry | undefined): string | null {
-  if (entry?.kind !== 'user') return null
-  const event = entry.from?.event
-  if (event?.kind === 'decision_answer' || event?.kind === 'decision_undo') return event.decisionId
-  return entry.approval ? CARD_APPROVAL : null
 }
 
 function modeOptionOf(live: Live): ConfigOption | undefined {
@@ -89,41 +76,10 @@ function ownScopeOf(live: Live): PermissionScope | null {
 }
 
 export class BotLevels {
-  /** Answers to cards, by card, sent on while other work was changing the session's folder. */
-  private readonly heldUp = new SessionEntryMap<true>()
+  /** The raises being saved, by session: one that cannot be is taken back, so turns wait for it. */
+  private readonly saving = new Map<string, Promise<boolean>>()
 
   constructor(private readonly host: BotLevelsHost) {}
-
-  /**
-   * Runs `send`, the answer to `card`, with the work of a Bot's session counted as running again,
-   * as for any message of the user's. While other work changes its folder the answer goes all the
-   * same: its turn then fails before the agent gets it (see `refusesTurn`), and stays in the thread
-   * to be sent again. So does an `outcome`, which came of the card later, once the work was
-   * cancelled: that is not the user sending it on.
-   */
-  async sendOn<T>(
-    sessionId: string,
-    card: string,
-    send: () => Promise<T>,
-    outcome = false,
-  ): Promise<T> {
-    const { botWorkSend, botWorkHeldUp } = this.host.deps
-    if (!botWorkSend) return send()
-    this.heldUp.delete(sessionId, card)
-    if (outcome && (await botWorkHeldUp?.(sessionId, 'later'))?.code === 'conflict') return send()
-    try {
-      return await botWorkSend(sessionId, send)
-    } catch (error) {
-      if (!isFolderBusy(error)) throw error
-    }
-    this.heldUp.set(sessionId, card, true)
-    try {
-      return await send()
-    } catch (error) {
-      this.heldUp.delete(sessionId, card)
-      throw error
-    }
-  }
 
   /** Whether a group's chat itself goes further than its channel lets it now, in mode or scope. */
   isChatAboveCeiling(live: Live): boolean {
@@ -275,32 +231,18 @@ export class BotLevels {
     return !asks || level === 'read' || this.raiseWork(live.id, level)
   }
 
-  /** Whether anything could refuse the session a turn, so that any other starts without a wait. */
-  checksTurn({ record }: Live): boolean {
-    if (record.origin !== 'bot_work') return false
-    return record.botWorkRaise !== undefined || this.host.deps.botWorkHeldUp !== undefined
+  /** Whether a raise may still refuse the session a turn, so that any other starts without a wait. */
+  checksTurn({ id, record }: Live): boolean {
+    return record.botWorkRaise !== undefined || this.saving.has(id)
   }
 
   /**
-   * Why a turn must not run in a Bot's work session: the work was cancelled and nobody sent it on
-   * since, or other work is changing its folder, whichever way the message came in. Or the session
-   * went further than its work for a raise that was not made, as when the host stopped meanwhile,
-   * and cannot be put back now that its agent is there.
+   * Why a turn must not run in a Bot's work session: it went further than its work for a raise that
+   * was not made, as when the host stopped meanwhile, and cannot be put back now that its agent is
+   * there.
    */
-  async refusesTurn(live: Live, { entryId }: Turn): Promise<HostError | null> {
-    if (live.record.origin !== 'bot_work') return null
-    // Without the other work's title, which may read like an error of the agent's.
-    const refused = new HostError('busy', t('session.workFolderBusy'))
-    // The folder may be free by now, but this work was not counted as changing it again: sent
-    // again it is, and until then the folder may go to any other.
-    const card = cardOf(entryId ? live.thread.byId[entryId] : undefined)
-    if (card !== null && this.heldUp.delete(live.id, card)) return refused
-    try {
-      const held = await this.host.deps.botWorkHeldUp?.(live.id, 'now')
-      if (held) return isFolderBusy(held) ? refused : held
-    } catch (error) {
-      return new HostError('internal', (error as Error).message)
-    }
+  async refusesTurn(live: Live): Promise<HostError | null> {
+    await this.saving.get(live.id)
     const { botWorkRaise: raise, botWorkPermission: held } = live.record
     if (!raise) return null
     // Its work may have been lowered further since.
@@ -350,16 +292,25 @@ export class BotLevels {
       level: this.host.workflowPermissionOfBotLevel(level),
     }
     if (live.taskPermission) live.taskPermission = { ...record.permissionPolicy }
-    record.botWorkPermission = { level }
+    // As in its order, whose full access names no mode.
+    const mode = level === 'full' ? null : knownModeOf(live)
+    record.botWorkPermission = { level, ...(mode === null ? {} : { requestedMode: mode }) }
     delete record.botWorkRaise
     // Not raised on disk yet, it would go back to its old level after a stop.
-    if (await this.keep(live)) return true
-    if (live.outsideTurn) live.outsideTurn.before = heldTo
-    else live.routineScope = heldTo
-    Object.assign(live, { routineMode, startedMode, taskPermission })
-    Object.assign(record, { botTurnRestore, permissionPolicy, botWorkPermission, botWorkRaise })
-    this.host.persist(live)
-    return false
+    const saving = this.keep(live)
+      .catch(() => false)
+      .then((saved) => {
+        if (this.saving.get(sessionId) === saving) this.saving.delete(sessionId)
+        if (saved) return true
+        if (live.outsideTurn) live.outsideTurn.before = heldTo
+        else live.routineScope = heldTo
+        Object.assign(live, { routineMode, startedMode, taskPermission })
+        Object.assign(record, { botTurnRestore, permissionPolicy, botWorkPermission, botWorkRaise })
+        this.host.persist(live)
+        return false
+      })
+    this.saving.set(sessionId, saving)
+    return saving
   }
 
   /**

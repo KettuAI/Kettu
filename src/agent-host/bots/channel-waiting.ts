@@ -55,8 +55,6 @@ export interface ChannelWaitingHost {
   log: LogFn
   /** Whether the start or the end of the work's turn is still being recorded. */
   settling(request: BotRequest): boolean
-  /** Whether other work changes the folder that the work would change at `level`. */
-  folderTaken(request: BotRequest, level: BotGrantLevel): boolean
   /** Whether the owner's chat is about to be told how the work's last turn went. */
   reporting(request: BotRequest): boolean
   probe(request: BotRequest): Promise<WorkProbe>
@@ -270,11 +268,6 @@ export class ChannelWaiting {
     return busy ? 'busy' : 'free'
   }
 
-  /** Whether other work changes its folder, unless its session is gone and new work starts anyway. */
-  isFolderTaken(request: BotRequest, level: BotGrantLevel): boolean {
-    return !this.isLost(request) && this.host.folderTaken(request, level)
-  }
-
   /** As far as the work itself tells. Work that waits for the user may have an idle session. */
   isTurnOpen(request: BotRequest): boolean {
     return this.host.settling(request) || (isWorkOpen(request) && request.status !== 'waiting_user')
@@ -333,7 +326,7 @@ export class ChannelWaiting {
             return
           }
           this.unwatch(requestId)
-          if (state === 'busy' || this.isFolderTaken(request, item.level)) return
+          if (state === 'busy') return
         }
         // Cut short by the app's end, it is handed over after the next start.
         if ((await this.host.hand(item)) !== 'handed') return
