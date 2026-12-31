@@ -433,6 +433,7 @@ import {
   type CodebuddySyncHost,
 } from './agent-manager/harness-auth-sync'
 import { ConfigWatch } from './agent-manager/config-watch'
+import { limitsUnderWay } from './agent-manager/read-turns'
 import {
   applyCodexLaunchState,
   captureCodexLaunchState,
@@ -3392,7 +3393,8 @@ export class AgentManager {
           this.usageLimits.deferAntigravityLimits(slot)
           continue
         }
-        because('timer', () => this.usageLimits.refreshLimits(slot.id)).catch((error: unknown) => {
+        const read = () => this.usageLimits.refreshLimits(slot.id, { background: true })
+        because('timer', read).catch((error: unknown) => {
           const message = (error as Error).message
           this.deps.diagnostics.log('warn', `${slot.name}: the plan limits read failed: ${message}`)
         })
@@ -6488,7 +6490,7 @@ export class AgentManager {
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
     await this.afterOpenings(slot)
     // A limits report running meanwhile reads them too.
-    await slot.limitsRun?.catch(() => {})
+    await limitsUnderWay(slot)?.catch(() => {})
     if (slot.signIn === 'required') return null
     if (slot.def.id === 'antigravity' && this.usageLimits.antigravityBusy(slot)) {
       // Spawning a temporary hidden `agy acp` process in the shared `appDataDir` while active
@@ -6613,7 +6615,7 @@ export class AgentManager {
       throw error
     })
     await this.afterOpenings(slot)
-    await slot.limitsRun?.catch(() => {})
+    await limitsUnderWay(slot)?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
     if (check && freshness.reinspectAfterStart) {
       check = await freshness.reinspectAfterStart(ctx, slot, check)
@@ -7547,6 +7549,7 @@ export class AgentManager {
   }
 
   private async refreshProviders(slot: Slot, force: boolean): Promise<void> {
+    const inTurn = this.usageLimits.turnFor(slot, force)
     // An update may finish while detection or the config check is still pending.
     const { platform } = this.deps
     const signal = openCodeAccountSignal(slot, platform)
@@ -7557,13 +7560,18 @@ export class AgentManager {
     if (!slot.runtime) await slot.h.binaryVersionAsked
     if (cancelled() || slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return
     if (slot.providersRun) return slot.providersRun
-    if (force || Date.now() >= slot.providersNextReadAt) {
-      slot.providersRun = this.usageLimits
-        .limitedRead(slot, this.readProviders(slot, force))
-        .finally(() => {
-          slot.providersRun = null
-        })
-      await slot.providersRun
+    const due = () => !cancelled() && (force || Date.now() >= slot.providersNextReadAt)
+    if (due()) {
+      await inTurn(async () => {
+        if (due()) {
+          slot.providersRun ??= this.usageLimits
+            .limitedRead(slot, this.readProviders(slot, force))
+            .finally(() => {
+              slot.providersRun = null
+            })
+        }
+        await slot.providersRun
+      })
     }
     if (cancelled() || !(await this.configWatch.hasStaleConfigOptions(slot.id))) return
     if (!cancelled()) await this.readOptions(slot.id)

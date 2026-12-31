@@ -3,6 +3,7 @@
 // briefly for active refresh operations to release file handles (critical on Windows).
 
 import type { AgentId } from '@shared/thread'
+import { limitsUnderWay } from './read-turns'
 import type { Slot } from './slot'
 
 const REFRESH_SETTLE_TIMEOUT_MS = 5_000
@@ -17,7 +18,7 @@ export interface PrepareRemoveDeps {
 function inFlightRefreshes(slot: Slot): Promise<unknown>[] {
   const pending: Promise<unknown>[] = [...slot.accountRefreshRuns]
   for (const run of [
-    slot.limitsRun,
+    limitsUnderWay(slot),
     slot.optionsRun,
     slot.firstOptionsRun,
     slot.providersRun,

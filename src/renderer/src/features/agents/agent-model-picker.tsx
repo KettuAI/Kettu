@@ -230,7 +230,7 @@ import {
 import { agentName as lookupAgentName } from '@renderer/stores/agents'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
-import { refreshLimits } from '@renderer/stores/usage'
+import { chosenFirst, refreshLimits } from '@renderer/stores/usage'
 import { askForProviderWith } from '@renderer/stores/provider-search-request'
 import { takeModelMenuRequest, useModelMenuRequest } from '@renderer/stores/model-menu-request'
 import { openAgentSettings, openSettingsRow } from '@renderer/stores/view'
@@ -678,7 +678,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   // Refresh plan limits for all ready reporting agents when the picker opens.
   useEffect(() => {
     if (!isOpen) return
-    for (const status of agents) {
+    for (const status of chosenFirst(agents, activeAgentId)) {
       if (status.state !== 'ready' || !status.capabilities.reports) continue
       if (
         supportsModelProviders(status.harnessId) &&
