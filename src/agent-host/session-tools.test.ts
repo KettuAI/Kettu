@@ -9076,8 +9076,9 @@ describe('session tool attachments', () => {
         return { ...session('child', null), projectPath: '/srv/app' }
       }
       if (method === 'sessions.toolSend' || method === 'sessions.botSend') {
-        received.push(validate[method](raw).text)
-        return { delivered: 'queued' }
+        const message = validate[method](raw)
+        received.push(message.text)
+        return { delivered: message.now ? 'steered' : 'queued' }
       }
       throw new Error(method)
     })
@@ -9174,6 +9175,61 @@ describe('session tool attachments', () => {
       dispatcher,
     }
   }
+
+  it('steers a running session with attachments when now is true', async () => {
+    const h = await setup(onTestFinished)
+    h.send.mockResolvedValueOnce({ delivered: 'steered' })
+    const out = await h.tools.call(caller, 'send_message', {
+      id: 'child',
+      text: 'Check now',
+      now: true,
+      attachments: ['photo.png'],
+    })
+    expect(out.structuredContent).toMatchObject({ delivered: 'steered' })
+    expect(h.send).toHaveBeenCalledWith(
+      'child',
+      [
+        { type: 'text', text: 'Check now' },
+        {
+          type: 'ref',
+          ref: { kind: 'attachment', attachment: expect.objectContaining({ name: 'photo.png' }) },
+        },
+      ],
+      expect.anything(),
+      true,
+    )
+    const paired = await h.tools.call(caller, 'send_message', {
+      id: 'child',
+      host: 'other-host',
+      report: false,
+      text: 'Check now',
+      now: true,
+      attachments: ['photo.png'],
+    })
+    expect(paired.structuredContent).toMatchObject({ delivered: 'steered' })
+    expect(h.received[0]).toMatchObject([{ type: 'text' }, { ref: { kind: 'attachment' } }])
+  })
+
+  it.each(['view', 'read'] as const)('maps store %s errors during send_message', async (method) => {
+    const h = await setup(onTestFinished)
+    if (method === 'view') {
+      vi.spyOn(h.local, 'view').mockImplementationOnce(() => {
+        throw new HostError('not_found', 'Missing file')
+      })
+    } else {
+      vi.spyOn(h.local, 'read').mockRejectedValueOnce(new Error('EIO'))
+    }
+    const out = await h.tools.call(caller, 'send_message', {
+      id: 'child',
+      text: 'Read',
+      attachments: ['photo.png'],
+      ...(method === 'read' ? { host: 'other-host', report: false } : {}),
+    })
+    expect(out.isError).toBe(true)
+    expect(out.structuredContent).toMatchObject({ code: method === 'view' ? 'invalid' : 'failed' })
+    expect(h.send).not.toHaveBeenCalled()
+    expect(h.received).toEqual([])
+  })
 
   it('checks authority and the required field before staging any bytes', async () => {
     const h = await setup(onTestFinished)

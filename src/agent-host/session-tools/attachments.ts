@@ -3,6 +3,7 @@ import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import type { Attachment, UserContent } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
+import { HostError } from '../errors'
 import { attachmentMimeType, type Attachments, toArrayBuffer } from '../attachments'
 import { findLocalFile, readLocalFile, type FilePlace } from '../bots/channels/local-files'
 import { invalid, notAllowed, SessionToolError, skipRemoteCleanup } from './errors'
@@ -125,6 +126,24 @@ export class SessionToolFiles {
   }
 
   async message(
+    text: string,
+    ids: string[],
+    hostId?: string | null,
+    copies?: string[],
+  ): Promise<UserContent[]> {
+    try {
+      return await this.prepareMessage(text, ids, hostId, copies)
+    } catch (error) {
+      if (error instanceof SessionToolError) throw error
+      const missing = error instanceof HostError && error.code === 'not_found'
+      throw new SessionToolError(
+        missing ? 'invalid' : 'failed',
+        `attachments: ${(error as Error).message}`,
+      )
+    }
+  }
+
+  private async prepareMessage(
     text: string,
     ids: string[],
     hostId?: string | null,

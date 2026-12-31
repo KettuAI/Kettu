@@ -5912,6 +5912,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
 
   const stores: Attachments[] = []
   let dispatchFailure: BotRemoteAnswer | Promise<BotRemoteAnswer> | undefined
+  let probeReply: Promise<BotRemoteAnswer> | undefined
   function makeManager(
     options: { waitHostMs?: number; toolFiles?: SessionToolFiles; userDataPath?: string } = {},
   ): BotManager {
@@ -5951,6 +5952,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
           if (dispatchFailure) return dispatchFailure
           return { ok: true, data: { sessionId: `remote-${remoteSeq++}`, branch: null } }
         }
+        if (call.kind === 'find_request_session' && probeReply) return probeReply
         if (call.kind === 'session_state') {
           return remoteState
             ? { ok: true, data: remoteState }
@@ -5972,6 +5974,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
   beforeEach(async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3695-'))
     dispatchFailure = undefined
+    probeReply = undefined
     sessions = makeFakeSessionBridge()
     clock = 1_000_000
     online = false
@@ -6353,6 +6356,55 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     expect(bridge).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['observed', 'probe'] as const)(
+    'discards the stale %s session without adopting it on a failed remote launch',
+    async (source) => {
+      online = true
+      const { manager, params, files, bridge } = await setupAttachments(2)
+      for (const file of files) bridge.mockResolvedValueOnce({ ok: true, data: file })
+      let finish!: (answer: BotRemoteAnswer) => void
+      const pending = new Promise<BotRemoteAnswer>((resolve) => {
+        finish = resolve
+      })
+      const timeout = { ok: false, code: 'timeout', message: 'No reply' } as const
+      dispatchFailure = source === 'observed' ? pending : timeout
+      if (source === 'probe') probeReply = pending
+      const first = manager.dispatch({ ...params, ...devbox })
+      const waitingFor = source === 'observed' ? 'dispatch_session' : 'find_request_session'
+      await vi.waitFor(() =>
+        expect(remoteCalls.some((call) => call.kind === waitingFor)).toBe(true),
+      )
+      const [work] = await manager.workOf(params.botId)
+      if (source === 'observed') {
+        await manager.onRemoteEvent({
+          kind: 'session_update',
+          hostId: devbox.targetHostId,
+          botRequestId: work!.id,
+          botId: params.botId,
+          sessionId: 'late',
+          status: 'running',
+          permissionCount: 0,
+        })
+      }
+      await manager.cancelRequest(work!.id)
+      dispatchFailure = undefined
+      if (source === 'probe') {
+        for (const file of files) bridge.mockResolvedValueOnce({ ok: true, data: file })
+        expect((await manager.retryPending(work!.id)).sessionId).toBe('remote-1')
+      }
+      finish(source === 'observed' ? timeout : { ok: true, data: { sessionId: 'late' } })
+      const result = await first
+      expect(result.status).toBe(source === 'observed' ? 'cancelled' : 'running')
+      expect(result.sessionId).toBe(source === 'observed' ? null : 'remote-1')
+      expect(
+        remoteCalls.filter((c) => c.kind === 'stop_session' || c.kind === 'delete_session'),
+      ).toEqual([
+        { kind: 'stop_session', hostId: 'devbox', sessionId: 'late' },
+        { kind: 'delete_session', hostId: 'devbox', sessionId: 'late' },
+      ])
+    },
+  )
+
   it('blocks moving retryable attachment work before exporting to an older host', async () => {
     online = true
     const { manager, params, bridge, files } = await setupAttachments()
@@ -6503,6 +6555,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       const [done] = await manager.workOf(params.botId)
       expect(done?.status).toBe('delivered')
       expect(done?.attachmentIds).toBeUndefined()
+      expect(done?.attachmentsUnavailable).toBe(true)
       for (const file of files) expect(() => store.get(file.id)).toThrow()
     })
   })

@@ -1802,6 +1802,45 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
   })
 
+  it('distinguishes a storage outage from a disconnected host', () => {
+    for (const message of ['Storage offline', 'Storage unavailable']) {
+      expect(botRemoteErrorAnswer({ code: 'unavailable', message })).toMatchObject({
+        code: 'failed',
+      })
+    }
+    expect(botRemoteErrorAnswer({ code: 'unavailable', message: 'Host is offline' })).toMatchObject(
+      { code: 'offline' },
+    )
+  })
+
+  it('explains an older host rejecting an attachment handoff follow-up', async () => {
+    const host = makeHost()
+    const callHost = vi.fn(async () => {
+      throw new PortRequestError({ code: 'invalid_params', message: 'text must be a string' })
+    })
+    const answer = await handleBotRemoteCall({
+      call: {
+        kind: 'agent_handoff_follow_up',
+        hostId: host.id,
+        payload: {
+          handoffId: 'job',
+          sourceSessionId: 'owner',
+          text: [{ type: 'text', text: 'Check' }],
+        },
+      },
+      hosts: [host],
+      openHostIds: new Set([host.id]),
+      getAccountContext: vi.fn(),
+      callHost,
+    })
+    expect(callHost).toHaveBeenCalledWith(host.id, 'bots.agentHandoffFollowUp', expect.anything())
+    expect(answer).toMatchObject({
+      ok: false,
+      code: 'outdated',
+      message: expect.stringMatching(/newer.*attachments/),
+    })
+  })
+
   it('botRemoteSessionUpdateEvent 完整保留 deliveryAt、interrupted 与当前智能体、模型和强度', () => {
     const summary = {
       id: 'work-9',

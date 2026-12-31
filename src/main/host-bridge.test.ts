@@ -25,6 +25,22 @@ function makeHost(overrides: Partial<HostStatus> & { id: string }): HostStatus {
 }
 
 describe('main host-bridge', () => {
+  it('does not mark a connected host offline for an unavailable attachment store', async () => {
+    const answer = await handleHostBridgeCall({
+      hosts: [makeHost({ id: 'box' })],
+      openHostIds: new Set(['box']),
+      call: {
+        kind: 'upload_attachment',
+        hostId: 'box',
+        source: { name: 'note.txt', mimeType: 'text/plain', dataBase64: 'YQ==' },
+      },
+      callHost: async () => {
+        throw new PortRequestError({ code: 'unavailable', message: 'Storage unavailable' })
+      },
+    })
+    expect(answer).toMatchObject({ ok: false, code: 'failed' })
+  })
+
   it('explains attachment incompatibility without retrying as plain text', async () => {
     const call = {
       kind: 'send_session' as const,
@@ -48,6 +64,18 @@ describe('main host-bridge', () => {
       })
     }
     expect(callHost).toHaveBeenCalledTimes(2)
+    const from = {
+      sessionId: 'origin',
+      title: 'Origin',
+      bot: { id: 'bot', name: 'Bot', level: 'read' as const },
+    }
+    const answer = await handleHostBridgeCall({ ...params, call: { ...call, from, now: true } })
+    expect(answer).toMatchObject({
+      ok: false,
+      code: 'invalid',
+      message: expect.stringMatching(/newer.*attachments/),
+    })
+    expect(callHost).toHaveBeenCalledTimes(3)
   })
 
   it('lists paired hosts transparently with projects, agents, load, and offline status while excluding removed/other-account hosts', async () => {
@@ -1587,6 +1615,14 @@ describe('main host-bridge', () => {
     expect(ensureHostOnline).not.toHaveBeenCalled()
 
     // 3. wake_host wakes the standby on_demand host and returns its live projects.
+    await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      ensureHostOnline,
+      call: { kind: 'remove_attachments', hostId: standby.id, ids: ['unused'] },
+    })
+    expect(ensureHostOnline).not.toHaveBeenCalled()
     const woken = await handleHostBridgeCall({
       hosts,
       openHostIds,

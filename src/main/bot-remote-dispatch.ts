@@ -482,14 +482,9 @@ function remoteErrorMessage(error: unknown): string {
 }
 
 /** 判断远端异常是否代表目标主机离线、连接断开或不可达。 */
-function isRemoteOfflineError(error: unknown, message: string): boolean {
+export function isRemoteOfflineError(error: unknown, message: string): boolean {
   if (isPortError(error)) {
-    if (
-      error.code === 'host_offline' ||
-      error.code === 'host_restarted' ||
-      error.code === 'unavailable'
-    )
-      return true
+    if (error.code === 'host_offline' || error.code === 'host_restarted') return true
     // Explicit non-transport application errors must not be misclassified as host-offline.
     if (
       error.code === 'invalid_params' ||
@@ -502,7 +497,9 @@ function isRemoteOfflineError(error: unknown, message: string): boolean {
       return false
     }
   }
-  return /offline|closed|disconnect|unavailable|not open/i.test(message)
+  return /^(?:offline|disconnected)$|\b(?:host(?: service)?|connection|socket|link|port|data lane) (?:is |was )?(?:offline|disconnected|closed|unavailable|not open|not connected|not running)\b/i.test(
+    message,
+  )
 }
 
 /** 将远端 RPC 异常统一映射为结构化 BotRemoteAnswer 错误码。 */

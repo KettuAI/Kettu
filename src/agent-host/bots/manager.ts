@@ -4746,6 +4746,7 @@ export class BotManager {
     this.sshAccessChanged()
     for (const request of this.requests.values()) {
       if (request.status === 'delivered' && request.attachmentIds?.length) {
+        request.attachmentsUnavailable = true
         void this.deps.toolFiles?.releaseStaged(request).catch(() => {})
       }
       this.failures.sync(request)
@@ -11809,7 +11810,7 @@ export class BotManager {
         const { observed } = pending
         if (!remoteRes.ok) {
           if (skipRemoteCleanup(remoteRes)) copies.length = 0
-          if (stale()) return request
+          if (stale()) return observed ? await discard(observed.sessionId) : request
           let adopted = false
           if (observed) {
             adopted = await this.adoptRemoteSession(bot, request, observed, {
@@ -11820,6 +11821,8 @@ export class BotManager {
           }
           if (!adopted && this.shouldProbeRemoteAfterDispatchError(remoteRes)) {
             const probe = await this.findExistingRemoteSession(request)
+            if (stale())
+              return probe.kind === 'found' ? await discard(probe.match.sessionId) : request
             if (probe.kind === 'found') {
               adopted = await this.adoptRemoteSession(bot, request, probe.match, {
                 inLaunch: true,

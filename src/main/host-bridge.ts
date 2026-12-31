@@ -24,7 +24,7 @@ import {
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import { hostDisplayName, isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
-import { remoteHostSupportsArchivedSessionsLazy } from './bot-remote-dispatch'
+import { isRemoteOfflineError, remoteHostSupportsArchivedSessionsLazy } from './bot-remote-dispatch'
 import { ATTACHMENT_UPDATE_HINT, botMessageNeedsUpdate, messageNeedsUpdate } from './outdated-host'
 
 /** 将 AgentStatus 映射为统一跨机目标视图里的可用状态。 */
@@ -51,20 +51,6 @@ function isSessionMissing(error: unknown): boolean {
     error.code === 'not_found' &&
     !/unknown method|method not found|not implemented|no handler/i.test(error.message)
   )
-}
-
-/** Whether a remote call error indicates the peer host is offline or disconnected. */
-function isOfflineError(error: unknown): boolean {
-  if (
-    isPortError(error) &&
-    (error.code === 'host_offline' ||
-      error.code === 'host_restarted' ||
-      error.code === 'unavailable')
-  ) {
-    return true
-  }
-  const message = formatPortErrorMessage(error)
-  return /offline|closed|disconnect|unavailable|not open/i.test(message)
 }
 
 /**
@@ -425,6 +411,7 @@ export async function handleHostBridgeCall(params: {
     }
   }
   if (!openHostIds.has(call.hostId)) {
+    if (call.kind === 'remove_attachments') return { ok: true, data: null }
     const known = hosts.find((host) => host.id === call.hostId)
     let woke = false
     if (
@@ -629,7 +616,12 @@ export async function handleHostBridgeCall(params: {
             })) as RemoteToolDelivery
             return { ok: true, data: delivery }
           } catch (error) {
-            if (isPortError(error) && error.code === 'invalid_params' && call.now) {
+            if (
+              typeof call.text === 'string' &&
+              isPortError(error) &&
+              error.code === 'invalid_params' &&
+              call.now
+            ) {
               const delivery = (await callHost(call.hostId, 'sessions.botSend', {
                 sessionId: call.sessionId,
                 text: call.text,
@@ -959,7 +951,7 @@ export async function handleHostBridgeCall(params: {
     }
     return {
       ok: false,
-      code: isOfflineError(error) ? 'offline' : 'failed',
+      code: isRemoteOfflineError(error, message) ? 'offline' : 'failed',
       message,
       ...remoteMeta,
     }
