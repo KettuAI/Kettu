@@ -77,7 +77,8 @@ export function formatRestartWarning(
   const backgroundTerminals = report.terminals.filter((terminal) => terminal.background)
   const verb = action === 'update' ? 'Updating and restarting' : 'Restarting'
   const incomplete = hasIncompleteBusyProbe(report)
-  const hasKnownWork = report.sessions.length || report.terminals.length || report.harnessInstalling
+  const hasKnownWork =
+    report.sessions.length > 0 || report.terminals.length > 0 || report.harnessInstalling === true
   const lines: string[] = hasKnownWork
     ? [
         `${verb} the Kettu daemon will stop the following active work:`,
@@ -164,7 +165,8 @@ export async function confirmDaemonRestart(deps: RestartGuardDeps): Promise<bool
   const report = await readBusyWorkReport(deps)
   if (!report) return true
   const incomplete = hasIncompleteBusyProbe(report)
-  const hasKnownWork = report.sessions.length || report.terminals.length || report.harnessInstalling
+  const hasKnownWork =
+    report.sessions.length > 0 || report.terminals.length > 0 || report.harnessInstalling === true
   if (!hasKnownWork && !incomplete) return true
 
   deps.terminal.write(formatRestartWarning(deps.action, report))

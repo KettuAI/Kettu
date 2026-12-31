@@ -3768,10 +3768,18 @@ export class AgentManager {
       note(`${target.version} is not installed by itself: the registry gives no SHA-256 for it`)
       return
     }
-    const installing = this.agentsOf(h).some((slot) => slot.state === 'installing')
-    if (h.task?.state === 'running' || h.installing || h.packageInstall || installing) return
     // Installed but not run, such as one the user's CLI cannot run: installing it again would not.
     if (await this.hasInstall(h, target.version)) return
+    if (
+      this.stopped ||
+      !this.automatic(h) ||
+      h.autoRun ||
+      h.task?.state === 'running' ||
+      h.installing ||
+      h.packageInstall ||
+      this.agentsOf(h).some((slot) => slot.state === 'installing')
+    )
+      return
     const abort = new AbortController()
     h.autoAbort = abort
     const run = (async () => {
@@ -3792,9 +3800,11 @@ export class AgentManager {
     try {
       await run
     } finally {
-      h.autoRun = null
-      h.autoAbort = null
-      this.emit(this.home(h))
+      if (h.autoRun === run) {
+        h.autoRun = null
+        h.autoAbort = null
+        this.emit(this.home(h))
+      }
     }
   }
 

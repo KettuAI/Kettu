@@ -1648,10 +1648,22 @@ describe('DaemonUpdater incomplete busy-probe protection (#7472)', () => {
     expect(updater.confirm(confirmation.requestId, 'whenIdle', initiator).phase).toBe(
       'waiting_for_idle',
     )
+    expect(updater.getStatus().restartWhenIdle).toEqual({ sessions: 0, harnessInstalling: true })
     const initialPolls = polls
     await waitFor(() => polls >= initialPolls + 3)
     expect(runInstall).not.toHaveBeenCalled()
     harnessInstalling = false
+    await waitFor(() => runInstall.mock.calls.length === 1)
+  })
+
+  it('honors an explicit now confirmation during a harness install', async () => {
+    const initiator = { kind: 'remote' as const, deviceId: 'desktop', deviceName: 'Desktop' }
+    const { updater, runInstall } = await makeMacosServiceFixture({
+      busyWork: async () => ({ sessions: [], terminals: [], harnessInstalling: true }),
+    })
+    updater.startRemoteDownload(initiator)
+    await waitFor(() => Boolean(updater.getStatus().confirmation))
+    updater.confirm(updater.getStatus().confirmation!.requestId, 'now', initiator)
     await waitFor(() => runInstall.mock.calls.length === 1)
   })
 

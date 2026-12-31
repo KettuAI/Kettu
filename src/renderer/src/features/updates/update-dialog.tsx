@@ -354,15 +354,18 @@ export function UpdateDialogView({
     }
   }
 
-  const description = waiting
-    ? t('dialog.waiting')
-    : waitable
-      ? t(notWaited ? 'dialog.waitableBody' : 'dialog.waitableBodyClean')
-      : busy
-        ? `${t('dialog.stops')}${cgroupWarning}`
-        : normalizedFrom
-          ? t('dialog.readyDescFrom', { from: normalizedFrom })
-          : t('dialog.readyDesc')
+  const description =
+    resolvedTiming.harnessInstalling && !hasWorkList && !notWaited
+      ? t(waiting ? 'dialog.harnessWaiting' : 'dialog.harnessBusy')
+      : waiting
+        ? t('dialog.waiting')
+        : waitable
+          ? t(notWaited ? 'dialog.waitableBody' : 'dialog.waitableBodyClean')
+          : busy
+            ? `${t('dialog.stops')}${cgroupWarning}`
+            : normalizedFrom
+              ? t('dialog.readyDescFrom', { from: normalizedFrom })
+              : t('dialog.readyDesc')
 
   const close = () => {
     if (!actionPending) onOpenChange(false)
@@ -429,7 +432,7 @@ export function UpdateDialogView({
         </Button>
         <Button ref={defaultButton} size="md" disabled={actionPending} onClick={onRestartWhenIdle}>
           {pendingAction === 'whenIdle' && <Spinner />}
-          {t('dialog.restartWhenIdle')}
+          {t(resolvedTiming.harnessInstalling ? 'fleet.restartWhenIdle' : 'dialog.restartWhenIdle')}
         </Button>
       </>
     )
@@ -551,7 +554,9 @@ export function UpdateDialogView({
 
         {busy && (
           <DialogNote tone="info" data-slot="update-dialog-restart">
-            {t('dialog.note')}
+            {resolvedTiming.harnessInstalling && (hasWorkList || notWaited)
+              ? t('dialog.harnessBusy')
+              : t('dialog.note')}
           </DialogNote>
         )}
 

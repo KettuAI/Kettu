@@ -2945,7 +2945,7 @@ export class Hosts {
       case 'host:busy': {
         this.agentBusyRequests.get(message.requestId)?.({
           sessions: Array.isArray(message.sessions) ? message.sessions : [],
-          harnessInstalling: message.harnessInstalling,
+          ...(message.harnessInstalling ? { harnessInstalling: true } : {}),
           covered: true,
         })
         break

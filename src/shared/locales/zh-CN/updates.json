@@ -143,6 +143,8 @@
     "keepWaiting": "继续等待",
     "restartSimple": "重启",
     "waitableBody": "Kettu 可以等下面这些会话完成后自己重启；终端命令和后台任务不会等，重启时会停止。",
+    "harnessBusy": "正在安装智能体运行环境。立即重启可能会中断安装。",
+    "harnessWaiting": "正在等待智能体运行环境安装完成后重启。",
     "waitableBodyClean": "Kettu 可以等下面这些会话完成后自己重启。",
     "readyDescFrom": "已下载好，重启后从 {{from}} 换到这个版本，会话和草稿都会恢复。",
     "readyDesc": "已下载好，重启后换到这个版本，会话和草稿都会恢复。",

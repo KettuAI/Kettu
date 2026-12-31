@@ -627,7 +627,7 @@ function summarizeBusy(work: DaemonBusyWork): UpdateBusySummary {
   return {
     sessions: work.sessions.length,
     waitableSessions,
-    harnessInstalling: work.harnessInstalling,
+    ...(work.harnessInstalling ? { harnessInstalling: true } : {}),
     terminals: work.terminals.length,
     ...(backgroundTerminals > 0 ? { backgroundTerminals } : {}),
     ...(terminalDetails.length > 0 ? { terminalDetails } : {}),
@@ -662,7 +662,7 @@ function sameBusySummary(a: UpdateBusySummary, b: UpdateBusySummary): boolean {
   if (
     a.sessions !== b.sessions ||
     a.waitableSessions !== b.waitableSessions ||
-    a.harnessInstalling !== b.harnessInstalling ||
+    (a.harnessInstalling === true) !== (b.harnessInstalling === true) ||
     a.terminals !== b.terminals ||
     (a.backgroundTerminals ?? 0) !== (b.backgroundTerminals ?? 0) ||
     (a.systemdCgroupKill === true) !== (b.systemdCgroupKill === true) ||
@@ -1230,6 +1230,7 @@ export class DaemonUpdater implements AdminUpdates {
       confirmation: null,
       restartWhenIdle: {
         sessions: confirmation.busy.waitableSessions,
+        ...(confirmation.busy.harnessInstalling ? { harnessInstalling: true } : {}),
         ...(confirmation.busy.terminals > 0 ? { terminals: confirmation.busy.terminals } : {}),
       },
       outcome: null,
@@ -1719,7 +1720,7 @@ export class DaemonUpdater implements AdminUpdates {
   ): void {
     const choices = updateConfirmationChoices(busy)
     log.info(
-      `Daemon update to ${verified.version} awaiting confirmation (requestId=${requestId}, initiator=${initiator.deviceId ?? initiator.kind}, sessions=${busy.sessions}, terminals=${busy.terminals}, background=${busy.backgroundTerminals ?? 0}, probeIncomplete=${Boolean(busy.probeIncomplete)})`,
+      `Daemon update to ${verified.version} awaiting confirmation (requestId=${requestId}, initiator=${initiator.deviceId ?? initiator.kind}, sessions=${busy.sessions}, terminals=${busy.terminals}, background=${busy.backgroundTerminals ?? 0}, harnessInstalling=${Boolean(busy.harnessInstalling)}, probeIncomplete=${Boolean(busy.probeIncomplete)})`,
     )
     this.setStatus({
       ...this.status,
@@ -1992,9 +1993,17 @@ export class DaemonUpdater implements AdminUpdates {
             work.terminalsCovered === false ? (prev?.terminals ?? 0) : busy.terminals
           const nextWait = {
             sessions: displaySessions,
+            ...(busy.harnessInstalling ||
+            (work.sessionsCovered === false && prev?.harnessInstalling)
+              ? { harnessInstalling: true }
+              : {}),
             ...(displayTerminals > 0 ? { terminals: displayTerminals } : {}),
           }
-          if (prev?.sessions !== nextWait.sessions || prev?.terminals !== nextWait.terminals) {
+          if (
+            prev?.sessions !== nextWait.sessions ||
+            prev?.terminals !== nextWait.terminals ||
+            prev?.harnessInstalling !== nextWait.harnessInstalling
+          ) {
             this.setStatus({
               ...this.status,
               restartWhenIdle: nextWait,
@@ -2026,10 +2035,15 @@ export class DaemonUpdater implements AdminUpdates {
         }
         const nextWait = {
           sessions: busy.waitableSessions,
+          ...(busy.harnessInstalling ? { harnessInstalling: true } : {}),
           ...(busy.terminals > 0 ? { terminals: busy.terminals } : {}),
         }
         const prev = this.status.restartWhenIdle
-        if (prev?.sessions !== nextWait.sessions || prev?.terminals !== nextWait.terminals) {
+        if (
+          prev?.sessions !== nextWait.sessions ||
+          prev?.terminals !== nextWait.terminals ||
+          prev?.harnessInstalling !== nextWait.harnessInstalling
+        ) {
           this.setStatus({
             ...this.status,
             restartWhenIdle: nextWait,

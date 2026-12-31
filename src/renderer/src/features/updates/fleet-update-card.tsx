@@ -177,7 +177,7 @@ function nodeSubtext(
             : t('fleet.taskBackgroundSub')
           : node.busyTerminals > 0 || node.terminalDetails.length > 0
             ? t('fleet.taskBusyTerminalsSub')
-            : t('fleet.taskBusySub')
+            : t(node.harnessInstalling ? 'dialog.harnessBusy' : 'fleet.taskBusySub')
     case 'awaiting_host': {
       const host = node.isSelf ? t('fleet.thisComputer') : node.name
       const hc = node.hostConfirmation
@@ -979,7 +979,7 @@ export function FleetTaskDialog({
         : t('fleet.dialogBackgroundBody', { host, count: node.backgroundTerminals })
       : hasTerminals
         ? t('fleet.dialogBusyTerminalsBody')
-        : t('fleet.dialogBusyBody')
+        : t(node.harnessInstalling ? 'dialog.harnessBusy' : 'fleet.dialogBusyBody')
 
   const handleConfirm = async (action: 'now' | 'whenIdle'): Promise<void> => {
     if (!node.id || !conf) return

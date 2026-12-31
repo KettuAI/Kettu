@@ -359,7 +359,7 @@ export interface UpdateStatus {
   /** Discarded too late: macOS already prepared this version and installs it at the next quit. */
   discardedInstallsOnQuit?: string
   /** Set while the restart into the update waits for working sessions or running terminal commands to finish. */
-  restartWhenIdle: { sessions: number; terminals?: number } | null
+  restartWhenIdle: { sessions: number; terminals?: number; harnessInstalling?: boolean } | null
   /**
    * Unified lifecycle phase across checking, download, timing confirmation, waiting for idle,
    * native Windows/macOS host confirmation, restart, cancellation, and failure. Absent only from
@@ -574,6 +574,7 @@ export interface UpdateDialogTimingInput {
 }
 
 export interface UpdateDialogTimingState {
+  harnessInstalling?: boolean
   waiting: boolean
   busy: boolean
   waitable: boolean
@@ -599,7 +600,7 @@ export function deriveUpdateDialogTiming(input: UpdateDialogTimingInput): Update
   const terminals = work?.terminals ?? []
   const waiting = (status?.restartWhenIdle ?? null) !== null
   const workHasBackgroundTerminals = terminals.some((terminal) => terminal.background)
-  const installing = work?.harnessInstalling === true
+  const installing = isWeb && work?.harnessInstalling === true
   const workBusy = sessions.length + terminals.length > 0 || installing
   const workWaitable = !workHasBackgroundTerminals && (sessions.some(restartWaitsFor) || installing)
 
@@ -696,6 +697,10 @@ export function deriveUpdateDialogTiming(input: UpdateDialogTimingInput): Update
     Boolean(ownsConfirmation && (confirmationBusy?.terminals ?? 0) > 0)
 
   return {
+    harnessInstalling:
+      installing ||
+      status?.restartWhenIdle?.harnessInstalling === true ||
+      (ownsConfirmation && confirmationBusy?.harnessInstalling === true),
     waiting,
     busy,
     waitable,

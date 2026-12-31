@@ -14,8 +14,6 @@ import {
   deriveFleetCombinedView,
   deriveFleetHarnessSummary,
   fleetClientDismissId,
-  fleetHarnessHostKey,
-  parseFleetHarnessKey,
   type FleetCombinedView,
   type FleetHarnessHostInput,
   type FleetHarnessItem,
@@ -97,6 +95,15 @@ import {
   useBrowserExtensionUpdatesStore,
 } from './browser-extension-updates'
 import { checkRunningWork, readRunningWork, WORK_CHECK_ATTEMPTS } from './host-running-work'
+import {
+  changeHarnessWait,
+  isHostInstallingHarness,
+  remoteBlockingHarnessHostIds,
+  harnessRestartHoldHosts,
+  refreshHarnessWait,
+  fleetUpdateMembership,
+  type HarnessWaits,
+} from './fleet-harness-waits'
 import { syncHostScopeAgents } from './host-scope'
 import {
   dismissSshUpdate,
@@ -160,6 +167,7 @@ interface FleetUpdatesStore {
   autoSyncMembers: Record<string, true>
   /** Legacy SSH hosts deferring installation until active sessions and terminals finish. */
   legacySshWaiting: Record<string, FleetLegacySshWaiting>
+  harnessWaits: HarnessWaits
   hostInfos: Record<string, HostInfo>
   remoteStatuses: Record<string, UpdateStatus>
   /** Remote hosts that explicitly checked on their own channel and confirmed `idle` against a fleet version. */
@@ -269,6 +277,7 @@ export const useFleetUpdatesStore = create<FleetUpdatesStore>()(() => ({
   batchSkipped: {},
   autoSyncMembers: {},
   legacySshWaiting: {},
+  harnessWaits: {},
   hostInfos: {},
   remoteStatuses: {},
   checkedIdleTargets: {},
@@ -291,8 +300,7 @@ const immediateRestartHosts = new Set<string>()
 const interactiveUpdateHosts = new Set<string>()
 const autoRestartedVersions = new Map<string, string>()
 const stalledRestartSignatures = new Map<string, string>()
-/** Updates held by a harness install, or null to recheck an automatic ready restart. */
-const deferredRemoteRestarts = new Map<string, (() => void) | null>()
+const disconnectedWaits = new Map<string, object>()
 let sshAutoAttempts: Record<string, SshAutoUpdateAttempt> = readSshAutoAttempts()
 const sshAutoLaunching = new Set<string>()
 const syncingHostInfo = new Map<string, Promise<void>>()
@@ -357,6 +365,7 @@ function withRpcTimeout<T>(promise: Promise<T>, timeoutMs: number, errorCode: st
 }
 
 interface LegacyIdleWatcher {
+  asked: boolean
   timer: ReturnType<typeof setInterval>
   streak: number
   failures: number
@@ -369,7 +378,8 @@ let legacyIdlePollMs = LEGACY_IDLE_POLL_MS
 let legacyBusyProbe: LegacySshBusyProbe | null = null
 let fleetCleanup: (() => void) | null = null
 
-function recordSshAutoAttempt(hostId: string, targetVersion: string): void {
+function recordSshAutoAttempt(hostId: string, targetVersion: string | null): void {
+  if (!targetVersion) return
   sshAutoAttempts = {
     ...sshAutoAttempts,
     [hostId]: { targetVersion, at: Date.now() },
@@ -414,6 +424,7 @@ function setLegacySshWaiting(hostId: string, waiting: FleetLegacySshWaiting | nu
       prev.targetVersion === waiting.targetVersion &&
       prev.sessions === waiting.sessions &&
       prev.terminals === waiting.terminals &&
+      prev.harnessInstalling === waiting.harnessInstalling &&
       prev.backgroundTerminals === waiting.backgroundTerminals
     ) {
       return s
@@ -445,7 +456,10 @@ function clearAllLegacyIdleWatchers(): void {
 }
 
 function stopAllSshAutoSync(): void {
-  clearAllLegacyIdleWatchers()
+  for (const hostId of Object.keys(useFleetUpdatesStore.getState().harnessWaits))
+    setHarnessWait(hostId, 'auto')
+  for (const [hostId, watcher] of legacyIdleWatchers)
+    if (!watcher.asked) clearLegacyIdleWatcher(hostId)
   if (Object.keys(useFleetUpdatesStore.getState().autoSyncMembers).length > 0) {
     useFleetUpdatesStore.setState({ autoSyncMembers: {} })
   }
@@ -463,12 +477,14 @@ export function configureSshAutoUpdateForTesting(options: {
 /** Resets in-memory and persisted SSH auto-update deduplication and active watchers (for tests). */
 export function resetSshAutoUpdateState(): void {
   stopAllSshAutoSync()
+  clearAllLegacyIdleWatchers()
   clearRestartExpiryTimer()
   consumedConfirmations.clear()
   immediateRestartHosts.clear()
   interactiveUpdateHosts.clear()
   stalledRestartSignatures.clear()
-  deferredRemoteRestarts.clear()
+  disconnectedWaits.clear()
+  useFleetUpdatesStore.setState({ harnessWaits: {} })
   sshAutoLaunching.clear()
   syncingHostInfo.clear()
   pendingHostResyncs.clear()
@@ -630,50 +646,38 @@ export function reconcileRestartSessions(
   scheduleRestartExpiry(now)
 }
 
-function isHostInstallingHarness(hostId: string): boolean {
-  const prefix = `${hostId}\0`
-  const updates = useUpdatesStore.getState()
-  if (
-    updates.fleetHarnessInstalling.some((key) => key.startsWith(prefix)) ||
-    updates.fleetHarnessQueued.some((key) => key.startsWith(prefix))
-  ) {
-    return true
-  }
-  const hostAgents = useAgentsStore.getState().hosts[hostId]
-  if (!hostAgents) return false
-  return Object.values(hostAgents.byId).some(
-    (status) => status?.task?.state === 'running' || status?.state === 'installing',
-  )
+function setHarnessWait(hostId: string, owner?: 'manual' | 'batch' | 'auto', active = false): void {
+  useFleetUpdatesStore.setState((state) => {
+    const harnessWaits = changeHarnessWait(state.harnessWaits, hostId, owner, active)
+    return harnessWaits === state.harnessWaits ? state : { harnessWaits }
+  })
 }
 
 function resumeDeferredRemoteRestarts(): void {
-  if (deferredRemoteRestarts.size === 0) return
-  const store = useFleetUpdatesStore.getState()
-  const autoSyncOn = useSettingsStore.getState().settings.remote.autoUpdateSshDaemons === true
-  for (const [hostId, resume] of deferredRemoteRestarts) {
-    if (isHostInstallingHarness(hostId)) continue
-    deferredRemoteRestarts.delete(hostId)
-    if (resume) {
-      resume()
-      continue
-    }
-    const status = store.remoteStatuses[hostId]
-    const inBatch = Boolean(store.batchActive && store.batchMembers[hostId])
-    const inAutoSync = Boolean(autoSyncOn && store.autoSyncMembers[hostId])
+  for (const hostId of Object.keys(useFleetUpdatesStore.getState().harnessWaits)) {
+    const store = useFleetUpdatesStore.getState()
+    const wait = store.harnessWaits[hostId]
+    if (!wait || disconnectedWaits.has(hostId) || isHostInstallingHarness(hostId)) continue
     if (
-      ((inBatch && store.strategy !== 'downloadOnly') || inAutoSync) &&
-      !store.localErrors[hostId] &&
-      status?.state.kind === 'ready' &&
-      (!status.phase || status.phase === 'ready') &&
-      status.restartWhenIdle === null &&
-      !status.confirmation &&
-      !status.hostConfirmation
-    ) {
-      const version = status.state.version
-      if (autoRestartedVersions.get(hostId) !== version) {
-        autoRestartedVersions.set(hostId, version)
-        void triggerRemoteRestart(hostId, status)
-      }
+      !useHostsStore
+        .getState()
+        .status?.hosts?.some((host) => host.id === hostId && host.connection.state === 'online')
+    )
+      continue
+    const inBatch = Boolean(
+      wait.batch && store.batchActive && store.batchMembers[hostId] && !store.batchSkipped[hostId],
+    )
+    if (wait.manual || inBatch) {
+      if (wait.auto) recordSshAutoAttempt(hostId, selfBuild().selfVersion)
+      void runFleetNode(hostId, { joinBatch: inBatch && !wait.manual, resumed: true })
+      setHarnessWait(hostId)
+    } else {
+      setHarnessWait(hostId)
+      if (!wait.auto) continue
+      const status = store.remoteStatuses[hostId]
+      if (status?.state.kind === 'ready' && store.autoSyncMembers[hostId])
+        applyRemoteUpdateStatus(hostId, status)
+      else void evaluateAutoUpdateSshHosts(hostId)
     }
   }
 }
@@ -805,9 +809,6 @@ function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
     status.phase === 'cancelled' ||
     status.phase === 'failed' ||
     status.phase === 'idle' ||
-    status.phase === 'available' ||
-    status.phase === 'downloading' ||
-    status.phase === 'moving' ||
     status.phase === 'off' ||
     status.state.kind === 'error'
   ) {
@@ -953,7 +954,9 @@ function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
   // an explicit per-host "Restart now" override.
   // SSH auto-sync strictly uses `whenIdle` unless the user explicitly invoked `restartFleetNodeNow`.
   const store = useFleetUpdatesStore.getState()
-  const inBatch = Boolean(store.batchActive && store.batchMembers[hostId])
+  const inBatch = Boolean(
+    store.batchActive && store.batchMembers[hostId] && !store.batchSkipped[hostId],
+  )
   const inAutoSync = Boolean(
     useSettingsStore.getState().settings.remote.autoUpdateSshDaemons &&
     store.autoSyncMembers[hostId],
@@ -981,7 +984,8 @@ function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
   // trigger its restart step automatically unless the batch selected `downloadOnly`. Hold the
   // restart if a harness update is actively installing on that host so it is never killed mid-run.
   if (
-    ((inBatch && store.strategy !== 'downloadOnly') || inAutoSync) &&
+    (immediateRestartHosts.has(hostId) ||
+      (inBatch ? store.strategy !== 'downloadOnly' : inAutoSync)) &&
     !store.localErrors[hostId] &&
     status.state.kind === 'ready' &&
     (!status.phase || status.phase === 'ready') &&
@@ -989,8 +993,12 @@ function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
     !status.confirmation &&
     !status.hostConfirmation
   ) {
-    if (isHostInstallingHarness(hostId)) {
-      if (!deferredRemoteRestarts.has(hostId)) deferredRemoteRestarts.set(hostId, null)
+    if (
+      !(immediateRestartHosts.has(hostId) || (inBatch && store.strategy === 'now')) &&
+      (store.harnessWaits[hostId] || isHostInstallingHarness(hostId))
+    ) {
+      if (inBatch) setHarnessWait(hostId, 'batch', true)
+      if (inAutoSync) setHarnessWait(hostId, 'auto', true)
     } else {
       const version = status.state.version
       if (autoRestartedVersions.get(hostId) !== version) {
@@ -1359,18 +1367,33 @@ export async function checkFleetNode(hostId: string): Promise<void> {
 
 /** Called from bootstrap when a remote host opens or reconnects. */
 export function fleetHostOpened(hostId: string): void {
-  void syncRemoteHostUpdates(hostId, { resyncIfInFlight: true })
+  const sync = syncRemoteHostUpdates(hostId, { resyncIfInFlight: true })
+  void refreshHarnessWait(hostId, disconnectedWaits, sync, resumeDeferredRemoteRestarts, () => {
+    setHarnessWait(hostId)
+    setLocalError(hostId, FLEET_WORK_CHECK_FAILED_ERROR)
+  })
 }
 
 /** Called from bootstrap when a remote host disconnects. */
 export function fleetHostClosed(hostId: string): void {
   immediateRestartHosts.delete(hostId)
   interactiveUpdateHosts.delete(hostId)
-  deferredRemoteRestarts.delete(hostId)
+  if (useFleetUpdatesStore.getState().harnessWaits[hostId]) disconnectedWaits.set(hostId, {})
+  else disconnectedWaits.delete(hostId)
   fleetHarnessHostClosed(hostId)
-  // If a legacy SSH host disconnected while waiting for sessions to finish (before installation
-  // ever started), stop polling and allow re-evaluation when it reconnects.
-  if (legacyIdleWatchers.has(hostId)) {
+  const watcher = legacyIdleWatchers.get(hostId)
+  if (watcher) {
+    if (
+      watcher.asked &&
+      useFleetUpdatesStore.getState().legacySshWaiting[hostId]?.harnessInstalling
+    ) {
+      disconnectedWaits.set(hostId, {})
+      setHarnessWait(
+        hostId,
+        useFleetUpdatesStore.getState().batchMembers[hostId] ? 'batch' : 'manual',
+        true,
+      )
+    }
     clearLegacyIdleWatcher(hostId)
     if (!useFleetUpdatesStore.getState().restartSessions[hostId]) {
       clearSshAutoAttempt(hostId)
@@ -1481,9 +1504,8 @@ function wslTargetFromSelf(
 async function startWslHostUpdate(
   host: HostStatus,
   targetVersion: string,
-  joinBatch: boolean,
+  strategy: FleetUpdateStrategy,
 ): Promise<void> {
-  const strategy = joinBatch ? useFleetUpdatesStore.getState().strategy : 'whenIdle'
   if (strategy === 'downloadOnly') return
   if (strategy === 'now') {
     await runWslHostUpdate(host.id, host.version, targetVersion)
@@ -1499,7 +1521,7 @@ async function startWslHostUpdate(
     await runWslHostUpdate(host.id, host.version, targetVersion)
     return
   }
-  startLegacySshIdleWatch(host.id, targetVersion, probe)
+  startLegacySshIdleWatch(host.id, targetVersion, probe, true)
 }
 
 async function runWslHostUpdate(
@@ -1549,11 +1571,13 @@ function startLegacySshIdleWatch(
       sessions: busy.sessions,
       terminals: busy.terminals,
       backgroundTerminals: busy.backgroundTerminals ?? 0,
+      ...(busy.harnessInstalling ? { harnessInstalling: true } : {}),
     })
   clearLegacyIdleWatcher(hostId)
   setWaiting(work)
 
   const watcher: LegacyIdleWatcher = {
+    asked,
     timer: setInterval(() => void poll(), legacyIdlePollMs),
     streak: 0,
     failures: 0,
@@ -1749,11 +1773,13 @@ export async function evaluateAutoUpdateSshHosts(onlyHostId?: string): Promise<v
       }
       continue
     }
-    if (decision.action !== 'trigger' || deferredRemoteRestarts.has(host.id)) continue
+    if (decision.action !== 'trigger' || disconnectedWaits.has(host.id)) continue
     if (isHostInstallingHarness(host.id)) {
-      deferredRemoteRestarts.set(host.id, () => void evaluateAutoUpdateSshHosts(host.id))
+      setHarnessWait(host.id, 'auto', true)
       continue
     }
+
+    if (fleet.harnessWaits[host.id]) continue
 
     // Record attempt immediately before launching so concurrent evaluations or failures never loop.
     recordSshAutoAttempt(host.id, decision.targetVersion)
@@ -1964,7 +1990,8 @@ export function resetFleetCompleted(): void {
   immediateRestartHosts.clear()
   interactiveUpdateHosts.clear()
   stalledRestartSignatures.clear()
-  deferredRemoteRestarts.clear()
+  disconnectedWaits.clear()
+  useFleetUpdatesStore.setState({ harnessWaits: {} })
   endFleetHarnessBatch()
   useFleetUpdatesStore.setState({
     batchActive: false,
@@ -2103,30 +2130,40 @@ export async function updateFleetNode(
 ): Promise<void> {
   const key = hostKey(hostId)
   const store = useFleetUpdatesStore.getState()
-  if (hostId && isHostInstallingHarness(hostId)) {
-    deferredRemoteRestarts.set(hostId, () => void updateFleetNode(hostId, options))
+  useFleetUpdatesStore.setState((state) =>
+    fleetUpdateMembership(state, key, options.joinBatch === true),
+  )
+  if (hostId !== null && options.joinBatch && store.strategy === 'downloadOnly') {
+    if (
+      store.hostInfos[hostId]?.remoteSwitch !== true ||
+      store.remoteStatuses[hostId]?.state.kind === 'ready'
+    )
+      return
+  }
+  if (
+    hostId !== null &&
+    (store.harnessWaits[hostId] || isHostInstallingHarness(hostId)) &&
+    !(options.joinBatch && store.strategy === 'now')
+  ) {
+    setLocalError(key, null)
+    setHarnessWait(hostId, options.joinBatch ? 'batch' : 'manual', true)
     return
   }
-  if (options.joinBatch) {
-    useFleetUpdatesStore.setState((s) => {
-      const skipped = { ...s.batchSkipped }
-      delete skipped[key]
-      return {
-        batchActive: true,
-        batchMembers: { ...s.batchMembers, [key]: true },
-        batchSkipped: skipped,
-      }
-    })
-  } else if (key in store.batchSkipped) {
-    useFleetUpdatesStore.setState((s) => {
-      const skipped = { ...s.batchSkipped }
-      delete skipped[key]
-      return { batchSkipped: skipped }
-    })
-  }
+  if (hostId !== null) setHarnessWait(hostId)
+  await runFleetNode(hostId, options)
+}
+
+async function runFleetNode(
+  hostId: string | null,
+  options: { joinBatch?: boolean; force?: boolean; resumed?: boolean },
+): Promise<void> {
+  const key = hostKey(hostId)
+  const store = useFleetUpdatesStore.getState()
+  const strategy = options.force ? 'now' : options.joinBatch ? store.strategy : 'whenIdle'
   setLocalError(key, null)
   if (hostId !== null) {
-    immediateRestartHosts.delete(hostId)
+    if (strategy === 'now') immediateRestartHosts.add(hostId)
+    else immediateRestartHosts.delete(hostId)
     stalledRestartSignatures.delete(hostId)
     autoRestartedVersions.delete(hostId)
     if (store.restartSessions[hostId]) {
@@ -2188,7 +2225,11 @@ export async function updateFleetNode(
       }
       return
     }
-    if (store.localErrors[hostId] === FLEET_WORK_CHECK_FAILED_ERROR) {
+    if (strategy === 'downloadOnly') return
+    if (
+      strategy !== 'now' &&
+      (options.resumed || store.localErrors[hostId] === FLEET_WORK_CHECK_FAILED_ERROR)
+    ) {
       await retrySshHostUpdate(host, fromVersion, target)
     } else {
       await runSshHostUpdate(hostId, fromVersion, target)
@@ -2199,7 +2240,15 @@ export async function updateFleetNode(
   // 3. Remote Desktop or service-managed Daemon supporting `updates.*` RPC.
   let remoteStatus = useFleetUpdatesStore.getState().remoteStatuses[hostId] ?? null
   if (remoteStatus?.state.kind === 'ready') {
-    if (useFleetUpdatesStore.getState().strategy === 'downloadOnly' && options.joinBatch) return
+    if (strategy === 'downloadOnly') return
+    if (
+      remoteStatus.confirmation ||
+      remoteStatus.restartWhenIdle ||
+      remoteStatus.hostConfirmation ||
+      remoteStatus.phase === 'restarting'
+    )
+      return
+    autoRestartedVersions.set(hostId, remoteStatus.state.version)
     await triggerRemoteRestart(hostId, remoteStatus)
     return
   }
@@ -2220,7 +2269,7 @@ export async function updateFleetNode(
         ? wslTargetFromSelf(host, remoteStatus)
         : null
     if (host && wslRetryTarget) {
-      await startWslHostUpdate(host, wslRetryTarget, options.joinBatch === true)
+      await startWslHostUpdate(host, wslRetryTarget, strategy)
       return
     }
     // Refresh metadata before downloading when the remote host is unchecked, idle, or recovering
@@ -2236,7 +2285,20 @@ export async function updateFleetNode(
       recordCheckedIdleResult(hostId, checked)
       remoteStatus = checked
       if (checked.state.kind === 'ready') {
-        if (!(useFleetUpdatesStore.getState().strategy === 'downloadOnly' && options.joinBatch)) {
+        if (options.joinBatch && !useFleetUpdatesStore.getState().batchMembers[hostId]) return
+        if (strategy === 'whenIdle' && isHostInstallingHarness(hostId)) {
+          setHarnessWait(hostId, options.joinBatch ? 'batch' : 'manual', true)
+          return
+        }
+        if (
+          !checked.confirmation &&
+          !checked.restartWhenIdle &&
+          !checked.hostConfirmation &&
+          autoRestartedVersions.get(hostId) !== checked.state.version &&
+          strategy !== 'downloadOnly' &&
+          !useFleetUpdatesStore.getState().harnessWaits[hostId]
+        ) {
+          autoRestartedVersions.set(hostId, checked.state.version)
           await triggerRemoteRestart(hostId, checked)
         }
         return
@@ -2253,7 +2315,7 @@ export async function updateFleetNode(
       }
       const wslTarget = wslTargetFromSelf(host, checked)
       if (host && wslTarget) {
-        await startWslHostUpdate(host, wslTarget, options.joinBatch === true)
+        await startWslHostUpdate(host, wslTarget, strategy)
         return
       }
       if (checked.state.kind !== 'available') {
@@ -2286,20 +2348,18 @@ export async function updateFleetNode(
   }
 }
 
+const canJoinFleetBatch = (node: FleetNodeSnapshot): boolean =>
+  node.canTrigger || Boolean(node.id && useFleetUpdatesStore.getState().harnessWaits[node.id])
+
 /** Starts a coordinated update across every currently triggerable client in the fleet. */
 export async function startFleetUpdateAll(): Promise<void> {
   if (isWeb) return
   const summary = computeFleetSummary(Date.now())
-  const targets = summary.primaryNodes.filter((n) => n.canTrigger)
+  const targets = summary.primaryNodes.filter(canJoinFleetBatch)
   if (targets.length === 0) return
 
-  autoRestartedVersions.clear()
-  autoConfirmedRequests.clear()
-  immediateRestartHosts.clear()
-  stalledRestartSignatures.clear()
-  deferredRemoteRestarts.clear()
-
-  const members: Record<string, true> = { ...useFleetUpdatesStore.getState().batchMembers }
+  const fleet = useFleetUpdatesStore.getState()
+  const members: Record<string, true> = fleet.batchActive ? { ...fleet.batchMembers } : {}
   for (const node of targets) members[hostKey(node.id)] = true
 
   persistDismissedBanner(null)
@@ -2324,7 +2384,7 @@ export async function startFleetUpdateAllWithHarnesses(): Promise<void> {
   if (isWeb) return
   const clientSummary = computeFleetSummary(Date.now())
   const harnessSummary = computeFleetHarnessSummary()
-  const clientTargets = clientSummary.primaryNodes.filter((n) => n.canTrigger)
+  const clientTargets = clientSummary.primaryNodes.filter(canJoinFleetBatch)
   const autoHarnesses = harnessSummary.triggerableItems.filter((item) => !item.requiresConfirm)
   const confirmHarnesses = harnessSummary.triggerableItems.filter((item) => item.requiresConfirm)
   if (clientTargets.length === 0 && autoHarnesses.length === 0 && confirmHarnesses.length === 0) {
@@ -2527,9 +2587,19 @@ export async function confirmFleetNode(
 
 /** Forces an immediate restart on a remote host currently waiting for idle or ready. */
 export async function restartFleetNodeNow(hostId: string): Promise<void> {
-  deferredRemoteRestarts.delete(hostId)
-  stalledRestartSignatures.delete(hostId)
   const store = useFleetUpdatesStore.getState()
+  if (store.harnessWaits[hostId]) {
+    if (disconnectedWaits.has(hostId)) return
+    setHarnessWait(hostId)
+    if (
+      store.remoteStatuses[hostId]?.state.kind !== 'ready' ||
+      store.hostInfos[hostId]?.updates === false
+    ) {
+      await runFleetNode(hostId, { force: true })
+      return
+    }
+  }
+  stalledRestartSignatures.delete(hostId)
   const waiting = store.legacySshWaiting[hostId]
   if (waiting) {
     autoRestartedVersions.delete(hostId)
@@ -2555,7 +2625,15 @@ export async function restartFleetNodeNow(hostId: string): Promise<void> {
 /** Cancels an active download or idle wait on one host. */
 export async function cancelFleetNode(hostId: string | null): Promise<void> {
   if (hostId !== null) {
-    deferredRemoteRestarts.delete(hostId)
+    if (useFleetUpdatesStore.getState().harnessWaits[hostId]) {
+      const store = useFleetUpdatesStore.getState()
+      if (store.harnessWaits[hostId]?.auto) recordSshAutoAttempt(hostId, selfBuild().selfVersion)
+      if (store.batchActive && store.batchMembers[hostId])
+        useFleetUpdatesStore.setState({ batchSkipped: { ...store.batchSkipped, [hostId]: true } })
+      setAutoSyncMember(hostId, false)
+      setHarnessWait(hostId)
+      return
+    }
     immediateRestartHosts.delete(hostId)
     setAutoSyncMember(hostId, false)
     if (
@@ -2608,7 +2686,7 @@ export async function cancelFleetNode(hostId: string | null): Promise<void> {
 export async function skipFleetNode(hostId: string | null): Promise<boolean> {
   const key = hostKey(hostId)
   if (hostId !== null) {
-    deferredRemoteRestarts.delete(hostId)
+    setHarnessWait(hostId, 'batch')
     const status = useFleetUpdatesStore.getState().remoteStatuses[hostId]
     if (status?.confirmation) {
       const settled = await confirmFleetNode(hostId, status.confirmation.requestId, 'cancel')
@@ -2639,16 +2717,23 @@ export async function skipFleetNode(hostId: string | null): Promise<boolean> {
 /** Cancels every non-restarting client node and active harness update in the current batch. */
 export async function cancelFleetBatch(): Promise<void> {
   const summary = computeFleetSummary(Date.now())
+  const fleet = useFleetUpdatesStore.getState()
   const cancellable = summary.primaryNodes.filter(
-    (n) =>
-      n.phase === 'downloading' ||
-      n.phase === 'waiting_idle' ||
-      n.phase === 'awaiting_confirmation',
+    (node) =>
+      node.inBatch &&
+      !(node.id && fleet.harnessWaits[node.id]) &&
+      (node.phase === 'downloading' ||
+        node.phase === 'waiting_idle' ||
+        node.phase === 'awaiting_confirmation'),
   )
-  deferredRemoteRestarts.clear()
+  useFleetUpdatesStore.setState({
+    batchActive: false,
+    batchMembers: {},
+    pendingConfirmHarnesses: {},
+  })
+  for (const hostId of Object.keys(fleet.harnessWaits)) setHarnessWait(hostId, 'batch')
   stopFleetHarnessBatch()
-  await Promise.allSettled(cancellable.map((n) => cancelFleetNode(n.id)))
-  useFleetUpdatesStore.setState({ batchActive: false, pendingConfirmHarnesses: {} })
+  await Promise.allSettled(cancellable.map((node) => cancelFleetNode(node.id)))
 }
 
 /** Retries one failed host without touching hosts that already succeeded. */
@@ -2792,25 +2877,6 @@ export function useFleetHarnessSummary(): FleetHarnessSummary {
   )
 }
 
-function remoteBlockingHarnessHostIds(
-  installing: readonly string[],
-  queued: readonly string[],
-): string[] {
-  const selfPrefix = `${fleetHarnessHostKey(null)}\0`
-  const ids: string[] = []
-  const seen = new Set<string>()
-  for (const list of [installing, queued]) {
-    for (const key of list) {
-      if (key.startsWith(selfPrefix)) continue
-      const parsed = parseFleetHarnessKey(key)
-      if (!parsed?.hostId || seen.has(parsed.hostId)) continue
-      seen.add(parsed.hostId)
-      ids.push(parsed.hostId)
-    }
-  }
-  return ids
-}
-
 /** Computes a complete fleet snapshot synchronously from current store states. */
 export function computeFleetSummary(now: number): FleetSummary {
   const hostsStatus = useHostsStore.getState().status
@@ -2890,6 +2956,7 @@ export function computeFleetSummary(now: number): FleetSummary {
           : null,
         isLocalWsl: Boolean(host.wsl),
         wslUpdating: wslUpdates[host.id]?.state === 'updating',
+        harnessWait: Boolean(fleet.harnessWaits[host.id]),
         legacySshWaiting: fleet.legacySshWaiting[host.id] ?? null,
         restartSession: fleet.restartSessions[host.id] ?? null,
         completedFromVersion: done?.fromVersion ?? null,
@@ -2908,22 +2975,16 @@ export function computeFleetSummary(now: number): FleetSummary {
     )
   }
 
-  const blockingHarnessHostSet = new Set(blockingHarnessHostIds)
-  const extraRemoteBlockingHosts: string[] = []
-  for (const host of remoteHosts) {
-    if (blockingHarnessHostSet.has(host.id)) {
-      extraRemoteBlockingHosts.push(hostDisplayName(host))
-      blockingHarnessHostSet.delete(host.id)
-    }
-  }
-  for (const hostId of blockingHarnessHostSet) {
-    extraRemoteBlockingHosts.push(fleet.hostInfos[hostId]?.name ?? hostId)
-  }
+  const extraRemoteBlockingHosts = harnessRestartHoldHosts(
+    blockingHarnessHostIds,
+    fleet,
+    remoteHosts,
+    fleet.hostInfos,
+  )
 
   return deriveFleetSummary(nodes, {
     checkingAll: fleet.checkingAll,
     batchActive: fleet.batchActive,
-    extraRemoteBlocking: blockingHarnessHostIds.length > 0,
     extraRemoteBlockingHosts,
   })
 }
@@ -2956,6 +3017,8 @@ export function useFleetSummary(): FleetSummary {
       batchMembers: s.batchMembers,
       batchSkipped: s.batchSkipped,
       legacySshWaiting: s.legacySshWaiting,
+      harnessWaits: s.harnessWaits,
+      pendingActions: s.pendingActions,
       hostInfos: s.hostInfos,
       remoteStatuses: s.remoteStatuses,
       checkedIdleTargets: s.checkedIdleTargets,

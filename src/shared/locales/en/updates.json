@@ -156,6 +156,8 @@
     "keepWaiting": "Keep waiting",
     "restartSimple": "Restart",
     "waitableBody": "Kettu can wait for these sessions to finish before restarting; terminal commands and background tasks stop when it restarts.",
+    "harnessBusy": "An agent harness is being installed. Restarting now can interrupt the installation.",
+    "harnessWaiting": "Waiting for the agent harness installation to finish before restarting.",
     "waitableBodyClean": "Kettu can wait for these sessions to finish before restarting.",
     "readyDescFrom": "Downloaded. Restarting updates from {{from}} to this version, and restores your sessions and drafts.",
     "readyDesc": "Downloaded. Restarting applies this version, and restores your sessions and drafts.",
