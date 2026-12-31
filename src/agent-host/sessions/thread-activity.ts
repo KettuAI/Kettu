@@ -327,7 +327,8 @@ export function isTurnOutputPatch(thread: ThreadState, patch: Patch): boolean {
     const entry = thread.byId[patch.id]
     if (!entry) return false
     if (entry.kind === 'plan') return true
-    if (agy && entry.kind === 'compaction') return entry.status === 'completed'
+    if (agy && entry.kind === 'compaction')
+      return (patch.changes as { status?: string }).status === 'completed'
     if (entry.kind === 'agent') {
       const changes = patch.changes as Partial<Extract<ThreadEntry, { kind: 'agent' }>>
       return (

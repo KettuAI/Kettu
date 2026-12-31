@@ -92,43 +92,39 @@ export function classifyAgyCompactText(text: string): 'bare' | 'with_args' | nul
   return null
 }
 
-/** The sessions whose `/compact` runs. agy is silent for up to a minute then, so its divider shows. */
-export class AgyRunningCompacts extends Set<string> {
-  /** The divider of each session's latest one. */
-  private readonly dividers = new Map<string, string>()
+type RunningCompact = { divider?: string }
 
+/** The sessions whose `/compact` runs. agy is silent for up to a minute then, so its divider shows. */
+export class AgyRunningCompacts extends Map<string, RunningCompact> {
   constructor(private readonly targets: ReadonlyMap<string, SessionTarget>) {
     super()
   }
 
   /** A steered one joins the thread only right after this, and its divider goes below it. */
-  override add(sessionId: string, steered = false): this {
-    if (!this.runs(sessionId)) this.dividers.delete(sessionId) // Else it shares that one's.
-    super.add(sessionId)
-    if (!steered) this.show(sessionId, 'in_progress')
-    else setTimeout(() => this.has(sessionId) && this.show(sessionId, 'in_progress'), 0)
-    return this
+  start(id: string, steered = false): void {
+    // One steered in while another runs shares its divider.
+    const run = (steered && this.get(id)) || {}
+    this.set(id, run)
+    if (!steered) this.show(id, run, 'in_progress')
+    else setTimeout(() => this.get(id) === run && this.show(id, run, 'in_progress'), 0)
   }
 
-  end(sessionId: string, status: 'completed' | 'failed' = 'completed'): void {
-    if (this.delete(sessionId)) this.show(sessionId, status)
+  end(id: string, status: 'completed' | 'failed' = 'completed'): void {
+    const run = this.get(id)
+    this.delete(id)
+    if (run) this.show(id, run, status)
   }
 
-  /** Shows the divider of the session's latest one so, unless the host has ended it. */
-  show(sessionId: string, status: 'in_progress' | 'completed' | 'failed'): void {
-    const target = this.targets.get(sessionId)
-    const id = this.dividers.get(sessionId)
-    if (!target || (id && (status === 'in_progress' || !this.runs(sessionId)))) return
-    const output = createAgyCompactionOutput(target.context(), status, id)
-    const added = output.patches.find((patch) => patch.op === 'entry.add')
-    if (added) this.dividers.set(sessionId, added.entry.id)
+  private show(id: string, run: RunningCompact, status: 'in_progress' | 'completed' | 'failed') {
+    const target = this.targets.get(id)
+    if (!target) return
+    const shown = target.context().thread.byId[run.divider ?? '']
+    const runs = shown?.kind === 'compaction' && shown.status === 'in_progress'
+    // The host may have ended it.
+    if (run.divider && (!runs || status === 'in_progress')) return
+    const output = createAgyCompactionOutput(target.context(), status, run.divider)
+    run.divider ??= output.patches.find((patch) => patch.op === 'entry.add')?.entry.id
     target.apply(output)
-  }
-
-  private runs(sessionId: string): boolean {
-    const id = this.dividers.get(sessionId) ?? ''
-    const entry = this.targets.get(sessionId)?.context().thread.byId[id]
-    return entry?.kind === 'compaction' && entry.status === 'in_progress'
   }
 }
 

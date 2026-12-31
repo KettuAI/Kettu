@@ -4761,7 +4761,7 @@ export class AcpConnection implements AgentConnection {
       state.hadReplyText = false
       const isCompact = sentCompact(prompt)
       state.isCompact = isCompact
-      if (isCompact && compactsAgy(this.version)) this.agyPendingCompact.add(sessionId)
+      if (isCompact && compactsAgy(this.version)) this.agyPendingCompact.start(sessionId)
       else this.agyPendingCompact.delete(sessionId)
       if (this.agyAcpUsageSupported && isAgyUsagePrompt(prompt)) {
         this.agyPromptUsageCapture.set(sessionId, [])
@@ -4793,7 +4793,6 @@ export class AcpConnection implements AgentConnection {
     let chunked: TokenTotals | null = null
     let called: TokenTotals | null = null
     let failed = false
-    let ranCompact = false
     let capturedUsageText: string | null = null
     let pendingSwitch = false
     let totalTokens: TokenTotals | null = null
@@ -4961,6 +4960,7 @@ export class AcpConnection implements AgentConnection {
               this.targets.get(sessionId),
               'end',
             )
+            this.agyPendingCompact.end(sessionId)
           } else {
             this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
           }
@@ -4978,9 +4978,10 @@ export class AcpConnection implements AgentConnection {
       throw error
     } finally {
       if (this.prompting.get(sessionId) === promptToken) {
-        if (failed && !this.cancelTraces.has(sessionId))
-          this.agyPendingCompact.end(sessionId, 'failed')
-        ranCompact = this.agyPendingCompact.delete(sessionId)
+        // The host ends the divider of one that was stopped.
+        const end = answer?.response.stopReason ?? (this.cancelTraces.has(sessionId) && 'cancelled')
+        if (end === 'cancelled') this.agyPendingCompact.delete(sessionId)
+        else this.agyPendingCompact.end(sessionId, 'failed')
         const usageChunks = this.agyPromptUsageCapture.get(sessionId)
         this.agyPromptUsageCapture.delete(sessionId)
         if (usageChunks && usageChunks.length > 0) capturedUsageText = usageChunks.join('')
@@ -5025,10 +5026,6 @@ export class AcpConnection implements AgentConnection {
     this.agyMetrics?.onPromptEnd(sessionId, result.stopReason)
     this.acpMetrics?.onPromptEnd(sessionId, result.stopReason, result.tokens)
     if (planning && result.stopReason === 'end_turn') await this.showPlan(sessionId)
-    if (ranCompact && result.stopReason !== 'cancelled') {
-      const status = result.stopReason === 'end_turn' ? 'completed' : 'failed'
-      this.agyPendingCompact.show(sessionId, status)
-    }
     if (this.agy && result.stopReason === 'end_turn' && capturedUsageText) {
       const observedAt = Date.now()
       const parsed = parseAntigravityAcpUsage(capturedUsageText, observedAt)
@@ -6034,7 +6031,7 @@ export class AcpConnection implements AgentConnection {
         this.agyStreamRetry?.onActivity(sessionId)
         const state = this.agySuggestions.get(sessionId)
         if (isCompact) {
-          if (compactsAgy(this.version)) this.agyPendingCompact.add(sessionId, true)
+          if (compactsAgy(this.version)) this.agyPendingCompact.start(sessionId, true)
           if (state) state.isCompact = true
         } else {
           this.agyPendingCompact.end(sessionId)

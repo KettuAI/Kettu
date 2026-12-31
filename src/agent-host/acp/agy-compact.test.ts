@@ -58,18 +58,18 @@ describe('AgyRunningCompacts', () => {
   it('shows one that was sent at once, and a steered one only after this step', () => {
     const { target, shown } = session()
     const compacts = new AgyRunningCompacts(new Map([['s', target]]))
-    compacts.add('s')
+    compacts.start('s')
     expect(shown()).toEqual(['in_progress'])
     compacts.end('s')
     compacts.end('s', 'failed')
     expect(shown()).toEqual(['completed'])
 
-    compacts.add('s', true)
+    compacts.start('s', true)
     expect(shown()).toEqual(['completed'])
     vi.runAllTimers()
     expect(shown()).toEqual(['completed', 'in_progress'])
     // One steered in while it runs has no divider of its own.
-    compacts.add('s', true)
+    compacts.start('s', true)
     vi.runAllTimers()
     expect(shown()).toEqual(['completed', 'in_progress'])
     compacts.end('s', 'failed')
@@ -81,7 +81,7 @@ describe('AgyRunningCompacts', () => {
     dividers.push({ id: 't', kind: 'thought', status: '', streaming: true })
     scope.thoughts.set('t', 0)
     const compacts = new AgyRunningCompacts(new Map([['s', target]]))
-    compacts.add('s')
+    compacts.start('s')
     compacts.end('s')
     expect(dividers.slice(1)).toMatchObject([{ kind: 'compaction', status: 'completed' }])
   })
@@ -89,10 +89,10 @@ describe('AgyRunningCompacts', () => {
   it('adds none in place of one that the host ended', () => {
     const { target, dividers, shown } = session()
     const compacts = new AgyRunningCompacts(new Map([['s', target]]))
-    compacts.add('s')
+    compacts.start('s')
     dividers[0]!.status = 'cancelled'
     // Another one is sent while the first is still to answer.
-    compacts.add('s')
+    compacts.start('s')
     expect(shown()).toEqual(['cancelled', 'in_progress'])
     dividers[1]!.status = 'cancelled'
     compacts.end('s')
@@ -104,23 +104,28 @@ describe('AgyRunningCompacts', () => {
     const targets = new Map<string, SessionTarget>()
     const compacts = new AgyRunningCompacts(targets)
     // The session has no target for a moment.
-    compacts.add('s', true)
+    compacts.start('s', true)
     vi.runAllTimers()
     targets.set('s', target)
     compacts.end('s')
     expect(shown()).toEqual(['completed'])
 
-    // It ends in the step it was steered in.
-    compacts.add('s', true)
+    // It ends in the step it was steered in, and the next one is steered in right then.
+    compacts.start('s', true)
     compacts.end('s')
+    let between: string[] = []
+    setTimeout(() => (between = shown()), 0)
+    compacts.start('s', true)
     vi.runAllTimers()
-    expect(shown()).toEqual(['completed', 'completed'])
+    // The timer of the first left the second alone, whose message had yet to join the thread.
+    expect(between).toEqual(['completed', 'completed'])
+    expect(shown()).toEqual(['completed', 'completed', 'in_progress'])
   })
 
   it('shows none once it is closed', () => {
     const { target, shown } = session()
     const compacts = new AgyRunningCompacts(new Map([['s', target]]))
-    compacts.add('s', true)
+    compacts.start('s', true)
     compacts.clear()
     vi.runAllTimers()
     compacts.end('s')

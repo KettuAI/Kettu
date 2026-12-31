@@ -287,6 +287,9 @@ describe("agy's /compact", () => {
     const refused = await runningCompact('refusal')
     expect(await refused.end()).toMatchObject([{ status: 'failed' }])
     expect(refused.thread.usage()).toEqual(refused.usage)
+    // One that Kettu does not know ends the turn as usual, and its compaction with it.
+    const unknown = await runningCompact('paused' as 'end_turn')
+    expect(await unknown.end()).toMatchObject([{ status: 'completed' }])
   })
 
   it('ends it when agy is done as soon as it takes the command', async () => {
@@ -420,6 +423,37 @@ describe("agy's /compact", () => {
     const late = await runningCompact()
     await late.connection.cancel(late.sessionId)
     expect(await late.end()).toMatchObject([{ status: 'completed' }])
+  })
+
+  it('has ended it before anything else of its turn, such as its plan, is read', async () => {
+    const ends: (() => void)[] = []
+    const { connection } = connect(
+      '1.5.18',
+      () => new Promise<void>((resolve) => ends.push(resolve)),
+    )
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/tmp/agy-probe')
+    const thread = threadTarget()
+    connection.register(sessionId, thread.target)
+    let read!: () => void
+    const plan = new Promise<void>((resolve) => (read = resolve))
+    const showPlan = vi.fn(() => plan)
+    Object.assign(connection, { showPlan })
+    const shown = () => dividers(thread.entries()).map((entry) => entry.status)
+    const first = connection.prompt(sessionId, text('/compact'))
+    await vi.waitFor(() => expect(ends).toHaveLength(1))
+    ends[0]!()
+    await vi.waitFor(() => expect(showPlan).toHaveBeenCalled())
+    expect(shown()).toEqual(['completed'])
+    // The next one starts meanwhile, and is not the first one's to end.
+    const second = connection.prompt(sessionId, text('/compact'))
+    await vi.waitFor(() => expect(ends).toHaveLength(2))
+    read()
+    await first
+    expect(shown()).toEqual(['completed', 'in_progress'])
+    ends[1]!()
+    await second
+    expect(shown()).toEqual(['completed', 'completed'])
   })
 
   it('ends no other one when agy is done only after the host gave up on it', async () => {

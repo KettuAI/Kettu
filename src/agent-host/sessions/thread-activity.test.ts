@@ -19,6 +19,12 @@ it("counts agy's compactions once they are done, and those of others as they sta
     expect(output(agy, 'entry.update', 'failed')).toBe(false)
     expect(output(agy, 'entry.update', 'cancelled')).toBe(false)
   }
+  // A later change of one that is done says nothing of the turn that runs then.
+  const entry = { kind: 'compaction', id: 'c:1', status: 'completed', summary: '' }
+  const session = { agentId: 'antigravity' }
+  const thread = { order: ['c:1'], byId: { 'c:1': entry }, session } as unknown as ThreadState
+  const changes = { summary: 'What was said' }
+  expect(isTurnOutputPatch(thread, { op: 'entry.update', id: 'c:1', changes })).toBe(false)
   expect(output('codex', 'entry.add', 'in_progress')).toBe(true)
   expect(output('codex', 'entry.update', 'completed')).toBe(false)
 })

@@ -29,6 +29,7 @@ import {
   harnessOf,
   type AgentId,
   type ConfigOption,
+  type Patch,
   type PatchBatch,
   type SessionUsage,
   type StopReason,
@@ -35905,13 +35906,18 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
     for (const status of ['in_progress', 'completed'] as const) {
       const harness = createMultiAccountHarness(1_800_000_000_000)
       harness.setPromptHandler(async (_agentId, _acpId, _blocks, target) => {
+        // As the connection shows it: running from the start, and failed when its prompt does.
+        const compaction = { kind: 'compaction' as const, summary: '' }
+        const show = (patch: Patch) => target?.apply({ patches: [patch], effects: [] })
         if (harness.promptCalls.length > 1) {
-          const changes = { status: 'completed' as const }
-          target?.apply({ patches: [{ op: 'entry.update', id: 'c:1', changes }], effects: [] })
+          show({ op: 'entry.add', entry: { ...compaction, id: 'c:2', status: 'in_progress' } })
+          show({ op: 'entry.update', id: 'c:2', changes: { status: 'completed' } })
           return { stopReason: 'end_turn', tokens: null, models: [] }
         }
-        const entry = { kind: 'compaction' as const, id: 'c:1', status, summary: '' }
-        target?.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
+        show({ op: 'entry.add', entry: { ...compaction, id: 'c:1', status } })
+        if (status === 'in_progress') {
+          show({ op: 'entry.update', id: 'c:1', changes: { status: 'failed' } })
+        }
         throw new AgentRequestError(
           'agent_error',
           'Error 429, Message: Too many concurrent requests for this API key. Please retry later.',
@@ -35925,6 +35931,10 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
         const reason = status === 'in_progress' ? 'end_turn' : 'failed'
         await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe(reason))
         expect(harness.promptCalls).toHaveLength(status === 'in_progress' ? 2 : 1)
+        const dividers = (await sessions.open(id)).entries.flatMap((entry) =>
+          entry.kind === 'compaction' ? [entry.status] : [],
+        )
+        expect(dividers).toEqual(status === 'in_progress' ? ['failed', 'completed'] : [status])
       } finally {
         sessions.shutdown()
       }
