@@ -2332,6 +2332,141 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    it('treats stopped workflows as folded by default in both visibleOrder and sidebarTabStop', async () => {
+      const { sidebarTabStop, visibleOrder } = await import('./sessions')
+      const project: Project = {
+        path: '/proj',
+        name: 'Proj',
+        missing: false,
+        lastOpenedAt: 100,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const byId: Record<string, SessionSummary> = {
+        origin: {
+          id: 'origin',
+          agentId: 'claude-code',
+          projectPath: '/proj',
+          scratch: false,
+          title: 'Origin chat',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 100,
+          updatedAt: 100,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+        },
+        'step-1': {
+          id: 'step-1',
+          agentId: 'claude-code',
+          projectPath: '/proj',
+          scratch: false,
+          title: '01 Build',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 200,
+          updatedAt: 200,
+          parentId: null,
+          origin: 'task',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+          task: {
+            taskId: 'stopped-task',
+            taskTitle: 'Stopped WF',
+            stepId: 'build',
+            stepName: 'Build',
+            roundId: 'r-1',
+          },
+        },
+      }
+      const tasks: Record<string, TaskSummary> = {
+        'stopped-task': {
+          id: 'stopped-task',
+          workflowId: 'wf',
+          workflowName: 'WF',
+          projectPath: '/proj',
+          title: 'Stopped WF',
+          status: 'cancelled',
+          end: null,
+          running: false,
+          needsYou: false,
+          needKinds: [],
+          error: false,
+          at: null,
+          branch: null,
+          worktreePath: null,
+          agents: ['claude-code'],
+          pinnedAt: null,
+          archivedAt: null,
+          steps: [
+            {
+              id: 'build',
+              name: 'Build',
+              state: 'not_reached',
+              rounds: 1,
+              agentId: 'claude-code',
+              sessionId: 'step-1',
+              startedAt: 200,
+              endedAt: 250,
+            },
+          ],
+          unread: false,
+          createdAt: 200,
+          updatedAt: 250,
+          from: { sessionId: 'origin' },
+        },
+      }
+
+      const collapsedView = {
+        main: { kind: 'session' as const, sessionId: 'step-1' },
+        collapsedProjects: {},
+        expandedParents: {},
+        hosts: null,
+      }
+      expect(visibleOrder(collapsedView, byId, [project], tasks)).toEqual([
+        'origin',
+        'stopped-task',
+      ])
+      expect(sidebarTabStop(collapsedView, byId, [project], tasks)).toEqual({
+        kind: 'group',
+        key: '/proj',
+      })
+
+      const expandedView = {
+        ...collapsedView,
+        expandedParents: { 'stopped-task': true },
+      }
+      expect(visibleOrder(expandedView, byId, [project], tasks)).toEqual([
+        'origin',
+        'stopped-task',
+        'step-1',
+      ])
+      expect(sidebarTabStop(expandedView, byId, [project], tasks)).toEqual({
+        kind: 'session',
+        id: 'step-1',
+      })
+    })
+
     it('keeps scratch and foreign sessions out of a single-folder project group (#8473)', async () => {
       const sessionsMod = await import('./sessions')
       const project = (path: string, folders?: string[]): Project => ({
@@ -7001,6 +7136,97 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       stream(5)
       resized()
       expect(toEnd).toBe(1)
+      hold.dispose()
+    })
+
+    it('skips forced viewport geometry reads in itemAtTop and attachScaleHold when following the end (#14028)', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      vi.useFakeTimers()
+      vi.stubGlobal('HTMLElement', class {})
+      vi.stubGlobal('window', { devicePixelRatio: 2 })
+      vi.stubGlobal('document', { documentElement: { dataset: {} } })
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe(): void {}
+          disconnect(): void {}
+        },
+      )
+
+      let layoutReads = 0
+      const makeViewport = (scrollable: string | null) => {
+        const el = Object.assign(new HTMLElement(), {
+          getAttribute: (name: string) => (name === 'data-scrollable' ? scrollable : null),
+          getBoundingClientRect: () => {
+            layoutReads += 1
+            return { top: 0, bottom: 600, left: 0, width: 800, height: 600 }
+          },
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        })
+        Object.defineProperties(el, {
+          clientHeight: {
+            get: () => {
+              layoutReads += 1
+              return 600
+            },
+          },
+          scrollHeight: {
+            get: () => {
+              layoutReads += 1
+              return 5000
+            },
+          },
+          scrollTop: {
+            get: () => {
+              layoutReads += 1
+              return 100
+            },
+          },
+        })
+        return el as unknown as HTMLElement
+      }
+
+      const item = Object.assign(new HTMLElement(), {
+        dataset: { messageId: 'm1' },
+        getBoundingClientRect: () => ({ top: 12, bottom: 120, left: 0, width: 700, height: 108 }),
+      })
+      const content = Object.assign(new HTMLElement(), {
+        children: [item],
+        lastElementChild: null,
+      }) as unknown as HTMLElement
+
+      // At bottom (no 'end' in data-scrollable, not detached): zero layout reads.
+      const atBottom = makeViewport('start')
+      expect(rp.itemAtTop(atBottom, content, { edgeThreshold: 40, detached: false })).toBeNull()
+      expect(layoutReads).toBe(0)
+
+      // Detached mid-thread without 'end' yet still captures the top item.
+      expect(rp.itemAtTop(atBottom, content, { edgeThreshold: 40, detached: true })).toEqual({
+        item: 'm1',
+        offset: 12,
+      })
+      expect(layoutReads).toBeGreaterThan(0)
+
+      // Scrollable toward end also captures the top item.
+      layoutReads = 0
+      const scrolledUp = makeViewport('start end')
+      expect(rp.itemAtTop(scrolledUp, content, { edgeThreshold: 40, detached: false })).toEqual({
+        item: 'm1',
+        offset: 12,
+      })
+      expect(layoutReads).toBeGreaterThan(0)
+
+      // attachScaleHold skips viewport geometry reads when following the end.
+      layoutReads = 0
+      const hold = rp.attachScaleHold({
+        viewport: atBottom,
+        content,
+        following: () => true,
+        toEnd: () => {},
+      })
+      vi.advanceTimersByTime(200)
+      expect(layoutReads).toBe(0)
       hold.dispose()
     })
 
@@ -18325,6 +18551,174 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const draft = h.drafts.newSessionDraftId({ projectPath: '/code/chips' })
       expect(h.read(draft)).toBe('请让 <new> 检查 new')
     })
+
+    it('derives New session @ model permission ceiling from prepared config, startMode, remembered mode, and picks', async () => {
+      const { ANTIGRAVITY_FULL_ACCESS } = await import('@shared/agents')
+      const { resolveParentPermissionContext, resolveTargetAgentModes } =
+        await import('@renderer/features/session/composer/model-mentions')
+      const { resolveStartConfig } =
+        await import('@renderer/features/session/new-session/use-start-config')
+      type AgentOptions = import('@shared/agent-host').AgentOptions
+
+      const modeOpt: ConfigOption = {
+        id: 'mode',
+        name: 'Permission mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+          { value: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+        ],
+      }
+      const cachedEntry: AgentOptions = {
+        agentId: 'antigravity',
+        config: [modeOpt],
+        levels: {},
+        remembered: {},
+        observedAt: 1,
+      }
+
+      // 1. Prepared session settled to full access while picks is empty and cached config still says default.
+      const preparedFullConfig = resolveStartConfig(cachedEntry, undefined, {
+        config: [{ ...modeOpt, value: ANTIGRAVITY_FULL_ACCESS }],
+      })
+      const ctxPrepared = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: preparedFullConfig,
+      })
+      const modesPrepared = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPrepared.parentAgentId,
+        parentConfig: ctxPrepared.parentConfig,
+      })
+      expect(modesPrepared.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesPrepared.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
+
+      // 2. Before prepared answers, startMode in Settings > Agents still governs the ceiling.
+      const startModeEntry: AgentOptions = { ...cachedEntry, startMode: ANTIGRAVITY_FULL_ACCESS }
+      const ctxStartMode = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(startModeEntry, undefined, undefined),
+      })
+      const modesStartMode = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxStartMode.parentAgentId,
+        parentConfig: ctxStartMode.parentConfig,
+      })
+      expect(modesStartMode.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesStartMode.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
+
+      // 3. Before prepared answers, remembered permission mode from prior sessions governs the ceiling.
+      const rememberedEntry: AgentOptions = { ...cachedEntry, remembered: { mode: 'auto' } }
+      const ctxRemembered = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(rememberedEntry, undefined, undefined),
+      })
+      const modesRemembered = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxRemembered.parentAgentId,
+        parentConfig: ctxRemembered.parentConfig,
+      })
+      expect(modesRemembered.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+      ])
+      expect(modesRemembered.inheritedMode?.id).toBe('auto')
+
+      // 4. Unsettled pick on top of prepared config narrows ceiling immediately.
+      const ctxPicked = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(
+          cachedEntry,
+          { mode: 'accept-edits' },
+          { config: [{ ...modeOpt, value: ANTIGRAVITY_FULL_ACCESS }] },
+        ),
+      })
+      const modesPicked = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPicked.parentAgentId,
+        parentConfig: ctxPicked.parentConfig,
+      })
+      expect(modesPicked.allowedModes.map((m) => m.id)).toEqual(['default', 'accept-edits'])
+      expect(modesPicked.inheritedMode?.id).toBe('accept-edits')
+
+      // 5. Existing session with an unsatisfied staged agent/mode switch follows the staged config.
+      const ctxPendingSwitch = resolveParentPermissionContext({
+        sessionId: 'sess-1',
+        agentId: 'claude-code',
+        sessionAgentId: 'claude-code',
+        sessionConfig: [
+          {
+            id: 'mode',
+            name: 'Permission mode',
+            category: 'mode',
+            type: 'select',
+            value: 'default',
+            choices: [
+              { value: 'default', name: 'Default' },
+              { value: 'bypassPermissions', name: 'Full access' },
+            ],
+          },
+        ],
+        pendingSwitch: {
+          agentId: 'antigravity',
+          values: { mode: ANTIGRAVITY_FULL_ACCESS },
+          summarize: false,
+        },
+        pendingEntry: cachedEntry,
+        newSessionConfig: null,
+      })
+      expect(ctxPendingSwitch.parentAgentId).toBe('antigravity')
+      const modesPendingSwitch = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPendingSwitch.parentAgentId,
+        parentConfig: ctxPendingSwitch.parentConfig,
+      })
+      expect(modesPendingSwitch.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesPendingSwitch.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
+    })
   })
 
   describe('a returned draft edited while its message is retried (#10791)', () => {
@@ -28266,6 +28660,168 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(page2Model.readyCount).toBe(4)
     })
 
+    it('tracks independent cursors for Themes, Bot avatars, and Cards under Appearance (#12929) and holds lower-ranked local skills on Most installed (#12928)', async () => {
+      const marketMod = await import('@renderer/stores/marketplace')
+      const kindMod = await import('@renderer/features/marketplace/kind-model')
+      type CommunityItem = import('@shared/market-community').CommunityItem
+      type CatalogSkill = import('@shared/marketplace').CatalogSkill
+
+      const makeItem = (id: string, kind: CommunityItem['kind'], installs: number): CommunityItem =>
+        ({
+          id,
+          slug: id,
+          name: id,
+          kind,
+          description: `${id} desc`,
+          handle: 'alice',
+          official: false,
+          version: '1.0.0',
+          installs,
+          updatedAt: '2026-12-20T00:00:00.000Z',
+          visibility: 'public',
+        }) as CommunityItem
+
+      const emptySrc = () => ({
+        catalog: null,
+        catalogPending: false,
+        skills: null as { catalog: CatalogSkill[]; own: []; error: null } | null,
+        skillsPending: false,
+        workflows: [],
+        workflowsPending: false,
+        nativePlugins: [],
+        search: null,
+        communityPages: {} as Record<string, import('@renderer/stores/marketplace').CommunityPages>,
+      })
+
+      const appearanceSrc = emptySrc()
+      appearanceSrc.communityPages = {
+        [marketMod.communityScopeKey({ kind: 'theme' })]: {
+          items: [makeItem('t1', 'theme', 30)],
+          yours: [],
+          authors: [],
+          next: null,
+          total: 1,
+          loading: false,
+          error: null,
+          moreError: null,
+          at: 1,
+          signedIn: false,
+        },
+        [marketMod.communityScopeKey({ kind: 'avatar-pack' })]: {
+          items: [makeItem('p1', 'avatar-pack', 20)],
+          yours: [],
+          authors: [],
+          next: 'pack-cursor-2',
+          total: 25,
+          loading: false,
+          error: null,
+          moreError: null,
+          at: 1,
+          signedIn: false,
+        },
+        [marketMod.communityScopeKey({ kind: 'card' })]: {
+          items: [makeItem('c1', 'card', 15)],
+          yours: [],
+          authors: [],
+          next: 'card-cursor-2',
+          total: 10,
+          loading: false,
+          error: null,
+          moreError: null,
+          at: 1,
+          signedIn: false,
+        },
+      }
+
+      const allAppearance = kindMod.buildKindModel(
+        'themes',
+        appearanceSrc,
+        { filter: null, maker: null, sort: 'popular' },
+        null,
+        'en',
+      )
+      expect(allAppearance.filters).toEqual(['theme', 'avatarPack', 'card'])
+      expect(allAppearance.entries.map((e) => e.title)).toEqual(['t1', 'p1', 'c1'])
+      expect(allAppearance.hasMorePages).toBe(true)
+      expect(allAppearance.nextCursor).toBe('pack-cursor-2')
+      expect(allAppearance.readyCount).toBe(2)
+      expect(allAppearance.totalCount).toBe(36)
+
+      const onlyPacks = kindMod.buildKindModel(
+        'themes',
+        appearanceSrc,
+        { filter: 'avatarPack', maker: null, sort: 'popular' },
+        null,
+        'en',
+      )
+      expect(onlyPacks.entries.map((e) => e.title)).toEqual(['p1'])
+      expect(onlyPacks.hasMorePages).toBe(true)
+      expect(onlyPacks.nextCursor).toBe('pack-cursor-2')
+      expect(onlyPacks.needsFullBuffer).toBe(false)
+
+      const skillsSrc = emptySrc()
+      skillsSrc.skills = {
+        catalog: [
+          {
+            id: 'org/repo:top-local',
+            name: 'top-local',
+            description: 'd',
+            publisher: 'org',
+            official: true,
+            trust: 'official',
+            repository: 'org/repo',
+            path: 'top-local',
+          } as CatalogSkill,
+          {
+            id: 'org/repo:low-local',
+            name: 'low-local',
+            description: 'd',
+            publisher: 'org',
+            official: true,
+            trust: 'official',
+            repository: 'org/repo',
+            path: 'low-local',
+          } as CatalogSkill,
+        ],
+        own: [],
+        error: null,
+      }
+      skillsSrc.communityPages = {
+        [marketMod.communityScopeKey({ kind: 'skill' })]: {
+          items: [makeItem('comm-high', 'skill', 20), makeItem('comm-mid', 'skill', 8)],
+          yours: [],
+          authors: [],
+          next: 'skill-cursor-2',
+          total: 40,
+          loading: false,
+          error: null,
+          moreError: null,
+          at: 1,
+          signedIn: false,
+        },
+      }
+      const popularModel = kindMod.buildKindModel(
+        'skills',
+        skillsSrc,
+        { filter: null, maker: null, sort: 'popular' },
+        {
+          skill: {
+            'org/repo:top-local': { installs: 50, connects: 0 },
+            'org/repo:low-local': { installs: 2, connects: 0 },
+          },
+        },
+        'en',
+      )
+      expect(popularModel.entries.map((e) => e.title)).toEqual([
+        'Top local',
+        'comm-high',
+        'comm-mid',
+        'Low local',
+      ])
+      expect(popularModel.readyCount).toBe(3)
+      expect(popularModel.hasMorePages).toBe(true)
+    })
+
     it('keeps clicked online MCP search cards resolvable while the next query is pending and after it returns empty (#7158)', async () => {
       const marketMod = await import('@renderer/stores/marketplace')
       const discoverMod = await import('@renderer/features/marketplace/discover-model')
@@ -32244,6 +32800,41 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(state.sideDocs).toEqual({ mixed: [file], ok: [file] })
       expect(state.sideDoc).toEqual({})
       expect(state.sideFile).toEqual({ ok: 'file:a.ts' })
+    })
+
+    it('restores valid side chat tabs, drops blank-tab order keys, and tolerates legacy side-window storage (#13863)', async () => {
+      const sideTab = { kind: 'side', id: 'side-1', preview: false }
+      localStorage.setItem(
+        'view:v1',
+        JSON.stringify({
+          sidePanes: { s1: 'side' },
+          sideDocs: {
+            s1: [
+              sideTab,
+              { kind: 'side', id: '', preview: false },
+              { kind: 'side', preview: false },
+            ],
+          },
+          sideDoc: { s1: 'side:side-1' },
+          sideOrder: { s1: ['surfaces:', 'side:side-1', 'files:'] },
+        }),
+      )
+      const { useViewStore } = await import('./view')
+      const { readSideDefaultHome } = await import('./sides')
+
+      const state = useViewStore.getState()
+      expect(state.sidePane).toEqual({ s1: 'side' })
+      expect(state.sideDocs).toEqual({ s1: [sideTab] })
+      expect(state.sideDoc).toEqual({ s1: 'side:side-1' })
+      expect(state.sideOrder).toEqual({ s1: ['side:side-1', 'files:'] })
+
+      // Legacy position payload, corrupt JSON, and unknown values must fall back safely.
+      expect(
+        readSideDefaultHome(JSON.stringify({ right: 14, bottom: 14, width: 420, height: null })),
+      ).toBe('float')
+      expect(readSideDefaultHome(JSON.stringify({ home: 'panel' }))).toBe('panel')
+      expect(readSideDefaultHome(JSON.stringify({ home: 'unknown' }))).toBe('float')
+      expect(readSideDefaultHome('{not-json')).toBe('float')
     })
 
     it('docks every open floating board without taking the front from another tab (#8787)', async () => {

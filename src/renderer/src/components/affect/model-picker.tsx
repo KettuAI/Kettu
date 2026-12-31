@@ -42,7 +42,7 @@ import { useLiveHighlight } from "@renderer/lib/use-live-highlight";
 import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
 import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
-import { listedInMore, RowFix } from "./model-picker-more";
+import { listedInMore, RowFix, useModelPickerSettingsGlide } from "./model-picker-more";
 import { activeElementInRoot, eventOriginTarget, eventTargetsContainer } from "../../lib/affect-popover";
 import { isRated, StrengthBars, StrengthColumns, strengthsText, useFlyWidths } from "./model-picker-strengths";
 
@@ -1363,6 +1363,15 @@ export function ModelPicker({
       (selects?.length ?? 0) > 0 ||
       (toggles?.length ?? 0) > 0 ||
       (actions?.length ?? 0) > 0,
+  );
+
+  const hasSettings = Boolean(
+    toggles || selects || effortSlot || efforts || effortUnavailable || extraSettings,
+  );
+  useModelPickerSettingsGlide(
+    settingsRef,
+    isOpen && hasSettings && !cardBody,
+    `${cardKey ?? ""}:${hasCustomSettings ? "1" : "0"}`,
   );
 
   // Re-measure fill capacity if rail, viewport clamp, or bottom settings height changes after settling.

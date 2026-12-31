@@ -19,7 +19,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createExec, type Exec } from './exec'
 import { commitFiles, discardFiles, resolveChangeTargets } from './operations'
 import { parsePorcelainFiles } from './parse'
+import { readRepositorySummary } from './repositories'
 import { createGitService } from './service'
+import { createRepoCache, readStatus } from './status'
 
 const ENV = {
   ...process.env,
@@ -1220,6 +1222,28 @@ describe('staged deletion with coexisting same-name untracked file (#7530)', () 
     while (cleanups.length > 0) {
       await cleanups.pop()!()
     }
+  })
+
+  it.each(['a', 'b', 'c d/e f'])('counts distinct paths after recreating %s', async (created) => {
+    const deleted = created === 'b' ? 'a' : created
+    const count = created === deleted ? 1 : 2
+    const { repo, exec, cleanup } = await createRepoFixture({ [deleted]: 'original\n' })
+    cleanups.push(cleanup)
+    await mkdir(path.join(repo, 'nested'))
+    gitSync(repo, 'rm', '--', deleted)
+    await mkdir(path.dirname(path.join(repo, created)), { recursive: true })
+    await writeFile(path.join(repo, created), 'replacement\n')
+    const ctx = { projectPath: repo, exec, cache: createRepoCache(), now: Date.now }
+    const { status, changedCount } = await readStatus(ctx)
+    const counts = { staged: 1, unstaged: 0, untracked: 1, conflicted: 0, untrackedExact: true }
+    expect(status.changes).toMatchObject({ ...counts, changed: count })
+    expect(changedCount).toBe(count)
+    expect((await readRepositorySummary(exec, repo)).changed).toBe(count)
+    expect((await readRepositorySummary(exec, path.join(repo, 'nested'))).changed).toBe(count)
+    await writeFile(path.join(repo, created + '.sibling'), 'sibling\n')
+    expect((await readStatus(ctx)).changedCount).toBe(count + 1)
+    expect((await readRepositorySummary(exec, repo)).changed).toBe(count + 1)
+    expect((await readRepositorySummary(exec, path.join(repo, 'nested'))).changed).toBe(count + 1)
   })
 
   it('refuses ambiguous path-only actions and preserves the working-tree file when discarding only the staged deletion', async () => {

@@ -10,9 +10,11 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { loadHosts, useHostsStore, useOtherHosts } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { openSettingsItem, useViewStore } from '@renderer/stores/view'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { GroupNote } from './rows'
-import { HostPage } from './host-page'
 import { hostLine, mainRelayOrigin, platformName, webHostLine } from './host-text'
+
+const HostPage = lazyPart(() => import('./host-page').then((m) => ({ default: m.HostPage })))
 import {
   AccountComputerRow,
   AccountHostRow,

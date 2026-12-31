@@ -3,7 +3,15 @@
 // from unmounting the composer, and keying drafts by (taskId, stepId) isolates unsent state per
 // step across switches, remounts, and in-flight submissions.
 
-import type { RoundView, TaskDeliverable, TaskNeed, TaskSummary, TaskView } from './workflow'
+import {
+  normalizeHeldByUser,
+  type RoundView,
+  type TaskDeliverable,
+  type TaskNeed,
+  type TaskStepSummary,
+  type TaskSummary,
+  type TaskView,
+} from './workflow'
 
 export const TASK_MAIN_PANEL_ID = 'task-main'
 export const TASK_INSPECTOR_PANEL_ID = 'task-inspector'
@@ -50,6 +58,107 @@ export function resolveTaskWorkbenchLayout(input: TaskWorkbenchLayoutInput): Tas
   }
 }
 
+/** Whether a step summary reflects at least one started round (used to distinguish stopped vs unreached). */
+export function wasWorkflowStepStarted(
+  step: Pick<TaskStepSummary, 'rounds' | 'startedAt' | 'sessionId'>,
+): boolean {
+  return step.rounds > 0 || step.startedAt !== null || step.sessionId !== null
+}
+
+export interface DefaultTaskStepInput {
+  readonly status: TaskSummary['status']
+  readonly steps: readonly Pick<
+    TaskStepSummary,
+    'id' | 'state' | 'heldByUser' | 'rounds' | 'startedAt' | 'sessionId'
+  >[]
+  readonly needs?: readonly Pick<TaskNeed, 'stepId'>[]
+  readonly rounds?: readonly Pick<RoundView, 'stepId' | 'state' | 'heldByUser'>[]
+  readonly workflow?: { readonly steps: readonly { readonly id: string }[] }
+}
+
+function isStepHeldByUser(
+  step: Pick<TaskStepSummary, 'id' | 'heldByUser'>,
+  rounds: readonly Pick<RoundView, 'stepId' | 'state' | 'heldByUser'>[] | undefined,
+): boolean {
+  if (normalizeHeldByUser(step.heldByUser) !== null) return true
+  if (!rounds) return false
+  const round = rounds.findLast((item) => item.stepId === step.id)
+  if (!round) return false
+  return (
+    (round.state === 'working' || round.state === 'picking' || round.state === 'starting') &&
+    normalizeHeldByUser(round.heldByUser) !== null
+  )
+}
+
+function isCancelledStoppedStep(
+  step: Pick<TaskStepSummary, 'id' | 'state' | 'rounds' | 'startedAt' | 'sessionId'>,
+  rounds: readonly Pick<RoundView, 'stepId' | 'state'>[] | undefined,
+): boolean {
+  if (step.state === 'running' || step.state === 'needs_you' || step.state === 'waiting') {
+    return true
+  }
+  if (step.state === 'not_reached' && wasWorkflowStepStarted(step)) {
+    return true
+  }
+  if (!rounds) return false
+  return rounds.findLast((item) => item.stepId === step.id)?.state === 'stopped'
+}
+
+/**
+ * Picks the default selected/inspected step for a workflow task (shared by TaskPage and Overview):
+ * - Cancelled workflows: the stopped step (last stopped step, else last started step), rather than
+ *   jumping back to the last completed step.
+ * - Running workflows: first actionable need (`needs[0]`, then `needs_you` / `error`), then a step
+ *   held by the user (`heldByUser`), then a `running` step, then the last `done` step.
+ * - Finished (`done` / `dropped`) workflows: the last `done` step, else last started step.
+ * - Fallback: first step in the task or workflow definition, or `null` when empty.
+ */
+export function resolveDefaultTaskStepId(task: DefaultTaskStepInput): string | null {
+  const { steps } = task
+  if (steps.length === 0) {
+    return task.workflow?.steps[0]?.id ?? null
+  }
+
+  if (task.status === 'cancelled') {
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (isCancelledStoppedStep(steps[i]!, task.rounds)) {
+        return steps[i]!.id
+      }
+    }
+    for (let i = steps.length - 1; i >= 0; i--) {
+      const step = steps[i]!
+      if (wasWorkflowStepStarted(step) || step.state === 'done' || step.state === 'error') {
+        return step.id
+      }
+    }
+    return steps[0]!.id
+  }
+
+  if (task.status === 'running') {
+    if (task.needs && task.needs.length > 0) {
+      const known = new Set(steps.map((step) => step.id))
+      const firstNeed = task.needs.find((need) => Boolean(need.stepId) && known.has(need.stepId))
+      if (firstNeed) return firstNeed.stepId
+    }
+    const needsYou = steps.find((step) => step.state === 'needs_you')
+    if (needsYou) return needsYou.id
+    const errored = steps.find((step) => step.state === 'error')
+    if (errored) return errored.id
+    const held = steps.find((step) => isStepHeldByUser(step, task.rounds))
+    if (held) return held.id
+    const running = steps.find((step) => step.state === 'running')
+    if (running) return running.id
+  }
+
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (steps[i]!.state === 'done') return steps[i]!.id
+  }
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (wasWorkflowStepStarted(steps[i]!)) return steps[i]!.id
+  }
+  return steps[0]!.id
+}
+
 /** Resolves the canonical workflow step ID targeted by the bottom step composer. */
 export function resolveTaskComposerStepId(
   view: Pick<TaskView, 'workflow'> | undefined,
@@ -60,21 +169,24 @@ export function resolveTaskComposerStepId(
   return steps.find((step) => step.id === selectedStepId)?.id ?? steps[0]!.id
 }
 
-export type TaskStepSendMode = 'queue' | 'retrigger'
+export type TaskStepSendMode = 'queue' | 'retrigger' | 'blocked'
 
 export interface ResolveTaskStepSendModeInput {
   readonly taskStatus: TaskSummary['status']
   readonly viewStatus?: TaskView['status']
-  readonly round: Pick<RoundView, 'hostId' | 'sessionId' | 'state'> | undefined
+  readonly round: Pick<RoundView, 'hostId' | 'sessionId' | 'state' | 'heldByUser'> | undefined
 }
 
 /**
  * Determines whether submitting the selected step's composer queues a text-only message into a
- * live local step session (`'queue'`) or retriggers the step with text and/or attachments
- * (`'retrigger'`).
+ * live or user-held local step session (`'queue'`), retriggers the step with text and/or
+ * attachments (`'retrigger'`), or is blocked (`'blocked'`) because the workflow has been stopped.
  */
 export function resolveTaskStepSendMode(input: ResolveTaskStepSendModeInput): TaskStepSendMode {
   const { taskStatus, viewStatus, round } = input
+  if (taskStatus === 'cancelled' || viewStatus === 'cancelled') {
+    return 'blocked'
+  }
   if (
     taskStatus === 'running' &&
     (viewStatus === undefined || viewStatus === 'running') &&
@@ -82,7 +194,10 @@ export function resolveTaskStepSendMode(input: ResolveTaskStepSendModeInput): Ta
     !round.hostId &&
     typeof round.sessionId === 'string' &&
     round.sessionId.trim().length > 0 &&
-    (round.state === 'working' || round.state === 'picking' || round.state === 'starting')
+    (round.state === 'working' ||
+      round.state === 'picking' ||
+      round.state === 'starting' ||
+      normalizeHeldByUser(round.heldByUser) !== null)
   ) {
     return 'queue'
   }
@@ -91,6 +206,7 @@ export function resolveTaskStepSendMode(input: ResolveTaskStepSendModeInput): Ta
 
 /**
  * Checks whether a step draft has valid submittable content for the current send mode.
+ * In `'blocked'` mode (stopped workflows), composer submission is always disallowed.
  * In `'queue'` (text-only) mode, attachments alone never enable submission so `sessions.queue`
  * can never receive an empty text payload.
  */
@@ -98,6 +214,7 @@ export function canSubmitTaskStepDraft<TAttachment extends TaskStepDraftAttachme
   mode: TaskStepSendMode,
   draft: Pick<TaskStepDraft<TAttachment>, 'text' | 'attachments'>,
 ): boolean {
+  if (mode === 'blocked') return false
   const hasText = draft.text.trim().length > 0
   if (mode === 'queue') return hasText
   return hasText || draft.attachments.length > 0

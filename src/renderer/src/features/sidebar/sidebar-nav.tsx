@@ -15,6 +15,7 @@ import { isHiddenSidebarPageActive, partitionSidebarPages } from '@shared/sideba
 import { newSession, resolveCurrentNewSessionDraft } from '@renderer/app/actions'
 import { Icon, type AppShellProps, type ShellNavItem } from '@renderer/components/affect/app-shell'
 import { useLocalMarketplaceSummary } from '@renderer/features/marketplace/hooks'
+import { openLocalMarketplaceInbox } from '@renderer/features/marketplace/needs-inbox-store'
 import { useOverviewNavBadge } from '@renderer/features/overview/overview-model'
 import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import {
@@ -22,7 +23,7 @@ import {
   strongestSignal,
   signalText,
 } from '@renderer/features/routines/model'
-import { useShownRoutines } from '@renderer/features/routines/window-routines'
+import { useOnlineShownRoutines } from '@renderer/features/routines/window-routines'
 import { useSidebarPages, type SidebarPageEntry } from '@renderer/features/slots/sidebar-slot'
 import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
 import { ThemedControl } from '@renderer/features/theme-components/themed-control'
@@ -95,11 +96,17 @@ export function useSidebarNavModel(): SidebarNavModel {
     return pages.find((page) => page.shows(s.main))?.key ?? null
   })
   const openMarketplaceSmart = () => {
-    if (current !== 'marketplace') {
-      if (marketplaceSummary.attentionCount > 0 || marketplaceSummary.updateCount > 0) {
-        openMarketplace({ tab: 'installed' })
-        return
-      }
+    const { main, settings, marketplaceVisited } = useViewStore.getState()
+    if (
+      !marketplaceVisited &&
+      main.kind !== 'marketplace' &&
+      (marketplaceSummary.attentionCount > 0 || marketplaceSummary.updateCount > 0)
+    ) {
+      openLocalMarketplaceInbox()
+      return
+    }
+    if (main.kind === 'marketplace' && !settings.open) {
+      return
     }
     openMarketplace()
   }
@@ -234,7 +241,9 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     artifacts: {},
     routines: { end: routines.end, ariaLabel: routines.name, detail: routines.name },
     marketplace: {
-      end: marketplaceSignal ? <MarketplaceSignalMark signal={marketplaceSignal} /> : undefined,
+      end: marketplaceSignal ? (
+        <MarketplaceSignalMark signal={marketplaceSignal} onClick={openLocalMarketplaceInbox} />
+      ) : undefined,
     },
     usage: { end: usageEnd },
     remoteDesktop: {
@@ -384,7 +393,7 @@ function useRoutinesRow(): {
   runningCount: number
 } {
   const { t: tr } = useTranslation('routines')
-  const routines = useShownRoutines()
+  const routines = useOnlineShownRoutines()
   const signal = strongestSignal(routines)
   const runningCount = runningRoutinesCount(routines)
   if (!signal) return { end: undefined, name: undefined, signal: null, runningCount }

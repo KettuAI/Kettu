@@ -299,6 +299,8 @@ function inLimits(range: CellRange): boolean {
   return range.r2 < SHEET_LIMITS.rows && range.c2 < SHEET_LIMITS.columns
 }
 
+const rangeCells = (r: CellRange): number => (r.r2 - r.r1 + 1) * (r.c2 - r.c1 + 1)
+
 function overlaps(a: CellRange, b: CellRange): boolean {
   return a.r1 <= b.r2 && b.r1 <= a.r2 && a.c1 <= b.c2 && b.c1 <= a.c2
 }
@@ -456,14 +458,20 @@ class Check {
   }
 }
 
-function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<string>): void {
+function checkCell(
+  check: Check,
+  value: unknown,
+  at: string,
+  names: ReadonlySet<string>,
+  literal = false,
+): void {
   if (value === null || typeof value === 'boolean') return
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) check.add(`${at} must be a finite number.`)
     return
   }
   if (typeof value === 'string') {
-    const max = value.startsWith('=') ? SHEET_LIMITS.formula : SHEET_LIMITS.text
+    const max = !literal && value.startsWith('=') ? SHEET_LIMITS.formula : SHEET_LIMITS.text
     if (value.length > max) check.add(`${at} is longer than the ${max} characters a cell holds.`)
     return
   }
@@ -473,7 +481,7 @@ function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<
   check.fields(value, at, ['v', 'f', 's', 'text', 'error'])
   if (value.v !== undefined) {
     if (isObject(value.v) || Array.isArray(value.v)) check.add(`${at}.v must be a plain value.`)
-    else checkCell(check, value.v, `${at}.v`, names)
+    else checkCell(check, value.v, `${at}.v`, names, true)
   }
   if (value.f !== undefined) {
     const formula = value.f
@@ -498,7 +506,7 @@ function checkSheet(
   sheet: unknown,
   at: string,
   names: ReadonlySet<string>,
-  counted: { cells: number },
+  counted: { cells: number; formatted: number },
 ): void {
   if (!isObject(sheet)) return void check.add(`${at} must be an object with a name and cells.`)
   check.fields(sheet, at, [
@@ -628,7 +636,8 @@ function checkSheet(
         const where = `${at}.formats[${i}]`
         if (!isObject(format)) return void check.add(`${where} must be {range, style}.`)
         check.fields(format, where, ['range', 'style'])
-        check.range(format.range, `${where}.range`)
+        const range = check.range(format.range, `${where}.range`)
+        if (range) counted.formatted += rangeCells(range)
         check.styleRef(format.style, `${where}.style`, names)
       })
     }
@@ -806,7 +815,7 @@ export function parseWorkbook(text: string): { book: Workbook } | { problems: st
   if (!Array.isArray(sheets) || sheets.length === 0 || sheets.length > SHEET_LIMITS.sheets) {
     check.add(`sheets must be a list of 1 to ${SHEET_LIMITS.sheets} sheets.`)
   } else {
-    const counted = { cells: 0 }
+    const counted = { cells: 0, formatted: 0 }
     const seen = new Set<string>()
     sheets.forEach((sheet, i) => {
       checkSheet(check, sheet, `sheets[${i}]`, names, counted)
@@ -822,6 +831,10 @@ export function parseWorkbook(text: string): { book: Workbook } | { problems: st
     }
     if (counted.cells > SHEET_LIMITS.cells) {
       check.add(`The workbook has ${counted.cells} cells; it holds at most ${SHEET_LIMITS.cells}.`)
+    } else if (counted.cells + counted.formatted > SHEET_LIMITS.cells) {
+      check.add(
+        `Format ranges cover ${counted.formatted} cells; cells and formats together hold at most ${SHEET_LIMITS.cells}. Narrow the format ranges.`,
+      )
     }
   }
   return check.problems.length > 0
@@ -879,9 +892,13 @@ export function resolveCells(book: Workbook, sheet: WorkbookSheet): ResolvedCell
     }
     return cell
   }
+  let formatted = 0
   for (const format of sheet.formats ?? []) {
     const range = parseRange(format.range)
-    if (!range) continue
+    if (!range || !inLimits(range)) continue
+    const area = rangeCells(range)
+    if (formatted + area > SHEET_LIMITS.cells) continue
+    formatted += area
     const style = styleOf(format.style, book)
     for (let row = range.r1; row <= range.r2; row++) {
       for (let col = range.c1; col <= range.c2; col++) {
@@ -1077,6 +1094,7 @@ export function readCsvWorkbook(
   let count = 0
   const past = new PastLimits()
   let texts = 0
+  let formulas = 0
   parseCsv(text).forEach((fields, row) => {
     fields.forEach((field, col) => {
       const cell = csvCell(field)
@@ -1087,13 +1105,17 @@ export function readCsvWorkbook(
         return
       }
       if (field.length > SHEET_LIMITS.text) texts++
-      cells[cellName({ row, col })] = cell
+      const address = cellName({ row, col })
+      if (typeof cell === 'string' && cell.length > SHEET_LIMITS.formula && cell.startsWith('=')) {
+        cells[address] = { v: cell }
+        formulas++
+      } else cells[address] = cell
       count++
     })
   })
   return {
     book: { sheets: [{ name: sheetNameFrom(name), cells }] },
-    lost: officeLosses({ ...past.counts(), texts }),
+    lost: officeLosses({ ...past.counts(), texts, formulas }),
   }
 }
 

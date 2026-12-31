@@ -67,4 +67,31 @@ describe('sideVerdict', () => {
     expect(verdict('codex', { toolKind: 'execute', rawInput: 'npm install' })).toBe('stop')
     expect(verdict('codex', { toolKind: 'other' })).toBe('stop')
   })
+
+  it('uses PowerShell read-only rules when the permission request specifies powershell', () => {
+    expect(
+      verdict(
+        'antigravity',
+        {
+          toolKind: 'execute',
+          rawInput: 'Get-CimInstance Win32_OperatingSystem | Select-Object Caption',
+        },
+        { shell: 'powershell' },
+      ),
+    ).toBe('run')
+    expect(
+      verdict(
+        'antigravity',
+        { toolKind: 'execute', rawInput: 'Join-Path src index.ts' },
+        { shell: 'powershell' },
+      ),
+    ).toBe('run')
+    expect(
+      verdict(
+        'antigravity',
+        { toolKind: 'execute', rawInput: 'Get-ChildItem | ForEach-Object "Remove-Item a"' },
+        { shell: 'powershell' },
+      ),
+    ).toBe('stop')
+  })
 })

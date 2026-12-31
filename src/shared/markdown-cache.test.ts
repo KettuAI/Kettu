@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { BoundedTextLruCache } from './markdown-cache'
+import {
+  BoundedTextLruCache,
+  MARKDOWN_CACHE_MAX_ENTRY_CHARS,
+  MARKDOWN_CHUNKS_CACHE_CHARS,
+  MARKDOWN_CHUNKS_CACHE_ENTRIES,
+} from './markdown-cache'
 
 describe('BoundedTextLruCache', () => {
   it('returns cached values on hit and refreshes LRU recency', () => {
@@ -66,5 +71,20 @@ describe('BoundedTextLruCache', () => {
     cache.clear()
     expect(cache.size).toBe(0)
     expect(cache.totalChars).toBe(0)
+  })
+
+  it('caches 200k-char replies under the default cap while still rejecting giant blobs', () => {
+    const cache = new BoundedTextLruCache<number>({
+      maxEntries: MARKDOWN_CHUNKS_CACHE_ENTRIES,
+      maxChars: MARKDOWN_CHUNKS_CACHE_CHARS,
+    })
+    const longReply = 'a'.repeat(200_000)
+    cache.set(longReply, 1)
+    expect(cache.has(longReply)).toBe(true)
+
+    const giantBlob = 'b'.repeat(MARKDOWN_CACHE_MAX_ENTRY_CHARS + 1)
+    cache.set(giantBlob, 2)
+    expect(cache.has(giantBlob)).toBe(false)
+    expect(cache.has(longReply)).toBe(true)
   })
 })

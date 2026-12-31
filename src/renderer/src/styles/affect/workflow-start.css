@@ -26,7 +26,7 @@
   width: min(864px, calc(100% - 48px));
 }
 .ui-as-start.kettu-start:has(.kettu-wf-blueprint--wide) > .ui-as-start__composer,
-.ui-as-start.kettu-start:has(.kettu-wf-blueprint--wide) > .kettu-start__notes {
+.ui-as-start.kettu-start:has(.kettu-wf-blueprint--wide) .kettu-start__notes {
   max-width: 672px;
 }
 

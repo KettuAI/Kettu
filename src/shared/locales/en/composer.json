@@ -278,6 +278,7 @@
       "used": "Context used",
       "summary": "{{percent}}% used · {{used}} / {{size}}",
       "autoCompactAt": "Auto-compacts at {{size}}",
+      "autoCompactLimit": "Auto-compact limit · {{size}} model context",
       "session": "This session",
       "input": "Input",
       "output": "Output",
@@ -588,8 +589,9 @@
     "folderOtherHost": "A folder on this computer can't go to a session on another host. Attach the files in it instead.",
     "folderWeb": "Folders can't be dropped in the web client. Attach the files inside instead.",
     "tooLargeOtherHost": "Over {{limit}}, too large to send to another host.",
-    "btw": "Ask in a side chat, without interrupting this one",
-    "sideNoAttachments": "/btw takes text only. Add files in the side chat."
+    "btw": "Ask in a side chat without interrupting",
+    "sideNoAttachments": "{{command}} takes text only. Add files in the side chat.",
+    "alreadyInSideChat": "Already in a side chat. Just ask directly."
   },
   "areaCapture": {
     "attached": "Screenshot attached to the composer",
@@ -669,7 +671,8 @@
     "activeSkills_other": "{{count}} skills",
     "activeCommandAndSkills_one": "Command · {{count}} skill",
     "activeCommandAndSkills_other": "Command · {{count}} skills",
-    "moreSkills": "+{{count}} more"
+    "moreSkills": "+{{count}} more",
+    "withAliases": "{{description}} (also {{aliases}})"
   },
   "mentions": {
     "used": "Used in this session",

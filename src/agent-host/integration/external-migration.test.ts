@@ -1,9 +1,11 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MigrationPlanV1 } from '@shared/migration-contract'
 import type { HostSettings } from '@shared/settings'
+import type { AgentConnection } from '../connection'
+import type { HostedDriver } from '../driver'
 import { MIGRATOR_SIGNED_NAME } from '../migration/migrator-runner'
 import { startTestHost, type TestHost } from '../testing/harness'
 
@@ -361,5 +363,178 @@ process.stdout.write(JSON.stringify(plan));
     await host.host.updateSettings({ ...settings, defaultAgent: 'codex' })
     expect(await apply()).toMatchObject(again)
     expect(await port.request('sessions.list', {})).toHaveLength(listed.length)
+  })
+
+  it('rejects internal Codex rollouts without spawning Codex and caches listSessions across missing batch items (#13927)', async () => {
+    const listSessionsCalls: Array<{ cwd: string | null; cursor: string | null }> = []
+    const codexDriver: HostedDriver = {
+      kind: 'hosted',
+      connect: () => {
+        let resolveClosed!: () => void
+        const closed = new Promise<void>((resolve) => {
+          resolveClosed = resolve
+        })
+        let isClosed = false
+        return {
+          get isClosed() {
+            return isClosed
+          },
+          closed,
+          initialize: async () => ({
+            name: 'Codex',
+            version: '0.180.0',
+            capabilities: {
+              loadSession: true,
+              listSessions: true,
+              listAllSessions: true,
+              resumeSession: true,
+            },
+            authMethods: [],
+          }),
+          register: () => {},
+          unregister: () => {},
+          listSessions: vi.fn(async (cwd: string | null, cursor: string | null) => {
+            listSessionsCalls.push({ cwd, cursor })
+            return { sessions: [], nextCursor: null }
+          }),
+          close: () => {
+            isClosed = true
+            resolveClosed()
+          },
+        } as unknown as AgentConnection
+      },
+    }
+    const host = await startTestHost({
+      fakeAs: ['codex'],
+      protocols: { codex: 'codex-app-server' },
+      drivers: { 'codex-app-server': codexDriver },
+    })
+    hosts.push(host)
+    const home = await realpath(host.dir)
+    const projectA = path.join(home, 'repo-a')
+    const projectB = path.join(home, 'repo-b')
+    const codexDir = path.join(home, '.codex', 'sessions', '2026', '12', '29')
+    await mkdir(projectA, { recursive: true })
+    await mkdir(projectB, { recursive: true })
+    await mkdir(codexDir, { recursive: true })
+
+    const normalId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const subagentId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const guardianId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    const writeRollout = (id: string, meta: Record<string, unknown>, prompt: string) =>
+      writeFile(
+        path.join(codexDir, `rollout-2026-12-29T00-00-00-${id}.jsonl`),
+        [
+          JSON.stringify({
+            type: 'session_meta',
+            timestamp: '2026-12-29T00:00:00.000Z',
+            payload: { id, cwd: projectA, timestamp: '2026-12-29T00:00:00.000Z', ...meta },
+          }),
+          JSON.stringify({
+            type: 'event_msg',
+            timestamp: '2026-12-29T00:00:01.000Z',
+            payload: { type: 'user_message', message: prompt },
+          }),
+        ].join('\n') + '\n',
+        'utf8',
+      )
+
+    await writeRollout(normalId, { source: 'vscode' }, 'Main user thread')
+    await writeRollout(subagentId, { source: { subagent: 'delegate' } }, 'Subagent thread')
+    await writeRollout(guardianId, { thread_source: 'guardian_review' }, 'Guardian thread')
+
+    const port = host.connect()
+    const makeSession = (
+      id: string,
+      cwd: string,
+      title: string,
+    ): MigrationPlanV1['sessions'][number] => ({
+      dedupeKey: `codex\0\0${id}`,
+      source: 't3',
+      harnessId: 'codex',
+      canonicalConfigDir: null,
+      nativeSessionId: id,
+      title,
+      cwd,
+      projectRoot: cwd,
+      externalWorktree: false,
+      tier: 'A',
+    })
+
+    // 1. Only normal + internal rollouts: zero Codex spawns and zero listSessions calls.
+    const internalReceipt = await port.request('migration.apply', {
+      applyId: 'apply-internal-1',
+      plan: {
+        schemaVersion: 1,
+        migratorVersion: '0.1.1',
+        generatedAt: '2026-12-29T00:00:00.000Z',
+        sources: [],
+        projects: [],
+        sessions: [
+          makeSession(normalId, projectA, 'Normal'),
+          makeSession(subagentId, projectA, 'Subagent'),
+          makeSession(guardianId, projectA, 'Guardian'),
+        ],
+        bots: [],
+        repoInitScripts: [],
+        skipped: [],
+        warnings: [],
+      },
+      options: {
+        importProjects: true,
+        importSessions: true,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: false,
+      },
+    })
+    expect(internalReceipt.sessionsImported).toBe(1)
+    expect(internalReceipt.sessionsNativeImported).toBe(1)
+    expect(internalReceipt.sessionsFailed).toBe(2)
+    expect(listSessionsCalls).toHaveLength(0)
+    expect(
+      port.events.some(
+        (ev) =>
+          ev.type === 'migration.progress' &&
+          ev.progress.scanId === 'apply-internal-1' &&
+          ev.progress.stage === 'done',
+      ),
+    ).toBe(true)
+
+    // 2. Five genuinely missing sessions across two projects: global listSessions(null) runs once.
+    const missingReceipt = await port.request('migration.apply', {
+      applyId: 'apply-missing-1',
+      plan: {
+        schemaVersion: 1,
+        migratorVersion: '0.1.1',
+        generatedAt: '2026-12-29T00:00:00.000Z',
+        sources: [],
+        projects: [],
+        sessions: [
+          makeSession('missing-1', projectA, 'Missing 1'),
+          makeSession('missing-2', projectA, 'Missing 2'),
+          makeSession('missing-3', projectB, 'Missing 3'),
+          makeSession('missing-4', projectB, 'Missing 4'),
+          makeSession('missing-5', projectB, 'Missing 5'),
+        ],
+        bots: [],
+        repoInitScripts: [],
+        skipped: [],
+        warnings: [],
+      },
+      options: {
+        importProjects: false,
+        importSessions: true,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: false,
+      },
+    })
+    expect(missingReceipt.sessionsFailed).toBe(5)
+    // First miss checks projectA + global null; all 4 remaining misses reuse the cached global map.
+    expect(listSessionsCalls).toEqual([
+      { cwd: projectA, cursor: null },
+      { cwd: null, cursor: null },
+    ])
   })
 })

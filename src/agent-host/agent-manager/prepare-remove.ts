@@ -10,6 +10,7 @@ const REFRESH_SETTLE_TIMEOUT_MS = 5_000
 export interface PrepareRemoveDeps {
   cancelAgyLogin(agentId: AgentId): void
   stopProcess(slot: Slot): Promise<void>
+  stopAccountServers(slot: Slot): Promise<void>
   cancelAntigravityUsage(slot: Slot): Promise<void>
 }
 
@@ -20,6 +21,7 @@ function inFlightRefreshes(slot: Slot): Promise<unknown>[] {
     slot.optionsRun,
     slot.firstOptionsRun,
     slot.providersRun,
+    slot.providerActionRun,
     slot.balanceRun,
     slot.claudeAuthStatusRun,
     slot.grokIdentityRun,
@@ -30,19 +32,30 @@ function inFlightRefreshes(slot: Slot): Promise<unknown>[] {
   return pending
 }
 
-async function settleWithin(promises: readonly Promise<unknown>[], ms: number): Promise<void> {
-  if (promises.length === 0) return
-  let timer: ReturnType<typeof setTimeout> | undefined
+/** Invalidate clients before their server disappears, so reads cannot restart the CLI. */
+export function cancelOpenCodeAccounts(slots: readonly Slot[]): void {
+  for (const slot of slots) {
+    slot.openCodeAccountAbort?.abort()
+    slot.openCodeAccountAbort = null
+  }
+}
+
+/** Give cancelled refreshes time to release handles without waiting on a hung request. */
+export async function settleRefreshes(
+  promises: readonly Promise<unknown>[],
+  signal?: AbortSignal,
+): Promise<void> {
+  if (promises.length === 0 || signal?.aborted) return
+  const deadline = Promise.withResolvers<void>()
+  const finish = () => deadline.resolve()
+  const timer = setTimeout(finish, REFRESH_SETTLE_TIMEOUT_MS)
+  timer.unref?.()
+  signal?.addEventListener('abort', finish, { once: true })
   try {
-    await Promise.race([
-      Promise.allSettled(promises),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, ms)
-        timer.unref?.()
-      }),
-    ])
+    await Promise.race([Promise.allSettled(promises), deadline.promise])
   } finally {
-    if (timer) clearTimeout(timer)
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', finish)
   }
 }
 
@@ -60,14 +73,19 @@ async function runRemoval(deps: PrepareRemoveDeps, slot: Slot) {
   const released = slot.releasedRemoval
   await slot.removalRun?.catch(() => {})
   if (slot.releasedRemoval !== released) return
+  cancelOpenCodeAccounts([slot])
   deps.cancelAgyLogin(slot.id)
   if (slot.resetsRetry) {
     clearTimeout(slot.resetsRetry)
     slot.resetsRetry = null
   }
-  await Promise.allSettled([deps.stopProcess(slot), deps.cancelAntigravityUsage(slot)])
+  await Promise.allSettled([
+    deps.stopProcess(slot),
+    deps.stopAccountServers(slot),
+    deps.cancelAntigravityUsage(slot),
+  ])
   if (slot.releasedRemoval !== released) return
-  await settleWithin(inFlightRefreshes(slot), REFRESH_SETTLE_TIMEOUT_MS)
+  await settleRefreshes(inFlightRefreshes(slot))
   if (slot.releasedRemoval !== released) return
   // Stop once more in case an in-flight refresh raced a spawn right before `slot.removing` flipped.
   if (slot.launched || slot.starting || slot.stopping) {
@@ -102,7 +120,6 @@ const KEEP_IDLE_AFTER_SIGN_IN: ReadonlySet<string> = new Set([
   'glm',
   'zcode',
   'antigravity',
-  'grok',
 ])
 
 /** Whether an idle process without live user sessions should be restarted after terminal sign-in. */
@@ -114,6 +131,7 @@ export function shouldRestartIdleSlotAfterSignIn(slot: Slot, liveSessions: numbe
 export function clearUnverifiableSignInRequired(slot: Slot): boolean {
   if (slot.signIn !== 'required' || slot.storedSignInMissing) return false
   slot.signIn = 'unknown'
+  slot.credentialExpired = false
   slot.accountRefused = false
   if (slot.account?.kind === 'none') slot.account = null
   return true

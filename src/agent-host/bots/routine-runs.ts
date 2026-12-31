@@ -60,12 +60,60 @@ export interface BotRoutineRunsHost {
   persistRequests(): Promise<void>
   scheduleDrainForBots(botIds: Iterable<string>): void
   syncMainDispatchCard(bot: Bot, request: BotRequest): void
+  scheduleMainReport(bot: Bot, request: BotRequest): void
+  requestGenerationOf(requestId: string): number
   hasOpenOutgoingHandoff(request: BotRequest): boolean
 }
 
+export function isRoutineReport(item: BotRequest): boolean {
+  return item.source.kind === 'routine' && !item.parentRequestId
+}
+
+type ReportClaim = { generation: number; timeoutPending: boolean }
+
 /** Runs of a Routine that a Bot carries out. */
 export class BotRoutineRuns {
+  private readonly reportClaims = new WeakMap<BotRequest, ReportClaim>()
+
   constructor(private readonly host: BotRoutineRunsHost) {}
+
+  reportClaimed(item: BotRequest): boolean {
+    return this.reportClaims.get(item)?.generation === this.host.requestGenerationOf(item.id)
+  }
+
+  /** A failed send releases only its own claims, not a later rework's. */
+  claimReports(items: readonly BotRequest[]): () => void {
+    const claims = new Map<BotRequest, ReportClaim>()
+    for (const item of items) {
+      if (!isRoutineReport(item)) continue
+      const claim = { generation: this.host.requestGenerationOf(item.id), timeoutPending: false }
+      this.reportClaims.set(item, claim)
+      claims.set(item, claim)
+    }
+    return () => {
+      for (const [item, claim] of claims) {
+        if (this.reportClaims.get(item) !== claim) continue
+        this.reportClaims.delete(item)
+        if (claim.timeoutPending) this.reportTimeout(item, claim.generation)
+      }
+    }
+  }
+
+  private reportTimeout(request: BotRequest, generation: number): void {
+    const bot = this.host.bots.get(request.botId)
+    if (
+      !bot ||
+      this.host.requests.get(request.id) !== request ||
+      this.host.requestGenerationOf(request.id) !== generation ||
+      request.status !== 'failed' ||
+      request.archivedAt !== null ||
+      request.supersededBy
+    )
+      return
+    const claim = this.reportClaims.get(request)
+    if (claim?.generation === generation) claim.timeoutPending = true
+    else this.host.scheduleMainReport(bot, request)
+  }
 
   // ---------------------------------------------------------------------------
   // Routine <-> Bot bridge (Batch 2)
@@ -505,18 +553,10 @@ export class BotRoutineRuns {
   private findRoutineRequest(botId: string, runId: string): BotRequest | undefined {
     return (
       [...this.host.requests.values()].find(
-        (r) =>
-          r.botId === botId &&
-          r.source.kind === 'routine' &&
-          r.dedupKey === `routine:${runId}` &&
-          !r.parentRequestId,
+        (r) => r.botId === botId && isRoutineReport(r) && r.dedupKey === `routine:${runId}`,
       ) ??
       [...this.host.requests.values()].find(
-        (r) =>
-          r.botId === botId &&
-          r.source.kind === 'routine' &&
-          r.source.runId === runId &&
-          !r.parentRequestId,
+        (r) => r.botId === botId && isRoutineReport(r) && r.source.runId === runId,
       )
     )
   }
@@ -590,6 +630,7 @@ export class BotRoutineRuns {
     let preserveFailed = false
     if (req) {
       const prevStatus = req.status
+      const generation = this.host.requestGenerationOf(req.id)
       preserveFailed =
         run.status === 'succeeded' &&
         (req.status === 'failed' || req.status === 'expired' || req.status === 'approval_timeout')
@@ -621,6 +662,7 @@ export class BotRoutineRuns {
         await this.host.setBotUnread(latestBot.id, true, { emit: false })
       }
       await this.host.emitBotChanged(this.host.bots.get(bot.id) ?? bot)
+      if (run.status === 'timed_out') this.reportTimeout(req, generation)
       if (holdsBotSlot({ status: prevStatus }) && !holdsBotSlot(req)) {
         const drainIds = new Set([bot.id])
         for (const other of this.host.requests.values()) {
@@ -630,7 +672,7 @@ export class BotRoutineRuns {
       }
     }
 
-    // A Routine with a chat of its own says it there and nowhere else.
+    // A dedicated destination replaces the external owner alert, not the Bot's main-chat report.
     if (
       !routine.deliverTo &&
       (run.status === 'failed' || run.status === 'timed_out' || preserveFailed)

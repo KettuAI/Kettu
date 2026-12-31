@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import { cn } from '@renderer/lib/utils'
 
 export type SystemLogoName = 'apple' | 'windows' | 'linux' | 'android'
@@ -26,14 +27,60 @@ const LOGOS: Record<SystemLogoName, { viewBox: string; d: string }> = {
   },
 }
 
-/** A system's logo in `currentColor`. Decorative. */
-export function SystemLogo({ name, className }: { name: SystemLogoName; className?: string }) {
+/**
+ * A system's logo in `currentColor`. Decorative. When `thickLinux` is set, Linux's hairline Tux
+ * is thickened via a per-instance SVG mask so translucent ink never darkens where stroke and fill meet.
+ */
+export function SystemLogo({
+  name,
+  size = 24,
+  thickLinux = false,
+  className,
+}: {
+  name: SystemLogoName
+  size?: number
+  thickLinux?: boolean
+  className?: string
+}) {
+  const rawId = useId()
   const { viewBox, d } = LOGOS[name]
+  if (thickLinux && name === 'linux') {
+    const maskId = `kettu-tux-${rawId.replace(/:/g, '')}`
+    return (
+      <svg
+        aria-hidden
+        width={size}
+        height={size}
+        viewBox={viewBox}
+        fill="currentColor"
+        className={cn('shrink-0', className)}
+      >
+        <mask
+          id={maskId}
+          maskUnits="userSpaceOnUse"
+          x="-1"
+          y="-1"
+          width="26"
+          height="26"
+          style={{ maskType: 'alpha' }}
+        >
+          <path
+            fill="var(--on-fill)"
+            stroke="var(--on-fill)"
+            strokeWidth="0.9"
+            strokeLinejoin="round"
+            d={d}
+          />
+        </mask>
+        <path mask={`url(#${maskId})`} d="M-1-1H25V25H-1Z" />
+      </svg>
+    )
+  }
   return (
     <svg
       aria-hidden
-      width={24}
-      height={24}
+      width={size}
+      height={size}
       viewBox={viewBox}
       fill="currentColor"
       className={cn('shrink-0', className)}

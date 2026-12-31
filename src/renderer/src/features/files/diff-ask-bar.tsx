@@ -2,6 +2,7 @@
 // Shared identically between the side pane and maximized diff views, replacing the floating chat
 // overlay in Git diffs so nothing floats over or obscures the code.
 
+import '@renderer/styles/git.css'
 import {
   useCallback,
   useEffect,

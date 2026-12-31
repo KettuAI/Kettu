@@ -8,8 +8,9 @@ const CSI = /\x1b\[[0-?]*[ -/]*[@-~]/g
 const ESCAPE = /\x1b[@-Z\\-_]?/g
 const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/g
 const ESCAPES = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
+// Stop paths at whitespace, ASCII delimiters, and CJK, fullwidth, or typographic punctuation.
 const LOCAL_URL =
-  /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{1,5}(?!\d)(?:[/?#][^\s"'<>`\x00-\x1f\x7f]*)?/gi
+  /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{1,5}(?!\d)(?:[/?#][^\s"'<>`\x00-\x1f\x7f\u2014\u2015\u2018-\u201f\u2025\u2026\u3001-\u3003\u3008-\u3011\u3014-\u301f\ufe10-\ufe19\ufe30-\ufe6b\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff64]*)?/gi
 /* eslint-enable no-control-regex */
 const TRAILING_PUNCTUATION = /[.,;:!?'")\]}]/
 

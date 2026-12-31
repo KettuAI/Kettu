@@ -710,8 +710,9 @@ export interface MarketRoleItem {
   title: string
   description: string
   suggests?: string
-  origin: 'user' | 'plugin'
+  origin: 'user' | 'plugin' | 'marketplace'
   pluginId?: string
+  listingId?: string
   file: string
 }
 

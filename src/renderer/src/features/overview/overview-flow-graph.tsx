@@ -30,7 +30,7 @@ export function SegmentedFlowRing({
   size?: number
 }) {
   const ringSteps: RingStep[] = steps.map((step) => {
-    const visual = overviewFlowStepState(step.state, taskStatus)
+    const visual = overviewFlowStepState(step.state, taskStatus, step)
     if (visual === 'done') return { state: 'done', look: 'k-ov-seg-done' }
     if (visual === 'wait') return { state: 'needs_you', look: 'k-ov-seg-wait' }
     if (visual === 'error') return { state: 'error', look: 'k-ov-seg-error' }

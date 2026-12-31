@@ -452,6 +452,20 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'cards.installMarketplace': AGENT_MS,
   'cards.setEnabled': HOST_MS,
   'cards.remove': HOST_MS,
+  'botTemplates.list': HOST_MS,
+  'botTemplates.preview': AGENT_MS,
+  'botTemplates.installMarketplace': AGENT_MS,
+  'botTemplates.installFolder': HOST_MS,
+  'botTemplates.remove': HOST_MS,
+  'botTemplates.exportFromBot': HOST_MS,
+  'botTemplates.preparePublishFromBot': HOST_MS,
+  'roles.listMarket': HOST_MS,
+  'roles.previewMarketplace': AGENT_MS,
+  'roles.installMarketplace': AGENT_MS,
+  'roles.installFolder': HOST_MS,
+  'roles.setMarketEnabled': HOST_MS,
+  'roles.uninstallMarket': HOST_MS,
+  'roles.preparePublish': HOST_MS,
   'bots.listTargets': HOST_MS,
   'bots.checkFolder': HOST_MS,
   'bots.handoff': AGENT_MS,
@@ -873,6 +887,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'migration.cancelScan': HOST_MS,
   'migration.inspectOffline': AGENT_MS,
   'migration.apply': NONE,
+  'migration.cancelApply': HOST_MS,
 }
 
 /** How long to wait for `method`'s answer; null to wait as long as it takes. */

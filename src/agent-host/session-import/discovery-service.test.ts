@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Platform } from '@shared/platform'
 import type { AgentConnection, AgentInit, ListedSession } from '../connection'
+import { withSessionImportBatch } from './batch-cache'
 import {
   SessionImportDiscoveryService,
   type DiscoveryAgentInfo,
@@ -443,5 +444,166 @@ describe('SessionImportDiscoveryService', () => {
       includeProtocol: false,
     })
     expect(result.sessions.map((s) => s.acpSessionId)).toEqual(['healthy-session'])
+  })
+
+  it('scans each configDir once per import batch across misses and records internal Codex sessions (#13927)', async () => {
+    const home = await realpath(root)
+    const codexSessions = path.join(home, '.codex', 'sessions', '2026', '12', '29')
+    const projectDir = path.join(home, 'repo')
+    await mkdir(codexSessions, { recursive: true })
+    await mkdir(projectDir, { recursive: true })
+
+    const normalId = '11111111-1111-4111-8111-111111111111'
+    const subagentId = '22222222-2222-4222-8222-222222222222'
+    const guardianId = '33333333-3333-4333-8333-333333333333'
+    const writeRollout = (id: string, meta: Record<string, unknown>, prompt: string) =>
+      writeFile(
+        path.join(codexSessions, `rollout-2026-12-29T00-00-00-${id}.jsonl`),
+        [
+          JSON.stringify({
+            type: 'session_meta',
+            timestamp: '2026-12-29T00:00:00.000Z',
+            payload: { id, cwd: projectDir, timestamp: '2026-12-29T00:00:00.000Z', ...meta },
+          }),
+          JSON.stringify({
+            type: 'event_msg',
+            timestamp: '2026-12-29T00:00:01.000Z',
+            payload: { type: 'user_message', message: prompt },
+          }),
+        ].join('\n') + '\n',
+        'utf8',
+      )
+
+    await writeRollout(normalId, { source: 'vscode' }, 'Normal Codex task')
+    await writeRollout(subagentId, { source: { subagent: 'review' } }, 'Subagent thread')
+    await writeRollout(guardianId, { thread_source: 'guardian_review' }, 'Guardian review')
+
+    const listAgents = vi.fn((): DiscoveryAgentInfo[] => [
+      {
+        id: 'codex',
+        harnessId: 'codex',
+        disabled: false,
+        configDir: null,
+        protocolListSessions: true,
+        protocolListAllSessions: true,
+        protocolLoadSession: true,
+        protocolResumeSession: true,
+      },
+    ])
+    const service = new SessionImportDiscoveryService({
+      platform: process.platform as Platform,
+      home,
+      env: async () => ({}),
+      settings: () => ({ agents: {}, addedAgents: [] }),
+      listAgents,
+      runningRuntime: () => null,
+      isProjectRegistered: () => false,
+      findImported: () => null,
+    })
+
+    await withSessionImportBatch(async () => {
+      // First miss scans disk once; subsequent misses and hits reuse the batch snapshot in O(1).
+      expect(
+        await service.resolveCandidate({ harnessId: 'codex', nativeSessionId: subagentId }),
+      ).toBeNull()
+      expect(
+        await service.resolveCandidate({ harnessId: 'codex', nativeSessionId: guardianId }),
+      ).toBeNull()
+      expect(
+        await service.resolveCandidate({ harnessId: 'codex', nativeSessionId: 'missing-1' }),
+      ).toBeNull()
+      expect(
+        await service.resolveCandidate({ harnessId: 'codex', nativeSessionId: 'missing-2' }),
+      ).toBeNull()
+      const hit = await service.resolveCandidate({ harnessId: 'codex', nativeSessionId: normalId })
+      expect(hit?.session.acpSessionId).toBe(normalId)
+
+      const { canonicalConfigDir } = await service.resolveSource({ harnessId: 'codex' })
+      expect(
+        service.isKnownInternal({
+          harnessId: 'codex',
+          canonicalConfigDir,
+          nativeSessionId: subagentId,
+        }),
+      ).toBe(true)
+      expect(
+        service.isKnownInternal({
+          harnessId: 'codex',
+          canonicalConfigDir,
+          nativeSessionId: guardianId,
+        }),
+      ).toBe(true)
+      expect(
+        service.isKnownInternal({
+          harnessId: 'codex',
+          canonicalConfigDir,
+          nativeSessionId: normalId,
+        }),
+      ).toBe(false)
+      expect(
+        service.isKnownInternal({
+          harnessId: 'codex',
+          canonicalConfigDir,
+          nativeSessionId: 'missing-1',
+        }),
+      ).toBe(false)
+    })
+
+    // Only one disk scan ran across 5 candidate lookups (4 misses + 1 hit).
+    expect(listAgents).toHaveBeenCalledTimes(1)
+  })
+
+  it('holds a hidden-session lease while collecting protocol sessions so idle stop waits (#13927)', async () => {
+    const home = await realpath(root)
+    let activeLeases = 0
+    let leasesWhileListing = 0
+    const runtime: DiscoveryRuntime = {
+      init: {
+        capabilities: {
+          listSessions: true,
+          listAllSessions: true,
+          loadSession: true,
+          resumeSession: true,
+        },
+      } as unknown as AgentInit,
+      connection: {
+        listSessions: vi.fn(async () => {
+          leasesWhileListing = activeLeases
+          return { sessions: [], nextCursor: null }
+        }),
+      } as unknown as AgentConnection,
+      beginHiddenSession: () => {
+        activeLeases += 1
+        return () => {
+          activeLeases -= 1
+        }
+      },
+    }
+
+    const service = new SessionImportDiscoveryService({
+      platform: process.platform as Platform,
+      home,
+      env: async () => ({}),
+      settings: () => ({ agents: {}, addedAgents: [] }),
+      listAgents: () => [
+        {
+          id: 'codex',
+          harnessId: 'codex',
+          disabled: false,
+          configDir: null,
+          protocolListSessions: true,
+          protocolListAllSessions: true,
+          protocolLoadSession: true,
+          protocolResumeSession: true,
+        },
+      ],
+      runningRuntime: () => runtime,
+      isProjectRegistered: () => false,
+      findImported: () => null,
+    })
+
+    await service.discover({ harnessIds: ['codex'], includeProtocol: true })
+    expect(leasesWhileListing).toBe(1)
+    expect(activeLeases).toBe(0)
   })
 })

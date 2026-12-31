@@ -4,6 +4,7 @@
 // https://github.com/yetone/magpie/blob/3b643f3/internal/provider/cline_usage.go
 // Copyright (c) 2026 yetone. MIT License.
 
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { PlanLimit } from '@shared/agent-host'
 import { t } from '../i18n'
@@ -125,6 +126,7 @@ export async function readClineUsage(place: SignInPlace): Promise<VendorUsage> {
     throw new UsageReadError(t('usageRead.noBalanceOrPlan', { vendor: VENDOR }))
   }
   return {
+    accountId: createHash('sha256').update(['cline', id].join('\0')).digest('hex'),
     ...(plan.tier ? { tier: plan.tier } : {}),
     limits: plan.period ? [plan.period] : [],
     balances: credits === null ? [] : [balance('Prepaid balance', credits, 'USD')],

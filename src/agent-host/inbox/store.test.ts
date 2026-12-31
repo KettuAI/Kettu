@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { AGENT_INBOX_ARCHIVED_LABEL, AGENT_INBOX_DEFAULT_LATER_MS } from '@shared/agent-inbox'
+import { resolveSenderDisplayState } from '@shared/inbox-groups'
 import { HostError } from '../errors'
 import {
   agentInboxFile,
@@ -33,6 +34,21 @@ afterEach(async () => {
 })
 
 describe('AgentInboxStore', () => {
+  it.each(['page', 'limit'] as const)('rejects invalid %s values on direct reads', async (key) => {
+    const file = agentInboxFile(await makeTempDir(), () => {})
+    const store = new AgentInboxStore({ file })
+    await store.load()
+    store.add({ sessionId: 's1', kind: 'report', title: 'A', taskTitle: 'T' })
+    await store.flush()
+
+    for (const value of [0, -1, 1.5, NaN, Infinity]) {
+      expect(() => store.read({ [key]: value })).toThrow(
+        expect.objectContaining({ code: 'invalid_params' }),
+      )
+    }
+    expect(store.read({ [key]: 1 }).items).toHaveLength(1)
+  })
+
   it('persists open and done items across restarts and emits agentInbox.changed events', async () => {
     const dir = await makeTempDir()
     let now = 10_000
@@ -1847,5 +1863,88 @@ describe('AgentInboxStore', () => {
     })
     expect(store.get(first.id)?.status).toBe('open')
     expect(store.get(first.id)?.sessionArchived).toBeUndefined()
+  })
+
+  it.each(['same turn', 'prior summary', 'Bot work', 'muted', 'due'])(
+    'respects Later when reusing an item for an auto-archive summary (%s)',
+    async (scenario) => {
+      let now = 1_000
+      const file = agentInboxFile(await makeTempDir(), () => {})
+      const store = new AgentInboxStore({ file, now: () => now })
+      const sender = { kind: 'session' as const, id: 's1' }
+      const botWork = scenario === 'Bot work'
+      const due = scenario === 'due'
+      const base = { sessionId: sender.id, kind: 'report' as const, taskTitle: 'Release' }
+      const draft = { ...base, title: 'Draft', turnId: 't1', ...(botWork ? { botId: 'b1' } : {}) }
+      const retry = scenario === 'prior summary' || due
+      const first = retry ? await store.upsertAutoArchiveSummary(draft) : store.add(draft)
+      const laterAt = now + 60_000
+      store.later(first.id, laterAt)
+      if (scenario === 'muted') store.mute(sender, true)
+      now = due ? laterAt : laterAt - 1
+      const turnId = retry || botWork ? 't2' : 't1'
+      const summary = { title: 'Final', context: 'Shipped', autoArchiveSummary: true } as const
+      const item = await store.upsertAutoArchiveSummary(
+        { ...draft, ...summary, sender, turnId, unread: true },
+        { reuseOpenSessionItem: botWork },
+      )
+      const display = resolveSenderDisplayState({
+        senderKind: sender.kind,
+        items: store.list(),
+        hasDueReminder: false,
+        dueReminderAt: 0,
+        hasPendingDelivery: false,
+        isMuted: store.isMuted(sender),
+        botUnread: false,
+        now,
+      })
+      expect.soft(display.baseGroup).toBe(due ? 'news' : 'later')
+      expect.soft(item.laterAt).toBe(due ? undefined : laterAt)
+      expect.soft(item.createdAt).toBe(due ? now : first.createdAt)
+      expect(item).toMatchObject({ ...summary, id: first.id, unread: due })
+    },
+  )
+
+  it('skips closed same-turn items in add and upsertAutoArchiveSummary (#14130)', async () => {
+    let now = 1_000
+    const store = new AgentInboxStore({
+      file: agentInboxFile(await makeTempDir(), () => {}),
+      now: () => ++now,
+    })
+    const done = (text: string) => ({ status: 'done', done: { answer: { text } } })
+    const base = {
+      sessionId: 's-1',
+      kind: 'report' as const,
+      title: 'R',
+      taskTitle: 'T',
+      turnId: 't-1',
+    }
+    const first = store.add(base)
+    store.markAnswered(first.id, { text: 'First reply' })
+    const second = store.add({ ...base, title: 'R2' })
+    expect(second.id).not.toBe(first.id)
+    expect(store.get(first.id)).toMatchObject(done('First reply'))
+    store.markAnswered(second.id, { text: 'Second reply' })
+    const third = await store.upsertAutoArchiveSummary({
+      ...base,
+      title: 'R3',
+      autoArchiveSummary: true,
+    })
+    expect(third.id).not.toBe(first.id)
+    expect(third.id).not.toBe(second.id)
+    expect(third.status).toBe('open')
+    expect(store.get(first.id)).toMatchObject(done('First reply'))
+    expect(store.get(second.id)).toMatchObject(done('Second reply'))
+    expect(store.list()).toHaveLength(3)
+    const fourth = await store.upsertAutoArchiveSummary({
+      ...base,
+      title: 'R4',
+      autoArchiveSummary: true,
+    })
+    expect(fourth.id).toBe(third.id)
+    store.archive(third.id)
+    const fifth = store.add(base)
+    expect(fifth.id).not.toBe(third.id)
+    expect(store.list()).toHaveLength(4)
   })
 })

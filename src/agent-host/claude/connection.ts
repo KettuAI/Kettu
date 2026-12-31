@@ -131,7 +131,6 @@ import { claudeRequestError, isProviderKeyError } from './request-errors'
 import { replayHistory } from './replay'
 import { lastRunningTotal } from './running-total'
 import { isOutsideStepAllowedPaths } from '../routines/scope'
-import { readSettings } from '../settings-file'
 import { applyEntrypoint, usesCustomClaudeEndpoint } from './entrypoint'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
 import { applyHiddenUserSettings } from './hidden-settings'
@@ -153,7 +152,7 @@ import {
   mapAuthStatus,
   mapContextUsage,
   mapUsageLimits,
-  mergeClaudeSettings,
+  readClaudeSettingsDir,
 } from './reports'
 import {
   chainForkedUuids,
@@ -565,7 +564,8 @@ interface Session {
   quiet: boolean
   /** Its Claude Code process, while it runs. */
   process: ChildProcess | null
-  /** That process's Claude Code version, when it says. */
+  /** The CLI that process was started from, and its version, when it says. */
+  cli?: string
   version: string | undefined
   /** 回合间隙后台任务自然结束后等待自动唤醒的交接保护定时器。 */
   wakeupHandoff: ReturnType<typeof setTimeout> | null
@@ -1217,7 +1217,12 @@ export class ClaudeConnection implements AgentConnection {
 
   async logout(): Promise<void> {
     const cli = await this.runnableCli()
-    const child = this.context.spawn({ command: cli, args: ['auth', 'logout'], env: this.env })
+    const child = this.context.spawn({
+      command: cli,
+      args: ['auth', 'logout'],
+      env: this.env,
+      signal: AbortSignal.timeout(AUTH_STATUS_MS),
+    })
     let stderr = ''
     child.stderr?.on('data', (chunk: Buffer) => (stderr += chunk.toString()))
     child.stdout?.resume()
@@ -1255,6 +1260,7 @@ export class ClaudeConnection implements AgentConnection {
   private async runnableCli(): Promise<string> {
     const started = this.requireCli()
     const cli = this.context.currentCli ? await this.context.currentCli(started) : started
+    if (cli !== this.cli) this.cliVersion = null // Another CLI, which may be older.
     this.cli = cli
     return cli
   }
@@ -1970,6 +1976,7 @@ export class ClaudeConnection implements AgentConnection {
           ...(options.botContext ? [options.botContext] : []),
         ]
     const cli = await this.runnableCli()
+    session.cli = cli
     if (getEnv(env as Env, CLI_VARIABLE, cliPlatform) !== undefined) {
       deleteEnv(env as Env, CLI_VARIABLE, cliPlatform)
       env[CLI_VARIABLE] = cli
@@ -2018,12 +2025,13 @@ export class ClaudeConnection implements AgentConnection {
     const STDERR_TAIL_LIMIT = 4 * 1024
     let stderrTail = ''
     const stderrCleanup: (() => void)[] = []
+    const cliVersion = cli === this.cli ? this.cliVersion : null
     // Gate native Claude Code promptSuggestions on CLI >= 2.1.280 so backgrounded sessions can
     // always be paused via `set_prompt_suggestions_paused`; older or unproven CLIs stay off.
     const promptSuggestions =
       options.suggestions === true &&
       !hidden &&
-      versionAtLeast(this.cliVersion, CLAUDE_PROMPT_SUGGESTIONS_MIN_VERSION)
+      versionAtLeast(cliVersion, CLAUDE_PROMPT_SUGGESTIONS_MIN_VERSION)
     session.suggestionsEnabled = promptSuggestions
     const queryOptions: QueryOptions = {
       cwd: options.resolveClaudeCwd ? await options.resolveClaudeCwd(cwd) : cwd,
@@ -2071,6 +2079,8 @@ export class ClaudeConnection implements AgentConnection {
         return child
       },
       includePartialMessages: true,
+      // Claude Code before 2.1.89 does not start with the flag this sets.
+      includeHookEvents: !hidden && versionAtLeast(cliVersion, '2.1.89'),
       forwardSubagentText: true,
       perTaskStopAffordance: true,
       ...(promptSuggestions ? { promptSuggestions: true } : {}),
@@ -2201,6 +2211,7 @@ export class ClaudeConnection implements AgentConnection {
       gateway && claudeGoesTo(gateway.address, env as Env, effectiveSettings, cliPlatform)
         ? gateway
         : null,
+      (name) => effectiveClaudeEnv(env as Env, effectiveSettings, name, cliPlatform),
     )
     const model =
       options.providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL ??
@@ -2216,7 +2227,7 @@ export class ClaudeConnection implements AgentConnection {
     session.choices.fast = init.fast_mode_state !== undefined && init.fast_mode_state !== 'off'
     if (typeof init.claude_code_version === 'string') {
       session.version = init.claude_code_version
-      this.cliVersion = init.claude_code_version
+      if (cli === this.cli) this.cliVersion = init.claude_code_version
     }
     session.capabilities = collectCapabilities(init.capabilities)
     session.commands = init.commands ?? []
@@ -2392,7 +2403,7 @@ export class ClaudeConnection implements AgentConnection {
         collectCapabilities(system.capabilities, session.capabilities)
         const version = session.version ?? system.claude_code_version
         if (typeof version === 'string') {
-          this.cliVersion = version
+          if (session.cli === this.cli) this.cliVersion = version
           this.terminalCommands.remember(version, session.terminal)
         }
         this.publishCommands(session)
@@ -4652,10 +4663,10 @@ export class ClaudeConnection implements AgentConnection {
   // Reports.
 
   /** The plan limits, and the account with them, which Settings reads together. */
-  async readLimits(): Promise<PlanLimit[]> {
+  async readLimits(options?: { fresh?: boolean }): Promise<PlanLimit[]> {
     // Reported again even when unchanged, since the reader may have forgotten it.
     this.account = null
-    const open = this.limitsSessions.pick(this.sessions.values())
+    const open = options?.fresh ? undefined : this.limitsSessions.pick(this.sessions.values())
     let temporary: Session | null = null
     if (!open) {
       try {
@@ -4691,19 +4702,9 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
-  /** 读取并合并用户级 settings.json 与 settings.local.json，与 Claude Code 的生效优先级一致。 */
-  private async readUserSettings(): Promise<Record<string, unknown>> {
-    const folder = this.configFolder()
-    const [base, local] = await Promise.all([
-      readSettings(path.join(folder, 'settings.json')).catch(() => ({})),
-      readSettings(path.join(folder, 'settings.local.json')).catch(() => ({})),
-    ])
-    return mergeClaudeSettings(base, local)
-  }
-
   /** The account a query runs under; Claude Code's own status tells when it is signed out. */
   private async readAccount(query: Query): Promise<AgentAccount | null> {
-    const settings = await this.readUserSettings()
+    const settings = await readClaudeSettingsDir(this.configFolder())
     const configured = configuredClaudeAccount(this.env, settings, process.platform)
     if (configured) {
       this.report(configured)
@@ -4724,7 +4725,7 @@ export class ClaudeConnection implements AgentConnection {
     preloadedSettings?: Record<string, unknown>,
   ): Promise<AgentAccount | null> {
     const env = this.env
-    const settings = preloadedSettings ?? (await this.readUserSettings())
+    const settings = preloadedSettings ?? (await readClaudeSettingsDir(this.configFolder()))
     const configured = configuredClaudeAccount(env, settings, process.platform)
     if (configured) return configured
     if (!this.cli) return null

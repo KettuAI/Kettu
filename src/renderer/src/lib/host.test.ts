@@ -2342,6 +2342,34 @@ describe('isWindowRevokedError', () => {
 })
 
 describe('fromHost and fromHostEvent fast qualification paths', () => {
+  it.for(['providers.discover', 'agentProviders.discover'])(
+    'keeps %s IDs unchanged for import without learning session routes',
+    (method, { onTestFinished }) => {
+      onTestFinished(() => forgetHostSessions(HOST_A))
+      const entry = { id: 'pi:command-code', agentId: 'pi', sourceFile: '/pi/models.json' }
+      const result = fromHost(HOST_A, method, [{ ...entry }]) as (typeof entry)[]
+      expect.soft(result).toEqual([entry])
+      expect.soft(sessionHost(entry.id)).toBeNull()
+      const input = { agentId: entry.agentId, discoveredId: result[0]!.id, name: 'command-code' }
+      for (const importing of ['providers.import', 'agentProviders.import']) {
+        expect(toHost(importing, input, 0)).toEqual({ ...input, discoveredId: entry.id })
+      }
+    },
+  )
+
+  it.for(['sessions.list', 'sessions.get'])(
+    'still qualifies %s IDs and learns their session routes',
+    (method, { onTestFinished }) => {
+      onTestFinished(() => forgetHostSessions(HOST_A))
+      const rawId = `provider-regression-${method}`
+      const summary = { id: rawId, agentId: 'pi', projectPath: '/repo' }
+      fromHost(HOST_A, method, method === 'sessions.list' ? [summary] : summary)
+      expect(summary.id).toBe(`kettu-host:${HOST_A}:${rawId}`)
+      expect(summary.projectPath).toBe(onHost(HOST_A, '/repo'))
+      expect(sessionHost(rawId)).toBe(HOST_A)
+    },
+  )
+
   it('qualifies sessions.list arrays and SessionListDelta with worktrees and bot refs', () => {
     try {
       const worktree = {

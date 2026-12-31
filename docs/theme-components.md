@@ -425,7 +425,7 @@ To start from:
   </span>
   <span class="actions" data-single="{count == 1}">
     <button k-if="canSend" k-action="send"><k-icon name="ArrowTurnBackward" size="14" /></button>
-    <button k-if="canEdit" k-action="edit"><k-icon name="Undo03" size="14" /></button>
+    <button k-if="canEdit" k-action="edit"><k-icon name="Edit02" size="14" /></button>
     <button k-action="remove"><k-icon name="Cancel01" size="14" /></button>
   </span>
 </div>
@@ -1528,7 +1528,7 @@ One row of the side panel's list of what it can show: the kinds of tab, the sess
 
 | Layout | Values |
 | --- | --- |
-| `order`, `hide`, `hover` | `terminal`, `browser`, `devices`, `files`, `git`, `board`, `swarm`, `artifacts`, `requests`, `computer`, and what plugins and the user add |
+| `order`, `hide`, `hover` | `terminal`, `browser`, `side`, `devices`, `files`, `git`, `board`, `swarm`, `artifacts`, `requests`, `computer`, and what plugins and the user add |
 
 To start from:
 

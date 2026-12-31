@@ -95,6 +95,13 @@
   flex: 0 1 auto;
   min-width: auto;
 }
+.ks-plan-chip__text {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  text-align: left;
+}
 .ks-plan-chip__count {
   flex: none;
 }
@@ -175,6 +182,17 @@
   padding: 0;
 }
 .ks-header-group[data-header-tier='xs'] .ks-plan-chip__count {
+  display: none;
+}
+
+/* Running step's Stop workflow button collapses to icon-only in narrow/xs top bars so tools stay put. */
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-workflow-stop-chip {
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-workflow-stop-chip__label {
   display: none;
 }
 

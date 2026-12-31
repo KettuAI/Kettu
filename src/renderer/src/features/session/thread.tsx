@@ -15,6 +15,7 @@ import {
 } from 'react'
 import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
+import { lazySoon } from '@renderer/components/lazy-part'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import {
   MessageScroller,
@@ -63,12 +64,11 @@ import { JumpToLatest } from './jump-to-latest'
 import { LimitReachedNotice } from './limit-reached-part'
 import { AutoArchivedThreadBar } from './session-states'
 import { useSideChat } from '@renderer/features/side-window/side-context'
-import { SideMarks } from '@renderer/features/side-window/side-marks'
+import { SideMarks } from '@renderer/features/side-window/side-slot'
 import { MessageOutline } from './outline/message-outline'
 import { RevealTarget } from './outline/reveal-target'
 import { hoverReply } from './reply-hover'
 import { ReplyMarks } from './reply-marks'
-import { ReplyToSelection } from './reply-selection'
 import { attachScrollSteady, type ScrollSteady } from './scroll-steady'
 import { SubSessionStart } from './subagent/sub-session-start'
 import {
@@ -119,6 +119,10 @@ import {
   windowConfigForPanes,
   type IndexRange,
 } from './thread-window'
+
+const ReplyToSelection = lazySoon(() =>
+  import('./reply-selection').then((module) => ({ default: module.ReplyToSelection })),
+)
 
 // Long threads render near the viewport and evict far off-screen items to measured placeholders.
 const FIRST_ITEMS = 12
@@ -1598,8 +1602,10 @@ export const Thread = memo(function Thread({
   useLayoutEffect(() => {
     const column = content.current
     if (!column) return
-    syncWidthBucket(column.clientWidth)
-    if (typeof ResizeObserver === 'undefined') return
+    if (typeof ResizeObserver === 'undefined') {
+      syncWidthBucket(column.clientWidth)
+      return
+    }
     let deferredByDrag = false
     const settleWidth = (): void => {
       syncWidthBucket(column.clientWidth)

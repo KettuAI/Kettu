@@ -73,6 +73,8 @@ export interface DiskListResult {
   warnings?: string[]
   /** How many histories could not be read, and so are not among `sessions`. */
   unreadable?: number
+  /** Session IDs confirmed on disk as internal/subagent sessions excluded from user import lists. */
+  internalSessionIds?: readonly string[]
 }
 
 export interface DiskSessionReader {

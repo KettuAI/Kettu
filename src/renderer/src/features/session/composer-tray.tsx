@@ -17,6 +17,7 @@ import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePane } from '@renderer/features/split/pane-context'
 import { SwarmWorkerTrayRow } from '@renderer/features/swarm/swarm-worker-bar'
+import { WorkflowStepTrayRow } from '@renderer/features/tasks/step-tray-row'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { InterSessionQueueStack } from './inter-session-queue'
 import { glideTrayRows } from './tray-glide'
@@ -235,6 +236,9 @@ export function ComposerTray(props: TrayProps) {
         )}
         {!props.alone && props.swarmWorker && (
           <SwarmWorkerTrayRow sessionId={props.session.id} swarmMember={props.swarmWorker} />
+        )}
+        {!props.alone && (
+          <WorkflowStepTrayRow sessionId={props.session.id} session={props.session} />
         )}
         {session && hasInterSessionQueue && (
           <InterSessionQueueStack

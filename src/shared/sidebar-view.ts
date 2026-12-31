@@ -65,7 +65,7 @@ export interface SidebarViewSessionNode<
 
 /** Structural sidebar row shape compatible with `SidebarRow` in the renderer store. */
 export type SidebarViewRow<TNode extends SidebarViewSessionNode = SidebarViewSessionNode> =
-  | { kind: 'session'; id: string; node: TNode }
+  | { kind: 'session'; id: string; node: TNode; stoppedTasks?: readonly TaskSummary[] }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
   | { kind: 'bot-work'; id: string; botId?: string; nodes: readonly TNode[] }
 

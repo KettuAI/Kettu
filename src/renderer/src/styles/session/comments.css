@@ -28,6 +28,9 @@
   background: color-mix(in srgb, var(--tooltip-fg) 16%, transparent);
   color: var(--tooltip-fg);
 }
+.ks-reply-pill--more {
+  padding: 0 7px;
+}
 .ks-reply-pill + .ks-reply-pill {
   position: relative;
   margin-left: 1px;

@@ -64,6 +64,7 @@ import { useFileDrop } from '@renderer/features/session/attachments/use-file-dro
 import { useAddMenu } from '@renderer/features/session/composer/add-menu'
 import { attachmentsBlock } from '@renderer/features/session/composer/attachments'
 import { COMPOSER_EDITOR_SIZE } from '@renderer/features/session/composer/box-height'
+import { measureLead } from '@renderer/features/session/composer/measure-lead'
 import { hasMessage } from '@renderer/features/session/composer/drafts'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import type { SelectOption } from '@renderer/features/session/composer/levels'
@@ -1909,65 +1910,69 @@ export function BotEmptyComposer({
       className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
       {...drop.handlers}
     >
-      <div className="kbw-empty">
-        <div className="kbw-empty__inner">
-          {workNow}
-          <div className="kbw-hero">
-            <BotAvatar
-              avatar={bot.avatar}
-              name={bot.name}
-              botId={bot.id}
-              size={56}
-              status={bot.status}
-            />
-            <h2 className="kbw-hero__title">{bot.name}</h2>
-            {description && <p className="kbw-hero__desc">{description}</p>}
-            <div className="kbw-hero__meta">
-              <button
-                type="button"
-                className="kbw-hero__meta-link"
-                onClick={() => openBotManage(bot.id, 'access')}
-              >
-                <Glyph icon={Folder01Icon} size={13} />
-                <span>{grantsLabel}</span>
-              </button>
-              {highestGrant && (
-                <>
-                  <span aria-hidden className="kbw-hero__meta-dot">
-                    ·
-                  </span>
-                  <span className="kbw-hero__meta-static">
-                    <Glyph icon={Shield01Icon} size={13} />
-                    <span>
-                      {t('workbench.maxGrantLevel', {
-                        level: t(`grants.access.${botAccessOfLevel(highestGrant)}`),
-                      })}
-                    </span>
-                  </span>
-                </>
-              )}
+      <div className="kbw-empty kettu-mid-page">
+        <div className="kbw-empty__inner kettu-mid">
+          <div className="kettu-mid__lead">
+            {workNow}
+            <div ref={measureLead} className="kettu-mid__heading">
+              <div className="kbw-hero">
+                <BotAvatar
+                  avatar={bot.avatar}
+                  name={bot.name}
+                  botId={bot.id}
+                  size={56}
+                  status={bot.status}
+                />
+                <h2 className="kbw-hero__title">{bot.name}</h2>
+                {description && <p className="kbw-hero__desc">{description}</p>}
+                <div className="kbw-hero__meta">
+                  <button
+                    type="button"
+                    className="kbw-hero__meta-link"
+                    onClick={() => openBotManage(bot.id, 'access')}
+                  >
+                    <Glyph icon={Folder01Icon} size={13} />
+                    <span>{grantsLabel}</span>
+                  </button>
+                  {highestGrant && (
+                    <>
+                      <span aria-hidden className="kbw-hero__meta-dot">
+                        ·
+                      </span>
+                      <span className="kbw-hero__meta-static">
+                        <Glyph icon={Shield01Icon} size={13} />
+                        <span>
+                          {t('workbench.maxGrantLevel', {
+                            level: t(`grants.access.${botAccessOfLevel(highestGrant)}`),
+                          })}
+                        </span>
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
-
           {composer}
-
-          {!offline && !workNow && (
-            <div className="kbw-starters">
-              {starters.map((starter) => (
-                <Button
-                  key={starter.text}
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled}
-                  onClick={() => applyStarter(starter.text)}
-                >
-                  <Glyph icon={starter.icon} size={14} className="text-(--icon-default)" />
-                  {starter.text}
-                </Button>
-              ))}
-            </div>
-          )}
+          <div className="kettu-mid__below">
+            {!offline && !workNow && (
+              <div className="kbw-starters">
+                {starters.map((starter) => (
+                  <Button
+                    key={starter.text}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={disabled}
+                    onClick={() => applyStarter(starter.text)}
+                  >
+                    <Glyph icon={starter.icon} size={14} className="text-(--icon-default)" />
+                    {starter.text}
+                  </Button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

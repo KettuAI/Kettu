@@ -32,6 +32,7 @@ import {
   INBOX_MIN_FREE_BYTES_MAX,
   isOnboardingModeSelected,
   normalizeCustomProxyUrl,
+  questionLayoutOf,
   resolveEffectiveAgentProxy,
   stepZoom,
   TERMINAL_FONT_SIZE_PRESETS,
@@ -4142,6 +4143,45 @@ describe('thread auto-expand settings', () => {
   })
 })
 
+describe('question layout setting', () => {
+  it('defaults to steps, loads valid values, and falls back to steps on unknown or invalid values', async () => {
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('steps')
+    expect(questionLayoutOf(undefined)).toBe('steps')
+    expect(questionLayoutOf('unknown')).toBe('steps')
+    expect(questionLayoutOf('all')).toBe('all')
+
+    await save({ version: 1, thread: { questionLayout: 'all' } })
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('all')
+    await save({ version: 1, thread: { questionLayout: 'steps' } })
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('steps')
+    for (const bad of ['tiled', 'one', 1, true, null, {}]) {
+      await save({ version: 1, thread: { questionLayout: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('steps')
+    }
+  })
+
+  it('validates, merges, persists, stays client-side, and syncs as a portable setting', async () => {
+    const patch = validateSettingsPatch({ thread: { questionLayout: 'all' } })
+    expect(patch).toEqual({ thread: { questionLayout: 'all' } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.thread.questionLayout).toBe('all')
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).thread.questionLayout).toBe(
+      'all',
+    )
+    expect(PORTABLE_SETTINGS_KEYS).toContain('thread.questionLayout')
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('all')
+
+    for (const bad of ['tiled', '', 1, true, null, []]) {
+      expect(() => validateSettingsPatch({ thread: { questionLayout: bad } })).toThrow()
+    }
+  })
+})
+
 describe('guided questions setting', () => {
   it('defaults to false, loads stored booleans, and falls back to false on invalid values', async () => {
     expect((await SettingsStore.load(dir)).get().thread.guidedQuestions).toBe(false)
@@ -6463,12 +6503,12 @@ describe('agents.pi.permissionModes setting', () => {
 })
 
 describe('agents.antigravity.autoCompactThreshold setting', () => {
-  it('defaults to 85% for omitted/old files, validates thresholds and off only for Antigravity, persists, and syncs to hosts', async () => {
+  it('defaults to off for omitted/old files, validates thresholds and off only for Antigravity, persists explicit percents including 85%, and syncs to hosts', async () => {
     const store = await SettingsStore.load(dir)
     expect(store.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
-    expect(antigravityAutoCompactThreshold(store.get())).toBe(85)
+    expect(antigravityAutoCompactThreshold(store.get())).toBeNull()
 
-    // Old settings file without the field keeps the default 85% threshold.
+    // Old settings file without the field or with explicit false resolves to off (null).
     const legacyDir = await mkdtemp(join(tmpdir(), 'kettu-settings-compact-legacy-'))
     try {
       await writeFile(
@@ -6477,7 +6517,18 @@ describe('agents.antigravity.autoCompactThreshold setting', () => {
       )
       const legacy = await SettingsStore.load(legacyDir)
       expect(legacy.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
-      expect(antigravityAutoCompactThreshold(legacy.get())).toBe(85)
+      expect(antigravityAutoCompactThreshold(legacy.get())).toBeNull()
+
+      await writeFile(
+        join(legacyDir, 'settings.json'),
+        JSON.stringify({
+          version: 1,
+          agents: { antigravity: { enabled: true, autoCompactThreshold: false } },
+        }),
+      )
+      const legacyOff = await SettingsStore.load(legacyDir)
+      expect(legacyOff.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
+      expect(antigravityAutoCompactThreshold(legacyOff.get())).toBeNull()
     } finally {
       await rm(legacyDir, { recursive: true, force: true })
     }
@@ -6522,21 +6573,20 @@ describe('agents.antigravity.autoCompactThreshold setting', () => {
     expect(antigravityAutoCompactThreshold(hostSettings(store.get(), 'en'))).toBe(70)
     expect(hostSettingsPart(store.get()).agents.antigravity?.autoCompactThreshold).toBe(70)
 
-    // Turning off stores false and resolves to null.
-    store.update({ agents: { antigravity: { autoCompactThreshold: false } } })
-    await store.flush()
-    expect(store.get().agents.antigravity?.autoCompactThreshold).toBe(false)
-    expect(antigravityAutoCompactThreshold(store.get())).toBeNull()
-    expect((await SettingsStore.load(dir)).get().agents.antigravity?.autoCompactThreshold).toBe(
-      false,
-    )
-    expect(antigravityAutoCompactThreshold(hostSettings(store.get(), 'en'))).toBeNull()
-
-    // Resetting to 85% (default) or null omits the stored key cleanly.
+    // Explicit 85% must also be persisted (no longer stripped as an implicit default).
     store.update({ agents: { antigravity: { autoCompactThreshold: 85 } } })
     await store.flush()
-    expect(store.get().agents.antigravity).toBeUndefined()
+    expect(store.get().agents.antigravity?.autoCompactThreshold).toBe(85)
     expect(antigravityAutoCompactThreshold(store.get())).toBe(85)
+    expect((await SettingsStore.load(dir)).get().agents.antigravity?.autoCompactThreshold).toBe(85)
+
+    // Turning off with false (or null) omits the stored key cleanly and resolves to null.
+    store.update({ agents: { antigravity: { autoCompactThreshold: false } } })
+    await store.flush()
+    expect(store.get().agents.antigravity).toBeUndefined()
+    expect(antigravityAutoCompactThreshold(store.get())).toBeNull()
+    expect((await SettingsStore.load(dir)).get().agents.antigravity).toBeUndefined()
+    expect(antigravityAutoCompactThreshold(hostSettings(store.get(), 'en'))).toBeNull()
 
     // On-disk invalid harness key is ignored while valid Antigravity values load.
     await save({

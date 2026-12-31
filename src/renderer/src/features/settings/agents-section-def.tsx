@@ -21,6 +21,7 @@ import { useStartedSessionRows } from './started-sessions'
 import { useUserCommandsRolesRows } from './user-commands-roles'
 import { useWorkflowRows } from './workflow-settings'
 import { useBotSettingsRows } from './bot-settings'
+import { lazyPart } from '@renderer/components/lazy-part'
 import {
   AgentListItemById,
   AgentsFooter,
@@ -28,7 +29,6 @@ import {
   AgentsSortableCard,
   NoAgents,
 } from './agents-section'
-import { AgentPage } from './agent-page'
 import {
   HarnessUpdateCheck,
   HarnessesFooter,
@@ -41,6 +41,8 @@ import type { GroupDef, RowDef, SectionDef } from './model'
 import { DefaultAgent, GeneralSwitch, ToolLoopAbortCapChoice } from './general-controls'
 import { LightModelChoice } from './light-model-controls'
 import { group } from './section-group'
+
+const AgentPage = lazyPart(() => import('./agent-page').then((m) => ({ default: m.AgentPage })))
 
 export function useAgentsSection(): SectionDef {
   const { t } = useTranslation('settings')

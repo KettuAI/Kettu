@@ -131,7 +131,8 @@
       "terminal": "终端",
       "git": "Git"
     },
-    "sideChat": "打开或收起侧聊"
+    "sideChat": "收起或放回侧聊浮窗",
+    "newSideChat": "新侧聊"
   },
   "topBar": {
     "showSidebar": "显示侧边栏",
@@ -203,12 +204,14 @@
   },
   "surfaces": {
     "tabs": "侧边面板的标签",
-    "add": "在侧边面板里打开",
+    "add": "新标签页",
+    "newTab": "新标签页",
     "recording": "正在录屏",
     "kinds": {
       "terminal": "终端",
       "browser": "网页",
       "devices": "设备",
+      "side": "侧聊",
       "panes": "面板"
     },
     "empty": {
@@ -217,6 +220,7 @@
     },
     "cards": {
       "noChanges": "没有改动",
+      "resumeSide": "继续之前的侧聊",
       "off": {
         "noProject": "未选项目",
         "firstMessage": "先发消息",
@@ -233,6 +237,7 @@
     "list": {
       "terminal": "终端",
       "browser": "网页",
+      "side": "侧聊",
       "devices": "移动设备",
       "files": "文件",
       "git": "Git",

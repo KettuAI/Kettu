@@ -1,9 +1,11 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
+import http from 'node:http'
 import https from 'node:https'
 import net, { type AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BYPASS_EXAMPLES } from '@shared/proxy-bypass.examples'
+import { proxyFetch } from './proxy-fetch'
 import {
   createProxyAgent,
   matchesNoProxy,
@@ -97,6 +99,11 @@ describe('proxy URL normalization and redaction', () => {
   })
 
   it('strips credentials from proxy URLs and arbitrary error messages', () => {
+    expect(redactProxyUrl(' alice:secret@127.0.0.1:0')).toBe('http://127.0.0.1:0')
+    for (const p of ['', 'http://'])
+      for (const a of ['a:p://w', 'a:1/s', 'C\\a:s', 'a:1?s', 'a:1#s'])
+        expect(() => createProxyAgent(`${p}${a}@h:8`, true)).toThrow(`Invalid proxy URL: ${p}h:8`)
+    expect(redactProxyUrl('not a url')).toBe('not a url')
     expect(redactProxyUrl('http://alice:secret@127.0.0.1:7890')).toBe('http://127.0.0.1:7890')
     expect(redactProxyUrl('socks5://user:p%40ss@127.0.0.1:10808')).toBe('socks5://127.0.0.1:10808')
     expect(
@@ -471,6 +478,32 @@ describe('SOCKS5 proxy agent', () => {
     } finally {
       agent.destroy()
     }
+  })
+
+  it.each([
+    ['b%40t', 'pa%ss', 'b@t', 'pa%ss'],
+    ['bot%', 'pa%25ss', 'bot%', 'pa%ss'],
+    ['bot', 'end%', 'bot', 'end%'],
+  ])('handles bare percent signs in SOCKS5 auth (%#)', async (username, password, user, pass) => {
+    const socks = await startMockSocks5Server({ expectedAuth: { user, pass }, replyCode: 0x05 })
+    const auth = `${username}:${password}`
+    const url = `socks5://${auth}@127.0.0.1:${socks.port}`
+    const fetcher = proxyFetch(() => ({ ALL_PROXY: url }), 'linux')
+    await expect(fetcher('https://example.test/')).rejects.toMatchObject({
+      message: 'SOCKS5 tunnel to example.test:443 failed: connection refused',
+    })
+    const agent = createProxyAgent(url, false)
+    try {
+      const req = http.request('http://example.test/', { agent })
+      const failure = new Promise<Error>((resolve) => req.on('error', resolve))
+      req.end()
+      expect((await failure).message).toBe(
+        'SOCKS5 tunnel to example.test:80 failed: connection refused',
+      )
+    } finally {
+      agent.destroy()
+    }
+    expect(socks.targets).toEqual(['example.test:443', 'example.test:80'])
   })
 
   it('surfaces a clear error when the SOCKS5 server refuses the tunnel', async () => {

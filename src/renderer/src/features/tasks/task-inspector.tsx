@@ -6,7 +6,9 @@ import {
   ComputerIcon,
   File01Icon,
   LinkSquare02Icon,
+  MoreHorizontalIcon,
   PinIcon,
+  RefreshIcon,
   Shield01Icon,
   SparklesIcon,
   UserIcon,
@@ -34,6 +36,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -50,7 +53,7 @@ import { useModelLine } from '@renderer/features/agents/model-line'
 import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
 import { SessionView } from '@renderer/features/session/session-view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { Glyph } from '@renderer/features/shell/glyph'
+import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { runningFor } from '@renderer/lib/format'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
@@ -83,7 +86,7 @@ import {
   useModelText,
   whoPicksText,
 } from './model'
-import { NeedCards, StepNeedCards } from './needs'
+import { NeedCards, StepNeedCards, StopWorkflowButton } from './needs'
 import { PinEditor } from './pin-editor'
 import { StepTitleDisplay } from './step-title'
 import { useStepTitleParts } from './use-step-title'
@@ -103,6 +106,8 @@ export function TaskInspector({
   onClose,
   overlay,
   focusNeed = null,
+  onRestartStep,
+  restartStepDisabled = false,
 }: {
   view: TaskView
   selectedStepId: string
@@ -113,6 +118,9 @@ export function TaskInspector({
   overlay: boolean
   /** Incremented by the pinned needs banner to scroll to and focus the active waiting card. */
   focusNeed?: { key: string; nonce: number } | null
+  /** Explicit menu-only action to restart the selected step of a stopped workflow. */
+  onRestartStep?: (stepId: string) => void
+  restartStepDisabled?: boolean
 }) {
   const { t } = useTranslation(['tasks', 'common'])
   const asideRef = useRef<HTMLElement>(null)
@@ -236,6 +244,8 @@ export function TaskInspector({
           hasEmbeddedSession={hasEmbeddedSession}
           stepPane={stepPane}
           onStepPaneChange={setStepPane}
+          onRestartStep={onRestartStep ? () => onRestartStep(selectedStep.id) : undefined}
+          restartStepDisabled={restartStepDisabled}
         />
       )}
 
@@ -276,6 +286,8 @@ function StepWorkbenchSubbar({
   hasEmbeddedSession,
   stepPane,
   onStepPaneChange,
+  onRestartStep,
+  restartStepDisabled = false,
 }: {
   view: TaskView
   step: WorkflowStep
@@ -283,6 +295,8 @@ function StepWorkbenchSubbar({
   hasEmbeddedSession: boolean
   stepPane: 'conversation' | 'details'
   onStepPaneChange: (pane: 'conversation' | 'details') => void
+  onRestartStep?: () => void
+  restartStepDisabled?: boolean
 }) {
   const { t } = useTranslation('tasks')
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
@@ -313,6 +327,28 @@ function StepWorkbenchSubbar({
               { value: 'details', label: t('workbench.stepDetails') },
             ]}
           />
+        )}
+        {view.status === 'cancelled' && onRestartStep && (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  size="icon-xs"
+                  variant="quiet"
+                  aria-label={t('page.more')}
+                  title={t('page.more')}
+                />
+              }
+            >
+              <Glyph icon={MoreHorizontalIcon} size={14} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem disabled={restartStepDisabled} onClick={onRestartStep}>
+                <MenuGlyph icon={RefreshIcon} />
+                {t('menu.restartStep')}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
         {canOpenFull && round?.sessionId && (
           <Button
@@ -438,7 +474,8 @@ function CollabCompleteBar({
           {error}
         </p>
       )}
-      <div className="flex flex-wrap justify-end gap-1.5">
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
+        <StopWorkflowButton view={view} disabled={busy} className="mr-auto" />
         {multiOutcome ? (
           step.outcomes.map((outcome, idx) => (
             <Button

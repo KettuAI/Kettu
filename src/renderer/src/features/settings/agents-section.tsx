@@ -51,8 +51,12 @@ import { EmptyRow, ItemRow, RowGroup, RowShell, PendingItemRow } from './rows'
 import type { RowDef } from './model'
 import { useApply } from './use-apply'
 import { useScopedDot } from './use-scoped-dot'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { sourcesLine } from './agent-sources-line'
-import { AddAgentDialog } from './add-agent-dialog'
+
+const AddAgentDialog = lazyPart(() =>
+  import('./add-agent-dialog').then((m) => ({ default: m.AddAgentDialog })),
+)
 
 function useAddable(): AgentStatus[] {
   const { useAgentsStore } = useHostScope()
@@ -456,13 +460,15 @@ function AddAgentButton({ primary = false }: { primary?: boolean }) {
       >
         {t('agents.add.button')}
       </SetButton>
-      <AddAgentDialog
-        open={open}
-        onOpenChange={onOpenChange}
-        harnesses={addable}
-        preset={preset}
-        finalFocus={trigger}
-      />
+      {open && (
+        <AddAgentDialog
+          open
+          onOpenChange={onOpenChange}
+          harnesses={addable}
+          preset={preset}
+          finalFocus={trigger}
+        />
+      )}
     </>
   )
 }

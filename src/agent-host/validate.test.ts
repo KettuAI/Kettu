@@ -534,6 +534,10 @@ describe('createValidators', () => {
       sessionId: 's',
       access: 'follow',
     })
+    expect(posix['sessions.sideAccess']({ sessionId: 's', access: 'ask' })).toEqual({
+      sessionId: 's',
+      access: 'ask',
+    })
     rejects(() => posix['sessions.sideAccess']({ sessionId: 's', access: 'all' }))
     rejects(() => posix['sessions.sideAccess']({ sessionId: 's' }))
     const passage = { entryId: 'e1', start: 0, end: 4 }
@@ -2545,6 +2549,15 @@ describe('routine requests', () => {
     scope: { level: 'read', web: false },
     timeLimitMinutes: 60,
   }
+
+  it('preserves enabled on routine creation only when supplied as a boolean', () => {
+    const create = posix['routines.create']
+    expect(create({ ...draft, enabled: false }).enabled).toBe(false)
+    expect(create({ ...draft, enabled: true }).enabled).toBe(true)
+    expect(create(draft)).not.toHaveProperty('enabled')
+    rejects(() => create({ ...draft, enabled: 'false' }))
+    rejects(() => create({ ...draft, enabled: null }))
+  })
 
   it('keeps the sessions of 100 runs unless the draft chooses another of the choices', () => {
     expect(posix['routines.create'](draft)).toMatchObject({ keptRunSessions: 100 })
@@ -9087,6 +9100,7 @@ describe('static model provider requests', () => {
     const apply = posix['migration.apply']
     expect(
       apply({
+        applyId: 'apply-1',
         plan: {
           schemaVersion: 1,
           migratorVersion: '0.1.0',
@@ -9108,6 +9122,7 @@ describe('static model provider requests', () => {
         },
       }),
     ).toMatchObject({
+      applyId: 'apply-1',
       options: {
         importProjects: true,
         importSessions: true,
@@ -9117,6 +9132,26 @@ describe('static model provider requests', () => {
       },
     })
     rejects(() => apply({ plan: { schemaVersion: 99 }, options: {} }))
+    rejects(() =>
+      apply({
+        applyId: '',
+        plan: {
+          schemaVersion: 1,
+          migratorVersion: '0.1.0',
+          generatedAt: '2026-12-21T00:00:00.000Z',
+          sources: [],
+          projects: [],
+          sessions: [],
+          bots: [],
+          repoInitScripts: [],
+          skipped: [],
+          warnings: [],
+        },
+        options: {},
+      }),
+    )
+    expect(posix['migration.cancelApply']({ applyId: 'apply-1' })).toEqual({ applyId: 'apply-1' })
+    rejects(() => posix['migration.cancelApply']({ applyId: '' }))
   })
 
   it('validates git.amendCommit parameters strictly', () => {

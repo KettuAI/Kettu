@@ -9,7 +9,7 @@ import {
 import {
   activityOf,
   useHostActivity,
-  waitingElsewhere,
+  waitingElsewhereCount,
 } from '@renderer/features/sidebar/host-activity'
 import { HostHover } from '@renderer/features/sidebar/host-hover'
 import { useSidebarStatusMatches } from '@renderer/features/sidebar/use-sidebar-status-matches'
@@ -190,10 +190,16 @@ describe('useHostActivity', () => {
     expect(countOf({ ...asking, origin: 'user' })).toEqual({ waiting: 1, running: 0 })
   })
 
-  it('has no waiting dot for an offline computer (#8849)', () => {
-    const waiting = new Map([[HOST_A, { waiting: 1, running: 0 }]])
-    expect(waitingElsewhere(waiting, setHosts({ [HOST_A]: 'offline' }), null)).toBe(false)
-    expect(waitingElsewhere(waiting, setHosts({ [HOST_A]: 'online' }), null)).toBe(true)
+  it('has no waiting dot for an offline computer and accounts for workspaces (#8849)', () => {
+    const waiting = new Map([
+      [HOST_A, { waiting: 1, running: 0 }],
+      [HOST_B, { waiting: 2, running: 0 }],
+    ])
+    expect(waitingElsewhereCount(waiting, setHosts({ [HOST_A]: 'offline' }), [null])).toBe(0)
+    expect(waitingElsewhereCount(waiting, setHosts({ [HOST_A]: 'online' }), [null])).toBe(1)
+    const twoHosts = setHosts({ [HOST_A]: 'online', [HOST_B]: 'online' })
+    expect(waitingElsewhereCount(waiting, twoHosts, [null, HOST_A])).toBe(2)
+    expect(waitingElsewhereCount(waiting, twoHosts, [null, HOST_A, HOST_B])).toBe(0)
   })
 })
 

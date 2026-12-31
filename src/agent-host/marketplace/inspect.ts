@@ -14,7 +14,6 @@ import {
   AVATAR_PACK_MAX_FILES,
   validateAvatarPackFiles,
 } from '@shared/avatar-packs'
-import { CARD_LIMITS, CARD_MANIFEST } from '@shared/market-cards'
 import type { HostThemeInstallFile } from '@shared/host-control'
 import {
   isProgramFile,
@@ -64,7 +63,7 @@ import {
   type TarLimits,
   type Tarball,
 } from './tarball'
-import { inspectCardFiles } from './inspect-card'
+import { inspectLocalTemplateDir, inspectTarballTemplateDir } from './inspect-template'
 
 export const INSPECT_TAR_LIMITS: TarLimits = {
   downloadBytes: 30 * 1024 * 1024,
@@ -855,8 +854,17 @@ export function discoverTarballItems(
       items.push(inspectAvatarPackFiles(filesUnderDir(tarball, dir), dir, fallbackName, linkFound))
       continue
     }
-    if (publishing && byBase.has(CARD_MANIFEST)) {
-      items.push(inspectCardFiles(filesUnderDir(tarball, dir), dir, fallbackName, linkFound))
+    const tplItem = inspectTarballTemplateDir(
+      byBase,
+      () => filesUnderDir(tarball, dir),
+      dir,
+      fallbackName,
+      linkFound,
+      publishing,
+    )
+    if (tplItem) {
+      if (tplItem.kind !== 'card') tplItem.githubUrl = githubOriginUrl(source, dir)
+      items.push(tplItem)
       continue
     }
 
@@ -1498,16 +1506,14 @@ async function inspectSingleLocalPackageDir(
   appVersion: string,
 ): Promise<MarketInspectItem | null> {
   const at = (name: string) => path.join(dir, name)
-  const [hasPlugin, hasTheme, hasSkill, hasServer, hasWorkflow, hasAvatarPack, hasCard] =
-    await Promise.all([
-      fileExists(at(MANIFEST_FILE)),
-      fileExists(at('theme.json')),
-      fileExists(at(SKILL_FILE)),
-      fileExists(at('server.json')),
-      fileExists(at('workflow.yaml')),
-      fileExists(at(AVATAR_PACK_MANIFEST)),
-      fileExists(at(CARD_MANIFEST)),
-    ])
+  const [hasPlugin, hasTheme, hasSkill, hasServer, hasWorkflow, hasAvatarPack] = await Promise.all([
+    fileExists(at(MANIFEST_FILE)),
+    fileExists(at('theme.json')),
+    fileExists(at(SKILL_FILE)),
+    fileExists(at('server.json')),
+    fileExists(at('workflow.yaml')),
+    fileExists(at(AVATAR_PACK_MANIFEST)),
+  ])
   const fallbackName = path.basename(dir)
 
   if (hasPlugin) {
@@ -1575,16 +1581,7 @@ async function inspectSingleLocalPackageDir(
     item.localPath = dir
     return item
   }
-  if (hasCard) {
-    const { files, linkFound } = await readLocalDirFiles(dir, {
-      maxFiles: CARD_LIMITS.files,
-      maxBytes: CARD_LIMITS.bytes,
-    })
-    const item = inspectCardFiles(files, subpath, fallbackName, linkFound)
-    item.localPath = dir
-    return item
-  }
-  return null
+  return inspectLocalTemplateDir(dir, subpath, fallbackName, readLocalDirFiles)
 }
 
 /** The skills in the folders of an unpacked archive, as deep as in a local folder. */

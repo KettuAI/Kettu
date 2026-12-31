@@ -204,6 +204,7 @@ export class WindowsIdleWorker {
     const onDown = () => {
       if (this.child === child) this.dispose()
     }
+    child.stdin.on('error', onDown)
     child.once('exit', onDown)
     child.once('error', onDown)
 

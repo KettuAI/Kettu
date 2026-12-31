@@ -3,7 +3,9 @@
 // the drafts a host keeps of what was not published.
 
 import type { MarketAvatarPackSummary } from './avatar-packs'
+import type { MarketBotTemplateSummary } from './bot-templates'
 import type { MarketCardSummary } from './market-cards'
+import type { MarketRoleSummary } from './role-templates'
 import { LISTING_LINE_WIDTH, listingTextWidth } from './listing-locale'
 import type {
   MarketAuthor,
@@ -25,6 +27,8 @@ export const PUBLISHABLE_KINDS = [
   'theme',
   'avatar-pack',
   'card',
+  'bot-template',
+  'role',
 ] as const
 export type PublishableKind = (typeof PUBLISHABLE_KINDS)[number]
 
@@ -405,6 +409,10 @@ export interface MineListing {
   avatarPack?: MarketAvatarPackSummary
   /** When an agent uses a card, and what its columns hold. */
   card?: MarketCardSummary
+  /** Summary for Bot template listings so cards show avatar, delivery rules, and recommended tools. */
+  botTemplate?: MarketBotTemplateSummary
+  /** Summary for Role template listings so cards show suggested model and required tools. */
+  role?: MarketRoleSummary
   /** Its page on the web, which people it is shared with open; null or absent without one. */
   shareUrl?: string | null
   /** Minimum Kettu version required by the current version, when the listing declares one. */
@@ -542,6 +550,10 @@ export interface MarketListing {
   avatarPack?: MarketAvatarPackSummary
   /** When an agent uses a card, and what its columns hold. */
   card?: MarketCardSummary
+  /** Summary for Bot template listings so cards show avatar, delivery rules, and recommended tools. */
+  botTemplate?: MarketBotTemplateSummary
+  /** Summary for Role template listings so cards show suggested model and required tools. */
+  role?: MarketRoleSummary
   adds?: PublishAdds[]
   /** The programs of its own a plugin brings, with the build each came from. */
   native?: ListedNative

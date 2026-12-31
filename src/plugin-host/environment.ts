@@ -1,6 +1,6 @@
 // One plugin's script in an engine of its own. The script sees no host object: it gets `kettu`,
 // `console`, `setTimeout`, `clearTimeout`, `module` and `exports`, which the bootstrap below
-// builds inside the engine over five host functions that take and return only numbers and
+// builds inside the engine over six host functions that take and return only numbers and
 // strings. Every value crosses as JSON text of a bounded size, and every entry into the script
 // runs against a deadline.
 
@@ -26,6 +26,7 @@ import {
   type PluginHookReply,
   type PluginLogSource,
 } from '@shared/plugin-host'
+import { PLUGIN_BOT_CHANNEL_EVENTS } from '@shared/plugin-bot-channels'
 import type { Engine } from './engine'
 import { CallOrigins, type Origin } from './origins'
 
@@ -180,15 +181,23 @@ const BOOTSTRAP = `(function (native) {
       const set = listeners.get(b)
       const payload = JSON.parse(c)
       const errors = []
+      // Nothing reads what a reply's listeners return: it must not fail a message that went, and
+      // a failure is told at once, since another listener may never settle.
+      const unread = b === '${PLUGIN_BOT_CHANNEL_EVENTS.reply}'
       const failed = (error) => {
         const text = describe(error)
-        if (errors.length < ${HOOK_ERRORS_KEPT}) errors.push(text.slice(0, ${HOOK_ERROR_CHARS}))
+        if (errors.length < ${HOOK_ERRORS_KEPT}) {
+          const kept = text.slice(0, ${HOOK_ERROR_CHARS})
+          errors.push(kept)
+          if (unread) native.failed(a, kept)
+        }
         native.log('error', 'A listener of "' + b + '" failed: ' + text)
       }
       const runs = []
       for (const listener of set ? [...set] : []) {
         try {
-          runs.push(Promise.resolve(listener(payload)))
+          const run = Promise.resolve(listener(payload))
+          runs.push(unread ? run.then(() => {}, failed) : run)
         } catch (error) {
           if (outOfMemory(error)) throw error
           failed(error)
@@ -197,8 +206,8 @@ const BOOTSTRAP = `(function (native) {
       Promise.allSettled(runs).then((settled) => {
         const answers = []
         for (const one of settled) {
-          if (one.status === 'fulfilled') answers.push(one.value === undefined ? null : one.value)
-          else failed(one.reason)
+          if (one.status === 'rejected') failed(one.reason)
+          else if (!unread) answers.push(one.value === undefined ? null : one.value)
         }
         let text
         try {
@@ -248,6 +257,8 @@ interface PendingCall {
   origin: Origin | null
   /** 本次请求允许回传的最大 JSON 字符数（常规 1 MiB，`sync.*` 钩子扩展至 3 MiB 以承载 2 MiB 密文 Base64）。 */
   maxChars: number
+  /** Listeners that failed, of a hook whose answers nothing reads. */
+  failures: string[]
 }
 
 function failure(code: PluginRequestError['code'], message: string): PluginRequestError {
@@ -352,6 +363,9 @@ export class PluginEnvironment {
       )
       expose('settle', (env, id, ok, text) =>
         env.settle(context.getNumber(id!), context.getNumber(ok!) === 1, context.getString(text!)),
+      )
+      expose('failed', (env, id, text) =>
+        env.noteFailure(context.getNumber(id!), context.getString(text!)),
       )
       expose('timer', (env, id, ms) =>
         env.startTimer(context.getNumber(id!), context.getNumber(ms!)),
@@ -460,7 +474,9 @@ export class PluginEnvironment {
         }
         this.finish(id)
         this.options.log('warn', `"${name}" did not answer within ${answerMs} ms`, 'host')
-        reject(failure('timeout', `The plugin did not answer within ${answerMs} ms`))
+        // A listener that failed is not hidden by another that never settles.
+        if (pending.failures.length > 0) resolve({ answers: [], errors: pending.failures })
+        else reject(failure('timeout', `The plugin did not answer within ${answerMs} ms`))
       }
       const pending: PendingCall = {
         resolve,
@@ -468,6 +484,7 @@ export class PluginEnvironment {
         timer: setTimeout(expire, answerMs),
         origin: this.origins.begin(asked),
         maxChars,
+        failures: [],
       }
       this.calls.set(id, pending)
       const limitMs = quick ? this.limits.beforeSendMs : this.limits.callMs
@@ -674,6 +691,8 @@ export class PluginEnvironment {
     const call = this.finish(id)
     if (!call) return
     if (!ok) return call.reject(failure('failed', text.slice(0, PLUGIN_LOG_LINE_CHARS)))
+    // What the host kept stands, whatever the script made of its own list.
+    if (call.failures.length > 0) return call.resolve({ answers: [], errors: call.failures })
     if (text.length > call.maxChars) {
       return call.reject(failure('too_large', 'The answer is too large to pass'))
     }
@@ -682,6 +701,15 @@ export class PluginEnvironment {
     } catch {
       call.reject(failure('failed', 'The answer is not JSON'))
     }
+  }
+
+  // Bounded here too: the script can replace what the bootstrap's own bounds are built from.
+  private noteFailure(id: number, text: string): void {
+    if (this.interrupted || this.outOfMemory) return
+    const call = this.calls.get(id)
+    if (!call || call.failures.length >= HOOK_ERRORS_KEPT) return
+    // Copied, since a slice alone keeps the whole of a long text alive.
+    call.failures.push(structuredClone(text.slice(0, HOOK_ERROR_CHARS)))
   }
 
   private startTimer(id: number, ms: number): void {

@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentAccount, PlanLimit, SessionSummary } from '@shared/agent-host'
+import { effectiveContextWindow } from '@shared/context'
 import { displaySpeed } from '@shared/output-speed'
 import { limitsForModel } from '@shared/plan-limits'
 import { authoritativeExpiry, cacheExpiry } from '@shared/prompt-cache'
@@ -282,7 +283,8 @@ function useFootData(foot: ComposerFootProps, read: Readings): ComponentData<'co
 
   const speed = read.speed && displaySpeed(read.speed)
   const window = context.shown && !context.pending && context.shown.size > 0 ? context.shown : null
-  const share = window ? window.used / window.size : 0
+  const cap = window ? effectiveContextWindow(window) : 0
+  const share = window && cap > 0 ? Math.min(1, Math.max(0, window.used / cap)) : 0
   return {
     ...(place.scratch ? {} : { project: place.label }),
     ...(hostOfPath(foot.projectPath) === null ? {} : { host: hostName }),
@@ -303,11 +305,11 @@ function useFootData(foot: ComposerFootProps, read: Readings): ComponentData<'co
         }
       : {}),
     ...limitsData(read.holding, now),
-    ...(window
+    ...(window && cap > 0
       ? {
           context: {
             used: window.used,
-            size: window.size,
+            size: cap,
             percent: Math.round(share * 100),
             level: METER[contextTone(share)],
           },

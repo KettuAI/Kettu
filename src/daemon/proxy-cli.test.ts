@@ -87,6 +87,7 @@ async function startProxyControl(
     'ssh.setup': stub,
     'report.build': stub,
     'verbose.set': stub,
+    'perf.set': stub,
     'account.reload': stub,
     'hosts.list': stub,
     'hosts.discover': stub,

@@ -44,6 +44,31 @@ describe('readSheetFile on a CSV file', () => {
     expect(await lost(`a${','.repeat(300)}`)).toEqual([])
   })
 
+  it('keeps oversized CSV formulas as text without dropping the sheet', async () => {
+    const limit = `=${'x'.repeat(8_191)}`
+    const over = `${limit}x`
+    const long = `=${'x'.repeat(39_999)}`
+    const csv = `${limit},"${over}",${long},42`
+    const book = await imported('Data.csv', csv)
+    expect(book.sheets[0]!.cells).toEqual({
+      A1: limit,
+      B1: { v: over },
+      C1: { v: long.slice(0, 32_767) },
+      D1: 42,
+    })
+    const parse = (A1: unknown) =>
+      parseWorkbook(JSON.stringify({ sheets: [{ name: 'Data', cells: { A1 } }] }))
+    expect(parse(over)).toHaveProperty('problems')
+    expect(parse({ f: over })).toHaveProperty('problems')
+    expect(parse({ v: long })).toHaveProperty('problems')
+    expect(await read('Data.csv', csv)).toMatchObject({
+      lost: [
+        { kind: 'texts', count: 1 },
+        { kind: 'formulas', count: 2 },
+      ],
+    })
+  })
+
   it('keeps leading zeros and plus signs', async () => {
     const csv = '007,+8613800000000,-0.5,0,0.25\r\n'
     const book = await imported('Codes.csv', csv)

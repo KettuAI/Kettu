@@ -11,12 +11,16 @@ import { clockTime, daysBefore, monthDayTime } from '@renderer/lib/format'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { setSideAccess } from './side-actions'
+import { useSideChat } from './side-context'
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
 
 /** Above a question: the main conversation as its answer knows it. */
 export function SideRead({ read }: { read: NonNullable<UserEntry['read']> }) {
   const { t } = useTranslation('session')
+  const chat = useSideChat()
+  // In a side panel tab, the initial read time stands in the context bar above the thread.
+  if (chat?.place === 'panel' && !read.turns) return null
   const time = daysBefore(read.at) === 0 ? clockTime(read.at) : monthDayTime(read.at)
   return (
     <div className="ks-side-read">

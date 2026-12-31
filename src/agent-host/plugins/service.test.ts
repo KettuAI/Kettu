@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommunityListing } from '@shared/market-community'
 import { MARKET_ICON_LIMITS, type MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
@@ -935,7 +935,13 @@ describe('updating a plugin', () => {
     mcp.mcpServers['extra'] = { type: 'streamable-http', url: 'https://extra.example.com/mcp' }
     next(h, '1.1.0', { ...files, 'mcp.json': JSON.stringify(mcp) })
     // Adding a new MCP server (and changing package files alongside bundled stdio server) holds until approved.
+    // Batch checkUpdates() skips disabled plugins; explicit single-plugin checkUpdates(id) still inspects it.
     expect((await h.plugins.checkUpdates())[0]).toMatchObject({
+      revision: '1.0.0',
+      held: null,
+      availableUpdate: null,
+    })
+    expect((await h.plugins.checkUpdates(id))[0]).toMatchObject({
       revision: '1.0.0',
       held: {
         version: '1.1.0',
@@ -972,6 +978,51 @@ describe('updating a plugin', () => {
       local: false,
       extra: true,
     })
+  })
+
+  it('skips disabled plugins during batch checkUpdates and checks on re-enable once started', async () => {
+    const h = await host()
+    h.market.files = {
+      'plugin.json': JSON.stringify({
+        $schema: SCHEMA,
+        name: 'quiet-off',
+        version: '1.0.0',
+      }),
+      'skills/review/SKILL.md': '---\nname: review\ndescription: Reviews.\n---\nBody.\n',
+    }
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    await h.plugins.setEnabled(id, false)
+    next(h, '1.1.0', {
+      ...h.market.files,
+      'plugin.json': JSON.stringify({
+        $schema: SCHEMA,
+        name: 'quiet-off',
+        version: '1.1.0',
+      }),
+    })
+
+    // Batch checkUpdates skips disabled plugins instead of auto-updating or populating updates.
+    expect((await h.plugins.checkUpdates())[0]).toMatchObject({
+      revision: '1.0.0',
+      enabled: false,
+      held: null,
+      availableUpdate: null,
+    })
+
+    // Once background checks are active, turning the plugin back on catches it up.
+    h.plugins.start()
+    try {
+      await h.plugins.setEnabled(id, true)
+      await vi.waitFor(async () => {
+        expect((await h.plugins.list())[0]).toMatchObject({
+          revision: '1.1.0',
+          enabled: true,
+        })
+      })
+      await h.plugins.flush()
+    } finally {
+      h.plugins.stop()
+    }
   })
 
   it('holds updates that add or mutate mcp.json servers, env, headers, or bundled binaries, and enforces TOCTOU on apply', async () => {

@@ -9,6 +9,7 @@ import {
   useState,
   type ComponentProps,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactElement,
   type ReactNode,
 } from 'react'
@@ -55,10 +56,10 @@ import {
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { ComputersButton } from '@renderer/features/account/computers-button'
 import { LockButton } from '@renderer/features/account/lock-button'
 import { identityOf } from '@renderer/features/account/model'
 import { PlanRing } from '@renderer/features/account/plan-ring'
-import { RemoteButton } from '@renderer/features/account/remote-button'
 import { useSettingsAttention, useThisComputerName } from '@renderer/features/account/use-account'
 import { HostNoticeBarMark } from '@renderer/features/shell/host-notice-corner'
 import { useHasSessionDraft } from '@renderer/features/session/composer/drafts'
@@ -90,6 +91,7 @@ import {
 import { barItems, useBarTabStop } from './bar-tab-stop'
 import { InsecureMark } from './insecure-card'
 import { HiddenPagesMenu } from './nav-menu'
+import { openLocalMarketplaceInbox } from '@renderer/features/marketplace/needs-inbox-store'
 import { useSidebarNavModel, type SidebarNavModel } from './sidebar-nav'
 import { useUsageTooltipText } from './usage-tooltip'
 import {
@@ -113,16 +115,43 @@ const MASK = '\u2022'.repeat(8)
  * Corner signal badge for Activity bar icon buttons. Every badge sits at the top-right corner with
  * a 2 px ring in the sidebar background and renders at most one strongest signal at a time.
  */
-function ActivityCornerBadge({ badge }: { badge: ActivityBarBadge | null }) {
+function ActivityCornerBadge({
+  badge,
+  onClick,
+}: {
+  badge: ActivityBarBadge | null
+  onClick?: () => void
+}) {
   if (!badge) return null
+  const handleClick = onClick
+    ? (event: MouseEvent<HTMLSpanElement>) => {
+        event.stopPropagation()
+        event.preventDefault()
+        onClick()
+      }
+    : undefined
   if (badge.kind === 'count') {
     return (
-      <span aria-hidden className="kettu-ab-badge" data-tone={badge.tone}>
+      <span
+        aria-hidden={!onClick}
+        className="kettu-ab-badge"
+        data-tone={badge.tone}
+        data-clickable={onClick ? '' : undefined}
+        onClick={handleClick}
+      >
         {badge.label}
       </span>
     )
   }
-  return <span aria-hidden className="kettu-ab-dot" data-tone={badge.tone} />
+  return (
+    <span
+      aria-hidden={!onClick}
+      className="kettu-ab-dot"
+      data-tone={badge.tone}
+      data-clickable={onClick ? '' : undefined}
+      onClick={handleClick}
+    />
+  )
 }
 
 /** Gives a button of the bar as the theme draws it, or as it is while the theme has no template. */
@@ -273,7 +302,12 @@ function ActivityPageButton({
       className="kettu-ab-btn"
     >
       <Icon icon={page.icon} size={20} stroke={1.65} />
-      <ActivityCornerBadge badge={ranked?.badge ?? null} />
+      <ActivityCornerBadge
+        badge={ranked?.badge ?? null}
+        onClick={
+          key === 'marketplace' && nav.marketplaceSignal ? openLocalMarketplaceInbox : undefined
+        }
+      />
     </button>,
     { id: key, label, detail, current: isCurrent, open: menuOpen },
     ranked?.badge ?? null,
@@ -931,7 +965,7 @@ export function ActivityBar() {
         <InsecureMark placement="activity-bar" tabIndex={tabIndexOf('insecure')} />
         <LockButton placement="activity-bar" tabIndex={tabIndexOf('lockWeb')} />
         <PlanRing placement="activity-bar" tabIndex={tabIndexOf('planRing')} />
-        <RemoteButton placement="activity-bar" tabIndex={tabIndexOf('remoteAccess')} />
+        <ComputersButton placement="activity-bar" tabIndex={tabIndexOf('remoteAccess')} />
         <ActivityAccountButton tabIndex={tabIndexOf('account')} />
         <ActivitySettingsButton tabIndex={tabIndexOf('settings')} />
       </div>

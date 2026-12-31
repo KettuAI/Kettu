@@ -27,6 +27,9 @@ export const PICK_TOOL = 'pick_step_agents'
 /** 远端步骤在回复末尾输出结构化回报块时使用的代码块语言标识。 */
 export const REMOTE_REPORT_FENCE = 'kettu-step-report'
 
+const STOP_ON_USER_REQUEST =
+  'If the user asks you to stop, stop immediately, reply briefly to acknowledge, do not report the step, and do not continue working.'
+
 /** What every step session is told about how the flow works, once. */
 const HOW =
   `Kettu moves the task along the workflow; you never start, skip or end steps yourself. When your ` +
@@ -36,7 +39,8 @@ const HOW =
   `report is accepted. When the step made something for the user beyond its document, such as an ` +
   `installer or a build sent to a store, pass it in \`deliverables\`, so the user finds it when ` +
   `the task ends. ` +
-  askUserText(`call \`${REPORT_TOOL}\` with only \`${WAIT_FIELD}\`, your question,`)
+  askUserText(`call \`${REPORT_TOOL}\` with only \`${WAIT_FIELD}\`, your question,`) +
+  ` ${STOP_ON_USER_REQUEST}`
 
 /** 交互式步骤（interactive: true）的流程说明：允许与用户自由多轮对话，待用户确认后再上报。 */
 const HOW_INTERACTIVE =
@@ -49,7 +53,8 @@ const HOW_INTERACTIVE =
   `server with one of the outcomes below and what the step hands in. Kettu checks the report and ` +
   `refuses it with what to fix when something is missing; fix it and report again. When the step ` +
   `made something for the user beyond its document, such as an installer or a build sent to a ` +
-  `store, pass it in \`deliverables\`, so the user finds it when the task ends.`
+  `store, pass it in \`deliverables\`, so the user finds it when the task ends. ` +
+  STOP_ON_USER_REQUEST
 
 function howText(step: WorkflowStep): string {
   return stepModeOf(step) === 'collab' || step.interactive === true ? HOW_INTERACTIVE : HOW
@@ -339,6 +344,19 @@ export function reminderPrompt(picking: boolean): string {
     : `Your step is not reported yet. If it is done, call \`${REPORT_TOOL}\` now with an outcome and what the step hands in; if it is not, finish it first. If you wait for the user, call it with only \`${WAIT_FIELD}\`, your question, and end your turn: the step then stays open until they reply. Kettu stops the task for the user if this turn also ends without a report.`
 }
 
+/** Sent when the user resumes a step they had stopped or spoken into. */
+export function continueHeldPrompt(picking: boolean, interactive = false): string {
+  if (picking) {
+    return (
+      `The user wants you to keep going with this step. Your report was already accepted; ` +
+      `pick up from where you stopped and call \`${PICK_TOOL}\` with a pick for each remaining step.`
+    )
+  }
+  return interactive
+    ? `The user wants you to keep going with this interactive step. Pick up from where you stopped and continue collaborating with the user; call \`${REPORT_TOOL}\` only after the user confirms this step is done.`
+    : `The user wants you to keep going with this step. Pick up from where you stopped, finish the step, and call \`${REPORT_TOOL}\` when it is done.`
+}
+
 /** Sent when the user retries a step whose turn a used-up plan limit stopped. */
 export function carryOnPrompt(picking: boolean, interactive = false): string {
   if (picking) return reminderPrompt(true)
@@ -408,7 +426,8 @@ function remoteHowText(step: WorkflowStep, coordinatorName: string): string {
     '}\n```\n\n' +
     `Optional: include \`"deliverables": [{ "title": "...", "detail": "...", "path": "..." }]\` ` +
     `(or \`"url": "https://..."\`) for files or links you produced beyond the document. ` +
-    askUserText(ASK_IN_REPLY)
+    askUserText(ASK_IN_REPLY) +
+    ` ${STOP_ON_USER_REQUEST}`
   )
 }
 
@@ -520,7 +539,8 @@ function localStructuredHowText(step: WorkflowStep): string {
     '}\n```\n\n' +
     `Optional: include \`"deliverables": [{ "title": "...", "detail": "...", "path": "..." }]\` ` +
     `(or \`"url": "https://..."\`) for files or links you produced beyond the document. ` +
-    askUserText(ASK_IN_REPLY)
+    askUserText(ASK_IN_REPLY) +
+    ` ${STOP_ON_USER_REQUEST}`
   )
 }
 
@@ -579,6 +599,13 @@ export function localStructuredAgainPrompt(
     `## Where you work\n\n${whereText(round, where.folder, where.branch)}`,
   ]
   return parts.join('\n\n')
+}
+
+/** Sent when the user resumes a structured-report or remote step they had stopped or spoken into. */
+export function structuredContinueHeldPrompt(interactive = false): string {
+  return interactive
+    ? `The user wants you to keep going with this interactive step. Pick up from where you stopped and continue collaborating with the user; end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` JSON block only after the user confirms this step is done.`
+    : `The user wants you to keep going with this step. Pick up from where you stopped, finish the step, and end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` JSON block when it is done.`
 }
 
 /** Carry-on prompt after a plan-limit pause for a local structured-report step session. */

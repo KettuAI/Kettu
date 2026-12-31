@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="270" height="94" viewBox="0 0 270 94" role="img" aria-label="莱卡云 — 国内及境外多地区云服务器">
+  <g transform="translate(5 5)">
+    <rect x="0.5" y="0.5" width="259" height="83" rx="10" fill="#ffffff" stroke="#d1d9e0"/>
+    <svg x="12" y="12" width="24" height="24" viewBox="0 0 64 64" fill="none">
+    <rect x="0.5" y="0.5" width="63" height="63" rx="14.5" fill="#ffffff" stroke="#e5e7eb" stroke-width="1"/>
+    <svg x="6" y="18" width="52" height="26" viewBox="-20 520 2090 940">
+      
+    <title>莱卡云</title>
+    <defs>
+      <linearGradient gradientUnits="userSpaceOnUse" id="lc_sky_site_zh_light" x1="0" y1="625" x2="0" y2="1006">
+        <stop stop-color="#00aeef" offset="0"/>
+        <stop stop-color="#005ba9" offset=".75"/>
+        <stop stop-color="#293991" offset="1"/>
+      </linearGradient>
+      <linearGradient gradientUnits="userSpaceOnUse" id="lc_shine_site_zh_light" x1="729" y1="656" x2="773" y2="714">
+        <stop stop-color="#ffffff" offset="0"/>
+        <stop stop-color="#ffffff" stop-opacity="0" offset="1"/>
+      </linearGradient>
+      <linearGradient gradientUnits="userSpaceOnUse" id="lc_cloud_site_zh_light" x1="0" y1="998" x2="0" y2="1396">
+        <stop stop-color="#007ac1" offset="0"/>
+        <stop stop-color="#0056a3" offset=".60"/>
+        <stop stop-color="#293991" offset="1"/>
+      </linearGradient>
+      <linearGradient gradientUnits="userSpaceOnUse" id="lc_base_site_zh_light" x1="756" y1="0" x2="1499" y2="0">
+        <stop stop-color="#00aeef" offset="0"/>
+        <stop stop-color="#005da9" offset="1"/>
+      </linearGradient>
+      <linearGradient gradientUnits="userSpaceOnUse" id="lc_inner_site_zh_light" x1="0" y1="778" x2="0" y2="1152">
+        <stop stop-color="#00aeef" offset="0"/>
+        <stop stop-color="#00b29b" offset=".69"/>
+        <stop stop-color="#2bb673" offset="1"/>
+      </linearGradient>
+      <linearGradient gradientUnits="userSpaceOnUse" id="lc_outer_site_zh_light" x1="0" y1="802" x2="0" y2="1302">
+        <stop stop-color="#00aeef" offset="0"/>
+        <stop stop-color="#00b39b" offset=".72"/>
+        <stop stop-color="#2bb673" offset="1"/>
+      </linearGradient>
+      <linearGradient gradientUnits="userSpaceOnUse" id="lc_tail_site_zh_light" x1="0" y1="1323" x2="0" y2="1382">
+        <stop stop-color="#00aeef" offset="0"/>
+        <stop stop-color="#00b39b" offset=".71"/>
+        <stop stop-color="#2bb673" offset="1"/>
+      </linearGradient>
+      <linearGradient gradientUnits="userSpaceOnUse" id="lc_tip_site_zh_light" x1="0" y1="1370" x2="0" y2="1429">
+        <stop stop-color="#00aeef" offset="0"/>
+        <stop stop-color="#00b39b" offset=".71"/>
+        <stop stop-color="#2bb673" offset="1"/>
+      </linearGradient>
+    </defs>
+    <path fill="url(#lc_sky_site_zh_light)" d="M545 999 C536 973 532 944 532 918 C532 724 735 549.5 950 549.5 C1035 549.5 1116 576 1185 619 C998 661 889 778 889 931 C889 969 893 1006 901 1039 L546 1002 Z"/>
+    <path fill="url(#lc_shine_site_zh_light)" d="M576 858 C611 724 773 571 973 573 L980 629 L616 872 Z"/>
+    <path fill="url(#lc_cloud_site_zh_light)" d="M0 1429 C39 1287 176 997.3 520 997.3 C529 997 546 998 562 1000 L901 1039 C785 1038 720 1126 690 1245 L1033 1429 Z"/>
+    <path fill="url(#lc_base_site_zh_light)" d="M691 1241 H1352 L1522 1429 H1055 C821 1429 652 1364 691 1241 Z"/>
+    <path fill="url(#lc_inner_site_zh_light)" d="M844 1177 C855 1098 929 1049 995 1039 C968 872 1032 735 1224 686 L1234 700 L1144 777 L1139 782 C1078 858 1076 940 1102 1012 C1107 1026 1126 1029 1157 1029 H1275 L1338 1106 H1059 C1051 1125 1045 1149 1043 1177 Z"/>
+    <path fill="url(#lc_outer_site_zh_light)" fill-rule="evenodd" d="M1138 781 L1224 686 L1776 1208 H1720 L1790 1266 H1854 L1904 1303 H1830 L1887 1353 H1671 L1635 1312 H1540 Z M1603 1237 H1690 L1756 1296 H1669 Z"/>
+    <path fill="#02b29f" d="M1521 1334 H1610 L1665 1393 H1576 Z"/>
+    <path fill="url(#lc_tail_site_zh_light)" d="M1892 1323 H1982 L2047 1382 H1959 Z"/>
+    <path fill="url(#lc_tip_site_zh_light)" d="M1752 1370 H1841 L1908 1429 H1819 Z"/>
+  
+    </svg>
+  </svg>
+    <text x="43" y="24.5" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Noto Sans CJK SC',Helvetica,Arial,sans-serif" font-size="13" font-weight="700" dominant-baseline="central">莱卡云</text>
+    <rect x="192" y="14" width="56" height="20" rx="5" fill="#edf4fe"/>
+    <text x="220" y="24.5" text-anchor="middle" fill="#1b5ec2" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Noto Sans CJK SC',Helvetica,Arial,sans-serif" font-size="10.2" font-weight="600" dominant-baseline="central">就近部署</text>
+    <text x="12" y="51" fill="#3d444d" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Noto Sans CJK SC',Helvetica,Arial,sans-serif" font-size="10.9" font-weight="500" dominant-baseline="central">国内及境外多地区云服务器</text>
+    <text x="12" y="68" fill="#59636e" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Noto Sans CJK SC',Helvetica,Arial,sans-serif" font-size="10.3" font-weight="400" dominant-baseline="central">BGP 多线、CN2 优化线路可选</text>
+    <path d="M240 64 L244 68 L240 72" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

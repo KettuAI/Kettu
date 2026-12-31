@@ -54,7 +54,7 @@ export function Files({ card }: { card: ReplyCard }) {
         {shown.map((file, i) => (
           <FileRow key={i} file={file} top={top} counted={counted} />
         ))}
-        {!card.done && <WaitRows count={Math.max(0, 3 - files.length)} height={46} />}
+        {!card.done && <WaitRows count={Math.max(0, 3 - files.length)} height={28} />}
       </GlideList>
       {folds && (
         <More

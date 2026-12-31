@@ -972,13 +972,9 @@ function FolderPicker({
               )}
             </div>
           )}
-          <form
-            className="kbg-folder__form"
-            onSubmit={(e) => {
-              e.preventDefault()
-              void check(path)
-            }}
-          >
+          {/* Not a form: New Bot's is around it, and the submit of a form in a form never reaches
+              React, so the browser would send it and reload the window. */}
+          <div className="kbg-folder__form">
             <input
               autoFocus
               value={path}
@@ -987,17 +983,24 @@ function FolderPicker({
               placeholder={t('grants.folderPath', { host: targetName })}
               aria-label={t('grants.folderPath', { host: targetName })}
               onChange={(e) => setPath(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229) return
+                // Or Enter would create the Bot.
+                e.preventDefault()
+                void check(path)
+              }}
             />
             <SetButton
               size="md"
               variant="secondary"
-              type="submit"
+              type="button"
               loading={busy}
               disabled={!path.trim() || away}
+              onClick={() => void check(path)}
             >
               {t('grants.folderAdd')}
             </SetButton>
-          </form>
+          </div>
         </div>
       ) : (
         <button

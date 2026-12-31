@@ -9,6 +9,7 @@ import {
   rawOutputHookCommand,
 } from '@shared/hook-failure'
 import type { Platform } from '@shared/platform'
+import { readWindowsEnv, shellKindForPath } from '@shared/windows-shell'
 import type {
   ConfigOption,
   ContentRef,
@@ -25,7 +26,7 @@ import type {
   ToolKind,
   UserContent,
 } from '@shared/thread'
-import type { AuthMethodInfo } from '../../connection'
+import type { AuthMethodInfo, PermissionRequest } from '../../connection'
 import { currentLocale, t } from '../../i18n'
 import { normalizeLocalPath } from '../../paths'
 import {
@@ -68,6 +69,7 @@ import {
 import {
   CARRIED_DATA_LIMIT,
   cachedInInput,
+  isAcpCommandBuiltin,
   isAcpCommandSkill,
   markStackable,
   normalizeUsageCost,
@@ -892,10 +894,13 @@ export function mapV2Commands(
   for (const command of commands ?? []) {
     if (acp.AvailableCommand.isCommand(command)) {
       const isSkill = isAcpCommandSkill(command, skills)
+      const agentBuiltin = !isSkill && isAcpCommandBuiltin(command)
       const existing = listed.get(command.name)
       if (existing) {
         if (isSkill && existing.kind !== 'skill') {
-          listed.set(command.name, { ...existing, kind: 'skill' })
+          const next: SlashCommand = { ...existing, kind: 'skill' }
+          delete next.agentBuiltin
+          listed.set(command.name, next)
         }
         continue
       }
@@ -908,12 +913,15 @@ export function mapV2Commands(
         description: command.description,
         ...(hint ? { inputHint: hint } : {}),
         ...(isSkill ? { kind: 'skill' as const } : {}),
+        ...(agentBuiltin ? { agentBuiltin: true } : {}),
       })
     } else if (acp.AvailableCommand.isSkill(command)) {
       const existing = listed.get(command.name)
       if (existing) {
         if (existing.kind !== 'skill') {
-          listed.set(command.name, { ...existing, kind: 'skill' })
+          const next: SlashCommand = { ...existing, kind: 'skill' }
+          delete next.agentBuiltin
+          listed.set(command.name, next)
         }
         continue
       }
@@ -1440,5 +1448,31 @@ export function mapV2PermissionRequest(
     output: out,
     options: mappedOptions,
     ...(reason ? { reason } : {}),
+  }
+}
+
+/** Builds Kettu's neutral permission request from a mapped ACP v2 payload, tagging PowerShell on Windows. */
+export function toV2PermissionRequest(
+  mapped: ReturnType<typeof mapV2PermissionRequest>,
+  extra?: {
+    mcpTool?: PermissionRequest['mcpTool']
+    platform?: Platform
+    env?: Readonly<Record<string, string | undefined>>
+  },
+): PermissionRequest {
+  const platform = extra?.platform ?? (process.platform as Platform)
+  const shell =
+    platform === 'win32' &&
+    shellKindForPath(readWindowsEnv(extra?.env ?? {}, 'SHELL'), 'win32') !== 'posix'
+      ? ('powershell' as const)
+      : undefined
+  return {
+    toolCallId: mapped.toolCallId,
+    toolEntryId: mapped.entryId,
+    output: mapped.output,
+    options: mapped.options,
+    ...(shell ? { shell } : {}),
+    ...(extra?.mcpTool !== undefined ? { mcpTool: extra.mcpTool } : {}),
+    ...(mapped.reason ? { reason: mapped.reason } : {}),
   }
 }

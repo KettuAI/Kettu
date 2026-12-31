@@ -4,6 +4,7 @@ import type { PortChannel } from '@shared/port-channel'
 import type { PortDevice } from '@shared/remote/device'
 import type { DiffContent, ToolEntry } from '@shared/thread'
 import {
+  DEVICE_INTERACTIVE_RUNNING,
   DEVICE_LIVE_RUNNING,
   DEVICE_RUNNING,
   DEVICE_WAITING,
@@ -263,6 +264,48 @@ describe("a paired device's requests", () => {
     await settle()
     const busy = port.sent.filter((message) => message.error?.code === 'busy')
     expect(busy.map((message) => message.id)).toEqual([total - 1, total])
+  })
+
+  it('run session reads and interactive prompts while slow normal reads hold every place', async () => {
+    const { hub: h, calls } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_RUNNING + 2; id++) {
+      port.request(id, 'files.list', { projectPath: `/p/${id}` })
+    }
+    await settle()
+    expect(calls).toHaveLength(DEVICE_RUNNING)
+    port.request(100, 'sessions.snapshot', { sessionId: 's1' })
+    port.request(101, 'sessions.page', { sessionId: 's1' })
+    port.request(102, 'sessions.list', {})
+    port.request(103, 'sessions.open', { sessionId: 's1' })
+    port.request(104, 'sessions.prompt', { sessionId: 's1', content: [] })
+    await settle()
+    expect(calls.slice(DEVICE_RUNNING).map((call) => call.method)).toEqual([
+      'sessions.snapshot',
+      'sessions.page',
+      'sessions.list',
+      'sessions.open',
+      'sessions.prompt',
+    ])
+  })
+
+  it('keep slow interactive session opens from blocking live cancellations or approvals', async () => {
+    const { hub: h, calls } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_INTERACTIVE_RUNNING + 2; id++) {
+      port.request(id, 'sessions.open', { sessionId: `s${id}` })
+    }
+    await settle()
+    expect(calls).toHaveLength(DEVICE_INTERACTIVE_RUNNING)
+    port.request(200, 'sessions.cancel', { sessionId: 's1' })
+    port.request(201, 'permissions.respond', { sessionId: 's1', requestId: 'r', optionId: 'o' })
+    await settle()
+    expect(calls.slice(DEVICE_INTERACTIVE_RUNNING).map((call) => call.method)).toEqual([
+      'sessions.cancel',
+      'permissions.respond',
+    ])
   })
 })
 

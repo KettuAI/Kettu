@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Alert02Icon, Download01Icon, SourceCodeIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -17,6 +17,7 @@ import {
   BlockSpacer,
   PreviewSourceSwitch,
 } from './block-frame'
+import { measurePictureRoom, subscribePictureRoom } from './picture-layout'
 import { CodeBody } from './code-body'
 import type { BlockProps } from './code-frame'
 import { downloadText } from './download'
@@ -27,6 +28,7 @@ import {
   mermaidCacheKey,
   refreshMermaidThemeSnapshot,
   requestMermaidPicture,
+  type MermaidPicture,
   type MermaidRenderResult,
 } from './mermaid-render'
 import { openPicture } from './open-picture'
@@ -56,11 +58,10 @@ function getThemeStyleVersion(): number {
 }
 
 /**
- * A Mermaid diagram, drawn in the theme's soft palette and redrawn when the theme changes, with
- * its source a click away. Mermaid's strict security level sanitizes the labels, and the picture
- * is an image. Rendered SVGs live in a bounded module-level LRU cache so switching back to a
- * session paints immediately without re-running Mermaid. While streaming or rendering, a quiet
- * compact placeholder prevents layout jumps, with source available on demand.
+ * A Mermaid diagram, drawn by Kettu's own layout and 8-hue semantic palette (with Mermaid
+ * fallback for pie/gantt/mindmap/etc.) and redrawn when the theme or pane width changes, with its
+ * source a click away. Rendered SVGs live in a bounded module-level LRU cache so switching back
+ * to a session paints immediately without re-running Mermaid.
  */
 export default function MermaidBlock(props: BlockProps) {
   const { code, isIncomplete } = props
@@ -76,20 +77,56 @@ export default function MermaidBlock(props: BlockProps) {
   )
   const styleKey = `${themeRevision}:${styleVersion}`
   const uid = useId()
-  const frameRef = useRef<HTMLDivElement>(null)
+  const hostRef = useRef<HTMLDivElement>(null)
   const [source, setSource] = useState(false)
   const [peekSource, setPeekSource] = useState(false)
-  const [settled, setSettled] = useState<{ key: string; result: MermaidRenderResult } | null>(null)
+  const [roomState, setRoomState] = useState<{ measured: boolean; room: number | undefined }>({
+    measured: false,
+    room: undefined,
+  })
+  const [settled, setSettled] = useState<{
+    key: string
+    code: string
+    themeKey: string
+    result: MermaidRenderResult
+  } | null>(null)
 
+  const room = roomState.room
   const snapshot = getMermaidThemeSnapshot(dark, theme, fonts, styleKey)
-  const cacheKey = mermaidCacheKey(code, snapshot.themeKey)
-  const cached = isIncomplete ? undefined : getCachedMermaidPicture(code, snapshot.themeKey)
-  const drawn: MermaidRenderResult | null =
+  const cacheKey = mermaidCacheKey(code, snapshot.themeKey, room)
+  const cached = isIncomplete ? undefined : getCachedMermaidPicture(code, snapshot.themeKey, room)
+  const exactDrawn: MermaidRenderResult | null =
     cached ?? (settled?.key === cacheKey ? settled.result : null)
+  // Keep showing the previous layout of the exact same diagram/theme during a narrow/wide resize
+  // reflow so dragging the window edge never flashes the loading placeholder.
+  const stalePicture: MermaidPicture | null =
+    !exactDrawn &&
+    settled &&
+    settled.code === code &&
+    settled.themeKey === snapshot.themeKey &&
+    !('error' in settled.result)
+      ? settled.result
+      : null
+  const drawn: MermaidRenderResult | null = exactDrawn ?? stalePicture
+  const hasDrawn = drawn !== null
+
+  useLayoutEffect(() => {
+    const el = hostRef.current
+    if (!el) return
+    const currentRoom = measurePictureRoom(el)
+    setRoomState((prev) =>
+      prev.measured && prev.room === currentRoom ? prev : { measured: true, room: currentRoom },
+    )
+    return subscribePictureRoom(el, (nextRoom) => {
+      setRoomState((prev) =>
+        prev.measured && prev.room === nextRoom ? prev : { measured: true, room: nextRoom },
+      )
+    })
+  }, [isIncomplete, source, peekSource, hasDrawn])
 
   const hasObserver = typeof IntersectionObserver === 'function'
-  const near = useNearView(frameRef, !isIncomplete && !drawn && hasObserver)
-  const shouldRender = !isIncomplete && !drawn && (!hasObserver || near)
+  const near = useNearView(hostRef, !isIncomplete && !exactDrawn && hasObserver)
+  const shouldRender = !isIncomplete && !exactDrawn && roomState.measured && (!hasObserver || near)
 
   useEffect(() => {
     if (!shouldRender) return
@@ -97,27 +134,28 @@ export default function MermaidBlock(props: BlockProps) {
 
     // Re-read computed tokens in case appearance styles settled after render.
     const live = refreshMermaidThemeSnapshot(dark, theme, fonts, styleKey)
-    const liveCacheKey = mermaidCacheKey(code, live.themeKey)
+    const liveCacheKey = mermaidCacheKey(code, live.themeKey, room)
 
     const handle = requestMermaidPicture({
       code,
       themeKey: live.themeKey,
       variables: live.variables,
+      room,
     })
     void handle.promise.then((result) => {
       if (!current) return
-      setSettled({ key: liveCacheKey, result })
+      setSettled({ key: liveCacheKey, code, themeKey: live.themeKey, result })
     })
     return () => {
       current = false
       handle.cancel()
     }
-  }, [shouldRender, code, snapshot.themeKey, dark, theme, fonts, styleKey])
+  }, [shouldRender, code, snapshot.themeKey, dark, theme, fonts, styleKey, room])
 
   if (isIncomplete || !drawn) {
     if (!peekSource) {
       return (
-        <div ref={frameRef} data-block-frame="" className="block-drawing">
+        <div ref={hostRef} data-block-frame="" className="block-drawing">
           <TurnDots phase="working" />
           <span>{t('block.drawingDiagram')}</span>
           <button
@@ -132,7 +170,7 @@ export default function MermaidBlock(props: BlockProps) {
     }
     return (
       <BlockFrame
-        ref={frameRef}
+        ref={hostRef}
         header={
           <>
             <TurnDots phase="working" />
@@ -168,38 +206,40 @@ export default function MermaidBlock(props: BlockProps) {
   if (!failed && !source) {
     const key = `diagram:${uid}`
     return (
-      <BlockPicture
-        src={drawn.url}
-        width={drawn.width}
-        naturalWidth={drawn.width}
-        alt={t('block.diagram')}
-        data-viewer-key={key}
-        open={{
-          label: t('media.openLarger'),
-          onOpen: (from) =>
-            openPicture({
-              key,
-              xml: drawn.viewXml ?? drawn.xml,
-              name: t('block.diagram'),
-              alt: t('block.diagram'),
-              from,
-            }),
-        }}
-        actions={
-          <>
-            <BlockAction label={t('block.source')} onClick={() => setSource(true)}>
-              <HugeiconsIcon icon={SourceCodeIcon} strokeWidth={1.9} aria-hidden />
-            </BlockAction>
-            <BlockCopy text={code} label={t('block.copy')} />
-            {download}
-          </>
-        }
-      />
+      <div ref={hostRef} className="block-picture-host">
+        <BlockPicture
+          src={drawn.url}
+          width={drawn.width}
+          naturalWidth={drawn.width}
+          alt={t('block.diagram')}
+          data-viewer-key={key}
+          open={{
+            label: t('media.openLarger'),
+            onOpen: (from) =>
+              openPicture({
+                key,
+                xml: drawn.viewXml ?? drawn.xml,
+                name: t('block.diagram'),
+                alt: t('block.diagram'),
+                from,
+              }),
+          }}
+          actions={
+            <>
+              <BlockAction label={t('block.source')} onClick={() => setSource(true)}>
+                <HugeiconsIcon icon={SourceCodeIcon} strokeWidth={1.9} aria-hidden />
+              </BlockAction>
+              <BlockCopy text={code} label={t('block.copy')} />
+              {download}
+            </>
+          }
+        />
+      </div>
     )
   }
   if (failed && !peekSource) {
     return (
-      <div data-block-frame="" className="block-diagram-error">
+      <div ref={hostRef} data-block-frame="" className="block-diagram-error">
         <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.9} aria-hidden />
         <span className="block-diagram-error-text" title={drawn.error || undefined}>
           {t('block.diagramFailed')}
@@ -213,6 +253,7 @@ export default function MermaidBlock(props: BlockProps) {
   }
   return (
     <BlockFrame
+      ref={hostRef}
       header={
         <>
           <span className="block-frame-lang">mermaid</span>

@@ -10,9 +10,9 @@ import {
 import { useProjectsStore } from '@renderer/stores/projects'
 import { activityBucketVersion, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { shownSides, useSidesStore } from '@renderer/stores/sides'
+import { isSideNarrow, shownSides, topFloatId, useSidesStore } from '@renderer/stores/sides'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { shownLayoutSessions, useViewStore } from '@renderer/stores/view'
+import { shownDoc, shownLayoutSessions, shownPanel, useViewStore } from '@renderer/stores/view'
 import {
   activityItems,
   countActivityItems,
@@ -57,17 +57,49 @@ interface ActivityOptions {
   requestsById: ReturnType<typeof useBotsStore.getState>['requestsById']
 }
 
-/** Stable newline-joined key of side chats open over `activeKey` sessions. */
+function panelSideVisibilityKey(state: ReturnType<typeof useViewStore.getState>): string {
+  if (state.settings.open) return ''
+  const panel = shownPanel(state)
+  if (!panel) return ''
+  const pane = state.sidePane[panel] ?? ''
+  const doc = pane === 'side' ? (state.sideDoc[panel] ?? '') : ''
+  return `${panel}\0${pane}\0${doc}\0${state.sidePaneMaximized ? '1' : '0'}`
+}
+
+/** Stable newline-joined key of side chats visible over `activeKey` sessions (floats or active panel tab). */
 function activeSideIdsKey(
   activeKey: string,
   bySession: ReturnType<typeof useSidesStore.getState>['bySession'],
+  view: ReturnType<typeof useViewStore.getState>,
 ): string {
   if (!activeKey) return ''
   const ids = activeKey.split('\n')
+  const activePanel = view.settings.open ? null : shownPanel(view)
+  const panelOpen = activePanel !== null && view.sidePane[activePanel] !== undefined
+  const narrow = isSideNarrow()
+  const floatsCovered = panelOpen && (view.sidePaneMaximized || narrow)
   const openSides: string[] = []
   for (const id of ids) {
-    const win = bySession[id]
-    if (win?.open && win.shown !== null) openSides.push(win.shown)
+    if (!floatsCovered) {
+      const win = bySession[id]
+      if (win) {
+        const floatList = narrow
+          ? (() => {
+              const top = topFloatId(win)
+              return top ? [top] : []
+            })()
+          : win.floats
+        for (const sideId of floatList) {
+          if (!openSides.includes(sideId)) openSides.push(sideId)
+        }
+      }
+    }
+    if (activePanel === id) {
+      const doc = shownDoc(view, id)
+      if (doc?.kind === 'side' && !openSides.includes(doc.id)) {
+        openSides.push(doc.id)
+      }
+    }
   }
   return openSides.join('\n')
 }
@@ -82,7 +114,11 @@ function useActivityOptions(): ActivityOptions {
   const hostOrder = useViewStore((s) => s.hostOrder)
   const hostWorkspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const activeKey = useViewStore(activeSessionIdsKey)
-  const activeSideKey = useSidesStore((s) => activeSideIdsKey(activeKey, s.bySession))
+  const panelSideKey = useViewStore(panelSideVisibilityKey)
+  const activeSideKey = useSidesStore((s) => {
+    void panelSideKey
+    return activeSideIdsKey(activeKey, s.bySession, useViewStore.getState())
+  })
   const activeTaskKey = useViewStore(activeTaskIdKey)
   const activeBotId = useViewStore(activeBotIdKey)
   const activeBotSessionId = useBotsStore((s) =>
@@ -198,7 +234,7 @@ function getSharedActivityCounts(): ActivityCounts {
   const hostOrder = viewState.hostOrder
   const hostWorkspaces = useSettingsStore.getState().settings.hostWorkspaces
   const activeKey = activeSessionIdsKey(viewState)
-  const activeSideKey = activeSideIdsKey(activeKey, useSidesStore.getState().bySession)
+  const activeSideKey = activeSideIdsKey(activeKey, useSidesStore.getState().bySession, viewState)
   const activeTaskKey = activeTaskIdKey(viewState)
   const activeBotId = activeBotIdKey(viewState)
   const activeBotSessionId = activeBotId

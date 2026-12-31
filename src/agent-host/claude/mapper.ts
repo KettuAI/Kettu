@@ -3,6 +3,7 @@
 // session, which Kettu shows as a session of its own; everything else to the session it came on.
 
 import path from 'node:path'
+import { isAgentBuiltinSource } from '@shared/slash'
 import {
   cutToolOutput,
   type BackgroundTaskView,
@@ -154,11 +155,13 @@ export function mapCommands(
       : command.argumentHint
     const isSkill =
       command.source === 'skill' || command.type === 'skill' || (skills?.has(name) ?? false)
+    const agentBuiltin = !isSkill && isAgentBuiltinSource(command.source)
     out.push({
       name,
       description: command.description ?? '',
       ...(hint ? { inputHint: hint } : {}),
       ...(isSkill ? { kind: 'skill' as const } : {}),
+      ...(agentBuiltin ? { agentBuiltin: true } : {}),
     })
   }
   return out
@@ -237,6 +240,8 @@ const AGENT_ID = /agentId:\s*([\w-]+)/
 const ENDED_TASKS_KEPT = 20
 const ACTIVE_HOOKS_LIMIT = 200
 const FAILED_HOOKS_LIMIT = 100
+/** The events whose exit code 2 the thread already shows, on the blocked call or as a warning. */
+const EXIT_2_SHOWN: ReadonlySet<string> = new Set(['PreToolUse', 'UserPromptSubmit'])
 const TASK_TITLE_LIMIT = 300
 const TASK_SUMMARY_LIMIT = 1000
 const TASK_COMMAND_LIMIT = 2000
@@ -1726,6 +1731,10 @@ export class ClaudeMapper {
       command: hookString(message.command) ?? tracked?.command,
     })
     const { hookEvent, command } = hook
+    const tool = hookEvent === 'PreToolUse' ? hook.hookMatcher : ''
+    const rowless = tool === null || PLAN_TOOLS.has(tool) || isClaudeRowlessCall(tool)
+    const shown = !rowless || isClaudeRowWhenFailed(tool ?? '')
+    if (exitCode === 2 && shown && EXIT_2_SHOWN.has(hookEvent ?? '')) return []
     const source = hookString(message.source) ?? tracked?.source ?? null
     const stderr = hookString(message.stderr) ?? (tracked?.stderr.trim() ? tracked.stderr : null)
     const stdout = hookString(message.stdout) ?? (tracked?.stdout.trim() ? tracked.stdout : null)

@@ -81,6 +81,11 @@ export function normalizeProxyUrl(raw: string): string | null {
   if (parsed.protocol === 'socks:' || parsed.protocol === 'socks5h:') {
     parsed.protocol = 'socks5:'
   }
+  for (const key of parsed.protocol.startsWith('http') ? (['username', 'password'] as const) : [])
+    parsed[key] = parsed[key].replace(/%[\da-f]{2}(?:%[89ab][\da-f])*|%/gi, (s) => {
+      const n = [3, 6, 9, 12].find((n) => decodeSocksCredential(s.slice(0, n)) !== s.slice(0, n))
+      return s.slice(0, n ?? 0) + s.slice(n ?? 0).replaceAll('%', '%25')
+    })
   // Strip trailing slash from bare origin proxy URLs for cleaner agent/log formatting.
   if (parsed.pathname === '/' && !parsed.search && !parsed.hash) {
     return parsed.href.replace(/\/$/, '')
@@ -90,8 +95,9 @@ export function normalizeProxyUrl(raw: string): string | null {
 
 /** Strips any embedded username/password before surfacing a proxy URL in errors or logs. */
 export function redactProxyUrl(proxyUrl: string): string {
-  const parsed = URL.parse(proxyUrl)
-  if (!parsed) return redactCredentialsInText(proxyUrl)
+  const parsed = URL.parse(proxyUrl.trim().replace(/^(?![a-z][a-z0-9+.-]*:\/\/)/i, 'http://'))
+  if (!parsed || (parsed.pathname + parsed.search + parsed.hash).includes('@'))
+    return proxyUrl.trim().replace(/^([a-z][a-z0-9+.-]*:\/\/)?.*@/is, '$1')
   return `${parsed.protocol}//${parsed.host}`
 }
 
@@ -649,13 +655,22 @@ interface Socks5ConnectOptions {
   untrackSocket?: (socket: net.Socket) => void
 }
 
+function decodeSocksCredential(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    // Environment proxy URLs can contain a literal percent sign.
+    return raw
+  }
+}
+
 function establishSocks5Tunnel(options: Socks5ConnectOptions): Promise<net.Socket> {
   const { proxyUrl, targetHost, targetPort, timeoutMs } = options
   const proxyHost = proxyUrl.hostname.replace(/^\[|\]$/g, '')
   const proxyPort = proxyUrl.port ? Number(proxyUrl.port) : 1080
   const hasAuth = proxyUrl.username !== '' || proxyUrl.password !== ''
-  const username = hasAuth ? Buffer.from(decodeURIComponent(proxyUrl.username), 'utf8') : null
-  const password = hasAuth ? Buffer.from(decodeURIComponent(proxyUrl.password), 'utf8') : null
+  const username = hasAuth ? Buffer.from(decodeSocksCredential(proxyUrl.username), 'utf8') : null
+  const password = hasAuth ? Buffer.from(decodeSocksCredential(proxyUrl.password), 'utf8') : null
   if ((username && username.length > 255) || (password && password.length > 255)) {
     return Promise.reject(new Error('SOCKS5 proxy credentials exceed 255 bytes'))
   }
@@ -956,13 +971,25 @@ export function createProxyAgent(
   isHttps: boolean,
   options: ProxyAgentOptions = {},
 ): http.Agent | https.Agent {
-  const parsed = URL.parse(proxyUrl)
+  const normalized = normalizeProxyUrl(proxyUrl) ?? ''
+  const parsed = URL.parse(normalized)
   if (!parsed) throw new Error(`Invalid proxy URL: ${redactProxyUrl(proxyUrl)}`)
   if (parsed.protocol === 'socks5:') {
     return isHttps ? new Socks5HttpsAgent(parsed, options) : new Socks5HttpAgent(parsed, options)
   }
+  proxyUrl = normalized
   const proxyEnv = isHttps ? { HTTPS_PROXY: proxyUrl } : { HTTP_PROXY: proxyUrl }
-  return isHttps
+  const agent = isHttps
     ? new https.Agent({ proxyEnv, keepAlive: false })
     : new http.Agent({ proxyEnv, keepAlive: false })
+  const connect = agent.createConnection.bind(agent)
+  agent.createConnection = (opts, done) => {
+    if (typeof done !== 'function') return connect(opts)
+    return connect(opts, (err, socket) => {
+      if (err) err.message = redactCredentialsInText(err.message)
+      if (err?.stack) err.stack = redactCredentialsInText(err.stack)
+      done(err, socket)
+    })
+  }
+  return agent
 }

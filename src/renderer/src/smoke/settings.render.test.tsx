@@ -211,6 +211,7 @@ const CONDITIONAL_ROWS: ReadonlySet<SettingId> = new Set<SettingId>([
   'computer-use.pause-on-use',
   'computer-use.stop-shortcut',
   'memory.entries',
+  'roles.marketplace',
   'sharing.kettu-storage',
   'sharing.cloudflare',
   'advanced.scratch-session-subdirs',

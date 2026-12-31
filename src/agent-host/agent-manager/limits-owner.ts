@@ -118,11 +118,17 @@ export async function readForCurrentAccount(
 }
 
 /**
- * Whether the running `agy` may still hold the sign-in from before a switch: a busy turn keeps its
- * process until it ends, and that process goes on reporting the old account's limits.
+ * Whether the running process may still hold the sign-in from before a switch: a busy turn keeps
+ * its process until it ends, and that process goes on reporting the old account's limits.
  */
 export function runsOnOldAccount(slot: Slot): boolean {
-  return slot.def.id === 'antigravity' && slot.accountEpoch !== slot.runEpoch
+  if (slot.def.id === 'antigravity' || slot.def.id === 'claude-code') {
+    return slot.accountEpoch !== slot.runEpoch
+  }
+  if (slot.def.id === 'codex') {
+    return slot.codexRestartPending && slot.accountEpoch !== slot.runEpoch
+  }
+  return false
 }
 
 /**

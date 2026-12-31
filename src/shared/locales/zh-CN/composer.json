@@ -278,6 +278,7 @@
       "used": "已用上下文",
       "summary": "已使用 {{percent}}% · {{used}} / {{size}}",
       "autoCompactAt": "{{size}} 后自动压缩",
+      "autoCompactLimit": "自动压缩上限 · 模型总计 {{size}}",
       "session": "本会话",
       "input": "输入",
       "output": "输出",
@@ -570,7 +571,8 @@
     "folderWeb": "网页端不支持拖入文件夹，请改为添加里面的文件。",
     "tooLargeOtherHost": "超过 {{limit}}，太大，无法发到另一台电脑。",
     "btw": "在侧聊里问一句，不打断这边",
-    "sideNoAttachments": "/btw 只带文字，附件请到侧聊里加"
+    "sideNoAttachments": "{{command}} 只带文字，附件请到侧聊里加",
+    "alreadyInSideChat": "已经在侧聊里了，直接问就行"
   },
   "areaCapture": {
     "attached": "截图已附加到输入框",
@@ -639,7 +641,8 @@
     "skill": "技能",
     "activeSkills_other": "{{count}} 个技能",
     "activeCommandAndSkills_other": "命令 · {{count}} 个技能",
-    "moreSkills": "还有 {{count}} 个"
+    "moreSkills": "还有 {{count}} 个",
+    "withAliases": "{{description}}，也可以打 {{aliases}}"
   },
   "mentions": {
     "used": "本会话用过",

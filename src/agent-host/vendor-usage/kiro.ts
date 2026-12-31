@@ -2,6 +2,7 @@
 // bonus credits and paid overage, with the access token the CLI keeps in its SQLite database. The
 // database is opened read-only, and an expired token is never renewed.
 
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { withAgySqliteReadOnly } from '../acp/agy-sqlite'
@@ -177,16 +178,24 @@ export function parseKiroUsage(value: unknown, now: number): VendorUsage | null 
 
 export type KiroTokenState = 'live' | 'renewal_due' | 'expired' | 'missing' | 'unreadable'
 
+interface KiroLiveToken {
+  key: (typeof TOKEN_KEYS)[number]
+  token: Record<string, unknown>
+  access: string
+}
+
 type InspectedKiroTokens =
-  | { kind: 'live'; token: Record<string, unknown>; access: string }
-  | { kind: 'renewal_due' | 'expired' | 'missing' }
+  { kind: 'live'; candidates: KiroLiveToken[] } | { kind: 'renewal_due' | 'expired' | 'missing' }
 
 /** Classifies stored Kiro tokens without mutating the database or refreshing credentials. */
 function inspectTokens(rows: StoredRows | null, now: number): InspectedKiroTokens {
   let expired = false
   let renewable = false
-  for (const row of rows?.tokens ?? []) {
-    const stored = row === null ? null : object(parseSignIn(row))
+  const candidates: KiroLiveToken[] = []
+  const tokens = rows?.tokens ?? []
+  for (let i = 0; i < tokens.length; i++) {
+    const row = tokens[i]
+    const stored = row === null || row === undefined ? null : object(parseSignIn(row))
     const secret = text(stored?.access_token)
     const refresh = text(stored?.refresh_token)
     const refreshUntil = time(
@@ -204,8 +213,31 @@ function inspectTokens(rows: StoredRows | null, now: number): InspectedKiroToken
       else expired = true
       continue
     }
-    return { kind: 'live', token: stored!, access: secret }
+    candidates.push({ key: TOKEN_KEYS[i]!, token: stored!, access: secret })
   }
+  if (candidates.length > 1 && rows?.profile) {
+    const stateArn = profileOf(object(parseSignIn(rows.profile))?.arn)?.arn ?? null
+    if (stateArn) {
+      // When both social and organization (`odic`) tokens are live, prioritize the token matching
+      // `state.profile` (or `odic` when a workspace profile ARN is active and social carries none).
+      candidates.sort((a, b) => {
+        const aMatch =
+          profileOf(a.token.profile_arn)?.arn === stateArn
+            ? 2
+            : a.key === 'kirocli:odic:token'
+              ? 1
+              : 0
+        const bMatch =
+          profileOf(b.token.profile_arn)?.arn === stateArn
+            ? 2
+            : b.key === 'kirocli:odic:token'
+              ? 1
+              : 0
+        return bMatch - aMatch
+      })
+    }
+  }
+  if (candidates.length > 0) return { kind: 'live', candidates }
   if (renewable) return { kind: 'renewal_due' }
   if (expired) return { kind: 'expired' }
   return { kind: 'missing' }
@@ -234,45 +266,57 @@ export async function readKiroUsage(place: SignInPlace): Promise<VendorUsage> {
       t(inspected.kind === 'expired' ? 'usageRead.kiro.expired' : 'usageRead.kiro.notSignedIn'),
     )
   }
-  const { token, access } = inspected
 
-  const profile =
-    profileOf(token.profile_arn) ??
-    (rows?.profile ? profileOf(object(parseSignIn(rows.profile))?.arn) : null)
-  const region = profile?.region ?? text(token.region) ?? DEFAULT_REGION
-  if (!REGION.test(region)) {
-    throw new UsageReadError(t('usageRead.endpointNotListed', { vendor: VENDOR }))
-  }
-  const origin = `https://q.${region}.amazonaws.com`
-  let reply: unknown
-  try {
-    reply = await askVendor(
-      {
-        vendor: VENDOR,
-        origins: [origin],
-        url: `${origin}/`,
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${access}`,
-          'content-type': 'application/x-amz-json-1.0',
-          'x-amz-target': 'AmazonCodeWhispererService.GetUsageLimits',
-        },
-        body: JSON.stringify({
-          origin: 'AI_EDITOR',
-          ...(profile ? { profileArn: profile.arn } : {}),
-          resourceType: 'AGENTIC_REQUEST',
-          isEmailRequired: false,
-        }),
-      },
-      place,
-    )
-  } catch (error) {
-    if (error instanceof UsageReadError && (error.status === 401 || error.status === 403)) {
-      throw new UsageReadError(t('usageRead.kiro.refused'), error.status)
+  let lastAuthError: UsageReadError | null = null
+  for (let i = 0; i < inspected.candidates.length; i++) {
+    const { token, access } = inspected.candidates[i]!
+    const profile =
+      profileOf(token.profile_arn) ??
+      (rows?.profile ? profileOf(object(parseSignIn(rows.profile))?.arn) : null)
+    const region = profile?.region ?? text(token.region) ?? DEFAULT_REGION
+    if (!REGION.test(region)) {
+      throw new UsageReadError(t('usageRead.endpointNotListed', { vendor: VENDOR }))
     }
-    throw error
+    const origin = `https://q.${region}.amazonaws.com`
+    let reply: unknown
+    try {
+      reply = await askVendor(
+        {
+          vendor: VENDOR,
+          origins: [origin],
+          url: `${origin}/`,
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${access}`,
+            'content-type': 'application/x-amz-json-1.0',
+            'x-amz-target': 'AmazonCodeWhispererService.GetUsageLimits',
+          },
+          body: JSON.stringify({
+            origin: 'AI_EDITOR',
+            ...(profile ? { profileArn: profile.arn } : {}),
+            resourceType: 'AGENTIC_REQUEST',
+            isEmailRequired: false,
+          }),
+        },
+        place,
+      )
+    } catch (error) {
+      if (error instanceof UsageReadError && (error.status === 401 || error.status === 403)) {
+        lastAuthError = new UsageReadError(t('usageRead.kiro.refused'), error.status)
+        if (i + 1 < inspected.candidates.length) continue
+        throw lastAuthError
+      }
+      throw error
+    }
+    const usage = parseKiroUsage(reply, place.now)
+    if (!usage) throw new UsageReadError(t('usageRead.noPlanUsage', { vendor: VENDOR }))
+    const identity = profile?.arn ?? text(token.start_url) ?? text(token.client_id)
+    return identity
+      ? {
+          ...usage,
+          accountId: createHash('sha256').update(['kiro', identity].join('\0')).digest('hex'),
+        }
+      : usage
   }
-  const usage = parseKiroUsage(reply, place.now)
-  if (!usage) throw new UsageReadError(t('usageRead.noPlanUsage', { vendor: VENDOR }))
-  return usage
+  throw lastAuthError ?? new UsageReadError(t('usageRead.kiro.notSignedIn'))
 }

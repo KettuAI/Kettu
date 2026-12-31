@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next'
 import type { SessionSummary, SessionUsageItem } from '@shared/agent-host'
+import { effectiveContextWindow } from '@shared/context'
 import {
   FINISHED_FILTER_THRESHOLD,
   FINISHED_PAGE_SIZE,
@@ -395,7 +396,7 @@ export function formatMemberUsageTooltip(
   if (context !== null && usage) {
     return t('sessionFamily.usage.rowContext', {
       used: formatters.exactCount(usage.used),
-      size: formatters.exactCount(usage.size),
+      size: formatters.exactCount(effectiveContextWindow(usage)),
     })
   }
   if (!tokOk && !costOk) return t('sessionFamily.usage.rowUnavailable')
@@ -430,7 +431,8 @@ export function formatMemberUsageTooltip(
 
 /** How full a session's context is, from 0 to 1; null while its size is unknown. */
 export function contextShare(usage: SessionUsage | null | undefined): number | null {
-  return usage && usage.used > 0 && usage.size > 0 ? Math.min(1, usage.used / usage.size) : null
+  const cap = effectiveContextWindow(usage)
+  return usage && usage.used > 0 && cap > 0 ? Math.min(1, usage.used / cap) : null
 }
 
 /** Total input tokens of a session (`input + cacheRead + cacheWrite`), matching per-session UI. */

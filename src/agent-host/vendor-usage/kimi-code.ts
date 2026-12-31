@@ -182,6 +182,7 @@ export async function readKimiCodeUsage(place: SignInPlace): Promise<VendorUsage
   const home = variable(place, 'KIMI_CODE_HOME') ?? path.join(place.home, '.kimi-code')
   const first = await preferredRegion(place, home)
   const order: Region[] = first === 'global' ? ['global', 'mainland'] : ['mainland', 'global']
+  let firstFailure: unknown = null
   for (const region of order) {
     const text = await readSignInFile(path.join(home, 'credentials', REGIONS[region].file))
     if (text === null) continue
@@ -190,23 +191,34 @@ export async function readKimiCodeUsage(place: SignInPlace): Promise<VendorUsage
     if (!access) continue
     const expiresAt = number(token?.expires_at)
     if (expiresAt !== null && expiresAt > 0 && expiresAt * 1000 <= place.now) {
-      throw tokenExpired(VENDOR, token?.refresh_token)
+      firstFailure ??= tokenExpired(VENDOR, token?.refresh_token)
+      continue
     }
-    const reply = await askWithLiveToken(
-      {
-        vendor: VENDOR,
-        origins: KIMI_CODE_ORIGINS,
-        url: `${REGIONS[region].origin}/coding/v1/usages`,
-        headers: { authorization: `Bearer ${access}` },
-      },
-      place,
-    )
+    let reply: unknown
+    try {
+      reply = await askWithLiveToken(
+        {
+          vendor: VENDOR,
+          origins: KIMI_CODE_ORIGINS,
+          url: `${REGIONS[region].origin}/coding/v1/usages`,
+          headers: { authorization: `Bearer ${access}` },
+        },
+        place,
+      )
+    } catch (error) {
+      if (error instanceof UsageReadError && (error.status === 401 || error.status === 403)) {
+        firstFailure ??= error
+        continue
+      }
+      throw error
+    }
     const usage = parseKimiCodeUsage(reply, place.now)
     if (!usage || (usage.limits.length === 0 && usage.balances.length === 0)) {
       throw new UsageReadError(t('usageRead.noPlanUsage', { vendor: VENDOR }))
     }
     return usage
   }
+  if (firstFailure !== null) throw firstFailure
   if (await hasOwnProvider(place, home)) {
     throw new UsageReadError(t('usageRead.notSignedIn', { vendor: VENDOR }))
   }

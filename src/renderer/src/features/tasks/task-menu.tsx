@@ -4,6 +4,7 @@ import {
   Delete02Icon,
   LinkSquare02Icon,
   PencilEdit02Icon,
+  RefreshIcon,
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -33,13 +34,15 @@ import { PinMenuEntry } from '@renderer/features/sidebar/pin-menu'
 import { UnreadMenuItem } from '@renderer/features/sidebar/unread-menu-item'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { resolveInlineRenameValue } from '@shared/inline-rename'
-import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
+import { useRenameSelection } from '@renderer/lib/rename-selection'
 import { cn } from '@renderer/lib/utils'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { hostSupportsSidebarPins, useProjectsStore } from '@renderer/stores/projects'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openTask, useViewStore } from '@renderer/stores/view'
 import { archiveTask, updateTask } from './actions'
+import { stepTitle } from './model'
+import { activeWorkflowStep, afterWorkflowStopped } from './workflow-stop'
 
 /**
  * A task's actions, for its row's context and More menus and its page's More menu: open, pin,
@@ -49,12 +52,16 @@ export function TaskMenuItems({
   task,
   place = 'row',
   onRename,
+  onRestartStep,
+  restartStepDisabled = false,
   onCancel,
   onDelete,
 }: {
   task: TaskSummary
   place?: 'row' | 'page'
   onRename?: () => void
+  onRestartStep?: () => void
+  restartStepDisabled?: boolean
   onCancel: () => void
   onDelete: () => void
 }) {
@@ -111,6 +118,12 @@ export function TaskMenuItems({
           </DropdownMenuItem>
         ) : (
           <>
+            {place === 'page' && task.status === 'cancelled' && onRestartStep && (
+              <DropdownMenuItem disabled={restartStepDisabled} onClick={onRestartStep}>
+                <MenuGlyph icon={RefreshIcon} />
+                {t('menu.restartStep')}
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onClick={() => archiveTask(task)}>
               <MenuGlyph icon={Archive03Icon} />
               {t('sidebar:row.archive')}
@@ -131,6 +144,7 @@ export function CancelTaskDialog({
   task,
   open,
   onOpenChange,
+  returnToOrigin = false,
   onCancelStart,
   onCancelled,
   onCancelSettled,
@@ -138,12 +152,23 @@ export function CancelTaskDialog({
   task: TaskSummary
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Navigate back to the workflow's origin conversation after cancelling. */
+  returnToOrigin?: boolean
   onCancelStart?: (task: TaskSummary) => boolean | void
   onCancelled?: (task: TaskSummary) => void
   onCancelSettled?: (task: TaskSummary) => void
 }) {
-  const { t } = useTranslation(['tasks', 'common'])
+  const { t } = useTranslation('tasks')
+  const view = useTasksStore((s) => s.views[task.id])
   const inFlightIdsRef = useRef<Set<string>>(new Set())
+  const activeStep = activeWorkflowStep(task)
+  const activeStepLabel = activeStep
+    ? stepTitle(
+        view?.workflow,
+        activeStep.step.id,
+        activeStep.step.displayName ?? activeStep.step.name,
+      )
+    : null
   const cancel = async () => {
     const target = task
     if (inFlightIdsRef.current.has(target.id)) return
@@ -154,10 +179,11 @@ export function CancelTaskDialog({
     inFlightIdsRef.current.add(target.id)
     onOpenChange(false)
     try {
-      await useTasksStore
+      const updated = await useTasksStore
         .getState()
         .request(taskHost(target.id), () => host('tasks.cancel', { taskId: target.id }))
-      onCancelled?.(target)
+      afterWorkflowStopped(updated, { returnToOrigin })
+      onCancelled?.(updated)
     } catch (error) {
       toast(errorMessage(error))
     } finally {
@@ -171,12 +197,14 @@ export function CancelTaskDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{t('menu.cancelTitle', { title: task.title })}</AlertDialogTitle>
           <AlertDialogDescription>
-            {task.branch ? t('menu.cancelBodyBranch') : t('menu.cancelBody')}
+            {activeStepLabel
+              ? t('menu.cancelBodyStep', { step: activeStepLabel })
+              : t('menu.cancelBody')}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={() => void cancel()}>
+          <AlertDialogCancel>{t('menu.keepRunning')}</AlertDialogCancel>
+          <AlertDialogAction variant="default" onClick={() => void cancel()}>
             {t('menu.cancelConfirm')}
           </AlertDialogAction>
         </AlertDialogFooter>
@@ -188,14 +216,11 @@ export function CancelTaskDialog({
 /** The task's title as a text field: Enter or a blur saves it, Esc leaves it as it was. */
 export function TaskTitleField({
   task,
-  caretAt,
   onDone,
   className,
   style,
 }: {
   task: TaskSummary
-  /** Where the title was pressed to rename it. */
-  caretAt: CaretPoint | null
   onDone: (restoreFocus: boolean) => void
   className?: string
   style?: CSSProperties
@@ -204,7 +229,7 @@ export function TaskTitleField({
   const [openedWith] = useState(task.title)
   const [error, setError] = useState<string | null>(null)
   const field = useRef<HTMLInputElement>(null)
-  useRenameCaret(field, caretAt)
+  useRenameSelection(field)
   // Enter, Esc and the blur that follows can all land on one edit; only the first counts.
   const settled = useRef(false)
   const finish = async (value: string | null, restoreFocus: boolean) => {

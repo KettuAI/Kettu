@@ -66,7 +66,6 @@ import { t } from '../i18n'
 import { logText } from '../localized-error'
 import { modeOf, type DownloadedFile } from '../marketplace/community'
 import {
-  branchHead,
   downloadTarball,
   folderFiles,
   githubSource,
@@ -101,6 +100,7 @@ import {
 import { declaresLocalServer } from './local-servers'
 import { serverSpec } from './mcp'
 import { addressOf, requiredPlans, requirementsOf } from './requirements'
+import { hasPluginSourceMoved, shouldCheckPluginUpdate } from './update-check'
 import {
   chosenOf,
   keepChosen,
@@ -1498,8 +1498,13 @@ export class PluginsService {
    * recall names is turned on only when `acceptRecall` is that recall's id: the user read why it
    * was stopped, and this host does not stop it for that again.
    */
-  setEnabled(id: string, enabled: boolean, acceptRecall?: string): Promise<InstalledKettuPlugin> {
-    return this.withProgram(async () => {
+  async setEnabled(
+    id: string,
+    enabled: boolean,
+    acceptRecall?: string,
+  ): Promise<InstalledKettuPlugin> {
+    let reEnabled = false
+    const result = await this.withProgram(async () => {
       const record = await this.record(id)
       const was = await this.snapshot(record)
       try {
@@ -1517,6 +1522,7 @@ export class PluginsService {
         if (replaced && (await this.deps.file.flushWritten?.()) === false) {
           throw new HostError('unavailable', t('plugins.notSaved'))
         }
+        if (enabled && changed && !record.development) reEnabled = true
       } catch (error) {
         await this.switchBack(record, was)
         throw error
@@ -1524,6 +1530,12 @@ export class PluginsService {
       await this.dropPrograms(record, [was.program])
       return this.installed(record)
     })
+    if (reEnabled && !this.stopped && this.timers.length > 0) {
+      void this.checkUpdates(id).catch((error: unknown) => {
+        this.deps.log('warn', `Could not check the plugin ${id} for updates: ${logText(error)}`)
+      })
+    }
+    return result
   }
 
   /** After a failed turn-on or turn-off: the record, its items and its program are as before. */
@@ -1661,7 +1673,7 @@ export class PluginsService {
       const file = await this.load()
       const records = only === undefined ? Object.values(file.plugins) : [await this.record(only)]
       for (const record of records) {
-        if (record.development) continue
+        if (!shouldCheckPluginUpdate(record, only)) continue
         try {
           await this.update(record, false)
           record.updateError = null
@@ -1838,7 +1850,7 @@ export class PluginsService {
    * `agreed`, the user answered the update that waited, which is installed unless it grew since.
    */
   private async update(record: PluginRecord, agreed: boolean): Promise<void> {
-    if (!agreed && !(await this.moved(record))) return
+    if (!agreed && !(await hasPluginSourceMoved(record, this.deps))) return
     const fetched = await this.fetch(record.source)
     if (fetched.revision === record.revision) {
       if (!record.held?.local) record.held = null
@@ -1886,25 +1898,6 @@ export class PluginsService {
     if (record.source.kind === 'kettu' && fetched.revision) {
       this.deps.count?.(record.source.id, fetched.revision, 'update')
     }
-  }
-
-  /** Whether the source may have a version other than the one in place, asked cheaply. */
-  private async moved(record: PluginRecord): Promise<boolean> {
-    const { source } = record
-    if (source.kind === 'kettu') {
-      const found = await this.deps.listing(source.id)
-      if (found.state !== 'listed') return false
-      return found.listing.version !== record.revision && found.listing.version !== record.declined
-    }
-    if (source.kind !== 'github') return false
-    const github = githubSource(source.url)
-    if (!github) return false
-    const head = await branchHead(
-      { owner: github.owner, repo: github.repo, branch: github.ref ?? 'HEAD' },
-      this.deps.fetch,
-    )
-    if (head.kind !== 'commit') return true
-    return head.commit !== record.revision && head.commit !== record.declined
   }
 
   /** Refuses a package a recall names, but for the recalls the user said yes to, which it gives. */

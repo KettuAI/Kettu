@@ -10,11 +10,7 @@ import {
 import { DEFAULT_CLI_SETTINGS, type CliAgentsSettings, type CliSettings } from './cli-agents'
 import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './external-mcp'
 import { AUTOFIX_MAX_FAILURES } from './autofix'
-import {
-  AGY_AUTO_COMPACT_DEFAULT_PERCENT,
-  AGY_AUTO_COMPACT_SPEC,
-  inCompactRange,
-} from './auto-compact'
+import { AGY_AUTO_COMPACT_SPEC, inCompactRange } from './auto-compact'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleArchiveDays } from './idle-archive'
 import {
@@ -213,6 +209,15 @@ export type AutoExpandTools = (typeof AUTO_EXPAND_TOOLS)[number]
 export const AUTO_EXPAND_DEPTHS = ['groups', 'details', 'full'] as const
 export type AutoExpandDepth = (typeof AUTO_EXPAND_DEPTHS)[number]
 
+/** How a round of several questions is shown: one at a time or all at once. */
+export const QUESTION_LAYOUTS = ['steps', 'all'] as const
+export type QuestionLayout = (typeof QUESTION_LAYOUTS)[number]
+
+/** Returns a valid question layout, falling back to the default for missing or unknown values. */
+export function questionLayoutOf(value: unknown): QuestionLayout {
+  return value === 'all' ? 'all' : 'steps'
+}
+
 /** Whether thinking blocks in a thread start collapsed or expanded. */
 export const THOUGHT_EXPAND_MODES = ['collapsed', 'expanded'] as const
 export type ThoughtExpandMode = (typeof THOUGHT_EXPAND_MODES)[number]
@@ -396,6 +401,7 @@ export interface SettingsFile {
     outlineSummaries: boolean // a small model titles the outline's messages
     promptCacheExpiryNotice: boolean // warn above the composer when starting a message on an expired prompt cache
     promptCacheDropNotice: boolean // warn after a turn when measured prompt cache hits drop sharply
+    questionLayout: QuestionLayout // show several questions one at a time or all at once
     guidedQuestions: boolean // single-select advances questions and multi-question cards open a review step
     autoHideFloatingBoard: boolean // temporarily collapse the floating board rail while the right side panel is open
     restorePromptOnCancel: boolean // restore the last sent prompt into the composer when stopping a turn
@@ -498,7 +504,7 @@ export interface SettingsFile {
   // configDir: 历史遗留的默认 Agent 自定义配置目录。
   // autoUpdate: 设为 false 时不再自动跟随 Registry 更新内置安装。
   // permissionModes: when true, inject Kettu-managed permission modes into interactive Pi sessions (off by default).
-  // autoCompactThreshold: Antigravity only — context share (%) at which Kettu sends `/compact` while idle, or false to disable (defaults to 85 when omitted).
+  // autoCompactThreshold: Antigravity only — optional context share (%) at which Kettu sends `/compact` after a turn (off by default when omitted or false).
   agents: Partial<
     Record<
       HarnessId,
@@ -1494,6 +1500,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     outlineSummaries: true,
     promptCacheExpiryNotice: true,
     promptCacheDropNotice: false,
+    questionLayout: 'steps',
     guidedQuestions: false,
     autoHideFloatingBoard: true,
     restorePromptOnCancel: false,
@@ -1945,17 +1952,16 @@ export function piPermissionModesEnabled(
 
 /**
  * Context-window share (%) at which Kettu automatically sends `/compact` after a completed
- * Antigravity turn. Returns `null` when explicitly disabled (`false`), or the default `85` when
- * omitted.
+ * Antigravity turn. Returns `null` (off) when omitted or `false`, because Antigravity manages
+ * auto-compaction natively, or the configured whole percent (`10..100`) when opted in.
  */
 export function antigravityAutoCompactThreshold(
   settings:
     Partial<Pick<SettingsFile, 'agents'>> | Partial<Pick<HostSettings, 'agents'>> | undefined,
 ): number | null {
   const raw = settings?.agents?.antigravity?.autoCompactThreshold
-  if (raw === false) return null
   if (typeof raw === 'number' && inCompactRange(AGY_AUTO_COMPACT_SPEC, raw)) return raw
-  return AGY_AUTO_COMPACT_DEFAULT_PERCENT
+  return null
 }
 
 /** The part of the settings the terminal host receives. */

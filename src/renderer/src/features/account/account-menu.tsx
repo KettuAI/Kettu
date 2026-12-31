@@ -41,7 +41,7 @@ import { openSettingsRow, openUsage, showShortcuts } from '@renderer/stores/view
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { triggerWebLock, useWebLockStore } from '@renderer/stores/web-lock'
 import { systemName, type Identity } from './model'
-import { useMenuClose } from './menu-close'
+import { closeFootPopovers, useMenuClose } from './menu-close'
 import { ThemedAccountMenu, type AccountEntry } from './themed-account-menu'
 import { useThisComputerName } from './use-account'
 import { useStarMenuItem } from '@renderer/features/github-star/use-star'
@@ -75,6 +75,9 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
   const help = useHelpItems(close)
   useOverlayPresence(true, { dismissible: true })
   useMenuClose(close)
+  useEffect(() => {
+    closeFootPopovers('account')
+  }, [])
   useEffect(() => {
     if (!noAccount) void checkAccount()
   }, [noAccount])
