@@ -91,6 +91,12 @@ describe('unsafeCommand', () => {
       'pkill node',
       'shutdown -h now',
       'rimraf dist',
+      'docker --context dev system prune --volumes -f',
+      'docker context rm prod',
+      'docker compose -f app.yml down -v',
+      'kubectl -f delete pod web',
+      'terraform -f destroy',
+      'terraform -chdir=infra apply -destroy',
     ]) {
       unsafe(command)
     }
@@ -431,6 +437,9 @@ describe('unsafeCommand', () => {
     const ps = (command: string) => unsafeCommand(command, 'powershell')
     expect(ps('Remove-Item -Recurse dist')).toBe(true)
     expect(ps('ri x')).toBe(true)
+    expect(ps('Set-Content config.json x')).toBe(true)
+    expect(ps('sc config.json x')).toBe(true)
+    expect(ps('sc.exe query')).toBe(false)
     expect(ps('Get-ChildItem | Remove-Item')).toBe(true)
     expect(ps('del x')).toBe(true)
     expect(ps('Stop-Process -Name node')).toBe(true)
@@ -452,6 +461,7 @@ describe('unsafeCommand', () => {
       'touch a',
       'cargo test',
       'go test ./...',
+      'kubectl --context delete get pods',
     ]) {
       safe(command)
     }
@@ -472,6 +482,8 @@ describe('unsafeCommandPrefix', () => {
       'git tag',
       'git fetch',
       'git grep',
+      'docker stack',
+      'terraform apply',
       'xargs',
       'xargs -0',
       'sh',

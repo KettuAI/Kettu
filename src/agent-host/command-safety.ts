@@ -185,6 +185,9 @@ const DESTRUCTIVE = new Set([
   'rp',
   'clear-content',
   'clc',
+  'set-content',
+  'sc',
+  'out-file',
   'clear-item',
   'cli',
   'format-volume',
@@ -834,6 +837,7 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
   const head = commandName(words[0]!)
   const args = words.slice(1)
   if (head === '' || /^[-=]/.test(head) || /^(?:mkfs|newfs)[._]/.test(head)) return true
+  if (head === 'sc' && /\.exe$/i.test(words[0]!)) return !/^(query(ex)?|qc)$/i.test(args[0] ?? '')
   if (DESTRUCTIVE.has(head) || OPAQUE.has(head)) return true
   if (SHELLS.has(head) || SCRIPTS.has(head) || PYTHON.test(head)) {
     return unsafeInterpreter(args, open, PYTHON.test(head))
@@ -847,6 +851,7 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
   }
   const manager = PACKAGE_MANAGERS.get(head)
   if (manager) return unsafePackageManager(manager, args, open)
+  if (/^(docker|docker-compose|kubectl|terraform)$/.test(head)) return unsafeInfra(head, args, open)
   switch (head) {
     case 'git':
       return unsafeGit(args, open)
@@ -1048,6 +1053,39 @@ function unsafeDeno(args: readonly string[], open: boolean): boolean {
   if (sub === 'x') return unsafeRunner(args.slice(1), open)
   if (sub === 'run') return unsafeInterpreter(args.slice(1), open, false)
   return false
+}
+
+const DOCKER_GROUP = /^(system|container|image|volume|network|builder|buildx|compose)$/
+const DOCKER_ADMIN = /^(context|stack|service|secret|config|node|plugin)$/
+const DOCKER_VALUE = /^(-[Hcl]|--(host|context|config|log-level|builder|tls(cacert|cert|key)))$/
+const COMPOSE_VALUE = /^(-[fp]|--(file|project-(name|directory)|env-file|profile|ansi|progress))$/
+const KUBE_VALUE = /^(-[nsv]|--(namespace|context|kubeconfig|server|cluster|user|as(-group)?))$/
+const INFRA_FLAGS = /^(-[DhVv]|--?(help|version)|--(debug|tls|tlsverify|compatibility))$/
+
+function unsafeInfra(head: string, args: readonly string[], open: boolean): boolean {
+  let group = head === 'docker-compose' ? 'compose' : head
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg.startsWith('-')) {
+      let opt = group === 'terraform' ? null : DOCKER_VALUE
+      if (group === 'kubectl') opt = KUBE_VALUE
+      if (group === 'compose') opt = COMPOSE_VALUE
+      if (arg.includes('=') || (arg.length > 2 && opt?.test(arg.slice(0, 2)))) continue
+      if (opt?.test(arg)) i++
+      else if (!INFRA_FLAGS.test(arg)) return true
+      continue
+    }
+    if (head === 'kubectl') return arg === 'delete' || arg === 'drain'
+    if (head === 'terraform') {
+      const destroy = /^--?destroy(=(1|t|true))?$/i
+      if (arg === 'apply') return open || args.slice(i + 1).some((a) => destroy.test(a))
+      if (arg === 'state') return args[i + 1] === undefined ? open : args[i + 1] === 'rm'
+      return arg === 'destroy'
+    }
+    if (group === 'docker' && (DOCKER_GROUP.test(arg) || DOCKER_ADMIN.test(arg))) group = arg
+    else return /^(rm|rmi|remove|prune|stop|kill|down)$/.test(arg)
+  }
+  return open
 }
 
 const GIT_OPTIONS = new Set([
