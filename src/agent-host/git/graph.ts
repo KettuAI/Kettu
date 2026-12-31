@@ -23,7 +23,7 @@ import {
   type FilteredGraphLogEntry,
   type NormalizedBranchGraphFilter,
 } from './graph-filter'
-import { parseBranchGraphLog, parseBranchGraphRefs, parseOidLines, parseShortstat } from './parse'
+import { parseBranchGraphLog, parseBranchGraphRefs, parseOidLines } from './parse'
 
 const HEADS_PREFIX = 'refs/heads/'
 const NO_COMMITS_RE =
@@ -31,6 +31,7 @@ const NO_COMMITS_RE =
 // Covers the maximum paginatable depth so remote reachability stays exact across every page.
 const LOCAL_ONLY_MAX_COUNT = GIT_GRAPH_MAX_SKIP + GIT_GRAPH_MAX_LIMIT + 1
 const MULTI_PATH_SCAN_CAP = 20_000
+const OID_BATCH_SIZE = 4_000
 
 export interface BranchGraphOptions {
   limit?: number
@@ -177,6 +178,14 @@ export async function readBranchGraphRefs(
   return { headOid, currentBranch, detached, refsByOid, remotes, localOnlyOids }
 }
 
+function readBatchOids(output: string): string[] {
+  const ids = output ? output.trimEnd().split(/\r?\n/) : []
+  if (ids.some((id) => !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id))) {
+    throw new Error('Unexpected git log OIDs')
+  }
+  return ids
+}
+
 function mapEntriesToCommits(
   entries: ReadonlyArray<{
     oid: string
@@ -255,43 +264,92 @@ async function runLogClause(
     })
   }
 
-  // Git matches any supplied pathspec, so verify every required path in bounded chunks.
-  // Git applies --skip before -S, so adjacent chunks can overlap. Count each commit once.
-  const matched = new Map<string, FilteredGraphLogEntry>()
+  // Multi-path AND filter: Git filters by the longest pathspec and emits changed paths via
+  // `--numstat` in bounded chunks so we verify every required path without exceeding maxBuffer.
+  const matched: FilteredGraphLogEntry[] = []
   const chunkSize = Math.max(200, Math.min(500, need * 2))
   let rawSkip = 0
+  const search = { revArgs, stats, filter, authorClause, includeChangedPaths: true }
+  const execOptions = { cwd: root, timeoutMs, signal }
+  const candidates: string[] = []
+  let exhausted = false
 
-  while (matched.size < need && rawSkip < MULTI_PATH_SCAN_CAP) {
+  while (matched.length < need) {
     if (signal?.aborted) return null
+    let stdin: string | undefined
+    if (filter.text !== null) {
+      // Git applies --skip before -S. Page raw primary-path OIDs, never pickaxe hits.
+      if (!candidates.length) {
+        if (exhausted) break
+        const args = buildBranchGraphLogArgs({ ...search, skip: rawSkip, maxCount: OID_BATCH_SIZE })
+        const walk = await git(exec, root, args, timeoutMs, signal)
+        if (signal?.aborted) return null
+        const ids = readBatchOids(expectOk('git log', walk).stdout)
+        if (!ids.length) break
+        rawSkip += ids.length
+        exhausted = ids.length < OID_BATCH_SIZE
+        candidates.push(...ids)
+      }
+      // Scope -S to selected paths before fetching whole-commit numstat and messages.
+      const batch = candidates.splice(0, chunkSize)
+      const args = buildBranchGraphLogArgs({
+        ...search,
+        skip: 0,
+        maxCount: chunkSize,
+        fromStdin: true,
+      })
+      const hits = await exec('git', args, {
+        ...execOptions,
+        stdin: batch.join('\n'),
+      })
+      if (signal?.aborted) return null
+      const ids = readBatchOids(expectOk('git log', hits).stdout)
+      if (!ids.length) continue
+      const selected = new Set(ids)
+      stdin = ids.join('\n')
+      if (batch.filter((id) => selected.has(id)).join('\n') !== stdin) {
+        throw new Error('Unexpected git pickaxe batch')
+      }
+    } else if (rawSkip >= MULTI_PATH_SCAN_CAP) {
+      break
+    }
+
     const args = buildBranchGraphLogArgs({
       revArgs,
       skip: rawSkip,
       maxCount: chunkSize,
       stats,
-      filter,
+      filter: { ...filter, text: null },
+      fromStdin: !!stdin,
       authorClause,
       includeChangedPaths: true,
       includeCommitTime: true,
     })
-    const log = await git(exec, root, args, timeoutMs, signal)
-    if (signal?.aborted && log.failure === 'killed') return null
-    if (log.failure === null && log.code !== 0 && NO_COMMITS_RE.test(log.stderr)) break
+    const log = stdin
+      ? await exec('git', args, { ...execOptions, stdin })
+      : await git(exec, root, args, timeoutMs, signal)
+    if (signal?.aborted && (stdin || log.failure === 'killed')) return null
+    if (!stdin && log.failure === null && log.code !== 0 && NO_COMMITS_RE.test(log.stderr)) break
     const chunk = parseFilteredGraphLog(expectOk('git log', log).stdout, {
       includeCommitTime: true,
       includeChangedPaths: true,
-      includeStats: stats && filter.text === null,
+      includeStats: stats,
     })
+    if (stdin && chunk.map((entry) => entry.oid).join('\n') !== stdin) {
+      throw new Error('Unexpected git log batch')
+    }
     for (const entry of chunk) {
       if (commitMatchesAllPaths(entry.changedPaths ?? [], filter.paths)) {
-        matched.set(entry.oid, entry)
-        if (matched.size >= need) break
+        matched.push(entry)
+        if (matched.length >= need) break
       }
     }
+    if (stdin) continue
     if (chunk.length < chunkSize) break
     rawSkip += chunk.length
   }
 
-  return [...matched.values()]
+  return matched
 }
 
 /**
@@ -441,37 +499,20 @@ export async function readBranchGraph(
 
   const merged = mergeClauseEntries(clauseLists)
   const hasMore = merged.length > skip + limit
-  const pageEntries = merged.slice(skip, skip + limit)
+  const multiPathText = filter.paths.length > 1 && filter.text !== null
+  const ordered = multiPathText && clauses.length === 1 ? clauseLists[0]! : merged
+  // Leave a legal offset for the final request, which can still return a full page.
+  const more = hasMore && (!multiPathText || skip < GIT_GRAPH_MAX_SKIP)
+  const end = multiPathText && more ? Math.min(skip + limit, GIT_GRAPH_MAX_SKIP) : skip + limit
+  const pageEntries = ordered.slice(skip, end)
   const commits = mapEntriesToCommits(pageEntries, refsByOid, localOnlyOids)
-
-  if (stats && filter.text !== null && filter.paths.length > 1 && commits.length > 0) {
-    // The path-limited -S diff omits other files. Read whole-commit totals for this page only.
-    const args = [
-      'log',
-      '--no-walk=unsorted',
-      '--no-show-signature',
-      '--diff-merges=first-parent',
-      '--shortstat',
-      '--format=%x1e%H%x00',
-      ...commits.map((commit) => commit.oid),
-      '--',
-    ]
-    const log = await git(exec, root, args, timeoutMs, signal)
-    if (signal?.aborted) return cancelled(snapshot)
-    const records = expectOk('git log', log).stdout.split('\x1e')
-    for (const [index, commit] of commits.entries()) {
-      const [oid, summary] = records[index + 1]?.split('\0') ?? []
-      if (oid !== commit.oid || summary === undefined) throw new Error('Missing git log stats')
-      Object.assign(commit, parseShortstat(summary))
-    }
-  }
 
   return {
     commits,
     headOid,
     currentBranch,
     detached,
-    hasMore,
+    hasMore: more,
     nextSkip: skip + commits.length,
     remotes: [...remotes],
   }
