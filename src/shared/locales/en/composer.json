@@ -279,6 +279,8 @@
       "summary": "{{percent}}% used · {{used}} / {{size}}",
       "autoCompactAt": "Auto-compacts at {{size}}",
       "autoCompactLimit": "Auto-compact limit · {{size}} model context",
+      "autoCompactPassed": "Past auto-compact limit · {{size}} model",
+      "autoCompactAfterTurn": "Auto-compacts after this turn · {{size}} model",
       "session": "This session",
       "input": "Input",
       "output": "Output",
