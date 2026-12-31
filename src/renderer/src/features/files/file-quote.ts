@@ -155,7 +155,9 @@ export function fileQuote(
 export function spanLines(text: string, from: number, to: number): [number, number] {
   const lineAt = (at: number) => {
     let line = 1
-    for (let i = text.indexOf('\n'); i >= 0 && i < at; i = text.indexOf('\n', i + 1)) line++
+    for (let index = 0; index < at; index++) {
+      if (text[index] === '\n' || (text[index] === '\r' && text[index + 1] !== '\n')) line++
+    }
     return line
   }
   const start = Math.max(0, Math.min(from, text.length))
