@@ -191,10 +191,12 @@ const TOKEN_PREFIX_RE =
   /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9]{8,}\b/g
 const SECRET_KV_RE =
   /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token)\s*[:=]\s*\S+/gi
-const QUOTED_PATH = /(["'])(?:file:\/|[a-z]:[\\/]|~\/|\/+(?:(?!\1)[^/\p{Cc}])+\/)[^\p{Cc}]*?\1/giu
-const FILE_OR_DRIVE = /(?:file:\/+|[a-z]:\\|(?<![a-z])[a-z]:\/(?!\/))[^\s"'<>|]+(?<![),;\]])/
+const QUOTED_PATH =
+  /(["'])(?:file:\/|[a-z]:[\\/]|~[\\/]|\\\\(?:(?!\1)[^\\\p{Cc}])+\\|\/+(?:(?!\1)[^/\p{Cc}])+\/)[^\p{Cc}]*?\1/giu
+const FILE_OR_DRIVE =
+  /(?:(?<![a-z])file:\/+|[a-z]:\\|(?<![a-z])[a-z]:\/(?!\/))[^\s"'<>|]+(?<![),;\]])/
 const UNC_PATH_RE = /\\\\[^\s"'\\]+\\[^\s"']+/g
-const HOME_PATH = /(?<![\w./-])~\/[^\s"'<>|]+(?<![),;\]])/
+const HOME_PATH = /(?<![\w./-])~[\\/][^\s"'<>|]+(?<![),;\]])/
 const UNIX_PATH = /(?:(?<![\w.:/~%#?&@+-])|(?<=:)(?!\/\/))\/+[^/\s"'<>|]+\/[^\s"'<>|]+(?<![),;\]])/
 const PATHS = [/(https?:\/\/[^\s"'<>|]+)/, FILE_OR_DRIVE, HOME_PATH, UNIX_PATH]
 const PATH_RE = new RegExp(PATHS.map((r) => r.source).join('|'), 'gi')
@@ -528,7 +530,7 @@ export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnap
           sessionId: summary.id,
           origin: ORIGINS.has(summary.origin) ? summary.origin : 'user',
           botName,
-          title: title ? sanitizeText(title, MAX_TITLE_CHARS) || null : null,
+          title: typeof title === 'string' ? sanitizeText(title, MAX_TITLE_CHARS) || null : null,
           agentId: summary.agentId,
           model,
           project: projectDisplayName(summary, botName, platform === 'win32'),

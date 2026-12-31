@@ -95,6 +95,12 @@ describe('buildIslandSnapshot', () => {
     ['Open //Users/alice/.env', 'Open'],
     ['Open file:/Users/alice/secret.txt', 'Open'],
     ['Open link_file:///Users/alice/secret.txt', 'Open link_'],
+    ['打开file:///Users/alice/secret.txt', '打开'],
+    ['Dockerfile:/app profile:/settings', 'Dockerfile:/app profile:/settings'],
+    ['Open "\\\\fileserver\\confidential\\Private Project\\payroll.csv"', 'Open'],
+    ["Open '\\\\file server\\Private Share\\tax.csv' now", 'Open now'],
+    ['Open ~\\Documents\\private.csv', 'Open'],
+    ['Open "~\\Private Project\\payroll.csv"', 'Open'],
     ['See https://example.org/~/docs/guide', 'See https://example.org/~/docs/guide'],
     ['/compact /plan /swarm /api Fix (/swarm)', '/compact /plan /swarm /api Fix (/swarm)'],
     ['Use openai/gpt-5.4 and org/team/repo', 'Use openai/gpt-5.4 and org/team/repo'],
@@ -220,13 +226,14 @@ describe('buildIslandSnapshot', () => {
     const sessions = [
       makeSession({ ...work, id: 'missing', bot: bot as SessionSummary['bot'] }),
       makeSession({ ...work, id: 'empty', bot: { ...bot, botId: '' }, origin: '' as never }),
-      makeSession({ ...work, id: 'unknown', origin: 'unknown_kind' as never }),
+      makeSession({ ...work, id: 'unknown', origin: 'unknown_kind' as never, title: 42 as never }),
       makeSession({ ...work, id: 'blank', origin: '   ' as never }),
       makeSession({ ...work, id: 'routine', origin: 'routine' }),
-      makeSession({ ...work, id: 'task', origin: 'task' }),
+      makeSession({ ...work, id: 'task', origin: 'task', title: 'Valid title' }),
       makeSession({
         ...work,
         id: 'malformed',
+        title: { value: 'private' } as never,
         origin: { value: 'private' } as never,
         bot: { ...bot, botId: 42 as never, botName: { value: 'private' } as never },
       }),
@@ -240,6 +247,7 @@ describe('buildIslandSnapshot', () => {
       now: NOW,
       appVersion: '1',
       quotaDisplayMode: 'used',
+      includeSessionTitles: true,
       hosts: [
         makeHostInput({
           id: 'local',
@@ -258,11 +266,11 @@ describe('buildIslandSnapshot', () => {
     expect(Object.fromEntries(snapshot.activeSessions.map((s) => [s.sessionId, s]))).toMatchObject({
       missing: { botName: 'Saved', project: 'my-project' },
       empty: { origin: 'user', project: 'my-project' },
-      unknown: { origin: 'user' },
+      unknown: { origin: 'user', title: null },
       blank: { origin: 'user' },
       routine: { origin: 'routine' },
-      task: { origin: 'task' },
-      malformed: { origin: 'user', botName: null, project: 'my-project' },
+      task: { origin: 'task', title: 'Valid title' },
+      malformed: { origin: 'user', botName: null, project: 'my-project', title: null },
       spoofed: { botName: 'Saved', project: 'my-project' },
     })
   })
@@ -1333,6 +1341,21 @@ describe('IslandBridge snapshot integration across platforms', () => {
       await expectBot('Renamed Bot')
       bridge.remoteEvent('host-mac', { type: 'bot.removed', botId: 'b' })
       await expectBot('Saved Bot')
+
+      localEventListener!({
+        type: 'session.summary',
+        summary: {
+          ...localSession,
+          origin: 'bot_main',
+          bot: { botId: 'b', role: 'main', botName: 'Local Bot' },
+        },
+      })
+      await expectBot('Local Bot')
+      localEventListener!({
+        type: 'bot.changed',
+        bot: { id: 'b', name: 'Renamed Local Bot' } as never,
+      })
+      await expectBot('Renamed Local Bot')
 
       // Local agent-host restart reconnects on non-macOS while snapshot export is active.
       clock += 5_000
