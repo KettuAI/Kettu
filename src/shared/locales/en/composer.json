@@ -835,6 +835,7 @@
     "quotedTurn": "Quoted text · Turn {{turn}}",
     "clickToJump": "Click to jump",
     "removeQuote": "Remove quote",
+    "quoteTooLarge": "This quote would exceed the 1 MiB draft limit. Shorten the selection or note, or remove other draft content.",
     "removeSession": "Remove session reference",
     "removeHost": "Remove computer reference",
     "removeCommand": "Remove /{{name}}",

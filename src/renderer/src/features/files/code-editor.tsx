@@ -50,6 +50,7 @@ import {
 } from './code-editor-line-breaks'
 import { noteRange } from './code-note-mark'
 import { splitEditorText, type LineBreak } from './editor-text'
+import { passageSelection } from './file-quote'
 
 type TextContent = Extract<FileContent, { kind: 'text' }>
 
@@ -426,15 +427,6 @@ const reviewPinGutter = gutter({
   },
 })
 
-// Sent quotes have no column. A multiline selection must end its first row at the newline,
-// while a single-line snippet is safe to select only if it occurs once on that row.
-function excerptColumn(row: string, text: string): number {
-  const newline = text.indexOf('\n')
-  if (newline >= 0) return row.length - newline
-  const column = row.indexOf(text)
-  return column === row.lastIndexOf(text) ? column : -1
-}
-
 // The line a reference points at, marked across its number and its text until another one is.
 const markLine = StateEffect.define<number | null>()
 const marked = StateField.define<number | null>({
@@ -788,26 +780,10 @@ export default function CodeEditor({
     const buffer = getBuffer(projectPath, file.path)
     if (!editor || !buffer || file.line === null || buffer.jumped === file.jump) return
     buffer.jumped = file.jump
-    const rawLine = Number.isFinite(file.line) ? Math.trunc(file.line) : 1
-    const line = Math.min(Math.max(rawLine, 1), editor.state.doc.lines)
-    const doc = editor.state.doc
-    const row = doc.line(line)
-    const at = row.from
-    const excerpt = file.excerpt
-    const column = excerpt ? (excerpt.column ?? excerptColumn(row.text, excerpt.text)) : 0
-    const from = at + column
-    const to = from + (excerpt?.text.length ?? 0)
-    // A stale reference can still reveal the line without selecting unrelated code.
-    const matches =
-      excerpt &&
-      rawLine === line &&
-      column >= 0 &&
-      from <= row.to &&
-      to <= doc.length &&
-      doc.sliceString(from, to, '\n') === excerpt.text
+    const { line, selection } = passageSelection(editor.state.doc, file.line, file.excerpt)
     editor.dispatch({
-      selection: matches ? { anchor: from, head: to } : { anchor: at },
-      effects: [markLine.of(line), EditorView.scrollIntoView(at, { y: 'center' })],
+      selection,
+      effects: [markLine.of(line), EditorView.scrollIntoView(selection.anchor, { y: 'center' })],
     })
   }, [projectPath, file.line, file.jump, file.path, file.resets, file.excerpt])
 

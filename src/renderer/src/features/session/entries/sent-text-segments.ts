@@ -2,7 +2,15 @@ import { QUOTE_LIMIT } from './quote-block'
 
 export type UserMessageSegment =
   | { kind: 'text'; text: string; offset: number }
-  | { kind: 'file'; raw: string; target: string; excerpt: string | null; offset: number }
+  | {
+      kind: 'file'
+      raw: string
+      path: string
+      line: number
+      endLine: number
+      excerpt: string | null
+      offset: number
+    }
   | {
       kind: 'code'
       language: string
@@ -62,14 +70,25 @@ function fileSource(lines: LineSpan[], block: CodeBlockSpan, first: number) {
   const raw = lines[index]!.content
   const ticks = /^`+/.exec(raw)?.[0]
   if (!ticks || !raw.endsWith(ticks)) return null
-  const target = raw.slice(ticks.length, -ticks.length).trim()
+  // inlineCode adds exactly one padding space on each side only for paths containing backticks.
+  const body = raw.slice(ticks.length, -ticks.length)
+  const target =
+    body.includes('`') && body.startsWith(' ') && body.endsWith(' ') ? body.slice(1, -1) : body
   const match = /#L([1-9]\d*)(?:-L?([1-9]\d*))?$/.exec(target)
   if (!match?.index || block.meta !== `startLine=${match[1]}`) return null
   const start = Number(match[1])
   const end = Number(match[2] ?? match[1])
   if (!Number.isSafeInteger(end) || end < start) return null
   if (!summary && end - start + 1 !== block.endLine - block.startLine - 1) return null
-  return { index, target, raw, summary }
+  const path = target.slice(0, match.index)
+  if (
+    path.includes('\0') ||
+    path.includes('\\') ||
+    /^[a-z]:\//i.test(path) ||
+    path.split('/').some((part) => !part || part === '.' || part === '..')
+  )
+    return null
+  return { index, path, line: start, endLine: end, raw, summary }
 }
 
 function splitLineSpans(text: string): LineSpan[] {
@@ -262,7 +281,9 @@ export function splitUserMessageSegments(text: string): UserMessageSegment[] {
         segments.push({
           kind: 'file',
           raw: source.raw,
-          target: source.target,
+          path: source.path,
+          line: source.line,
+          endLine: source.endLine,
           offset: lines[source.index]!.start,
           excerpt:
             source.summary || code.length > QUOTE_LIMIT ? null : code.replace(/\r\n?/g, '\n'),

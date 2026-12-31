@@ -1,10 +1,10 @@
 import { Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { classifyReplyProjectRef } from '@shared/reply-file-link'
 import { FileLink } from '@renderer/features/files/file-link'
 import {
   FileRefPendingEffect,
   FileRefsSnapshotContext,
-  resolveFileRefInSnapshot,
   UNPROVIDED_FILE_REFS,
 } from '@renderer/features/files/file-refs'
 import { rootFileDisplayPath } from '@renderer/features/files/multi-root'
@@ -109,26 +109,42 @@ function VerbatimChips({
   return <div className="min-w-0 whitespace-pre-wrap wrap-anywhere">{nodes}</div>
 }
 
-function SentFileSource({ raw, target, excerpt }: Extract<UserMessageSegment, { kind: 'file' }>) {
+function SentFileSource({
+  raw,
+  path,
+  line,
+  endLine,
+  excerpt,
+}: Extract<UserMessageSegment, { kind: 'file' }>) {
   const snapshot = useContext(FileRefsSnapshotContext)
   const fallback = <div className="whitespace-pre-wrap wrap-anywhere">{raw}</div>
   if (snapshot === UNPROVIDED_FILE_REFS || !snapshot.projectPath) return fallback
 
-  // File quotes store literal paths. The inline reference resolver decodes percent escapes
-  // and expects spaces to be escaped. Added roots include their folder name in the quote.
+  // File quotes store literal paths, not URLs. Only accept a unique indexed workspace match.
   const matches = []
   const pending = []
   for (const root of snapshot.roots) {
     const prefix = rootFileDisplayPath(root, '', snapshot.projectPath)
-    if (!target.startsWith(prefix)) continue
-    const path = target.slice(prefix.length).replace(/[%\s]/g, encodeURIComponent)
-    const lookup = resolveFileRefInSnapshot(path, false, {
-      ...snapshot,
-      roots: [root],
-      grantedRoots: null,
-    })
-    if (lookup.ref) matches.push(lookup.ref)
-    if (lookup.unindexedInlineRoots) pending.push(lookup.unindexedInlineRoots)
+    if (!path.startsWith(prefix)) continue
+    const relative = path.slice(prefix.length)
+    const match = classifyReplyProjectRef(
+      { path: relative, line, absolute: false, explicitRelative: false, trailingSlash: false },
+      snapshot.byProject[root],
+      snapshot.folderReads[root],
+      false,
+      false,
+      snapshot.platformForRoot(root),
+      snapshot.linkChecks[root],
+    )
+    if (match?.kind === 'file') {
+      matches.push({
+        projectPath: snapshot.projectPath,
+        ...(root !== snapshot.projectPath && { root }),
+        path: match.path,
+        line,
+        endLine,
+      })
+    } else if (!snapshot.byProject[root]) pending.push(root)
   }
   if (pending.length > 0) {
     return (
@@ -139,7 +155,7 @@ function SentFileSource({ raw, target, excerpt }: Extract<UserMessageSegment, { 
     )
   }
   const file = matches.length === 1 ? matches[0] : null
-  if (!file?.line) return fallback
+  if (!file) return fallback
   return (
     <div className="min-w-0">
       <FileLink file={file} excerpt={excerpt} />

@@ -309,18 +309,26 @@ export function FilePreview({
       frame = requestAnimationFrame(read)
     }
 
+    const dismiss = () => {
+      cancelAnimationFrame(frame)
+      dragging = false
+      setCodeToolbar(null)
+    }
+    const onFocusOut = (event: FocusEvent) => {
+      if (event.relatedTarget instanceof Node && container.contains(event.relatedTarget)) return
+      dismiss()
+    }
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target instanceof Node ? event.target : null
       if (
         target instanceof Element &&
+        container.contains(target) &&
         target.closest('[data-preview-selection-toolbar], .ads-selbar')
       ) {
         return
       }
-      if (target && bodyRef.current?.contains(target)) {
-        dragging = true
-        setCodeToolbar(null)
-      }
+      dismiss()
+      dragging = !!target && !!bodyRef.current?.contains(target)
     }
 
     const onPointerUp = () => {
@@ -347,6 +355,7 @@ export function FilePreview({
 
     document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('pointerup', onPointerUp)
+    container.addEventListener('focusout', onFocusOut)
     container.addEventListener('keyup', schedule)
     container.addEventListener('scroll', schedule, true)
     document.addEventListener('keydown', onKeyDown)
@@ -355,6 +364,7 @@ export function FilePreview({
       cancelAnimationFrame(frame)
       document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('pointerup', onPointerUp)
+      container.removeEventListener('focusout', onFocusOut)
       container.removeEventListener('keyup', schedule)
       container.removeEventListener('scroll', schedule, true)
       document.removeEventListener('keydown', onKeyDown)
@@ -483,11 +493,11 @@ export function FilePreview({
       toast(t('tree.noComposer'))
       return false
     }
-    let inserted = false
+    let inserted: boolean | undefined
     emitAppEvent({
       kind: 'quote-into-composer',
-      onInserted: () => {
-        inserted = true
+      onResult: (accepted) => {
+        inserted = accepted
       },
       ...composerTarget,
       quote: {
@@ -504,8 +514,10 @@ export function FilePreview({
       },
     })
     if (inserted) setCodeToolbar(null)
+    else if (inserted === false)
+      toast(t('composer:chips.quoteTooLarge'), undefined, { tone: 'warning' })
     else toast(t('tree.noComposer'))
-    return inserted
+    return !!inserted
   }
   const openSelectionReview = (quote = false): void => {
     const passage = passageIn(root.current, projectPath, file, source)
@@ -588,7 +600,7 @@ export function FilePreview({
         if (key === 's') {
           event.preventDefault()
           void saveFile(projectPath, file.path)
-        } else if (key === 'l' && canReference) {
+        } else if (key === 'l' && canReference && !activeDraftPop) {
           event.preventDefault()
           mention()
         }

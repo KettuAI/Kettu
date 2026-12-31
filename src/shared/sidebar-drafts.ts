@@ -293,6 +293,7 @@ export interface DebouncedDraftStoreOptions<TDraft extends DraftContentSummary> 
 }
 
 export interface DebouncedDraftStore<TDraft extends DraftContentSummary> {
+  fitsSizeLimit(draft: TDraft): boolean
   read(sessionId: string): TDraft
   write(sessionId: string, draft: TDraft): void
   flush(sessionId: string): void
@@ -383,6 +384,12 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
 
   const tracker = createDraftedSessionTracker({ hydrate: trackedDrafts })
 
+  const serialize = (draft: TDraft) => {
+    const persisted = options.prepareForPersistence ? options.prepareForPersistence(draft) : draft
+    const value = JSON.stringify(persisted)
+    return { persisted, value: value.length * 2 > maxDraftBytes ? null : value }
+  }
+
   const flush = (sessionId: string): void => {
     const timer = timers.get(sessionId)
     if (timer) clearTimeout(timer)
@@ -400,9 +407,8 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
       tracker.setDrafted(sessionId, false)
       return
     }
-    const persisted = options.prepareForPersistence ? options.prepareForPersistence(draft) : draft
-    const value = JSON.stringify(persisted)
-    if (value.length * 2 > maxDraftBytes) {
+    const { persisted, value } = serialize(draft)
+    if (value === null) {
       options.onWarn?.(`Draft for ${sessionId} is over 1 MB; keeping it in memory only`)
       tracker.setDrafted(sessionId, hasDraftContent(persisted))
       return
@@ -462,6 +468,7 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
   }
 
   return {
+    fitsSizeLimit: (draft) => serialize(draft).value !== null,
     read,
     write,
     flush,

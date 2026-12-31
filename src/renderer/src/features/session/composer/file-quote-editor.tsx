@@ -46,14 +46,21 @@ export function FileQuotePreview({
   return (
     <div className="flex w-96 max-w-full flex-col gap-2 p-3">
       <div className="flex items-center gap-3 text-caption text-secondary">
-        <button
-          type="button"
-          className="min-w-0 flex-1 cursor-pointer truncate text-left hover:text-primary"
-          title={path}
-          onClick={onOpen ?? undefined}
-        >
-          {path}
-        </button>
+        {onOpen ? (
+          <button
+            type="button"
+            className="min-w-0 flex-1 cursor-pointer truncate text-left hover:text-primary"
+            title={path}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={onOpen}
+          >
+            {path}
+          </button>
+        ) : (
+          <span className="min-w-0 flex-1 truncate" title={path}>
+            {path}
+          </span>
+        )}
         {onEdit && (
           <Button size="sm" variant="ghost" onClick={onEdit}>
             {file.comment ? t('preview.edit') : t('preview.addNote')}
@@ -81,20 +88,30 @@ export function FileQuoteEditor({
   file: FileQuoteSource
   onClose: () => void
 }) {
-  const { t } = useTranslation(['files', 'common'])
+  const { t } = useTranslation(['files', 'common', 'composer'])
   const [comment, setComment] = useState(file.comment)
+  const [tooLarge, setTooLarge] = useState(false)
   const save = () => {
-    editFileQuote(draft, quote.id, comment)
+    if (!editFileQuote(draft, quote.id, comment)) {
+      setTooLarge(true)
+      return
+    }
     onClose()
   }
   return (
     <Dialog
       open
-      onOpenChange={(open) => {
-        if (!open) onClose()
+      onOpenChange={(open, details) => {
+        if (open) return
+        const event = details.event
+        if (event instanceof KeyboardEvent && (event.isComposing || event.keyCode === 229)) {
+          details.cancel()
+          return
+        }
+        onClose()
       }}
     >
-      <DialogContent>
+      <DialogContent finalFocus={false}>
         <DialogHeader>
           <DialogTitle className="break-all">{locationLabel(file)}</DialogTitle>
         </DialogHeader>
@@ -105,19 +122,26 @@ export function FileQuoteEditor({
           rows={3}
           placeholder={t('note.placeholder')}
           aria-label={t('note.title')}
-          onChange={(event) => setComment(event.target.value)}
+          onChange={(event) => {
+            setTooLarge(false)
+            setComment(event.target.value)
+          }}
           onKeyDown={(event) => {
-            if (
-              event.key === 'Enter' &&
-              isMod(event.nativeEvent) &&
-              !event.nativeEvent.isComposing &&
-              event.keyCode !== 229
-            ) {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) {
+              if (event.key === 'Escape') event.stopPropagation()
+              return
+            }
+            if (event.key === 'Enter' && isMod(event.nativeEvent)) {
               event.preventDefault()
               save()
             }
           }}
         />
+        {tooLarge && (
+          <p role="alert" className="text-hint text-danger">
+            {t('composer:chips.quoteTooLarge')}
+          </p>
+        )}
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>
             {t('common:actions.cancel')}

@@ -1,15 +1,24 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { EditorView } from '@codemirror/view'
+import { Text } from '@codemirror/state'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId, SessionView, ThreadEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { fileQuote, passageSelection } from '@renderer/features/files/file-quote'
+import { FileRefsSnapshotContext } from '@renderer/features/files/file-refs'
+import { SentText } from '@renderer/features/session/entries/sent-text'
 import { Composer } from '@renderer/features/session/composer/composer'
 import {
   addDraftQuote,
+  decodeClipboardQuotes,
   draftQuotes,
+  editFileQuote,
+  encodeClipboardQuotes,
+  importDraftQuotes,
   quoteToken,
+  serializeComposerQuotes,
   setDraftQuotes,
 } from '@renderer/features/session/composer/draft-quotes'
 import {
@@ -231,6 +240,140 @@ afterEach(() => {
     setDraftQuotes(id, [])
     clearDraft(id)
   }
+})
+
+describe('file quote drafts', () => {
+  const file = {
+    projectPath: '/Users/me/code/app',
+    path: 'src/app.ts',
+    startLine: 4,
+    endLine: 4,
+    column: 2,
+    comment: 'Keep this note',
+  }
+
+  it('pastes code and notes without a misleading link in another worktree', () => {
+    const quote = addDraftQuote(SESSION, '', { file, text: '  run()' })!
+    const token = quoteToken(quote.id)
+    const clip = decodeClipboardQuotes(encodeClipboardQuotes(token, [quote])!)!
+    const pasted = importDraftQuotes(OTHER, '', clip.raw, clip.quotes, '/other')
+    expect(pasted.trim()).toBe('```ts\n  run()\n```\n\nKeep this note')
+    expect(draftQuotes(OTHER)).toEqual([])
+    const local = importDraftQuotes(SESSION, token, clip.raw, clip.quotes, file.projectPath)
+    expect(local).not.toBe(token)
+    editFileQuote(SESSION, quote.id, 'Edited')
+    const quotes = draftQuotes(SESSION)
+    expect(serializeComposerQuotes(token, quotes)).toBe(
+      '`src/app.ts#L4`\n```ts startLine=4\n  run()\n```\n\nEdited',
+    )
+    expect(serializeComposerQuotes(local, quotes)).toContain('Keep this note')
+  })
+
+  it('rejects oversized file quotes, pastes and note edits without losing the saved draft', () => {
+    const quote = addDraftQuote(SESSION, '', { file, text: 'run()' })!
+    const token = quoteToken(quote.id)
+    const current = 'x'.repeat(300_000) + token
+    writeDraft(SESSION, current)
+    const oversized = { ...quote, text: '"'.repeat(120_000) }
+    expect(addDraftQuote(SESSION, current, oversized)).toBeNull()
+    expect(importDraftQuotes(SESSION, current, token, [oversized], file.projectPath)).toBe('')
+    expect(editFileQuote(SESSION, quote.id, oversized.text)).toBe(false)
+    expect(draftQuotes(SESSION)).toEqual([quote])
+    flushDraft(SESSION)
+    expect(JSON.parse(localStorage.getItem(`draft:${SESSION}`)!).quotes).toEqual([quote])
+    // Replacing selected text can make room for the same quote.
+    expect(addDraftQuote(SESSION, current, oversized, { from: 0, to: 300_000 })).not.toBeNull()
+  })
+
+  it('accepts a file quote event only once the composer is enabled', async () => {
+    await open()
+    const insert = () =>
+      act(() =>
+        emitAppEvent({
+          kind: 'quote-into-composer',
+          draft: SESSION,
+          paneId: null,
+          quote: { file, text: 'run()' },
+        }),
+      )
+    setStatus(SESSION, 'starting')
+    insert()
+    expect(draftQuotes(SESSION)).toHaveLength(0)
+    expect(text()).toBe('')
+    setStatus(SESSION, 'ready')
+    insert()
+    expect(draftQuotes(SESSION)).toHaveLength(1)
+    expect(text()).toContain(quoteToken(draftQuotes(SESSION)[0]!.id))
+  })
+
+  it('reveals the line without selecting stale, ambiguous or clamped excerpts', () => {
+    const doc = Text.of(['a + a', '  run()', '}'])
+    expect(passageSelection(doc, 2, { text: 'run()' }).selection).toEqual({ anchor: 8, head: 13 })
+    expect(passageSelection(doc, 2, { text: 'run()', column: 0 }).selection).toEqual({ anchor: 6 })
+    expect(passageSelection(doc, 1, { text: 'a' }).selection).toEqual({ anchor: 0 })
+    expect(passageSelection(doc, 1, { text: 'a', column: 4 }).selection).toEqual({
+      anchor: 4,
+      head: 5,
+    })
+    expect(passageSelection(doc, 8, { text: '}' })).toEqual({ line: 3, selection: { anchor: 14 } })
+    expect(passageSelection(doc, 2, { text: '', column: 3 }).selection).toEqual({ anchor: 6 })
+  })
+
+  it('resolves sent file quotes literally even when a trimmed filename exists', () => {
+    const paths = ['note.ts ', ' note.ts', '#notes.ts', 'a:b.ts', '100%20.ts', 'a`b.ts']
+    const text = [...paths, 'missing.ts', '../note.ts', '/app/note.ts', 'sub/../note.ts']
+      .map((path) => fileQuote(path, { lines: [2, 2], text: 'x' }))
+      .join('\n\n')
+    const root = '/app'
+    const { container } = render(
+      <FileRefsSnapshotContext
+        value={{
+          projectPath: root,
+          roots: [root],
+          grantedRoots: null,
+          platformForRoot: () => 'linux',
+          byProject: {
+            [root]: {
+              paths,
+              known: new Set([...paths, 'note.ts']),
+              knownFolders: new Set<string>(),
+              folders: [],
+              ignored: [],
+              ignoredFolders: [],
+              partialFolders: [],
+              externalSymlinks: [],
+              truncated: false,
+              error: null,
+            },
+          },
+          folderReads: {},
+          linkChecks: {},
+        }}
+      >
+        <SentText
+          text={text}
+          context={{ commands: [], resolve: () => null }}
+          renderChip={() => null}
+        />
+      </FileRefsSnapshotContext>,
+    )
+    expect(
+      Array.from(container.querySelectorAll<HTMLElement>('[data-file-ref]'), (el) => el.title),
+    ).toEqual(paths.map((path) => path + ':2'))
+  })
+
+  it('removes only the clicked chip when two file quotes are adjacent', async () => {
+    const a = addDraftQuote(SESSION, '', { file, text: 'one' })!
+    const b = addDraftQuote(SESSION, quoteToken(a.id), { file, text: 'two' })!
+    const both = quoteToken(a.id) + ' ' + quoteToken(b.id)
+    writeDraft(SESSION, both)
+    await open()
+    const remove = view().dom.querySelector('[data-chip-remove]')!
+    fireEvent.mouseDown(remove, { button: 0 })
+    expect(text()).toBe(both)
+    fireEvent.click(remove)
+    expect(text()).toBe(quoteToken(b.id))
+  })
 })
 
 describe('undo after browsing the input history (#9493)', () => {

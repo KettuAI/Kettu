@@ -16,6 +16,8 @@ import {
   MAX_BROWSER_ANNOTATIONS,
   type BrowserElementAnnotation,
 } from './browser'
+import { mentionBasename } from './composer-mentions'
+import { formatDiffLineRef } from './diff-ask'
 import {
   findHostMentionTokens,
   isHostMentionRef,
@@ -750,10 +752,18 @@ export function formatStashedPromptFullText(
       const quote = quotesById.get(match[1]!)
       if (!quote) continue
       const label = quote.text.replace(/\s+/g, ' ').trim()
+      const { file } = quote
+      let replacement = `\u201C${label}\u201D`
+      if (file) {
+        const folder = file.root && file.root !== file.projectPath ? mentionBasename(file.root) : ''
+        const path = folder ? `${folder}/${file.path}` : file.path
+        const location = formatDiffLineRef(path, [file.startLine, file.endLine])
+        replacement = [location, file.comment.trim(), replacement].filter(Boolean).join('\n')
+      }
       replacements.push({
         from: match.index,
         to: match.index + match[0].length,
-        replacement: `\u201C${label}\u201D`,
+        replacement,
       })
     }
   }

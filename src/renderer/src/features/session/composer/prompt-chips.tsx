@@ -57,7 +57,7 @@ import { removeAttachment } from './attachments'
 import { ChipView } from './chip-view'
 import { isSurfaceMention, mentionResolver, type BotMentionRef, type Chip } from './chips'
 import { FileQuoteEditor } from './file-quote-editor'
-import { draftQuotes, switchSideQuote, useDraftQuotes } from './draft-quotes'
+import { draftQuotes, quoteToken, switchSideQuote, useDraftQuotes } from './draft-quotes'
 import { useMentionSurfaces } from './mention-surfaces'
 import { draftHostMentions, useDraftHostMentions } from './host-mentions'
 import { draftModelMentions, useDraftModelMentions } from './model-mentions'
@@ -275,8 +275,13 @@ export function usePromptChips({
   const skillNames = useMemo(() => commands.filter(isSkillCommand).map((c) => c.name), [commands])
 
   // The preview belongs to the text it was opened on: an edit can take its chip away.
-  const [editingQuote, setEditingQuote] = useState<string | null>(null)
-  const editing = editingQuote ? quotes.find((quote) => quote.id === editingQuote) : null
+  const [editingQuote, setEditingQuote] = useState<{
+    draft: string
+    quote: (typeof quotes)[number]
+  } | null>(null)
+  const editing =
+    editingQuote?.draft === draft && quotes.includes(editingQuote.quote) ? editingQuote.quote : null
+  if (editingQuote && !editing) setEditingQuote(null)
   const [hover, setHover] = useState<{ chip: Chip; element: HTMLElement } | null>(null)
   const hoverTimer = useRef<number | undefined>(undefined)
   const closeTimer = useRef<number | undefined>(undefined)
@@ -316,10 +321,11 @@ export function usePromptChips({
     return source.subscribe(() => {
       if (source.text === last) return
       last = source.text
+      if (editing && !last.includes(quoteToken(editing.id))) setEditingQuote(null)
       setHover(null)
       setPasted(null)
     })
-  }, [source])
+  }, [source, editing])
   useEffect(() => {
     if (!pasted) return
     const timer = window.setTimeout(() => setPasted(null), PASTED_FOR)
@@ -527,10 +533,14 @@ export function usePromptChips({
       {links.dialog}
       {editing?.file && (
         <FileQuoteEditor
+          key={`${draft}:${editing.id}`}
           draft={draft}
           quote={editing}
           file={editing.file}
-          onClose={() => setEditingQuote(null)}
+          onClose={() => {
+            setEditingQuote(null)
+            requestAnimationFrame(() => editor.current?.focus())
+          }}
         />
       )}
       <Popover.Root open={!!hover}>
@@ -590,8 +600,10 @@ export function usePromptChips({
                     inSession={!!panelBrowserSession(panel) && !isWeb}
                     onOpen={() => open(hover.chip)}
                     onEditQuote={(id) => {
+                      const quote = resolveQuote(id)
+                      if (!quote?.file) return
                       setHover(null)
-                      setEditingQuote(id)
+                      setEditingQuote({ draft, quote })
                     }}
                     onSwitch={(id) => {
                       setHover(null)

@@ -24,7 +24,7 @@ export type AppEvent =
       draft: string
       paneId: string | null
       quote: Omit<DraftQuote, 'id'>
-      onInserted?: () => void
+      onResult?: (inserted: boolean) => void
     }
   // Inline text (such as a dragged GitHub reference) inserted right after the active caret.
   | { kind: 'insert-at-caret'; sessionId: string | null; text: string }
