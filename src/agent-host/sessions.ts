@@ -131,7 +131,7 @@ import {
 } from '@shared/permission-modes'
 import { readStartValues } from '@shared/bot-read-agents'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
-import { PROMPT_BYTES, promptShare } from '@shared/attachments'
+import { browserRegionCaption, PROMPT_BYTES, promptShare } from '@shared/attachments'
 import {
   classifyProtectedPath,
   type FileAccessCopiedFile,
@@ -18410,6 +18410,10 @@ export class SessionManager {
       }
       if (!store) throw invalidParams(t('session.noAttachments'))
       const attachment = store.view(item.ref.attachment.id)
+      if (item.ref.attachment.browserNote !== undefined) {
+        if (attachment.type !== 'image') throw invalidParams('A browser note requires an image')
+        attachment.browserNote = item.ref.attachment.browserNote
+      }
       bytes += promptShare(attachment)
       return { type: 'ref', ref: { kind: 'attachment', attachment } }
     })
@@ -18487,6 +18491,9 @@ export class SessionManager {
       }
       if (item.ref.attachment.sent) {
         // Sent before, as when the agent asked to sign in: again from what the thread keeps.
+        if (item.ref.attachment.browserNote) {
+          wire.push({ type: 'text', text: browserRegionCaption(item.ref.attachment.browserNote) })
+        }
         attach(await this.resend(live, item.ref.attachment))
         shown.push(item)
         continue
@@ -18514,10 +18521,12 @@ export class SessionManager {
       })
       ids.push(record.id)
       if (sent.blob) blobs.push(sent.blob)
+      const { browserNote } = item.ref.attachment
+      if (browserNote) wire.push({ type: 'text', text: browserRegionCaption(browserNote) })
       attach(sent.block)
       shown.push({
         type: 'ref',
-        ref: { kind: 'attachment', attachment: { ...store.view(record.id), ...sent.changes } },
+        ref: { kind: 'attachment', attachment: { ...item.ref.attachment, ...sent.changes } },
       })
     }
     const toolSkills = this.deps.toolSkills?.(live.record)

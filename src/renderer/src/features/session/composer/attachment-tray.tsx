@@ -325,7 +325,7 @@ function draftView(
       item.status === 'failed'
         ? t(item.gone ? 'attachments.unavailable' : 'attachments.cannotRead')
         : (lines ?? size),
-    tooltip: `${facts}\n${note}`,
+    tooltip: [facts, item.browserNote, note].filter(Boolean).join('\n'),
     warn: item.status === 'ready' && noImages,
   }
 }

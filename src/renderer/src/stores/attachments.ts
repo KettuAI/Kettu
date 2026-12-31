@@ -8,6 +8,7 @@ export interface DraftAttachment {
   name: string
   /** Project-relative path when attached via a workspace mention in the current root. */
   path?: string
+  browserNote?: string
   /** What it is, known before the host's record is: from the paste, the grant or the name. */
   kind: Attachment['type']
   status: 'adding' | 'ready' | 'failed'

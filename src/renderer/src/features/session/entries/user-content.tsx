@@ -1243,7 +1243,7 @@ function sentView(
     thumb,
     status: failed ? 'failed' : pendingThumb ? 'adding' : 'ready',
     detail: failed ? t('attachments.cannotRead') : (lines ?? size),
-    tooltip: note ? `${facts}\n${note}` : facts,
+    tooltip: [facts, attachment.browserNote, note].filter(Boolean).join('\n'),
     warn: attachment.type === 'image' && attachment.sent === 'linked' && !attachment.animated,
   }
 }

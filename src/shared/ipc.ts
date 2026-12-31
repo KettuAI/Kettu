@@ -19,7 +19,7 @@ import type {
   BrowserDevToolsFreezeResult,
   BrowserFreezeResult,
   BrowserDevToolsMode,
-  BrowserElementAnnotatedEvent,
+  BrowserAnnotatedEvent,
   BrowserFindOptions,
   BrowserFindResult,
   BrowserOpenLinkResult,
@@ -1044,8 +1044,11 @@ export interface IpcInvokeContract
   'browser:open-external': { args: [sessionId: string]; result: void }
   // The size the selected tab's page keeps, picked in the pane; held back while the agent has it.
   'browser:page-size': { args: [sessionId: string, size: PanePageSizeMode]; result: void }
-  // Toggles element annotation (pick & highlight) mode on the selected tab; returns active state.
-  'browser:set-annotate': { args: [sessionId: string, enabled: boolean]; result: boolean }
+  // Picks elements, captures regions, or exits annotation mode on the selected tab.
+  'browser:set-annotate': {
+    args: [sessionId: string, enabled: boolean | 'region']
+    result: boolean
+  }
   // Starts or steps an in-page text search on the selected tab; returns Electron's request id.
   'browser:find': {
     args: [sessionId: string, text: string, options?: BrowserFindOptions]
@@ -1239,8 +1242,8 @@ export interface IpcEventContract
   'browser:open-extension-update-dialog': { target?: BrowserExtensionDownloadTarget } | null
   /** An agent's first navigation opened a session's page, so the pane may show it. */
   'browser:opened': { sessionId: string }
-  /** The user picked a page element in annotation mode to reference in the session composer. */
-  'browser:annotated': BrowserElementAnnotatedEvent
+  /** The user picked an element or captured a region for the session composer. */
+  'browser:annotated': BrowserAnnotatedEvent
   /** Electron's findInPage match progress or clear notification for a session's selected tab. */
   'browser:find-result': BrowserFindResult
   /** Captured console errors updated for a session's selected tab. */
@@ -2159,8 +2162,8 @@ export interface KettuApi
     openExternal(sessionId: string): Promise<void>
     /** The size mode the selected tab's page uses: native pane fill or a named device size. */
     setPageSize(sessionId: string, size: PanePageSizeMode): Promise<void>
-    /** Enables or exits element annotation mode on the selected tab; resolves to the resulting state. */
-    setAnnotate(sessionId: string, enabled: boolean): Promise<boolean>
+    /** Picks elements, captures regions, or exits; resolves to whether annotation is active. */
+    setAnnotate(sessionId: string, enabled: boolean | 'region'): Promise<boolean>
     /** Starts or steps in-page text search on the selected tab; resolves to Electron's request id. */
     find(sessionId: string, text: string, options?: BrowserFindOptions): Promise<number>
     /** Stops in-page search and clears highlights on the selected tab. */
@@ -2231,8 +2234,8 @@ export interface KettuApi
     onState(listener: (state: BrowserState) => void): () => void
     /** An agent opened a session's page for the first time. */
     onOpened(listener: (event: { sessionId: string }) => void): () => void
-    /** The user picked a page element while annotation mode was active. */
-    onAnnotated(listener: (event: BrowserElementAnnotatedEvent) => void): () => void
+    /** The user picked a page element or captured a region in annotation mode. */
+    onAnnotated(listener: (event: BrowserAnnotatedEvent) => void): () => void
     /** In-page search match progress or close notification for a session's selected tab. */
     onFindResult(listener: (event: BrowserFindResult) => void): () => void
     /** Console errors updated for a session's selected tab. */

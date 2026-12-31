@@ -80,12 +80,18 @@ import { isMac } from '@renderer/lib/platform'
 import { layoutStorage } from '@renderer/lib/storage'
 import { agentName } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useBrowserStore } from '@renderer/stores/browser'
+import {
+  dismissBrowserNote,
+  focusBrowserComposer,
+  useBrowserNoteTarget,
+  useBrowserStore,
+} from '@renderer/stores/browser'
 import { useOpenOverlays, useOverlayStore } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { newSessionPanelHost, panelBrowserSession, panelSession } from '@renderer/stores/view'
 import { addressText } from './address'
 import { AddressField } from './address-field'
+import { BrowserAnnotationNote } from './browser-annotation-note'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
 import { BrowserFindBar } from './browser-find-bar'
 import { attachBrowserGlideController } from './browser-glide'
@@ -135,6 +141,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const sessionId = panelBrowserSession(panel)
   const draftHostId = persistedSessionId === null ? newSessionPanelHost(panel) : null
   const state = useBrowserStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
+  const noteTarget = useBrowserNoteTarget((s) => (sessionId ? s.bySession[sessionId] : undefined))
   const externalState = useBrowserStore((s) =>
     sessionId ? s.externalBySession[sessionId] : undefined,
   )
@@ -812,26 +819,38 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     !pageLoading &&
     pageReady &&
     isAnnotatableBrowserUrl(url)
-  const toggleAnnotate = useCallback(() => {
-    if (!sessionId || readOnly) return
-    const next = !annotating
-    if (next && !canAnnotate) return
-    void window.kettu.browser
-      .setAnnotate(sessionId, next)
-      .catch((error: unknown) => console.error('Could not toggle page annotation', error))
-  }, [sessionId, readOnly, annotating, canAnnotate])
+  const setAnnotate = useCallback(
+    (next: boolean | 'region') => {
+      if (!sessionId || readOnly) return
+      if (next && !canAnnotate) return
+      void window.kettu.browser
+        .setAnnotate(sessionId, next)
+        .then((active) => {
+          if (active) return window.kettu.browser.focusPage(sessionId)
+          if (!next) focusBrowserComposer(sessionId)
+        })
+        .catch((error: unknown) => console.error('Could not toggle page annotation', error))
+    },
+    [sessionId, readOnly, canAnnotate],
+  )
+  const toggleAnnotate = useCallback(() => setAnnotate(!annotating), [annotating, setAnnotate])
   const onPaneKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
-      if (annotating && sessionId && event.key === 'Escape') {
+      if (annotating && event.key === 'Escape' && !event.nativeEvent.isComposing) {
         event.preventDefault()
         event.stopPropagation()
-        void window.kettu.browser
-          .setAnnotate(sessionId, false)
-          .catch((error: unknown) => console.error('Could not exit page annotation', error))
+        setAnnotate(false)
       }
     },
-    [annotating, sessionId],
+    [annotating, setAnnotate],
   )
+  const closeNote = () => {
+    if (!sessionId) return
+    dismissBrowserNote(sessionId)
+    void window.kettu.browser
+      .focusPage(sessionId)
+      .catch((error: unknown) => console.error('Could not focus annotated page', error))
+  }
   const annotateLabel = annotating ? t('annotate.exit') : t('annotate.start')
   const annotateHint = annotating
     ? t('annotate.exit')
@@ -1074,29 +1093,35 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
               </div>
             </ThemePart>
             {!readOnly && annotating && sessionId && (
-              <div role="status" className="kp-annotate-bar" data-browser-annotate-bar="">
-                <span className="kp-annotate-bar__text">
-                  <PaneIcon
-                    icon={CursorRectangleSelection01Icon}
-                    size={14}
-                    className="kp-annotate-bar__icon"
-                  />
-                  <span className="truncate">{t('annotate.activeHint')}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void window.kettu.browser
-                      .setAnnotate(sessionId, false)
-                      .catch((error: unknown) =>
-                        console.error('Could not exit page annotation', error),
-                      )
-                  }
-                  className="kp-link"
-                >
-                  {t('annotate.done')}
-                </button>
-              </div>
+              <>
+                <div className="kp-annotate-bar" data-browser-annotate-bar="">
+                  <span role="status" className="kp-annotate-bar__text">
+                    <PaneIcon
+                      icon={CursorRectangleSelection01Icon}
+                      size={14}
+                      className="kp-annotate-bar__icon"
+                    />
+                    <span>
+                      {t(state.annotatingRegion ? 'annotate.regionHint' : 'annotate.activeHint')}
+                    </span>
+                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAnnotate(state.annotatingRegion ? true : 'region')}
+                      className="kp-link"
+                    >
+                      {t(state.annotatingRegion ? 'annotate.pickElements' : 'annotate.pickRegion')}
+                    </button>
+                    <button type="button" onClick={() => setAnnotate(false)} className="kp-link">
+                      {t('annotate.done')}
+                    </button>
+                  </div>
+                </div>
+                {noteTarget?.tabId === state.selected && (
+                  <BrowserAnnotationNote target={noteTarget} onDone={closeNote} />
+                )}
+              </>
             )}
             {!readOnly && sessionId && state.originRequest && (
               <OriginBar

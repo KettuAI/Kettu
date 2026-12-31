@@ -36,7 +36,8 @@ import {
   type BrowserFreezeResult,
   type BrowserDevToolsMode,
   type BrowserDialogType,
-  type BrowserElementAnnotatedEvent,
+  type BrowserAnnotatedEvent,
+  type BrowserElementRect,
   type BrowserFindOptions,
   type BrowserFindResult,
   type BrowserJavaScriptDialog,
@@ -67,6 +68,7 @@ import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
 import type { AllowedSites } from '@shared/ipc'
 import { keepTree } from './accessibility-tree'
 import {
+  annotationCaptureBounds,
   ANNOTATE_BINDING,
   ANNOTATE_WORLD,
   buildAnnotateInstallScript,
@@ -266,6 +268,7 @@ interface Tab {
   devtoolsFrameSubscribers: Set<() => void>
   /** Whether element annotation mode is active on this tab. */
   annotating: boolean
+  annotatingRegion?: true
   /** Random token validating CDP binding messages from the active annotation overlay. */
   annotateToken: string | null
   /** Isolated world execution context id holding the active annotation overlay, if any. */
@@ -446,7 +449,7 @@ export interface BrowserViewsDeps {
   /** A page opened a site, and later named its icons, which links in replies show. */
   siteOpened?(pageUrl: string, favicons?: string[]): void
   /** The user picked an element in a tab while annotation mode was active. */
-  annotated?(event: BrowserElementAnnotatedEvent): void
+  annotated?(event: BrowserAnnotatedEvent): void
   /** Electron's findInPage reported match updates or cleared find on a tab. */
   findResult?(result: BrowserFindResult): void
   /** Captured console errors updated for a session's selected tab. */
@@ -1808,10 +1811,10 @@ export class BrowserViews {
   }
 
   /**
-   * Enables or exits element annotation mode on the selected tab. Refuses to enable when no
+   * Enables or exits annotation mode on the selected tab. Refuses to enable when no
    * annotatable http(s) page is loaded, the page errored/crashed, or an agent actively owns input.
    */
-  async setAnnotate(sessionId: string, enabled: boolean): Promise<boolean> {
+  async setAnnotate(sessionId: string, enabled: boolean | 'region'): Promise<boolean> {
     const browser = this.browsers.get(sessionId)
     const tab = browser ? this.selectedTab(browser) : null
     if (!browser || !tab) return false
@@ -1820,10 +1823,11 @@ export class BrowserViews {
       return false
     }
     if (!this.canAnnotate(tab)) {
-      if (tab.annotating) await this.disableAnnotate(tab)
+      if (tab.annotateToken !== null) await this.disableAnnotate(tab)
       return false
     }
-    if (tab.annotating) return true
+    const region = enabled === 'region'
+    if (tab.annotating && Boolean(tab.annotatingRegion) === region) return true
     for (const other of this.tabsOf(browser)) {
       if (other !== tab && (other.annotating || other.annotateToken !== null)) {
         await this.disableAnnotate(other)
@@ -1832,6 +1836,9 @@ export class BrowserViews {
     const contents = this.contentsOf(tab)
     if (!contents || !contents.debugger.isAttached()) return false
     const op = ++tab.annotateOp
+    // A mode switch replaces the overlay without resizing the pane through an intermediate
+    // "off" state. Invalidate the old binding before installing its replacement.
+    const previousContextId = tab.annotateContextId
     const token = randomUUID()
     tab.annotateToken = token
     let contextId: number | null = null
@@ -1850,21 +1857,25 @@ export class BrowserViews {
           contextId = world.executionContextId
         }
       }
+      if (region && contextId === null) throw new Error('No isolated world for region annotation')
       await contents.debugger.sendCommand(
         'Runtime.addBinding',
         contextId !== null
           ? { name: ANNOTATE_BINDING, executionContextName: ANNOTATE_WORLD }
           : { name: ANNOTATE_BINDING },
       )
-      await contents.debugger.sendCommand('Runtime.evaluate', {
-        expression: buildAnnotateInstallScript(token),
+      const installed = (await contents.debugger.sendCommand('Runtime.evaluate', {
+        expression: buildAnnotateInstallScript(token, region),
         ...(contextId !== null ? { contextId } : {}),
         returnByValue: true,
-      })
+      })) as { result?: { value?: boolean }; exceptionDetails?: unknown }
+      if (installed.exceptionDetails || (region && installed.result?.value !== true)) {
+        throw new Error('Could not install annotation overlay')
+      }
       if (tab.annotateOp !== op || this.contentsOf(tab) !== contents || !this.canAnnotate(tab)) {
         void contents.debugger
           .sendCommand('Runtime.evaluate', {
-            expression: buildAnnotateTeardownScript(),
+            expression: buildAnnotateTeardownScript(token),
             ...(contextId !== null ? { contextId } : {}),
             returnByValue: true,
           })
@@ -1878,16 +1889,15 @@ export class BrowserViews {
         return false
       }
       tab.annotating = true
+      tab.annotatingRegion = region ? true : undefined
       tab.annotateContextId = contextId
       this.emitTab(tab)
       return true
     } catch (error) {
       log.warn(`Could not start page annotation: ${(error as Error).message}`)
       if (tab.annotateOp === op) {
-        tab.annotating = false
-        tab.annotateToken = null
-        tab.annotateContextId = null
-        this.emitTab(tab)
+        tab.annotateContextId = contextId ?? previousContextId
+        await this.disableAnnotate(tab)
       }
       return false
     }
@@ -4783,9 +4793,9 @@ export class BrowserViews {
     })
     debuggerSession.on('message', (_event, method, params) => {
       if (method === 'Runtime.bindingCalled') {
-        const record = params as { name?: unknown; payload?: unknown }
+        const record = params as { name?: unknown; payload?: unknown; executionContextId?: unknown }
         if (record.name === ANNOTATE_BINDING) {
-          this.handleAnnotateBinding(tabId, record.payload)
+          this.handleAnnotateBinding(tabId, record.payload, record.executionContextId)
         }
         return
       }
@@ -4850,6 +4860,7 @@ export class BrowserViews {
     const wasActive = tab.annotating || tab.annotateToken !== null
     const contextId = tab.annotateContextId
     tab.annotating = false
+    tab.annotatingRegion = undefined
     tab.annotateToken = null
     tab.annotateContextId = null
     if (!wasActive) return
@@ -4879,15 +4890,21 @@ export class BrowserViews {
   }
 
   /** Processes a validated pick or exit message sent from the tab's isolated annotation world. */
-  private handleAnnotateBinding(tabId: string, payload: unknown): void {
+  private handleAnnotateBinding(tabId: string, payload: unknown, contextId: unknown): void {
     const tab = this.tabs.get(tabId)
     if (!tab || !tab.annotating) return
+    if (tab.annotateContextId !== null && contextId !== tab.annotateContextId) return
     const message = parseBindingMessage(payload, tab.annotateToken)
     if (!message) return
     if (message.type === 'exit') {
       void this.disableAnnotate(tab)
       return
     }
+    if (message.type === 'region') {
+      if (tab.annotatingRegion) void this.captureAnnotationRegion(tab, message.rect)
+      return
+    }
+    if (tab.annotatingRegion) return
     const annotation = sanitizeAnnotatedPayload(
       message.element,
       this.urlOf(tab),
@@ -4895,9 +4912,53 @@ export class BrowserViews {
       tab.id,
     )
     if (!annotation) return
-    // Return keyboard focus to the host window so the session composer can immediately accept notes.
-    liveContents(this.deps.window(tab.sessionId))?.focus()
+    // The note editor lives in the trusted host renderer, not in the page.
+    liveContents(tab.hostWindow ?? this.deps.window(tab.sessionId))?.focus()
     this.deps.annotated?.({ sessionId: tab.sessionId, tabId: tab.id, annotation })
+  }
+
+  private async captureAnnotationRegion(tab: Tab, rect: BrowserElementRect): Promise<void> {
+    const contents = this.contentsOf(tab)
+    const view = tab.view
+    const sessionId = tab.sessionId
+    const op = tab.annotateOp
+    const contextId = tab.annotateContextId
+    if (!contents || !view || contextId === null) return
+    const url = contents.getURL()
+    const isSameOverlay = () =>
+      tab.sessionId === sessionId &&
+      tab.annotateOp === op &&
+      this.contentsOf(tab) === contents &&
+      contents.getURL() === url
+    const isCurrent = () => isSameOverlay() && this.isShown(tab) && this.canAnnotate(tab)
+    if (!isCurrent()) return
+    const { width, height } = view.getBounds()
+    const bounds = annotationCaptureBounds(rect, { width, height })
+    try {
+      if (!bounds) return
+      const image = await this.steady(tab.id, () => contents.capturePage(bounds), {
+        timeoutMs: CAPTURE_TIMEOUT_MS,
+      })
+      if (!isCurrent() || image.isEmpty()) return
+      const currentBounds = view.getBounds()
+      if (width !== currentBounds.width || height !== currentBounds.height) return
+      liveContents(tab.hostWindow ?? this.deps.window())?.focus()
+      const bytes = image.toPNG({ scaleFactor: Math.max(1, ...image.getScaleFactors()) })
+      this.deps.annotated?.({ sessionId, tabId: tab.id, url, bytes })
+    } catch (error) {
+      log.warn(`Could not capture a browser region: ${(error as Error).message}`)
+    } finally {
+      if (isSameOverlay()) {
+        void contents.debugger
+          .sendCommand('Runtime.evaluate', {
+            expression: 'globalThis.__kettuRegionReady?.()',
+            contextId,
+          })
+          .catch((error: unknown) =>
+            log.warn(`Could not resume region annotation: ${String(error)}`),
+          )
+      }
+    }
   }
 
   /**
@@ -5186,6 +5247,7 @@ export class BrowserViews {
       originRequest: this.origins.requestOf(browser.sessionId),
       dialog: selected?.dialog ?? null,
       annotating: selected?.annotating ?? false,
+      ...(selected?.annotating && selected.annotatingRegion ? { annotatingRegion: true } : {}),
       devtoolsMode: selected?.devtoolsMode ?? 'closed',
       consoleErrorCount: selected?.consoleErrors.length ?? 0,
     })

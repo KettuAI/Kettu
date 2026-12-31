@@ -18161,11 +18161,17 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         title: 'Q4 Budget',
         kind: 'sheet',
       }
-      const annotation = makeAnnotation('ba-1', 'button#save-btn', 'Save changes')
-      const fileAtt = makeQueueAttachment('att-q-1', 'shot.png')
+      const annotation = {
+        ...makeAnnotation('ba-1', 'button#save-btn', 'Save changes'),
+        note: '按钮文字\n看第二行',
+      }
+      const other = makeAnnotation('ba-2', 'button#cancel-btn', 'Cancel')
+      const fileAtt = { ...makeQueueAttachment('att-q-1', 'shot.png'), browserNote: '左图' }
+      const secondAtt = { ...makeQueueAttachment('att-q-2', 'shot.png'), browserNote: '右图' }
 
       const withBrowser = browserMod.formatBrowserAnnotationsPrompt('Check button spacing', [
         annotation,
+        other,
       ])
       const wireText = artifactsMod.formatAttachedArtifactsPrompt(withBrowser, [
         docArtifact,
@@ -18187,6 +18193,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             content: [
               { type: 'text', text: wireText },
               { type: 'ref', ref: { kind: 'attachment', attachment: fileAtt } },
+              { type: 'ref', ref: { kind: 'attachment', attachment: secondAtt } },
             ],
           },
           null,
@@ -18215,7 +18222,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(draftsMod.readDraftArtifacts(sessionId)).toEqual([docArtifact, sheetArtifact])
 
         const restoredAnnotations = browserMod.draftBrowserAnnotations(sessionId)
-        expect(restoredAnnotations).toHaveLength(1)
+        expect(restoredAnnotations).toHaveLength(2)
         expect(restoredAnnotations[0]).toMatchObject({
           url: annotation.url,
           pageTitle: annotation.pageTitle,
@@ -18228,13 +18235,26 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           attributes: annotation.attributes,
           rect: annotation.rect,
           viewport: annotation.viewport,
+          note: annotation.note,
         })
-        expect(draftsMod.readDraftBrowserAnnotations(sessionId)).toHaveLength(1)
+        expect(restoredAnnotations[1]?.note).toBeUndefined()
+        browserMod.addDraftBrowserAnnotation(
+          sessionId,
+          makeAnnotation('ba-new', annotation.selector, 'New'),
+        )
+        expect(draftsMod.readDraftBrowserAnnotations(sessionId).map((item) => item.note)).toEqual([
+          annotation.note,
+          undefined,
+        ])
 
         expect(attachmentsStore.draftAttachments(sessionId)).toEqual([
           expect.objectContaining({
             status: 'ready',
-            attachment: expect.objectContaining({ id: fileAtt.id }),
+            attachment: expect.objectContaining({ id: fileAtt.id, browserNote: '左图' }),
+          }),
+          expect.objectContaining({
+            status: 'ready',
+            attachment: expect.objectContaining({ id: secondAtt.id, browserNote: '右图' }),
           }),
         ])
         expect(events).toEqual([{ kind: 'draft-written', draft: sessionId, focus: true }])

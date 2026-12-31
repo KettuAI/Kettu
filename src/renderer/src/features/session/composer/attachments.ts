@@ -138,6 +138,30 @@ export async function attachBrowserPage(
   return attachFiles(draft, [file], hostId)
 }
 
+/** A captured region takes the same tile, size limits and image upload as a pasted picture. */
+export function attachBrowserRegion(
+  draft: string,
+  url: string,
+  bytes: Uint8Array,
+  hostId: string | null,
+): DraftAttachment | null {
+  const items = draftAttachments(draft)
+  if (items.length >= ATTACHMENT_LIMIT) return null
+  const name = screenshotName(
+    url,
+    items.map((item) => item.name),
+  )
+  const file = new File([new Uint8Array(bytes)], name, { type: 'image/png' })
+  const item = { ...addingTile(name, file.size, false), kind: 'image' as const }
+  setDraftAttachments(draft, [...items, item])
+  void addImage(draft, item, file, hostId)
+  return item
+}
+
+export function setDraftRegionNote(draft: string, key: string, note: string): void {
+  patchDraftAttachment(draft, key, { browserNote: note || undefined })
+}
+
 /**
  * A browser still's name, one word so an `@` mention can name it: `screenshot-<host>.png`,
  * numbered when the draft already holds that name, since a mention names the first of a name.
@@ -189,7 +213,7 @@ async function addImage(
     // Removed while it was being added: the host's record goes too.
     const latestDraft = resolveAttachmentDraft(currentDraft, item.key)
     if (!latestDraft) {
-      void host('attachments.remove', { id: attachment.id }).catch(() => {})
+      await on(hostId, 'attachments.remove', { id: attachment.id })
       return
     }
     patchDraftAttachment(latestDraft, item.key, { status: 'ready', attachment })
@@ -897,10 +921,10 @@ export function attachmentsBlock(
     return { message: attachmentsOverMessage(items.length - ATTACHMENT_LIMIT), adding: false }
   }
   // Counted as the host counts it, so a message it would refuse never leaves.
-  const bytes = items.reduce(
-    (sum, item) => sum + (item.attachment ? promptShare(item.attachment) : 0),
-    utf8ByteLength(text),
-  )
+  const bytes = items.reduce((sum, item) => {
+    const attachment = attachmentWithNote(item)
+    return sum + (attachment ? promptShare(attachment) : 0)
+  }, utf8ByteLength(text))
   if (bytes > PROMPT_BYTES) {
     return { message: i18n.t('composer:attachments.tooLarge'), adding: false }
   }
@@ -909,11 +933,15 @@ export function attachmentsBlock(
 
 /** The refs a message carries for its attachments, in the order they were added. */
 export function attachmentContent(items: readonly DraftAttachment[]): UserContent[] {
-  return items.flatMap((item) =>
-    item.attachment
-      ? [{ type: 'ref', ref: { kind: 'attachment', attachment: item.attachment } }]
-      : [],
-  )
+  return items.flatMap((item) => {
+    const attachment = attachmentWithNote(item)
+    return attachment ? [{ type: 'ref', ref: { kind: 'attachment', attachment } }] : []
+  })
+}
+
+function attachmentWithNote(item: DraftAttachment): Attachment | null {
+  if (!item.attachment || item.browserNote === item.attachment.browserNote) return item.attachment
+  return { ...item.attachment, browserNote: item.browserNote }
 }
 
 /** An attachment the host holds, as a ready tile. */
@@ -925,6 +953,7 @@ function readyTile({ attachment, pixels, scaled, hostId }: SavedAttachment): Dra
     kind: attachment.type,
     status: 'ready',
     attachment,
+    browserNote: attachment.browserNote,
     thumb: attachment.thumb,
     size: attachment.size,
     pixels,
@@ -1057,9 +1086,10 @@ export function dropAttachments(draft: string): void {
 /** 提取草稿中已就绪附件的持久化快照，保留跨主机归属信息。 */
 export function savedAttachmentsOf(items: readonly DraftAttachment[]): SavedAttachment[] {
   return items.flatMap((item) => {
-    if (item.status !== 'ready' || !item.attachment) return []
-    const hostId = attachmentHost(item.attachment.id)
-    const saved = { attachment: item.attachment, pixels: item.pixels, scaled: item.scaled }
+    const attachment = attachmentWithNote(item)
+    if (item.status !== 'ready' || !attachment) return []
+    const hostId = attachmentHost(attachment.id)
+    const saved = { attachment, pixels: item.pixels, scaled: item.scaled }
     return [hostId === null ? saved : { ...saved, hostId }]
   })
 }
@@ -1115,7 +1145,9 @@ async function cloneSentAttachment(
   const wrapFresh = (fresh: Attachment, nextHint?: AttachmentSourceHint): SavedAttachment => {
     if (nextHint) rememberAttachmentSourceHint(fresh.id, nextHint)
     return {
-      attachment: fresh,
+      attachment: attachment.browserNote
+        ? { ...fresh, browserNote: attachment.browserNote }
+        : fresh,
       pixels: item.pixels,
       scaled: item.scaled,
       ...(targetHostId !== null ? { hostId: targetHostId } : {}),
@@ -1419,7 +1451,11 @@ export function releaseUnusedSavedAttachments(saved: readonly SavedAttachment[])
 }
 
 const idsOf = (saved: readonly SavedAttachment[]) =>
-  saved.map((s) => `${s.hostId ?? ''}\0${s.attachment.id}`).join('\n')
+  saved
+    .map(({ attachment, hostId }) =>
+      JSON.stringify([hostId, attachment.id, attachment.browserNote]),
+    )
+    .join('\n')
 
 let keeping = false
 

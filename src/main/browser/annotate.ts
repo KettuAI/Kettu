@@ -8,6 +8,7 @@ import {
   isAnnotatableBrowserUrl,
   type BrowserElementAnnotation,
   type BrowserElementAttributes,
+  type BrowserElementRect,
 } from '@shared/browser'
 
 /** CDP runtime binding name used inside the isolated annotation world. */
@@ -651,7 +652,22 @@ export function sanitizeAnnotatedPayload(
   }
 }
 
-export type AnnotateBindingMessage = { type: 'pick'; element: unknown } | { type: 'exit' }
+export type AnnotateBindingMessage =
+  | { type: 'pick'; element: unknown }
+  | { type: 'region'; rect: BrowserElementRect }
+  | { type: 'exit' }
+
+/** Maps a visible-viewport fraction to the page view's device-independent pixels. */
+export function annotationCaptureBounds(
+  rect: BrowserElementRect,
+  size: { width: number; height: number },
+): BrowserElementRect | null {
+  const x = Math.floor(rect.x * size.width)
+  const y = Math.floor(rect.y * size.height)
+  const right = Math.min(size.width, Math.ceil((rect.x + rect.width) * size.width))
+  const bottom = Math.min(size.height, Math.ceil((rect.y + rect.height) * size.height))
+  return right - x >= 2 && bottom - y >= 2 ? { x, y, width: right - x, height: bottom - y } : null
+}
 
 /** Validates a raw JSON payload received via `Runtime.bindingCalled` against `expectedToken`. */
 export function parseBindingMessage(
@@ -670,7 +686,134 @@ export function parseBindingMessage(
   if (parsed.type === 'pick' && isRecord(parsed.element)) {
     return { type: 'pick', element: parsed.element }
   }
+  if (parsed.type === 'region' && isRecord(parsed.rect)) {
+    const { x, y, width, height } = parsed.rect
+    if (
+      typeof x === 'number' &&
+      x >= 0 &&
+      typeof y === 'number' &&
+      y >= 0 &&
+      typeof width === 'number' &&
+      width > 0 &&
+      x + width <= 1 &&
+      typeof height === 'number' &&
+      height > 0 &&
+      y + height <= 1
+    )
+      return { type: 'region', rect: { x, y, width, height } }
+  }
   return null
+}
+
+/** The region surface receives pointer events even above a cross-origin iframe. */
+function buildRegionInstallScript(token: string): string {
+  return `(() => {
+  const key = '__kettuAnnotateCleanup';
+  globalThis[key]?.();
+  const token = ${JSON.stringify(token)};
+  const root = document.documentElement;
+  if (!root) return false;
+  const host = document.createElement('div');
+  host.setAttribute('data-kettu-annotate-host', '');
+  const shadow = host.attachShadow({ mode: 'closed' });
+  const style = document.createElement('style');
+  style.textContent = ':host{all:initial!important;position:fixed!important;inset:0!important;z-index:2147483647!important;display:block!important;}' +
+    '.surface{position:absolute;inset:0;cursor:crosshair;touch-action:none;}' +
+    '.region{position:fixed;box-sizing:border-box;pointer-events:none;border:2px solid #0060e2;box-shadow:0 0 0 1px white;background:rgba(0,96,226,0.12);}';
+  const surface = document.createElement('div');
+  surface.className = 'surface';
+  const box = document.createElement('div');
+  box.className = 'region';
+  box.hidden = true;
+  surface.append(box);
+  shadow.append(style, surface);
+  root.append(host);
+
+  let drag = null;
+  let pending = false;
+  let disposed = false;
+  const stop = (event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const send = (message) => globalThis[${JSON.stringify(ANNOTATE_BINDING)}](
+    JSON.stringify({ ...message, token })
+  );
+  const viewport = () => {
+    const v = window.visualViewport;
+    return { x: v.offsetLeft, y: v.offsetTop, width: v.width, height: v.height };
+  };
+  const clamp = (n, max) => Math.max(0, Math.min(n, max));
+  const reset = () => { drag = null; box.hidden = true; };
+  function selection(event) {
+    const v = viewport();
+    const x = clamp(event.clientX - v.x, v.width);
+    const y = clamp(event.clientY - v.y, v.height);
+    return {
+      v, left: Math.min(x, drag.x), top: Math.min(y, drag.y),
+      right: Math.max(x, drag.x), bottom: Math.max(y, drag.y)
+    };
+  }
+  surface.addEventListener('pointerdown', (event) => {
+    stop(event);
+    if (pending || drag || event.button !== 0) return;
+    const v = viewport();
+    drag = { id: event.pointerId, x: clamp(event.clientX - v.x, v.width), y: clamp(event.clientY - v.y, v.height) };
+    surface.setPointerCapture(event.pointerId);
+  });
+  surface.addEventListener('pointermove', (event) => {
+    if (drag?.id !== event.pointerId) return;
+    stop(event);
+    const { v, left, top, right, bottom } = selection(event);
+    Object.assign(box.style, {
+      left: (left + v.x) + 'px', top: (top + v.y) + 'px',
+      width: (right - left) + 'px', height: (bottom - top) + 'px'
+    });
+    box.hidden = false;
+  });
+  surface.addEventListener('pointerup', (event) => {
+    stop(event);
+    if (drag?.id !== event.pointerId) return;
+    const { v, left, top, right, bottom } = selection(event);
+    reset();
+    if (right - left < 2 || bottom - top < 2) return;
+    pending = true;
+    // Wait until the frame without a drag rectangle has been painted.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (disposed) return;
+      send({ type: 'region', rect: {
+        x: left / v.width, y: top / v.height,
+        width: right / v.width - left / v.width, height: bottom / v.height - top / v.height
+      } });
+    }));
+  });
+  surface.addEventListener('lostpointercapture', reset);
+  surface.addEventListener('click', stop);
+  surface.addEventListener('contextmenu', stop);
+  const onEscape = (event) => {
+    if (event.key !== 'Escape') return;
+    stop(event);
+    send({ type: 'exit' });
+    globalThis[key]();
+  };
+  window.addEventListener('keydown', onEscape, true);
+  window.visualViewport.addEventListener('resize', reset);
+  window.visualViewport.addEventListener('scroll', reset);
+  window.addEventListener('blur', reset);
+  globalThis.__kettuRegionReady = () => { pending = false; };
+  globalThis[key] = () => {
+    disposed = true;
+    window.removeEventListener('keydown', onEscape, true);
+    window.visualViewport.removeEventListener('resize', reset);
+    window.visualViewport.removeEventListener('scroll', reset);
+    window.removeEventListener('blur', reset);
+    host.remove();
+    delete globalThis.__kettuRegionReady;
+    delete globalThis[key];
+  };
+  globalThis[key].token = token;
+  return true;
+})()`
 }
 
 /**
@@ -678,7 +821,8 @@ export function parseBindingMessage(
  * Shadow DOM hover highlight, capture element clicks without triggering page actions, and clean
  * up completely when torn down or exited with Escape.
  */
-export function buildAnnotateInstallScript(token: string): string {
+export function buildAnnotateInstallScript(token: string, region = false): string {
+  if (region) return buildRegionInstallScript(token)
   const tokenJson = JSON.stringify(token)
   const bindingJson = JSON.stringify(ANNOTATE_BINDING)
   const limitsJson = JSON.stringify(BROWSER_ANNOTATION_LIMITS)
@@ -1223,15 +1367,17 @@ export function buildAnnotateInstallScript(token: string): string {
   }
 
   GLOBAL[CLEANUP_KEY] = cleanup;
+  cleanup.token = TOKEN;
   return true;
 })()`
 }
 
 /** Generates the teardown script that removes all injected annotation listeners and overlay DOM. */
-export function buildAnnotateTeardownScript(): string {
+export function buildAnnotateTeardownScript(token?: string): string {
   return `(() => {
   const GLOBAL = globalThis;
   const CLEANUP_KEY = '__kettuAnnotateCleanup';
+  ${token !== undefined ? `if (GLOBAL[CLEANUP_KEY]?.token !== ${JSON.stringify(token)}) return false;` : ''}
   if (typeof GLOBAL[CLEANUP_KEY] === 'function') {
     try { GLOBAL[CLEANUP_KEY](); } catch {}
   }
