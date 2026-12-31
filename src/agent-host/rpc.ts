@@ -19,6 +19,7 @@ import {
 import { hostRequestLimit } from '@shared/host-request-limits'
 import { PatchPacer } from '@shared/patch-pacer'
 import type { PortChannel } from '@shared/port-channel'
+import { isWorkCause, type WorkCause } from '@shared/perf'
 import type { FromPort, PortError } from '@shared/port-rpc'
 import { withOperation, writeLog } from '@shared/log/process-log'
 import { isReadMethod, logDeviceAnswer, logRequest } from '@shared/log/requests'
@@ -30,6 +31,7 @@ import { HostError, isHostError } from './errors'
 import { t } from './i18n'
 import { recordHostPacerFlush, recordHostRpcTiming, rpcOpRing } from './perf'
 import { eventWithoutPluginAgents, resultWithoutPluginAgents } from './plugin-runtime/older-clients'
+import { because } from './spawn-counts'
 
 export interface RequestContext {
   portId: string
@@ -176,6 +178,12 @@ const INTERACTIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'sessions.queue',
   'sessions.sendNow',
 ])
+
+/** What a request was made for, as its window says; devices and older windows do not say. */
+function causeOf(given: unknown, method: string): WorkCause {
+  if (isWorkCause(given)) return given
+  return INTERACTIVE_METHODS.has(method) ? 'user' : 'other'
+}
 
 /** Reads that tell the host something of the port, which each request must reach. */
 const UNSHARED_READS = new Set(['watch', 'unwatch', 'waiting'])
@@ -578,7 +586,7 @@ export class PortHub {
     channel: PortChannel<FromPort<HostEvent>>,
     data: unknown,
   ): Promise<void> {
-    const message = data as { type?: unknown; id?: unknown; method?: unknown; params?: unknown }
+    const message = data as Partial<Record<'type' | 'id' | 'method' | 'params' | 'cause', unknown>>
     if (typeof message !== 'object' || message === null || message.type !== 'request') {
       this.deps.log('warn', `Port ${portId} sent a message that is not a request`)
       return
@@ -669,8 +677,8 @@ export class PortHub {
       let ran = arrived
       const run = (): Promise<Outcome> => {
         ran = performance.now()
-        return withOperation(op, () =>
-          this.dispatch(method as HostMethod, message.params, ctx),
+        return because(causeOf(message.cause, method), () =>
+          withOperation(op, () => this.dispatch(method as HostMethod, message.params, ctx)),
         ).then(
           (result): Outcome => ({ ok: true, result }),
           (error: unknown): Outcome => ({ ok: false, error }),

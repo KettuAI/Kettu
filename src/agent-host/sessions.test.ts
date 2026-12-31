@@ -1966,13 +1966,9 @@ describe('storing a thread again', () => {
     db.close()
 
     const raw = new DatabaseSync(dbPath)
-    const kept = raw
-      .prepare(
-        `SELECT hash FROM blobs WHERE session_id = ?
-        UNION ALL SELECT hash FROM blob_refs WHERE session_id = ?`,
-      )
-      .all('s1', 's1')
+    const kept = raw.prepare('SELECT hash FROM blob_refs WHERE session_id = ?').all('s1')
     expect(kept).toEqual([{ hash: inboxHash }])
+    expect(raw.prepare('SELECT hash FROM blobs WHERE session_id = ?').all('s1')).toEqual([])
     raw.close()
   })
 

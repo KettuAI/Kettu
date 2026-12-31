@@ -2,6 +2,7 @@ import { ArrowRightDoubleIcon, Flag02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { rawSessionId } from '@shared/session-keys'
+import { canFinishEarly } from '@shared/task-steps'
 import type { TaskSummary } from '@shared/workflow'
 import {
   DropdownMenuGroup,
@@ -16,7 +17,6 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import { taskStepTitle } from './model'
 import { useTaskView } from './use-task'
 import {
-  canFinishTaskEarly,
   canSkipTaskStep,
   finishEarly,
   noteSkipped,
@@ -45,7 +45,7 @@ export function LeaveOutMenuItems({
   const { view } = useTaskView(task.id, supported && !disabled)
   const workflow = workflowOfTask(task, view)
   const skips = supported && stepId !== null && canSkipTaskStep(task, view, stepId)
-  const finishes = supported && canFinishTaskEarly(task)
+  const finishes = supported && canFinishEarly(task)
   if (!skips && !finishes) return null
 
   const next =

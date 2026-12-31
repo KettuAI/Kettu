@@ -3,6 +3,7 @@ import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
+import { SCRIPT_ORIGIN } from './src/shared/app-scheme'
 import { asciiSources } from './tools/build/ascii-source'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { mermaidCore } from './tools/build/mermaid-core'
@@ -10,6 +11,7 @@ import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
 import { pluginFrame } from './tools/build/sandbox-shim'
+import { scriptNames } from './tools/build/script-names'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
 import { startupGroup } from './tools/build/startup-groups'
 import { iconSet } from './tools/build/icon-set'
@@ -172,6 +174,7 @@ export default defineConfig({
       pdfjsData(),
       noCircularChunks(),
       asciiSources(),
+      scriptNames(SCRIPT_ORIGIN),
     ],
     build: {
       minify: true,

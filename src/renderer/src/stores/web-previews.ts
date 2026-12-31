@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { PluginLinkCard } from '@shared/plugin-refs'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
+import { countCache } from '@renderer/lib/cache-sizes'
 import { hostAt } from '@renderer/lib/host'
 import { useSettingsStore } from './settings-store'
 
@@ -14,6 +15,7 @@ interface WebPreviewsStore {
 }
 
 export const useWebPreviewsStore = create<WebPreviewsStore>()(() => ({ cards: {} }))
+countCache('webCards', () => Object.keys(useWebPreviewsStore.getState().cards).length)
 
 const MAX_CACHED = 250
 const keyOf = (hostId: string | null): string => hostId ?? ''
