@@ -56,6 +56,7 @@ import {
   type SettingsCallAnswer,
   type ThemeCallAnswer,
 } from '@shared/host-control'
+import { coreProgram } from '@shared/core-program'
 import {
   isComputerApp,
   isComputerFrame,
@@ -625,6 +626,13 @@ export class AgentHost {
           : join(app.getAppPath(), 'tools/fake-agent/main.ts'),
         threadWorkerPath,
         usageWorkerPath,
+        corePath: coreProgram(
+          process.env,
+          process.platform,
+          app.isPackaged
+            ? join(process.resourcesPath, 'helpers')
+            : join(app.getAppPath(), 'out', 'helpers'),
+        ),
         agyWorkerPath,
         // The router runs on the user's Node.js, which cannot read inside app.asar.
         sessionRouterPath: unpackedPath(sessionRouterPath),
