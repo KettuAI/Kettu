@@ -1394,6 +1394,7 @@ export class BotManager {
     if (this.disposed) return
     await this.settleCutWork(undefined, { startup: true })
     if (this.disposed) return
+    await this.remoteHandoffs.reconcileOutboundOnStartup()
     if (this.hasQueuedResumeWork()) {
       await this.drainQueuedResumes().catch((error: unknown) => {
         this.deps.log('warn', `Could not resume queued interrupted Bot work: ${String(error)}`)
@@ -15285,6 +15286,7 @@ export class BotManager {
     }
     if (event.kind === 'session_removed') {
       await this.remoteReconciler.onRemoteSessionRemoved(event.hostId, event.sessionId)
+      await this.remoteHandoffs.onRemoteSessionEvent(event)
       return
     }
     if (event.kind === 'session_update') {
@@ -15360,7 +15362,7 @@ export class BotManager {
           }
         }
       }
-      if (!request) return
+      if (!request) return this.remoteHandoffs.onRemoteSessionEvent(event)
       this.workers.seen(event.hostId, event.sessionId, event)
       await this.noteRemoteResume(request, event)
       // Read a newer delivery first, so the turn that reported it ends with its card.

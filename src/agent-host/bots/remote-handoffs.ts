@@ -480,6 +480,8 @@ export class RemoteBotHandoffs {
   private loadPromise: Promise<void> | null = null
   private persistChain: Promise<void> = Promise.resolve()
   private loaded = false
+  private readonly outboundReconciles = new Map<string, Promise<void>>()
+  private readonly outboundReconcilePending = new Set<string>()
 
   constructor(private readonly host: RemoteBotHandoffsHost) {
     this.filePath = path.join(host.deps.userDataPath, 'state', 'bots-remote-handoffs.json')
@@ -1015,7 +1017,82 @@ export class RemoteBotHandoffs {
   }
 
   /** Reconciles in-flight outbound remote handoffs on `hostId` after reconnect or restart. */
-  async reconcileOutboundForHost(hostId: string): Promise<void> {
+  reconcileOutboundForHost(hostId: string): Promise<void> {
+    const existing = this.outboundReconciles.get(hostId)
+    if (existing) {
+      this.outboundReconcilePending.add(hostId)
+      return existing
+    }
+    let run: Promise<void> | null = null
+    run = (async () => {
+      try {
+        do {
+          this.outboundReconcilePending.delete(hostId)
+          await this.reconcileOutboundForHostOnce(hostId)
+        } while (this.outboundReconcilePending.has(hostId))
+      } finally {
+        if (this.outboundReconciles.get(hostId) === run) {
+          this.outboundReconciles.delete(hostId)
+        }
+        this.outboundReconcilePending.delete(hostId)
+      }
+    })()
+    this.outboundReconciles.set(hostId, run)
+    return run
+  }
+
+  /** Reconciles persisted outbound remote handoffs on startup for already-online target hosts. */
+  async reconcileOutboundOnStartup(): Promise<void> {
+    await this.load()
+    const hostIds = new Set<string>()
+    for (const item of this.outbound.values()) {
+      hostIds.add(item.targetHostId)
+    }
+    if (hostIds.size === 0) return
+    await Promise.all(
+      [...hostIds].map((hostId) =>
+        this.reconcileOutboundForHost(hostId).catch((error: unknown) => {
+          this.host.deps.log(
+            'warn',
+            `Could not reconcile outbound remote handoffs for host ${hostId} on startup: ${String(error)}`,
+          )
+        }),
+      ),
+    )
+  }
+
+  /**
+   * Reconciles outbound remote handoffs when a tracked remote Bot session leaves an active
+   * state or is removed, recovering from a transiently missed `bot.handoffSettled` event.
+   */
+  async onRemoteSessionEvent(
+    event: Extract<BotRemoteEvent, { kind: 'session_update' | 'session_removed' }>,
+  ): Promise<void> {
+    await this.load()
+    if (this.outbound.size === 0) return
+    const matched = [...this.outbound.values()].some(
+      (item) =>
+        item.targetHostId === event.hostId &&
+        (item.botSessionId === event.sessionId ||
+          (item.botSessionId === null &&
+            event.kind === 'session_update' &&
+            event.botRequestId !== undefined &&
+            item.requestId === event.botRequestId)),
+    )
+    if (!matched) return
+    if (
+      event.kind === 'session_update' &&
+      (event.workPending === true ||
+        event.status === 'starting' ||
+        event.status === 'running' ||
+        event.status === 'awaiting_permission')
+    ) {
+      return
+    }
+    await this.reconcileOutboundForHost(event.hostId)
+  }
+
+  private async reconcileOutboundForHostOnce(hostId: string): Promise<void> {
     await this.load()
     const matching = [...this.outbound.values()].filter((item) => item.targetHostId === hostId)
     for (const record of matching) {
