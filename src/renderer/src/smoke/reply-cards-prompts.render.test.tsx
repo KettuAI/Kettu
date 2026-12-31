@@ -1018,3 +1018,39 @@ describe('#12982 unchecked steps with ing words render as wait', () => {
     expect(items[1]!.getAttribute('data-state')).toBe('ok')
   })
 })
+
+describe('#14609 single ui choice deselect', () => {
+  it('clears selection when clicking the active single-select option again', async () => {
+    const source = [
+      'best: Alpha',
+      '| Option | Why |',
+      '| --- | --- |',
+      '| Alpha | Fast |',
+      '| Beta | Safe |',
+    ].join('\n')
+    const view = await renderReply(`\`\`\`ui choice\n${source}\n\`\`\``)
+    const radios = screen.getAllByRole('radio')
+    expect(radios).toHaveLength(2)
+    expect(radios[0]!.getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Use "Alpha"' }).hasAttribute('disabled')).toBe(false)
+
+    // Clicking the preselected option again should clear it instead of staying locked.
+    act(() => radios[0]!.click())
+    await settle()
+    expect(radios[0]!.getAttribute('aria-checked')).toBe('false')
+    expect(radios[1]!.getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByRole('button', { name: 'Pick one' }).hasAttribute('disabled')).toBe(true)
+
+    // Selecting another option and clicking it again also switches and clears cleanly.
+    act(() => radios[1]!.click())
+    await settle()
+    expect(radios[1]!.getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Use "Beta"' }).hasAttribute('disabled')).toBe(false)
+
+    act(() => radios[1]!.click())
+    await settle()
+    expect(radios[1]!.getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByRole('button', { name: 'Pick one' }).hasAttribute('disabled')).toBe(true)
+    expect(view.container.querySelector('[data-card="choice"]')).not.toBeNull()
+  })
+})
