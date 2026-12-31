@@ -306,22 +306,23 @@ type PrefixedDraft =
   | { kind: 'message'; value: string }
   | { kind: 'text'; value: string }
 
-function parsePrefixedDraft(trimmed: string): PrefixedDraft | null {
+function parsePrefixedDraft(trimmed: string, draft = trimmed): PrefixedDraft | null {
   const match =
     /^(author|作者|path|路径|msg|message|说明|text|code|diff|改动|-s)[:：]\s*(.+)$/i.exec(trimmed)
   if (!match) return null
   const prefix = match[1]!.toLowerCase()
-  const value = sanitizeFilterText(
-    match[2]!,
-    prefix === 'text' || prefix === 'code' || prefix === '-s',
-  )
+  const value = sanitizeFilterText(match[2]!)
   if (!value) return null
   if (prefix === 'author' || prefix === '作者') return { kind: 'author', value }
   if (prefix === 'path' || prefix === '路径') return { kind: 'path', value }
   if (prefix === 'msg' || prefix === 'message' || prefix === '说明') {
     return { kind: 'message', value }
   }
-  return { kind: 'text', value }
+  // Read the pickaxe value from the original draft before tabs become spaces.
+  const text = sanitizeFilterText(draft, true)
+    .slice(prefix.length + 1)
+    .trim()
+  return text ? { kind: 'text', value: text } : null
 }
 
 function matchingDatePresets(query: string): HistoryFilterDatePreset[] {
@@ -404,7 +405,7 @@ export function buildHistoryFilterSuggestions(
   }
 
   if (trimmed.length > 0) {
-    const prefixed = parsePrefixedDraft(trimmed)
+    const prefixed = parsePrefixedDraft(trimmed, draft)
     if (prefixed) {
       if (prefixed.kind === 'author') {
         const needle = prefixed.value.toLowerCase()
@@ -429,7 +430,7 @@ export function buildHistoryFilterSuggestions(
     } else {
       pushFilter({ kind: 'message', value: trimmed }, 'offer')
       pushFilter({ kind: 'path', value: trimmed }, 'offer')
-      pushFilter({ kind: 'text', value: trimmed }, 'offer')
+      pushFilter({ kind: 'text', value: sanitizeFilterText(draft, true) }, 'offer')
 
       // Matching authors (primary authors and co-authors seen in this repository).
       const needle = trimmed.toLowerCase()
