@@ -338,10 +338,16 @@ export class FlowChanges {
   ): void {
     const reached = forwardReach(task.workflow, stepId)
     const later = task.rounds.slice(task.rounds.findIndex((r) => r.id === after) + 1)
+    // A stopped join can be superseded by a newer round of the same step.
+    const latestByStep = new Map<string, RoundRecord>()
+    for (const round of later) {
+      if (reached.has(round.stepId)) latestByStep.set(round.stepId, round)
+    }
+    const latestRounds = [...latestByStep.values()]
     const joins: { stepId: string; arrivals: string[] }[] = []
     for (let lane = this.host.laneOfJoin(task, arrivals); lane !== MAIN;) {
       const own = lane
-      const join = later.find((r) => reached.has(r.stepId) && this.host.isUnder(task, own, r.lane))
+      const join = latestRounds.find((round) => this.host.isUnder(task, own, round.lane))
       if (!join) break
       const brought = (join.merge?.lanes ?? []).filter(
         (id) => id !== own && !this.host.isUnder(task, id, own),
@@ -350,6 +356,13 @@ export class FlowChanges {
       const branch = laneOf(task, own)
       if (branch && branch.state !== 'removed') branch.state = 'open'
       lane = join.lane
+    }
+    for (const waiting of task.waiting) {
+      if (waiting.stepId === stepId || !reached.has(waiting.stepId)) continue
+      const ancestors = waiting.arrivals.filter((lane) =>
+        arrivals.some((retrying) => this.host.isUnder(task, retrying, lane)),
+      )
+      if (ancestors.length > 0) joins.push({ stepId: waiting.stepId, arrivals: ancestors })
     }
     this.host.stopFrom(task, stepId, except, arrivals)
     for (const join of joins) {

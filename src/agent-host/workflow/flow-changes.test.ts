@@ -981,6 +981,73 @@ describe('starting a step over', () => {
     ).toBe(true)
     expect(h.merges.filter((entry) => entry.startsWith('task-back '))).toHaveLength(2)
   })
+
+  it('keeps the sibling branch after retrying the same branch twice', async () => {
+    const h = await open({ workflow: BRANCHES })
+    await h.start()
+    await h.report('split')
+    await h.report('front')
+    await h.report('back')
+    expect(h.record().rounds.findLast((round) => round.stepId === 'join')).toMatchObject({
+      state: 'working',
+      lane: 'main',
+    })
+
+    await h.engine.retriggerStep(h.view().id, { stepId: 'front', text: 'Redo front once' })
+    await h.settle()
+    await h.engine.retriggerStep(h.view().id, { stepId: 'front', text: 'Redo front twice' })
+    await h.settle()
+    expect(h.record().waiting.find((waiting) => waiting.stepId === 'join')?.arrivals).toEqual([
+      'main',
+    ])
+    await h.report('front')
+
+    expect(h.record().rounds.findLast((round) => round.stepId === 'join')).toMatchObject({
+      state: 'working',
+      lane: 'main',
+    })
+    expect(h.round('back')).toMatchObject({ state: 'done', n: 1 })
+  })
+
+  it('keeps the current pending sibling when opposite branches are retried', async () => {
+    let frontConflict = true
+    const h = await open({
+      workflow: BRANCHES,
+      merge: (branch) =>
+        branch === 'task-front' && frontConflict
+          ? { merged: false, conflicts: ['front.ts'], error: null }
+          : { merged: true, conflicts: [], error: null },
+    })
+    await h.start()
+    await h.report('split')
+    await h.report('back')
+    await h.report('front')
+    expect(h.round('join')!.merge?.conflicts).toEqual(['front.ts'])
+
+    await h.engine.retriggerStep(h.view().id, { stepId: 'back', text: 'Redo back' })
+    await h.settle()
+    await h.report('back')
+    expect(h.round('join')!.merge?.conflicts).toEqual(['front.ts'])
+
+    const backMerges = h.merges.filter((entry) => entry.startsWith('task-back ')).length
+    frontConflict = false
+    await h.engine.retriggerStep(h.view().id, { stepId: 'front', text: 'Redo front' })
+    await h.settle()
+    const backLane = h.record().lanes.find((lane) => lane.id.startsWith('back~'))!.id
+    expect(h.record().waiting.find((waiting) => waiting.stepId === 'join')?.arrivals).toEqual([
+      'main',
+      backLane,
+    ])
+    await h.report('front')
+
+    expect(h.merges.filter((entry) => entry.startsWith('task-back '))).toHaveLength(backMerges + 1)
+    expect(
+      h
+        .record()
+        .lanes.filter((lane) => lane.id !== 'main')
+        .every((lane) => lane.state === 'merged'),
+    ).toBe(true)
+  })
 })
 
 describe('ending a task early', () => {
