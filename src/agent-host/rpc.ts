@@ -169,6 +169,8 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
  * session, while slow agent startup never blocks `LIVE_METHODS` cancellations or approvals.
  */
 const INTERACTIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
+  // The composer waits for this check before submitting an Antigravity turn.
+  'agents.checkSharedAccount',
   'sessions.open',
   'sessions.prompt',
   'sessions.send',

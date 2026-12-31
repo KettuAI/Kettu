@@ -290,6 +290,19 @@ describe("a paired device's requests", () => {
     ])
   })
 
+  it('let Antigravity check the shared account before sending while normal reads wait', async () => {
+    const { hub: h, calls } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_RUNNING + 1; id++) {
+      port.request(id, 'git.issue', { projectPath: '/p', number: id })
+    }
+    const params = { agentId: 'antigravity' }
+    port.request(100, 'agents.checkSharedAccount', params)
+    await settle()
+    expect(calls.slice(DEVICE_RUNNING)).toEqual([{ method: 'agents.checkSharedAccount', params }])
+  })
+
   it('keep slow interactive session opens from blocking live cancellations or approvals', async () => {
     const { hub: h, calls } = hub()
     const port = new FakePort()
@@ -299,6 +312,7 @@ describe("a paired device's requests", () => {
     }
     await settle()
     expect(calls).toHaveLength(DEVICE_INTERACTIVE_RUNNING)
+    port.request(199, 'agents.checkSharedAccount', { agentId: 'antigravity' })
     port.request(200, 'sessions.cancel', { sessionId: 's1' })
     port.request(201, 'permissions.respond', { sessionId: 's1', requestId: 'r', optionId: 'o' })
     await settle()
