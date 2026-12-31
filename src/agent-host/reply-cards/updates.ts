@@ -18,10 +18,11 @@ import type { ReplyCardStore } from './store'
 
 const FIRST_CHECK_MS = 60_000
 export const CARD_UPDATE_CHECK_MS = 6 * 60 * 60_000
+export const CARD_UPDATE_AHEAD_RETRY_MS = 10 * 60_000
 
 const entryOf = (file: DownloadedFile): CardFileEntry => ({
   path: file.path,
-  bytes: new Uint8Array(file.data),
+  bytes: file.data,
 })
 
 type MarketplaceCard = InstalledCard & {
@@ -31,13 +32,25 @@ type MarketplaceCard = InstalledCard & {
 const isEnabledMarketplaceCard = (card: InstalledCard): card is MarketplaceCard =>
   card.enabled && card.source.kind === 'marketplace'
 
+const waitingKeyOf = (card: MarketplaceCard): string => `${card.source.listingId}:${card.ref}`
+
 export interface CardUpdatesDeps {
   cards: Pick<ReplyCardStore, 'list' | 'updateMarketplaceCard'>
   standings(): Promise<Record<string, CommunityStanding>>
   download(id: string): Promise<{ listing: MarketListing; files: DownloadedFile[] }>
   count?(id: string, version: string, reason: 'update'): Promise<void> | void
   autoUpdateSafeExtensions?(): boolean
+  now?(): number
   log: LogFn
+}
+
+interface CachedCardCheck {
+  installedVersion: string
+  advertisedVersion: string
+  downloadedVersion: string
+  outcome: 'waiting' | 'deferred'
+  /** Expires ahead-of-standings entries so transient CDN/standings skew never sticks forever. */
+  expiresAt: number | null
 }
 
 export interface CardUpdateRunResult {
@@ -49,10 +62,16 @@ export class CardUpdates {
   private timers: ReturnType<typeof setTimeout>[] = []
   private stopped = false
   private queue: Promise<unknown> = Promise.resolve()
-  /** Versions already checked and left waiting for the user because their contract changed. */
-  private readonly waiting = new Map<string, string>()
+  /**
+   * Already-inspected contract changes (`waiting`) and throttled ahead-of-standings drawing-only
+   * releases (`deferred`), keyed by `${listingId}:${card.ref}`.
+   */
+  private readonly waiting = new Map<string, CachedCardCheck>()
+  private readonly now: () => number
 
-  constructor(private readonly deps: CardUpdatesDeps) {}
+  constructor(private readonly deps: CardUpdatesDeps) {
+    this.now = deps.now ?? Date.now
+  }
 
   /** Checks for drawing-only card updates a minute after startup, then every six hours. */
   start(): void {
@@ -99,20 +118,39 @@ export class CardUpdates {
     const waiting: string[] = []
     if (!this.canContinue()) return { updated, waiting }
     const installed = (await this.deps.cards.list()).filter(isEnabledMarketplaceCard)
-    if (!this.canContinue() || installed.length === 0) return { updated, waiting }
+    if (!this.canContinue()) return { updated, waiting }
+    const activeKeys = new Set(installed.map(waitingKeyOf))
+    for (const key of this.waiting.keys()) {
+      if (!activeKeys.has(key)) this.waiting.delete(key)
+    }
+    if (installed.length === 0) return { updated, waiting }
     const standings = givenStandings ?? (await this.deps.standings())
     if (!this.canContinue()) return { updated, waiting }
     for (const card of installed) {
       if (!this.canContinue()) break
       const { listingId } = card.source
+      const waitingKey = waitingKeyOf(card)
       const nextVersion = communityUpdateVersion(standings[listingId], card.version)
       if (!nextVersion) {
-        this.waiting.delete(listingId)
+        this.waiting.delete(waitingKey)
         continue
       }
-      if (this.waiting.get(listingId) === nextVersion) {
-        waiting.push(card.ref)
-        continue
+      const cached = this.waiting.get(waitingKey)
+      const now = this.now()
+      if (cached && cached.installedVersion === card.version) {
+        if (cached.outcome === 'waiting' && cached.downloadedVersion === nextVersion) {
+          cached.advertisedVersion = nextVersion
+          cached.expiresAt = null
+          waiting.push(card.ref)
+          continue
+        }
+        if (
+          cached.advertisedVersion === nextVersion &&
+          (cached.expiresAt === null || now < cached.expiresAt)
+        ) {
+          if (cached.outcome === 'waiting') waiting.push(card.ref)
+          continue
+        }
       }
       try {
         const { listing, files } = await this.deps.download(listingId)
@@ -125,12 +163,13 @@ export class CardUpdates {
           continue
         }
         if (listing.version === card.version) {
-          this.waiting.delete(listingId)
+          this.waiting.delete(waitingKey)
           continue
         }
         if (
           listing.version !== nextVersion &&
-          compareVersions(listing.version, card.version) <= 0
+          (compareVersions(listing.version, nextVersion) < 0 ||
+            compareVersions(listing.version, card.version) <= 0)
         ) {
           this.deps.log(
             'warn',
@@ -148,8 +187,29 @@ export class CardUpdates {
           continue
         }
         if (!sameCardContract(card, checked.manifest)) {
-          this.waiting.set(listingId, listing.version)
+          this.waiting.set(waitingKey, {
+            installedVersion: card.version,
+            advertisedVersion: nextVersion,
+            downloadedVersion: listing.version,
+            outcome: 'waiting',
+            expiresAt:
+              listing.version === nextVersion ? null : this.now() + CARD_UPDATE_AHEAD_RETRY_MS,
+          })
           waiting.push(card.ref)
+          continue
+        }
+        if (listing.version !== nextVersion) {
+          this.waiting.set(waitingKey, {
+            installedVersion: card.version,
+            advertisedVersion: nextVersion,
+            downloadedVersion: listing.version,
+            outcome: 'deferred',
+            expiresAt: this.now() + CARD_UPDATE_AHEAD_RETRY_MS,
+          })
+          this.deps.log(
+            'warn',
+            `Deferred reply card update ${card.ref}: downloaded version ${listing.version} is ahead of advertised ${nextVersion}`,
+          )
           continue
         }
         if (!this.canContinue()) break
@@ -163,6 +223,7 @@ export class CardUpdates {
             version: listing.version,
           },
           card.version,
+          () => !this.canContinue(),
         )
         if (outcome.status === 'skipped') {
           if (this.stopped) break
@@ -176,11 +237,12 @@ export class CardUpdates {
           if (this.stopped) break
           continue
         }
-        this.waiting.delete(listingId)
+        this.waiting.delete(waitingKey)
         updated.push(outcome.card.ref)
         if (this.stopped) break
-        await this.deps.count?.(listing.id, listing.version, 'update')
-        if (this.stopped) break
+        void Promise.resolve(this.deps.count?.(listing.id, listing.version, 'update')).catch(
+          () => {},
+        )
       } catch (error) {
         this.deps.log('warn', `Could not check update for reply card ${card.ref}: ${String(error)}`)
         if (this.stopped) break

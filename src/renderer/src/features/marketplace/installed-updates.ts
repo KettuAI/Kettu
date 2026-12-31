@@ -272,6 +272,7 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
         skipVersion: nextVer,
         run: async () => {
           await installCard(scope.hostId, listingId)
+          void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
           return 'updated'
         },
       })

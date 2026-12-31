@@ -2688,7 +2688,7 @@ export class AgentHost {
       purged: (pluginId) => {
         this.heldRouting.delete(pluginId)
         this.clearPluginSecrets(pluginId)
-        this.marketStores.cards.forgetPlugin(pluginId)
+        return this.marketStores.cards.forgetPlugin(pluginId)
       },
       activeMemoryLayers: (pluginId) => this.memory.activeLayersForPlugin(pluginId),
       settingChanged: async (pluginId, key) => {
@@ -8641,7 +8641,7 @@ export class AgentHost {
     this.pluginFiles.clear(pluginId)
     this.pluginHost.clearLogs(pluginId)
     this.options.send({ type: 'host:plugin-tunnels-close', pluginId })
-    if (!keepSecrets) this.marketStores.cards.forgetPlugin(pluginId)
+    if (!keepSecrets) await this.marketStores.cards.forgetPlugin(pluginId)
     this.heldRouting.delete(pluginId)
     const before = this.memory.providersConfig()
     await this.memory

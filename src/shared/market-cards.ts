@@ -161,6 +161,13 @@ export const isCardLocaleTag = (tag: string): boolean =>
   LOCALE_TAG.test(tag) &&
   !FORBIDDEN_LOCALE_TAGS.has(tag.toLowerCase())
 
+/** Normalizes legacy underscore locale tags (`en_US` -> `en-US`) while rejecting unsafe or invalid tags. */
+export function normalizeCardLocaleTag(tag: string): string | null {
+  if (FORBIDDEN_LOCALE_TAGS.has(tag.toLowerCase())) return null
+  const normalized = tag.replaceAll('_', '-')
+  return isCardLocaleTag(normalized) ? normalized : null
+}
+
 function definePlainProperty<T>(target: Record<string, T>, key: string, value: T): void {
   Object.defineProperty(target, key, {
     value,
@@ -184,15 +191,18 @@ function readCardLocalizedField(
   let primary: string | null = null
   let invalidTag = false
   for (const lang of Object.keys(value)) {
-    if (!isCardLocaleTag(lang)) {
+    const normalized = normalizeCardLocaleTag(lang)
+    if (!normalized) {
       invalidTag = true
       continue
     }
     const raw = Object.getOwnPropertyDescriptor(value, lang)?.value
     const clean = line(raw, most)
     if (clean === null) continue
-    locales.set(lang, clean)
-    if (lang.toLowerCase() === 'en' && primary === null) primary = clean
+    if (!locales.has(normalized) || lang === normalized) {
+      locales.set(normalized, clean)
+    }
+    if (normalized.toLowerCase() === 'en' && primary === null) primary = clean
   }
   if (primary === null) primary = locales.values().next().value ?? null
   return { text: primary, locales, invalidTag }
@@ -203,8 +213,9 @@ export function sanitizeCardLocales(value: unknown): CardManifest['locales'] {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const entries = new Map<string, { name?: string; description?: string }>()
   for (const lang of Object.keys(value)) {
-    if (entries.size >= CARD_LIMITS.locales) break
-    if (!isCardLocaleTag(lang)) continue
+    const normalized = normalizeCardLocaleTag(lang)
+    if (!normalized) continue
+    if (!entries.has(normalized) && entries.size >= CARD_LIMITS.locales) break
     const raw = Object.getOwnPropertyDescriptor(value, lang)?.value
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
     const name = line(Object.getOwnPropertyDescriptor(raw, 'name')?.value, CARD_LIMITS.nameChars)
@@ -213,10 +224,12 @@ export function sanitizeCardLocales(value: unknown): CardManifest['locales'] {
       CARD_LIMITS.descriptionChars,
     )
     if (name === null && description === null) continue
-    entries.set(lang, {
-      ...(name !== null ? { name } : {}),
-      ...(description !== null ? { description } : {}),
-    })
+    if (!entries.has(normalized) || lang === normalized) {
+      entries.set(normalized, {
+        ...(name !== null ? { name } : {}),
+        ...(description !== null ? { description } : {}),
+      })
+    }
   }
   if (entries.size === 0) return undefined
   const cleaned: NonNullable<CardManifest['locales']> = {}

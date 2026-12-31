@@ -244,17 +244,39 @@ describe('the parts of a card', () => {
     expect(validateCardFiles(folder({ name: tooMany })).ok).toBe(false)
   })
 
-  it('rejects __proto__, constructor, prototype, toString, and non-BCP-47 locale tags without prototype tampering', () => {
-    for (const bad of ['__proto__', 'constructor', 'prototype', 'toString', 'x', 'en_US']) {
+  it('rejects __proto__, constructor, prototype, toString, and non-BCP-47 locale tags while normalizing legacy underscore tags', () => {
+    for (const bad of [
+      '__proto__',
+      'constructor',
+      'prototype',
+      'toString',
+      'valueOf',
+      'x',
+      'en__US',
+    ]) {
       const nameObj = JSON.parse(`{"en":"Board",${JSON.stringify(bad)}:"Tampered"}`) as unknown
       expect(validateCardFiles(folder({ name: nameObj })).ok).toBe(false)
     }
 
+    const legacyUnderscore = validateCardFiles(
+      folder({
+        name: { en_US: 'Sprint board', zh_CN: '冲刺看板' },
+        description: { en_US: 'Shows tasks.', zh_CN: '展示任务。' },
+      }),
+    )
+    expect(legacyUnderscore.ok).toBe(true)
+    if (legacyUnderscore.ok) {
+      expect(legacyUnderscore.manifest.locales).toEqual({
+        'en-US': { name: 'Sprint board', description: 'Shows tasks.' },
+        'zh-CN': { name: '冲刺看板', description: '展示任务。' },
+      })
+    }
+
     const malicious = JSON.parse(
-      '{"en":{"name":"Board"},"__proto__":{"polluted":"yes","name":"Evil"},"constructor":{"name":"Bad"},"prototype":{"name":"Bad"},"toString":{"name":"Bad"}}',
+      '{"en":{"name":"Board"},"zh_CN":{"name":"看板"},"__proto__":{"polluted":"yes","name":"Evil"},"constructor":{"name":"Bad"},"prototype":{"name":"Bad"},"toString":{"name":"Bad"}}',
     ) as unknown
     const sanitized = sanitizeCardLocales(malicious)
-    expect(sanitized).toEqual({ en: { name: 'Board' } })
+    expect(sanitized).toEqual({ en: { name: 'Board' }, 'zh-CN': { name: '看板' } })
     expect(({} as Record<string, unknown>).polluted).toBeUndefined()
     expect(Object.getPrototypeOf(sanitized)).toBe(Object.prototype)
     expect(Object.prototype.hasOwnProperty.call(sanitized, '__proto__')).toBe(false)

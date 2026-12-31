@@ -3,6 +3,7 @@
 import { create } from 'zustand'
 import type { CardPreview, CardProblem, InstalledCard } from '@shared/market-cards'
 import { hostAt } from '@renderer/lib/host'
+import { scopeOfHost } from './host-scope'
 
 export interface CardPage {
   page: string
@@ -29,6 +30,35 @@ const keyOf = (hostId: string | null): string => hostId ?? 'local'
 export const useMarketCardsStore = create<MarketCardsStore>()(() => ({ byHost: {} }))
 
 const reading = new Map<string, Promise<void>>()
+const refreshingStandings = new Map<string, string>()
+
+function refreshStandingsForUnknownVersions(hostId: string | null): boolean {
+  const key = keyOf(hostId)
+  const cards = useMarketCardsStore.getState().byHost[key]?.cards
+  if (!cards?.length) return false
+  const marketStore = scopeOfHost(hostId).useMarketplaceStore
+  const standings = marketStore.getState().communityInstalled?.standings
+  if (!standings) return false
+  const missing: string[] = []
+  for (const card of cards) {
+    if (card.source.kind !== 'marketplace') continue
+    const standing = standings[card.source.listingId]
+    if (!standing || (standing.state === 'listed' && !standing.versions.includes(card.version))) {
+      missing.push(`${card.source.listingId}@${card.version}`)
+    }
+  }
+  if (missing.length === 0) return false
+  const signature = missing.sort().join(',')
+  if (refreshingStandings.get(key) === signature) return true
+  refreshingStandings.set(key, signature)
+  void marketStore
+    .getState()
+    .loadCommunityInstalled(true)
+    .finally(() => {
+      if (refreshingStandings.get(key) === signature) refreshingStandings.delete(key)
+    })
+  return true
+}
 
 /** Reads the host's cards; `maxAge` keeps a list read less than this many milliseconds ago. */
 export function loadCards(hostId: string | null, maxAge = 0): Promise<void> {
@@ -75,6 +105,7 @@ export function cardsChanged(hostId: string | null): void {
 async function changed(hostId: string | null): Promise<void> {
   await reading.get(keyOf(hostId))
   await loadCards(hostId)
+  refreshStandingsForUnknownVersions(hostId)
 }
 
 export async function installCard(
@@ -83,6 +114,9 @@ export async function installCard(
 ): Promise<InstalledCard> {
   const { card } = await hostAt(hostId, 'cards.installMarketplace', { id: listingId })
   await changed(hostId)
+  if (!refreshingStandings.has(keyOf(hostId))) {
+    void scopeOfHost(hostId).useMarketplaceStore.getState().loadCommunityInstalled(true)
+  }
   return card
 }
 

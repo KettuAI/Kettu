@@ -169,6 +169,7 @@ function PluginParts({
     key: string
     items: PluginTemplateSummary[]
   } | null>(null)
+  const [pendingCardRefs, setPendingCardRefs] = useState<ReadonlySet<string>>(() => new Set())
   const { contents } = plugin
   const hasCards = Boolean(contents.cards?.length)
   const hostCards = useCards(scope.hostId)
@@ -238,16 +239,26 @@ function PluginParts({
       (item) =>
         item.source.kind === 'plugin' && item.source.pluginId === plugin.id && item.id === row.name,
     )
+    const pending = card ? pendingCardRefs.has(card.ref) : false
     return (
       <SettingSwitch
         label={t('listing.switch', { name: row.title })}
         checked={plugin.enabled && (card?.enabled ?? false)}
-        disabled={!plugin.enabled || !card || offline}
+        disabled={!plugin.enabled || !card || offline || pending}
         onChange={(on) => {
-          if (!card) return
-          void setCardEnabled(scope.hostId, card.ref, on).catch((error: unknown) =>
-            toast(errorMessage(error), undefined, { tone: 'warning' }),
-          )
+          if (!card || pendingCardRefs.has(card.ref)) return
+          const { ref } = card
+          setPendingCardRefs((prev) => new Set(prev).add(ref))
+          void setCardEnabled(scope.hostId, ref, on)
+            .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+            .finally(() => {
+              setPendingCardRefs((prev) => {
+                if (!prev.has(ref)) return prev
+                const next = new Set(prev)
+                next.delete(ref)
+                return next
+              })
+            })
         }}
       />
     )

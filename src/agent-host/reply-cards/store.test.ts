@@ -287,4 +287,94 @@ describe('ReplyCardStore', () => {
     expect((await logged.list()).map((c) => c.ref)).toEqual(['me/board'])
     expect(warnings.some((m) => m.includes('corrupt plugins store'))).toBe(true)
   })
+
+  it('aborts a queued updateMarketplaceCard before replacing the folder when shouldAbort turns true', async () => {
+    const source = {
+      kind: 'marketplace' as const,
+      listingId: 'cardlist23',
+      handle: 'kettu-labs',
+      slug: 'board',
+      version: '1.0.0',
+    }
+    await store.install(entries(files('board')), source, { version: '1.0.0' })
+
+    let releaseQueue!: () => void
+    const blocker = new Promise<void>((resolve) => {
+      releaseQueue = resolve
+    })
+    store.setPluginCards(async () => {
+      await blocker
+      return []
+    })
+    const syncInFlight = store.syncPlugins()
+
+    let aborted = false
+    const v2Manifest = JSON.stringify({
+      ...JSON.parse(files('board')['card.json']!),
+      version: '1.0.1',
+    })
+    const v2Files = entries({ ...files('board'), 'card.json': v2Manifest })
+    const queuedUpdate = store.updateMarketplaceCard(
+      v2Files,
+      { ...source, version: '1.0.1' },
+      '1.0.0',
+      () => aborted,
+    )
+
+    aborted = true
+    releaseQueue()
+    await syncInFlight
+
+    expect(await queuedUpdate).toEqual({ status: 'skipped' })
+    expect((await store.list())[0]?.version).toBe('1.0.0')
+  })
+
+  it('still fires onChange in syncPlugins when an intervening list() consumed pluginCardsDirty', async () => {
+    const pluginFolder = path.join(data, 'plugin-pkg', 'cards', 'board')
+    for (const [name, text] of Object.entries(files('board'))) {
+      await mkdir(path.dirname(path.join(pluginFolder, name)), { recursive: true })
+      await writeFile(path.join(pluginFolder, name), text)
+    }
+
+    // Initial preload before plugins attach observes [].
+    expect(await store.list()).toEqual([])
+
+    let broadcasts = 0
+    store.onChange = () => {
+      broadcasts++
+    }
+    store.setPluginCards(async () => [
+      {
+        pluginId: 'p0123456789ab',
+        pluginTitle: 'Sprint Kit',
+        cardId: 'board',
+        folder: pluginFolder,
+        installedAt: 200,
+      },
+    ])
+
+    // An internal list() call consumes pluginCardsDirty ahead of syncPlugins().
+    expect((await store.list()).map((c) => c.ref)).toEqual(['plugin-p0123456789ab/board'])
+    await store.syncPlugins()
+    expect(broadcasts).toBe(1)
+
+    // Subsequent syncPlugins() with no change does not broadcast again.
+    await store.syncPlugins()
+    expect(broadcasts).toBe(1)
+  })
+
+  it('does not emit a duplicate syncPlugins broadcast when queued immediately behind a store mutation', async () => {
+    await store.install(entries(files('radar')), { kind: 'local' })
+    store.setPluginCards(async () => [])
+    await store.syncPlugins()
+
+    let broadcasts = 0
+    store.onChange = () => {
+      broadcasts++
+    }
+
+    await Promise.all([store.setEnabled('me/radar', false), store.syncPlugins()])
+    expect((await store.list()).find((c) => c.ref === 'me/radar')?.enabled).toBe(false)
+    expect(broadcasts).toBe(1)
+  })
 })

@@ -288,4 +288,243 @@ describe('plugin-bundled reply cards lifecycle', () => {
     await hostCards.store.syncPlugins()
     expect((await hostCards.store.list()).map((c) => c.ref)).toEqual(['plugin-p0123456789ab/board'])
   })
+
+  it('returns communityInstalled(true) promptly without blocking on background card update downloads', async () => {
+    const hostCards = createHostCards(root, () => {}, log)
+    await hostCards.store.install(
+      [
+        {
+          path: 'card.json',
+          bytes: Buffer.from(
+            JSON.stringify({
+              format: 1,
+              id: 'board',
+              version: '1.0.0',
+              name: 'Board',
+              description: 'Sprint board.',
+              use: 'shows sprint tasks',
+              columns: ['Task'],
+            }),
+          ),
+        },
+        { path: 'card.html', bytes: Buffer.from('<div>v1</div>') },
+        { path: 'sample.md', bytes: Buffer.from('```ui board\n| Task |\n|---|\n| A |\n```') },
+      ],
+      {
+        kind: 'marketplace',
+        listingId: 'cardlist23',
+        handle: 'kettu-labs',
+        slug: 'board',
+        version: '1.0.0',
+      },
+    )
+
+    let notifyDownloadStarted!: () => void
+    const downloadStarted = new Promise<void>((resolve) => {
+      notifyDownloadStarted = resolve
+    })
+    let releaseDownload!: () => void
+    const downloadGate = new Promise<void>((resolve) => {
+      releaseDownload = resolve
+    })
+    const expectedInstalled = {
+      standings: {
+        cardlist23: { state: 'listed' as const, current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
+      },
+      updatedAt: 123,
+    }
+
+    hostCards.attach(
+      { list: async () => [], packageDirOf: () => root },
+      {
+        installed: async () => expectedInstalled,
+        download: async () => {
+          notifyDownloadStarted()
+          await downloadGate
+          throw new Error('stopped')
+        },
+        count: async () => {},
+      } as unknown as MarketCommunityService,
+      () => ({ autoUpdateSafeExtensions: true }),
+    )
+
+    expect(await hostCards.communityInstalled(true)).toEqual(expectedInstalled)
+    await downloadStarted
+    hostCards.stop()
+    releaseDownload()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  })
+
+  it('ignores a late HostCards.start() call after stop() has already run', async () => {
+    const cardDir = path.join(root, 'pkg', 'cards', 'board')
+    await writeTree(cardDir, {
+      'card.json': JSON.stringify({
+        format: 1,
+        id: 'board',
+        version: '1.0.0',
+        name: 'Board',
+        description: 'Sprint board.',
+        use: 'shows sprint tasks',
+        columns: ['Task'],
+      }),
+      'card.html': '<div>ok</div>',
+      'sample.md': '```ui board\n| Task |\n|---|\n| A |\n```',
+    })
+    const hostCards = createHostCards(root, () => {}, log)
+    const fakePlugin = {
+      id: 'p0123456789ab',
+      enabled: true,
+      installedAt: 10,
+      updatedAt: 20,
+      contents: {
+        title: 'Sprint Kit',
+        cards: [{ name: 'board', description: 'desc', path: 'cards/board' }],
+      },
+      recall: null,
+    }
+    hostCards.attach(
+      {
+        list: async () => [fakePlugin as never],
+        packageDirOf: () => path.join(root, 'pkg'),
+      },
+      {
+        installed: async () => ({ standings: {}, updatedAt: 0 }),
+        download: async () => {
+          throw new Error('unused')
+        },
+        count: async () => {},
+      } as unknown as MarketCommunityService,
+      () => ({ autoUpdateSafeExtensions: true }),
+    )
+
+    hostCards.stop()
+    hostCards.start()
+    await hostCards.store.syncPlugins()
+    expect(await hostCards.store.list()).toEqual([])
+  })
+
+  it('preserves card enabled state across undoable uninstall + restore and purges it when awaited forgetPlugin runs', async () => {
+    const cardDir = path.join(root, 'pkg', 'cards', 'board')
+    await writeTree(cardDir, {
+      'card.json': JSON.stringify({
+        format: 1,
+        id: 'board',
+        version: '1.0.0',
+        name: 'Board',
+        description: 'Sprint board.',
+        use: 'shows sprint tasks',
+        columns: ['Task'],
+      }),
+      'card.html': '<div>ok</div>',
+      'sample.md': '```ui board\n| Task |\n|---|\n| A |\n```',
+    })
+    let activePlugins = [
+      {
+        id: 'p0123456789ab',
+        enabled: true,
+        installedAt: 10,
+        updatedAt: 20,
+        contents: {
+          title: 'Sprint Kit',
+          cards: [{ name: 'board', description: 'desc', path: 'cards/board' }],
+        },
+        recall: null,
+      },
+    ]
+    const hostCards = createHostCards(root, () => {}, log)
+    hostCards.attach(
+      {
+        list: async () => activePlugins as never,
+        packageDirOf: () => path.join(root, 'pkg'),
+      },
+      {
+        installed: async () => ({ standings: {}, updatedAt: 0 }),
+        download: async () => {
+          throw new Error('unused')
+        },
+        count: async () => {},
+      } as unknown as MarketCommunityService,
+      () => ({ autoUpdateSafeExtensions: false }),
+    )
+    hostCards.start()
+    await hostCards.store.syncPlugins()
+
+    await hostCards.store.setEnabled('plugin-p0123456789ab/board', false)
+    expect((await hostCards.store.list())[0]?.enabled).toBe(false)
+
+    // Undoable uninstall (`keepSecrets: true`): plugin disappears temporarily without calling forgetPlugin.
+    const saved = activePlugins
+    activePlugins = []
+    await hostCards.store.syncPlugins()
+    expect(await hostCards.store.list()).toEqual([])
+
+    // Undo restores the plugin -> card's disabled preference is preserved.
+    activePlugins = saved
+    await hostCards.store.syncPlugins()
+    expect((await hostCards.store.list())[0]?.enabled).toBe(false)
+
+    // Permanent purge awaits forgetPlugin -> persisted off state is flushed and cleared.
+    activePlugins = []
+    await hostCards.store.syncPlugins()
+    await hostCards.forgetPlugin('p0123456789ab')
+
+    activePlugins = saved
+    await hostCards.store.syncPlugins()
+    expect((await hostCards.store.list())[0]?.enabled).toBe(true)
+    hostCards.stop()
+  })
+
+  it('skips background card update downloads when marketplaceCatalog is disabled', async () => {
+    const hostCards = createHostCards(root, () => {}, log)
+    await hostCards.store.install(
+      [
+        {
+          path: 'card.json',
+          bytes: Buffer.from(
+            JSON.stringify({
+              format: 1,
+              id: 'board',
+              version: '1.0.0',
+              name: 'Board',
+              description: 'Sprint board.',
+              use: 'shows sprint tasks',
+              columns: ['Task'],
+            }),
+          ),
+        },
+        { path: 'card.html', bytes: Buffer.from('<div>v1</div>') },
+        { path: 'sample.md', bytes: Buffer.from('```ui board\n| Task |\n|---|\n| A |\n```') },
+      ],
+      {
+        kind: 'marketplace',
+        listingId: 'cardlist23',
+        handle: 'kettu-labs',
+        slug: 'board',
+        version: '1.0.0',
+      },
+    )
+    let downloads = 0
+    hostCards.attach(
+      { list: async () => [], packageDirOf: () => root },
+      {
+        installed: async () => ({
+          standings: {
+            cardlist23: { state: 'listed', current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
+          },
+          updatedAt: 1,
+        }),
+        download: async () => {
+          downloads++
+          throw new Error('should not download while catalog is disabled')
+        },
+        count: async () => {},
+      } as unknown as MarketCommunityService,
+      () => ({ autoUpdateSafeExtensions: true, marketplaceCatalog: false }),
+    )
+
+    await hostCards.communityInstalled(true)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(downloads).toBe(0)
+    hostCards.stop()
+  })
 })

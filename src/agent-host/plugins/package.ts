@@ -145,7 +145,7 @@ function readCards(files: readonly PackageFile[], warnings: string[]): PluginCar
       if (CARD_JUNK.has(base)) continue
       const folder = `${root}${dir}`
       const list = grouped.get(folder) ?? []
-      list.push({ path: inner, bytes: new Uint8Array(file.data) })
+      list.push({ path: inner, bytes: file.data })
       grouped.set(folder, list)
     }
   }

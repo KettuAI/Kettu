@@ -177,6 +177,7 @@ export class ReplyCardStore {
   private state: CardsState = { off: [], used: {} }
   private loaded = false
   private pluginCardsDirty = false
+  private notifiedJson: string | null = null
   private queue: Promise<unknown> = Promise.resolve()
   private pluginCardsProvider: (() => Promise<PluginCardSource[]>) | null = null
   private pluginFolders = new Map<string, string>()
@@ -197,6 +198,10 @@ export class ReplyCardStore {
     return next
   }
 
+  private markNotifiedLocked(): void {
+    this.notifiedJson = JSON.stringify(this.cards)
+  }
+
   /** Connects the enabled plugins' cards so they come and go with their plugin. */
   setPluginCards(provider: () => Promise<PluginCardSource[]>): void {
     this.pluginCardsProvider = provider
@@ -206,9 +211,15 @@ export class ReplyCardStore {
   /** Reloads after plugins change and broadcasts only when the visible card set changed. */
   async syncPlugins(): Promise<void> {
     const changed = await this.run(async () => {
-      const before = JSON.stringify(this.cards)
+      const baseline = this.notifiedJson ?? JSON.stringify(this.cards)
       await this.loadLocked()
-      return JSON.stringify(this.cards) !== before
+      const current = JSON.stringify(this.cards)
+      if (current === baseline) {
+        this.notifiedJson = current
+        return false
+      }
+      this.notifiedJson = current
+      return true
     })
     if (changed) this.onChange()
   }
@@ -260,7 +271,13 @@ export class ReplyCardStore {
   }
 
   private async ensureLoadedLocked(): Promise<void> {
-    if (!this.loaded || this.pluginCardsDirty) await this.loadLocked()
+    const firstLoad = !this.loaded && !this.pluginCardsDirty
+    if (!this.loaded || this.pluginCardsDirty) {
+      await this.loadLocked()
+      if (firstLoad && this.notifiedJson === null) {
+        this.notifiedJson = JSON.stringify(this.cards)
+      }
+    }
   }
 
   private async loadLocked(): Promise<void> {
@@ -381,6 +398,7 @@ export class ReplyCardStore {
       await this.loadLocked()
       const installed = this.cards.find((item) => item.ref === ref)
       if (!installed) throw new Error('The card could not be read after it was installed.')
+      this.markNotifiedLocked()
       return installed
     })
     this.onChange()
@@ -389,13 +407,16 @@ export class ReplyCardStore {
 
   /**
    * Commits a background Marketplace update only if the card is still installed, enabled, and at
-   * `currentVersion` right before `replaceFolder`, so a user removal or disable is never undone.
+   * `currentVersion` right before `replaceFolder`, so a user removal, disable, or shutdown abort
+   * while queued or staging never writes to the live card directory.
    */
   async updateMarketplaceCard(
     files: readonly CardFileEntry[],
     source: Extract<CardSource, { kind: 'marketplace' }>,
     currentVersion: string,
+    shouldAbort?: () => boolean,
   ): Promise<MarketplaceCardUpdateOutcome> {
+    if (shouldAbort?.()) return { status: 'skipped' }
     const checked = validateCardFiles(files, { expectedVersion: source.version })
     if (!checked.ok) return { status: 'invalid', problems: checked.problems }
     if (
@@ -411,8 +432,10 @@ export class ReplyCardStore {
     const ref = `${source.handle}/${source.slug}`
     const target = this.folder(ref)
     const outcome = await this.run<MarketplaceCardUpdateOutcome>(async () => {
+      if (shouldAbort?.()) return { status: 'skipped' }
       await this.ensureLoadedLocked()
       const matches = () =>
+        !shouldAbort?.() &&
         this.cards.some(
           (item) =>
             item.ref === ref &&
@@ -427,6 +450,7 @@ export class ReplyCardStore {
         files,
         { source, installedAt: Date.now() },
         async () => {
+          if (!matches()) return false
           const stat = await lstat(target).catch(() => null)
           return Boolean(stat?.isDirectory()) && matches()
         },
@@ -435,6 +459,7 @@ export class ReplyCardStore {
       await this.loadLocked()
       const installed = this.cards.find((item) => item.ref === ref)
       if (!installed) throw new Error('The card could not be read after it was updated.')
+      this.markNotifiedLocked()
       return { status: 'updated', card: installed }
     })
     if (outcome.status === 'updated') this.onChange()
@@ -457,6 +482,7 @@ export class ReplyCardStore {
       const used = Object.fromEntries(Object.entries(this.state.used).filter(([at]) => at !== ref))
       await this.writeStateLocked({ off: this.state.off.filter((other) => other !== ref), used })
       await this.loadLocked()
+      this.markNotifiedLocked()
     })
     this.onChange()
   }
@@ -467,6 +493,7 @@ export class ReplyCardStore {
       const off = this.state.off.filter((other) => other !== ref)
       await this.writeStateLocked({ ...this.state, off: enabled ? off : [...off, ref] })
       this.cards = this.cards.map((card) => (card.ref === ref ? { ...card, enabled } : card))
+      this.markNotifiedLocked()
     })
     this.onChange()
   }

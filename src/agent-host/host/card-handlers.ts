@@ -10,14 +10,13 @@ import type { PluginsService } from '../plugins/service'
 import { CardDrafts } from '../reply-cards/drafts'
 import { pluginCardsOf } from '../reply-cards/plugin-cards'
 import { pageOf, ReplyCardStore } from '../reply-cards/store'
-import { CardTools } from '../reply-cards/tools'
 import { CardUpdates } from '../reply-cards/updates'
 import type { Handlers } from '../rpc'
 import type { LogFn } from '../storage'
 
 const entryOf = (file: { path: string; data: Buffer }): CardFileEntry => ({
   path: file.path,
-  bytes: new Uint8Array(file.data),
+  bytes: file.data,
 })
 
 export function cardHandlers(
@@ -70,18 +69,16 @@ export function cardHandlers(
 export interface HostCards {
   readonly store: ReplyCardStore
   readonly drafts: CardDrafts
-  tools(on: () => boolean): CardTools
   attach(
     plugins: Pick<PluginsService, 'list' | 'packageDirOf'>,
     market: MarketCommunityService,
-    settings: () => { autoUpdateSafeExtensions?: boolean },
+    settings: () => { autoUpdateSafeExtensions?: boolean; marketplaceCatalog?: boolean },
   ): void
   start(): void
   stop(): void
   syncPlugins(): void
-  forgetPlugin(pluginId: string): void
+  forgetPlugin(pluginId: string): Promise<void>
   communityInstalled(refresh: boolean): Promise<CommunityInstalled>
-  handlers(): Pick<Handlers, Extract<HostMethod, `cards.${string}`>>
 }
 
 export function createHostCards(userDataPath: string, changed: () => void, log: LogFn): HostCards {
@@ -93,6 +90,7 @@ export function createHostCards(userDataPath: string, changed: () => void, log: 
   let attachedMarket: MarketCommunityService | null = null
   let updates: CardUpdates | null = null
   let pluginsReady = false
+  let disposed = false
   const marketOf = (): MarketCommunityService => {
     if (!attachedMarket) throw new Error('HostCards is not attached to MarketCommunityService.')
     return attachedMarket
@@ -100,7 +98,6 @@ export function createHostCards(userDataPath: string, changed: () => void, log: 
   return {
     store,
     drafts,
-    tools: (on) => new CardTools(drafts, on),
     attach: (plugins, market, settings) => {
       attachedPlugins = plugins
       attachedMarket = market
@@ -109,13 +106,17 @@ export function createHostCards(userDataPath: string, changed: () => void, log: 
         standings: async () => (await market.installed(false)).standings,
         download: (id) => market.download(id, 'card'),
         count: (id, version, reason) => market.count(id, version, reason),
-        autoUpdateSafeExtensions: () => settings().autoUpdateSafeExtensions !== false,
+        autoUpdateSafeExtensions: () => {
+          const current = settings()
+          return current.autoUpdateSafeExtensions !== false && current.marketplaceCatalog !== false
+        },
         log,
       })
       // Preload only standalone disk cards here; plugin cards attach in start() after recalls run.
       void store.list().catch(warn('Could not read the cards'))
     },
     start: () => {
+      if (disposed) return
       pluginsReady = true
       if (attachedPlugins) {
         const plugins = attachedPlugins
@@ -125,6 +126,7 @@ export function createHostCards(userDataPath: string, changed: () => void, log: 
       updates?.start()
     },
     stop: () => {
+      disposed = true
       pluginsReady = false
       updates?.stop()
     },
@@ -133,19 +135,17 @@ export function createHostCards(userDataPath: string, changed: () => void, log: 
       void store.syncPlugins().catch(warn('Could not sync plugin reply cards'))
     },
     forgetPlugin: (pluginId) =>
-      void store.forgetPlugin(pluginId).catch(warn(`Could not forget reply cards of ${pluginId}`)),
+      store.forgetPlugin(pluginId).catch(warn(`Could not forget reply cards of ${pluginId}`)),
     communityInstalled: async (refresh) => {
       const market = marketOf()
       await store.list().catch(warn('Could not read reply cards before listing check'))
       const installed = await market.installed(refresh)
       if (updates) {
-        const run = updates
+        void updates
           .checkUpdates(installed.standings)
           .catch(warn('Could not check reply card updates'))
-        if (refresh) await run
       }
       return installed
     },
-    handlers: () => cardHandlers(store, drafts, marketOf()),
   }
 }
