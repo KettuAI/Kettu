@@ -49,6 +49,8 @@ import {
   type NewRoutineFormDraft,
 } from '@shared/routine-new-draft'
 import {
+  DEFAULT_SCHEDULE,
+  DEFAULT_SCOPE,
   ROUTINE_NAME_CHARS,
   TIME_LIMITS,
   type PermissionScope,
@@ -57,13 +59,14 @@ import {
   type Schedule,
   type TimeLimitMinutes,
 } from '@shared/routines'
+import { schedulesEqual } from '@shared/routine-schedule-editor'
 import type { ScheduleProblem } from '@shared/schedule'
 import type { AgentId } from '@shared/thread'
 import { backTo } from '@renderer/app/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { toast } from '@renderer/components/ui/toast'
+import { dismissToast, toast, undoToast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { isEditable } from '@renderer/features/artifacts/keys'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
@@ -794,6 +797,7 @@ function NewRoutineForm({
     allowSubsessions,
     readRoots,
   })
+  const shownActiveExampleId = scheduleProblem ? null : activeExampleId
 
   const markDirty = () => {
     dirtyRef.current = true
@@ -802,9 +806,19 @@ function NewRoutineForm({
   const applyExample = (id: RoutineExampleId) => {
     const chosen = routineExample(id)
     const hadCustomDraft =
-      activeExampleId === null && (name.trim().length > 0 || prompt.trim().length > 0)
+      shownActiveExampleId === null &&
+      (name.trim().length > 0 ||
+        prompt.trim().length > 0 ||
+        readRoots.length > 0 ||
+        permissionMode !== null ||
+        allowSubsessions ||
+        scope.level !== DEFAULT_SCOPE.level ||
+        scope.web !== DEFAULT_SCOPE.web ||
+        !schedulesEqual(schedule, DEFAULT_SCHEDULE) ||
+        scheduleProblem !== null)
     const snapshot = hadCustomDraft
       ? {
+          hostId,
           name,
           prompt,
           scope: { ...scope },
@@ -813,6 +827,17 @@ function NewRoutineForm({
           allowSubsessions,
           schedule: cloneRoutineSchedule(schedule),
           wasDirty: dirtyRef.current,
+          nonTemplate: {
+            projectPath,
+            projectChosen,
+            agentId,
+            userPickedAgent,
+            valuesJson: JSON.stringify(values),
+            timeLimit,
+            kept,
+            botId,
+            deliverToJson: JSON.stringify(deliverTo ?? null),
+          },
         }
       : null
     markDirty()
@@ -835,26 +860,71 @@ function NewRoutineForm({
         : current,
     )
     if (snapshot) {
-      toast(t('examples.appliedToast', { name: chosen.name }), {
-        label: t('examples.undo'),
-        onClick: () => {
-          if (!mountedRef.current) return
-          dirtyRef.current = snapshot.wasDirty
-          dirtyBeforeNameEditRef.current = snapshot.wasDirty
-          nameCancelledRef.current = false
-          nameBeforeEditRef.current = snapshot.name
-          setName(snapshot.name)
-          setPrompt(snapshot.prompt)
-          setScope(snapshot.scope)
-          setReadRoots(snapshot.readRoots)
-          setPermissionMode(snapshot.permissionMode)
-          setAllowSubsessions(snapshot.allowSubsessions)
-          setSchedule(snapshot.schedule)
-          setScheduleResetSeq((seq) => seq + 1)
-          setScheduleProblem(null)
-          setScheduleValidatedAt(undefined)
+      undoToast(
+        { title: t('examples.appliedToast', { name: chosen.name }) },
+        {
+          label: t('examples.undo'),
+          onClick: () => {
+            if (!mountedRef.current) return
+            const latest = latestDraftRef.current
+            const sameHost = latest.hostId === snapshot.hostId
+            const nonTemplateChanged =
+              !sameHost ||
+              latest.projectPath !== snapshot.nonTemplate.projectPath ||
+              latest.projectChosen !== snapshot.nonTemplate.projectChosen ||
+              latest.agentId !== snapshot.nonTemplate.agentId ||
+              latest.userPickedAgent !== snapshot.nonTemplate.userPickedAgent ||
+              JSON.stringify(latest.values) !== snapshot.nonTemplate.valuesJson ||
+              latest.timeLimit !== snapshot.nonTemplate.timeLimit ||
+              latest.kept !== snapshot.nonTemplate.kept ||
+              latest.botId !== snapshot.nonTemplate.botId ||
+              JSON.stringify(latest.deliverTo ?? null) !== snapshot.nonTemplate.deliverToJson
+            const nextDirty = snapshot.wasDirty || nonTemplateChanged
+            const nextScope = { ...snapshot.scope }
+            const nextReadRoots = sameHost ? [...snapshot.readRoots] : [...latest.readRoots]
+            const nextSchedule = cloneRoutineSchedule(snapshot.schedule)
+
+            dirtyRef.current = nextDirty
+            dirtyBeforeNameEditRef.current = nextDirty
+            nameCancelledRef.current = false
+            nameBeforeEditRef.current = snapshot.name
+            if (!nextDirty) {
+              clearNewRoutineDraft(draftKey)
+            } else {
+              const { projectHostMismatch: liveMismatch } = resolveNewRoutineTargetHost({
+                fixedHost,
+                projectPath: latest.projectPath,
+                defaultHostId,
+                hostOfPath,
+              })
+              const liveHostKnown = latest.hostId === null || isKnownRemoteHost(latest.hostId)
+              if (!discardingRef.current && !liveMismatch && liveHostKnown) {
+                setNewRoutineDraft({
+                  ...latest,
+                  name: snapshot.name,
+                  prompt: snapshot.prompt,
+                  scope: nextScope,
+                  readRoots: nextReadRoots,
+                  permissionMode: snapshot.permissionMode,
+                  allowSubsessions: snapshot.allowSubsessions,
+                  schedule: nextSchedule,
+                })
+              }
+            }
+            setName(snapshot.name)
+            setPrompt(snapshot.prompt)
+            setScope(nextScope)
+            if (sameHost) setReadRoots(nextReadRoots)
+            setPermissionMode(snapshot.permissionMode)
+            setAllowSubsessions(snapshot.allowSubsessions)
+            setSchedule(nextSchedule)
+            setScheduleResetSeq((seq) => seq + 1)
+            setScheduleProblem(null)
+            setScheduleValidatedAt(undefined)
+          },
         },
-      })
+        { id: 'routine-example-undo' },
+      )
     }
   }
 
@@ -884,6 +954,7 @@ function NewRoutineForm({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      dismissToast('routine-example-undo')
     }
   }, [])
   useLayoutEffect(() => {
@@ -1191,7 +1262,7 @@ function NewRoutineForm({
       )}
       <AwayContent away={away}>
         <NewRoutineExamples
-          activeId={activeExampleId}
+          activeId={shownActiveExampleId}
           isDuplicate={copy !== null}
           onSelect={applyExample}
         />

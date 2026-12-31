@@ -21,7 +21,7 @@ import { cn } from '@renderer/lib/utils'
 import { ROUTINE_EXAMPLES, routineExample, type RoutineExampleId } from './examples'
 import { scheduleWords } from './model'
 
-const EXAMPLES_OPEN_KEY = 'kettu.routines.examplesOpen'
+export const EXAMPLES_OPEN_KEY = 'kettu.routines.examplesOpen'
 
 const COLLAPSIBLE_PANEL =
   'h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-(--duration-base) ease-out-expo data-ending-style:h-0 data-starting-style:h-0'
@@ -54,7 +54,7 @@ export function NewRoutineExamples({
           <span className="k-rex-head__top">
             <span className="k-rex-head__title">
               <Icon icon={ArrowDown01Icon} size={14} />
-              <span>{t('examples.heading')}</span>
+              <span className="k-rex-head__heading">{t('examples.heading')}</span>
               <span className="ui-as-section-head__count">{ROUTINE_EXAMPLES.length}</span>
               {!open && activeExample && (
                 <span className="k-rex-head__picked">

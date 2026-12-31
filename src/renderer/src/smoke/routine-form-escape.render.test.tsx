@@ -6,10 +6,16 @@ import type { Schedule } from '@shared/routines'
 import { nextRuns } from '@shared/schedule'
 import type { AgentId } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { Toaster } from '@renderer/components/ui/toast'
+import { EXAMPLES_OPEN_KEY } from '@renderer/features/routines/example-cards'
+import { matchingRoutineExampleId, routineExample } from '@renderer/features/routines/examples'
 import RoutinePage from '@renderer/features/routines/routine-page'
 import { ScheduleField } from '@renderer/features/routines/schedule-field'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { removeKey } from '@renderer/lib/storage'
 import { dropFormDrafts } from '@renderer/stores/form-drafts'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { getNewRoutineDraft, useRoutinesStore } from '@renderer/stores/routines'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openRoutine, useViewStore } from '@renderer/stores/view'
@@ -20,6 +26,7 @@ MotionGlobalConfig.skipAnimations = true
 let guard: ReturnType<typeof mountGuard>
 
 beforeEach(async () => {
+  removeKey(EXAMPLES_OPEN_KEY)
   applyLanguage('en')
   seedStores()
   dropFormDrafts()
@@ -36,6 +43,7 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup()
   dropFormDrafts()
+  removeKey(EXAMPLES_OPEN_KEY)
   guard.restore()
   vi.restoreAllMocks()
 })
@@ -355,5 +363,239 @@ describe('new routine examples Escape and permission reset', () => {
     expect(submitted.permissionMode).toBeUndefined()
     expect(submitted.allowSubsessions).toBeUndefined()
     expect(submitted.readRoots).toBeUndefined()
+  })
+
+  it('clears stored draft on Undo of an untouched duplicate, preserves later non-template edits, and avoids cross-host readRoots leakage', async () => {
+    const remoteHostId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    const remoteProjectPath = `kettu-host:${remoteHostId}:/srv/alpha`
+    useHostsStore.setState((s) => ({
+      status: s.status
+        ? {
+            ...s.status,
+            hosts: [
+              ...(s.status.hosts ?? []),
+              {
+                id: remoteHostId,
+                publicKey: `key-${remoteHostId}`,
+                name: 'Alpha',
+                platform: 'linux',
+                version: '0.1.90',
+                addresses: [],
+                deviceName: 'Alpha',
+                addedAt: 1,
+                lastOnlineAt: 1,
+                removed: false,
+                connection: { state: 'online', peer: true },
+              },
+            ],
+          }
+        : s.status,
+    }))
+    useProjectsStore.setState((s) => ({
+      projects: [
+        ...s.projects,
+        {
+          path: remoteProjectPath,
+          name: 'alpha',
+          missing: false,
+          lastOpenedAt: 1,
+          pinnedAt: null,
+          archivedAt: null,
+          order: null,
+        },
+      ],
+    }))
+
+    const created = useRoutinesStore.getState().byId['r-000000000001']!
+    const create = vi.fn().mockResolvedValue(created)
+    useRoutinesStore.setState({ create })
+
+    const duplicate = {
+      sourceId: created.id,
+      hostId: remoteHostId,
+      draft: {
+        name: 'Studio Audit (Copy)',
+        prompt: 'Inspect studio logs',
+        agentId: 'claude-code' as AgentId,
+        projectPath: remoteProjectPath,
+        readRoots: [`kettu-host:${remoteHostId}:/srv/extra`],
+        options: [],
+        trigger: {
+          kind: 'schedule' as const,
+          schedule: { kind: 'weekly' as const, days: [1, 3, 5], time: '09:30' },
+        },
+        scope: { level: 'edit' as const, web: true },
+        permissionMode: 'accept-edits' as const,
+        allowSubsessions: true,
+        timeLimitMinutes: 30 as const,
+        keptRunSessions: 25 as const,
+      },
+    }
+    const dupDraftKey = newRoutineDraftKey({
+      fixedHost: undefined,
+      duplicateSourceId: duplicate.sourceId,
+    })
+
+    const { unmount } = render(
+      <TooltipProvider>
+        <Toaster />
+        <RoutinePage routineId={null} example={null} duplicate={duplicate} />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    // Untouched duplicate starts with no persisted draft.
+    expect(getNewRoutineDraft(dupDraftKey, undefined)).toBeNull()
+
+    // Expand examples and apply Morning triage -> stores example draft on remote host and shows Undo toast.
+    fireEvent.click(screen.getByRole('button', { name: /Start from an example/i }))
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Fill from Morning triage' }))
+    await settle()
+
+    expect(getNewRoutineDraft(dupDraftKey, undefined)).toMatchObject({
+      name: 'Morning triage',
+      hostId: remoteHostId,
+    })
+
+    // Undo on an untouched duplicate restores fields AND removes the stored example draft.
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await settle()
+
+    expect(screen.getByLabelText<HTMLInputElement>('Routine name').value).toBe(
+      'Studio Audit (Copy)',
+    )
+    expect(getNewRoutineDraft(dupDraftKey, undefined)).toBeNull()
+
+    // Apply Morning triage again, switch project to a local path (different host), then Undo:
+    // later project change must remain persisted and remote readRoots must not leak onto local host.
+    fireEvent.click(screen.getByRole('button', { name: 'Fill from Morning triage' }))
+    await settle()
+
+    fireEvent.click(screen.getByRole('combobox', { name: /alpha/i }))
+    await settle()
+    const localOption = screen.getAllByRole('option').find((el) => el.textContent?.includes('app'))
+    expect(localOption).toBeDefined()
+    fireEvent.click(localOption!)
+    await settle()
+
+    const undoButtons = screen.getAllByRole('button', { name: 'Undo' })
+    fireEvent.click(undoButtons[undoButtons.length - 1]!)
+    await settle()
+
+    const afterCrossHostUndo = getNewRoutineDraft(dupDraftKey, undefined)
+    expect(afterCrossHostUndo).not.toBeNull()
+    expect(afterCrossHostUndo?.name).toBe('Studio Audit (Copy)')
+    expect(afterCrossHostUndo?.projectPath).toBe('/Users/me/code/app')
+    expect(afterCrossHostUndo?.hostId).toBeNull()
+    expect(afterCrossHostUndo?.readRoots).toEqual([])
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create routine' }))
+    })
+    await settle()
+
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(create.mock.calls[0]?.[0]).toMatchObject({
+      name: 'Studio Audit (Copy)',
+      projectPath: '/Users/me/code/app',
+    })
+    expect(create.mock.calls[0]?.[0]?.readRoots).toBeUndefined()
+    unmount()
+  })
+
+  it('clears invalid schedule input and unmarks Applied when editing an invalid clock, then restores on re-applying', async () => {
+    render(
+      <TooltipProvider>
+        <RoutinePage routineId={null} example="triage" projectPath="/Users/me/code/app" />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    const triageButton = screen.getByRole('button', { name: 'Fill from Morning triage' })
+    expect(triageButton.getAttribute('aria-current')).toBe('true')
+
+    const timeInput = screen.getByLabelText<HTMLInputElement>('Time')
+    fireEvent.change(timeInput, { target: { value: '24:00' } })
+    fireEvent.keyDown(timeInput, { key: 'Enter' })
+    await settle()
+
+    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(triageButton.getAttribute('aria-current')).toBeNull()
+
+    // Re-applying Morning triage resets ScheduleField via scheduleResetSeq and clears the error.
+    fireEvent.click(triageButton)
+    await settle()
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByLabelText<HTMLInputElement>('Time').value).toBe('09:00')
+    expect(triageButton.getAttribute('aria-current')).toBe('true')
+  })
+
+  it('matches built-in examples only when anchor phase and permission overrides match', () => {
+    const links = routineExample('links')
+    expect(
+      matchingRoutineExampleId({
+        name: links.name,
+        prompt: links.prompt,
+        schedule: links.schedule,
+        scope: links.scope,
+        permissionMode: null,
+        allowSubsessions: false,
+        readRoots: [],
+      }),
+    ).toBe('links')
+
+    // Shifting every-interval anchor by 60 minutes no longer matches 'links'.
+    if (links.schedule.kind === 'every') {
+      expect(
+        matchingRoutineExampleId({
+          name: links.name,
+          prompt: links.prompt,
+          schedule: { ...links.schedule, from: links.schedule.from + 60 * 60_000 },
+          scope: links.scope,
+          permissionMode: null,
+          allowSubsessions: false,
+          readRoots: [],
+        }),
+      ).toBeNull()
+    }
+
+    // Any permission override prevents matching.
+    expect(
+      matchingRoutineExampleId({
+        name: links.name,
+        prompt: links.prompt,
+        schedule: links.schedule,
+        scope: links.scope,
+        permissionMode: 'full-access',
+        allowSubsessions: false,
+        readRoots: [],
+      }),
+    ).toBeNull()
+    expect(
+      matchingRoutineExampleId({
+        name: links.name,
+        prompt: links.prompt,
+        schedule: links.schedule,
+        scope: links.scope,
+        permissionMode: null,
+        allowSubsessions: true,
+        readRoots: [],
+      }),
+    ).toBeNull()
+    expect(
+      matchingRoutineExampleId({
+        name: links.name,
+        prompt: links.prompt,
+        schedule: links.schedule,
+        scope: links.scope,
+        permissionMode: null,
+        allowSubsessions: false,
+        readRoots: ['/tmp/extra'],
+      }),
+    ).toBeNull()
   })
 })

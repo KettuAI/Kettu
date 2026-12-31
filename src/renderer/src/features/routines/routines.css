@@ -794,6 +794,13 @@
 .k-rex-head:hover .k-rex-head__title > svg {
   color: var(--ink);
 }
+.k-rex-head__heading {
+  flex: none;
+  white-space: nowrap;
+}
+.k-rex-head__title > .ui-as-section-head__count {
+  flex: none;
+}
 .k-rex-head__picked {
   display: inline-flex;
   align-items: center;
