@@ -4668,6 +4668,27 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')).toBeUndefined()
       })
 
+      it('clears a rejected model switch when reselecting the current model', async () => {
+        const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        useAgentOptionsStore.setState({ byId: { codebuddy: entry }, picks: {}, prepared: null })
+        hostMock.mockResolvedValueOnce(makePreparedSummary('live', 'codebuddy', entry.config))
+        await mod.prepare(target)
+        hostMock.mockRejectedValueOnce(new Error('model unavailable'))
+        mod.setOption(null, 'codebuddy', 'model', picks.model)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.model).toBeUndefined()
+
+        mod.setOption(null, 'codebuddy', 'model', model.value)
+        await expect(mod.settleOptions(null, 'codebuddy')).resolves.toBeUndefined()
+        expect(hostMock.mock.calls.slice(1)).toEqual([
+          [
+            'sessions.setConfigOption',
+            { sessionId: 'live', optionId: 'model', value: picks.model },
+          ],
+        ])
+      })
+
       it('keeps a manual effort on model reselection until the prepared summary confirms it', async () => {
         const { useAgentOptionsStore, picksOf } = await import('./agent-options')
         const { prepare, receivePrepared, setOption, settleOptions } =
