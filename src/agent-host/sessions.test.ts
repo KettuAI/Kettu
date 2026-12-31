@@ -17318,11 +17318,10 @@ describe('sessions.retry error recovery and subagent guard', () => {
     )
     await sessions.load()
 
-    // 场景 1：断网启动导致空模型，且其他模型池已耗尽 100%，首轮报缺模型错误，绝不误判为限额或排自动继续。
+    // A cold start with no cached or requested model can still fail on the first prompt.
     const emptyModelSession = await sessions.create({
       agentId: 'antigravity',
       projectPath: repo,
-      options: { model: 'gemini-4-neon' },
     })
     await sessions.open(emptyModelSession.id)
     await sessions.prompt(emptyModelSession.id, [{ type: 'text', text: 'hello' }])
@@ -17477,7 +17476,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
     const created = await sessions.create({
       agentId: 'antigravity',
       projectPath: repo,
-      options: { model: 'gemini-4-neon', thought_level: 'high' },
+      options: { thought_level: 'high' },
     })
     await sessions.open(created.id)
     expect(sessions.summary(created.id).model).toBeNull()
@@ -17486,23 +17485,25 @@ describe('sessions.retry error recovery and subagent guard', () => {
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).lastTurn?.reason).toBe('failed')
     })
-    // Interactive create retries once on an empty model table while offline (`acp-agy-1` -> `acp-agy-2`).
-    expect(promptSessions).toEqual(['acp-agy-2'])
+    expect(promptSessions).toEqual(['acp-agy-1'])
 
-    // 恢复网络后点击重试：应重建干净会话、拉取最新启动选项并应用用户期望的 model/thought_level，随后重试成功。
+    // The model becomes available after the offline start. Retry applies it and the initial effort.
     online = true
+    const config = fullConfig()
+    optionsStore.started('antigravity', config, repo)
+    optionsStore.chose('antigravity', config[0]!, 'gemini-4-neon', config)
     await sessions.retry(created.id)
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
     })
-    expect(promptSessions).toEqual(['acp-agy-2', 'acp-agy-3'])
+    expect(promptSessions).toEqual(['acp-agy-1', 'acp-agy-2'])
     expect(setConfigCalls).toContainEqual({
-      sessionId: 'acp-agy-3',
+      sessionId: 'acp-agy-2',
       id: 'model',
       value: 'gemini-4-neon',
     })
     expect(setConfigCalls).toContainEqual({
-      sessionId: 'acp-agy-3',
+      sessionId: 'acp-agy-2',
       id: 'thought_level',
       value: 'high',
     })
@@ -41628,6 +41629,7 @@ describe('Non-interactive startup option failures and agy session/new self-heali
 
     let seq = 0
     const recycled: string[] = []
+    let config = [modeOption]
     const capabilities = {
       resumeSession: true,
       loadSession: false,
@@ -41639,10 +41641,9 @@ describe('Non-interactive startup option failures and agy session/new self-heali
       register: () => {},
       unregister: () => {},
       reopen: () => {},
-      // Always returns mode-only config (missing model option), even after retry.
-      newSession: async () => ({ sessionId: `agy-broken-${++seq}`, config: [modeOption] }),
+      newSession: async () => ({ sessionId: `agy-${++seq}`, config }),
       setConfigOption: async (_sid: string, id: string, value: string | boolean) =>
-        [modeOption].map((o) => (o.id === id ? { ...o, value } : o)),
+        config.map((o) => (o.id === id ? { ...o, value } : o)),
       prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null }),
       cancel: async () => {},
       close: () => {},
@@ -41699,7 +41700,7 @@ describe('Non-interactive startup option failures and agy session/new self-heali
       }),
     ).rejects.toThrow(/Model/i)
     expect(sessions.list()).toEqual([])
-    expect(recycled.length).toBeGreaterThanOrEqual(1)
+    expect(recycled).toHaveLength(2)
 
     // 2. Agent-started cross-session start_session (`startedBy`) also fails fast.
     await expect(
@@ -41732,7 +41733,15 @@ describe('Non-interactive startup option failures and agy session/new self-heali
     ).rejects.toThrow(/Model/i)
     expect(sessions.list()).toEqual([])
 
-    // 4. Interactive user session still keeps the composer warning + queuePaused hold behavior.
+    // 4. Interactive starts still hold the prompt when a usable menu lacks the requested choice.
+    config = [
+      modeOption,
+      {
+        ...modelOption,
+        value: 'gemini-3-flash',
+        choices: [{ value: 'gemini-3-flash', name: 'Gemini 3 Flash' }],
+      },
+    ]
     const interactive = await sessions.create({
       agentId: 'antigravity',
       projectPath: repo,

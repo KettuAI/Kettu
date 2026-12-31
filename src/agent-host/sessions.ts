@@ -17869,7 +17869,8 @@ export class SessionManager {
         acpSessionId: currentSetup.sessionId,
         requireModelOption: expectsAgyModel,
       })
-    if (
+    let retriedAgy = false
+    while (
       expectsAgyModel &&
       isPoisonedAgySetup(runtime, setup) &&
       !gone() &&
@@ -17878,9 +17879,10 @@ export class SessionManager {
     ) {
       // Antigravity occasionally returns a mode-only or empty-model session/new from a poisoned
       // subprocess; recycle once and open a clean session before applying start options.
+      const action = retriedAgy ? 'aborting after retry' : 'retrying once with a fresh connection'
       this.deps.diagnostics.log(
         'warn',
-        `Session ${live.id} (${live.record.agentId}): session/new returned an empty or missing model table; retrying once with a fresh connection`,
+        `Session ${live.id} (${live.record.agentId}): session/new returned an empty or missing model table; ${action}`,
       )
       this.deps.diagnostics.event(
         live.record.agentId,
@@ -17896,7 +17898,17 @@ export class SessionManager {
       }
       if (gone()) throw removedWhileStarting()
       if (aborted()) throw routineStartCancelled()
+      if (this.stopped) break
       try {
+        if (retriedAgy) {
+          throw new HostError(
+            'agent_error',
+            t('antigravity.model.notSpecified', {
+              agent: this.deps.agents.name(live.record.agentId),
+            }),
+          )
+        }
+        retriedAgy = true
         runtime = await this.deps.agents.ensureReady(live.record.agentId)
         if (gone()) throw removedWhileStarting()
         if (aborted()) throw routineStartCancelled()
