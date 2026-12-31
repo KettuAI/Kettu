@@ -5091,13 +5091,13 @@ export class AgentManager {
         if (this.stopped || !slot.unhealthyRestartPending) return
         if (liveSessionCount(slot, this.hooks) > 0) return
         if (busySessionCount(slot, this.hooks) > 0) return
-        slot.unhealthyRestartPending = false
         if (slot.runtime) {
           this.deps.diagnostics.event(slot.id, 'unhealthy recycle', 'idle after poisoned state')
           await this.stopProcess(slot)
         }
-      } catch {
-        return
+        slot.unhealthyRestartPending = false
+      } catch (err) {
+        this.deps.diagnostics.log('warn', `${slot.name}: ${String(err)}`)
       } finally {
         slot.unhealthyIdleFlush = null
       }

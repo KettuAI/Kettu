@@ -1103,8 +1103,8 @@ export class ConfigWatch {
         if (this.host.hooks().optionsKnown(slot.id) || slot.openCodeOptionsDirty) {
           await this.host.readOptions(slot.id)
         }
-      } catch {
-        return
+      } catch (err) {
+        this.host.deps.diagnostics.log('warn', `${slot.name}: ${String(err)}`)
       } finally {
         slot.openCodeIdleFlush = null
       }
@@ -1567,7 +1567,6 @@ export class ConfigWatch {
       slot.idleTimer = null
     }
     slot.claudeIdleFlush = Promise.resolve().then(async () => {
-      let progressed = false
       try {
         if (this.host.stopped() || (!slot.claudeRefreshPending && !slot.claudeRestartPending))
           return
@@ -1580,12 +1579,11 @@ export class ConfigWatch {
             await this.host.hooks().dropPrepared?.(slot.id)
           }
           if (liveSessionCount(slot, this.host.hooks()) > 0) return
+          if (slot.runtime) await this.host.stopProcess(slot)
           slot.claudeRestartPending = false
           slot.claudeRefreshPending = false
           slot.claudeProbedFingerprint = null
           slot.claudeOptionsDirty = true
-          progressed = true
-          if (slot.runtime) await this.host.stopProcess(slot)
         } else {
           if (activeCount === 0) {
             if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
@@ -1598,7 +1596,6 @@ export class ConfigWatch {
           slot.claudeRefreshPending = false
           slot.claudeProbedFingerprint = null
           slot.claudeOptionsDirty = true
-          progressed = true
         }
         if (
           this.host.stopped() ||
@@ -1615,16 +1612,17 @@ export class ConfigWatch {
         if (this.host.hooks().optionsKnown(slot.id) || slot.claudeOptionsDirty) {
           await this.host.readOptions(slot.id)
         }
-      } catch {
-        progressed = false
+      } catch (err) {
+        this.host.deps.diagnostics.log('warn', `${slot.name}: ${String(err)}`)
       } finally {
         slot.claudeIdleFlush = null
         if (
-          progressed &&
           !this.host.stopped() &&
           slot.runtime &&
           liveSessionCount(slot, this.host.hooks()) === 0 &&
           busySessionCount(slot, this.host.hooks()) === 0 &&
+          !slot.claudeRefreshPending &&
+          !slot.claudeRestartPending &&
           !slot.idleTimer
         ) {
           this.host.sessionsChanged(slot.id)
