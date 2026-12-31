@@ -37,8 +37,11 @@ function roundOrderTime(round: RoundView): number {
  */
 export function selectFinalTaskRounds(view: TaskView): RoundView[] {
   const latestDoneByStep = new Map<string, RoundView>()
+  const notDone = new Set(
+    view.endedEarly ? view.steps.filter((s) => s.state !== 'done').map((s) => s.id) : [],
+  )
   for (const round of view.rounds) {
-    if (round.state !== 'done' || round.outcome === null) continue
+    if (round.state !== 'done' || round.outcome === null || notDone.has(round.stepId)) continue
     latestDoneByStep.set(round.stepId, round)
   }
   const doneRounds = [...latestDoneByStep.values()].sort(

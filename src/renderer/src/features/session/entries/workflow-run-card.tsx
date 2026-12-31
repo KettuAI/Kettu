@@ -236,9 +236,11 @@ export function WorkflowRunCard({
         </Button>
       )
     }
-    if (help.press === 'open') {
+    if (help.press === 'open' || help.press === 'page') {
+      const open = () =>
+        help.press === 'open' ? openStep(step) : openTaskOn(taskId, hostId, step.id)
       return (
-        <Button size="compact" onClick={() => openStep(step)}>
+        <Button size="compact" onClick={open}>
           {t(help.asks ? 'workflow.run.answer' : 'workflow.run.openThis')}
         </Button>
       )
@@ -398,7 +400,7 @@ function lastDone(task: TaskSummary, nameOf: (step: TaskStepSummary) => string):
 /** What waits for the user in a step, and what the button beside it does. */
 interface StepHelp {
   text: string
-  press: 'answer' | 'open' | 'retry'
+  press: 'answer' | 'open' | 'page' | 'retry'
   /** It asks something, if only in its session. */
   asks: boolean
 }
@@ -428,12 +430,14 @@ function stepHelp(
     return { text: why || text, press: 'retry', asks: false }
   }
   const question = step.question ?? (need?.kind === 'asking' ? need.question : undefined)
-  if (question) return { text: question, press: step.sessionId ? 'answer' : 'open', asks: true }
+  if (question) return { text: question, press: step.sessionId ? 'answer' : 'page', asks: true }
   if (need?.kind === 'blocked') {
     const held = view !== undefined && heldRound(view, step.id) !== undefined
     return { text: blockedText(need.reason, hostId, now, held), press: 'retry', asks: false }
   }
-  return { text, press: 'open', asks: word === 'asking' }
+  // A request is answered in the step's session, and everything else only on the task's page.
+  const asks = need ? need.kind === 'asking' : word === 'asking'
+  return { text, press: asks && step.sessionId ? 'open' : 'page', asks }
 }
 
 function RunningLine({ focus, since }: { focus: RunFocus; since: number }) {

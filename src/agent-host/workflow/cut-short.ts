@@ -9,10 +9,14 @@ export function begun(round: Pick<RoundRecord, 'startedAt' | 'outcome'>): boolea
   return round.startedAt !== null || round.outcome !== null
 }
 
-/** Whether the agent that last worked on a step was stopped before it handed anything in. */
+/**
+ * Whether the agent that last worked on a step was stopped before it handed anything in, or was to
+ * do again what it had.
+ */
 export function stoppedHalfway(rounds: readonly RoundRecord[]): boolean {
   const last = rounds.findLast(begun)
-  return last?.state === 'stopped' && last.by !== null && last.outcome === null
+  if (!last?.by) return false
+  return last.notRedone === true || (last.state === 'stopped' && last.outcome === null)
 }
 
 /** What became of a step the user left out or that was stopped halfway; null for any other. */
@@ -38,13 +42,24 @@ function folderOf(view: TaskView, stepId: string): string {
   return `the task's folder (${view.worktreePath ?? view.projectPath})`
 }
 
+/** Whether a step that a task ended early cut short had handed something in the time before. */
+function wasRedone(view: TaskView, step: TaskStepSummary): boolean {
+  if (!view.endedEarly || step.skipped) return false
+  return view.rounds.some((r) => r.stepId === step.id && r.state === 'done')
+}
+
 /** A line for each step that was stopped halfway, with where its changes are. */
 export function halfwayLines(view: TaskView, nameOf: (step: TaskStepSummary) => string): string[] {
   return view.steps
     .filter((step) => step.stoppedHalfway)
-    .map(
-      (step) =>
-        `"${nameOf(step)}" was stopped halfway, before it handed anything in. What it had changed ` +
-        `by then stayed in ${folderOf(view, step.id)}, uncommitted.`,
-    )
+    .map((step) => {
+      const how = wasRedone(view, step)
+        ? 'was to be done again and was stopped before it handed anything in anew, so what it ' +
+          'had handed in before does not count.'
+        : 'was stopped halfway, before it handed anything in.'
+      return (
+        `"${nameOf(step)}" ${how} What it had changed by then stayed in ` +
+        `${folderOf(view, step.id)}, uncommitted.`
+      )
+    })
 }

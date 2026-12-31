@@ -554,7 +554,12 @@ const MainAreaContent = memo(function MainAreaContent({
       <SidePanelArea projectPath={taskFolder} panel={taskFolder ? taskPanel(main.taskId) : null}>
         <PartBoundary fallback={<EmptySheet />}>
           {/* view.ts omits `flow` for the timeline view, so only explicit `flow === true` shows the flowchart. */}
-          <TaskPage key={main.taskId} taskId={main.taskId} flow={main.flow === true} />
+          <TaskPage
+            key={main.taskId}
+            taskId={main.taskId}
+            flow={main.flow === true}
+            opened={main}
+          />
         </PartBoundary>
       </SidePanelArea>
     )
