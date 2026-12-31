@@ -351,17 +351,6 @@ function hostSshFailureMessage(hostId: string | null, wakeResult?: unknown): str
   return sshFailureText(i18n.getFixedT(null, 'settings'), failure)
 }
 
-function pendingEffort(
-  config: readonly ConfigOption[] | undefined,
-  optionId: string,
-  value: string | boolean,
-): boolean {
-  const option = config?.find((o) => o.id === optionId)
-  return (
-    option?.category === 'thought_level' && option.value !== value && isConfigValue(option, value)
-  )
-}
-
 /** Opens or reuses the prepared session; with `replace`, a new one in place of the one held. */
 export async function prepare(t: PrepareTarget, replace = false): Promise<void> {
   const key = keyOf(t)
@@ -440,7 +429,10 @@ async function openPrepared(
       if (isDraftOnlyPick(t.hostId, t.agentId, optionId, value)) continue
       markTouchedOption(t.hostId, t.agentId, optionId)
       // Let flushPicks retry a supported effort the agent did not apply during prepare.
-      if (pendingEffort(summary.prepared.config, optionId, value)) continue
+      const option = summary.prepared.config.find((o) => o.id === optionId)
+      if (option?.category === 'thought_level' && option.value !== value) {
+        if (isConfigValue(option, value)) continue
+      }
       settlePick(t.hostId, t.agentId, optionId, value)
     }
     // Picks made while it opened go to it now, serialized in dependency order.
@@ -573,13 +565,6 @@ export function receivePrepared(summary: SessionSummary, hostId: string | null):
   // 若预热会话的最新配置已不再包含先前被拒绝的选项（如切换至不支持思考等级的模型），清理残留拒绝记录。
   const liveConfig = summary.prepared?.config
   if (liveConfig) {
-    for (const option of liveConfig) {
-      if (option.category !== 'thought_level') continue
-      const key = setKey(hostId, summary.agentId, option.id)
-      if (!queuedValues.has(key) && !draftOnlyOptions.has(key)) {
-        settlePick(hostId, summary.agentId, option.id, option.value)
-      }
-    }
     const prefix = `${agentKey(hostId, summary.agentId)}\0`
     const liveIds = new Set(liveConfig.map((o) => o.id))
     for (const key of refused.keys()) {
@@ -590,6 +575,21 @@ export function receivePrepared(summary: SessionSummary, hostId: string | null):
   if (!held && current.error !== null) {
     flushPicks(hostId, summary.agentId, summary.prepared?.config)
   }
+  if (!liveConfig || summary.provider) return
+  const model = liveConfig.find((o) => o.category === 'model')
+  const efforts = liveConfig.filter((o) => o.category === 'thought_level')
+  for (const option of [model, ...efforts]) {
+    if (!option) continue
+    const key = setKey(hostId, summary.agentId, option.id)
+    const queued = queuedValues.get(key)
+    if (draftOnlyOptions.has(key)) continue
+    if (queued?.sessionId === summary.id && queued.gen === preparedGen) continue
+    const picks = picksOf(useAgentOptionsStore.getState(), hostId, summary.agentId)
+    if (option !== model && model && picks?.[model.id] !== undefined) continue
+    settlePick(hostId, summary.agentId, option.id, option.value)
+  }
+  // A replaced session's queued writes and confirmation timers no longer own the draft.
+  if (held && held.id !== summary.id) flushPicks(hostId, summary.agentId, liveConfig)
 }
 
 /** A prepared session the window did not discard went, as with its agent's exit. */
@@ -674,6 +674,19 @@ export function dropEffortPicks(
   }
 }
 
+function activeModel(hostId: string | null, agentId: AgentId) {
+  const state = useAgentOptionsStore.getState()
+  const entry = optionsOn(state, hostId)[agentId]
+  const live = preparedFor(state, hostId, agentId)?.summary
+  const model = (live?.prepared?.config ?? entry?.config)?.find((o) => o.category === 'model')
+  if (!model) return
+  const pick = picksOf(state, hostId, agentId)?.[model.id]
+  if (pick !== undefined) return pick
+  if (live) return live.provider ? undefined : model.value
+  const saved = entry?.remembered[model.id]
+  return saved !== undefined && isConfigValue(model, saved) ? saved : model.value
+}
+
 /**
  * Drops stale effort picks on provider/model selection:
  * - Switching to another custom provider model always clears prior effort picks.
@@ -686,6 +699,7 @@ export function dropEffortPicksForSelection(params: {
   agentId: AgentId
   selectingProvider: boolean
   sameProviderModel: boolean
+  modelId?: string
   keepIds?: ReadonlySet<string>
 }): void {
   const { hostId, agentId, selectingProvider, sameProviderModel, keepIds } = params
@@ -696,6 +710,7 @@ export function dropEffortPicksForSelection(params: {
   }
   const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[agentId]
   if (entry?.rememberedEfforts === undefined) return
+  if (params.modelId && params.modelId === activeModel(hostId, agentId)) return
   dropEffortPicks(hostId, agentId, keepIds)
 }
 
@@ -726,19 +741,18 @@ export function setOption(
   const state = useAgentOptionsStore.getState()
   const before = picksOf(state, hostId, agentId) ?? {}
   const entry = optionsOn(state, hostId)[agentId]
-  const preparedLiveConfig = preparedFor(state, hostId, agentId)?.summary?.prepared?.config
-  const config = preparedLiveConfig ?? entry?.config
-  const model = config?.find((o) => o.id === optionId && o.category === 'model')
+  const config = preparedFor(state, hostId, agentId)?.summary?.prepared?.config ?? entry?.config
+  const isModel = config?.some((o) => o.id === optionId && o.category === 'model')
+  if (isModel && activeModel(hostId, agentId) === value) {
+    if (!preparedFor(state, hostId, agentId)?.summary) pickOption(hostId, agentId, optionId, value)
+    return
+  }
   pickOption(hostId, agentId, optionId, value)
   sendOption(hostId, agentId, optionId, value, options?.remember)
-  if (!config || !model || typeof value !== 'string') return
-  const activeModel =
-    before[optionId] ??
-    (preparedLiveConfig ? model.value : (entry?.remembered[optionId] ?? model.value))
+  if (!config || !isModel || typeof value !== 'string') return
   const effortAdjusted =
     entry?.rememberedEfforts !== undefined
       ? (() => {
-          if (activeModel === value) return before
           const thoughtIds = new Set(
             [...config, ...Object.values(entry.levels ?? {})]
               .filter((o) => o.category === 'thought_level')
@@ -846,16 +860,30 @@ function sendOption(
     sets.delete(setting)
     if (optionQueues.get(sessionId) === setting) optionQueues.delete(sessionId)
     if (queuedValues.get(key)?.seq === seq) queuedValues.delete(key)
-    const current = useAgentOptionsStore.getState().prepared?.summary
-    if (
-      gen === preparedGen &&
-      latestSet.get(key) === seq &&
-      current?.id === sessionId &&
-      // The RPC can finish before the summary arrives. Keep a manual effort for create meanwhile.
-      (remember === false || !pendingEffort(current.prepared?.config, optionId, value))
-    ) {
-      settlePick(hostId, agentId, optionId, value)
+    const settle = (): void => {
+      if (
+        gen === preparedGen &&
+        latestSet.get(key) === seq &&
+        useAgentOptionsStore.getState().prepared?.summary?.id === sessionId
+      ) {
+        settlePick(hostId, agentId, optionId, value)
+      }
     }
+    // The RPC returns void. Bound the wait for a summary if the agent silently clamps a pick.
+    const state = useAgentOptionsStore.getState()
+    const config = state.prepared?.summary?.prepared?.config
+    const model = config?.find((o) => o.category === 'model')
+    const live = config?.find((o) => o.id === optionId)
+    const target = model && picksOf(state, hostId, agentId)?.[model.id]
+    const entry = optionsOn(state, hostId)[agentId]
+    const level = typeof target === 'string' ? entry?.levels[target] : undefined
+    const effort = (live ?? offered)?.category === 'thought_level' || level?.id === optionId
+    if (
+      (live?.category === 'model' && live.value !== value) ||
+      (effort && (target !== undefined || live?.value !== value))
+    ) {
+      setTimeout(settle, 3000)
+    } else settle()
   })
   optionQueues.set(sessionId, setting)
   sets.set(setting, { hostId, agentId, optionId, gen })

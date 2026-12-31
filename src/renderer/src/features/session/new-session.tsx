@@ -2101,6 +2101,7 @@ function DraftComposer({
       agentId: targetAgentId,
       selectingProvider,
       sameProviderModel,
+      modelId: currentProvider ? undefined : selection.modelId,
       keepIds: new Set(Object.keys(pendingOptions)),
     })
     if (selectingProvider) {
