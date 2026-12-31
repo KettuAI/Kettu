@@ -511,6 +511,21 @@ export class SettingsStore {
       }
       loaded.settings.usageLogsVersion = 1
     }
+    // Closing the last tab in the side panel now collapses the panel by default. Off was the old
+    // default, so a file from before turns it on once; the owner may turn it off again in
+    // Settings > Layout.
+    const needsCloseSidePanelWithLastTab = !(
+      read.kind === 'ok' &&
+      isRecord(read.value) &&
+      read.value.closeSidePanelWithLastTabVersion === 1
+    )
+    if (needsCloseSidePanelWithLastTab) {
+      if (!loaded.settings.appearance.closeSidePanelWithLastTab) {
+        loaded.settings.appearance.closeSidePanelWithLastTab = true
+        log.info('Turned closing the side panel with its last tab on, which is now the default')
+      }
+      loaded.settings.closeSidePanelWithLastTabVersion = 1
+    }
     // A file that turns direct connections on by hand gets its port as a change would.
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
@@ -636,6 +651,7 @@ export class SettingsStore {
       needsRegistration ||
       needsDirect ||
       needsUsageLogs ||
+      needsCloseSidePanelWithLastTab ||
       clearedHide ||
       migratedTerminal ||
       needsStartedSessionsMigration ||
