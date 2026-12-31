@@ -4,7 +4,9 @@
 import { useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { InstalledAvatarPack } from '@shared/avatar-packs'
+import type { InstalledBotTemplate } from '@shared/bot-templates'
 import { cardDescription, cardName, type InstalledCard } from '@shared/market-cards'
+import type { InstalledMarketRole } from '@shared/role-templates'
 import { listingIdOf, type CommunityItem } from '@shared/market-community'
 import {
   catalogSkillId,
@@ -26,10 +28,12 @@ import {
 } from '@renderer/stores/avatar-packs'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useCards } from '@renderer/stores/market-cards'
+import { useBotTemplates, useMarketRoles } from '@renderer/stores/market-templates'
 import type { MarketplaceStore } from '@renderer/stores/marketplace'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, type MarketplaceInstalledTab } from '@renderer/stores/view'
-import { listingOf, useKeptServers } from './hooks'
+import { listingOf } from './hooks'
+import { useKeptServers } from './kept-servers-hook'
 import { openCard } from './installed-card-shown'
 import { openPack } from './installed-pack-shown'
 import {
@@ -40,7 +44,7 @@ import {
   serverMaker,
   type Maker,
 } from './makers'
-import { PackTile, SwatchTile } from './market-tiles'
+import { BotTemplateTile, PackTile, SwatchTile } from './market-tiles'
 import { itemKey, keptItemKey, type Listing } from './model'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
@@ -50,6 +54,7 @@ import { useInstalledThemesForHost } from './theme-hooks'
 import {
   cardSubject,
   kettuPluginSubject,
+  roleSubject,
   serverSubject,
   skillSubject,
   workflowSubject,
@@ -84,6 +89,8 @@ export type HereThing = ThingBase &
     | { is: 'theme'; theme: InstalledTheme | null }
     | { is: 'pack'; pack: InstalledAvatarPack }
     | { is: 'card'; card: InstalledCard }
+    | { is: 'botTemplate'; template: InstalledBotTemplate }
+    | { is: 'role'; role: InstalledMarketRole }
   )
 
 /** The filter of Installed each kind stands under. */
@@ -91,9 +98,9 @@ export const KIND_TAB: Record<SortableMarketCategory, MarketplaceInstalledTab> =
   mcp: 'mcp',
   skills: 'skills',
   workflow: 'workflows',
+  templates: 'templates',
   plugins: 'plugins',
   themes: 'themes',
-  cards: 'cards',
 }
 
 type Pages = Pick<MarketplaceStore, 'communityListings' | 'communityPages'>
@@ -226,6 +233,8 @@ export function useHereThings({ builtIn = false }: { builtIn?: boolean } = {}): 
   )
 
   const cards = useCards(hostId)
+  const botTemplates = useBotTemplates(hostId)
+  const marketRoles = useMarketRoles(hostId)
 
   return useMemo(() => {
     const things: HereThing[] = []
@@ -424,7 +433,7 @@ export function useHereThings({ builtIn = false }: { builtIn?: boolean } = {}): 
       things.push({
         is: 'card',
         key: `card:${card.ref}`,
-        kind: 'cards',
+        kind: 'themes',
         name: cardName(card, locale),
         line: cardDescription(card, locale) || null,
         words: [card.name, card.description, card.author],
@@ -435,6 +444,63 @@ export function useHereThings({ builtIn = false }: { builtIn?: boolean } = {}): 
         tile: <ItemTile subject={cardSubject(card.id)} />,
         open: () => openCard(card),
         card,
+      })
+    }
+    for (const template of botTemplates ?? []) {
+      const { source } = template
+      const av = template.manifest.identity?.avatar
+      things.push({
+        is: 'botTemplate',
+        key: `bot-template:${template.id}`,
+        kind: 'templates',
+        name: template.name,
+        line: template.description || null,
+        words: [template.name, template.slug, template.description],
+        maker:
+          source.kind === 'marketplace'
+            ? makers.listed(source.listingId, source.handle)
+            : makers.you,
+        tile: (
+          <BotTemplateTile
+            name={template.name}
+            avatar={av?.mode === 'preset' ? av : null}
+            staticDataUrl={template.staticAvatarDataUrl ?? null}
+          />
+        ),
+        open: () => {
+          if (source.kind === 'marketplace') {
+            openMarketplace({
+              item: itemKey({ kind: 'community', id: source.listingId }),
+              tab: 'installed',
+            })
+          }
+        },
+        template,
+      })
+    }
+    for (const role of marketRoles ?? []) {
+      const { source } = role
+      things.push({
+        is: 'role',
+        key: `role:${role.id}`,
+        kind: 'templates',
+        name: role.title,
+        line: role.description || null,
+        words: [role.title, role.slug, role.description],
+        maker:
+          source.kind === 'marketplace'
+            ? makers.listed(source.listingId, source.handle)
+            : makers.you,
+        tile: <ItemTile subject={roleSubject(role.slug)} />,
+        open: () => {
+          if (source.kind === 'marketplace') {
+            openMarketplace({
+              item: itemKey({ kind: 'community', id: source.listingId }),
+              tab: 'installed',
+            })
+          }
+        },
+        role,
       })
     }
     return things
@@ -449,6 +515,8 @@ export function useHereThings({ builtIn = false }: { builtIn?: boolean } = {}): 
     hostThemes,
     packs,
     cards,
+    botTemplates,
+    marketRoles,
     builtIn,
     hostId,
     locale,

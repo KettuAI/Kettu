@@ -13,18 +13,14 @@
 @import './activity-bar.css';
 @import './sidebar-menu.css';
 @import './session.css';
+@import './block-picture.css';
 @import './control.css';
 @import './composer-tray.css';
 @import './prompt-stash.css';
-@import './git.css';
 @import './providers.css';
 @import './genui.css';
 @import './decision.css';
-@import '../features/inbox/inbox.css';
-@import '../features/overview/overview.css';
 @import './answer-pause.css';
-@import './sync-settings.css';
-@import './session-import.css';
 @import './theme.css';
 @import './registered-properties.css';
 
@@ -2200,112 +2196,6 @@ html[data-window-translucent] .ui-as-side {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-/* An SVG or a diagram, transparent and borderless directly in the prose; bare hover icons sit in
-   a dedicated non-overlapping top strip above the horizontally scrollable diagram stage. Wide
-   diagrams stop shrinking at a readable scale floor and pan/scroll smoothly inside the bounded
-   card. Dark-stroke SVGs opt into a soft paper sheet in dark mode via data-paper. */
-.block-picture {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  border-radius: var(--radius-code);
-  background: transparent;
-  transition: background-color var(--duration-fast);
-}
-.block-picture[data-paper] {
-  background: var(--svg-paper);
-}
-.block-picture-bar {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: flex-end;
-  min-height: 28px;
-  padding: 4px 4px 2px;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.block-picture[data-paper] .block-picture-bar {
-  padding: 6px 8px 2px;
-}
-.block-picture-actions {
-  display: flex;
-  align-items: center;
-  gap: calc(2px * var(--spacing-scale));
-  padding: 0;
-  background: transparent;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--duration-fast);
-}
-.block-picture:hover .block-picture-actions,
-.block-picture:focus-within .block-picture-actions,
-.block-picture-actions[data-has-copied] {
-  opacity: 1;
-  pointer-events: auto;
-}
-.block-picture[data-paper] .block-picture-actions .block-frame-action {
-  color: var(--svg-paper-muted);
-  &:hover {
-    background: var(--svg-paper-hover);
-    color: var(--svg-paper-ink);
-  }
-}
-.block-picture-stage {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  padding: 2px 8px 12px;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: var(--scrollbar-width);
-  &:focus-visible {
-    outline: var(--border-width-focus) solid var(--focus-ring-color);
-    outline-offset: -1.5px;
-    border-radius: var(--radius-code);
-  }
-  &[data-scrollable] {
-    cursor: grab;
-    user-select: none;
-  }
-  &[data-dragging] {
-    cursor: grabbing;
-  }
-  &[data-fade-right] {
-    mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
-  }
-  &[data-fade-left] {
-    mask-image: linear-gradient(to left, black calc(100% - 24px), transparent);
-  }
-  &[data-fade-left][data-fade-right] {
-    mask-image: linear-gradient(
-      to right,
-      transparent,
-      black 24px,
-      black calc(100% - 24px),
-      transparent
-    );
-  }
-  & > img {
-    display: block;
-    flex: 0 0 auto;
-    margin-inline: auto;
-    max-width: 100%;
-    height: auto;
-  }
-  & > img[data-sized] {
-    width: clamp(var(--picture-min-width, 0px), 100%, var(--picture-width, 100%));
-    max-width: none;
-  }
-}
-.block-picture[data-paper] .block-picture-stage {
-  padding: 4px 18px 18px;
 }
 /* Isolate Mermaid's temporary measurement container from the document flow and layout tree, and
    reset inherited host typography to match standalone `<img src="data:image/svg+xml,...">` state. */

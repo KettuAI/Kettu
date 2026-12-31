@@ -362,9 +362,16 @@
       "wide": "宽屏默认打开",
       "last": "记忆上次状态"
     },
+    "questionLayout": {
+      "name": "多个问题的展示方式",
+      "description": "智能体一次问几个问题时，一题一题来，还是全部列在一张卡片里。",
+      "keywords": "问答 卡片 展示方式 一步一步 全部平铺 单题 多题 列表 question layout steps all",
+      "steps": "一步一步",
+      "all": "全部平铺"
+    },
     "guidedQuestions": {
-      "name": "单选自动推进并汇总确认",
-      "description": "单选后自动跳下一题，答完先汇总确认再提交。",
+      "name": "单选后自动到下一题",
+      "description": "选好就跳到下一题，全部答完先看一遍再提交。",
       "keywords": "问答 卡片 单选 自动 下一题 汇总 确认 回顾 ask question auto advance review"
     },
     "autoTranslateThoughts": {
@@ -7117,7 +7124,11 @@
     "keywords": "角色 role roles 身份 提示词 模板 自定义",
     "groups": {
       "custom": "自定义角色",
+      "marketplace": "来自市场的角色",
       "plugins": "来自插件的角色"
+    },
+    "marketplace": {
+      "description": "从 Kettu 市场安装的角色，可随时开关、卸载或复制为自定义角色。"
     },
     "custom": {
       "description": "保存在本机 marketplace/roles/*.md，支持云同步。",
@@ -7133,13 +7144,18 @@
     "needsMcp": "MCP：{{items}}",
     "actions": {
       "openFolder": "打开文件夹",
+      "getFromMarketplace": "从市场获取更多",
       "new": "新建角色",
       "edit": "编辑",
       "copyAsCustom": "复制为自定义",
+      "publishToMarketplace": "发布到市场",
+      "viewInMarketplace": "在市场中查看",
+      "uninstall": "卸载",
       "duplicate": "复制",
       "delete": "删除",
       "moreAria": "{{title}} 的更多操作"
     },
+    "publishWarnings": "发布前请先检查敏感信息提示",
     "editor": {
       "newTitle": "新建角色",
       "editTitle": "编辑角色",
@@ -7194,7 +7210,8 @@
     "toast": {
       "created": "已创建角色",
       "updated": "已保存角色",
-      "deleted": "已删除角色"
+      "deleted": "已删除角色",
+      "uninstalled": "已卸载角色"
     },
     "templates": {
       "reviewer": {

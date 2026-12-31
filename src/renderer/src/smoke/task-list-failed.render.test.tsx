@@ -12,6 +12,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { tasksHostClosed, useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore, type Replica } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
+import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 interface Asked {
@@ -253,5 +254,119 @@ describe('the state of the task lists', () => {
     )
     expect(useTasksStore.getState().remoteErrors).toEqual({})
     expect(useTasksStore.getState().remoteSettled).toEqual({ studio: true })
+  })
+})
+
+describe('TaskDeliveryEntry cancelled deduplication', () => {
+  it('hides cancelled delivery only when the session renders a started workflow card for the same task', () => {
+    const cardId = 'wfs-abcdefghijkl'
+    const makeDelivery = (
+      status: 'done' | 'dropped' | 'cancelled',
+      extra?: { deliverables?: unknown[]; written?: { agentId: string } | null },
+    ) => ({
+      kind: 'task_delivery',
+      id: 'delivery',
+      taskId: 'task-1',
+      title: 'Ship the banner',
+      status,
+      steps: 2,
+      durationMs: 14_000,
+      deliverables: extra?.deliverables ?? [],
+      written: extra?.written ?? null,
+      after: null,
+    })
+    const startTool = {
+      kind: 'tool',
+      id: 'start-card',
+      title: 'suggest_workflow',
+      rawInput: '{}',
+      status: 'completed',
+      permission: null,
+      structured: { suggestion: { id: cardId } },
+      content: [],
+    }
+    const seed = (
+      status: 'done' | 'dropped' | 'cancelled',
+      withStartCard: boolean,
+      extra?: { deliverables?: unknown[]; written?: { agentId: string } | null },
+    ) => {
+      useThreadsStore.setState({
+        replicas: {
+          pinned: {
+            state: {
+              session: {},
+              order: withStartCard ? ['start-card', 'delivery'] : ['delivery'],
+              byId: withStartCard
+                ? { 'start-card': startTool, delivery: makeDelivery(status, extra) }
+                : { delivery: makeDelivery(status, extra) },
+            },
+          } as unknown as Replica,
+        },
+      })
+      useSuggestionsStore.setState({
+        byId: withStartCard
+          ? {
+              [cardId]: {
+                id: cardId,
+                sessionId: 'pinned',
+                answer: { kind: 'started', taskId: 'task-1' },
+              } as never,
+            }
+          : {},
+      })
+    }
+
+    // 1. Cancelled + matching start card in session -> hidden so StartedWorkflowLine is the sole stopped line.
+    seed('cancelled', true)
+    const { container, rerender } = render(
+      <TooltipProvider>
+        <TaskDeliveryEntry sessionId="pinned" entryId="delivery" />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    expect(container.textContent).toBe('')
+
+    // 2. Cancelled WITH start card + deliverables or written workflow -> kept visible.
+    act(() =>
+      seed('cancelled', true, {
+        deliverables: [{ kind: 'file', title: 'Audit report', path: 'audit.md' }],
+      }),
+    )
+    rerender(
+      <TooltipProvider>
+        <TaskDeliveryEntry sessionId="pinned" entryId="delivery" />
+      </TooltipProvider>,
+    )
+    expect(container.textContent).toContain('Workflow stopped')
+    expect(container.textContent).toContain('Audit report')
+
+    act(() => seed('cancelled', true, { written: { agentId: 'claude-code' } }))
+    rerender(
+      <TooltipProvider>
+        <TaskDeliveryEntry sessionId="pinned" entryId="delivery" />
+      </TooltipProvider>,
+    )
+    expect(container.textContent).toContain('Workflow stopped')
+
+    // 3. Cancelled WITHOUT start card -> still shown so the thread is never empty.
+    act(() => seed('cancelled', false))
+    rerender(
+      <TooltipProvider>
+        <TaskDeliveryEntry sessionId="pinned" entryId="delivery" />
+      </TooltipProvider>,
+    )
+    expect(container.textContent).toContain('Workflow stopped')
+
+    // 4. Done / dropped WITH start card -> still shown unchanged.
+    for (const status of ['done', 'dropped'] as const) {
+      act(() => seed(status, true))
+      rerender(
+        <TooltipProvider>
+          <TaskDeliveryEntry sessionId="pinned" entryId="delivery" />
+        </TooltipProvider>,
+      )
+      expect(screen.getByRole('button', { name: 'Open task' })).toBeTruthy()
+    }
+    useSuggestionsStore.setState({ byId: {} })
   })
 })

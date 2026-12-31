@@ -16,8 +16,14 @@ import {
   type Point,
 } from './flow-layout'
 import {
+  resolveDefaultTaskStepId,
+  wasWorkflowStepStarted,
+  type DefaultTaskStepInput,
+} from './task-workbench'
+import {
   DEFAULT_SEND_BACK_LIMIT,
   isBackArrow,
+  normalizeHeldByUser,
   outcomeName,
   stepName,
   WORKFLOW_FORMAT,
@@ -25,13 +31,14 @@ import {
   type TaskEnd,
   type TaskStatus,
   type TaskStepSummary,
-  type TaskSummary,
   type TaskSummaryEdge,
   type TaskView,
   type Workflow,
   type WorkflowOutcome,
   type WorkflowStep,
 } from './workflow'
+
+export { wasWorkflowStepStarted }
 
 export type OverviewFlowMode = 'compact' | 'expanded' | 'vertical'
 
@@ -177,9 +184,18 @@ const VERTICAL_METRICS: FlowMetrics = {
 export function overviewFlowStepState(
   state: StepState,
   taskStatus: TaskStatus,
+  step?: Pick<TaskStepSummary, 'rounds' | 'startedAt' | 'sessionId' | 'heldByUser'>,
 ): OverviewFlowStepState {
   if (taskStatus === 'cancelled') {
     if (state === 'running' || state === 'needs_you' || state === 'waiting') return 'cut'
+    if (state === 'not_reached' && step !== undefined && wasWorkflowStepStarted(step)) return 'cut'
+  }
+  if (
+    taskStatus === 'running' &&
+    step !== undefined &&
+    normalizeHeldByUser(step.heldByUser) !== null
+  ) {
+    return 'cut'
   }
   switch (state) {
     case 'done':
@@ -597,7 +613,7 @@ export function buildOverviewFlow(params: {
   const stepById = new Map<string, { step: TaskStepSummary; index: number }>()
 
   steps.forEach((step, index) => {
-    stateById.set(step.id, overviewFlowStepState(step.state, taskStatus))
+    stateById.set(step.id, overviewFlowStepState(step.state, taskStatus, step))
     labelById.set(step.id, summaryStepLabel(step))
     stepById.set(step.id, { step, index })
   })
@@ -1006,19 +1022,7 @@ export function buildOverviewFlow(params: {
   }
 }
 
-/** Picks the default inspected step for a workflow: waiting/error first, then running, stopped, else last reached. */
-export function defaultOverviewFlowStep(
-  task: Pick<TaskSummary, 'steps' | 'status'>,
-): string | null {
-  if (task.steps.length === 0) return null
-  const states = task.steps.map((step) => ({
-    id: step.id,
-    state: overviewFlowStepState(step.state, task.status),
-  }))
-  for (const target of ['wait', 'error', 'now', 'cut'] as const) {
-    const found = states.find((item) => item.state === target)
-    if (found) return found.id
-  }
-  const lastDone = [...states].reverse().find((item) => item.state === 'done')
-  return lastDone?.id ?? task.steps[0]!.id
+/** Picks the default inspected step for a workflow, sharing the same rule as TaskPage. */
+export function defaultOverviewFlowStep(task: DefaultTaskStepInput): string | null {
+  return resolveDefaultTaskStepId(task)
 }

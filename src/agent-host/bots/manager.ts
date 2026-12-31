@@ -19,10 +19,10 @@ import {
   type AgentId,
 } from '@shared/agents'
 import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
-import {} from '@shared/avatar-packs'
 import type { RoutineWaitReason } from '@shared/routine-wait'
 import { settledWithin } from '../agent-manager/timings'
 import { removeOldAvatar } from './avatar-files'
+import { withBotTemplate } from '@shared/bot-templates'
 import { AvatarPackStore } from './avatar-packs'
 import {
   withLocalAgentChoice,
@@ -4991,6 +4991,7 @@ export class BotManager {
       ...(draft.syncMode === 'replica' ? { syncMode: 'replica' } : {}),
       ...(roleMarkdown ? { roleChangedAt: now } : {}),
       createdBy,
+      ...withBotTemplate(draft.fromTemplate),
       createdAt: now,
       updatedAt: now,
     }
@@ -5506,11 +5507,9 @@ export class BotManager {
         } else {
           delete next.collab
         }
-        if (item.showWorkInProjects === true) {
-          next.showWorkInProjects = true
-        } else {
-          delete next.showWorkInProjects
-        }
+        if (item.showWorkInProjects === true) next.showWorkInProjects = true
+        else delete next.showWorkInProjects
+        Object.assign(next, withBotTemplate(item.fromTemplate))
         syncBotTools(next, item)
         const cached = this.roles.get(latest.id)
         const disk = await this.storage.readRole(latest.id)
@@ -5618,6 +5617,7 @@ export class BotManager {
       paused: false,
       mainSessionId: null,
       chats: [],
+      ...withBotTemplate(item.fromTemplate),
       ...(item.chatLevel && isBotGrantLevel(item.chatLevel) ? { chatLevel: item.chatLevel } : {}),
       ...(notify && Object.values(notify).includes(false) ? { notify } : {}),
       ...(collab && !isDefaultBotCollab(collab) ? { collab } : {}),

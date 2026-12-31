@@ -37,7 +37,7 @@ import {
 import type { CommunityPages, MarketSearchState } from '@renderer/stores/marketplace'
 import { SEARCH_MAX, communityScopeKey } from '@renderer/stores/marketplace'
 import { pluginListingKey, workflowListingKey } from './computer-things'
-import { LISTED_AS } from './market-kinds'
+import { CATEGORY_LISTING_KINDS } from './market-kinds'
 import {
   catalogServers,
   fromCatalog,
@@ -292,8 +292,10 @@ export interface SearchBuckets {
   moreError: string | null
   /** Community search scope backing unified results, or null when catalog is off / query is empty. */
   communityScope: { q: string } | null
-  /** Category-scoped community search scope when searching inside one category. */
+  /** Category-scoped community search scope (primary) when searching inside one category. */
   scopedCommunityScope: { kind: PublishableKind; q: string } | null
+  /** All underlying community search scopes when searching inside a single or aggregated category. */
+  scopedCommunityScopes: { kind: PublishableKind; q: string }[]
   /** True when the active category-scoped community search has further server pages. */
   scopedHasMorePages: boolean
   /** True while loading the next page of category-scoped community search results. */
@@ -399,8 +401,8 @@ function rankServers(entries: DiscoverEntry[], query: string, locale: string): D
   ]
 }
 
-const discoverKindToPublishKind = (kind: DiscoverKind): PublishableKind | null =>
-  kind === 'all' ? null : LISTED_AS[kind]
+const discoverKindToPublishKinds = (kind: DiscoverKind): readonly PublishableKind[] =>
+  kind === 'all' ? [] : CATEGORY_LISTING_KINDS[kind]
 
 /** Everything a search matches, by kind and all together, the most relevant first. */
 export function buildSearchBuckets(
@@ -420,15 +422,21 @@ export function buildSearchBuckets(
     : undefined
   const comm = communityPaginationMeta(allCommunitySearch)
 
-  const scopedPublishKind = discoverKindToPublishKind(scopedKind)
-  const scopedCommunityScope =
-    !src.catalogOff && communityQuery && scopedPublishKind
-      ? { kind: scopedPublishKind, q: communityQuery }
-      : null
-  const scopedCommunitySearch = scopedCommunityScope
-    ? src.communityPages[communityScopeKey(scopedCommunityScope)]
-    : undefined
-  const scopedComm = communityPaginationMeta(scopedCommunitySearch)
+  const scopedPublishKinds = discoverKindToPublishKinds(scopedKind)
+  const scopedCommunityScopes =
+    !src.catalogOff && communityQuery
+      ? scopedPublishKinds.map((kind) => ({ kind, q: communityQuery }))
+      : []
+  const scopedCommunityScope = scopedCommunityScopes[0] ?? null
+  const scopedCommunityReads = scopedCommunityScopes.map((scope) => {
+    const pages = src.communityPages[communityScopeKey(scope)]
+    return { scope, pages, meta: communityPaginationMeta(pages) }
+  })
+  const anyScopedLoaded = scopedCommunityReads.some((read) => read.pages !== undefined)
+  const scopedHasMorePages = scopedCommunityReads.some((read) => read.meta.hasMorePages)
+  const scopedLoadingMore = scopedCommunityReads.some((read) => read.meta.loadingMore)
+  const scopedMoreError =
+    scopedCommunityReads.find((read) => read.meta.moreError)?.meta.moreError ?? null
 
   const communitySeen = new Set<string>()
   const allCommunityItems: CommunityItem[] = []
@@ -438,8 +446,9 @@ export function buildSearchBuckets(
     allCommunityItems.push(enrich(item))
   }
   if (!src.catalogOff) {
-    if (scopedCommunitySearch) {
-      for (const item of [...scopedCommunitySearch.yours, ...scopedCommunitySearch.items]) {
+    for (const read of scopedCommunityReads) {
+      if (!read.pages) continue
+      for (const item of [...read.pages.yours, ...read.pages.items]) {
         pushCommunity(item)
       }
     }
@@ -447,7 +456,7 @@ export function buildSearchBuckets(
       for (const item of [...allCommunitySearch.yours, ...allCommunitySearch.items]) {
         pushCommunity(item)
       }
-    } else if (!scopedCommunitySearch) {
+    } else if (!anyScopedLoaded) {
       for (const item of src.communityPages[communityScopeKey({})]?.items ?? []) {
         const enriched = enrich(item)
         if (communityMatches(enriched, query, locale)) pushCommunity(enriched)
@@ -541,7 +550,7 @@ export function buildSearchBuckets(
   const seenTheme = new Set<string>()
   const rawThemes: DiscoverEntry[] = []
   for (const item of allCommunityItems) {
-    if (item.kind !== 'theme' && item.kind !== 'avatar-pack') continue
+    if (item.kind !== 'theme' && item.kind !== 'avatar-pack' && item.kind !== 'card') continue
     const entry = communityEntry(item, locale)
     if (!seenTheme.has(entry.key)) {
       seenTheme.add(entry.key)
@@ -549,31 +558,42 @@ export function buildSearchBuckets(
     }
   }
 
-  const rawCards = allCommunityItems
-    .filter((item) => item.kind === 'card')
-    .map((item) => communityEntry(item, locale))
+  const seenTemplate = new Set<string>()
+  const rawTemplates: DiscoverEntry[] = []
+  for (const item of allCommunityItems) {
+    if (item.kind !== 'bot-template' && item.kind !== 'role') continue
+    const entry = communityEntry(item, locale)
+    if (!seenTemplate.has(entry.key)) {
+      seenTemplate.add(entry.key)
+      rawTemplates.push(entry)
+    }
+  }
 
   const plugins = rankEntries(rawPlugins, query, locale).list
   const skills = rankEntries(rawSkills, query, locale).list
   const mcp = rankServers(rawMcp, query, locale)
   const workflow = rankEntries(rawWorkflow, query, locale).list
+  const templates = rankEntries(rawTemplates, query, locale).list
   const themes = rankEntries(rawThemes, query, locale).list
-  const cards = rankEntries(rawCards, query, locale).list
 
   const all = rankEntries(
-    [...mcp, ...plugins, ...skills, ...workflow, ...themes, ...cards],
+    [...mcp, ...plugins, ...skills, ...workflow, ...templates, ...themes],
     query,
     locale,
   ).list
+  const scopedInitialLoading = scopedCommunityReads.some(
+    ({ pages }) => pages?.loading && pages.at === 0,
+  )
+  const scopedAnyMissing = scopedCommunityReads.some(({ pages }) => pages === undefined)
   const pending =
     Boolean(src.search?.query === registry && src.search.loading && all.length === 0) ||
     Boolean(allCommunitySearch?.loading && allCommunitySearch.at === 0 && all.length === 0) ||
-    Boolean(scopedCommunitySearch?.loading && scopedCommunitySearch.at === 0 && all.length === 0)
+    Boolean(scopedInitialLoading && all.length === 0)
 
   const scopedCount =
     scopedKind === 'all'
       ? all.length
-      : { plugins, skills, mcp, workflow, themes, cards }[scopedKind].length
+      : { plugins, skills, mcp, workflow, templates, themes }[scopedKind].length
   const scopedPending =
     scopedKind === 'all'
       ? pending
@@ -583,12 +603,8 @@ export function buildSearchBuckets(
           src.search.loading &&
           scopedCount === 0,
         ) ||
-        Boolean(
-          scopedCommunitySearch?.loading && scopedCommunitySearch.at === 0 && scopedCount === 0,
-        ) ||
-        Boolean(
-          scopedCommunityScope !== null && scopedCommunitySearch === undefined && scopedCount === 0,
-        )
+        Boolean(scopedInitialLoading && scopedCount === 0) ||
+        Boolean(scopedCommunityScopes.length > 0 && scopedAnyMissing && scopedCount === 0)
 
   const registrySearch = src.search?.query === registry ? src.search : null
   const registryState =
@@ -600,10 +616,12 @@ export function buildSearchBuckets(
           ? 'searched'
           : 'pending'
 
+  const scopedError = scopedCommunityReads.find(({ pages }) => pages?.error)?.pages?.error ?? null
+
   return {
     registry: registryState,
-    communityError: scopedCommunitySearch?.error ?? allCommunitySearch?.error ?? null,
-    byKind: { plugins, skills, mcp, workflow, themes, cards },
+    communityError: scopedError ?? allCommunitySearch?.error ?? null,
+    byKind: { plugins, skills, mcp, workflow, templates, themes },
     all,
     authors: allCommunitySearch?.authors ?? [],
     counts: {
@@ -612,8 +630,8 @@ export function buildSearchBuckets(
       skills: skills.length,
       mcp: mcp.length,
       workflow: workflow.length,
+      templates: templates.length,
       themes: themes.length,
-      cards: cards.length,
     },
     pending,
     scopedPending,
@@ -622,9 +640,10 @@ export function buildSearchBuckets(
     moreError: comm.moreError,
     communityScope,
     scopedCommunityScope,
-    scopedHasMorePages: scopedComm.hasMorePages,
-    scopedLoadingMore: scopedComm.loadingMore,
-    scopedMoreError: scopedComm.moreError,
+    scopedCommunityScopes,
+    scopedHasMorePages,
+    scopedLoadingMore,
+    scopedMoreError,
   }
 }
 

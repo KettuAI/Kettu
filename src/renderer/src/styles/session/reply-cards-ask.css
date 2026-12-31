@@ -122,72 +122,6 @@ button.rc-option[role='checkbox'][aria-checked='true'] {
   line-height: calc(18 * var(--rc-px));
 }
 
-/* Questions. */
-.rc-questions {
-  display: flex;
-  flex-direction: column;
-  gap: calc(12 * var(--rc-px));
-  margin-top: calc(-2 * var(--rc-px));
-}
-.rc-questions > fieldset {
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.rc-questions legend {
-  padding: 0;
-  font-weight: var(--weight-medium);
-}
-.rc-questions legend > small {
-  margin-inline-start: calc(7 * var(--rc-px));
-  color: var(--text-tertiary);
-  font-size: calc(12 * var(--rc-px));
-  font-weight: var(--weight-normal);
-}
-.rc-questions p {
-  color: var(--text-secondary);
-  font-size: calc(12.5 * var(--rc-px));
-}
-.rc-questions > fieldset > div:not(.rc-wait-row) {
-  display: flex;
-  flex-wrap: wrap;
-  gap: calc(6 * var(--rc-px));
-  margin-top: calc(5 * var(--rc-px));
-}
-.rc-chip {
-  max-width: 100%;
-  min-height: calc(28 * var(--rc-px));
-  padding: calc(3 * var(--rc-px)) calc(11 * var(--rc-px));
-  border-radius: calc(8 * var(--rc-r));
-  background: transparent;
-  box-shadow: var(--tile-ring);
-  line-height: calc(20 * var(--rc-px));
-  transition: background-color var(--duration-xs) ease;
-}
-button.rc-chip:not(:disabled):hover {
-  background: var(--bg-hover);
-}
-button.rc-chip[aria-checked='true'],
-button.rc-chip[aria-checked='true']:not(:disabled):hover {
-  background: var(--rc-picked);
-  box-shadow: var(--tile-on-ring);
-  color: var(--rc-blue-ink);
-  font-weight: var(--weight-medium);
-}
-.rc-chip[data-other] {
-  color: var(--text-tertiary);
-}
-.rc input.rc-chip {
-  box-sizing: border-box;
-  width: calc(200 * var(--rc-px));
-  height: calc(28 * var(--rc-px));
-  outline: 0;
-}
-.rc input.rc-chip:focus {
-  box-shadow: var(--tile-on-ring);
-}
-
 /* Values, and what comes of them. */
 .rc-form {
   display: grid;
@@ -322,7 +256,7 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
   box-shadow: var(--tile-on-ring);
   outline: 0;
 }
-:is(.rc-input, input.rc-chip)::placeholder {
+.rc-input::placeholder {
   color: var(--text-tertiary);
 }
 .rc-outputs {

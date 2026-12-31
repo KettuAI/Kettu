@@ -235,6 +235,12 @@ export interface Turn {
   portId: string | null
   ended: boolean
   cancelRequested: boolean
+  /** True when the user explicitly stopped this turn (Stop / Esc) rather than an internal cancel. */
+  userCancelled?: boolean
+  /** True when this turn carries an immediate workflow-step stop so trailing queue items stay paused. */
+  stepStopped?: boolean
+  /** Latest own-user message text that started or joined this turn (for workflow stop intent). */
+  lastUserText?: string | null
   /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
   promptDispatched?: boolean
   /** Queued item ids that asked to steer before `promptDispatched` became true. */
@@ -878,6 +884,8 @@ export interface Live {
   sendNext: boolean
   /** Urgent inter-session `send_message(..., now: true)` stopped the turn and goes first next. */
   sendNextInterSession: boolean
+  /** Queued item id currently preempting a running workflow step to stop it immediately. */
+  stepStopItemId?: string | null
   /** True while `endTurn` is handing off a `sendNext` cancel directly into the queued follow-up turn. */
   handoffSendNext?: boolean
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */

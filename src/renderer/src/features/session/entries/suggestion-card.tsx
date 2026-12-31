@@ -149,6 +149,7 @@ import {
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { useSessionView } from '../use-thread'
 import { revealWaiting } from './helpers'
+import { StartedWorkflowLine } from './started-workflow-line'
 import { canEditSuggestion, cardIdOf, suggestionFallbackName } from './workflow-tools'
 
 /**
@@ -258,7 +259,7 @@ function Card({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
 
   switch (answer.kind) {
     case 'started':
-      return <StartedLine card={card} taskId={answer.taskId} agent={agent} />
+      return <StartedWorkflowLine card={card} taskId={answer.taskId} agent={agent} />
     case 'declined':
       return <DeclinedLine card={card} />
     case 'superseded':
@@ -2027,47 +2028,6 @@ function AnsweredLine({
           {action.label}
         </button>
       )}
-    </div>
-  )
-}
-
-/** The card once its task started: folded into one row that opens the task. */
-function StartedLine({
-  card,
-  taskId,
-  agent,
-}: {
-  card: WorkflowSuggestion
-  taskId: string
-  agent: string
-}) {
-  const { hostId } = useHostScope()
-  const { t, i18n } = useTranslation('session')
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <span className="px-0.5 text-hint text-(--thread-faint)">
-        {t('workflow.card.label', { agent })}
-      </span>
-      <div className="flex min-w-0 items-center gap-2 rounded-xl border border-(--thread-line) px-3 py-2 text-small">
-        <Glyph icon={CheckmarkCircle02Icon} size={15} className="shrink-0 text-success" />
-        <span className="min-w-0 flex-1 truncate">
-          <span className="font-medium text-(--thread-ink)">{t('workflow.card.title')}</span>
-          <span className="text-(--thread-muted)">
-            {' · '}
-            {card.source.kind === 'draft'
-              ? t('workflow.card.startedWritten', { agent })
-              : t('workflow.card.startedAs', { workflow: nameOf(card.workflow, i18n.language) })}
-          </span>
-        </span>
-        <button
-          type="button"
-          onClick={() => openTaskOn(taskId, hostId)}
-          className="inline-flex shrink-0 items-center gap-0.5 text-link hover:underline"
-        >
-          {t('workflow.delivery.openTask')}
-          <Glyph icon={ArrowRight01Icon} size={13} />
-        </button>
-      </div>
     </div>
   )
 }

@@ -209,6 +209,15 @@ export type AutoExpandTools = (typeof AUTO_EXPAND_TOOLS)[number]
 export const AUTO_EXPAND_DEPTHS = ['groups', 'details', 'full'] as const
 export type AutoExpandDepth = (typeof AUTO_EXPAND_DEPTHS)[number]
 
+/** How a round of several questions is shown: one at a time or all at once. */
+export const QUESTION_LAYOUTS = ['steps', 'all'] as const
+export type QuestionLayout = (typeof QUESTION_LAYOUTS)[number]
+
+/** Returns a valid question layout, falling back to the default for missing or unknown values. */
+export function questionLayoutOf(value: unknown): QuestionLayout {
+  return value === 'all' ? 'all' : 'steps'
+}
+
 /** Whether thinking blocks in a thread start collapsed or expanded. */
 export const THOUGHT_EXPAND_MODES = ['collapsed', 'expanded'] as const
 export type ThoughtExpandMode = (typeof THOUGHT_EXPAND_MODES)[number]
@@ -392,6 +401,7 @@ export interface SettingsFile {
     outlineSummaries: boolean // a small model titles the outline's messages
     promptCacheExpiryNotice: boolean // warn above the composer when starting a message on an expired prompt cache
     promptCacheDropNotice: boolean // warn after a turn when measured prompt cache hits drop sharply
+    questionLayout: QuestionLayout // show several questions one at a time or all at once
     guidedQuestions: boolean // single-select advances questions and multi-question cards open a review step
     autoHideFloatingBoard: boolean // temporarily collapse the floating board rail while the right side panel is open
     restorePromptOnCancel: boolean // restore the last sent prompt into the composer when stopping a turn
@@ -1490,6 +1500,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     outlineSummaries: true,
     promptCacheExpiryNotice: true,
     promptCacheDropNotice: false,
+    questionLayout: 'steps',
     guidedQuestions: false,
     autoHideFloatingBoard: true,
     restorePromptOnCancel: false,

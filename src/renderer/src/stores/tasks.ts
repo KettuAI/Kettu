@@ -5,6 +5,7 @@ import { create } from 'zustand'
 import type { HostParams, Project, SessionSummary } from '@shared/agent-host'
 import { normalizeProjectPathKey, pathBelongsToProject } from '@shared/project-ownership'
 import { isGloballyPinned } from '@shared/session-pin'
+import { isStoppedWorkflowStepsExpanded } from '@shared/sidebar-collapsed'
 import {
   appendTaskNeedDraftAttachments,
   appendTaskStepDraftAttachments,
@@ -34,7 +35,7 @@ import {
   type TaskStepDraftMap,
   type TaskStepDraftVersionMap,
 } from '@shared/task-workbench'
-import type { TaskSummary, TaskView } from '@shared/workflow'
+import type { TaskStatus, TaskSummary, TaskView } from '@shared/workflow'
 import type { StepAttachmentDraft as SharedStepAttachmentDraft } from '@shared/workflow-step-attachments'
 import { buildWorkflowStepRows, type WorkflowStepRow } from '@shared/workflow-step-rows'
 import { errorCode, errorMessage, hostAt, learnTaskHost, taskHost } from '@renderer/lib/host'
@@ -166,6 +167,7 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
       s1.id !== s2.id ||
       s1.displayName !== s2.displayName ||
       s1.state !== s2.state ||
+      s1.heldByUser !== s2.heldByUser ||
       s1.rounds !== s2.rounds ||
       s1.agentId !== s2.agentId ||
       s1.sessionId !== s2.sessionId ||
@@ -697,7 +699,7 @@ export function taskShown(
   return main.sessionId === originId || byId[main.sessionId]?.task?.taskId === taskId
 }
 
-/** Whether a task's row shows its steps: as the user left it, else while it is in front. */
+/** Whether a task's row shows its steps: stopped workflows default to folded; others open in front. */
 export function taskExpanded(
   view: {
     main: { kind: string; taskId?: string; sessionId?: string }
@@ -706,7 +708,11 @@ export function taskExpanded(
   taskId: string,
   byId: Record<string, SessionSummary>,
   originId?: string,
+  status?: TaskStatus,
 ): boolean {
+  if (status === 'cancelled') {
+    return isStoppedWorkflowStepsExpanded(view.expandedParents, taskId)
+  }
   return view.expandedParents[taskId] ?? taskShown(view.main, taskId, byId, originId)
 }
 
