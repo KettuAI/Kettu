@@ -2665,7 +2665,7 @@ export class BotManager {
       )
     }
     const bot = this.bots.get(params.botId)
-    if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    if (!bot || bot.relocatedTo) throw notFound(`Bot ${params.botId} not found`)
 
     const files = await this.channelReplies.files.readPaths(
       { sessionId: params.callerSessionId, botId: bot.id, channelKey: params.channelKey },
@@ -3537,10 +3537,10 @@ export class BotManager {
   }
 
   /** Finds a Bot by its unique lowercase handle. */
-  findByHandle(handle: string): Bot | null {
+  findByHandle(handle: string, activeOnly = false): Bot | null {
     const clean = handle.trim().toLowerCase()
     for (const bot of this.bots.values()) {
-      if (bot.handle === clean) return bot
+      if ((!activeOnly || !bot.relocatedTo) && bot.handle === clean) return bot
     }
     return null
   }
@@ -3557,8 +3557,7 @@ export class BotManager {
     const seen = new Set<string>()
     const out: BotMentionTarget[] = []
     for (const handle of handles) {
-      const clean = handle.trim().toLowerCase()
-      const bot = [...this.bots.values()].find((b) => !b.relocatedTo && b.handle === clean)
+      const bot = this.findByHandle(handle, true)
       if (!bot || seen.has(bot.id) || !this.canSeeBot(sessionId, bot.id)) continue
       seen.add(bot.id)
       out.push({

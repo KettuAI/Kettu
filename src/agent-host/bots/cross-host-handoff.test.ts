@@ -28,6 +28,7 @@ import {
   LIST_BOTS,
   SEND_BOT_CHANNEL_MESSAGE,
   UPDATE_BOT,
+  type BotAnswer,
   type BotTargetAccessAnswer,
   type BotTargetAccessAsk,
   type BotToolsDeps,
@@ -216,6 +217,7 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     botIdOfSession?: BotToolsDeps['botIdOfSession']
     listImpl?: BotToolsDeps['list']
     gate?: BotToolsDeps['gate']
+    ask?: BotToolsDeps['ask']
   }) {
     const localBots = options.localBots ?? []
     const remoteHosts = options.remoteHosts ?? []
@@ -278,7 +280,7 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
       botIdOfSession: options.botIdOfSession ?? (() => null),
       sessionAgent: () => null,
       agents: () => [],
-      ask: () => null,
+      ask: options.ask ?? (() => null),
       askTargetAccess: (_sid, ask) => {
         asks.push(ask)
         return {
@@ -553,17 +555,18 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
       collab: { acceptHandoffs: true, private: true, exceptions: [] },
     })
     let currentOwnId = stub.id
+    const ownSendSpy = vi.fn(async () => ({
+      ok: true,
+      messageId: 'msg-1',
+      recordedInChannelChat: false,
+      channelChatSessionId: null,
+    }))
     const ownTurnH = makeToolsHarness({
       localBots: [handleCollisionPrivate, stub, liveLocal],
       botIdOfSession: () => currentOwnId,
       canSeeBot: (_sid, id) => id !== handleCollisionPrivate.id,
       canSendBotChannelMessage: () => true,
-      sendBotChannelMessage: async () => ({
-        ok: true,
-        messageId: 'msg-1',
-        recordedInChannelChat: false,
-        channelChatSessionId: null,
-      }),
+      sendBotChannelMessage: ownSendSpy,
       listBotChannelTargets: async (botId) => [
         {
           botId,
@@ -591,7 +594,7 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
       body: 'Should not send from relocated own turn',
     })
     expect(ownStubSend.isError).toBe(true)
-    expect(sendChannelSpy).not.toHaveBeenCalled()
+    expect(ownSendSpy).not.toHaveBeenCalled()
 
     currentOwnId = liveLocal.id
     const ownLiveTargets = await ownTurnH.tools.call(ownTurnH.caller, LIST_BOT_CHANNEL_TARGETS, {})
@@ -603,20 +606,14 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
       body: 'Exact ID lookup ignores private Bot sharing handle === ownBotId',
     })
     expect(ownLiveSend.isError).toBeUndefined()
+    expect(ownSendSpy).toHaveBeenCalledTimes(1)
 
     // 8. When no local handle matches, handoff_to_bot and get_bot do not depend on deps.list().
     const listBroken = vi.fn(async () => {
       throw new Error('EACCES reading unrelated ROLE.md')
     })
-    const brokenListH = makeToolsHarness({
-      localBots: [liveLocal],
-      remoteHosts: [
-        { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', online: true, bots: [active] },
-      ],
-      listImpl: listBroken,
-    })
     const remoteBot2 = makeBotView({ id: 'bot-remote-only', name: 'Remote', handle: 'remote-only' })
-    const remoteOnlyH = makeToolsHarness({
+    const noListH = makeToolsHarness({
       localBots: [liveLocal],
       remoteHosts: [
         {
@@ -629,17 +626,53 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
       ],
       listImpl: listBroken,
     })
-    const remoteRes = await remoteOnlyH.tools.call(remoteOnlyH.caller, HANDOFF_TO_BOT, {
+    const remoteRes = await noListH.tools.call(noListH.caller, HANDOFF_TO_BOT, {
       bot: '@remote-only',
       text: 'Still succeeds when unrelated local list() fails',
     })
     expect(remoteRes.isError).toBeUndefined()
     expect(listBroken).not.toHaveBeenCalled()
-    const byIdRes = await brokenListH.tools.call(brokenListH.caller, GET_BOT, {
+    const byIdRes = await noListH.tools.call(noListH.caller, GET_BOT, {
       bot: 'bot-live-2',
     })
     expect(byIdRes.isError).toBeUndefined()
     expect(listBroken).not.toHaveBeenCalled()
+
+    // 9. Confirmation-card `apply` callbacks re-check `relocatedTo` before updating or deleting.
+    let cardBot = makeBotView({ id: 'bot-card-1', name: 'Card Bot', handle: 'card-bot' })
+    let resolveBotCard: ((answer: BotAnswer) => void) | null = null
+    const cardBots = [cardBot]
+    const cardH = makeToolsHarness({
+      localBots: cardBots,
+      ask: () => ({
+        entryId: 'bot-card-entry',
+        answer: new Promise((resolve) => {
+          resolveBotCard = resolve
+        }),
+      }),
+    })
+    const pendingUpdate = cardH.tools.call(cardH.caller, UPDATE_BOT, {
+      bot: '@card-bot',
+      description: 'Mutated while relocated',
+    })
+    await vi.waitFor(() => expect(resolveBotCard).not.toBeNull())
+    cardBots[0] = makeBotView({ ...cardBot, paused: true, status: 'paused', relocatedTo })
+    resolveBotCard!({ decision: 'confirm' })
+    const settledUpdate = await pendingUpdate
+    expect(settledUpdate.isError).toBe(true)
+    expect(cardH.updates).toHaveLength(0)
+
+    cardH.tools.turnEnded(cardH.caller.sessionId)
+    cardBot = makeBotView({ id: 'bot-card-1', name: 'Card Bot', handle: 'card-bot' })
+    cardBots[0] = cardBot
+    resolveBotCard = null
+    const pendingDelete = cardH.tools.call(cardH.caller, DELETE_BOT, { bot: '@card-bot' })
+    await vi.waitFor(() => expect(resolveBotCard).not.toBeNull())
+    cardBots[0] = makeBotView({ ...cardBot, paused: true, status: 'paused', relocatedTo })
+    resolveBotCard!({ decision: 'confirm' })
+    const settledDelete = await pendingDelete
+    expect(settledDelete.isError).toBe(true)
+    expect(cardH.deletes).toHaveLength(0)
   })
 
   it('routes unique remote @handle directly, requires host when ambiguous, and disambiguates with host parameter', async () => {
@@ -883,23 +916,27 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
         name: 'Old Local',
         handle: 'local-peer',
         paused: true,
+        createdAt: 1,
         relocatedTo: { hostId: 'host-b', hostName: 'Host B', at: 4 },
       })
       await seedBotJson(tmpA, {
         id: 'bot-000000000002',
         name: 'Live Local',
         handle: 'local-peer',
+        createdAt: 2,
       })
       await seedBotJson(tmpB, {
         id: 'bot-000000000003',
         name: 'Moved To C',
         handle: 'moved-away',
         paused: false,
+        createdAt: 1,
         relocatedTo: { hostId: 'host-c', hostName: 'Host C', at: 6 },
       })
 
       await Promise.all([mgrA.load(), mgrB.load()])
       expect(mgrA.findByHandle('local-peer')?.id).toBe('bot-000000000001')
+      expect(mgrA.findByHandle('local-peer', true)?.id).toBe('bot-000000000002')
       expect((await mgrB.list()).bots.some((b) => b.id === 'bot-000000000003')).toBe(true)
       const remoteHelper = await mgrB.create({
         name: 'Helper Bot',
@@ -944,6 +981,31 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
           fromBotId: null,
         }),
       ).rejects.toThrow('Bot bot-000000000003 not found')
+      await expect(
+        mgrA.remoteHandoffs.startRemoteHandoff({
+          sessionId: 'user-sess-1',
+          target: {
+            hostId: 'host-b',
+            hostName: 'Host B',
+            platform: 'darwin',
+            bot: makeBotView({
+              id: 'bot-000000000003',
+              relocatedTo: { hostId: 'host-c', hostName: 'Host C', at: 6 },
+            }),
+          },
+          text: 'Should fail outbound admission immediately',
+        }),
+      ).rejects.toThrow('Bot bot-000000000003 not found')
+      expect(await mgrA.listPairedChannelTargets(remoteHelper.id)).toEqual([])
+      await expect(
+        mgrA.sendProactiveChannelMessage({
+          callerSessionId: 'user-sess-1',
+          botId: remoteHelper.id,
+          channelKey: 'plugin:tg:main',
+          chatId: 'chat-1',
+          body: 'Should not send from BotManager relocated stub',
+        }),
+      ).rejects.toThrow(`Bot ${remoteHelper.id} not found`)
       expect(sessionsA.createdWork).toHaveLength(0)
       expect(sessionsB.createdWork).toHaveLength(0)
 
@@ -980,7 +1042,7 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
         list: () => mgrA.list(),
         get: (id) => mgrA.get(id),
         findByHandle: async (handle) => {
-          const found = mgrA.findByHandle(handle)
+          const found = mgrA.findByHandle(handle, true)
           return found ? mgrA.get(found.id) : null
         },
         create: (d) => mgrA.create(d),
@@ -1019,12 +1081,15 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
       expect(resultText(listed)).toContain('host=host-b (Host B)')
       expect(resultText(listed)).not.toContain('moved-away')
 
+      const listSpyA = vi.spyOn(mgrA, 'list')
       const handed = await toolsA.call(
         { sessionId: 'user-sess-1', project: '/proj/app' },
         HANDOFF_TO_BOT,
         { bot: '@helper-bot', text: 'Continue fixing PR checks' },
       )
       expect(handed.isError).toBeUndefined()
+      expect(listSpyA).not.toHaveBeenCalled()
+      listSpyA.mockRestore()
       expect(sessionsA.createdWork).toHaveLength(0)
       expect(sessionsA.handoffEntries).toHaveLength(1)
       expect(sessionsB.handoffEntries).toHaveLength(0) // Host B does not write local handoff entries for Host A's session.

@@ -2041,7 +2041,7 @@ export class AgentHost {
       list: () => this.bots.list(),
       get: (botId) => this.bots.get(botId),
       findByHandle: async (handle) => {
-        const found = this.bots.findByHandle(handle)
+        const found = this.bots.findByHandle(handle, true)
         return found ? this.bots.get(found.id) : null
       },
       create: (draft) => this.bots.create(draft),

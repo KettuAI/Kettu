@@ -85,11 +85,7 @@ import {
 import type { BotReplyFile } from '@shared/bot-reply-files'
 import { roleSummary } from '@shared/bot-role-summary'
 import { externalBot, externalBotLine } from './external-listing'
-import {
-  executeHandoffTool,
-  findActiveLocalBot,
-  listBotsAcrossHosts,
-} from './cross-host-handoff-tools'
+import { executeHandoffTool, findLiveBot, listBotsAcrossHosts } from './cross-host-handoff-tools'
 import type { RemoteHostBots } from '@shared/bot-remote-handoff'
 import type { RemoteHandoffCallParams } from './remote-handoffs'
 import { CONTROL_WAIT_MS } from '@shared/control'
@@ -1828,15 +1824,13 @@ export class BotTools {
   private async resolveBot(ref: unknown, caller?: Caller): Promise<BotView> {
     if (typeof ref !== 'string' || !ref.trim()) throw new Refusal('Missing bot id or @handle.')
     const clean = ref.trim().replace(/^@/, '')
-    const found = await findActiveLocalBot(this.deps, clean)
-    // A private Bot reads as missing to everyone it does not let in.
-    if (
-      !found ||
-      (caller && this.deps.canSeeBot && !this.deps.canSeeBot(caller.sessionId, found.id))
-    ) {
-      throw new Refusal(`Bot ${clean} not found`)
-    }
+    const found = await findLiveBot(this.deps, clean, caller?.sessionId)
+    if (!found) throw new Refusal(`Bot ${clean} not found`)
     return found
+  }
+
+  private async assertLiveId(botId: string): Promise<void> {
+    if ((await this.deps.get(botId)).relocatedTo) throw new Refusal(`Bot ${botId} not found`)
   }
 
   private resolveCallerBotId(caller: Caller, explicit: unknown): string {
@@ -3100,11 +3094,9 @@ export class BotTools {
     } else if (o.bot !== undefined) {
       botsToInspect = [await this.resolveBot(o.bot, caller)]
     } else {
-      const all = (await this.deps.list()).bots
+      const all = (await this.deps.list()).bots.filter((b) => !b.relocatedTo)
       const canSee = this.deps.canSeeBot
-      botsToInspect = all.filter(
-        (b) => !b.relocatedTo && (!canSee || canSee(caller.sessionId, b.id)),
-      )
+      botsToInspect = canSee ? all.filter((b) => canSee(caller.sessionId, b.id)) : all
     }
 
     const targets: (ChannelPairedTarget & { botHandle: string; botName: string })[] = []
@@ -3177,9 +3169,7 @@ export class BotTools {
             'unauthorized',
           )
         }
-      } else if ((await this.deps.get(ownBotId)).relocatedTo) {
-        throw new Refusal(`Bot ${ownBotId} not found`)
-      }
+      } else await this.assertLiveId(ownBotId)
       botId = ownBotId
     } else {
       if (o.bot === undefined) {
@@ -3595,6 +3585,7 @@ export class BotTools {
     return this.runCard(caller, `${action}:${existing.id}:${JSON.stringify(nextFields)}`, {
       ask,
       apply: async () => {
+        await this.assertLiveId(existing.id)
         const updated = await this.deps.update(existing.id, changes)
         const resetNote = agentSwitchResetNote(existing, changes, updated)
         return {
@@ -3651,6 +3642,7 @@ export class BotTools {
     return this.runCard(caller, `delete:${existing.id}`, {
       ask,
       apply: async () => {
+        await this.assertLiveId(existing.id)
         await this.deps.delete(existing.id)
         return {
           botId: existing.id,

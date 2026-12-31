@@ -151,23 +151,27 @@ function matchesBotRef(bot: Pick<BotView, 'id' | 'handle'>, clean: string): bool
   return bot.handle.toLowerCase() === clean.toLowerCase() || bot.id === clean
 }
 
-/** Finds an active (non-relocated) local Bot by handle or id without letting stubs shadow live Bots. */
-export async function findActiveLocalBot(
-  deps: Pick<CrossHostBotToolsLookup, 'list'> & {
+/** Finds an active local Bot by handle or id without letting relocated stubs shadow live Bots. */
+export async function findLiveBot(
+  deps: Pick<CrossHostBotToolsLookup, 'list' | 'canSeeBot'> & {
     findByHandle(handle: string): BotView | null | Promise<BotView | null>
     get(botId: string): Promise<BotView>
   },
   clean: string,
+  sessionId?: string,
 ): Promise<BotView | null> {
   const h = await deps.findByHandle(clean)
-  if (h && !h.relocatedTo) return h
-  if (h) {
+  let found: BotView | null = h && !h.relocatedTo ? h : null
+  if (!found && h) {
     const all = await deps.list().catch(() => ({ bots: [] as BotView[] }))
-    const live = all.bots.find((b) => !b.relocatedTo && matchesBotRef(b, clean))
-    if (live) return live
+    found = all.bots.find((b) => !b.relocatedTo && matchesBotRef(b, clean)) ?? null
   }
-  const byId = await deps.get(clean).catch(() => null)
-  return byId && !byId.relocatedTo ? byId : null
+  const candidate = found ?? (await deps.get(clean).catch(() => null))
+  if (!candidate || candidate.relocatedTo) return null
+  if (sessionId !== undefined && deps.canSeeBot && !deps.canSeeBot(sessionId, candidate.id)) {
+    return null
+  }
+  return candidate
 }
 
 /**
@@ -189,12 +193,7 @@ export async function resolveHandoffTarget(
   const hostQuery = parseOptionalHostArg(rawHost)
   const localRef = deps.localHostRef?.()
 
-  const findLocal = async (): Promise<BotView | null> => {
-    const found = await findActiveLocalBot(deps, clean)
-    if (!found) return null
-    if (deps.canSeeBot && !deps.canSeeBot(sessionId, found.id)) return null
-    return found
-  }
+  const findLocal = (): Promise<BotView | null> => findLiveBot(deps, clean, sessionId)
 
   const allowRemote = (b: BotView): boolean =>
     !b.relocatedTo &&
