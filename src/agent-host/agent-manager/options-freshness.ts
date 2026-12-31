@@ -9,6 +9,7 @@ import { hasModelOption } from '../agent-options'
 import type { AgentDefinition } from '../catalog'
 import { antigravityLimitsExpectMultipleModels } from '../vendor-usage/antigravity'
 import { fingerprintZCodeProviderConfig } from '../zcode/credentials'
+import { withOperationTimeout } from './auth-refresh'
 import type { ConfigWatch, ConfigWatchHost } from './config-watch'
 import { agentError } from './errors'
 import { activeSessionCount, busySessionCount, liveSessionCount } from './hidden-activity'
@@ -479,42 +480,35 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     }
     if (!force && slot.signIn === 'required') return
     if (!force && known() && !check.stale) return
-    const prevNoPlanConfirmed = slot.droidNoPlanConfirmed
-    const prevConfirmedKey = slot.droidConfirmedNoPlanKey
-    const temporarilyClearedNoPlan = force && prevNoPlanConfirmed && prevConfirmedKey === ''
-    const restoreNoPlanIfNeeded = (): void => {
-      if (!temporarilyClearedNoPlan || host.usageLimits.hasDroidPlan(slot)) return
-      slot.droidNoPlanConfirmed = prevNoPlanConfirmed
-      slot.droidConfirmedNoPlanKey = prevConfirmedKey
-    }
-    if (temporarilyClearedNoPlan) {
-      slot.droidNoPlanConfirmed = false
-      slot.droidConfirmedNoPlanKey = null
-    }
     const wasRunning = slot.runtime !== null
     const putBack = watch.beforeOptionsStart(slot)
     const runtime =
       slot.runtime ??
       (await host.ensureReady(slot.id).catch((error: unknown) => {
-        restoreNoPlanIfNeeded()
         if (known()) {
           putBack()
           watch.genericOptionsUnread(slot, check.fingerprint)
         }
         throw error
       }))
+    const staleRuntimeKey = wasRunning && host.usageLimits.isDroidRuntimeKeyStale(slot)
     if (
       wasRunning &&
       force &&
+      !staleRuntimeKey &&
       runtime.init.capabilities.authStatus &&
       runtime.connection.readAuthStatus
     ) {
-      await runtime.connection.readAuthStatus({ force: true }).catch(() => {})
+      await withOperationTimeout(
+        runtime.connection.readAuthStatus({ force: true }),
+        host.timings.accountReadMs,
+        `auth/status timed out after ${host.timings.accountReadMs}ms`,
+      ).catch(() => {})
     }
     const afterStart = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
     const keylessRequired = (slot.signIn as string) === 'required' && !hasFactoryKey
     if (
-      (slot.droidNoPlanConfirmed || keylessRequired) &&
+      (slot.droidNoPlanConfirmed || keylessRequired || (staleRuntimeKey && !hasFactoryKey)) &&
       afterStart.planState === 'no-plan' &&
       afterStart.hasCustomModels
     ) {
@@ -528,12 +522,8 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
       watch.forgetOptionsFailures(slot)
       return
     }
-    if ((slot.signIn as string) === 'required') {
-      restoreNoPlanIfNeeded()
-      return
-    }
+    if ((slot.signIn as string) === 'required' || staleRuntimeKey) return
     if (!runtime.connection.unpromptedSessions) {
-      restoreNoPlanIfNeeded()
       slot.genericOptionsUnsupportedFingerprint = afterStart.fingerprint
       await watch.readInitOrMarkUnread(slot, runtime, undefined, null, 'first')
       return
@@ -549,17 +539,12 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
         { strict: true },
       )
     } catch (error) {
-      restoreNoPlanIfNeeded()
       watch.genericOptionsUnread(slot, afterStart.fingerprint)
       throw agentError(error)
     }
     if (read && read.length > 0 && hasModelOption(read)) {
-      if (temporarilyClearedNoPlan && !host.usageLimits.hasCachedOfficialDroidModels(slot)) {
-        restoreNoPlanIfNeeded()
-      }
       watch.forgetOptionsFailures(slot)
     } else {
-      restoreNoPlanIfNeeded()
       watch.genericOptionsUnread(slot, afterStart.fingerprint)
     }
   },

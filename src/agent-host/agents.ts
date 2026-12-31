@@ -1444,6 +1444,7 @@ export class AgentManager {
       .then(() => {
         if (slot.runtime?.connection.isClosed) {
           slot.runtime = null
+          slot.droidRuntimeKeyToken = null
           slot.startedAt = 0
         }
       })
@@ -1924,6 +1925,7 @@ export class AgentManager {
             ? { version: rememberedVersion, capabilities: remembered }
             : null
           slot.runtime = runtime
+          this.usageLimits.noteDroidRuntimeStarted(slot, mergedStartEnv)
           slot.startedAt = Date.now()
           slot.runtimeProgram = program
           slot.proxyRestartPending = false
@@ -2004,6 +2006,7 @@ export class AgentManager {
           if (started) {
             if (slot.runtime === started) {
               slot.runtime = null
+              slot.droidRuntimeKeyToken = null
               slot.startedAt = 0
             }
             this.configWatch.clearOpenCodeRuntimeState(slot)
@@ -5253,6 +5256,7 @@ export class AgentManager {
   private clearReleasedRuntime(slot: Slot): string | null {
     slot.launched = null
     slot.runtime = null
+    slot.droidRuntimeKeyToken = null
     this.deps.diagnostics.releaseAgent(slot.id)
     slot.startedAt = 0
     slot.terminatingLaunched = null
@@ -5485,8 +5489,8 @@ export class AgentManager {
       authState: (state) => {
         if (state === 'authenticated' || state === 'not_required') {
           const before = accountSnapshot(slot)
-          const clearedCustomCatalog =
-            slot.def.id === 'droid' ? this.usageLimits.noteDroidAuthState(slot, state) : false
+          const droidAuth = this.usageLimits.noteDroidAuthState(slot, state)
+          if (droidAuth === 'stale') return
           slot.proxyAuthGuardSeq++
           slot.proxySuppressedAuth = false
           slot.signIn = 'signed-in'
@@ -5496,13 +5500,13 @@ export class AgentManager {
             this.usageLimits.resetLimitsBackoff(slot)
             void this.hooks.accountChanged(slot.id)
           }
-          if (clearedCustomCatalog) this.scheduleOptionsRefresh(slot)
+          if (droidAuth === true) this.scheduleOptionsRefresh(slot)
           return
         }
         if (state === 'unauthenticated') {
           this.guardAuthFlip(slot, () => {
             const before = accountSnapshot(slot)
-            if (slot.def.id !== 'droid' || !this.usageLimits.noteDroidAuthState(slot, state)) {
+            if (this.usageLimits.noteDroidAuthState(slot, state) !== true) {
               slot.signIn = 'required'
               slot.account = null
               this.emit(slot)

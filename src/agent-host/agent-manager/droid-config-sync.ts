@@ -150,6 +150,32 @@ function syncDroidFactoryKeyState(
   return token !== ''
 }
 
+export function noteDroidRuntimeStarted(
+  host: Pick<DroidConfigSyncHost, 'deps'>,
+  slot: Slot,
+  env: Env,
+): void {
+  if (slot.def.id !== 'droid') return
+  const raw = getEnv(env, 'FACTORY_API_KEY', host.deps.platform)?.trim() ?? ''
+  const token =
+    raw !== ''
+      ? createHash('sha256').update(raw).digest('hex')
+      : host.deps.envKeyIsSet?.(slot.id, 'FACTORY_API_KEY') === true
+        ? '__stored__'
+        : ''
+  slot.droidRuntimeKeyToken = token
+  if (token !== '') slot.droidLastFactoryKeyToken = token
+}
+
+export function isDroidRuntimeKeyStale(
+  host: Pick<DroidConfigSyncHost, 'deps' | 'openCodeEnv'>,
+  slot: Slot,
+): boolean {
+  if (slot.def.id !== 'droid' || slot.droidRuntimeKeyToken === null) return false
+  const current = currentDroidFactoryKeyToken(host, slot)
+  return slot.droidRuntimeKeyToken !== '' && slot.droidRuntimeKeyToken !== current
+}
+
 export function resetDroidConfigDir(slot: Slot): void {
   slot.droidConfigFingerprint = null
   slot.droidObservedSettingsFp = null
@@ -260,8 +286,8 @@ export function droidPlanState(
   host: Pick<DroidConfigSyncHost, 'deps' | 'openCodeEnv' | 'hooks'>,
   slot: Slot,
 ): DroidPlanState {
-  if (hasDroidPlan(slot)) return 'has-plan'
   const hasFactoryKey = syncDroidFactoryKeyState(host, slot)
+  if (hasDroidPlan(slot)) return 'has-plan'
   if (hasFactoryKey && !slot.droidNoPlanConfirmed) {
     if (slot.limitsReadAt === 0) return 'unknown'
     const token = currentDroidFactoryKeyToken(host, slot)
@@ -286,8 +312,8 @@ export function droidPlanFlag(
   host: Pick<DroidConfigSyncHost, 'deps' | 'openCodeEnv'>,
   slot: Slot,
 ): boolean | null {
-  if (hasDroidPlan(slot)) return true
   const hasFactoryKey = syncDroidFactoryKeyState(host, slot)
+  if (hasDroidPlan(slot)) return true
   if (slot.droidNoPlanConfirmed || (slot.signIn === 'required' && !hasFactoryKey)) {
     return false
   }
@@ -508,6 +534,18 @@ export async function inspectDroidConfig(
       mtimeMs: state.mtimeMs,
       exists: state.exists,
       available: false,
+      hasCustomModels: false,
+      planState,
+      stale: false,
+    }
+  }
+
+  if (slot.signIn === 'required' && !hasCustomModels) {
+    return {
+      fingerprint: state.fingerprint,
+      mtimeMs: state.mtimeMs,
+      exists: state.exists,
+      available: true,
       hasCustomModels: false,
       planState,
       stale: false,
@@ -850,6 +888,7 @@ async function runSyncDroidLocalConfigSerial(
           .optionsSeen(slot.id, merged, host.deps.reportsDir, built?.modelLevels, undefined, {
             keepChoices: true,
           })
+        slot.droidCatalogSeq++
         const nextCustomIds = new Set(read.settings.customModels.map((m) => m.id))
         slot.droidAppliedCustomIds = nextCustomIds
         if (knownPriorCustomIds !== null) {
@@ -894,6 +933,7 @@ async function runSyncDroidLocalConfigSerial(
           .optionsSeen(slot.id, merged, host.deps.reportsDir, built?.modelLevels, undefined, {
             keepChoices: true,
           })
+        slot.droidCatalogSeq++
         const nextCustomIds = new Set(read.settings.customModels.map((m) => m.id))
         slot.droidAppliedCustomIds = nextCustomIds
         if (knownPriorCustomIds !== null) {
@@ -933,6 +973,7 @@ async function runSyncDroidLocalConfigSerial(
           .optionsSeen(slot.id, built.config, host.deps.reportsDir, built.modelLevels, undefined, {
             ...(fpChanged ? { externalConfigChanged: true } : {}),
           })
+        slot.droidCatalogSeq++
         if (built.favoriteModels.length > 0) {
           host.hooks().seedPinnedModels?.(slot.id, built.favoriteModels)
         }
@@ -974,11 +1015,17 @@ export function noteDroidRuntimeAuthState(
   host: DroidConfigSyncHost,
   slot: Slot,
   state: 'authenticated' | 'unauthenticated' | 'not_required' | 'unknown',
-): boolean {
+): boolean | 'stale' {
+  if (slot.def.id !== 'droid') return false
   if (state === 'authenticated') {
+    const currentToken = currentDroidFactoryKeyToken(host, slot)
+    const launchToken = slot.droidRuntimeKeyToken ?? currentToken
+    if (launchToken !== '' && launchToken !== currentToken) {
+      return 'stale'
+    }
     slot.droidAuthEpoch++
     slot.authenticatedRun = slot.launched
-    slot.droidAuthenticatedKeyToken = currentDroidFactoryKeyToken(host, slot)
+    slot.droidAuthenticatedKeyToken = launchToken
     slot.droidNoPlanConfirmed = false
     slot.droidConfirmedNoPlanKey = null
     if (isCustomModelsAccount(slot.account)) {
@@ -1083,7 +1130,15 @@ export async function probeDroidRuntimeOptions(
   if (config.length > 0) {
     const observedFp = slot.droidObservedSettingsFp
     const observedSettings = slot.droidParsedSettings
-    await applyObservedDroidOptionsSerial(host, slot, config, observedFp, observedSettings)
+    const capturedSeq = slot.droidCatalogSeq
+    await applyObservedDroidOptionsSerial(
+      host,
+      slot,
+      config,
+      observedFp,
+      observedSettings,
+      capturedSeq,
+    )
   }
   return config
 }
@@ -1094,8 +1149,14 @@ async function applyObservedDroidOptionsSerial(
   config: readonly ConfigOption[] | undefined,
   observedFp: string | null,
   observedSettings: ParsedDroidSettings | null,
+  capturedSeq: number,
 ): Promise<void> {
   await enqueueDroidSlotOp(slot, async () => {
+    // Discard stale queued observations when a queued settings sync already installed a newer
+    // catalog, keeping applied IDs and fingerprint tied to that catalog.
+    if (slot.droidCatalogSeq !== capturedSeq) {
+      return
+    }
     slot.droidOptionsReadAt = Date.now()
     const effectiveConfig = config ?? host.hooks().optionsMeta?.(slot.id)?.config
     if (
@@ -1136,7 +1197,15 @@ async function applyObservedDroidOptionsSerial(
 export function recordObservedDroidOptions(host: DroidConfigSyncHost, slot: Slot): Promise<void> {
   const observedFp = slot.droidObservedSettingsFp
   const observedSettings = slot.droidParsedSettings
-  return applyObservedDroidOptionsSerial(host, slot, undefined, observedFp, observedSettings)
+  const capturedSeq = slot.droidCatalogSeq
+  return applyObservedDroidOptionsSerial(
+    host,
+    slot,
+    undefined,
+    observedFp,
+    observedSettings,
+    capturedSeq,
+  )
 }
 
 export function createDroidSyncHost<

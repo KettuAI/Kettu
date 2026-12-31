@@ -26,7 +26,14 @@ export function sanitizeImportedModelName(raw: string | undefined, fallbackId: s
     .replace(MODEL_NAME_LONE_SURROGATE_RE, '')
     .trim()
   const chosen = cleaned || fallbackId.trim()
-  return chosen.slice(0, PROVIDER_MAX_NAME_CHARS)
+  let sliced = chosen.slice(0, PROVIDER_MAX_NAME_CHARS)
+  if (sliced.length > 0) {
+    const lastCode = sliced.charCodeAt(sliced.length - 1)
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      sliced = sliced.slice(0, -1)
+    }
+  }
+  return sliced
 }
 
 /** `patch` against the models as they are now, since the client's list may be an older one. */
@@ -54,17 +61,16 @@ export function refuseTakenModelIds(
 
 /**
  * Appends sanitized, validated incoming models not yet present on `current` while enforcing
- * `PROVIDER_MAX_MODELS`, or returns `null` when nothing new fits.
+ * `PROVIDER_MAX_MODELS`. Returns `null` when all requested models already exist, and throws
+ * `HostError('invalid_params')` if adding the missing models would exceed `PROVIDER_MAX_MODELS`.
  */
 export function appendMissingModels(
   current: readonly ProviderModel[],
   incoming: readonly ProviderModel[],
 ): ProviderModel[] | null {
-  if (current.length >= PROVIDER_MAX_MODELS) return null
   const seen = new Set(current.map((model) => model.id))
   const added: ProviderModel[] = []
   for (const item of incoming) {
-    if (current.length + added.length >= PROVIDER_MAX_MODELS) break
     const trimmedId = typeof item.id === 'string' ? item.id.trim() : ''
     if (!trimmedId || seen.has(trimmedId)) continue
     const sanitizedName =
@@ -77,5 +83,12 @@ export function appendMissingModels(
     seen.add(validated.id)
     added.push(validated)
   }
-  return added.length > 0 ? [...current, ...added] : null
+  if (added.length === 0) return null
+  if (current.length + added.length > PROVIDER_MAX_MODELS) {
+    throw new HostError(
+      'invalid_params',
+      `Provider cannot exceed ${PROVIDER_MAX_MODELS} models (currently has ${current.length}, adding ${added.length}).`,
+    )
+  }
+  return [...current, ...added]
 }

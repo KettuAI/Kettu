@@ -3215,6 +3215,12 @@ describe('Factory Droid customModels discovery', () => {
             apiKey: 'sk-valid-key-8888',
             provider: 'generic-chat-completion-api',
           },
+          {
+            model: 'bare-auth-env',
+            baseUrl: 'https://ep-bare-auth.example.com/v1',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { Authorization: '${UNSET_BARE_AUTH_ENV}' },
+          },
         ],
       }),
       'utf8',

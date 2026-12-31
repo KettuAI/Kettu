@@ -2578,15 +2578,21 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     expect(importedXapi.provider.id).not.toBe(base.id)
     expect(importedXapi.provider.authKind).toBe('x-api-key')
 
-    // 3. `mergeModels` sanitizes control characters / overlong display names (`<= 128` chars)
-    //    and enforces `PROVIDER_MAX_MODELS` (`500`) so providers at capacity never exceed 500.
+    // 3. `mergeModels` sanitizes control characters / overlong display names (`<= 128` chars
+    //    without splitting UTF-16 surrogate pairs) and throws a capacity error instead of partially
+    //    truncating when adding missing models would exceed `PROVIDER_MAX_MODELS` (`500`), while
+    //    preserving clean no-op behavior when all requested models already exist.
     const longDirtyName = `  Dirty\u0007\nName ${'X'.repeat(160)}  `
+    const surrogateEdgeName = `${'A'.repeat(127)}\uD83D\uDE80`
     const sanitizedMerged = await port.mergeProviderModels!(base.id, [
       { id: 'sanitized-m', name: longDirtyName },
+      { id: 'surrogate-m', name: surrogateEdgeName },
     ])
     const savedSanitized = sanitizedMerged.models.find((m) => m.id === 'sanitized-m')!
     expect(savedSanitized.name?.length).toBe(128)
     expect([...(savedSanitized.name ?? '')].some((ch) => ch.charCodeAt(0) <= 0x1f)).toBe(false)
+    const savedSurrogate = sanitizedMerged.models.find((m) => m.id === 'surrogate-m')!
+    expect(savedSurrogate.name).toBe('A'.repeat(127))
 
     const nearCapModels = Array.from({ length: 499 }, (_, idx) => ({
       id: `cap-m-${idx}`,
@@ -2599,16 +2605,53 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       authKind: 'bearer',
       models: nearCapModels,
     })
-    const afterCapMerge = await port.mergeProviderModels!(cappedProvider.id, [
+    // Overflow fails whole-batch without partially appending the 500th model.
+    await expect(
+      port.mergeProviderModels!(cappedProvider.id, [
+        { id: 'cap-extra-1', name: 'Extra 1' },
+        { id: 'cap-extra-2', name: 'Extra 2' },
+      ]),
+    ).rejects.toThrow(/cannot exceed 500 models/i)
+    expect(library.get(cappedProvider.id)?.models).toHaveLength(499)
+
+    // Fitting exactly up to 500 succeeds, and re-merging an existing model at 500 is a no-op.
+    const exactCapMerge = await port.mergeProviderModels!(cappedProvider.id, [
       { id: 'cap-extra-1', name: 'Extra 1' },
-      { id: 'cap-extra-2', name: 'Extra 2' },
     ])
-    expect(afterCapMerge.models).toHaveLength(500)
-    expect(afterCapMerge.models.at(-1)?.id).toBe('cap-extra-1')
-    const alreadyFullMerge = await port.mergeProviderModels!(cappedProvider.id, [
-      { id: 'cap-extra-3', name: 'Extra 3' },
+    expect(exactCapMerge.models).toHaveLength(500)
+    const noopAtCap = await port.mergeProviderModels!(cappedProvider.id, [
+      { id: 'cap-extra-1', name: 'Extra 1' },
     ])
-    expect(alreadyFullMerge.models).toHaveLength(500)
+    expect(noopAtCap.models).toHaveLength(500)
+
+    // `importDiscoveredProvider` propagates capacity errors and does NOT bind an unadded model.
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:cap-overflow',
+            model: 'cap-overflow-model',
+            baseUrl: 'https://cap.example.com/v1',
+            apiKey: 'sk-cap-relay-9999',
+            provider: 'generic-chat-completion-api',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const capDisc = (await manager.discoverForAgent('droid')).find(
+      (d) => d.id === 'droid:custom:cap-overflow',
+    )!
+    expect(capDisc.matchedProviderId).toBe(cappedProvider.id)
+    await expect(
+      manager.importDiscoveredProvider({
+        agentId: 'droid',
+        discoveredId: capDisc.id,
+        name: 'Cap Overflow',
+      }),
+    ).rejects.toThrow(/cannot exceed 500 models/i)
+    expect(droidCfg.bindings.some((b) => b.providerId === cappedProvider.id)).toBe(false)
 
     manager.dispose()
     library.stop()

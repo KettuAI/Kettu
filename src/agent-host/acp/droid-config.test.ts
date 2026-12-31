@@ -19,6 +19,8 @@ import {
   inspectDroidConfig,
   noteDroidRuntimeAuthState,
   noteDroidUsageApplied,
+  recordObservedDroidOptions,
+  resetDroidCredentials,
   syncDroidLocalConfig,
   type DroidConfigSyncHost,
 } from '../agent-manager/droid-config-sync'
@@ -1250,6 +1252,121 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
       expect((await inspectDroidConfig(pipeHost, pipeSlot)).stale).toBe(false)
     }
 
+    // Case E (Must-Fix 1): Malformed JSONC / oversized `.factory/settings.json` on a plan-backed
+    // slot records the same stat fingerprint baseline so `inspectDroidConfig` reports `stale: false`
+    // until the file's `mtimeMs`/`size` changes (preventing permanent stale/probe loops).
+    await writeFile(settingsFile, '{ invalid jsonc', 'utf8')
+    const brokenSlot = makeSlot(true)
+    brokenSlot.account = { kind: 'account', label: 'Factory Pro', email: 'pro@example.com' }
+    cachedConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'claude-opus-4-6',
+        choices: [{ value: 'claude-opus-4-6', name: 'Claude Opus 4.6' }],
+      },
+    ]
+    await recordObservedDroidOptions(host, brokenSlot)
+    expect((await inspectDroidConfig(host, brokenSlot)).stale).toBe(false)
+
+    // Case F (Suggestion): Signed-out slot with no custom models reports `stale: false`.
+    await writeFile(settingsFile, JSON.stringify({ customModels: [] }), 'utf8')
+    const signedOutEmpty = makeSlot(true)
+    signedOutEmpty.signIn = 'required'
+    expect((await inspectDroidConfig(host, signedOutEmpty)).stale).toBe(false)
+
+    // Case G (CodeRabbit 5107336504): Restored slot with existing plan limits + `FACTORY_API_KEY`
+    // records `droidLastFactoryKeyToken` even when `hasDroidPlan` is true, so subsequent key removal
+    // invalidates the cached official catalog cleanly.
+    const restoredKeySlot = makeSlot(true)
+    currentFactoryApiKey = 'fk-restored-slot-key'
+    restoredKeySlot.limits.set('five_hour', {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 10,
+      resetsAt: null,
+      observedAt: Date.now(),
+      state: 'ok',
+    })
+    cachedConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'claude-opus-4-6',
+        choices: [{ value: 'claude-opus-4-6', name: 'Claude Opus 4.6' }],
+      },
+    ]
+    cachedFingerprint = formatDroidLiveFingerprint('droid:old', null, [])
+    expect(droidPlanState(host, restoredKeySlot)).toBe('has-plan')
+    restoredKeySlot.limits.clear()
+    currentFactoryApiKey = ''
+    resetDroidCredentials(host, restoredKeySlot)
+    expect(cachedConfig).toBeUndefined()
+
+    // Case H (CodeRabbit 5107336509): In the has-plan path, a stale queued `recordObservedDroidOptions`
+    // captured before a queued `syncDroidLocalConfig` installed a newer catalog is discarded so
+    // `droidAppliedCustomIds` stays tied to the newer catalog (`local-b`) and later removal prunes `local-b`.
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [{ id: 'local-a', model: 'm-a', baseUrl: 'https://relay.example.com/v1' }],
+      }),
+      'utf8',
+    )
+    const raceSlot = makeSlot(true)
+    raceSlot.account = { kind: 'account', label: 'Factory Pro', email: 'pro@example.com' }
+    const fpA = (
+      await readDroidSettings({
+        env: { [HOST_HOME_VAR]: root },
+        home: root,
+        platform: HOST_PLATFORM,
+      })
+    ).fingerprint
+    raceSlot.droidParsedSettings = parseDroidSettingsContent(
+      JSON.stringify({
+        customModels: [{ id: 'local-a', model: 'm-a', baseUrl: 'https://relay.example.com/v1' }],
+      }),
+    )
+    raceSlot.droidObservedSettingsFp = fpA
+    raceSlot.droidAppliedCustomIds = new Set(['local-a'])
+    cachedConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'claude-opus-4-6',
+        choices: [
+          { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+          { value: 'local-a', name: 'm-a' },
+        ],
+      },
+    ]
+    cachedFingerprint = formatDroidLiveFingerprint(fpA, null, ['local-a'])
+    raceSlot.droidConfigFingerprint = cachedFingerprint
+
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [{ id: 'local-b', model: 'm-b', baseUrl: 'https://relay.example.com/v1' }],
+      }),
+      'utf8',
+    )
+    const syncB = syncDroidLocalConfig(host, raceSlot)
+    const staleObsA = recordObservedDroidOptions(host, raceSlot)
+    await Promise.all([syncB, staleObsA])
+    expect([...raceSlot.droidAppliedCustomIds]).toEqual(['local-b'])
+
+    await writeFile(settingsFile, JSON.stringify({ customModels: [] }), 'utf8')
+    await syncDroidLocalConfig(host, raceSlot)
+    expect(cachedConfig.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual([
+      'claude-opus-4-6',
+    ])
+
     // 7. `droidConfirmedNoPlanKey` stores a SHA-256 hash (never raw key), resets on key removal,
     //    and ignores stale in-flight billing responses when `requestKeyToken` no longer matches.
     const hashSlot = makeSlot(true)
@@ -1657,6 +1774,56 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
       expect(delayedTargetConfig.find((o) => o.category === 'model')?.value).toBe('custom:e'),
     )
 
+    // 5b2 (Must-Fix 3): Settings change arriving AFTER `target` is already registered while
+    //     `thread.session.config` is still empty (`needsTargetReconcile` was false) still marks
+    //     pending reconciliation and switches once `setup.config` is populated.
+    let mountWindowConfig: ConfigOption[] = []
+    const mountWindowTarget = {
+      context: () => ({
+        thread: { session: { status: 'idle', config: mountWindowConfig } },
+      }),
+      apply: (out: { patches: { op: string; changes?: { config?: ConfigOption[] } }[] }) => {
+        for (const p of out.patches) {
+          if (p.op === 'session.update' && p.changes?.config) mountWindowConfig = p.changes.config
+        }
+      },
+    }
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [{ id: 'custom:e', model: 'e', baseUrl: 'https://relay.example.com/v1' }],
+      }),
+      'utf8',
+    )
+    const openedMountWindow = await sessionCfg.onSessionOpened(
+      's-mount-window',
+      [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'custom:e',
+          choices: [{ value: 'custom:e', name: 'e' }],
+        },
+      ],
+      {},
+      setModel,
+      () => mountWindowTarget as never,
+    )
+    activeSettings = parseDroidSettingsContent(
+      JSON.stringify({
+        customModels: [{ id: 'custom:f', model: 'f', baseUrl: 'https://relay.example.com/v1' }],
+      }),
+    )
+    await reconciler!()
+    expect(mountWindowConfig).toEqual([])
+    await Promise.resolve()
+    mountWindowConfig = openedMountWindow
+    await vi.waitFor(() =>
+      expect(mountWindowConfig.find((o) => o.category === 'model')?.value).toBe('custom:f'),
+    )
+
     // 5c. On a plan-backed session, deleting the last custom model still prunes stale `custom:*`
     //     and previously known non-`custom:` custom models on subsequent `filter()` updates.
     planFlag = true
@@ -1836,10 +2003,11 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     expect(oversized.exists).toBe(true)
     expect(oversized.settings.customModels).toEqual([])
 
-    // Rejects custom model IDs containing unpaired UTF-16 surrogates or control characters.
+    // Rejects custom model IDs containing unpaired UTF-16 surrogates or control characters,
+    // and falls back empty-suffix `"custom:"` to `custom:${model}`.
     const badUnicode = parseDroidSettingsContent(
-      '{"customModels":[{"id":"local-\\ud800","model":"qwen","baseUrl":"https://relay.example.com/v1"},{"id":"local-ok","model":"qwen-ok","baseUrl":"https://relay.example.com/v1"}]}',
+      '{"customModels":[{"id":"local-\\ud800","model":"qwen","baseUrl":"https://relay.example.com/v1"},{"id":"custom:","model":"gpt-4o","baseUrl":"https://relay.example.com/v1"},{"id":"local-ok","model":"qwen-ok","baseUrl":"https://relay.example.com/v1"}]}',
     )
-    expect(badUnicode.customModels.map((m) => m.id)).toEqual(['local-ok'])
+    expect(badUnicode.customModels.map((m) => m.id)).toEqual(['custom:gpt-4o', 'local-ok'])
   })
 })

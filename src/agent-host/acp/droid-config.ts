@@ -453,14 +453,25 @@ function readHeadersRecord(
         unresolvedMap.delete(lower)
         const bearerVar = parseBearerEnvReference(rawVal)
         const directVar = bearerVar ? null : parseEnvReference(rawVal)
-        const envVar = bearerVar ?? directVar
-        if (envVar) {
-          const resolved = lookupEnv(options, envVar, platform)
+        if (bearerVar) {
+          const resolved = lookupEnv(options, bearerVar, platform)
           if (resolved) {
             registerAuthSecret(resolved)
-            out[key] = bearerVar ? `Bearer ${resolved}` : resolved
+            out[key] = `Bearer ${resolved}`
           } else {
-            unresolvedMap.set(lower, { authKind: 'bearer', envVar, headerName: key })
+            unresolvedMap.set(lower, { authKind: 'bearer', envVar: bearerVar, headerName: key })
+          }
+          continue
+        }
+        if (directVar) {
+          const resolved = lookupEnv(options, directVar, platform)
+          if (resolved) {
+            registerAuthSecret(resolved)
+            out[key] = resolved
+          } else {
+            // Keep raw Authorization header so discovery sees a stripped sensitive header and
+            // rejects it rather than downgrading to `authKind: 'none'` or misclassifying as Bearer.
+            out[key] = rawVal
           }
           continue
         }
@@ -573,14 +584,15 @@ function parseDroidSettingsInternal(
     if (!isRecord(item)) continue
     if (item.enabled === false || item.disabled === true) continue
 
-    const rawId = nonEmptyString(item.id)
+    const candidateId = nonEmptyString(item.id)
+    const rawId = candidateId && !/^custom:$/i.test(candidateId) ? candidateId : null
     const rawModel = nonEmptyString(item.model)
     if (!rawId && !rawModel) continue
 
     const model = (rawModel ?? rawId!.replace(/^custom:/i, '')).trim()
     if (!model || hasControlOrLoneSurrogate(model)) continue
     const id = rawId ?? (model.startsWith('custom:') ? model : `custom:${model}`)
-    if (hasControlOrLoneSurrogate(id)) continue
+    if (/^custom:$/i.test(id) || hasControlOrLoneSurrogate(id)) continue
     if (isKettuManagedModelValue(id) || isKettuManagedModelValue(model)) continue
 
     const displayName =
@@ -731,7 +743,7 @@ export async function readDroidSettingsWithSecrets(
           settings: emptyParsedDroidSettings(),
           entries: [],
           path: candidate,
-          fingerprint: `droid:oversize:${candidate}:${info.mtimeMs}:${info.size}`,
+          fingerprint: `droid:${candidate}:${info.mtimeMs}:${info.size}`,
           exists: true,
           mtimeMs: info.mtimeMs,
           error: true,
@@ -744,7 +756,7 @@ export async function readDroidSettingsWithSecrets(
           settings,
           entries: [],
           path: candidate,
-          fingerprint: `droid:parse-error:${candidate}:${info.mtimeMs}:${info.size}`,
+          fingerprint: `droid:${candidate}:${info.mtimeMs}:${info.size}`,
           exists: true,
           mtimeMs: info.mtimeMs,
           error: true,
@@ -1569,7 +1581,11 @@ export class DroidSessionConfig {
       }
       const current = [...target.context().thread.session.config]
       if (current.length === 0) {
-        if (tracked.needsTargetReconcile) this.scheduleTargetReconcile(sessionId)
+        if (!tracked.needsTargetReconcile) {
+          tracked.needsTargetReconcile = true
+          tracked.targetReconcileAttempts = 0
+        }
+        this.scheduleTargetReconcile(sessionId)
         continue
       }
       tracked.needsTargetReconcile = false
@@ -1684,11 +1700,13 @@ export class DroidSessionConfig {
       platform: hooks.platform,
     }
     const read = await readDroidSettings(locate)
+    const settings = read.error ? (this.activeSettings() ?? read.settings) : read.settings
     if (!read.error) {
       this.cachedSettings = read.settings
       hooks.noteDroidSettings?.(read.settings, read.fingerprint)
+    } else if (read.exists) {
+      hooks.noteDroidSettings?.(settings, read.fingerprint)
     }
-    const settings = read.error ? (this.activeSettings() ?? read.settings) : read.settings
     this.rememberKnownCustomModels(settings)
 
     const markIfChangedDuringOpen = (res: ConfigOption[]): ConfigOption[] => {

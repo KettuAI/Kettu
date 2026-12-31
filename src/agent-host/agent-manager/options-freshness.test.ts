@@ -894,10 +894,24 @@ describe('generic options freshness path', () => {
       expect(slot.droidAuthEpoch).toBeGreaterThan(prevAuthEpoch)
       expect(h.models()).toEqual(['custom:fallback-only'])
 
-      // OAuth-only `authenticated` marker (recorded when `FACTORY_API_KEY` is absent) is preserved,
-      // and `noteOptionsObserved` replaces `droidAppliedCustomIds` (clearing deleted IDs) and clears
-      // any stale `Custom models` placeholder account once official models are observed.
-      internal.usageLimits.noteDroidAuthState(slot, 'authenticated')
+      // CodeRabbit 5107336517: A retained live runtime that launched WITH the removed `FACTORY_API_KEY`
+      // cannot restore plan state via `authenticated`, nor via forced `refreshOptions('droid')`.
+      expect(internal.usageLimits.noteDroidAuthState(slot, 'authenticated')).toBe('stale')
+      expect(slot.authenticatedRun).toBeNull()
+      expect(internal.usageLimits.hasDroidPlan(slot)).toBe(false)
+      expect(await h.agents.refreshOptions('droid')).toBe('read')
+      expect(internal.usageLimits.hasDroidPlan(slot)).toBe(false)
+      expect(h.models()).toEqual(['custom:fallback-only'])
+
+      // Once stopped and relaunched WITHOUT `FACTORY_API_KEY`, an OAuth-only `authenticated` marker
+      // is accepted and preserved across `agentEnvChanged('droid')`, and `noteOptionsObserved`
+      // replaces `droidAppliedCustomIds` (clearing deleted IDs) and clears any stale `Custom models`
+      // placeholder account once official models are observed.
+      h.counts.liveSessions = 0
+      await h.agents.agentEnvChanged('droid')
+      h.counts.liveSessions = 1
+      await h.agents.refreshOptions('droid')
+      expect(internal.usageLimits.noteDroidAuthState(slot, 'authenticated')).toBe(false)
       expect(slot.authenticatedRun).toBe(slot.launched)
       await h.agents.agentEnvChanged('droid')
       expect(slot.authenticatedRun).toBe(slot.launched)
@@ -916,9 +930,11 @@ describe('generic options freshness path', () => {
           .size,
       ).toBe(0)
 
-      // 4. Must-Fix 3: Explicit `logout('droid')` without `FACTORY_API_KEY` preserves confirmed
+      // 4. Must-Fix 2 & 3: Explicit `logout('droid')` without `FACTORY_API_KEY` preserves confirmed
       //    no-plan state (`droidPlanFlag === false`) while importing configured `customModels`,
-      //    and a failing `refreshOptions('droid')` (`force: true`) restores `droidNoPlanConfirmed`.
+      //    and forced `refreshOptions('droid')` when hidden `session/new` would return built-in
+      //    official models WITHOUT an `authenticated` signal keeps no-plan state and `customModels`
+      //    instead of promoting static built-in models to `droid:live:`.
       await writeFile(
         path.join(h.dir, '.factory', 'settings.json'),
         JSON.stringify({
@@ -943,21 +959,22 @@ describe('generic options freshness path', () => {
       ).toBe(false)
       expect(h.models()).toEqual(['custom:post-logout'])
 
-      // Failing manual refresh (`force: true`) restores `droidNoPlanConfirmed === true`.
-      h.vendor.fail = 'network'
-      await expect(h.agents.refreshOptions('droid')).rejects.toThrow('fetch failed')
+      // Must-Fix 2: Forced refresh while `vendor.models` has built-in official models (`claude-opus-4-6`,
+      // `gpt-5.4`) and NO `authenticated` event arrives keeps `droidNoPlanConfirmed === true` and `customModels`.
+      h.vendor.fail = null
+      expect(await h.agents.refreshOptions('droid')).toBe('read')
       expect(slot.droidNoPlanConfirmed).toBe(true)
       expect(
         (
           internal.usageLimits as unknown as { droidPlanFlag: (s: unknown) => boolean | null }
         ).droidPlanFlag(slot),
       ).toBe(false)
+      expect(h.models()).toEqual(['custom:post-logout'])
 
       // Signed-out keyless slot (`signIn === 'required'`, `droidNoPlanConfirmed === false`) whose
       // runtime does not emit `auth/status_update` still imports `customModels` on `readFirstOptions(..., true)`,
       // and `refreshOptions('droid')` against an unauthenticated `session/new` (`auth_required`) also
       // confirms `droidNoPlanConfirmed = true` and returns `'read'`.
-      h.vendor.fail = null
       slot.signIn = 'required'
       slot.droidNoPlanConfirmed = false
       await h.agents.readFirstOptions('droid', true)
