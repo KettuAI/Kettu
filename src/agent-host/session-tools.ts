@@ -4128,7 +4128,7 @@ export class SessionTools {
         const useNow = activeBot ? urgent && ownerDirect && activeBot.level !== 'read' : urgent
         const attributedBot = activeBot ?? ownWorkBot
         try {
-          return await this.deps.dispatcher!.sendRemoteFromTool({
+          const delivered = await this.deps.dispatcher!.sendRemoteFromTool({
             originSessionId: ownerId,
             targetHost: remoteHost,
             targetSessionId: sid,
@@ -4138,6 +4138,8 @@ export class SessionTools {
             ...(attributedBot ? { bot: attributedBot } : {}),
             ...(!activeBot && ownWorkBot ? { ownBotWork: true } : {}),
           })
+          if (reported && !reportFlag && !activeBot) this.deps.noteWorkDelegated?.(ownerId)
+          return delivered
         } catch (error) {
           await rearmed?.rollback().catch(() => {})
           throw error
@@ -4265,6 +4267,7 @@ export class SessionTools {
           const delivery = useNow
             ? await this.deps.sendFromBot!(session.id, value, from, { now: true })
             : await this.deps.sendFromBot!(session.id, value, from)
+          if (reported && !botReportFlag) this.deps.noteWorkDelegated?.(caller.sessionId)
           return { bot, delivery }
         }
         let sent: { bot: FromBot; delivery: ToolDelivery }
@@ -4326,6 +4329,7 @@ export class SessionTools {
         },
         urgent,
       )
+      if (reported && !localReportFlag) this.deps.noteWorkDelegated?.(ownerId)
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
       mapHostError(error, {
@@ -4664,6 +4668,9 @@ export class SessionTools {
         ...(from !== undefined ? { from } : {}),
         ...(botUserSession ? { botUserSession: true } : {}),
       })
+      if (followUpText !== undefined && reported && from?.report === false) {
+        this.deps.noteWorkDelegated?.(ownerId)
+      }
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
       mapHostError(error, {
@@ -4985,6 +4992,9 @@ export class SessionTools {
         ...(attributedBot ? { bot: attributedBot } : {}),
         ...(botUserSession ? { botUserSession: true } : {}),
       })
+      if (params.followUpText !== undefined && params.reported && !reportFlag) {
+        this.deps.noteWorkDelegated?.(ownerId)
+      }
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
       mapHostError(error, {

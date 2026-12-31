@@ -298,6 +298,7 @@ import {
 } from './registry'
 import { allowedLimit, coverWithExtraUsage, endExtraUsage, planWindow } from './session-updates'
 import type { NodeProbe } from './shell-env'
+import { because } from './spawn-counts'
 import {
   isSpawnRetryAbortedError,
   sleepWithAbort,
@@ -3391,7 +3392,7 @@ export class AgentManager {
           this.usageLimits.deferAntigravityLimits(slot)
           continue
         }
-        this.usageLimits.refreshLimits(slot.id).catch((error: unknown) => {
+        because('timer', () => this.usageLimits.refreshLimits(slot.id)).catch((error: unknown) => {
           const message = (error as Error).message
           this.deps.diagnostics.log('warn', `${slot.name}: the plan limits read failed: ${message}`)
         })

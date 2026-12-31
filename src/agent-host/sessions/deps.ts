@@ -769,6 +769,10 @@ export interface SessionManagerDeps {
   botWorkReportsTo?(workSessionId: string, callerSessionId: string): boolean
   /** Whether a workflow, a Bot, another computer or the inbox still waits on the session. */
   sessionInUse?(sessionId: string): boolean
+  /** Whether a session still waits on reporting work started on another computer. */
+  hasOpenReportingDispatchFrom?(sessionId: string): boolean
+  /** Whether a session still waits on reporting Bot work or outgoing Bot handoffs. */
+  hasOpenReportingBotWorkFrom?(sessionId: string): boolean
   /** Whether a terminal of the session is open that ending it would take from the user. */
   terminalsOpen?(sessionId: string): Promise<boolean>
   /** Whether an SSH card of the session has an outcome that has not reached it yet. */

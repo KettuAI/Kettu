@@ -2747,6 +2747,7 @@ export class AgentHost {
       },
       sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Session',
       turnFromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
+      onWorkDelegated: (sessionId) => this.sessions.noteTurnDelegatedWork(sessionId),
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
       createLocalSession: (params) => this.sessions.create(params),
@@ -3161,6 +3162,7 @@ export class AgentHost {
           this.bots.reportsWorkSessionTo(targetHostId, sessionId, callerSessionId),
         botFollowUpReport: (targetHostId, sessionId, options) =>
           this.bots.keepFollowUpReport(targetHostId, sessionId, options),
+        noteWorkDelegated: (sessionId) => this.sessions.noteTurnDelegatedWork(sessionId),
         canHandOff: (sessionId) =>
           this.settings.bots?.allowAgentHandoff !== false &&
           this.artifactService.offersTool(sessionId, HANDOFF_TO_BOT),
@@ -4138,6 +4140,10 @@ export class AgentHost {
         this.tasks.hasOpenTaskOf(sessionId) ||
         this.bots.hasOpenWorkFrom(sessionId) ||
         this.reminders.hasOpenFor(sessionId),
+      hasOpenReportingDispatchFrom: (sessionId) =>
+        this.dispatcher.hasOpenDispatchFrom(sessionId, { reportingOnly: true }),
+      hasOpenReportingBotWorkFrom: (sessionId) =>
+        this.bots?.hasOpenWorkFrom(sessionId, { reportingOnly: true }) ?? false,
       terminalsOpen: (sessionId) => this.terminalsOpen(sessionId),
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
@@ -4519,6 +4525,7 @@ export class AgentHost {
         },
         workAsked: (requestId, sessionId) =>
           this.sessions.followedBrowser.workStarted(requestId, { sessionId }),
+        noteWorkDelegated: (sessionId) => this.sessions.noteTurnDelegatedWork(sessionId),
         sendMessage: async (sessionId, content, options) => {
           const { portId, device, ...queueOptions } = options ?? {}
           await this.sessions.queue(
@@ -5343,7 +5350,7 @@ export class AgentHost {
       writeLog(level, 'host', message),
     )
     const { options, moves, last } = pre
-    const host = new AgentHost(options, moves, last)
+    const host = startup.measureSync('construct', () => new AgentHost(options, moves, last))
     options.onCreated?.(host)
     const { remembered, updates, listing, manifest, pendingUpdateResume, loadedAgentProviders } =
       await loadStartupStores(startup, {
