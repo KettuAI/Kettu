@@ -5213,6 +5213,7 @@ export class AgentHost {
       handlers: this.handlers(),
       validators: createValidators(platform),
       closed: (portId) => this.portClosed(portId),
+      hidden: (portId, hidden) => this.git?.setHidden(portId, hidden),
       broadcasted: (event) => {
         this.syncedChanges.saw(event)
         this.pluginWorkspace.saw(event)
@@ -5285,6 +5286,7 @@ export class AgentHost {
         ? options.git({
             env: this.env.agentEnv() as NodeJS.ProcessEnv,
             ready,
+            followsPullRequests: () => this.pluginHooks.wants('session.pullRequestChanged'),
             log: (level, message) => log(level, `git: ${message}`),
           })
         : (options.git ?? null)

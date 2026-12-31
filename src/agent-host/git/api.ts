@@ -82,6 +82,8 @@ export interface GitServiceDeps {
   env: NodeJS.ProcessEnv
   /** Waited for before a command that reaches the network; `setEnvironment` may come meanwhile. */
   ready?: () => Promise<void>
+  /** Whether a plugin is told of pull requests that change, also while no window can be seen. */
+  followsPullRequests?: () => boolean
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 
@@ -92,6 +94,12 @@ export interface GitServiceApi {
   retain(projectPath: string, subscriberId: string): void
   release(projectPath: string, subscriberId: string): void
   releaseAll(subscriberId: string): void
+  /**
+   * Whether nobody can see a window or a device, which subscribes under the same id: it is hidden
+   * or in the background. GitHub is then no longer asked for it after a while, and at once when
+   * it can be seen again.
+   */
+  setHidden(viewerId: string, hidden: boolean): void
   /** `git fetch --prune`; rejects with git's message on failure. */
   fetch(projectPath: string): Promise<GitOperation>
   /**
