@@ -112,7 +112,7 @@ import {
 import { readPackage, readPackageFolder, type PackageFile, type PluginPackage } from './package'
 import { intactPackage, writePackage, type UnpackedArchives } from './local-package'
 import { installRevision, pluginId } from './plugin-id'
-import { gitRecovery, keepRecoveredAccess, type GitRecovery } from './git-recovery'
+import { recoveryItems, keepRecoveredAccess, type RecoveryItems } from './git-recovery'
 import {
   applySwitches,
   deferDynamicAccess,
@@ -1237,17 +1237,19 @@ export class PluginsService {
       this.plans.delete(token)
       return this.installed(before)
     }
+    const listed = !!file.recovering?.includes(id)
+    const canUndo = keep && !repair && !this.trash.has(id)
     const prior =
-      keep && !before && !this.trash.has(id) && !file.pendingRemovals?.includes(id)
-        ? await gitRecovery(id, this.folderOf(id), await this.deps.settings())
+      listed || (canUndo && !before && !file.pendingRemovals?.includes(id))
+        ? await recoveryItems(id, this.folderOf(id), await this.deps.settings(), listed)
         : undefined
-    const canUndo = keep && !repair && !prior && !this.trash.has(id)
     const record = await this.put(id, plan.source, plan, before, keep, false, acceptRecall, prior)
     this.plans.delete(token)
     if (plan.source.kind === 'kettu' && record.revision) {
       this.deps.count?.(plan.source.id, record.revision, before ? 'update' : 'install')
     }
     const plugin = this.installed(record)
+    if (prior) return { ...plugin, recovered: true }
     return canUndo ? { ...plugin, undoInstall: installRevision(record) } : plugin
   }
 
@@ -1972,7 +1974,7 @@ export class PluginsService {
     keep: boolean,
     automatic = false,
     acceptRecall?: string,
-    prior?: GitRecovery,
+    prior?: RecoveryItems,
   ): Promise<PluginRecord> {
     const accepted = await this.refuseRecalled(source, fetched, before, acceptRecall)
     const was = before ? await this.snapshot(before) : null
@@ -2079,9 +2081,8 @@ export class PluginsService {
       }
     }
     this.save()
-    if (repair && (await this.deps.file.flushWritten?.()) === false) {
-      throw new HostError('unavailable', t('plugins.notSaved'))
-    }
+    if (repair && (await this.deps.file.flushWritten?.()) === false)
+      throw new HostError('unavailable', t('plugins.repairNotSaved'))
     for (const gone of [stale, keep ? undefined : old?.dir]) {
       if (gone && gone !== dir) {
         await this.removePackageDirLocked(id, gone, file)
@@ -2138,7 +2139,7 @@ export class PluginsService {
   private async undo(
     record: PluginRecord,
     was: PluginSnapshot | null,
-    prior?: GitRecovery,
+    prior?: RecoveryItems,
   ): Promise<void> {
     try {
       if (was) {

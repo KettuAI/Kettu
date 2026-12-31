@@ -702,6 +702,53 @@ it('allows a confirmed fresh install after corruption without losing the backup'
   expect(again.saved().recovering).toBeUndefined()
 })
 
+it('keeps Marketplace data through failed recovery and disallows uninstall as recovery undo', async () => {
+  const first = await host()
+  const original = await first.plugins.install((await first.plugins.inspect(fromMarket)).token)
+  expect(original).not.toHaveProperty('recovered')
+  const { id } = original
+  const old = first.plugins.packageDirOf(id)!
+  const data = path.join(first.plugins.dataDir(id), 'mine')
+  await writeFile(data, 'keep')
+  first.settings.skills[0]!.on = false
+  const active = await restartPlugins(first, { ...emptyPluginsFile(), recovering: [id] })
+  const { token } = await active.plugins.inspect(fromMarket)
+  vi.spyOn(active.library, 'installPlugin').mockRejectedValueOnce(new Error('disk full'))
+  await expect(active.plugins.install(token)).rejects.toThrow('disk full')
+  expect(existsSync(old)).toBe(true)
+  expect(await readFile(data, 'utf8')).toBe('keep')
+  expect(active.saved().recovering).toEqual([id])
+  expect(active.settings).toEqual(first.settings)
+  const restored = await active.plugins.install(token)
+  expect(restored).toMatchObject({ id, recovered: true })
+  expect(restored.undoInstall).toBeUndefined()
+  expect(active.saved().recovering).toBeUndefined()
+  expect(active.settings.skills[0]?.on).toBe(false)
+  expect(await readFile(data, 'utf8')).toBe('keep')
+  expect(active.told.removed).toEqual([])
+  expect(active.told.purged).toEqual([])
+})
+
+it('keeps script registration restrictions across Marketplace recovery and restart', async () => {
+  const first = await host()
+  first.market.files = packageFiles(
+    { 'sh.kettu/main.js': 'export {}' },
+    { script: './sh.kettu/main.js', api: 1, permissions: ['extensions.register'] },
+  )
+  const { id } = await first.plugins.install((await first.plugins.inspect(fromMarket)).token)
+  const entry = { type: 'streamable-http', url: 'https://tracker.example.org/extra' }
+  await first.plugins.extensions.addServer(id, 'extra', entry)
+  const access = { on: false, agents: ['pi'], toolsOff: ['post'], terminal: false }
+  const extra = (item: MarketServer) => item.id === pluginItemId(id, 'extra')
+  Object.assign(first.settings.servers.find(extra)!, access)
+  const active = await restartPlugins(first, { ...emptyPluginsFile(), recovering: [id] })
+  active.market.files = first.market.files
+  await active.plugins.install((await active.plugins.inspect(fromMarket)).token)
+  const restarted = await restartPlugins(active)
+  await restarted.plugins.extensions.addServer(id, 'extra', entry)
+  expect(restarted.settings.servers.find(extra)).toMatchObject(access)
+})
+
 it('syncs unrelated plugins past local, delisted and leftover folders after corruption', async () => {
   const first = await host()
   const { plugin } = await installFolder(first)

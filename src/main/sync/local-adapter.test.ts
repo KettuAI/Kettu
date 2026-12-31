@@ -795,12 +795,23 @@ it('protects only missing plugin records from a sync deletion after inventory da
     marketPackages: makeStandardPackages(),
   })
   try {
-    const { plugins, service } = device
+    const { plugins, adapter, userDataPath, keyStore } = device
+    const manager = new ConfigSyncManager({
+      accountId: 'recovery',
+      deviceId: 'recovery',
+      dataDir: path.join(userDataPath, 'sync-test'),
+      keyStore,
+      backend: vault,
+      adapter,
+      enabledDomains: ['plugins'],
+      requireExecutableGate: false,
+    })
+    await manager.initializeNewKey()
     const install = async (id: string) =>
       plugins.install((await plugins.inspect({ kind: 'kettu', id })).token)
     const missing = await install('pkg-plain')
     const removed = await install('pkg-script')
-    await service.enableFresh()
+    expect((await manager.sync()).status).toBe('ok')
     const entry = (id: string) => vault.store.get(`plugins\0${encodeSyncItemId(`kettu:${id}`)}`)
     expect(entry('pkg-plain')?.deleted).toBe(false)
     expect(entry('pkg-script')?.deleted).toBe(false)
@@ -808,12 +819,16 @@ it('protects only missing plugin records from a sync deletion after inventory da
     delete file.plugins[missing.id]
     file.recovering = [missing.id]
     await plugins.uninstall(removed.id)
-    await service.syncNow()
+    const before = (await manager.getStatus()).cursor
+    expect((await manager.sync()).status).toBe('ok')
+    expect((await manager.getStatus()).cursor).toBeGreaterThan(before)
     expect(entry('pkg-plain')?.deleted).toBe(false)
     expect(entry('pkg-script')?.deleted).toBe(true)
-    await install('pkg-plain')
+    expect(await install('pkg-plain')).toMatchObject({ recovered: true })
+    await manager.sync()
+    expect(entry('pkg-plain')?.deleted).toBe(false)
     await plugins.uninstall(missing.id)
-    await service.syncNow()
+    await manager.sync()
     expect(entry('pkg-plain')?.deleted).toBe(true)
   } finally {
     await device.dispose()

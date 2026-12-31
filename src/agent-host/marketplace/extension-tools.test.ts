@@ -126,6 +126,7 @@ function createHarness(
     directory?: CommunityDirectory
     skillCatalog?: CatalogSkill[]
     inspectPlan?: (source: PluginPlan['source']) => PluginPlan
+    recovered?: boolean
     previewLocalSkill?: ExtensionToolsDeps['previewLocalSkill']
     decision?: ExtensionAnswer['decision']
     agents?: AgentStatus[]
@@ -201,7 +202,7 @@ function createHarness(
         updatedAt: 2_000,
       })
       plugins.push(installed)
-      return installed
+      return options.recovered ? { ...installed, recovered: true } : installed
     },
     startPlugin: async () => 'started',
     pluginLogs: () => [],
@@ -834,9 +835,10 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.recorded).toHaveLength(0)
   })
 
-  it('installs Tier 1 content-only Marketplace plugin directly + Undo', async () => {
+  it.each([false, true])('Marketplace install Undo (recovered: %s)', async (recovered) => {
     const h = createHarness({
       directAccess: true,
+      recovered,
       listings: {
         [PLUGIN_ID]: {
           state: 'listed',
@@ -864,6 +866,11 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.recorded).toHaveLength(1)
     expect(h.getPlugins()).toHaveLength(1)
 
+    if (recovered) {
+      expect(h.recorded[0]!.restore).toEqual([])
+      expect(JSON.stringify(res.content)).not.toContain('can undo')
+      return
+    }
     await h.tools.undo(h.recorded[0]!.restore)
     expect(h.getPlugins()).toHaveLength(0)
   })

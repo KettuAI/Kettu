@@ -1944,7 +1944,7 @@ export class AgentHost {
         await this.pluginScripts.whenReady()
         // A script stopped for crashing runs again once its folder is loaded again.
         if (plugin.contents.script) await this.pluginHost.enable(plugin.id)
-        return this.plugins.view(plugin.id)
+        return { ...(await this.plugins.view(plugin.id)), recovered: plugin.recovered }
       },
       startPlugin: async (id) => {
         const script = this.plugins.scripts().find((item) => item.id === id)

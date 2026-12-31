@@ -347,6 +347,7 @@ export function installUndo(
   scope: HostScope,
   plugin: PluginInstallResult,
 ): (() => void) | undefined {
+  if (plugin.recovered) return undefined
   const { undoInstall } = plugin
   if (plugin.source.kind === 'git') {
     if (!undoInstall) return undefined

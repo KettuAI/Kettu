@@ -559,8 +559,12 @@ export interface PluginAdded {
   commands: { name: string; description: string }[]
 }
 
-/** Only a Git install that changed the package returns an undo target. */
-export type PluginInstallResult = InstalledKettuPlugin & { undoInstall?: string }
+export type PluginInstallResult = InstalledKettuPlugin & {
+  /** Only a Git install that changed the package returns an undo target. */
+  undoInstall?: string
+  /** Uninstalling would remove data that predates this install. */
+  recovered?: true
+}
 
 /** A plugin installed on the host. */
 export interface InstalledKettuPlugin {

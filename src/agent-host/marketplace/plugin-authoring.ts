@@ -13,6 +13,7 @@ import {
   PLUGIN_NAME,
   pluginState,
   type InstalledKettuPlugin,
+  type PluginInstallResult,
   type PluginPlan,
   type PluginSource,
 } from '@shared/plugins'
@@ -145,7 +146,7 @@ export interface PluginAuthoringDeps {
   /** The skills, commands, roles and workflows an inspected plan would add or change. */
   pluginChanges(token: string): Promise<ChangedItem[]>
   /** Installs a previously inspected plugin plan token. */
-  installPlugin(token: string): Promise<InstalledKettuPlugin>
+  installPlugin(token: string): Promise<PluginInstallResult>
   /** Discards a pending plugin plan token (on decline, timeout, or error). */
   discardPlugin(token: string): void
   directAccess(sessionId: string): boolean

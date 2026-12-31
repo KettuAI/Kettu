@@ -926,7 +926,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
           : [],
       },
       ...(addedOf(raw.added) ? { added: addedOf(raw.added) } : {}),
-      ...(source.kind === 'git' && isRecord(raw.pendingAccess)
+      ...(isRecord(raw.pendingAccess)
         ? {
             pendingAccess: {
               ...dynamicIds(raw.pendingAccess),

@@ -1,4 +1,4 @@
-// An unreadable Git inventory entry can leave both user data and live Marketplace items behind.
+// An unreadable inventory entry can leave both user data and live Marketplace items behind.
 import { lstat } from 'node:fs/promises'
 import { pluginItem } from '@shared/plugins'
 import type { HostSettings } from '@shared/settings'
@@ -6,20 +6,27 @@ import type { PluginSettings, PluginsService } from './service'
 import { rememberRemoval } from './install-undo'
 import { hasGitPackage, type PluginRecord } from './store'
 
-export async function gitRecovery(id: string, dir: string, settings: PluginSettings) {
-  const folder = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error
-  })
+export async function recoveryItems(
+  id: string,
+  dir: string,
+  settings: PluginSettings,
+  listed: boolean,
+) {
   const owned = (item: { id: string }) => pluginItem(item.id)?.pluginId === id
   const skills = settings.skills.filter(owned)
   const servers = settings.servers.filter(owned)
-  return folder || skills.length || servers.length ? { skills, servers } : undefined
+  if (listed || skills.length || servers.length) return { skills, servers }
+  // A Git plugin can lose its inventory entry without appearing on the sync recovery list.
+  const folder = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  return folder ? { skills, servers } : undefined
 }
 
-export type GitRecovery = NonNullable<Awaited<ReturnType<typeof gitRecovery>>>
+export type RecoveryItems = NonNullable<Awaited<ReturnType<typeof recoveryItems>>>
 
 /** A script can register a formerly packaged item after the installation completes. */
-export function keepRecoveredAccess(record: PluginRecord, prior: GitRecovery) {
+export function keepRecoveredAccess(record: PluginRecord, prior: RecoveryItems) {
   for (const kind of ['skills', 'servers'] as const) {
     for (const item of prior[kind]) {
       if (!record.kept[kind].includes(item.id)) rememberRemoval(record, kind, item.id, item)
