@@ -11,6 +11,7 @@ import {
 } from '@shared/bot-grants'
 import { readBotWorker, type BotWorker } from '@shared/bot-worker'
 import type { BotGrantLevel, BotRequest, BotWorkSessionState } from '@shared/bots'
+import { isUnrankedWidestMode } from '../started-mode'
 
 /** A session's worker with when its last turn ended, null while one runs and before the first. */
 export type SeenWorker = BotWorker & { lastTurnEndedAt?: number | null }
@@ -29,8 +30,13 @@ export function workPermissionCeiling(request: BotRequest): BotGrantLevel {
   return mode && !isFullAccessMode(mode) && base === 'full' ? 'commands' : base
 }
 
+/** The level work needs for `mode`; null when Kettu cannot tell how far the mode goes. */
+export function levelForMode(agentId: AgentId, mode: string): BotGrantLevel | null {
+  return isUnrankedWidestMode(mode, agentId) ? 'full' : requestedModeGrantLevel(agentId, mode)
+}
+
 /**
- * Elevates an in-flight read-only (or narrower) work request's recorded permission ceiling in
+ * Elevates a read-only (or narrower) work request's recorded permission ceiling in
  * place to match an explicitly switched target mode under an existing `full` Bot grant.
  * Never narrows an existing ceiling; returns true when any permission field changed.
  */
@@ -39,7 +45,7 @@ export function elevateWorkPermission(
   params: { agentId: AgentId; mode: string; maxLevel?: BotGrantLevel },
 ): boolean {
   const maxLevel: BotGrantLevel = params.maxLevel ?? 'full'
-  const askedLevel = requestedModeGrantLevel(params.agentId, params.mode)
+  const askedLevel = levelForMode(params.agentId, params.mode)
   if (askedLevel === null) return false
   const nextLevel = minGrantLevel(askedLevel, maxLevel)
   const currentCeiling = workPermissionCeiling(request)
@@ -63,7 +69,10 @@ export function noteWorker(request: BotRequest, seen: SeenWorker): boolean {
   if (switched) {
     if (harnessOf(worker.agentId) !== harnessOf(request.agentId)) {
       // A mode and a speed are the old agent's own. What the mode held the work to stays its level.
-      if (request.requestedMode) request.level = workPermissionCeiling(request)
+      const mode = request.requestedMode
+      if (mode && !isUnrankedWidestMode(mode, request.agentId)) {
+        request.level = workPermissionCeiling(request)
+      }
       delete request.requestedMode
       delete request.serviceTier
     }

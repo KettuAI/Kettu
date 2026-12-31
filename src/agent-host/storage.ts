@@ -647,6 +647,16 @@ export interface BotWorkPermissionRecord {
   requestedMode?: string
 }
 
+/**
+ * A Bot's work session whose raise is under way: the level of its work before, and what it ran
+ * with then. While it is kept, the session runs no message before it is back at that level.
+ */
+export interface BotWorkRaiseRecord {
+  level: BotGrantLevel
+  agentId: AgentId
+  mode: string | null
+}
+
 /** A role a session started as; `name` is the role's own name, `title` what the user sees. */
 export interface SessionRole {
   name: string
@@ -723,6 +733,8 @@ export interface SessionRecord {
   movedChat?: MovedBotChat // a chat whose Bot lives on another computer now
   /** Effective Bot work permission ceiling captured at dispatch time; cleared if user switches native mode. */
   botWorkPermission?: BotWorkPermissionRecord
+  /** Kept from before a raise of its work until the session was raised or put back. */
+  botWorkRaise?: BotWorkRaiseRecord
   /** A Bot work session from another computer: what its home told it about delivering. */
   botContext?: string
   /** The skills and servers of the Bot on another computer that sent the work. */
@@ -1720,6 +1732,12 @@ function botWorkPermissionOf(value: unknown): { botWorkPermission?: BotWorkPermi
   }
 }
 
+function botWorkRaiseOf(value: unknown): { botWorkRaise?: BotWorkRaiseRecord } {
+  if (!isRecord(value) || !isBotGrantLevel(value.level) || !isString(value.agentId)) return {}
+  const mode = isString(value.mode) ? value.mode : null
+  return { botWorkRaise: { level: value.level, agentId: value.agentId as AgentId, mode } }
+}
+
 function botRefOf(value: unknown): { bot?: BotSessionRef } {
   if (
     !isRecord(value) ||
@@ -2205,6 +2223,7 @@ export function parseSessionsFile(
         : {}),
       ...botRefOf(item.bot),
       ...botWorkPermissionOf(item.botWorkPermission),
+      ...botWorkRaiseOf(item.botWorkRaise),
       ...(isString(item.botContext) ? { botContext: item.botContext } : {}),
       ...(parseBotToolSet(item.botTools) ? { botTools: parseBotToolSet(item.botTools)! } : {}),
       ...(Array.isArray(item.missingBotTools)

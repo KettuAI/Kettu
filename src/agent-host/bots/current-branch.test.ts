@@ -183,6 +183,8 @@ async function setup(options?: {
     addHandoffEntry: () => null,
     updateHandoffEntry: () => {},
     worktreeState: (id) => sessions.worktreeState(id),
+    lowerBotWork: (...args) => sessions.lowerBotWork(...args),
+    hasRepository: (folder) => worktrees.hasRepository(folder),
     removeBotWorktree: (id, why) => sessions.removeBotWorktree(id, why),
   } as BotSessionBridge
   const bots = new BotManager({
@@ -219,7 +221,30 @@ async function setup(options?: {
       prompt: title,
       ...(currentBranch ? { currentBranch: true as const } : {}),
     })
-  return { dir, repo, projects, allow, sessions, bots, dispatch }
+  /** Read-only work, and what raising it to full access comes to. */
+  const readOnly = async () => {
+    const mainId = await bots.ensureMainSession(bot.id)
+    const order = await bots.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: repo,
+      title: 'Look',
+      prompt: 'Look',
+      mode: 'read-only',
+      source: { kind: 'main', sessionId: mainId, hostId: null },
+    })
+    const raise = () =>
+      bots.elevateWorkPermission({
+        callerSessionId: mainId,
+        targetHostId: null,
+        sessionId: order.sessionId!,
+        agentId: 'codex',
+        mode: 'agent-full-access',
+      })
+    const now = async () => (await bots.workOf(bot.id)).find((item) => item.id === order.id)!
+    return { raise, now }
+  }
+  return { dir, repo, projects, allow, sessions, bots, dispatch, readOnly }
 }
 
 describe('Bot work on the current branch (#8476)', () => {
@@ -281,6 +306,32 @@ describe('Bot work on the current branch (#8476)', () => {
       status: 'queued',
       waitsFor: first.id,
     })
+  })
+
+  it('does not raise read-only work onto the branch, whatever the setting (#13887)', async () => {
+    const h = await setup({ grant: 'full' })
+    const work = await h.readOnly()
+    for (const allowed of [false, true]) {
+      h.allow(allowed)
+      await expect(work.raise()).rejects.toMatchObject({
+        code: 'restricted',
+        message: expect.stringContaining('no worktree of its own'),
+      })
+      const now = await work.now()
+      expect(now).toMatchObject({ level: 'read', worktree: false })
+      expect(now.inPlace).toBeUndefined()
+    }
+    // New work that asks for the branch still gets it.
+    expect(await h.dispatch('Direct', true)).toMatchObject({ status: 'running', inPlace: true })
+  })
+
+  it('raises read-only work in a project without a repository in place (#13887)', async () => {
+    const h = await setup({ grant: 'full', plainFolder: true })
+    const work = await h.readOnly()
+    expect(await work.raise()).toBe(true)
+    const now = await work.now()
+    expect(now).toMatchObject({ level: 'full', worktree: false, inPlace: true })
+    expect(now.currentBranch).toBeUndefined()
   })
 
   it('asks a paired computer only when its project allows it, and lets that computer decide', async () => {

@@ -50,6 +50,7 @@ import type {
 } from '@shared/thread'
 import type { RenderedTurn } from '../carried-context'
 import type { Exec } from '../git/exec'
+import type { WorkRaiseStep } from '../sessions/bot-levels'
 import type { BotWorkActivitySnapshot } from '../sessions/thread-activity'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { LeavingBotChats, MovedBotChats } from '../sessions/moved-bot-chats'
@@ -151,8 +152,14 @@ export interface BotSessionBridge {
   setBotChatLevel?(sessionId: string, level: BotGrantLevel): Promise<void>
   /** Lowers a live group chat that goes further than its channel lets it now. */
   capBotChat?(sessionId: string): Promise<void>
-  /** Lowers a local work session before its work goes on; false when its agent cannot be. */
-  lowerBotWork?(sessionId: string, level: BotGrantLevel): Promise<boolean>
+  /**
+   * Lowers a local work session before its work goes on; false when its agent cannot be. With
+   * `raise`, takes one through a raise of its work instead: `start` before it changes, then `done`
+   * with the new level, `covered` when its order needs none, or `undo` with the old one. Until then it runs no message above its level.
+   */
+  lowerBotWork?(sessionId: string, level: BotGrantLevel, raise?: WorkRaiseStep): Promise<boolean>
+  /** Whether a worktree could be made from the folder, so a dispatch gives work its own. */
+  hasRepository?(projectPath: string): Promise<boolean>
   /** A session's title, null when it is gone. */
   sessionTitle?(sessionId: string): string | null
   /** 同步重命名本地会话标题。 */

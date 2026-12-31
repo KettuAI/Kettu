@@ -47,8 +47,13 @@ async function setup(version = '0.1.102') {
   // Nothing that happens there is heard of from the call on whose answer is lost.
   let heard = true
 
-  const callHost = (_id: string, method: string, params: unknown): Promise<unknown> =>
-    far.request(method as HostMethod, params as HostParams<HostMethod>)
+  /** Runs while that computer is asked whether a message had arrived. */
+  let whenAsked = async (): Promise<void> => {}
+  const callHost = async (_id: string, method: string, params: unknown): Promise<unknown> => {
+    const answer = await far.request(method as HostMethod, params as HostParams<HostMethod>)
+    if (method === 'sessions.checkSend') await whenAsked()
+    return answer
+  }
   const through = async <T>(
     call: BotRemoteCall | HostBridgeCall,
     pass: () => Promise<T>,
@@ -122,6 +127,9 @@ async function setup(version = '0.1.102') {
     calls,
     folder,
     sessions,
+    whenAsked: (run: () => Promise<void>) => {
+      whenAsked = run
+    },
     project: () => here.project,
     window: () => window,
     arrived: (count: number) => vi.waitFor(() => expect(arrived).toBe(count), WAIT),
@@ -216,6 +224,7 @@ describe("a Bot's work that goes on on another computer (#10479)", () => {
     return {
       ...h,
       sessionId,
+      requestId: request.id,
       work,
       resume: () => h.window().request('bots.retryPending', { requestId: request.id }),
       ids: () => h.calls.map((call) => ('requestId' in call ? call.requestId : undefined)),
@@ -266,6 +275,25 @@ describe("a Bot's work that goes on on another computer (#10479)", () => {
       expect(h.ids()).toEqual([expect.any(String), h.ids()[0]])
     },
   )
+
+  it('is not sent again to work cancelled while that computer is asked for it', async () => {
+    const h = await cutOff()
+    h.fates.push('dropped')
+    await h.resume()
+    const asked = new Promise<void>((resolve) => {
+      h.whenAsked(async () => {
+        await h.window().request('bots.cancelRequest', { requestId: h.requestId })
+        resolve()
+      })
+    })
+    h.online()
+    await asked
+    // What was on its way there would be in the session by the time that computer answers this.
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(await h.prompts(h.sessionId)).toBe(1)
+    expect(h.calls).toHaveLength(1)
+    expect((await h.work()).status).toBe('cancelled')
+  })
 
   it('leaves it to the user when that computer cannot tell a repeat', async () => {
     const h = await cutOff('0.1.101')

@@ -4,6 +4,7 @@ import type { PlanLimitNoticeLevel } from '@shared/plan-limits'
 import type { AttentionParts } from '@shared/attention-parts'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type { RemoteSessionPermission } from '@shared/host-dispatch'
+import type { HostError } from '../errors'
 import type { SessionImportDiscoveryService } from '../session-import/discovery-service'
 import type { SessionSummary } from '@shared/agent-host'
 import type { FileAccessStatus } from '@shared/file-access'
@@ -755,6 +756,15 @@ export interface SessionManagerDeps {
    * and has settled/reported back, so user continuation can resolve residual auto inbox cards.
    */
   botMainReportedWorkSessions?(sessionId: string): readonly string[]
+  /** Runs `send` for the user with a Bot's work in the session counted as running again. */
+  botWorkSend?<T>(sessionId: string, send: () => Promise<T>): Promise<T>
+  /**
+   * Why no turn may start in a Bot's work session now, as other work is changing its folder; null
+   * when one may. With `starts`, work that was cancelled or is being stopped refuses too: whoever
+   * sends cancelled work on has it running again first. `now` has paused work running again, and
+   * `later` changes nothing.
+   */
+  botWorkHeldUp?(sessionId: string, starts?: 'now' | 'later'): Promise<HostError | null>
   /** Whether the owning Bot of a `bot_main` session is currently paused. */
   botPaused?(botId: string): boolean
   /** Max concurrent sessions auto-resumed after an update restart (defaults to 2). */

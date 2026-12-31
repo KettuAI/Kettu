@@ -317,7 +317,8 @@ export class HostInboxController {
             unarchive: requireDelivery,
           })
       } catch (error) {
-        if (requireDelivery) {
+        // Work whose folder other work changes can take it later, so the item stays open.
+        if (requireDelivery || (error instanceof HostError && error.code === 'busy')) {
           this.deps.store.restoreSnapshot(open)
           throw error
         }

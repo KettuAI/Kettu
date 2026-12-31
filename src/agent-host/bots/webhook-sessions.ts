@@ -19,6 +19,7 @@ import { effectiveBotRequestLevel, grantLevelRank } from '@shared/bot-grants'
 import type { BotWebhookCause } from '@shared/bot-webhook-answers'
 import { HostError } from '../errors'
 import { t } from '../i18n'
+import { isFolderBusy } from './folder-busy'
 import { outsideReason, outsideWorkError, webhookRemoved } from './outside-reasons'
 import { headerToken, isHostOutdated, queryToken, webhookRefusal } from './webhook-fields'
 import { webhookBodyKey, type WebhookCall, type WebhookKeyAsk } from './webhooks'
@@ -575,7 +576,7 @@ export class WebhookSessions {
         this.refuse(bot, session, call, error)
         return 'yes'
       }
-      if (webhookRefusal(error) === 'host_offline') return 'wait'
+      if (webhookRefusal(error) === 'host_offline' || isFolderBusy(error)) return 'wait'
       this.host.log(
         'warn',
         `Webhook ${hook.id}: call ${call.deliveryId} opens a new session, the last one did not take it: ${String(error)}`,

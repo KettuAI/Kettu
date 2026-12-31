@@ -25,20 +25,54 @@ import type { ConfigOption, ToolEntry } from '@shared/thread'
 import { isInside, pathKey, samePath } from '../paths'
 import { withinResolvedScope } from '../routines/scope'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
-import { isRanked, starterRank } from '../started-mode'
+import {
+  FULL_ACCESS_RANK,
+  isRanked,
+  modeRank,
+  starterRank,
+  unrankedModeAllowed,
+} from '../started-mode'
 import type { SessionRecord } from '../storage'
 import type { TurnOrigin } from '../turn-origin'
 import { isSyntheticOnlyConfig } from './config-values'
 import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from './deps'
+import { isTakeoverCarry } from './fork'
 import type { Live } from './live'
 import { hasActiveWorktree, workDir } from './worktree-records'
 
-/** Reads the permission mode string persisted in `record.config`, if any. */
+/**
+ * The options a session goes on with: those saved for it or, when its agent was just switched and
+ * has not opened a session yet, those chosen with the switch. Its fallbacks do not count, as the
+ * new agent's own settings come before them.
+ */
+function savedValuesOf(
+  record: Pick<SessionRecord, 'config' | 'carry'>,
+): Readonly<Record<string, unknown>> | undefined {
+  if (record.config || !isTakeoverCarry(record.carry)) return record.config
+  return record.carry.values
+}
+
+/** Reads the permission mode persisted for a session, if any. */
 export function storedModeOfRecord(
-  record: Pick<SessionRecord, 'agentId' | 'config'>,
+  record: Pick<SessionRecord, 'agentId' | 'config' | 'carry'>,
   cachedModeId: string | null | undefined,
 ): string | undefined {
-  const saved = record.config
+  const mode = storedModeIn(record, cachedModeId)
+  const maxRank = record.config ? undefined : record.carry?.maxRank
+  if (mode === undefined || maxRank === undefined) return mode
+  // The switch opens in a narrower mode than one past its limit.
+  const harness = harnessOf(record.agentId)
+  const within = isRanked(harness)
+    ? (modeRank(harness, mode) ?? FULL_ACCESS_RANK) <= maxRank
+    : unrankedModeAllowed(mode, maxRank, record.agentId)
+  return within ? mode : undefined
+}
+
+function storedModeIn(
+  record: Pick<SessionRecord, 'agentId' | 'config' | 'carry'>,
+  cachedModeId: string | null | undefined,
+): string | undefined {
+  const saved = savedValuesOf(record)
   if (!saved) return undefined
   const knownId = modeOptionIdFor(record.agentId)
   const fromKnown = knownId !== null ? saved[knownId] : undefined
@@ -49,14 +83,14 @@ export function storedModeOfRecord(
   return typeof fromCached === 'string' ? fromCached : undefined
 }
 
-/** Reads the saved mode rank from `record.config` and reports whether a mode key was persisted. */
+/** Reads the saved mode rank of a session and reports whether a mode key was persisted. */
 export function savedModeRankOfRecord(
-  record: Pick<SessionRecord, 'agentId' | 'config'>,
+  record: Pick<SessionRecord, 'agentId' | 'config' | 'carry'>,
   settings: HostSettings,
   cachedModeId: string | null | undefined,
 ): { hasMode: boolean; rank: ModeRank | null } {
   const harness = harnessOf(record.agentId)
-  const saved = record.config
+  const saved = savedValuesOf(record)
   const piNative = harness === 'pi' && !piPermissionModesEnabled(settings)
   if (!saved) return { hasMode: false, rank: isRanked(harness) && !piNative ? 1 : null }
   const rawMode = storedModeOfRecord(record, cachedModeId)
@@ -98,6 +132,7 @@ export interface NativeCallerLevelInput {
     | 'startedOutside'
     | 'bot'
     | 'config'
+    | 'carry'
     | 'permissionPolicy'
   > | null
   prepared: boolean

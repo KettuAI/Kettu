@@ -1413,6 +1413,8 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
           return { id: 'remote-work-1', branch: 'bot/fix' }
         case 'bots.checkFolder':
           return { ok: true, path: '/srv/api', name: 'api' }
+        case 'sessions.checkSend':
+          return { sent: true }
         case 'sessions.toolSend':
         case 'sessions.toolArchive':
         case 'sessions.deleteBotWork':
@@ -1476,6 +1478,12 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         text: 'Please continue',
         from: { sessionId: 'main-1', title: 'Bot' },
       },
+      check_send: {
+        kind: 'check_send',
+        hostId: HOST_ID,
+        sessionId: 'work-1',
+        requestId: 'send-1',
+      },
       archive_session: { kind: 'archive_session', hostId: HOST_ID, sessionId: 'work-1' },
       delete_session: { kind: 'delete_session', hostId: HOST_ID, sessionId: 'work-1' },
       detach_session: { kind: 'detach_session', hostId: HOST_ID, sessionId: 'work-1' },
@@ -1532,7 +1540,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(21)
+    expect(kinds).toHaveLength(22)
 
     const results = {} as Record<BotRemoteCall['kind'], Awaited<ReturnType<typeof run>>>
     for (const kind of kinds) {
@@ -1544,6 +1552,11 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(results.dispatch_session).toEqual({
       ok: true,
       data: { sessionId: 'remote-work-1', branch: 'bot/fix' },
+    })
+    expect(results.check_send).toEqual({ ok: true, data: { sent: true } })
+    expect(rpcCalls.find((c) => c.method === 'sessions.checkSend')?.payload).toEqual({
+      scope: 'work-1',
+      requestId: 'send-1',
     })
     expect(results.read_session_reply).toEqual({ ok: true, data: 'Latest reply' })
     expect(results.read_work_requests).toEqual({

@@ -156,4 +156,14 @@ describe('HostInboxController.answer delivery rollback', () => {
     expect(completed.item.status).toBe('done')
     expect(store.get(withOptions.id)?.status).toBe('done')
   })
+
+  it('keeps the item open while other work changes the folder of its session', async () => {
+    const { store, controller, deliverInboxAnswer } = makeController()
+    const item = store.add({ sessionId: 's', kind: 'hand_off', title: 'Go on?', taskTitle: 'Job' })
+    deliverInboxAnswer.mockRejectedValueOnce(new HostError('busy', 'Folder taken'))
+    const answer = { id: item.id, answer: 'approve' as const }
+    await expect(controller.answer(answer)).rejects.toMatchObject({ code: 'busy' })
+    expect(store.get(item.id)?.status).toBe('open')
+    expect((await controller.answer(answer)).item.status).toBe('done')
+  })
 })

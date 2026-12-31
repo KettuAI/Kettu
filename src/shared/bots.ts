@@ -14,7 +14,7 @@ import {
   type BotTurnAccess,
   type PluginBotChannelRole,
 } from './bot-channel-roles'
-import type { BotPendingResume, BotRepeatable } from './bot-resume'
+import type { BotPendingResume, BotSend, BotSendCheck } from './bot-resume'
 import type { BotDelivery, BotDeliveryGoesOn } from './bot-delivery'
 import type { AutoArchiveSummaryPayload } from './session-auto-archive'
 import type { BotHandoffAsk } from './bot-handoff-ask'
@@ -2879,16 +2879,8 @@ export type BotRemoteCall =
       tools?: BotToolSet
     }
   | { kind: 'check_folder'; hostId: string; path: string }
-  | ({
-      kind: 'send_session'
-      hostId: string
-      sessionId: string
-      text: string
-      /** Who the text comes from, so the session draws it as theirs or as Kettu's event. */
-      from?: FromSession
-      /** When true, steer into or interrupt a running turn instead of queuing behind it. */
-      now?: boolean
-    } & BotRepeatable)
+  | BotSend
+  | BotSendCheck
   | {
       kind: 'archive_session'
       hostId: string
@@ -2979,7 +2971,7 @@ export type BotRemoteAnswer =
   | { ok: true; data: unknown }
   | {
       ok: false
-      /** `unsure`: a message sent again did not go, since its computer cannot tell a repeat. */
+      /** `unsure`: that computer cannot tell whether a message had arrived before. */
       code: 'offline' | 'timeout' | 'not_found' | 'outdated' | 'unsure' | 'failed'
       message: string
       /** No answer came because macOS paused the app that holds the connections. */

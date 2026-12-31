@@ -1620,7 +1620,7 @@ export class AgentHost {
       settle: (sessionId, entryId, outcome) =>
         this.sessions.marketSettled(sessionId, entryId, outcome),
       tell: (sessionId, text) => {
-        this.sessions.sendCardAnswer(sessionId, text).catch((error: unknown) => {
+        this.sessions.sendCardAnswer(sessionId, text, true).catch((error: unknown) => {
           log('warn', `Could not tell a session about its card: ${(error as Error).message}`)
         })
       },
@@ -1710,12 +1710,11 @@ export class AgentHost {
       sessions: () => ({
         has: (id) => this.sessions.has(id),
         inboxSessionMeta: (id) => this.sessions.inboxSessionMeta(id),
-        buildAutoArchiveFinished: (id, fallbackMs) =>
-          this.sessions.buildAutoArchiveFinished(id, fallbackMs),
+        buildAutoArchiveFinished: (...args) => this.sessions.buildAutoArchiveFinished(...args),
         noteTurnPostedFailedInbox: (id) => this.sessions.noteTurnPostedFailedInbox(id),
         storeSessionBlobs: (id, blobs) => this.sessions.storeSessionBlobs(id, blobs),
-        deliverInboxAnswer: (id, prompt, event, portId, device, opts) =>
-          this.sessions.deliverInboxAnswer(id, prompt, event, portId, device, opts),
+        deliverInboxAnswer: (id, ...args) =>
+          this.userSends.answer(id, args[4], () => this.sessions.deliverInboxAnswer(id, ...args)),
         isMarkedUnread: (id) => this.sessions.isMarkedUnread(id),
         markUnread: (id, unread, byUser) => this.sessions.markUnread(id, unread, byUser),
         senderOf: (id) => this.sessions.decisions.senderOf(id),
@@ -1770,7 +1769,7 @@ export class AgentHost {
       onForwardsChanged: (forwards) => this.hub.broadcast({ type: 'ssh.forwards', forwards }),
       ...botSshDeps(() => ({ bots: this.bots, sessions: this.sessions })),
       tell: (sessionId, text) =>
-        this.sessions.sendCardAnswer(sessionId, text).catch((error: unknown) => {
+        this.sessions.sendCardAnswer(sessionId, text, true).catch((error: unknown) => {
           log('warn', `Could not tell a session about its SSH card: ${(error as Error).message}`)
         }),
       outcomeSettled: (sessionId) => this.sessions.sshOutcomeSettled(sessionId),
@@ -2132,7 +2131,7 @@ export class AgentHost {
       settleTargetAccess: (sessionId, entryId, outcome) =>
         this.sessions.botTargetAccessSettled(sessionId, entryId, outcome),
       tell: (sessionId, text) => {
-        this.sessions.sendCardAnswer(sessionId, text).catch((error: unknown) => {
+        this.sessions.sendCardAnswer(sessionId, text, true).catch((error: unknown) => {
           log(
             'warn',
             `Could not tell session ${sessionId} about its Bot grant card: ${(error as Error).message}`,
@@ -3097,8 +3096,7 @@ export class AgentHost {
             : this.agents.readFirstOptions(agentId),
         choices: (sessionId) => this.sessions.toolChoices(sessionId),
         held: (sessionId) => this.sessions.firstHeld(sessionId),
-        send: (sessionId, text, from, now) =>
-          this.sessions.sendFromTool(sessionId, text, from, now),
+        send: (...args) => this.sessions.sendFromTool(...args),
         switchAgent: (sessionId, params) => this.sessions.switchAgentFromTool(sessionId, params),
         stop: (sessionId, cascade, refusal) =>
           stopSessionTree(this.sessions, this.dispatcher, sessionId, cascade, refusal),
@@ -3141,14 +3139,14 @@ export class AgentHost {
           this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
         isOwnerDirectBot: (sessionId) => this.sessions.isOwnerDirectBotMain(sessionId),
         isDirectUserTurn: (sessionId) => this.sessions.isDirectUserSessionTurn(sessionId),
-        setBotWorkVisibility: (sessionId, visibility) => {
-          this.sessions.setBotWorkVisibility(sessionId, visibility)
-        },
+        setBotWorkVisibility: (...args) => this.sessions.setBotWorkVisibility(...args),
         botFolderWork: (sessionId) => this.bots.isFolderWorkSession(sessionId),
         botFolderWorkLevel: (sessionId, botId) => this.bots.folderWorkLevel(sessionId, botId),
-        botCanElevateWork: (callerId, targetHostId, sessionId) =>
-          this.bots.canElevateWorkPermission(callerId, targetHostId, sessionId),
+        botCanElevateWork: (...args) => this.bots.canElevateWorkPermission(...args),
+        botWorkSwitchLevel: (...args) => this.bots.workSwitchLevel(...args),
+        startBotWorkRaise: (params) => this.bots.startWorkRaise(params),
         elevateBotWorkPermission: (params) => this.bots.elevateWorkPermission(params),
+        holdBotWork: (params) => this.bots.holdWorkPermission(params),
         botUserSessionLevel: (callerId, target) => {
           const botId =
             this.bots.botIdOfMainSession(callerId) ?? this.sessions.botIdOfSession(callerId)
@@ -3177,8 +3175,9 @@ export class AgentHost {
           this.bots.handoffFollowUp(callerSessionId, targetSessionId, text, now),
         remoteHandoffFollowUp: (callerId, hostId, targetId, text, now) =>
           this.bots.remoteHandoffs.followUpOutbound(callerId, hostId, targetId, text, now),
-        rearmBotWork: (targetHostId, sessionId) =>
-          this.bots.rearmForRework(targetHostId, sessionId),
+        stopsOf: (hostId, id) =>
+          hostId ? this.bots.stops.of(hostId, id) : (this.sessions.reportStopEpoch.get(id) ?? 0),
+        rearmBotWork: (...args) => this.bots.rearmForRework(...args),
         botReportsWorkTo: (targetHostId, sessionId, callerSessionId) =>
           this.bots.reportsWorkSessionTo(targetHostId, sessionId, callerSessionId),
         botFollowUpReport: (targetHostId, sessionId, options) =>
@@ -4144,6 +4143,8 @@ export class AgentHost {
       botMainReportedWorkSessions: (sessionId) =>
         this.bots?.settledWorkSessionsForSession(sessionId) ?? [],
       botPaused: (botId) => this.bots?.isPaused(botId) ?? false,
+      botWorkSend: (sessionId, send) => this.userSends.run(sessionId, send),
+      botWorkHeldUp: async (...args) => (await this.bots?.workHeldUp(...args)) ?? null,
       botWorkHasActiveRequest: (sessionId) =>
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       botWorkHasUnfinishedRequest: (sessionId) =>
@@ -4530,7 +4531,7 @@ export class AgentHost {
         restoreBotChat: (sessionId) => this.sessions.restoreBotChat(sessionId),
         setBotChatLevel: (sessionId, level) => this.sessions.setBotChatLevel(sessionId, level),
         capBotChat: (sessionId) => this.sessions.capBotChat(sessionId),
-        lowerBotWork: (sessionId, level) => this.sessions.lowerBotWork(sessionId, level),
+        lowerBotWork: (...args) => this.sessions.lowerBotWork(...args),
         sessionTitle: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId).title : null,
         renameSession: (sessionId, title) => this.sessions.rename(sessionId, title),
@@ -4552,8 +4553,7 @@ export class AgentHost {
             Object.keys(queueOptions).length > 0 ? queueOptions : undefined,
           )
         },
-        sendFromTool: (sessionId, text, from, now) =>
-          this.sessions.sendFromTool(sessionId, text, from, now),
+        sendFromTool: (...args) => this.sessions.sendFromTool(...args),
         markBotContextDirty: (sessionId) => this.sessions.markBotContextDirty(sessionId),
         starterRank: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.starterRank(sessionId) : null,
@@ -4724,16 +4724,16 @@ export class AgentHost {
         opened: (sessionId) => this.sessions.noteOpened(sessionId),
         messaged: (sessionId) => this.sessions.dropUnreadMark(sessionId),
         countWorkingSessions: () => this.sessions.countWorkingSessions(),
-        upsertReceiptJob: (sessionId, botId, job) =>
-          this.sessions.upsertBotReceiptJob(sessionId, botId, job),
+        upsertReceiptJob: (...args) => this.sessions.upsertBotReceiptJob(...args),
         upsertRequestCard: (sessionId, draft, adds) =>
           this.sessions.upsertBotRequestCard(sessionId, draft, adds),
         pendingTargetAsks: (botId) => this.sessions.pendingBotTargetAsks(botId),
         botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
         isBotWorktreeMerged: (sessionId) => this.sessions.isBotWorktreeMerged(sessionId),
-        recheckExternallyRemovedBotWorktree: (sessionId, options) =>
-          this.sessions.recheckExternallyRemovedBotWorktree(sessionId, options),
+        recheckExternallyRemovedBotWorktree: (...args) =>
+          this.sessions.recheckExternallyRemovedBotWorktree(...args),
+        hasRepository: (projectPath) => this.worktrees.hasRepository(projectPath),
         removeBotWorktree: (sessionId, why, options) =>
           this.sessions.removeBotWorktree(sessionId, why, options),
         addHandoffEntry: (sessionId, params) => this.sessions.addBotHandoffEntry(sessionId, params),
@@ -11223,7 +11223,9 @@ export class AgentHost {
       'genui.saveState': ({ sessionId, entryId, state }) =>
         this.sessions.saveGenUiState(sessionId, entryId, state),
       'genui.submit': (params, { portId, device }) =>
-        this.sessions.submitGenUi(params, portId, fromDevice(device)),
+        this.userSends.run(params.sessionId, () =>
+          this.sessions.submitGenUi(params, portId, fromDevice(device)),
+        ),
       'genui.dismiss': ({ sessionId, entryId }, { device }) =>
         this.sessions.dismissGenUi(sessionId, entryId, fromDevice(device)),
       'genui.promote': ({ sessionId, entryId, state }) =>
@@ -13351,12 +13353,10 @@ export class AgentHost {
           }
           return { cancelled: false, copiedPath: res.copied.copiedPath }
         }
-        await sessions.completeFileAccessFallback(sessionId, entryId, {
-          mode: 'copied',
-          copied: [res.copied],
-          runningSend,
-          portId,
-        })
+        const how = { mode: 'copied' as const, copied: [res.copied], runningSend, portId }
+        await this.userSends.run(sessionId, () =>
+          sessions.completeFileAccessFallback(sessionId, entryId, how),
+        )
         return { cancelled: false, copiedPath: res.copied.copiedPath }
       },
       'fileAccess.probe': async () => {
@@ -13381,11 +13381,10 @@ export class AgentHost {
         sessions.dismissFileAccessFallback(sessionId, entryId)
       },
       'fileAccess.completeFallback': async ({ sessionId, entryId, runningSend }, { portId }) => {
-        const sent = await sessions.completeFileAccessFallback(sessionId, entryId, {
-          mode: 'fda',
-          runningSend,
-          portId,
-        })
+        const how = { mode: 'fda' as const, runningSend, portId }
+        const sent = await this.userSends.run(sessionId, () =>
+          sessions.completeFileAccessFallback(sessionId, entryId, how),
+        )
         return { sent }
       },
       'browser.answerOrigin': ({ sessionId, entryId, decision }, { device }) => {

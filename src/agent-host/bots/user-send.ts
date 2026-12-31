@@ -18,11 +18,21 @@ export class BotWorkUserSends {
   constructor(
     private readonly sessions: Pick<
       SessionManager,
-      'isBotWork' | 'turnMark' | 'wentOnSince' | 'noteUserResumed'
+      'isBotWork' | 'isSessionArchived' | 'turnMark' | 'wentOnSince' | 'noteUserResumed'
     >,
     private readonly bots: Pick<BotManager, 'rearmForRework'>,
     private readonly now: () => number = Date.now,
   ) {}
+
+  /** The same for an answer from the inbox, which an archived session gets only with `unarchive`. */
+  answer<T>(
+    sessionId: string,
+    options: { unarchive?: boolean } | undefined,
+    send: () => Promise<T>,
+  ): Promise<T> {
+    const reaches = options?.unarchive === true || !this.sessions.isSessionArchived(sessionId)
+    return reaches ? this.run(sessionId, send) : send()
+  }
 
   /**
    * Runs `send` with the session's work counted as running again. Unless that sets the session to

@@ -1014,6 +1014,7 @@ export class SessionDispatcher {
     bot?: FromBot
     /** True when `bot` only attributes a follow-up to the Bot's own `bot_work` session. */
     ownBotWork?: boolean
+    refuseIfStopped?: () => void
   }): Promise<RemoteToolDelivery> {
     await this.load()
     if (!params.targetHost.hostId) {
@@ -1039,6 +1040,7 @@ export class SessionDispatcher {
         params.targetSessionId,
       ).catch(() => null)
     }
+    params.refuseIfStopped?.()
     const cacheKey = this.summaryCacheKey(params.targetHost.hostId, params.targetSessionId)
     const cachedBefore = params.report ? this.recentSummaries.get(cacheKey) : undefined
     const minSummarySeq = this.summarySeq
@@ -1384,6 +1386,7 @@ export class SessionDispatcher {
     report: boolean
     bot?: FromBot
     botUserSession?: boolean
+    refuseIfStopped?: () => void
   }): Promise<RemoteToolSwitchAgentResult> {
     await this.load()
     if (!params.targetHost.hostId) {
@@ -1414,6 +1417,7 @@ export class SessionDispatcher {
         params.targetSessionId,
       ).catch(() => null)
     }
+    if (sendsFollowUp) params.refuseIfStopped?.()
     const cacheKey = this.summaryCacheKey(params.targetHost.hostId, params.targetSessionId)
     const cachedBefore = trackReport ? this.recentSummaries.get(cacheKey) : undefined
     const minSummarySeq = this.summarySeq

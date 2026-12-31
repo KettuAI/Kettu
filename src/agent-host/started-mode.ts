@@ -187,6 +187,39 @@ export function isUnrankedFullAccessMode(mode: string, agent?: AgentId): boolean
   return isFullAccessMode(trimmed, agent) || UNRANKED_FULL_ACCESS_ALIASES.has(lower)
 }
 
+// The mode in which an unranked harness without a Full access mode of its own runs everything.
+// Listed per harness: the same id can be a narrower mode elsewhere, as `build` is on ZCode.
+const UNRANKED_WIDEST_MODES: Partial<Record<HarnessId, string>> = {
+  opencode: 'build',
+  cline: 'act',
+}
+
+/** Whether `mode` lets an agent of an unranked harness act without asking. */
+export function isUnrankedWidestMode(mode: string, agent: AgentId): boolean {
+  const harness = harnessOf(agent)
+  if (isRanked(harness)) return false
+  return isUnrankedFullAccessMode(mode, agent) || UNRANKED_WIDEST_MODES[harness] === mode.trim()
+}
+
+/**
+ * The offered mode of an unranked harness that `value` names, by id or name, or as a Full access
+ * alias such as `"full-access"`. Null when it names none.
+ */
+export function matchUnrankedMode<T extends { id: string; name: string }>(
+  agent: AgentId,
+  modes: readonly T[],
+  value: string,
+): T | null {
+  const trimmed = value.trim()
+  const lower = trimmed.toLowerCase()
+  const named =
+    modes.find((mode) => mode.id === trimmed) ??
+    modes.find((mode) => mode.id.toLowerCase() === lower || mode.name.toLowerCase() === lower)
+  if (named) return named
+  if (!isUnrankedFullAccessMode(trimmed, agent)) return null
+  return modes.find((mode) => isUnrankedWidestMode(mode.id, agent)) ?? null
+}
+
 /** Whether an unranked harness mode id is an explicit read-only or asking mode. */
 export function isSafeUnrankedMode(mode: string): boolean {
   return SAFE_UNRANKED_MODES.includes(mode.trim().toLowerCase())
