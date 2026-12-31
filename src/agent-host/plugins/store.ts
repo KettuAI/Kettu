@@ -82,7 +82,7 @@ export const PLUGINS_VERSION = 1
 export const PLUGINS_MIGRATIONS: Readonly<Record<number, Migration>> = {}
 
 /** A folder of a plugin's own folder that holds one version of the package. */
-export const VERSION_DIR = /^v-[0-9a-f]{12}$/
+export const VERSION_DIR = /^v-(?:git-)?[0-9a-f]{12}$/
 /** A folder of a plugin's own folder that holds its program. */
 export const PROGRAM_DIR = /^p-[0-9a-f]{12}$/
 const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,127}$/
@@ -976,6 +976,10 @@ async function entriesIn(dir: string) {
   })
 }
 
+export async function hasGitPackage(dir: string): Promise<boolean> {
+  return (await entriesIn(dir)).some((name) => name.startsWith('v-git-') && VERSION_DIR.test(name))
+}
+
 class PluginInventory extends JsonFile<PluginsFile> {
   override async load(): Promise<PluginsFile> {
     const inventory = await super.load()
@@ -987,8 +991,12 @@ class PluginInventory extends JsonFile<PluginsFile> {
       if (!entries.some((name) => name.startsWith(prefix) && name.endsWith('.json')))
         return inventory
     } else if (this.status !== 'corrupt') return inventory
-    const dirs = await entriesIn(path.join(state, '..', 'marketplace', 'kettu-plugins'))
-    inventory.recovering = dirs.filter((id) => PLUGIN_ID.test(id))
+    // A Git package was never synced. Its repository need not be reachable to resume sync.
+    const root = path.join(state, '..', 'marketplace', 'kettu-plugins')
+    for (const id of await entriesIn(root)) {
+      if (!PLUGIN_ID.test(id)) continue
+      if (!(await hasGitPackage(path.join(root, id)))) (inventory.recovering ??= []).push(id)
+    }
     return inventory
   }
 }

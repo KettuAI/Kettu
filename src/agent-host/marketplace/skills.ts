@@ -1603,6 +1603,25 @@ export class MarketSkillsService {
     await this.keep(id, name, files)
   }
 
+  /** A Git recovery has no previous record to reapply. Keep each old copy until the whole change succeeds. */
+  recoverPluginSkills(
+    items: { id: string; name: string; files: SkillFiles }[],
+    save: () => Promise<void>,
+  ): Promise<void> {
+    return this.inTurn(async () => {
+      await this.recovered()
+      const keep = async (at: number): Promise<void> => {
+        const item = items[at]
+        if (!item) return save()
+        const { id, name, files } = item
+        await this.restoreChange(id)
+        skillInfo(skillText(files), name)
+        await this.keepNow(id, name, files, { save: () => keep(at + 1) })
+      }
+      await keep(0)
+    })
+  }
+
   /** The skill folders the agent gets, each holding one skill, in the settings' order. */
   roots(agentId: AgentId, reach: SkillReach = {}): string[] {
     return this.deps
@@ -1966,14 +1985,17 @@ export class MarketSkillsService {
   private changeSkill<T>(id: string, run: () => Promise<T>): Promise<T> {
     return this.inTurn(async () => {
       await this.recovered()
-      const left = this.unrestored.get(id)
-      if (left) {
-        await this.putBack(left)
-        this.unrestored.delete(id)
-        for (const folder of left.folders) this.held.delete(folder)
-      }
+      await this.restoreChange(id)
       return run()
     })
+  }
+
+  private async restoreChange(id: string) {
+    const left = this.unrestored.get(id)
+    if (!left) return
+    await this.putBack(left)
+    this.unrestored.delete(id)
+    for (const folder of left.folders) this.held.delete(folder)
   }
 
   /**

@@ -7,7 +7,7 @@
 // plugin host runs a script, from what `scripts` lists.
 
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentId } from '@shared/agents'
 import { sameGitTree } from '@shared/plugin-git'
@@ -68,7 +68,7 @@ import type { Exec } from '../git/exec'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
 import type { DownloadedFile } from '../marketplace/community'
-import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
+import type { JsonFile, LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
 import type { NativePlugin } from '../plugin-runtime/native-programs'
 import { ACCESS_DIGESTS_VERSION, addedAccess, computePackageAccessDigests } from './access'
@@ -84,7 +84,6 @@ import {
   PluginChoices,
   recheckApproval,
 } from './controls'
-import { refusal } from './manifest'
 import {
   applyLocalManifestRefresh,
   buildHeldUpdate,
@@ -111,8 +110,9 @@ import {
   type SettingTargets,
 } from './setting-targets'
 import { readPackage, readPackageFolder, type PackageFile, type PluginPackage } from './package'
-import type { UnpackedArchives } from './local-package'
+import { intactPackage, writePackage, type UnpackedArchives } from './local-package'
 import { installRevision, pluginId } from './plugin-id'
+import { gitRecovery, keepRecoveredAccess, type GitRecovery } from './git-recovery'
 import {
   applySwitches,
   deferDynamicAccess,
@@ -149,7 +149,6 @@ const FIRST_CHECK_MS = 60_000
 export const UPDATE_CHECK_MS = 6 * 60 * 60_000
 /** The most programs one change fetches: its own, and those of the plugins it installs with it. */
 const MAX_FETCHES = 10
-const PARTIAL = '.partial-'
 const RM_DIR = { recursive: true, force: true, maxRetries: 4, retryDelay: 50 } as const
 const PENDING_REMOVAL_RETRY_MS = 5_000
 const PENDING_REMOVAL_MAX_ATTEMPTS = 6
@@ -186,6 +185,10 @@ export interface PluginsDeps {
   }): Promise<void>
   /** Copies a skill's files into the skills Kettu keeps, in place of any copy before. */
   keepSkill(id: string, name: string, files: PackageFile[]): Promise<void>
+  recoverSkills?(
+    items: { id: string; name: string; files: PackageFile[] }[],
+    save: () => Promise<void>,
+  ): Promise<void>
   workflows: {
     /** Writes a plugin's workflow, unapproved unless its text is the one approved; gives its id. */
     install(text: string, origin: PluginWorkflowOrigin): Promise<string>
@@ -252,6 +255,7 @@ export interface ChannelRoute {
 /** A bidirectional Bot channel declared by an enabled plugin holding `bots.bridge`. */
 export interface InstalledBotChannel {
   channelKey: string
+  localSecrets?: boolean
   pluginId: string
   pluginName: string
   pluginTitle: string
@@ -781,6 +785,7 @@ export class PluginsService {
         const missingRequiredSettings = this.missing(record).map((setting) => setting.key)
         return (record.contents.botChannels ?? []).map((channel) => ({
           channelKey: botChannelKey(record.id, channel.id),
+          localSecrets: record.source.kind === 'git',
           pluginId: record.id,
           pluginName: record.contents.name,
           pluginTitle: record.contents.title,
@@ -1225,21 +1230,19 @@ export class PluginsService {
     const before = file.plugins[id]
     const keep = plan.source.kind === 'git'
     const repair = keep && before && sameGitTree(before.revision, plan.revision)
-    if (
-      repair &&
-      (await readPackageFolder(this.packageDir(before)).then(
-        (files) => fingerprintOf(files) === fingerprintOf(plan.pkg.files),
-        () => false,
-      ))
-    ) {
+    if (repair && (await intactPackage(this.packageDir(before), plan.pkg.files))) {
       const accepted = await this.refuseRecalled(plan.source, plan, before, acceptRecall)
       if (acceptRecall) before.recallsAccepted = [...new Set(accepted)]
       if ((await this.recalls.settle(before)) || acceptRecall) this.save()
       this.plans.delete(token)
       return this.installed(before)
     }
-    const canUndo = keep && !repair && !this.trash.has(id)
-    const record = await this.put(id, plan.source, plan, before, keep, false, acceptRecall)
+    const prior =
+      keep && !before && !this.trash.has(id) && !file.pendingRemovals?.includes(id)
+        ? await gitRecovery(id, this.folderOf(id), await this.deps.settings())
+        : undefined
+    const canUndo = keep && !repair && !prior && !this.trash.has(id)
+    const record = await this.put(id, plan.source, plan, before, keep, false, acceptRecall, prior)
     this.plans.delete(token)
     if (plan.source.kind === 'kettu' && record.revision) {
       this.deps.count?.(plan.source.id, record.revision, before ? 'update' : 'install')
@@ -1969,6 +1972,7 @@ export class PluginsService {
     keep: boolean,
     automatic = false,
     acceptRecall?: string,
+    prior?: GitRecovery,
   ): Promise<PluginRecord> {
     const accepted = await this.refuseRecalled(source, fetched, before, acceptRecall)
     const was = before ? await this.snapshot(before) : null
@@ -1992,21 +1996,30 @@ export class PluginsService {
     const had = [before?.program, before?.previous?.program]
     const { contents } = fetched.pkg
     const program = await this.takeProgram({ id, source, contents }, had)
-    const dir = `v-${randomBytes(6).toString('hex')}`
+    const dir = `v-${source.kind === 'git' ? 'git-' : ''}${randomBytes(6).toString('hex')}`
+    const record = before ?? newRecord(id, source, dir, contents, this.now())
+    if (prior) {
+      record.kept.skills = prior.skills.map((item) => item.id)
+      record.kept.servers = prior.servers.map((item) => item.id)
+    }
     try {
-      await this.writePackage(this.packageDir({ id, dir }), fetched.pkg.files)
+      await writePackage(
+        this.packageDir({ id, dir }),
+        fetched.pkg.files,
+        (path) => this.removeDir(path),
+        this.deps.log,
+      )
     } catch (error) {
       if (program && !had.includes(program)) {
         await this.removePackageDirLocked(id, program.dir, file)
       }
       throw error
     }
-    const record = before ?? newRecord(id, source, dir, contents, this.now())
     try {
-      await this.apply(record, fetched.pkg, dir)
+      await this.apply(record, fetched.pkg, dir, undefined, prior && this.deps.recoverSkills)
     } catch (error) {
-      await this.undo(record, was)
-      if ((before || undoable) && program && !had.includes(program)) {
+      await this.undo(record, was, prior)
+      if ((before || undoable || prior) && program && !had.includes(program)) {
         await this.removePackageDirLocked(id, program.dir, file)
       }
       try {
@@ -2020,6 +2033,7 @@ export class PluginsService {
       throw error
     }
     if (was) recheckApproval(record, was.contents.permissions)
+    if (prior) keepRecoveredAccess(record, prior)
     const old = was
       ? {
           dir: was.dir,
@@ -2118,7 +2132,11 @@ export class PluginsService {
    * After a failed change: the version before is applied again, or a first install removed, but for
    * the folder when Undo still needs it.
    */
-  private async undo(record: PluginRecord, was: PluginSnapshot | null): Promise<void> {
+  private async undo(
+    record: PluginRecord,
+    was: PluginSnapshot | null,
+    prior?: GitRecovery,
+  ): Promise<void> {
     try {
       if (was) {
         record.added = was.added
@@ -2127,9 +2145,10 @@ export class PluginsService {
         return
       }
       await this.deps.editSettings({
-        skills: { remove: record.kept.skills },
-        servers: { remove: record.kept.servers },
+        skills: { remove: record.kept.skills, put: prior?.skills },
+        servers: { remove: record.kept.servers, put: prior?.servers },
       })
+      if (prior) return
       await this.deps.workflows.remove(record.id)
       if (!this.trash.has(record.id)) await rm(this.folderOf(record.id), RM_DIR)
     } catch (error) {
@@ -2151,6 +2170,7 @@ export class PluginsService {
     pkg: PluginPackage,
     dir: string,
     restore?: ItemSettings,
+    recover?: PluginsDeps['recoverSkills'],
   ): Promise<void> {
     const { id } = record
     const root = this.packageDir({ id, dir })
@@ -2171,10 +2191,12 @@ export class PluginsService {
     })
     const everySkill = [...packaged, ...own.skills]
     const skipped = taken(id, everySkill, settings.skills)
+    const copies = []
     for (const skill of everySkill) {
       if (skipped.some((item) => item.name === skill.name)) continue
       const itemId = pluginItemId(id, skill.name)
-      await this.deps.keepSkill(itemId, skill.name, skill.files)
+      if (recover) copies.push({ id: itemId, name: skill.name, files: skill.files })
+      else await this.deps.keepSkill(itemId, skill.name, skill.files)
       const current =
         restore?.skills.get(itemId) ?? settings.skills.find((item) => item.id === itemId)
       const kept = current ?? registrationAccess(record, 'skills', itemId)
@@ -2207,70 +2229,45 @@ export class PluginsService {
         ...itemAccess(record, kept),
       })
     }
-    const gone = (before: readonly string[], now: readonly { id: string }[]): string[] =>
-      before.filter((itemId) => !now.some((item) => item.id === itemId))
-    await this.deps.editSettings({
-      skills: { remove: gone(record.kept.skills, skills), put: skills },
-      servers: { remove: gone(record.kept.servers, servers), put: servers },
-    })
-    record.kept.skills = skills.map((item) => item.id)
-    record.skipped = skipped
-    record.kept.servers = servers.map((item) => item.id)
-    if (own.added) record.added = own.added
-    else delete record.added
-    const workflows: string[] = []
-    for (const item of contents.workflows) {
-      const file = pkg.files.find((entry) => entry.path === item.path)
-      if (!file) continue
-      workflows.push(
-        await this.deps.workflows.install(file.data.toString('utf8'), {
-          kind: 'plugin',
-          pluginId: id,
-          name: item.name,
-          plugin: contents.title,
-        }),
+    const save = async () => {
+      const gone = (before: readonly string[], now: readonly { id: string }[]): string[] =>
+        before.filter((itemId) => !now.some((item) => item.id === itemId))
+      await this.deps.editSettings({
+        skills: { remove: gone(record.kept.skills, skills), put: skills },
+        servers: { remove: gone(record.kept.servers, servers), put: servers },
+      })
+      record.kept.skills = skills.map((item) => item.id)
+      record.skipped = skipped
+      record.kept.servers = servers.map((item) => item.id)
+      if (own.added) record.added = own.added
+      else delete record.added
+      const workflows: string[] = []
+      for (const item of contents.workflows) {
+        const file = pkg.files.find((entry) => entry.path === item.path)
+        if (!file) continue
+        workflows.push(
+          await this.deps.workflows.install(file.data.toString('utf8'), {
+            kind: 'plugin',
+            pluginId: id,
+            name: item.name,
+            plugin: contents.title,
+          }),
+        )
+      }
+      await this.deps.workflows.remove(
+        id,
+        contents.workflows.map((item) => item.name),
       )
+      record.kept.workflows = workflows
     }
-    await this.deps.workflows.remove(
-      id,
-      contents.workflows.map((item) => item.name),
-    )
-    record.kept.workflows = workflows
+    if (recover) await recover(copies, save)
+    else await save()
     record.dir = dir
     record.contents = contents
     record.accessDigests = computePackageAccessDigests(pkg)
     record.fingerprint = fingerprintOf(pkg.files)
     record.parsedAppVersion = this.deps.appVersion
     applySwitches(record, added, restore)
-  }
-
-  /** Writes a package's files as `dir`, renamed into place only once every file is written. */
-  private async writePackage(dir: string, files: readonly PackageFile[]): Promise<void> {
-    const partial = path.join(path.dirname(dir), `${PARTIAL}${randomUUID()}`)
-    const root = path.resolve(partial)
-    try {
-      await mkdir(root, { recursive: true })
-      for (const file of files) {
-        const target = path.resolve(root, ...file.path.split('/'))
-        if (!target.startsWith(root + path.sep)) {
-          throw refusal(t('plugins.unsafePath', { path: file.path.slice(0, 200) }))
-        }
-        await mkdir(path.dirname(target), { recursive: true })
-        // A bundled program keeps its run bit; nothing else of the source's modes comes along.
-        await writeFile(target, file.data, { mode: file.mode & 0o111 ? 0o755 : 0o644 })
-      }
-      await renameWithRetry(partial, dir)
-    } catch (error) {
-      try {
-        await this.removeDir(partial)
-      } catch (cleanupError) {
-        this.deps.log(
-          'warn',
-          `Could not remove partial plugin folder ${path.basename(partial)}: ${logText(cleanupError)}`,
-        )
-      }
-      throw error
-    }
   }
 
   private installed(record: PluginRecord): InstalledKettuPlugin {

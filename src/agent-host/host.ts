@@ -349,6 +349,7 @@ import { RolesService } from './roles/service'
 import { PluginRecalls, recallsFile } from './plugins/recalls'
 import { pluginReportCall } from './plugins/report'
 import { PluginsService } from './plugins/service'
+import { MissingGitPlugins } from './plugins/git-recovery'
 import { PluginThemeIndex } from './plugins/theme-index'
 import { pluginsFile as kettuPluginsFile } from './plugins/store'
 import { PublishDrafts } from './marketplace/publish-drafts'
@@ -1031,6 +1032,7 @@ export class AgentHost {
   })
   private readonly marketBundles: MarketBundlesService
   private readonly plugins: PluginsService
+  private readonly missingGit = new MissingGitPlugins()
   private readonly pluginRecalls: PluginRecalls
   /** Kettu's own slash commands: the plugins' and the user's own. */
   private readonly commands: CommandsService
@@ -2647,18 +2649,14 @@ export class AgentHost {
         return { skills: marketplace.skills, servers: marketplace.mcp }
       },
       editSettings: async ({ skills, servers }) => {
-        await this.settingsCall({
-          kind: 'change',
-          plugins: true,
-          patch: {
-            marketplace: {
-              ...(skills ? { skillsEdit: skills } : {}),
-              ...(servers ? { mcpEdit: servers } : {}),
-            },
-          },
-        })
+        const marketplace = {
+          ...(skills ? { skillsEdit: skills } : {}),
+          ...(servers ? { mcpEdit: servers } : {}),
+        }
+        await this.settingsCall({ kind: 'change', plugins: true, patch: { marketplace } })
       },
       keepSkill: (id, name, files) => this.marketSkills.keepFiles(id, name, files),
+      recoverSkills: (items, save) => this.marketSkills.recoverPluginSkills(items, save),
       workflows: {
         install: (text, origin) => this.workflowLibrary.installPlugin(text, origin),
         remove: (pluginId, keep) => this.workflowLibrary.removePlugin(pluginId, keep),
@@ -4806,7 +4804,7 @@ export class AgentHost {
       legacyChannelSettings: {
         read: (pluginId, fields) => {
           if (!this.pluginSecretsLoaded) return null
-          const secrets = this.pluginSecrets[this.plugins.secretId(pluginId)] ?? {}
+          const secrets = this.pluginSecrets[pluginId] ?? {}
           const plain = this.plugins.storedValues(pluginId)
           const out: Record<string, string> = {}
           for (const field of fields) {
@@ -4816,10 +4814,9 @@ export class AgentHost {
           return out
         },
         clear: async (pluginId, fields) => {
-          const id = this.plugins.secretId(pluginId)
           for (const field of fields) {
-            if (field.type !== 'secret' || !this.pluginSecrets[id]?.[field.key]) continue
-            await this.askPluginSecret(id, field.key, null)
+            if (field.type !== 'secret' || !this.pluginSecrets[pluginId]?.[field.key]) continue
+            await this.askPluginSecret(pluginId, field.key, null)
           }
         },
       },
@@ -5397,6 +5394,8 @@ export class AgentHost {
         agentProviders: () => host.agentProvidersStore.load(),
         agentInbox: () => host.agentInbox.load(),
       })
+    await host.missingGit.load(host.plugins, host.settings)
+    host.settings = host.missingGit.protect(host.settings)
     host.sessionsLoaded = true
     const { userDataPath, platform } = options
     await startup.run(
@@ -6080,6 +6079,7 @@ export class AgentHost {
 
   /** `host:settings`: binary overrides, the proxy and background fetch, applied live. */
   async updateSettings(next: HostSettings): Promise<void> {
+    next = this.missingGit.protect(next)
     const previous = this.settings
     const previousHostName = this.localHostName()
     if (JSON.stringify(previous.marketplace.mcp) !== JSON.stringify(next.marketplace.mcp)) {
@@ -8533,6 +8533,8 @@ export class AgentHost {
    * when plugin tools changed so clients never hit an unload/register race window.
    */
   private syncPluginsChanged(): void {
+    const restored = this.missingGit.restored(this.plugins)
+    if (restored) void this.updateSettings(restored)
     // 若有插件被禁用或卸载，立即通知远端宿主清理其归属的活跃端口隧道
     const currentEnabled = new Set(Object.keys(this.plugins.pluginPermissionSnapshot().permissions))
     for (const prevId of this.enabledPluginIds) {

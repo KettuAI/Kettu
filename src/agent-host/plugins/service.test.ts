@@ -1,5 +1,15 @@
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,7 +18,8 @@ import { MARKET_ICON_LIMITS, type MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { PluginRecall } from '@shared/plugin-recalls'
 import { PLUGIN_STATUS_CHARS, pluginItemId, pluginState } from '@shared/plugins'
-import { applyListEdit } from '@shared/settings'
+import { applyListEdit, DEFAULT_SETTINGS } from '@shared/settings'
+import { hostSettings } from '../../main/settings-schema'
 import { usableWorkflow } from '@shared/workflow'
 import { MarketSkillsService, skillFolder, skillsCatalogFile } from '../marketplace/skills'
 import { createExec, type Exec } from '../git/exec'
@@ -18,6 +29,7 @@ import { claudePluginFiles } from './claude-plugin-fixture'
 import { convertFolder } from './convert'
 import type { RecallSource } from './recall-hold'
 import { addedAccess } from './access'
+import { MissingGitPlugins } from './git-recovery'
 import { pluginId, PluginsService, type PluginSettings } from './service'
 import { emptyPluginsFile, parsePluginsFile, pluginsFile, type PluginsFile } from './store'
 
@@ -184,6 +196,7 @@ async function host(
       if (edit.servers) settings.servers = applyListEdit(settings.servers, edit.servers)
     },
     keepSkill: (id, name, files) => skills.keepFiles(id, name, files),
+    recoverSkills: (items, save) => skills.recoverPluginSkills(items, save),
     workflows: {
       install: (text, origin) => library.installPlugin(text, origin),
       remove: (id, keep) => library.removePlugin(id, keep),
@@ -683,6 +696,135 @@ it('allows a confirmed fresh install after corruption without losing the backup'
   expect(await readFile(file.backupPath!, 'utf8')).toBe('{')
   expect(await again.plugins.listForSync()).toMatchObject([{ id }])
 })
+
+it('resumes sync after restoring public plugins even when the Git remote is gone', async () => {
+  const { h, source, transport } = await gitFixture()
+  const git = await h.plugins.install((await h.plugins.inspect(source)).token)
+  const original = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+  h.plugins.stop()
+  transport.offline = true
+  const file = pluginsFile(root, log)
+  await mkdir(path.dirname(file.file), { recursive: true })
+  await writeFile(file.file, '{')
+  const reopened = await host(await file.load(), { exec: h.exec })
+  expect(reopened.saved().recovering).toEqual([original.id])
+  await reopened.plugins.install((await reopened.plugins.inspect(fromMarket)).token)
+  const after = await restartPlugins(reopened)
+  expect(await after.plugins.listForSync()).toMatchObject([{ id: original.id }])
+  expect(existsSync(h.plugins.folderOf(git.id))).toBe(true)
+  expect(await readFile(file.backupPath!, 'utf8')).toBe('{')
+  expect(transport.clones).toBe(1)
+})
+
+it.each(['inventory', 'record'])(
+  'protects data and reconciles Marketplace items when recovering a Git %s',
+  async (damage) => {
+    const { h, source, repo, run, commit } = await gitFixture()
+    const { id } = await h.plugins.install((await h.plugins.inspect(source)).token)
+    const data = path.join(h.plugins.dataDir(id), 'mine')
+    await writeFile(data, 'keep')
+    const old = h.plugins.packageDirOf(id)!
+    const access = {
+      on: true,
+      agents: ['pi'],
+      projects: { mode: 'only', paths: [repo] },
+      toolsOff: ['post'],
+      terminal: false,
+    }
+    Object.assign(h.settings.servers[0]!, access)
+    h.plugins.stop()
+    const file = pluginsFile(root, log)
+    await mkdir(path.dirname(file.file), { recursive: true })
+    await writeFile(
+      file.file,
+      damage === 'inventory' ? '{' : JSON.stringify({ version: 1, plugins: { [id]: {} } }),
+    )
+    const active = await host(await file.load(), { exec: h.exec })
+    Object.assign(active.settings, structuredClone(h.settings))
+    expect(await active.plugins.list()).toEqual([])
+    const guard = new MissingGitPlugins()
+    const settings = () => ({
+      ...hostSettings(DEFAULT_SETTINGS, 'en'),
+      marketplace: { skills: active.settings.skills, mcp: active.settings.servers },
+    })
+    await guard.load(active.plugins, settings())
+    expect(guard.protect(settings()).marketplace).toMatchObject({
+      skills: [{ on: false }],
+      mcp: [{ on: false }],
+    })
+    const skill = h.skillFile(h.settings.skills[0]!.id, 'review')
+    const previous = await readFile(skill, 'utf8')
+    await writeTree(repo, {
+      'kit/sh.kettu/workflows/quick.yaml': WORKFLOW,
+      'kit/skills/review/SKILL.md': `${previous}\nChanged.\n`,
+    })
+    await commit('1.1.0', true, ['extensions.register'])
+    const install = async () => active.plugins.install((await active.plugins.inspect(source)).token)
+    vi.spyOn(active.library, 'installPlugin').mockRejectedValueOnce(new Error('disk full'))
+    await expect(install()).rejects.toThrow('disk full')
+    expect(await readFile(skill, 'utf8')).toBe(previous)
+    expect(guard.restored(active.plugins)).toBeUndefined()
+    expect(await readFile(data, 'utf8')).toBe('keep')
+    expect(existsSync(old)).toBe(true)
+    expect(active.settings).toEqual(h.settings)
+    expect(
+      (await readdir(active.plugins.folderOf(id))).filter((dir) => dir.startsWith('v-')),
+    ).toHaveLength(1)
+    await run('rm', '--', 'kit/skills/review/SKILL.md')
+    await commit('1.2.0', true, ['extensions.register'])
+    expect((await install()).undoInstall).toBeUndefined()
+    expect(guard.protect(settings()).marketplace.mcp[0]?.on).toBe(false)
+    expect(guard.restored(active.plugins)?.marketplace).toMatchObject({ skills: [], mcp: [access] })
+    expect(active.settings.skills).toEqual([])
+    expect(active.settings.servers).toMatchObject([access])
+    expect(await readFile(data, 'utf8')).toBe('keep')
+    expect(active.told.purged).toEqual([])
+    expect(active.plugins.secretId(id)).toBe(`git:${id}`)
+  },
+  30000,
+)
+
+it('removes a stale Git server on recovery and remembers restrictions if it registers again', async () => {
+  const { h, source, run, commit } = await gitFixture()
+  const { id } = await h.plugins.install((await h.plugins.inspect(source)).token)
+  Object.assign(h.settings.servers[0]!, { agents: ['pi'], toolsOff: ['post'] })
+  h.settings.skills[0]!.on = false
+  await run('rm', '--', 'kit/mcp.json')
+  await commit('1.1.0', true, ['extensions.register'])
+  const active = await host(emptyPluginsFile(), { exec: h.exec })
+  Object.assign(active.settings, h.settings)
+  await active.plugins.install((await active.plugins.inspect(source)).token)
+  expect(active.settings.servers).toEqual([])
+  expect(active.settings.skills[0]?.on).toBe(false)
+  const restarted = await restartPlugins(active)
+  await restarted.plugins.extensions.addServer(id, 'review', {
+    type: 'streamable-http',
+    url: 'https://tracker.example.org/mcp',
+  })
+  expect(restarted.settings.servers).toMatchObject([{ agents: ['pi'], toolsOff: ['post'] }])
+  await restarted.plugins.uninstall(id)
+  expect(restarted.settings).toEqual({ skills: [], servers: [] })
+})
+
+it.skipIf(process.platform === 'win32')(
+  'repairs the run bit of a Git program on same-tree reinstall',
+  async () => {
+    const { h, source, repo, run } = await gitFixture()
+    await writeTree(repo, {
+      'kit/bin/server': '#!/bin/sh\n',
+      'kit/mcp.json': packageFiles()['mcp.json']!,
+    })
+    await run('add', '--chmod=+x', '--', 'kit/bin/server')
+    await run('add', '--', 'kit/mcp.json')
+    await run('commit', '--no-gpg-sign', '-m', 'executable')
+    const install = async () => h.plugins.install((await h.plugins.inspect(source)).token)
+    const { id } = await install()
+    const program = () => path.join(h.plugins.packageDirOf(id)!, 'bin/server')
+    await chmod(program(), 0o644)
+    expect((await install()).undoInstall).toBeUndefined()
+    expect((await stat(program())).mode & 0o100).toBe(0o100)
+  },
+)
 
 it('refuses uninstall, edits and installs while the inventory is read-only', async () => {
   const first = await host()

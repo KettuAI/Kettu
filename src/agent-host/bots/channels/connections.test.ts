@@ -701,6 +701,19 @@ describe('Per-Bot channel connections', () => {
       await manager.load()
     }
 
+    it('leaves Git credentials on this computer when a channel switches to per-Bot connections', async () => {
+      installed = [{ ...telegram, localSecrets: true }]
+      await writeV2({
+        [TG_KEY]: { enabled: true, defaultBotId: 'bot-life', ownerIds: ['tg-user-7'] },
+      })
+      legacy[TG] = { botToken: '999:legacy' }
+      await reload()
+      expect(connectionOf(TG_KEY, 'bot-life')).toBeUndefined()
+      expect(store.size).toBe(0)
+      expect(legacy[TG]).toEqual({ botToken: '999:legacy' })
+      expect(cleared).toEqual([])
+    })
+
     it('moves it to the default Bot, carries Telegram owners and leaves the others to connect', async () => {
       await writeV2({
         [TG_KEY]: {
