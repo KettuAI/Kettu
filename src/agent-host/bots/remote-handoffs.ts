@@ -1033,8 +1033,8 @@ export class RemoteBotHandoffs {
     await this.settleOutbound(record, event.status, event.summary, event.endedAt, event.files ?? [])
   }
 
-  /** Reconciles in-flight outbound remote handoffs on `hostId` after reconnect or restart. */
   reconcileOutboundForHost(hostId: string): Promise<void> {
+    if (this.disposed) return Promise.resolve()
     const existing = this.outboundReconciles.get(hostId)
     if (existing) {
       this.outboundReconcilePending.add(hostId)
@@ -1049,7 +1049,7 @@ export class RemoteBotHandoffs {
           await this.reconcileOutboundForHostOnce(hostId).catch((err) => {
             fail = [err]
           })
-        } while (this.outboundReconcilePending.has(hostId))
+        } while (!this.disposed && this.outboundReconcilePending.has(hostId))
         if (fail) throw fail[0]
       } finally {
         if (this.outboundReconciles.get(hostId) === run) this.outboundReconciles.delete(hostId)
@@ -1060,16 +1060,15 @@ export class RemoteBotHandoffs {
     return run
   }
 
-  /** Reconciles persisted outbound remote handoffs on startup for already-online target hosts. */
   async reconcileOutboundOnStartup(): Promise<void> {
     const warn = (e: unknown) =>
       this.host.deps.log('warn', `Startup reconcile failed: ${String(e)}`)
     await this.load().catch(warn)
+    if (this.disposed) return
     const hosts = [...new Set([...this.outbound.values()].map((item) => item.targetHostId))]
     await Promise.all(hosts.map((id) => this.reconcileOutboundForHost(id).catch(warn)))
   }
 
-  /** Reconciles outbound handoffs when a tracked remote session ends or is removed. */
   async onRemoteSessionEvent(
     event: Extract<BotRemoteEvent, { kind: 'session_update' | 'session_removed' }>,
   ): Promise<void> {
@@ -1079,6 +1078,7 @@ export class RemoteBotHandoffs {
     )
       return
     await this.load()
+    if (this.disposed) return
     const reqId = event.kind === 'session_update' ? event.botRequestId : undefined
     const matchedIds: string[] = []
     for (const i of this.outbound.values()) {
@@ -1089,9 +1089,12 @@ export class RemoteBotHandoffs {
         matchedIds.push(i.id)
     }
     if (matchedIds.length === 0) return
-    await this.reconcileOutboundForHost(event.hostId)
-    for (const id of matchedIds)
-      if (this.outbound.has(id)) this.scheduleTerminalRetry(event.hostId, id, 0)
+    try {
+      await this.reconcileOutboundForHost(event.hostId)
+    } finally {
+      for (const id of matchedIds)
+        if (!this.disposed && this.outbound.has(id)) this.scheduleTerminalRetry(event.hostId, id, 0)
+    }
   }
 
   private scheduleTerminalRetry(hostId: string, id: string, attempt: number): void {
@@ -1102,7 +1105,9 @@ export class RemoteBotHandoffs {
       if (this.terminalRetryTimers.get(id) === timer) this.terminalRetryTimers.delete(id)
       if (this.disposed || !this.outbound.has(id)) return
       const next = () =>
-        this.outbound.has(id) && this.scheduleTerminalRetry(hostId, id, attempt + 1)
+        !this.disposed &&
+        this.outbound.has(id) &&
+        this.scheduleTerminalRetry(hostId, id, attempt + 1)
       void this.reconcileOutboundForHost(hostId).then(next, next)
     }, delay)
     timer.unref?.()
@@ -1111,14 +1116,17 @@ export class RemoteBotHandoffs {
 
   private async reconcileOutboundForHostOnce(hostId: string): Promise<void> {
     await this.load()
+    if (this.disposed) return
     const matching = [...this.outbound.values()].filter((item) => item.targetHostId === hostId)
     for (const record of matching) {
+      if (this.disposed) return
       if (!this.outbound.has(record.id)) continue
       const answer = await this.host.callRemote({
         kind: 'read_remote_handoff',
         hostId,
         handoffId: record.id,
       })
+      if (this.disposed) return
       if (!this.outbound.has(record.id)) continue
       if (!answer.ok || !answer.data || typeof answer.data !== 'object') continue
       const result = answer.data as RemoteAgentHandoffResult
@@ -1156,7 +1164,7 @@ export class RemoteBotHandoffs {
     endedAt: number,
     files: readonly RemoteHandoffFile[],
   ): Promise<void> {
-    if (!this.outbound.delete(record.id)) return
+    if (this.disposed || !this.outbound.delete(record.id)) return
     this.clearTerminalRetry(record.id)
     this.settlingOutbound.set(record.id, record)
     try {
