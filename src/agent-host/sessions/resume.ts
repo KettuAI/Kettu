@@ -8,6 +8,8 @@ import {
   type SessionInterrupted,
   type FromKettuEvent,
   type InterruptedResumeWaiting,
+  type ThreadEntry,
+  type ThreadState,
 } from '@shared/thread'
 import {
   DEFAULT_EFFORT as CLAUDE_DEFAULT_EFFORT,
@@ -23,6 +25,33 @@ export const CONTINUE_PROMPT =
 /** What a session is sent when retrying a failed segment after an earlier `turn_end` already settled the user's message. */
 export const RETRY_CONTINUE_PROMPT =
   'The previous turn failed before finishing. Continue the work from where you left off without repeating completed work.'
+
+/** Whether Kettu sent the message to carry on the turn before it, which a limit or error cut off. */
+function carriesOn({ content, from, kettu }: Extract<ThreadEntry, { kind: 'user' }>): boolean {
+  if (from) return from.event?.kind === 'retried'
+  const [part] = content
+  return kettu === true && part?.type === 'text' && part.text === CONTINUE_PROMPT
+}
+
+/**
+ * The messages a turn works on: the one that began it or, when Kettu sent that one to carry on a
+ * turn that failed, those of the failed turn, whose senders still wait to hear how it ended.
+ */
+export function workedOn(
+  { order, byId }: Pick<ThreadState, 'order' | 'byId'>,
+  entryId: string,
+): string[] {
+  const began = byId[entryId]
+  if (began?.kind !== 'user' || !carriesOn(began)) return [entryId]
+  const ids: string[] = []
+  for (let at = order.indexOf(entryId) - 1; at >= 0; at--) {
+    const entry = byId[order[at]!]
+    if (entry?.kind !== 'user' || carriesOn(entry)) continue
+    ids.unshift(entry.id)
+    if (!entry.steered) break
+  }
+  return ids
+}
 
 /**
  * Whether a session cut off by a restart of the host is noted as interrupted and can go on. One of

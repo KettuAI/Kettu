@@ -14,6 +14,7 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import { BotManager } from '../bots/manager'
 import type { BotManagerDeps, BotSessionBridge } from '../bots/manager-deps'
 import { routineBots } from '../host/routine-bots'
+import { retryContinueFrom } from '../sessions/resume'
 import { hasOpenReportingChildSessions } from '../sessions/routine-children'
 import type { Live } from '../sessions/live'
 import type { SessionRecord } from '../storage'
@@ -663,12 +664,13 @@ describe('allowSubsessions Bot Routine lifecycle (#12918)', () => {
       startedBy: 'routine-1',
       pendingIdleReports: [],
     } as unknown as SessionRecord
+    const asked = { kind: 'user', id: 'e-1', content: [] }
     const childLive = {
       id: 'child-1',
       turn: { entryId: 'e-1', ended: false, reportEntryIds: ['e-1'] },
       first: null,
       heldFirst: null,
-      thread: { session: { queue: [] } },
+      thread: { order: ['e-1'], byId: { 'e-1': asked }, session: { queue: [] } },
       pendingInterSession: [],
     } as unknown as Live
 
@@ -678,6 +680,31 @@ describe('allowSubsessions Bot Routine lifecycle (#12918)', () => {
         {
           getLive: (id) =>
             id === 'routine-1' ? routineLive : id === 'child-1' ? childLive : undefined,
+          outcomeOwed: () => false,
+          cascadeDescendants: () => [childRecord],
+          workOpen: () => true,
+          reportableCallerOf: (_live, entryId) =>
+            entryId === 'e-1' ? { starterId: 'routine-1', senderKey: '\0routine-1' } : null,
+        },
+        'routine-1',
+      ),
+    ).toBe(true)
+
+    // So does one whose failed turn Kettu carries on.
+    const retried = { ...asked, id: 'e-2', from: retryContinueFrom() }
+    const carriedOn = {
+      ...childLive,
+      turn: { entryId: 'e-2', ended: false },
+      thread: {
+        ...childLive.thread,
+        order: ['e-1', 'e-2'],
+        byId: { 'e-1': asked, 'e-2': retried },
+      },
+    } as unknown as Live
+    expect(
+      hasOpenReportingChildSessions(
+        {
+          getLive: (id) => (id === 'routine-1' ? routineLive : carriedOn),
           outcomeOwed: () => false,
           cascadeDescendants: () => [childRecord],
           workOpen: () => true,

@@ -12,7 +12,12 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption, StopReason, TakeoverEntry, ThreadEntry } from '@shared/thread'
 import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import type { AgentManager } from '../agents'
-import { AgentRequestError, type AgentConnection, type PromptResult } from '../connection'
+import {
+  AgentRequestError,
+  type AgentConnection,
+  type PromptResult,
+  type SessionTarget,
+} from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
@@ -208,6 +213,7 @@ async function createHarness(opts: {
   limits?: Partial<Record<AgentId, PlanLimit[]>>
   storedThreads?: Map<string, StoredThread>
   failNextPrompt?: Partial<Record<AgentId, Error[]>>
+  replyBeforeFailing?: boolean
 }) {
   const dir = opts.dir ?? (await makeTempDir('kettu-at-limit-'))
   const repoDir = path.join(dir, 'repo')
@@ -229,6 +235,7 @@ async function createHarness(opts: {
   const planLimitNotices: PlanLimitNoticeRecord[] = []
   const errorAttentions: Array<{ sessionId: string; title: string; body: string }> = []
   const activeConfigs = new Map<string, Record<string, string | boolean>>()
+  const targets = new Map<string, SessionTarget>()
 
   const extraAgents: AgentId[] = (Object.keys(opts.configs ?? {}) as AgentId[]).filter(
     (id) => id !== CLAUDE_ID && id !== CLAUDE_ALT && id !== CODEX_ID && id !== AGY_ID,
@@ -344,7 +351,7 @@ async function createHarness(opts: {
           o.id in current ? { ...o, value: current[o.id]! } : o,
         )
       },
-      register: () => {},
+      register: (acpId: string, target: SessionTarget) => void targets.set(acpId, target),
       prompt: async (acpId: string, content) => {
         const text = content
           .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
@@ -353,6 +360,16 @@ async function createHarness(opts: {
         const currentOpts = { ...(activeConfigs.get(acpId) ?? {}) }
         prompts.push({ agentId, acpId, text, options: currentOpts })
         const err = failQueues.get(agentId)?.shift()
+        if (err && opts.replyBeforeFailing) {
+          const entry: ThreadEntry = {
+            kind: 'agent',
+            id: `reply-${prompts.length}`,
+            markdown: 'Started',
+            attachments: [],
+            streaming: false,
+          }
+          targets.get(acpId)!.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
+        }
         if (err) throw err
         return { stopReason: 'end_turn' as StopReason } as PromptResult
       },
@@ -775,6 +792,36 @@ describe('per-agent atLimit host behavior', () => {
     const retryTurn = h.sessions.summary(sRetry.id).lastTurn
     expect(retryTurn?.failureReason).toBe('usage_limit')
     expect(retryTurn?.continuesAt).toBe(nowBefore + 45 * MIN)
+  })
+
+  const toAgy = { agent: AGY_ID, model: 'gemini-4-neon' }
+  it.each([
+    ['another account', { mode: 'swap' as const, to: [toAgy] }, 'Google Antigravity'],
+    ['the same account once it reset', { mode: 'wait' as const, to: [] }, 'Codex'],
+  ])('tells the caller how a turn cut off at a limit ended on %s', async (_, rule, name) => {
+    vi.useFakeTimers()
+    const h = await createHarness({
+      replyBeforeFailing: true,
+      settings: { atLimit: { [CODEX_ID]: rule } },
+    })
+    const caller = await h.sessions.create({ agentId: CLAUDE_ID, projectPath: h.repoDir })
+    const child = await h.sessions.create({ agentId: CODEX_ID, projectPath: h.repoDir })
+    h.setLimits(CODEX_ID, [reachedLimit(BASE_NOW + HOUR)])
+    h.failNext(CODEX_ID, new AgentRequestError('agent_error', 'You have reached your usage limit'))
+
+    const from = { sessionId: caller.id, title: 'Caller' }
+    await h.sessions.sendFromTool(child.id, 'Write the report', from, false)
+    await vi.advanceTimersByTimeAsync(500)
+    h.setLimits(CODEX_ID, [okLimit(BASE_NOW + 6 * HOUR)])
+    h.advanceClock(HOUR + MIN)
+    await vi.advanceTimersByTimeAsync(HOUR + MIN)
+
+    const told = h.prompts.filter((prompt) => prompt.agentId === CLAUDE_ID).map(({ text }) => text)
+    const turn = 'Kettu: the turn (round 1) you asked the'
+    expect(told.join()).toContain(
+      `${turn} Codex session ${child.id} for failed (reason: usage_limit`,
+    )
+    expect(told.join()).toContain(`${turn} ${name} session ${child.id} for has ended.`)
   })
 
   it('never continues or swaps on balance / out-of-credit failures', async () => {

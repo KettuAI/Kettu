@@ -7,6 +7,7 @@ import type { FromSession, Patch, StopReason } from '@shared/thread'
 import { reportText } from '../session-tools/reports'
 import type { SessionRecord } from '../storage'
 import type { Live, Turn } from './live'
+import { workedOn } from './resume'
 
 /**
  * Delay before reporting an idle `waitingBackground` reply segment to parent callers when the
@@ -134,7 +135,7 @@ export class IdleReportController {
   turnReportTargets(live: Live, turn: Turn): Array<{ starterId: string; entryId: string }> {
     const candidates: string[] = []
     if (turn.entryId !== null && !turn.reportEntryIds?.includes(turn.entryId)) {
-      candidates.push(turn.entryId)
+      candidates.push(...workedOn(live.thread, turn.entryId))
     }
     if (turn.reportEntryIds) candidates.push(...turn.reportEntryIds)
     if (candidates.length === 0) return []
