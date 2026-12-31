@@ -5008,8 +5008,8 @@ export class SessionManager {
     return out
   }
 
-  /** IDs of all unarchived, non-prepared public sessions on this host (for follow liveness). */
-  unarchivedSessionIds(): string[] {
+  /** Sorted IDs of all unarchived, non-prepared public sessions on this host (for follow liveness). */
+  unarchivedSessionIds(): readonly string[] {
     return this.sessionIndexes.unarchivedListedIds()
   }
 
