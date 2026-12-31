@@ -63,7 +63,7 @@ export function NewRoutineExamples({
                 </span>
               )}
             </span>
-            <span className="k-rex-head__action">
+            <span aria-hidden className="k-rex-head__action">
               {t(open ? 'examples.collapse' : 'examples.expand')}
             </span>
           </span>

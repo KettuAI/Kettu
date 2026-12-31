@@ -506,6 +506,11 @@ describe('new routine examples Escape and permission reset', () => {
   })
 
   it('clears invalid schedule input and unmarks Applied when editing an invalid clock, then restores on re-applying', async () => {
+    const seededDraftKey = newRoutineDraftKey({
+      fixedHost: undefined,
+      example: 'triage',
+      projectPath: '/Users/me/code/app',
+    })
     render(
       <TooltipProvider>
         <RoutinePage routineId={null} example="triage" projectPath="/Users/me/code/app" />
@@ -516,6 +521,12 @@ describe('new routine examples Escape and permission reset', () => {
 
     const triageButton = screen.getByRole('button', { name: 'Fill from Morning triage' })
     expect(triageButton.getAttribute('aria-current')).toBe('true')
+    expect(getNewRoutineDraft(seededDraftKey, undefined)).toBeNull()
+
+    // Clicking the already-applied example is a no-op and does not persist a dirty draft.
+    fireEvent.click(triageButton)
+    await settle()
+    expect(getNewRoutineDraft(seededDraftKey, undefined)).toBeNull()
 
     const timeInput = screen.getByLabelText<HTMLInputElement>('Time')
     fireEvent.change(timeInput, { target: { value: '24:00' } })
@@ -532,6 +543,35 @@ describe('new routine examples Escape and permission reset', () => {
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByLabelText<HTMLInputElement>('Time').value).toBe('09:00')
     expect(triageButton.getAttribute('aria-current')).toBe('true')
+  })
+
+  it('updates the Undo toast title when switching examples over a custom draft and still restores the custom draft', async () => {
+    const { unmount } = render(
+      <TooltipProvider>
+        <Toaster />
+        <RoutinePage routineId={null} example={null} projectPath="/Users/me/code/app" />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    const promptInput = screen.getByPlaceholderText('What should the agent do each time?')
+    fireEvent.change(promptInput, { target: { value: 'Custom audit prompt' } })
+    await settle()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fill from Morning triage' }))
+    await settle()
+    expect(screen.getAllByText('Applied “Morning triage”').length).toBeGreaterThan(0)
+
+    // Switching straight to another example updates the Undo toast title while keeping the original custom snapshot.
+    fireEvent.click(screen.getByRole('button', { name: 'Fill from Nightly test sweep' }))
+    await settle()
+    expect(screen.getAllByText('Applied “Nightly test sweep”').length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await settle()
+    expect((promptInput as HTMLTextAreaElement).value).toBe('Custom audit prompt')
+    unmount()
   })
 
   it('matches built-in examples only when anchor phase and permission overrides match', () => {

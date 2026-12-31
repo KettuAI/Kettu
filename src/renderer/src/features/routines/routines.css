@@ -750,6 +750,7 @@
 }
 .k-rex-head {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: calc(2px * var(--spacing-scale));
   width: 100%;
   padding: 0;

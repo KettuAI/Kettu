@@ -798,12 +798,43 @@ function NewRoutineForm({
     readRoots,
   })
   const shownActiveExampleId = scheduleProblem ? null : activeExampleId
+  const undoSnapshotRef = useRef<{
+    hostId: string | null
+    name: string
+    prompt: string
+    scope: PermissionScope
+    readRoots: string[]
+    permissionMode: WorkflowPermissionMode | null
+    allowSubsessions: boolean
+    schedule: Schedule
+    wasDirty: boolean
+    nonTemplate: {
+      projectPath: string | null
+      projectChosen: boolean
+      agentId: AgentId | null
+      userPickedAgent: boolean
+      valuesJson: string
+      timeLimit: TimeLimitMinutes
+      kept: KeptRuns
+      botId: string | null
+      deliverToJson: string
+    }
+  } | null>(null)
 
   const markDirty = () => {
     dirtyRef.current = true
   }
 
+  const clearTemplateValidationError = () => {
+    setError((current) =>
+      current === t('routine.createMissingSchedule') || current === t('routine.createMissingPrompt')
+        ? null
+        : current,
+    )
+  }
+
   const applyExample = (id: RoutineExampleId) => {
+    if (id === shownActiveExampleId) return
     const chosen = routineExample(id)
     const hadCustomDraft =
       shownActiveExampleId === null &&
@@ -839,7 +870,8 @@ function NewRoutineForm({
             deliverToJson: JSON.stringify(deliverTo ?? null),
           },
         }
-      : null
+      : undoSnapshotRef.current
+    undoSnapshotRef.current = snapshot
     markDirty()
     dirtyBeforeNameEditRef.current = true
     nameCancelledRef.current = false
@@ -854,11 +886,7 @@ function NewRoutineForm({
     setScheduleResetSeq((seq) => seq + 1)
     setScheduleProblem(null)
     setScheduleValidatedAt(undefined)
-    setError((current) =>
-      current === t('routine.createMissingSchedule') || current === t('routine.createMissingPrompt')
-        ? null
-        : current,
-    )
+    clearTemplateValidationError()
     if (snapshot) {
       undoToast(
         { title: t('examples.appliedToast', { name: chosen.name }) },
@@ -866,6 +894,7 @@ function NewRoutineForm({
           label: t('examples.undo'),
           onClick: () => {
             if (!mountedRef.current) return
+            undoSnapshotRef.current = null
             const latest = latestDraftRef.current
             const sameHost = latest.hostId === snapshot.hostId
             const nonTemplateChanged =
@@ -921,9 +950,15 @@ function NewRoutineForm({
             setScheduleResetSeq((seq) => seq + 1)
             setScheduleProblem(null)
             setScheduleValidatedAt(undefined)
+            clearTemplateValidationError()
           },
         },
-        { id: 'routine-example-undo' },
+        {
+          id: 'routine-example-undo',
+          onDismiss: () => {
+            if (undoSnapshotRef.current === snapshot) undoSnapshotRef.current = null
+          },
+        },
       )
     }
   }
@@ -954,6 +989,7 @@ function NewRoutineForm({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      undoSnapshotRef.current = null
       dismissToast('routine-example-undo')
     }
   }, [])
