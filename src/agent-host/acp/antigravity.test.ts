@@ -21,6 +21,7 @@ import {
   threadEntries,
   threadFromSnapshot,
   type BackgroundTaskView,
+  type Patch,
   type ThreadEntry,
   type ThreadState,
 } from '@shared/thread'
@@ -311,6 +312,15 @@ describe("agy's /compact", () => {
     const late = await runningCompact()
     await late.connection.cancel(late.sessionId)
     expect(await late.end()).toMatchObject([{ status: 'completed' }])
+  })
+
+  it('adds no second one when agy is done only after the host gave up on it', async () => {
+    const slow = await runningCompact()
+    await slow.connection.cancel(slow.sessionId)
+    const id = dividers(slow.thread.entries())[0]!.id
+    const cancelled: Patch = { op: 'entry.update', id, changes: { status: 'cancelled' } }
+    slow.thread.target.apply({ patches: [cancelled], effects: [] })
+    expect(await slow.end()).toMatchObject([{ id, status: 'cancelled' }])
   })
 
   it('adds none on a version it was not checked on', async () => {

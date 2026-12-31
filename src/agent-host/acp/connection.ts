@@ -5025,8 +5025,10 @@ export class AcpConnection implements AgentConnection {
     this.agyMetrics?.onPromptEnd(sessionId, result.stopReason)
     this.acpMetrics?.onPromptEnd(sessionId, result.stopReason, result.tokens)
     if (planning && result.stopReason === 'end_turn') await this.showPlan(sessionId)
-    if (ranCompact && result.stopReason !== 'cancelled' && compactsAgy(this.version)) {
-      this.showCompaction(sessionId, result.stopReason === 'end_turn' ? 'completed' : 'failed')
+    if (this.agy && result.stopReason !== 'cancelled' && compactsAgy(this.version)) {
+      const status = result.stopReason === 'end_turn' ? 'completed' : 'failed'
+      // `cancel()` forgot the command, and agy may have been done with it just before.
+      this.showCompaction(sessionId, status, ranCompact)
     }
     if (this.agy && result.stopReason === 'end_turn' && capturedUsageText) {
       const observedAt = Date.now()
@@ -5579,9 +5581,9 @@ export class AcpConnection implements AgentConnection {
   }
 
   /** The divider for a compaction agy ran without saying so, as the entry every agent gets. */
-  private showCompaction(sessionId: string, status?: 'completed' | 'failed'): void {
+  private showCompaction(sessionId: string, status?: 'completed' | 'failed', add?: boolean): void {
     const target = this.targets.get(sessionId)
-    if (target) target.apply(createAgyCompactionOutput(target.context(), status))
+    target?.apply(createAgyCompactionOutput(target.context(), status, add))
   }
 
   /** Notes a call that writes a session's plan file (agy artifacts or OMP `local://*.md`). */
@@ -6151,6 +6153,7 @@ export class AcpConnection implements AgentConnection {
     if (collector) collector.cancelled = true
     const startedAt = performance.now()
     if (this.agy) {
+      this.agyPendingCompact.delete(sessionId)
       this.agyNotFoundRetry.get(sessionId)?.cancel()
       this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
     }

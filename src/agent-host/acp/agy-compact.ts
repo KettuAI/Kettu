@@ -138,15 +138,19 @@ export class AgyRunningCompacts {
   }
 }
 
-/** Ends the running compaction, or adds one that is over, with the pending post-compact usage. */
+/**
+ * Ends the running compaction, with the pending post-compact usage. When none runs, adds one that
+ * is over, unless `add` is false: one that was stopped has its end already.
+ */
 export function createAgyCompactionOutput(
   ctx: MapperContext,
   status: 'completed' | 'failed' = 'completed',
+  add = true,
 ): MapperOutput {
   const out: MapperOutput = { patches: [], effects: [] }
   const running = runningCompaction(ctx.thread)
   if (running !== null) out.patches.push({ op: 'entry.update', id: running, changes: { status } })
-  if (status === 'failed') return out
+  if (status === 'failed' || (running === null && !add)) return out
   if (running === null) {
     addEntry(ctx, out, { kind: 'compaction', id: `c:${ctx.nextId()}`, status, summary: '' })
   }
