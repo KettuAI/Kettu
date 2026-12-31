@@ -463,6 +463,32 @@ describe('readBranchGraph', () => {
     expect(c2).toBeTruthy()
   })
 
+  it('preserves option-like filter values when retrying with --since', async () => {
+    const fixture = await createFixture()
+    cleanups.push(() => fixture.cleanup())
+    await commitFile(fixture.repo, 'a.txt', 'hello\n', 'initial')
+
+    const date = '2025-01-01T00:00:00.000Z'
+    const option = `--since-as-filter=${date}`
+    const filter = { since: Date.parse(date), messages: [option], text: '--help', paths: ['--all'] }
+    const calls: string[][] = []
+    const exec: Exec = async (file, args, options) => {
+      if (args.includes('log')) calls.push([...args])
+      if (!args.includes(option)) return fixture.exec(file, args, options)
+      const stderr = `fatal: unrecognized argument: ${option}\r\n`
+      return { code: 128, stdout: '', stderr, failure: null, message: '' }
+    }
+
+    await readBranchGraph(exec, fixture.repo, { filter })
+    expect(calls).toHaveLength(2)
+    const [first, retry] = calls
+    expect(first).toContain(option)
+    expect(retry).toEqual(first.map((arg) => (arg === option ? `--since=${date}` : arg)))
+    expect(retry).toContain(`--grep=${option}`)
+    expect(retry).toContain('-S--help')
+    expect(retry.slice(-2)).toEqual(['--', ':(icase)*--all*'])
+  })
+
   it('builds option-safe single-argument filter flags and rejects invalid filter bounds', () => {
     // Rejects newlines, carriage returns, NUL bytes, over-length strings, and excessive lists.
     expect(() => normalizeBranchGraphFilter({ messages: ['line1\nline2'] })).toThrow()
