@@ -926,7 +926,6 @@ export function SessionMenuItems({
             </DropdownMenuItem>
           )
         }
-        const title = t('row.archived', { title: sessionTitle(summary) })
         const archiveIcon = archivePending ? (
           <RingSpinner aria-hidden className="size-3.5" />
         ) : (
@@ -938,7 +937,7 @@ export function SessionMenuItems({
               key={name}
               {...props}
               disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title)}
+              onClick={() => archiveWithUndo([id])}
             >
               {archiveIcon}
               {t('row.archive')}
@@ -951,7 +950,7 @@ export function SessionMenuItems({
             <DropdownMenuItem
               {...props}
               disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title, true)}
+              onClick={() => archiveWithUndo([id], true)}
             >
               {archiveIcon}
               {t('row.archiveAll')}
@@ -960,7 +959,7 @@ export function SessionMenuItems({
             <DropdownMenuItem
               data-accelerator={ARCHIVE_ALONE}
               disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title, false)}
+              onClick={() => archiveWithUndo([id], false)}
             >
               {archiveIcon}
               {t('row.archiveAlone')}
@@ -1358,7 +1357,7 @@ export function MultiSessionMenuItems({
               case 'archive': {
                 const archive = (subSessions?: boolean) => () => {
                   clearSelection()
-                  archiveWithUndo(listed, t('row.archivedCount', { count }), subSessions)
+                  archiveWithUndo(listed, subSessions)
                 }
                 const archiveIcon = archivePending ? (
                   <RingSpinner aria-hidden className="size-3.5" />
@@ -1778,12 +1777,7 @@ function DeleteSessionDialogInner({
               onClick={() => {
                 onOpenChange(false)
                 clearSelection()
-                archiveWithUndo(
-                  targetIds,
-                  several
-                    ? t('row.archivedCount', { count: targets.length })
-                    : t('row.archived', { title }),
-                )
+                archiveWithUndo(targetIds)
               }}
             >
               {archivePending && <RingSpinner aria-hidden />}
