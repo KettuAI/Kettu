@@ -2898,11 +2898,8 @@ export class ClaudeConnection implements AgentConnection {
     }
     const mainModel = mainModelWithSuffix(session, session.model)
     const resolved = mainModel ? this.resolveWindow(session, mainModel, true) : null
-    const cost = session.ignoreSdkCost ? null : result.total_cost_usd
-    this.deliver({
-      sessionId: session.id,
-      map: (ctx) => usageOutput(ctx, cost, resolved),
-    })
+    const cost = session.ignoreSdkCost ? null : (result.total_cost_usd ?? undefined)
+    this.deliver({ sessionId: session.id, map: (ctx) => usageOutput(ctx, cost, resolved) })
     for (const delivery of session.mapper.resized()) this.deliver(delivery)
     const claimed = turn?.models ?? session.unclaimed
     for (const [model, tokens] of spent) {
@@ -4938,11 +4935,8 @@ function usageOutput(
     rawCompact !== null && rawCompact > 0 && rawCompact < size ? rawCompact : undefined
   const known = typeof cost === 'number' && Number.isFinite(cost)
   const fallback = cost === null ? null : (previous?.cost ?? null)
-  const usage = {
-    ...(previous ?? { used: 0, tokens: null }),
-    size,
-    autoCompactWindow,
-    cost: known ? { amount: cost, currency: 'USD' } : fallback,
-  }
+  const total = known ? { amount: cost, currency: 'USD' } : fallback
+  const usage = { ...(previous ?? { used: 0, tokens: null }), size, autoCompactWindow, cost: total }
+  if (autoCompactWindow === undefined) delete usage.autoCompactWindow
   return { patches: [{ op: 'session.update', changes: { usage } }], effects: [] }
 }

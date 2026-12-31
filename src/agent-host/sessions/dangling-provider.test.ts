@@ -28,6 +28,7 @@ import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
+import type { ThreadWrite } from '../threads/model'
 
 const tempDirs: string[] = []
 const managers: SessionManager[] = []
@@ -144,7 +145,7 @@ interface RecordedPrompt {
 }
 
 async function createMultiHarness(params?: {
-  reportClaudeCost?: boolean
+  reportCost?: boolean
   providers?: ModelProvider[]
   agentConfigs?: Partial<Record<AgentId, AgentProvidersConfig>>
   seedSessions?: (repoDir: string) => SessionRecord[]
@@ -270,7 +271,7 @@ async function createMultiHarness(params?: {
         const target = targets.get(sessionId)
         if (target) {
           const ctx = target.context()
-          if (params?.reportClaudeCost && agentId === 'claude-code') {
+          if (params?.reportCost && (agentId === 'claude-code' || agentId === 'opencode')) {
             const cost = { amount: 3, currency: 'USD' }
             const usage = { used: 100, size: 200_000, cost, tokens: null }
             target.apply({ patches: [{ op: 'session.update', changes: { usage } }], effects: [] })
@@ -365,6 +366,7 @@ async function createMultiHarness(params?: {
     await file.flush()
   }
 
+  const writes: ThreadWrite[] = []
   const sessions = new SessionManager({
     platform: 'darwin',
     agents: {
@@ -404,7 +406,9 @@ async function createMultiHarness(params?: {
         const s = stored.get(id)
         return s ? { ...s, left: [], from: 0 } : null
       },
-      write: async () => {},
+      write: async (_id: string, change: ThreadWrite) => {
+        writes.push(change)
+      },
       remove: async () => {},
       flush: async () => {},
       close: () => {},
@@ -422,6 +426,7 @@ async function createMultiHarness(params?: {
 
   return {
     sessions,
+    writes,
     repoDir,
     prompts,
     rewinds,
@@ -434,6 +439,65 @@ async function createMultiHarness(params?: {
 }
 
 describe('dangling deleted-provider recovery across harnesses (#12785)', () => {
+  it.each(['claude-code', 'opencode'] as const)(
+    'clears and keeps ignoring totals after %s loses a provider (#13097)',
+    async (agentId) => {
+      const id = 'removed'
+      const h = await createMultiHarness({
+        reportCost: true,
+        seedSessions: (projectPath) => [
+          {
+            id,
+            agentId,
+            projectPath,
+            acpSessionId: 'native',
+            title: 'Removed provider',
+            createdAt: 1,
+            updatedAt: 1,
+            lastViewedAt: 1,
+            parentId: null,
+            origin: 'user',
+            description: null,
+            branch: null,
+            provider: {
+              providerId: 'deleted',
+              model: 'deleted-model',
+              protocol: agentId === 'claude-code' ? 'anthropic' : 'chat',
+            },
+          },
+        ],
+        seedThreads: {
+          [id]: {
+            entries: [{ kind: 'user', id: 'e:1', content: [{ type: 'text', text: 'Start' }] }],
+            config: makeConfig(agentId, 'deleted-model', ['deleted-model']),
+            usage: { used: 42, size: 100_000, tokens: null, cost: { amount: 8, currency: 'USD' } },
+          },
+        },
+      })
+      await h.sessions.setConfigOption(
+        id,
+        'model',
+        agentId === 'claude-code' ? 'claude-sonnet-4-6' : 'openai/gpt-5',
+      )
+      const cleared = await h.sessions.open(id)
+      expect(cleared.session.provider).toBeNull()
+      expect.soft(cleared.session.usage?.cost).toBeNull()
+      expect
+        .soft(cleared.entries)
+        .toContainEqual(expect.objectContaining({ kind: 'notice', runsOn: { providerId: null } }))
+      await h.sessions['flushed'](h.sessions['live'].get(id)!)
+      expect(h.writes.some((change) => change.session?.usage?.cost === null)).toBe(true)
+      expect(
+        h.writes
+          .flatMap((change) => change.entries)
+          .some(({ entry }) => entry.kind === 'notice' && entry.runsOn?.providerId === null),
+      ).toBe(true)
+      await h.sessions.prompt(id, [{ type: 'text', text: 'Continue' }])
+      await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
+      expect((await h.sessions.open(id)).session.usage).toMatchObject({ used: 100, cost: null })
+    },
+  )
+
   it('drops a managed provider total on switch and reload before the next turn (#13097)', async () => {
     const id = 'managed-switch'
     const model = 'claude-sonnet-4-6'
@@ -442,9 +506,15 @@ describe('dangling deleted-provider recovery across harnesses (#12785)', () => {
     official.endpoints.anthropic = 'https://api.anthropic.com'
     const providers = [relay, official]
     const target = { providerId: official.id, model, protocol: 'anthropic' as const }
+    const legacyUsage = {
+      used: 42,
+      size: 100_000,
+      tokens: null,
+      cost: { amount: 8, currency: 'USD' },
+    }
     const load = (providerId: string, entries: ThreadEntry[]) =>
       createMultiHarness({
-        reportClaudeCost: true,
+        reportCost: true,
         providers,
         agentConfigs: {
           'claude-code': {
@@ -469,10 +539,7 @@ describe('dangling deleted-provider recovery across harnesses (#12785)', () => {
           },
         ],
         seedThreads: {
-          [id]: {
-            entries,
-            usage: { used: 42, size: 100_000, tokens: null, cost: { amount: 8, currency: 'USD' } },
-          },
+          [id]: { entries, usage: legacyUsage },
         },
       })
     const first = await load(relay.id, [
@@ -487,6 +554,7 @@ describe('dangling deleted-provider recovery across harnesses (#12785)', () => {
     // A pre-fix snapshot may still carry the first provider's total.
     const restored = await load(official.id, switched.entries)
     await restored.sessions.attachEarly(id)
+    expect(legacyUsage.cost).toEqual({ amount: 8, currency: 'USD' })
     expect
       .soft((await restored.sessions.open(id)).session.usage)
       .toMatchObject({ used: 42, cost: null })
@@ -522,7 +590,7 @@ describe('dangling deleted-provider recovery across harnesses (#12785)', () => {
         })
       }
       const h = await createMultiHarness({
-        reportClaudeCost: true,
+        reportCost: true,
         providers: [gateway],
         agentConfigs: {
           'claude-code': { bindings: [{ providerId: gateway.id, mainModel: 'custom-model' }] },

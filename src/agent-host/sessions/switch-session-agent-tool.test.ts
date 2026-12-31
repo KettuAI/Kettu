@@ -448,7 +448,7 @@ describe('SessionManager.switchAgentFromTool + switch_session_agent integration 
     },
   )
 
-  it('accepts new totals only after a full truncate removes every user turn (#13097)', async () => {
+  it('rejects partial totals again after putting back a provider switch (#13097)', async () => {
     const { sessions, repoDir } = await createUsageHarness()
     const { id } = await sessions.create({
       agentId: 'claude-code',
@@ -457,7 +457,16 @@ describe('SessionManager.switchAgentFromTool + switch_session_agent integration 
     })
     await waitForStatus(sessions, id, 'ready')
     const live = sessions['live'].get(id)!
-    live.leftClaudeProvider = true
+    const notice = {
+      kind: 'notice' as const,
+      id: 'switch',
+      severity: 'info' as const,
+      title: 'Switch',
+    }
+    sessions['emit'](live, [
+      { op: 'entry.add', entry: notice },
+      { op: 'entry.update', id: notice.id, changes: { runsOn: { providerId: 'managed' } } },
+    ])
     const usage = { used: 10, size: 100_000, tokens: null, cost: { amount: 2, currency: 'USD' } }
     const truncate = (entryId: string) =>
       live.target.apply({
@@ -467,10 +476,27 @@ describe('SessionManager.switchAgentFromTool + switch_session_agent integration 
         ],
         effects: [],
       })
-    truncate(live.thread.order.at(-1)!)
+    const first = live.thread.order[0]!
+    live.setAside = live.thread.order.map((key) => ({
+      pos: live.positions.get(key)!,
+      entry: live.thread.byId[key]!,
+    }))
+    live.record.rewound = {
+      entryId: first,
+      turns: 1,
+      draft: [],
+      used: 10,
+      point: { ref: 'first', text: 'first', occurrence: 1 },
+    }
+    truncate(notice.id)
     expect(live.thread.session.usage?.cost).toBeNull()
-    truncate(live.thread.order[0]!)
+    truncate(first)
     expect(live.thread.session.usage?.cost).toEqual(usage.cost)
+    await sessions.putBack(id)
+    expect(live.thread.byId[notice.id]).toMatchObject({ runsOn: { providerId: 'managed' } })
+    expect(live.thread.session.usage?.cost).toBeNull()
+    live.target.apply({ patches: [{ op: 'session.update', changes: { usage } }], effects: [] })
+    expect(live.thread.session.usage?.cost).toBeNull()
   })
 
   it('ignores an agent total during takeover replay (#13097)', async () => {

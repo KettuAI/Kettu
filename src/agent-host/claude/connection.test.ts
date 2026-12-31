@@ -2129,6 +2129,7 @@ describe('a turn', () => {
     await custom.connection.prompt(localId, [{ type: 'text', text: 'Next' }])
     expect(localTarget.thread.session.usage?.size).toBe(1_000_000)
     expect(localTarget.thread.session.usage?.autoCompactWindow).toBeUndefined()
+    expect(localTarget.thread.session.usage).not.toHaveProperty('autoCompactWindow')
   })
 
   it('retains rawMaxTokens model window when Claude Code clamps modelUsage.contextWindow to autoCompactWindow', async () => {
@@ -2578,10 +2579,13 @@ describe('a turn', () => {
       cacheReadInputTokens: 0,
       cacheCreationInputTokens: 0,
     }
-    for (const total of [0.25, undefined]) {
+    for (const total of [0.25, undefined, null]) {
       t.sdk.script = (query) => {
         query.running()
-        query.finish({ modelUsage: { [model]: usage }, total_cost_usd: total })
+        query.finish({
+          modelUsage: { [model]: usage },
+          total_cost_usd: total as number | undefined,
+        })
       }
       await t.connection.prompt(id, [{ type: 'text', text: 'go' }])
       expect(other.thread.session.usage?.cost).toEqual({ amount: 0.25, currency: 'USD' })

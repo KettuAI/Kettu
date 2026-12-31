@@ -18,7 +18,6 @@ import {
 import { type ArtifactState, NO_SESSION } from '@shared/artifacts'
 import { type ArtifactTypeInfo, isArtifactTypeName } from '@shared/artifact-types'
 import type { SessionOutputs } from '@shared/agent-host'
-import { harnessOf } from '@shared/agents'
 import type { ArtifactBrief } from '@shared/host-control'
 import { githubReferenceFromLink, schemelessGitHubLinks } from '@shared/git'
 import { OUTLINE_TEXT } from '@shared/outline'
@@ -849,7 +848,7 @@ function prepareAll(db: DatabaseSync) {
     ),
     hasTakeover: sql(`SELECT 1 FROM entries INDEXED BY entries_by_kind WHERE session_id = ?
       AND kind = 'takeover' UNION ALL SELECT 1 FROM entries INDEXED BY entries_by_kind
-      WHERE session_id = ? AND kind = 'notice' AND ? AND json_valid(json) AND json_type(json, '$.runsOn') = 'object' LIMIT 1`),
+      WHERE session_id = ? AND kind = 'notice' AND json_valid(json) AND json_type(json, '$.runsOn') = 'object' LIMIT 1`),
     ofKind: sql(
       'SELECT pos, json, json_zstd FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = ? ORDER BY pos DESC',
     ),
@@ -1439,8 +1438,7 @@ export class ThreadDb {
       this.log('error', `The stored session view of ${sessionId} does not parse`)
       return null
     }
-    const claude = harnessOf(String(row.agent_id) as AgentId) === 'claude-code'
-    if (session.usage?.cost && sql.hasTakeover.get(sessionId, sessionId, Number(claude))) {
+    if (session.usage?.cost && sql.hasTakeover.get(sessionId, sessionId)) {
       session.usage.cost = null
       session.costCleared = true
     }

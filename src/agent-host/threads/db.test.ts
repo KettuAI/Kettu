@@ -3531,13 +3531,16 @@ describe("the thread database's token counts", () => {
       source: 'estimated',
     })
 
-    for (const agentId of ['claude-code', 'claude-code~2', 'codex'] as const) {
+    for (const agentId of ['claude-code', 'claude-code~2', 'opencode', 'codex'] as const) {
       const notice: ThreadEntry = {
         kind: 'notice',
         id: 'switch',
         severity: 'info',
         title: 'Provider switched',
-        runsOn: { providerId: agentId === 'claude-code' ? null : 'managed' },
+        runsOn:
+          agentId === 'codex'
+            ? undefined
+            : { providerId: agentId === 'claude-code' ? null : 'managed' },
       }
       db.write(agentId, {
         head: { ...head, agentId },
