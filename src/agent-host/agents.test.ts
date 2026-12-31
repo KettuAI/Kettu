@@ -66,7 +66,7 @@ import { Diagnostics } from './diagnostics'
 import { CliVersions, type CliVersion } from './installed-cli'
 import { EnvironmentService } from './shell-env'
 import type { AgentsFile, JsonFile } from './storage'
-import type { VendorUsage } from './vendor-usage/common'
+import { percentLimit, type VendorUsage } from './vendor-usage/common'
 import { cursorTurnOutcome, parseCursorUsage } from './vendor-usage/cursor'
 import type { WindowsNvmProxyFs } from './windows-nvm-proxy'
 import { tempFolder } from './testing/temp'
@@ -6524,9 +6524,11 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
       slots: Map<string, unknown>
       usageLimits: { applyVendorUsage(slot: unknown, usage: VendorUsage, now: number): void }
     }
+    const apply = (at: number, usage: VendorUsage) =>
+      inner.usageLimits.applyVendorUsage(inner.slots.get('cursor'), usage, at)
     const read = (at: number, spendLimitUsage?: object, apiPercentUsed = 100) =>
-      inner.usageLimits.applyVendorUsage(
-        inner.slots.get('cursor'),
+      apply(
+        at,
         parseCursorUsage(
           {
             billingCycleEnd: String(start + 5 * 86_400_000),
@@ -6537,14 +6539,13 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
           { planInfo: { planName: 'Team' } },
           at,
         )!,
-        at,
       )
     const covered = () =>
       agents
         .status('cursor')
         .limits.filter((limit) => limit.extraUsage)
         .map((limit) => limit.window)
-    return { agents, start, read, covered }
+    return { agents, start, read, apply, covered }
   }
 
   it('covers used-up Cursor windows by on-demand spending until Cursor refuses a turn (#9071)', async () => {
@@ -6618,7 +6619,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     expect(covered()).toEqual([])
   })
 
-  it.each([900, null])(
+  it.each([900, 0, null])(
     'restores Cursor coverage after a refusal at %s cents and a refill',
     async (left) => {
       const { agents, start, read, covered } = await cursorSpending()
@@ -6630,6 +6631,25 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
       expect(covered()).toEqual(['auto', 'other_models'])
     },
   )
+
+  it('keeps a Cursor refusal in force across unchanged unlimited readings', async () => {
+    const { agents, start, apply, covered } = await cursorSpending()
+    const report = (at: number, extraUsageLeft: number) =>
+      apply(at, {
+        tier: 'Enterprise',
+        limits: [percentLimit('monthly', 'Monthly', 100, at, start + 86_400_000)],
+        balances: [],
+        extraUsageLeft,
+      })
+    report(start, Infinity)
+    expect(covered()).toEqual(['monthly'])
+    agents.noteLimitRejected('cursor', start + 1)
+    report(start + 2, Infinity)
+    expect(covered()).toEqual([])
+    report(start + 3, 0)
+    report(start + 4, Infinity)
+    expect(covered()).toEqual(['monthly'])
+  })
 
   it('detects Homebrew claude-code@latest cask for version check, update, and uninstall (#6829)', async () => {
     if (process.platform === 'win32') return

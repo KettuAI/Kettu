@@ -272,6 +272,49 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
   const exhausted = { ...overall, used: overall.limit }
   const team = { enabled: true, limit: 500, used: 200 }
 
+  it('keeps the tighter API cap when the website omits the team budget', async () => {
+    const spendLimitUsage = {
+      pooledLimit: '50000',
+      pooledRemaining: '30000',
+      individualLimit: 10000,
+      individualRemaining: 5000,
+    }
+    for (const teamUsage of [undefined, {}]) {
+      const { usage } = read({ period: { spendLimitUsage }, summary: { ...summary, teamUsage } })
+      expect((await usage).extraUsageLeft).toBe(5000)
+    }
+  })
+
+  it('uses a member-only website budget and respects a tighter API cap', async () => {
+    const individualUsage = {
+      overall: exhausted,
+      onDemand: { enabled: true, limit: 500, used: 200 },
+    }
+    const data = { ...summary, individualUsage }
+    expect((await read({ summary: data }).usage).extraUsageLeft).toBe(300)
+    const spendLimitUsage = { pooledLimit: '500', pooledRemaining: '100' }
+    const { usage } = read({ period: { spendLimitUsage }, summary: data })
+    expect((await usage).extraUsageLeft).toBe(100)
+  })
+
+  it('does not infer unlimited spending when all budget sources are omitted', async () => {
+    expect(await read().usage).not.toHaveProperty('extraUsageLeft')
+  })
+
+  it.each([null, {}, { ...team, remaining: '0' }])(
+    'keeps an unreadable team budget (%j) distinct from an omitted budget',
+    async (onDemand) => {
+      const data = { ...summary, teamUsage: { onDemand } }
+      const spend = (individualRemaining: number) =>
+        read({
+          period: { spendLimitUsage: { individualLimit: 500, individualRemaining } },
+          summary: data,
+        }).usage
+      expect(await spend(400)).not.toHaveProperty('extraUsageLeft')
+      expect((await spend(0)).extraUsageLeft).toBe(0)
+    },
+  )
+
   it.each([
     [undefined, 300],
     [null, undefined],
@@ -280,6 +323,7 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
     [{ limit: null }, undefined],
     [{ limit: 500, used: 100 }, undefined],
     [{ enabled: 'true', limit: null, remaining: 125 }, undefined],
+    [{ ...team, remaining: '0' }, undefined],
     [{ enabled: true, limit: null, remaining: 125 }, 125],
     [{ enabled: true, limit: null, remaining: 0 }, 0],
     [{ limit: null, remaining: 0 }, 0],
@@ -419,8 +463,14 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
   it.each([302, 401, 403, 500])(
     'does not renew or reject a valid CLI sign-in on web HTTP %i',
     async (status) => {
-      const { usage, fetch, renew } = read({ status })
-      await expect(usage).rejects.toThrow('Cursor sent no plan usage')
+      const echo = { error: `WorkosCursorSessionToken=user_test%3A%3A${token}` }
+      const { usage, fetch, renew } = read({ status, summary: echo })
+      const error = await usage.catch((cause: unknown) => cause)
+      expect(error).toBeInstanceOf(UsageReadError)
+      expect(error).toMatchObject({ message: 'Cursor sent no plan usage' })
+      const details = String(error) + JSON.stringify(error)
+      expect(details).not.toContain(token)
+      expect(details).not.toContain('WorkosCursorSessionToken')
       expect(fetch).toHaveBeenCalledTimes(3)
       expect(fetch).toHaveBeenCalledWith(web, expect.objectContaining({ redirect: 'error' }))
       expect(renew).not.toHaveBeenCalled()

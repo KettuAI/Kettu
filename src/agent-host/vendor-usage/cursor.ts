@@ -274,18 +274,17 @@ function summaryLeft(value: unknown): number | null {
   const remaining = typeof spend.remaining === 'number' ? number(spend.remaining) : null
   if (remaining !== null && remaining <= 0) return 0
   if (spend.enabled !== true) return null
-  if (spend.limit === null) return spend.remaining == null ? Infinity : remaining
+  if (spend.remaining != null && remaining === null) return null
+  if (spend.limit === null) return remaining ?? Infinity
   const limit = cents(spend.limit)
   return limit === null ? null : budgetLeft(limit, cents(spend.used), remaining)
 }
 
-/** Team funds can cover a spent allowance only up to the member's own spending cap. */
+/** Omitted budgets impose no constraint. A reported but unreadable budget still counts. */
 function enterpriseLeft(data: Record<string, unknown>, spend: unknown): number | null {
-  const teamLeft = summaryLeft(object(data.teamUsage)?.onDemand)
-  const member = object(data.individualUsage)?.onDemand
-  // A team-only response omits the member budget. An unreadable one is still a constraint.
-  const memberLeft = member === undefined ? Infinity : summaryLeft(member)
-  return onDemandLeft(spend, teamLeft, memberLeft)
+  const reported = [object(data.teamUsage)?.onDemand, object(data.individualUsage)?.onDemand]
+  const budgets = reported.filter((value) => value !== undefined).map(summaryLeft)
+  return onDemandLeft(spend, ...budgets)
 }
 
 /** Enterprise can return only the billing cycle. The web dashboard has the member's allowance. */
