@@ -6,7 +6,7 @@ import type { HostedDriver } from '../driver'
 import { t } from '../i18n'
 import { ClaudeConnection, type ClaudeConnectionOptions, type LoadSdk } from './connection'
 import type { ClaudeSdk } from './sdk'
-import { restoreConfig } from './stored-config'
+import { CLAUDE_INFO } from '../driver-info'
 
 const EXPORTS = [
   'query',
@@ -40,8 +40,7 @@ export function claudeSdkDriver(
 ): HostedDriver {
   return {
     kind: 'hosted',
-    reads: { limits: true, context: true },
-    restoreConfig,
+    ...CLAUDE_INFO,
     connect: (context) => new ClaudeConnection(context, load, options),
   }
 }

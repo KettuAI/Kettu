@@ -193,6 +193,9 @@ import {
   type SubagentDiffItem,
 } from './subagents'
 import { watchUntilGone } from '../watch-until-gone'
+import { piSignInMethod } from './sign-in'
+
+export { PI_SIGN_IN_METHOD } from './sign-in'
 
 const START_TIMEOUT_MS = 60_000
 const STATS_TIMEOUT_MS = 2_000
@@ -208,7 +211,6 @@ const PAGE_SIZE = 50
 const CHANGELOG_CHARS = 20_000
 const RESOURCE_NOT_FOUND = -32002
 const MAX_TIMER_MS = 2 ** 31 - 1
-export const PI_SIGN_IN_METHOD = 'pi_terminal_login'
 /** The first pi with `clear_queue`, without which a queued message cannot be taken back. */
 const STEERING_SINCE = '0.84.4'
 /** The first pi with `--no-approve` and extension `project_trust` hooks to isolate project extensions. */
@@ -683,10 +685,7 @@ export class PiConnection implements AgentConnection {
       // Pi signs in to its model providers in its own terminal UI, with `/login`.
       authMethods: [
         {
-          id: PI_SIGN_IN_METHOD,
-          name: t('pi.auth.terminal'),
-          description: t('pi.auth.terminalDescription'),
-          type: 'terminal',
+          ...piSignInMethod(),
           command: this.cli,
           args: [],
           env: {},

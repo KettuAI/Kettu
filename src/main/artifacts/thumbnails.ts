@@ -18,6 +18,7 @@ import { artifactPathProblem, isHtmlPath } from '@shared/artifact-files'
 import type { ArtifactContentResult, ArtifactEmbeddedDiagramsResult } from '@shared/host-control'
 import { PortRequestError } from '@shared/port-rpc'
 import { t } from '../i18n'
+import { lazyFixedSession } from '../lazy-session'
 import { createLogger } from '../log'
 import { encodeNativeImageToPng } from '../browser/png-encoder'
 import { limitBroadcasts } from '../events'
@@ -253,23 +254,29 @@ export class Thumbnails {
   private readonly waiting: (() => void)[] = []
   private readonly making = new Map<string, Promise<string | null>>()
   private pruning: Promise<void> | null = null
-  private session: Session | null = null
+  private getSession?: () => Promise<Session>
 
   constructor(private readonly deps: ThumbnailDeps) {}
 
-  /** The thumbnails' own session: the protocol, the request filter, no permissions, the proxy. */
-  async install(session: Session): Promise<void> {
-    // No window shows these frames: their picks go nowhere and no one is there to ask the user.
-    serveArtifacts(session, { ...this.deps.source, selected: null, runtime: null })
-    filterArtifactRequests(session, this.deps.strict)
-    restrictPermissions(
-      session,
-      () => false,
-      () => true,
+  /** Share installation across exports and captures. Never register a protocol twice. */
+  enable(create: () => Session): void {
+    if (this.getSession) return
+    this.getSession = lazyFixedSession(
+      create,
+      [
+        (session) =>
+          serveArtifacts(session, { ...this.deps.source, selected: null, runtime: null }),
+        (session) => filterArtifactRequests(session, this.deps.strict),
+        (session) =>
+          restrictPermissions(
+            session,
+            () => false,
+            () => true,
+          ),
+        (session) => session.on('will-download', (_, item) => item.cancel()),
+      ],
+      WINDOW_PROXY,
     )
-    session.on('will-download', (_, item) => item.cancel())
-    await session.setProxy(WINDOW_PROXY)
-    this.session = session
   }
 
   /** Drops in-flight thumbnail dedup entries so an account switch never reuses a prior render. */
@@ -505,7 +512,8 @@ export class Thumbnails {
     ready: boolean,
     read: (contents: WebContents) => Promise<T | null>,
   ): Promise<T | null> {
-    if (!this.session) return null
+    if (!this.getSession) return null
+    const session = await this.getSession()
     const window = new BrowserWindow({
       show: false,
       width: size.width,
@@ -516,7 +524,7 @@ export class Thumbnails {
       backgroundColor: transparent ? '#00000000' : '#ffffff',
       webPreferences: {
         offscreen: true,
-        session: this.session,
+        session,
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -616,7 +624,7 @@ export class Thumbnails {
     ) => Promise<T>,
   ): Promise<T> {
     const run = this.exports.then(async () => {
-      if (!this.session) {
+      if (!this.getSession) {
         throw new PortRequestError({
           code: 'unavailable',
           message: t('artifacts.printNotReady'),
@@ -627,7 +635,7 @@ export class Thumbnails {
         isStored(this.deps.source, id, file),
       )
       return read(
-        this.session,
+        await this.getSession(),
         `${this.deps.serve(id).replace(/\/$/, '')}${versionUrlPath(version)}`,
         found,
       )

@@ -179,10 +179,7 @@ export class Artifacts {
     })
   }
 
-  /**
-   * The protocol, the request filter, the proxy and downloads, for the session the windows use,
-   * and the thumbnails' own session.
-   */
+  /** Install the window session first; offscreen renders use a separate, lazy session. */
   async install(session: Session): Promise<void> {
     serveArtifacts(session, this.source)
     filterArtifactRequests(session, (host) => this.isStrict(host))
@@ -192,7 +189,7 @@ export class Artifacts {
       item.setSaveDialogOptions({ defaultPath: join(app.getPath('downloads'), item.getFilename()) })
     })
     await session.setProxy(WINDOW_PROXY)
-    await this.thumbnails.install(sessions.fromPartition(THUMBNAIL_PARTITION))
+    this.thumbnails.enable(() => sessions.fromPartition(THUMBNAIL_PARTITION))
   }
 
   /** A page's pick, for the windows that opened its origin; the page's data is checked already. */

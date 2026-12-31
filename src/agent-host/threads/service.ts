@@ -54,14 +54,14 @@ export function startThreadService(
   let stopWalFolding: (() => void) | null = null
   let closed = false
   let nextReaderToken = 1
-  const readerAcks = new Map<number, () => void>()
+  const readerAcks = new Map<number, PromiseWithResolvers<void>>()
   const controlSearchReader = (action: 'suspend' | 'resume'): Promise<void> => {
     if (!coordinateSearchReader || closed) return Promise.resolve()
     const token = nextReaderToken++
-    return new Promise<void>((resolve) => {
-      readerAcks.set(token, resolve)
-      reply({ type: 'searchReader', action, token })
-    })
+    const ack = Promise.withResolvers<void>()
+    readerAcks.set(token, ack)
+    reply({ type: 'searchReader', action, token })
+    return ack.promise
   }
   if (db) {
     try {
@@ -108,9 +108,10 @@ export function startThreadService(
   const bots = reader ? null : new BotRecordsService(path.dirname(file), log)
   return (request) => {
     if (request.op === 'searchReaderAck') {
-      const resolve = readerAcks.get(request.token)
+      const ack = readerAcks.get(request.token)
       readerAcks.delete(request.token)
-      resolve?.()
+      if (request.ok) ack?.resolve()
+      else ack?.reject(new Error(request.error))
       return
     }
     if (request.op === 'shrinkMemory') {
@@ -176,7 +177,7 @@ export function startThreadService(
     }
     if (request.op === 'close') {
       closed = true
-      for (const resolve of readerAcks.values()) resolve()
+      for (const ack of readerAcks.values()) ack.resolve()
       readerAcks.clear()
       stopWalFolding?.()
     }

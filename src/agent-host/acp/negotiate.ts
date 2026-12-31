@@ -4,7 +4,7 @@
 
 import { harnessOf, type AgentId } from '@shared/agents'
 import type { ContextBreakdown, ContextEstimates } from '@shared/context'
-import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable'
+import type { AnyMessage } from '@agentclientprotocol/sdk/unstable'
 import type { ConfigOption } from '@shared/thread'
 import {
   AgentRequestError,
@@ -28,21 +28,22 @@ import {
 } from '../connection'
 import type { AgentTransport } from '../driver'
 import { t } from '../i18n'
-import {
-  AcpConnection,
-  processTransport,
-  v1ClientCapabilities,
-  type AcpHooks,
-  type AcpTransport,
-} from './connection'
+import { v1ClientCapabilities, v2ClientCapabilities } from './client-capabilities'
+import type { AcpHooks } from './connection'
+import { acpTransport, type AcpTransport } from './transport'
 import { formatRpcErrorMessage } from './rpc-error'
 import { geminiOAuthAuthError, inspectGeminiSavedAuth } from './gemini-auth'
-import { AcpV2Connection, v2ClientCapabilities } from './v2/connection'
 
 const UNSUPPORTED_PROTOCOL_VERSION = -32022
 const AUTH_REQUIRED = -32000
 
 type ProtocolMode = 'auto' | 1 | 2
+
+interface Negotiated {
+  version: 1 | 2
+  result: unknown
+  buffered: AnyMessage[]
+}
 
 interface RpcResponse {
   id: string | number
@@ -60,11 +61,13 @@ function resolveMode(hooks: AcpHooks): ProtocolMode {
   return 'auto'
 }
 
-function normalizeTransport(transport: AcpTransport | AgentTransport): AcpTransport {
-  if ('kind' in transport && transport.kind === 'stdio') {
-    return processTransport(transport.stdin, transport.stdout)
-  }
-  return { stream: transport.stream as Stream, close: () => transport.close() }
+interface AcpClient {
+  connect(transport: AcpTransport, hooks: AcpHooks): AgentConnection
+}
+
+async function loadClient(version: 1 | 2): Promise<AcpClient> {
+  if (version === 2) return (await import('./v2/connection')).AcpV2Connection
+  return (await import('./connection')).AcpConnection
 }
 
 function supportedVersions(data: unknown): number[] {
@@ -212,6 +215,7 @@ export class DualAcpConnection implements AgentConnection {
   private readonly raw: AcpTransport
   private readonly mode: ProtocolMode
   private delegate: AgentConnection | null = null
+  private initializing: Promise<AgentInit> | null = null
   private negotiatedVersion: 1 | 2 | null = null
   private closedFlag = false
   private resolveClosed!: () => void
@@ -261,11 +265,8 @@ export class DualAcpConnection implements AgentConnection {
       this.resolveClosed = resolve
     })
 
-    if (this.mode === 1) {
-      this.attachDelegate(AcpConnection.connect(this.raw, this.hooks), 1)
-    } else if (this.mode === 2) {
-      this.attachDelegate(AcpV2Connection.connect(this.raw, this.hooks), 2)
-    } else if (hooks.agentId !== undefined && harnessOf(hooks.agentId) === 'antigravity') {
+    if (this.mode !== 'auto') this.negotiatedVersion = this.mode
+    if (hooks.agentId !== undefined && harnessOf(hooks.agentId) === 'antigravity') {
       // Preserve eager capability checks for Antigravity before `initialize` settles.
       this.readLiveLimits = (existingLimits) =>
         this.requireDelegate().readLiveLimits?.(existingLimits) ?? Promise.resolve(null)
@@ -325,7 +326,7 @@ export class DualAcpConnection implements AgentConnection {
   }
 
   static connect(transport: AcpTransport | AgentTransport, hooks: AcpHooks): DualAcpConnection {
-    return new DualAcpConnection(normalizeTransport(transport), hooks)
+    return new DualAcpConnection(acpTransport(transport), hooks)
   }
 
   /** The ACP protocol version active on this connection once initialized (1 or 2). */
@@ -428,10 +429,32 @@ export class DualAcpConnection implements AgentConnection {
     }
   }
 
-  async initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit> {
-    if (this.delegate) {
-      return this.delegate.initialize(appVersion, signal)
+  initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit> {
+    // Only one probe and one SDK client may take ownership of the stream.
+    if (this.initializing) return this.initializing
+    if (this.delegate) return this.delegate.initialize(appVersion, signal)
+    this.initializing = this.startClient(appVersion, signal).finally(() => {
+      this.initializing = null
+    })
+    return this.initializing
+  }
+
+  private async startClient(appVersion: string, signal?: AbortSignal): Promise<AgentInit> {
+    const target = this.mode === 'auto' ? await this.negotiate(appVersion, signal) : this.mode
+    const version = typeof target === 'number' ? target : target.version
+    const client = await loadClient(version)
+    if (this.closedFlag || signal?.aborted) {
+      throw new AgentRequestError('closed', 'Initialize cancelled')
     }
+    const delegate =
+      typeof target === 'number'
+        ? client.connect(this.raw, this.hooks)
+        : this.handoff(client, target)
+    this.attachDelegate(delegate, version)
+    return delegate.initialize(appVersion, signal)
+  }
+
+  private async negotiate(appVersion: string, signal?: AbortSignal): Promise<Negotiated> {
     if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'gemini') {
       const auth = await inspectGeminiSavedAuth({
         env: this.hooks.env,
@@ -440,7 +463,10 @@ export class DualAcpConnection implements AgentConnection {
       })
       if (!auth.ok) throw geminiOAuthAuthError(auth.reason)
     }
-    const negotiated = await this.probeInitialize(appVersion, signal)
+    return this.probeInitialize(appVersion, signal)
+  }
+
+  private handoff(client: AcpClient, negotiated: Negotiated): AgentConnection {
     let localInitId: string | number | null = null
     let suppressedOut = false
     let suppressedIn = false
@@ -476,18 +502,10 @@ export class DualAcpConnection implements AgentConnection {
         this.hooks.traffic(direction, message)
       },
     }
-    const delegate =
-      negotiated.version === 2
-        ? AcpV2Connection.connect(handed, delegateHooks)
-        : AcpConnection.connect(handed, delegateHooks)
-    this.attachDelegate(delegate, negotiated.version)
-    return delegate.initialize(appVersion, signal)
+    return client.connect(handed, delegateHooks)
   }
 
-  private async probeInitialize(
-    appVersion: string,
-    signal?: AbortSignal,
-  ): Promise<{ version: 1 | 2; result: unknown; buffered: AnyMessage[] }> {
+  private async probeInitialize(appVersion: string, signal?: AbortSignal): Promise<Negotiated> {
     const reader = this.raw.stream.readable.getReader()
     const writer = this.raw.stream.writable.getWriter()
     const buffered: AnyMessage[] = []
@@ -536,9 +554,7 @@ export class DualAcpConnection implements AgentConnection {
       capabilities: v2Caps,
     }
 
-    const interpretSuccess = (
-      result: unknown,
-    ): { version: 1 | 2; result: unknown; buffered: AnyMessage[] } => {
+    const interpretSuccess = (result: unknown): Negotiated => {
       const version = responseProtocolVersion(result)
       if (version === 2) return { version: 2, result, buffered }
       if (version === 1) return { version: 1, result, buffered }

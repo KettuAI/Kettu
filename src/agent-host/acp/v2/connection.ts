@@ -7,14 +7,12 @@
 
 import { randomUUID } from 'node:crypto'
 import os from 'node:os'
-import { Readable, Writable } from 'node:stream'
 import type { ToolCallUpdate as V1ToolCallUpdate } from '@agentclientprotocol/sdk/unstable'
 import {
   client,
   ContentBlock,
   IdleStateUpdate,
   methods,
-  ndJsonStream,
   PROTOCOL_VERSION,
   RequestError,
   RequestPermissionSubject,
@@ -108,22 +106,19 @@ import {
   withAgyModelValue,
 } from '../agy-model'
 import { AgyUserAskRules } from '../agy-auto-policy'
+import { runAgyV2RestartReattach } from '../agy-server-restart'
 import {
-  AgyRestartState,
+  AgyV2ReplayCompactionState,
+  AgyV2RestartState,
   matchesAgyV2ServerRestartUpdate,
-  runAgyV2RestartReattach,
-} from '../agy-server-restart'
+} from './agy-replay'
 import {
   agyDirectCli,
   createAgySessionCleaner,
   WAIT_EXIT_META,
   type AgySessionCleaner,
 } from '../agy-clean'
-import {
-  AgyReplayCompactionState,
-  createAgyCompactionOutput,
-  pendingCompactionUsagePatches,
-} from '../agy-compact'
+import { createAgyCompactionOutput, pendingCompactionUsagePatches } from '../agy-compact'
 import { readAgyMcpState } from '../../sessions/mcp-bridge-fallback'
 import { agySkillCommandNames, scanAgySkillsOnDisk } from '../agy-context'
 import {
@@ -165,7 +160,6 @@ import {
   SESSION_ARGS_META,
 } from '../agy-store'
 import {
-  CODEBUDDY_CLIENT_META,
   codebuddyCallSpeed,
   codebuddyModelSelection,
   isCodebuddyModelDependentOption,
@@ -173,7 +167,6 @@ import {
   type CodebuddyModelSyncResult,
 } from '../codebuddy-tools'
 import {
-  CURSOR_PARAMETERIZED_MODEL_PICKER_META,
   encodeCursorConfigValue,
   normalizeCursorConfig,
   type CursorBooleanSelectEncoding,
@@ -205,17 +198,10 @@ import {
   mapReportedAuthStatus,
   mapTokenTotals,
 } from '../mapper'
-import {
-  AGY_ELICITATION,
-  askInCard,
-  asksQuestions,
-  describeAgyForm,
-  OpenAsks,
-} from '../agy-questions'
-import { DROID_ELICITATION, askDroidInCard, describeDroidForm } from '../droid-questions'
+import { askInCard, asksQuestions, describeAgyForm, OpenAsks } from '../agy-questions'
+import { askDroidInCard, describeDroidForm } from '../droid-questions'
 import { OMP_AUTO_MODE } from '../omp-access'
 import {
-  OMP_ELICITATION,
   askOmpInCard,
   describeOmpForm,
   parseOmpPlanApproval,
@@ -225,7 +211,9 @@ import { ownTitles } from '../own-titles'
 import { applyOpenedProviderModel } from '../provider-model'
 import { formatRpcErrorMessage } from '../rpc-error'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from '../sign-in'
-import type { AcpHooks, AcpTransport } from '../connection'
+import type { AcpHooks } from '../connection'
+import { v2ClientCapabilities } from '../client-capabilities'
+import { acpTransport, type AcpTransport } from '../transport'
 import {
   mapV2AuthMethod,
   mapV2Commands,
@@ -238,65 +226,13 @@ import {
 } from './mapper'
 import { V2TerminalTracker } from './terminals'
 import { v2ContentBlocks, v2McpServers } from './wire'
-export { v2McpServers }
+export { v2ClientCapabilities, v2McpServers }
 
 const AUTH_REQUIRED = -32000
 const PENDING_SESSIONS = 32
 const PENDING_UPDATES = 2_000
 const PENDING_TTL_MS = 60_000
 const CLOSED_SESSIONS = 256
-
-const V2_CLIENT_CAPABILITIES = {
-  auth: { terminal: {} },
-  elicitation: { url: {} },
-  session: { promptSuggestions: {} },
-  _meta: { [DELEGATED_SIGN_IN]: true },
-}
-
-const V2_AGY_CLIENT_CAPABILITIES = {
-  ...V2_CLIENT_CAPABILITIES,
-  elicitation: AGY_ELICITATION,
-}
-
-const V2_OMP_CLIENT_CAPABILITIES = {
-  ...V2_CLIENT_CAPABILITIES,
-  elicitation: OMP_ELICITATION,
-}
-
-const V2_DROID_CLIENT_CAPABILITIES = {
-  ...V2_CLIENT_CAPABILITIES,
-  elicitation: DROID_ELICITATION,
-}
-
-const V2_GOOSE_CLIENT_CAPABILITIES = {
-  ...V2_CLIENT_CAPABILITIES,
-  _meta: { ...V2_CLIENT_CAPABILITIES._meta, goose: { customNotifications: true } },
-}
-
-const V2_CURSOR_CLIENT_CAPABILITIES = {
-  ...V2_CLIENT_CAPABILITIES,
-  _meta: {
-    ...V2_CLIENT_CAPABILITIES._meta,
-    [CURSOR_PARAMETERIZED_MODEL_PICKER_META]: true,
-  },
-}
-
-const V2_CODEBUDDY_CLIENT_CAPABILITIES = {
-  ...V2_CLIENT_CAPABILITIES,
-  _meta: { ...V2_CLIENT_CAPABILITIES._meta, ...CODEBUDDY_CLIENT_META },
-}
-
-/** Client capabilities advertised during an ACP v2 `initialize` handshake for `agentId`. */
-export function v2ClientCapabilities(agentId?: AgentId): Record<string, unknown> {
-  const harness = agentId ? harnessOf(agentId) : undefined
-  if (harness === 'antigravity') return V2_AGY_CLIENT_CAPABILITIES
-  if (harness === 'omp') return V2_OMP_CLIENT_CAPABILITIES
-  if (harness === 'droid') return V2_DROID_CLIENT_CAPABILITIES
-  if (harness === 'goose') return V2_GOOSE_CLIENT_CAPABILITIES
-  if (harness === 'cursor') return V2_CURSOR_CLIENT_CAPABILITIES
-  if (harness === 'codebuddy') return V2_CODEBUDDY_CLIENT_CAPABILITIES
-  return V2_CLIENT_CAPABILITIES
-}
 
 type IdleOutcome =
   { kind: 'ok'; result: PromptResult } | { kind: 'error'; error: AgentRequestError }
@@ -471,17 +407,6 @@ function isForegroundActivityUpdate(
   return false
 }
 
-function v2Transport(transport: AcpTransport | AgentTransport): { stream: Stream; close(): void } {
-  if ('kind' in transport && transport.kind === 'stdio') {
-    const stream = ndJsonStream(
-      Writable.toWeb(transport.stdin as Writable) as WritableStream<Uint8Array>,
-      Readable.toWeb(transport.stdout as Readable) as ReadableStream<Uint8Array>,
-    )
-    return { stream, close: () => {} }
-  }
-  return { stream: transport.stream as Stream, close: () => transport.close() }
-}
-
 function routerText(error: { message: string; data?: unknown }): string {
   const data = error.data as { reason?: unknown; folder?: unknown } | null
   if (data?.reason === 'folder_missing') {
@@ -639,8 +564,8 @@ export class AcpV2Connection implements AgentConnection {
     string,
     { stripper: AgySystemMessageStripper; messageId: string | null }
   >()
-  private readonly agyReplayCompaction = new AgyReplayCompactionState()
-  private readonly agyRestart = new AgyRestartState()
+  private readonly agyReplayCompaction = new AgyV2ReplayCompactionState()
+  private readonly agyRestart = new AgyV2RestartState()
   private readonly muted = new Set<string>()
   /** CodeBuddy sessions whose reported initial model has not yet been sent back explicitly. */
   private readonly codebuddyUnsyncedModels = new Map<string, CodebuddyInitialModel>()
@@ -1021,7 +946,7 @@ export class AcpV2Connection implements AgentConnection {
     hooks: AcpHooks,
     options?: { skipTraffic?: boolean },
   ): AcpV2Connection {
-    return new AcpV2Connection(v2Transport(transport), hooks, options?.skipTraffic ?? false)
+    return new AcpV2Connection(acpTransport(transport), hooks, options?.skipTraffic ?? false)
   }
 
   private get goose(): boolean {

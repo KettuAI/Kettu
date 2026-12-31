@@ -99,6 +99,7 @@ import type { LogFn } from '../agent-host/storage'
 import { ActivityLog } from './activity'
 import { HostClient } from './client'
 import { DataLaneRouter, type OpenDataStreamOptions } from './data-lane'
+import { RemoteHostIdleReclaimer } from './idle-reclaim'
 import {
   bridgeRemoteDesktopDataLane,
   type OpenRemoteDesktopLanePort,
@@ -695,7 +696,9 @@ export function startRemoteHost(
         message: 'Host client is not enabled for outbound data streams',
       })
     }
-    return client.openDataStream(hostId, target, meta, options)
+    const stream = await idle.track(client.openDataStream(hostId, target, meta, options))
+    stream.onClose(idle.noteActivity)
+    return stream
   }
 
   const normalizeInboxConfig = (raw: unknown): RemoteInboxSettings => {
@@ -728,39 +731,51 @@ export function startRemoteHost(
   const BUILTIN_TUNNEL_OWNER = 'kettu.builtin'
   const activeTransfers = new Map<string, AbortController>()
   let pluginRemote: PluginRemoteBridge | null = null
+  let hasTunnels = false
+  let pairingDevice = false
+  const pairingHosts = new Set<number>()
+  const hasRequests = (): boolean => {
+    const pending = adminCalls.size + delegateCalls.size + handoffConfirms.size
+    return pending > 0 || windowEvents.pendingRequestCount > 0
+  }
+  const hasDataWork = (): boolean => {
+    if (hasTunnels || activeTransfers.size || client?.isBusy()) return true
+    return live?.server.isBusy() === true
+  }
+  const idle = new RemoteHostIdleReclaimer({
+    isBusy: () => pairingDevice || pairingHosts.size > 0 || hasRequests() || hasDataWork(),
+    warn: (message) => log('warn', message),
+  })
+  const viaOfHost = (hostId: string): 'direct' | 'relay' => {
+    const entry = client?.list().find((host) => host.id === hostId)
+    return entry?.connection.state === 'online' && 'address' in entry.connection
+      ? 'direct'
+      : 'relay'
+  }
   const clientForwards = new PluginForwardsManager({
     openDataStream,
     isBlockedLocalPort: isBlockedForwardPort,
     pluginNameOf: () => 'Kettu',
-    viaOfHost: (hostId) => {
-      const entry = client?.list().find((host) => host.id === hostId)
-      return entry?.connection.state === 'online' && 'address' in entry.connection
-        ? 'direct'
-        : 'relay'
-    },
-    onChanged: () => {
-      emitUserForwardsChanged()
-    },
+    viaOfHost,
+    onChanged: emitUserForwardsChanged,
     log,
   })
-  const emitUserForwardsChanged = (): void => {
-    send({
-      type: 'remote-host:user-forwards-changed',
-      tunnels: [
-        ...userForwards.listActive(),
-        ...clientForwards.listActiveAsUserForwards(),
-        ...(pluginRemote?.listActiveTunnels() ?? []),
-      ],
-    })
+  function emitUserForwardsChanged(): void {
+    const tunnels = [
+      ...userForwards.listActive(),
+      ...clientForwards.listActiveAsUserForwards(),
+      ...(pluginRemote?.listActiveTunnels() ?? []),
+    ]
+    hasTunnels = tunnels.length > 0
+    idle.noteActivity()
+    send({ type: 'remote-host:user-forwards-changed', tunnels })
   }
 
   const userForwards = new UserForwardsService({
     allowUserForwards: () => deps.allowUserForwards?.() ?? allowUserForwards,
     allowLanForwards: () => deps.allowLanForwards?.() ?? allowLanForwards,
     isBlockedPort: isBlockedForwardPort,
-    onChanged: () => {
-      emitUserForwardsChanged()
-    },
+    onChanged: emitUserForwardsChanged,
     log,
   })
   const fileTransfer = new HostFileTransferService({
@@ -829,15 +844,8 @@ export function startRemoteHost(
       recent: inbox.listRecent(),
     }),
     isBlockedLocalPort: isBlockedForwardPort,
-    viaOfHost: (hostId) => {
-      const entry = client?.list().find((host) => host.id === hostId)
-      return entry?.connection.state === 'online' && 'address' in entry.connection
-        ? 'direct'
-        : 'relay'
-    },
-    onForwardsChanged: () => {
-      emitUserForwardsChanged()
-    },
+    viaOfHost,
+    onForwardsChanged: emitUserForwardsChanged,
     onRemoteMessage: (msg) => {
       send({
         type: 'remote-host:plugin-remote-message',
@@ -1004,7 +1012,11 @@ export function startRemoteHost(
       hostKey: staticKey.publicKey,
       addresses: () => server.addresses,
       relay: pairingRelay,
-      send: (codeId, state) => send({ type: 'remote-host:pairing', codeId, pairing: state }),
+      send: (codeId, pairing) => {
+        pairingDevice = pairing.state === 'waiting' || pairing.state === 'confirm'
+        idle.noteActivity()
+        send({ type: 'remote-host:pairing', codeId, pairing })
+      },
     })
     const allCloudLegs = (): (RelayStatus & { hostRtt: number | null })[] => {
       const seen = new Set<string>()
@@ -1097,6 +1109,7 @@ export function startRemoteHost(
       if (ready && !stopped) send({ type: 'remote-host:status', status: status() })
     }
     const server: RemoteServer = new RemoteServer({
+      noteActivity: idle.noteActivity,
       staticKey,
       devices,
       activity,
@@ -1114,8 +1127,7 @@ export function startRemoteHost(
       terminal,
       openTerminalPort: (device) => deps.openTerminalPort(device),
       openDevicePort: (device) => deps.openDevicePort?.(device) ?? Promise.resolve(null),
-      openRemoteDesktopPort: (device, via) =>
-        deps.openRemoteDesktopPort?.(device, via) ?? Promise.resolve(null),
+      openRemoteDesktopPort: deps.openRemoteDesktopPort,
       admin,
       changed,
       log,
@@ -1649,8 +1661,14 @@ export function startRemoteHost(
       account: () => account,
       ownKey,
       openMainPort: deps.openMainPort,
-      dispatchToMain: (hostId, message, toMain) => windowEvents.dispatch(hostId, message, toMain),
-      hostPortClosed: (hostId) => windowEvents.hostClosed(hostId),
+      dispatchToMain: (hostId, message, toMain) => {
+        idle.noteActivity()
+        windowEvents.dispatch(hostId, message, toMain)
+      },
+      hostPortClosed: (hostId) => {
+        idle.noteActivity()
+        windowEvents.hostClosed(hostId)
+      },
       hasActiveHostTunnels: (hostId) =>
         clientForwards.hasActiveForHost(hostId) ||
         (pluginRemote?.hasActiveTunnelsForHost(hostId) ?? false),
@@ -1670,17 +1688,14 @@ export function startRemoteHost(
           }
         : {}),
       changed: () => {
-        if (ready) {
-          const relayNodes = started.relayNodes()
-          lastRelayNodesKey = JSON.stringify(relayNodes)
-          send({
-            type: 'remote-host:hosts',
-            hosts: started.list(),
-            relayNodes,
-          })
-        }
+        if (ready) report()
       },
-      pairing: (pairId, pairing) => send({ type: 'remote-host:host-pairing', pairId, pairing }),
+      pairing: (pairId, pairing) => {
+        if (pairing.state === 'added' || pairing.state === 'failed') pairingHosts.delete(pairId)
+        else pairingHosts.add(pairId)
+        idle.noteActivity()
+        send({ type: 'remote-host:host-pairing', pairId, pairing })
+      },
       onWslPid: (pid, alive) => send({ type: 'remote-host:wsl-pid', pid, alive }),
       reverse: {
         own: () => live?.ownHost() ?? null,
@@ -1722,11 +1737,7 @@ export function startRemoteHost(
       ready = true
       const relayNodes = started.relayNodes()
       lastRelayNodesKey = JSON.stringify(relayNodes)
-      send({
-        type: 'remote-host:hosts',
-        hosts: started.list(),
-        relayNodes,
-      })
+      send({ type: 'remote-host:hosts', hosts: started.list(), relayNodes })
     }
     return { client: started, deviceId: ownDeviceId, report }
   }
@@ -1884,7 +1895,7 @@ export function startRemoteHost(
       log('warn', 'A message arrived before remote-host:init')
       return false
     }
-    void running.then(run)
+    void idle.track(running.then(run))
     return true
   }
 
@@ -1917,6 +1928,7 @@ export function startRemoteHost(
   })
 
   control.onMessage((message) => {
+    idle.noteActivity()
     switch (message?.type) {
       case 'remote-host:init':
         if (running) {
@@ -1924,7 +1936,7 @@ export function startRemoteHost(
           break
         }
         if (isLocale(message.locale)) setLocale(message.locale)
-        running = begin(message)
+        running = idle.track(begin(message))
         running.catch((error: unknown) => {
           // Without its key or its devices the host cannot answer anyone; main restarts it.
           console.error('Remote host failed to start:', (error as Error)?.message ?? error)
@@ -1954,6 +1966,7 @@ export function startRemoteHost(
             console.error('Remote access failed to start:', (error as Error)?.message ?? error)
             process.exit(1)
           })
+          return serving
         })
         break
       }
@@ -1964,6 +1977,7 @@ export function startRemoteHost(
           if (Number.isSafeInteger(requestId)) {
             void serving.then(() => send({ type: 'remote-host:stop-serving', requestId }))
           }
+          return serving
         })
         break
       }
@@ -2479,8 +2493,8 @@ export function startRemoteHost(
       case 'remote-host:list-ports': {
         const { requestId } = message
         if (!Number.isSafeInteger(requestId)) break
-        void userForwards
-          .listListeningPorts()
+        void idle
+          .track(userForwards.listListeningPorts())
           .then((ports) => {
             send({ type: 'remote-host:ports-list', requestId, ports })
           })
@@ -2884,7 +2898,11 @@ export function startRemoteHost(
         }
         break
       case 'remote-host:pair-host-close':
-        if (Number.isSafeInteger(message.pairId)) withClient((c) => c.closePairing(message.pairId))
+        if (!Number.isSafeInteger(message.pairId)) break
+        withClient((c) => {
+          pairingHosts.delete(message.pairId)
+          c.closePairing(message.pairId)
+        })
         break
       case 'remote-host:rename-on-host':
         if (typeof message.id === 'string' && typeof message.name === 'string') {
@@ -2983,6 +3001,7 @@ export function startRemoteHost(
         }
         break
       case 'remote-host:shutdown': {
+        idle.stop()
         const reason = message.reason === 'remote_off' ? 'remote_off' : 'stopping'
         if (!running) {
           remoteBridge.dispose()
@@ -3025,11 +3044,10 @@ export function startRemoteHost(
       windowEvents.connectWindow(windowId, port)
     },
     openRemoteDesktopViewer: (hostId, params, port) => {
-      if (running) {
-        void running.then(() => attachRemoteDesktopViewerPort(client, hostId, params, port, log))
-        return
-      }
-      attachRemoteDesktopViewerPort(client, hostId, params, port, log)
+      const viewer = idle.trackBinaryViewer(port)
+      const attach = (): void => attachRemoteDesktopViewerPort(client, hostId, params, viewer, log)
+      if (running) void running.then(attach)
+      else attach()
     },
     dataLaneRouter,
     userForwards,

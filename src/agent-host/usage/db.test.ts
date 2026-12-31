@@ -2112,10 +2112,6 @@ describe('usage pricing, incremental import, and aggregation accuracy', () => {
       onProgress: () => {},
       onStatus: () => {},
     })
-    let statsLoaded!: () => void
-    const ready = new Promise<void>((resolve) => {
-      statsLoaded = resolve
-    })
     const manager = new UsageManager({
       store,
       readers: [],
@@ -2127,15 +2123,15 @@ describe('usage pricing, incremental import, and aggregation accuracy', () => {
       worktreeProject: (folder) => (folder.startsWith('/repo-wt-') ? '/repo' : null),
       log: () => {},
       changed: () => {},
-      status: (st) => {
-        if (st.recordSince !== null) statsLoaded()
-      },
+      status: () => {},
       timings: { firstScanMs: 60_000, intervalMs: 60_000 },
     })
     try {
       manager.start()
-      await ready
+      expect(store.workerActive).toBe(false)
       const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'kettu')
+      expect(manager.status().recordSince).toBe(at)
+      expect(summary.first).toBe(at)
       expect(summary.projects).toHaveLength(1)
       expect(summary.projects[0]?.project).toBe('/repo')
       expect(summary.projects[0]?.cacheSaved).toBeCloseTo(summary.days[0]?.cacheSaved ?? -1, 10)

@@ -6,7 +6,6 @@
 
 import { AGY_AUTO_COMPACT_DEFAULT_PERCENT } from '@shared/auto-compact'
 import type { SessionUpdate as V1SessionUpdate } from '@agentclientprotocol/sdk/unstable'
-import { SessionUpdate as V2SessionUpdate } from '@agentclientprotocol/sdk/experimental/v2/unstable'
 import type { Patch } from '@shared/thread'
 import type { PromptBlock, SessionTarget } from '../connection'
 import {
@@ -276,48 +275,6 @@ export class AgyReplayCompactionState {
       update.sessionUpdate === 'agent_thought_chunk' ||
       update.sessionUpdate === 'tool_call' ||
       update.sessionUpdate === 'tool_call_update'
-    ) {
-      this.noteContentUpdate(sessionId)
-    }
-    return 'passthrough'
-  }
-
-  /** Handles one replayed ACP v2 update for Antigravity, returning whether `/compact` consumed it. */
-  onV2Update(
-    sessionId: string,
-    update: V2SessionUpdate,
-    target: SessionTarget,
-    flushBeforeBare: () => void,
-  ): 'handled' | 'emit_after' | 'passthrough' {
-    const emit = () => target.apply(createAgyCompactionOutput(target.context()))
-    const onBare = () => {
-      flushBeforeBare()
-      emit()
-    }
-    this.beforeUpdate(
-      sessionId,
-      (msgId) => V2SessionUpdate.isUserMessageChunk(update) && update.messageId === msgId,
-      emit,
-    )
-    if (V2SessionUpdate.isUserMessageChunk(update)) {
-      return this.handleUserChunk(
-        sessionId,
-        target.context(),
-        update.content,
-        update.messageId,
-        onBare,
-      )
-    }
-    if (V2SessionUpdate.isUserMessage(update)) {
-      return this.handleUserBlocks(sessionId, update.content ?? [], onBare)
-    }
-    if (
-      V2SessionUpdate.isAgentMessageChunk(update) ||
-      V2SessionUpdate.isAgentMessage(update) ||
-      V2SessionUpdate.isAgentThoughtChunk(update) ||
-      V2SessionUpdate.isAgentThought(update) ||
-      V2SessionUpdate.isToolCallUpdate(update) ||
-      V2SessionUpdate.isToolCallContentChunk(update)
     ) {
       this.noteContentUpdate(sessionId)
     }

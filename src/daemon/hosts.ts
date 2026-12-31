@@ -590,6 +590,7 @@ export class Hosts {
     this.remote = new ForkedHost<MainToRemoteHost, RemoteHostToMain>({
       log: remoteLog,
       modulePath: bundle('remote-host.cjs'),
+      execArgv: ['--max-old-space-size=256', '--expose-gc'],
       socketName: null,
       env: options.env,
       inspector: (url) => options.inspector?.('remote-host', url),

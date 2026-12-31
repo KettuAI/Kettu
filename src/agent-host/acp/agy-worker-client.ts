@@ -24,10 +24,14 @@ interface PendingCall {
 
 const MAX_RESTARTS = 3
 const RESTART_WINDOW_MS = 60_000
+const DEFAULT_IDLE_MS = 120_000
 
 let workerPath: string | null = null
 let worker: Worker | null = null
-let stopping = false
+// A replacement can be serving requests before the previous worker emits exit.
+const stopping = new WeakSet<Worker>()
+let idleTimeoutMs = DEFAULT_IDLE_MS
+let idleTimer: NodeJS.Timeout | null = null
 let disabled = false
 let nextId = 1
 let crashes: number[] = []
@@ -39,6 +43,28 @@ function fallbackPendingFor(target: Worker): void {
     pending.delete(id)
     call.resolve({ handled: false })
   }
+}
+
+function clearIdleTimer(): void {
+  if (idleTimer) clearTimeout(idleTimer)
+  idleTimer = null
+}
+
+function scheduleIdle(target: Worker): void {
+  if (worker !== target || pending.size > 0 || idleTimeoutMs <= 0) return
+  clearIdleTimer()
+  idleTimer = setTimeout(() => {
+    if (worker === target && pending.size === 0) void stopAgyWorker()
+  }, idleTimeoutMs)
+  idleTimer.unref()
+}
+
+function detachWorker(target: Worker): void {
+  if (worker === target) {
+    clearIdleTimer()
+    worker = null
+  }
+  fallbackPendingFor(target)
 }
 
 function ensureWorker(): Worker | null {
@@ -60,17 +86,14 @@ function ensureWorker(): Worker | null {
     const call = pending.get(reply.id)
     if (!call) return
     pending.delete(reply.id)
+    scheduleIdle(created)
     if (reply.ok) call.resolve({ handled: true, value: reply.value })
     else call.reject(new Error(reply.message))
   })
-  created.on('error', () => {
-    if (worker === created) worker = null
-    fallbackPendingFor(created)
-  })
+  created.on('error', () => detachWorker(created))
   created.on('exit', () => {
-    if (worker === created) worker = null
-    fallbackPendingFor(created)
-    if (stopping) return
+    detachWorker(created)
+    if (stopping.has(created)) return
     const now = Date.now()
     crashes = [...crashes.filter((at) => now - at < RESTART_WINDOW_MS), now]
     if (crashes.length >= MAX_RESTARTS) disabled = true
@@ -80,25 +103,25 @@ function ensureWorker(): Worker | null {
 }
 
 /** Configures the bundled agy worker script path from `host:init`. */
-export function configureAgyWorker(path: string | null): void {
+export function configureAgyWorker(path: string | null, idleMs = DEFAULT_IDLE_MS): void {
+  if (idleTimeoutMs !== idleMs) {
+    idleTimeoutMs = idleMs
+    clearIdleTimer()
+    if (worker) scheduleIdle(worker)
+  }
   if (workerPath === path) return
   workerPath = path && path.length > 0 ? path : null
   disabled = false
   crashes = []
 }
 
-/** Stops the lazy worker thread during agent host shutdown. */
+/** Retires this worker on idle or host shutdown, without charging the crash budget. */
 export async function stopAgyWorker(): Promise<void> {
   const active = worker
-  worker = null
   if (!active) return
-  stopping = true
-  fallbackPendingFor(active)
-  try {
-    await active.terminate()
-  } finally {
-    stopping = false
-  }
+  stopping.add(active)
+  detachWorker(active)
+  await active.terminate()
 }
 
 /**
@@ -111,6 +134,7 @@ export async function runAgyWorkerRequest<T>(
 ): Promise<AgyWorkerResult<T>> {
   const active = ensureWorker()
   if (!active) return { handled: false }
+  clearIdleTimer()
   const id = nextId++
   return await new Promise<AgyWorkerResult<T>>((resolve, reject) => {
     pending.set(id, {
@@ -122,6 +146,7 @@ export async function runAgyWorkerRequest<T>(
       active.postMessage({ ...body, id } satisfies AgyWorkerRequest)
     } catch {
       pending.delete(id)
+      scheduleIdle(active)
       resolve({ handled: false })
     }
   })

@@ -27,7 +27,7 @@ import {
   fingerprintOpenCodeUserConfig,
   openCodeUserWatchTargets,
 } from '../opencode/config-fingerprint'
-import { OpenCodeFolders } from '../opencode/folders'
+import { isOpenCodeFolders } from '../opencode/folder-access'
 import { pathKey, samePath } from '../paths'
 import { watchSettings } from '../prepared'
 import type {
@@ -937,7 +937,7 @@ export class ConfigWatch {
   }
 
   private invalidateOpenCodeOffers(connection: AgentConnection, folder?: string): void {
-    if (connection instanceof OpenCodeFolders) {
+    if (isOpenCodeFolders(connection)) {
       connection.invalidateOffers(folder)
     }
   }

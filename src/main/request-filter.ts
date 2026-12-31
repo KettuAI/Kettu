@@ -15,8 +15,9 @@ export function refuseRequests(session: Session, rule: RequestRule): void {
     return
   }
   const added = [rule]
-  rules.set(session, added)
   session.webRequest.onBeforeRequest((details, callback) => {
     callback({ cancel: added.some((refuses) => refuses(details)) })
   })
+  // Electron may return this same session after a failed installation. Publish only on success.
+  rules.set(session, added)
 }

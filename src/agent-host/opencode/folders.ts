@@ -6,12 +6,14 @@
 import type { HostedContext } from '../driver'
 import { FolderConnections } from '../folder-connections'
 import { OpenCodeConnection } from './connection'
+import { HELD_ENV, OPEN_CODE_FOLDERS } from './folder-access'
 import { startServer, type StartServer } from './server'
 
-/** Turns OpenCode's project config off, as its own flag does for every folder of a server. */
-export const HELD_ENV = { OPENCODE_DISABLE_PROJECT_CONFIG: '1' } as const
+export { HELD_ENV }
 
 export class OpenCodeFolders extends FolderConnections<OpenCodeConnection> {
+  readonly [OPEN_CODE_FOLDERS] = true
+
   constructor(
     context: HostedContext,
     start: StartServer = startServer,

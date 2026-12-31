@@ -391,7 +391,7 @@ import {
 import type { CommentBatchMessage } from '@shared/artifact-comments'
 import { ProtocolConversionError } from './bridge'
 import * as commentBatches from './sessions/comment-batches'
-import { parseCodexResumeProviderError } from './codex/connection'
+import { parseCodexResumeProviderError } from './codex/resume-provider-error'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { managedProviderKey } from './providers/backup'
 import {
