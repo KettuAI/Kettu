@@ -1876,7 +1876,9 @@ export class BotManager {
     if (previous && previous !== shown) this.deps.sessions.shownChanged?.(previous)
     const bot = this.bots.get(botId)
     if (!bot) return
-    if (mayRead && bot.unread) await this.setBotUnread(botId, false)
+    if (mayRead && bot.unread) {
+      await this.setBotUnread(botId, false)
+    }
     if (mayRead) await this.failures.botSeen(botId)
     if (shown) {
       if (mayRead && (opened ?? (!same || previous !== shown))) this.deps.sessions.opened?.(shown)
@@ -1980,9 +1982,8 @@ export class BotManager {
   }
 
   private isBotInFront(bot: Bot): boolean {
-    for (const [p, id] of this.shownBots) {
+    for (const [p, id] of this.shownBots)
       if (id === bot.id && this.deps.sessions.sees?.(p, false, null) !== false) return true
-    }
     return this.openChatSessions(bot).some(
       (sessionId) => this.deps.sessions.isSessionInFront?.(sessionId) === true,
     )

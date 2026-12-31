@@ -4363,7 +4363,9 @@ describe('strict session host resolution and no silent local fallback (#11158)',
       if (method === 'sessions.summary') return { summary: null }
       return { ok: true }
     })
-    const remoteReq = vi.fn(async () => ({ ok: true }))
+    const remoteReq = vi.fn(async (_hostId: string, method: string) =>
+      method === 'projects.list' || method === 'agents.list' ? [] : { ok: true },
+    )
     const prevWindow = (globalThis as { window?: unknown }).window
     ;(globalThis as { window?: unknown }).window = {
       kettu: {
@@ -4428,6 +4430,10 @@ describe('strict session host resolution and no silent local fallback (#11158)',
       expect(probed).toEqual(['mystery-bare-session', 'local-step-show'])
       expect(shownLocal).toEqual([['known-local-1', 'local-step-show']])
       expect(shownRemote).toEqual([[HOST_A, [scopedA]]])
+
+      // Parameterless remote RPCs (`given === undefined`) proceed without throwing.
+      await expect(hostAt(HOST_A, 'projects.list', undefined)).resolves.toEqual([])
+      await expect(hostAt(HOST_A, 'agents.list', undefined)).resolves.toEqual([])
 
       // Remote hosts sent `focused: false` stay tracked across empty `sessionIds` until refocus or `forgetHostSessions`.
       remoteReq.mockClear()
@@ -4671,7 +4677,9 @@ describe('strict session host resolution and no silent local fallback (#11158)',
 
   it('keeps a Bot work session on HOST_B usable when Bot home HOST_A mentions it (both arrival orders)', async () => {
     const localReq = vi.fn(async () => ({ summary: null }))
-    const remoteReq = vi.fn(async () => ({ ok: true }))
+    const remoteReq = vi.fn(async (_hostId: string, method: string) =>
+      method === 'projects.list' || method === 'agents.list' ? [] : { ok: true },
+    )
     const prevWindow = (globalThis as { window?: unknown }).window
     ;(globalThis as { window?: unknown }).window = {
       kettu: {
@@ -4806,7 +4814,9 @@ describe('strict session host resolution and no silent local fallback (#11158)',
       }
       return undefined
     })
-    const remoteReq = vi.fn(async () => ({ ok: true }))
+    const remoteReq = vi.fn(async (_hostId: string, method: string) =>
+      method === 'projects.list' || method === 'agents.list' ? [] : { ok: true },
+    )
     const prevWindow = (globalThis as { window?: unknown }).window
     ;(globalThis as { window?: unknown }).window = {
       kettu: {

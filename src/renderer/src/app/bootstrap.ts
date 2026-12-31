@@ -899,7 +899,8 @@ const frontBot = new FrontBotTracker()
 const openedSessions = new OpenedSessionsTracker()
 let lastShownTask: string | null = null
 let lastShownBot: { botId: string | null; chat: string | null } = { botId: null, chat: null }
-const front = { focused: true, sent: undefined as Promise<unknown> | undefined }
+const front = { f: true, q: Promise.resolve() as Promise<unknown> }
+const syncQ = (a: () => unknown, b?: () => unknown) => (front.q = front.q.then(a, a).then(b))
 // Keep main-window hidden state so minimized/hidden windows do not report foreground sessions.
 let windowHidden = false
 
@@ -1004,8 +1005,8 @@ function showFront(again = false): void {
     ...shownSides(layoutIds),
   ])
   const focused = !windowHidden && !isWindowUnfocused()
-  const r = !front.focused && focused
-  front.focused = focused
+  const r = !front.f && focused
+  front.f = focused
   const key =
     sessionIds.length === 0 && focused
       ? ''
@@ -1032,7 +1033,7 @@ function showFront(again = false): void {
     unreadSessionIds: unreadShownSessions,
     openedSessionIds: opened,
     force: again,
-    send: (ids) => (front.sent = host('sessions.show', { sessionIds: ids, focused, opened })),
+    send: (ids) => syncQ(() => host('sessions.show', { sessionIds: ids, focused, opened })),
     onClearUnread: (ids) => {
       const store = useSessionsStore.getState()
       for (const id of ids) {
@@ -1051,9 +1052,10 @@ function showFront(again = false): void {
     unread: ok(botHome) && (botUnreadWhileShown || shownChatUnread),
     force: again || (r && !botMainSessionId && !!activeBotId),
     // `sessions.show` tells which chat was opened.
-    send: async (h, p) =>
-      (await front.sent?.catch(() => {})) ??
-      hostAt(h, 'bots.show', p.botId ? { ...p, opened: b } : p),
+    send: (h, p, show = () => hostAt(h, 'bots.show', p.botId ? { ...p, opened: b } : p)) =>
+      p.botId && !sessionIds.some((s) => sessionHost(s) === h)
+        ? syncQ(() => hostAt(h, 'sessions.show', { sessionIds: [], focused }), show)
+        : syncQ(show),
     onClearUnread: () => {
       if (!ok(botHome)) return
       if (activeBotId !== null) {

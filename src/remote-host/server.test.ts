@@ -994,7 +994,8 @@ describe("a device's notifications", () => {
       protocol: { min: 1, max: PROTOCOL_VERSION },
       resume: { token: hello.resume, received: receivedBeforeDrop },
     })
-    await resumed.first
+    const resumedWelcome = (await resumed.first) as { resume: string; resumed?: object }
+    expect(resumedWelcome.resumed).toBeDefined()
     await expect.poll(() => t.server.showing(t.phone.id, session.id)).toBe(true)
     expect(localWindow.summary(session.id)?.attention).toBe('unread')
 
@@ -1037,7 +1038,7 @@ describe("a device's notifications", () => {
       .toBe(false)
 
     // Transient network drop (`paceMs === 0`) on the chatless Bot preserves `bot.unread` upon passive resume.
-    const receivedBeforeBotDrop = resumed.received()
+    const receivedBeforeBotDrop = receivedBeforeDrop + resumed.received()
     resumed.close()
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
     const job2 = await localWindow.request('bots.dispatch', {
@@ -1054,9 +1055,10 @@ describe("a device's notifications", () => {
       .toBe(true)
     const resumed2 = await t.connect(undefined, {
       protocol: { min: 1, max: PROTOCOL_VERSION },
-      resume: { token: hello.resume, received: receivedBeforeBotDrop },
+      resume: { token: resumedWelcome.resume, received: receivedBeforeBotDrop },
     })
-    await resumed2.first
+    const resumedWelcome2 = (await resumed2.first) as { resumed?: object }
+    expect(resumedWelcome2.resumed).toBeDefined()
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect((await localWindow.request('bots.get', { botId: bot.id })).unread).toBe(true)
