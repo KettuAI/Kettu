@@ -314,12 +314,28 @@ function follow(): void {
   onThemeStyleChange(wake)
 }
 
+type DotCell = Element & ElementCSSInlineStyle
+
+/**
+ * Shows a dot at `opacity`, or as its style sheet does. Only the alpha of its color changes, which
+ * repaints the dot alone: a new `opacity` has the browser rebuild the layers of the whole page. So
+ * can a color that turns fully opaque, since the dot's layer then hides what is below it.
+ */
+function paintDot(cell: DotCell, opacity: number | null): void {
+  const alpha = opacity === null ? '' : `${(Math.min(opacity, 0.999) * 100).toFixed(1)}%`
+  if (cell instanceof SVGElement) {
+    cell.style.fillOpacity = alpha
+    return
+  }
+  cell.style.backgroundColor = alpha && `color-mix(in srgb, currentColor ${alpha}, transparent)`
+}
+
 /**
  * Drives the frame-paced opacity loop for a 3x3 dot grid; when `spec` is null all dots stay still.
  * Pauses on `paused`, page hide, reduced motion, or while scrolled out of view.
  */
 export function useDotLoops(
-  cells: RefObject<((Element & ElementCSSInlineStyle) | null)[]>,
+  cells: RefObject<(DotCell | null)[]>,
   spec: DotLoopSpec | null,
   paused = false,
 ): void {
@@ -351,12 +367,11 @@ export function useDotLoops(
       lastOpacities: Array.from({ length: CELLS.length }, () => null),
       applyCellOpacity: (index, opacity) => {
         const cell = snapshot[index]
-        // Full opacity would end the dot's stacking context, which lays the page out again.
-        if (cell) cell.style.opacity = String(Math.min(opacity, 0.999))
+        if (cell) paintDot(cell, opacity)
       },
       resetCells: () => {
         for (const cell of snapshot) {
-          if (cell) cell.style.opacity = ''
+          if (cell) paintDot(cell, null)
         }
       },
     }
@@ -407,7 +422,7 @@ export function useStatusGlint(
   useLayoutEffect(() => {
     const el = target.current
     if (!el) return
-    // Observe the stationary parent label; the glint itself translates outside contain: paint.
+    // The label the glint lies on tells whether it is in view.
     const container = el.parentElement ?? el
     follow()
     let lastValue: string | null = null
