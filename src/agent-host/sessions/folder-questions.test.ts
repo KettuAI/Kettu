@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectMcpEntry } from '@shared/thread'
-import type { BotWorkRequestState } from '../bots/work-session-requests'
 import type { AgentManager } from '../agents'
+import type { BotWorkRequestState } from '../bots/work-session-requests'
 import type { SessionOptions, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import { ProjectHooksAnswers } from '../project-hooks'
@@ -231,7 +231,7 @@ async function launch(options?: {
   const asks = (...ids: string[]): boolean[] =>
     ids.map((id) => sessions.summary(id).folderAsk !== undefined)
   const exit = () => agents.hooks?.agentExited('codex', { code: 1, signal: null })
-  return { sessions, told, projectHooks, trusted, stop, start, cards, asks, exit }
+  return { sessions, threads, told, projectHooks, trusted, stop, start, cards, asks, exit }
 }
 
 async function withStarter() {
@@ -468,6 +468,12 @@ describe('a card about a folder that waits for an answer', () => {
     await expect.poll(() => before.sessions.summary(sessionId).status).toBe('ready')
     const [card] = await before.cards(sessionId)
     expect(card).toMatchObject({ decision: null })
+    await expect
+      .poll(async () => {
+        const stored = await before.threads.entry(sessionId, card!.id)
+        return stored?.entry.kind === 'project_mcp' ? stored.entry.decision : undefined
+      })
+      .toBe(null)
     await before.sessions.answerProjectMcp(sessionId, card!.id, 'use')
     await before.stop()
 
@@ -488,6 +494,9 @@ describe('a card about a folder that waits for an answer', () => {
       }),
     )
     const answered = await launch({ botWorkRequestState: () => 'terminal' })
+    expect(
+      (answered.sessions as unknown as { live: Map<string, unknown> }).live.has(sessionId),
+    ).toBe(false)
     await expect
       .poll(async () => (await answered.cards(sessionId)).some((item) => item.id === card!.id))
       .toBe(true)
@@ -510,12 +519,86 @@ describe('a card about a folder that waits for an answer', () => {
     await expect.poll(() => unanswered.sessions.summary(next.sessionId).status).toBe('ready')
     const [nextCard] = await unanswered.cards(next.sessionId)
     expect(nextCard).toMatchObject({ decision: null })
+    await expect
+      .poll(async () => {
+        const stored = await unanswered.threads.entry(next.sessionId, nextCard!.id)
+        return stored?.entry.kind === 'project_mcp' ? stored.entry.decision : undefined
+      })
+      .toBe(null)
     await unanswered.stop()
     const restarted = await launch({ botWorkRequestState: () => 'terminal' })
+    expect(
+      (restarted.sessions as unknown as { live: Map<string, unknown> }).live.has(next.sessionId),
+    ).toBe(false)
     await expect
       .poll(async () => (await restarted.cards(next.sessionId)).at(-1)?.decision)
       .toBe('timeout')
+    await (restarted.sessions as unknown as { revive(id: string): Promise<unknown> }).revive(
+      next.sessionId,
+    )
+    await restarted.sessions.flush()
     expect(restarted.asks(next.sessionId)).toEqual([false])
+    await expect(
+      restarted.sessions.answerProjectMcp(next.sessionId, nextCard!.id, 'use'),
+    ).rejects.toThrow()
+    await restarted.stop()
+    const restartedAgain = await launch({ botWorkRequestState: () => 'terminal' })
+    expect(
+      (restartedAgain.sessions as unknown as { live: Map<string, unknown> }).live.has(
+        next.sessionId,
+      ),
+    ).toBe(false)
+    const persisted = await restartedAgain.threads.entry(next.sessionId, nextCard!.id)
+    expect(persisted?.entry.kind).toBe('project_mcp')
+    if (persisted?.entry.kind === 'project_mcp') {
+      expect(persisted.entry.decision).toBe('timeout')
+    }
+    await expect
+      .poll(async () => (await restartedAgain.cards(next.sessionId)).at(-1)?.decision)
+      .toBe('timeout')
+    expect(restartedAgain.asks(next.sessionId)).toEqual([false])
+  })
+
+  it('rechecks bot work before every refresh early return and after dropLive removes it', async () => {
+    const app = await launch({ botWorkRequestState: () => 'terminal' })
+    const sessionId = await app.sessions
+      .createBotWorkSession({
+        projectPath: repo,
+        agentId: 'codex',
+        model: null,
+        prompt: 'Go',
+        title: 'Bot work',
+        level: 'read',
+        bot: { botId: 'bot-early', role: 'work', botName: 'Bot' },
+      })
+      .then((result) => result.sessionId)
+    await expect.poll(() => app.sessions.summary(sessionId).status).toBe('ready')
+    const manager = app.sessions as unknown as {
+      live: Map<
+        string,
+        {
+          record: { origin: string }
+          closing: boolean
+          saved: boolean
+          thread: { session: { status: string } }
+        }
+      >
+      refreshRelease(live: unknown): void
+      dropLive(live: unknown): void
+    }
+    const live = manager.live.get(sessionId)!
+    const recheck = vi.spyOn(app.sessions, 'recheckFolderQuestions')
+    live.saved = false
+    manager.refreshRelease(live)
+    live.saved = true
+    live.thread.session.status = 'failed'
+    manager.refreshRelease(live)
+    expect((live as typeof live & { held: string | null }).held).toBe('failed')
+    live.closing = true
+    manager.refreshRelease(live)
+    expect(recheck).toHaveBeenCalledTimes(2)
+    manager.dropLive(live)
+    expect(recheck).toHaveBeenCalledTimes(3)
   })
 
   it('prunes folder questions for every session a worktree update changed', () => {
@@ -536,7 +619,10 @@ describe('a card about a folder that waits for an answer', () => {
       persist: () => {},
       saveIndex: () => {},
       touch: (id: string) => touched.push(id),
-      recheckFolderQuestions: (ids: readonly string[]) => pruned.push([...ids]),
+      recheckFolderQuestions: (ids: readonly string[]) => {
+        pruned.push([...ids])
+        return ['one']
+      },
     } as unknown as SessionWorktreesHost
     const worktrees = new SessionWorktrees(host)
     const shared = path.join(repo, 'wt')
@@ -561,7 +647,7 @@ describe('a card about a folder that waits for an answer', () => {
       worktree.removed = 'branch'
     })
     expect(pruned).toEqual([['one', 'two']])
-    expect(touched).toEqual(['one', 'two'])
+    expect(touched).toEqual(['two'])
   })
 
   it('prunes a Bot work question when its worktree was removed outside Kettu', async () => {
@@ -715,6 +801,52 @@ describe('a card about a folder that waits for an answer', () => {
       ['stale-2', 'entry:stale-2', { deferTouch: true }],
     ])
     expect(touched).toEqual(['stale-1', 'starter', 'stale-2'])
+    await questions.flush()
+  })
+
+  it('drains nested local and full prune requests without losing a later local request', async () => {
+    const records = new Map<string, SessionRecord>()
+    const touched: string[] = []
+    let nested = false
+    const host = {
+      live: new Map(),
+      records,
+      botWorkRequestState: () => 'terminal' as const,
+      settleStaleCard: (sessionId: string) => {
+        if (!nested) {
+          nested = true
+          questions.pruneStale(['stale-2'])
+          questions.pruneStale()
+          questions.pruneStale(['stale-3'])
+        }
+        touched.push(`settle:${sessionId}`)
+      },
+      touch: (sessionId: string) => touched.push(`touch:${sessionId}`),
+    }
+    const questions: FolderQuestions = new FolderQuestions(
+      host,
+      folderQuestionsFile(path.join(dir, 'state'), () => {}),
+    )
+    for (const id of ['stale-1', 'stale-2', 'stale-3']) {
+      records.set(id, { id, projectPath: repo, origin: 'bot_work' } as SessionRecord)
+      questions.set(id, {
+        entryId: `entry:${id}`,
+        folder: repo,
+        cwd: repo,
+        servers: [],
+        settings: { harness: 'codex', digest: 'd-1' },
+      })
+    }
+    touched.length = 0
+    questions.pruneStale(['stale-1'])
+    expect(questions.get('stale-1')).toBeUndefined()
+    expect(questions.get('stale-2')).toBeUndefined()
+    expect(questions.get('stale-3')).toBeUndefined()
+    expect(touched.filter((id) => id.startsWith('settle:'))).toEqual([
+      'settle:stale-1',
+      'settle:stale-2',
+      'settle:stale-3',
+    ])
     await questions.flush()
   })
 

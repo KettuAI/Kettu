@@ -1772,7 +1772,7 @@ export class SessionManager {
         botWorkRequestState: deps.botWorkRequestState,
         botWorkSessionActive: (sessionId) => this.isWorkSessionActive(sessionId),
         settleStaleCard: (sessionId, entryId, options) =>
-          this.settleStaleFolderCard(sessionId, entryId, options),
+          this.projectGate.settleStaleCard(sessionId, entryId, options),
         touch: (sessionId) => this.touch(sessionId),
       },
       folderQuestionsFile(path.dirname(deps.file.file), (level, message) =>
@@ -2728,27 +2728,16 @@ export class SessionManager {
       await this.sweepPromptPrefixes()
     }
   }
-
   /** Pending folder questions of Bot work sessions, for the Bots ledger to recall on demand. */
   pendingBotWorkFolderQuestionIds(): string[] {
     return this.folderQuestions.botWorkSessionIds()
   }
 
   /** Rechecks pending Bot work folder questions, or only the given sessions, after their state changed. */
-  recheckFolderQuestions(sessionIds?: readonly string[]): void {
-    this.folderQuestions.pruneStale(sessionIds)
+  recheckFolderQuestions(sessionIds?: readonly string[]): readonly string[] {
+    return this.folderQuestions.pruneStale(sessionIds)
   }
-
-  private settleStaleFolderCard(
-    sessionId: string,
-    entryId: string,
-    options?: { deferTouch?: boolean },
-  ): void {
-    this.projectGate.settleStaleCard(sessionId, entryId, options)
-  }
-
   // Lookups.
-
   readonly sessionOfAgent = (agentId: AgentId, id: string) =>
     this.findByAcp(agentId, id)?.id ?? null
 
@@ -13068,6 +13057,9 @@ export class SessionManager {
     this.deps.mcp?.detached(live.id)
     this.seqs.set(live.id, live.seq)
     this.live.delete(live.id)
+    if (!this.stopped && live.record.origin === 'bot_work') {
+      this.recheckFolderQuestions([live.id])
+    }
     this.unindexRecordLinks(live.id)
     this.syncIdleRelease()
     this.updateBusy(live.id)
@@ -23182,6 +23174,9 @@ export class SessionManager {
       clearTimeout(live.releaseTimer)
       live.releaseTimer = null
     }
+    if (!this.stopped && !live.closing && live.record.origin === 'bot_work') {
+      this.recheckFolderQuestions([live.id])
+    }
     if (this.stopped || live.closing || !live.saved || live.record.origin === 'subagent') return
     const holdOptions = this.ignoresScheduledHoldForAccountSwitch(live)
       ? { ignoreScheduledHold: true }
@@ -23199,7 +23194,6 @@ export class SessionManager {
       return
     }
     live.held = null
-    if (live.record.origin === 'bot_work') this.recheckFolderQuestions([live.id])
     this.scheduleIdleCompact(live)
     const now = this.now()
     live.idleSince ??= now
@@ -44494,7 +44488,6 @@ export class SessionManager {
       }
       const users = this.worktrees.worktreeUsers(worktree.path)
       for (const user of users) this.touch(user.id)
-      this.recheckFolderQuestions(users.map((user) => user.id))
     }
   }
 

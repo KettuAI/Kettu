@@ -105,6 +105,8 @@ const openedByUser = (record: SessionRecord): boolean =>
 export class FolderQuestions {
   private readonly open = new Map<string, FolderQuestion>()
   private pruning = false
+  private pendingAll = false
+  private readonly pendingIds = new Set<string>()
 
   constructor(
     private readonly host: FolderQuestionsHost,
@@ -128,6 +130,7 @@ export class FolderQuestions {
     if (this.open.size !== Object.keys(sessions).length) this.save()
     for (const [id, question] of stale) {
       this.host.settleStaleCard?.(id, question.entryId, { deferTouch: true })
+      this.host.touch(id)
     }
   }
 
@@ -191,8 +194,30 @@ export class FolderQuestions {
   }
 
   /** Drops stale Bot work questions in one batch and settles their live cards without re-touching. */
-  pruneStale(sessionIds?: readonly string[]): void {
-    if (this.pruning) return
+  pruneStale(sessionIds?: readonly string[]): readonly string[] {
+    if (this.pruning) {
+      if (sessionIds) for (const id of sessionIds) this.pendingIds.add(id)
+      else this.pendingAll = true
+      return []
+    }
+    this.pruning = true
+    const touched = new Set<string>()
+    try {
+      for (const id of this.drainOnce(sessionIds)) touched.add(id)
+      while (this.pendingAll || this.pendingIds.size > 0) {
+        const next = this.pendingAll ? undefined : [...this.pendingIds]
+        this.pendingAll = false
+        this.pendingIds.clear()
+        for (const id of this.drainOnce(next)) touched.add(id)
+      }
+    } finally {
+      this.pruning = false
+    }
+    return [...touched]
+  }
+
+  private drainOnce(sessionIds?: readonly string[]): Set<string> {
+    const touched = new Set<string>()
     const candidates = sessionIds ? [...new Set(sessionIds)] : [...this.open.keys()]
     const stale: [string, FolderQuestion][] = []
     for (const sessionId of candidates) {
@@ -201,21 +226,16 @@ export class FolderQuestions {
       const record = this.recordOf(sessionId)
       if (record && this.staleBotWork(sessionId, record)) stale.push([sessionId, question])
     }
-    if (stale.length === 0) return
-    this.pruning = true
-    try {
-      for (const [sessionId] of stale) this.open.delete(sessionId)
-      this.save()
-      const touched = new Set<string>()
-      for (const [sessionId, question] of stale) {
-        this.host.settleStaleCard?.(sessionId, question.entryId, { deferTouch: true })
-        touched.add(sessionId)
-        for (const starter of this.starters(sessionId)) touched.add(starter)
-      }
-      for (const sessionId of touched) this.host.touch(sessionId)
-    } finally {
-      this.pruning = false
+    if (stale.length === 0) return touched
+    for (const [sessionId] of stale) this.open.delete(sessionId)
+    this.save()
+    for (const [sessionId, question] of stale) {
+      this.host.settleStaleCard?.(sessionId, question.entryId, { deferTouch: true })
+      touched.add(sessionId)
+      for (const starter of this.starters(sessionId)) touched.add(starter)
     }
+    for (const sessionId of touched) this.host.touch(sessionId)
+    return touched
   }
 
   /**

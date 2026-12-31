@@ -421,14 +421,13 @@ export class ProjectGate {
     if (live) this.settleCard(live, question.entryId, { decision: 'timeout' })
   }
 
-  /** Settles the unanswered card of a folder question dropped as stale, live or persisted. */
+  /** Settles the live card of a folder question dropped as stale. */
   settleStaleCard(sessionId: string, entryId: string, options?: { deferTouch?: boolean }): void {
     const live = this.host.live.get(sessionId)
     if (live && entryId in live.thread.byId) {
       this.settleCard(live, entryId, { decision: 'timeout' }, options)
       return
     }
-    void this.settleStored(sessionId, entryId, { decision: 'timeout' })
   }
 
   private settleCard(
@@ -454,15 +453,6 @@ export class ProjectGate {
       if (!this.host.live.has(sessionId)) {
         const stored = await this.host.readThread(record, true)
         if (!stored) return
-        if (changes.decision === 'timeout') {
-          const answered = stored.entries.some(
-            (item) =>
-              item.entry.kind === 'project_mcp' &&
-              item.entry.id === entryId &&
-              item.entry.decision !== null,
-          )
-          if (answered) return
-        }
       }
       const live = await this.host.revive(sessionId)
       if (!(entryId in live.thread.byId)) await this.host.ensureWhole(live)

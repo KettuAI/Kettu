@@ -388,7 +388,10 @@ describe('AgentHost startup non-blocking ready', () => {
           created as unknown as {
             bots: {
               load: (options?: { deferChannelSync?: boolean }) => Promise<void>
-              recallBotWorkRequestsForSessions: (ids: readonly string[]) => Promise<void>
+              recallBotWorkRequestsForSessions: (
+                ids: readonly string[],
+                stopping?: () => boolean,
+              ) => Promise<void>
               channels: { syncAll: () => Promise<void> }
             }
           }
@@ -400,9 +403,10 @@ describe('AgentHost startup non-blocking ready', () => {
           await originalLoad(options)
         }
         const originalRecall = bots.recallBotWorkRequestsForSessions.bind(bots)
-        bots.recallBotWorkRequestsForSessions = async (ids) => {
+        bots.recallBotWorkRequestsForSessions = async (ids, stopping) => {
           recalled.push([...ids])
-          await originalRecall(ids)
+          expect(stopping).toBeTypeOf('function')
+          await originalRecall(ids, stopping)
         }
         bots.channels.syncAll = async () => {
           syncCalls++
@@ -446,6 +450,9 @@ describe('AgentHost startup non-blocking ready', () => {
       )
       expect(Object.keys(stored.sessions)).toEqual([])
     })
+    expect((host.sessions as unknown as { live: Map<string, unknown> }).live.has(sessionId)).toBe(
+      false,
+    )
   })
 
   it('does not block host:ready on workflowSuggestions.sweep()', async () => {

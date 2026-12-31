@@ -38,13 +38,14 @@ export async function loadBotsForStartup(
 }
 
 export async function startBots(
-  startup: StartupRunner,
+  startup: Pick<StartupRunner, 'run'>,
   host: StartupBotsHost,
   housekeeping: { sendFolders(): void },
   stopping: () => boolean,
 ): Promise<BoundedStepResult<void>> {
   return startup.run('bots', () => loadBotsForStartup(host, stopping), {
     onLateSuccess: () => {
+      if (stopping()) return
       housekeeping.sendFolders()
       void host.bots.syncChannels()
     },
