@@ -224,6 +224,18 @@ describe('STUN-only selection (ZERO TURN) and multi-STUN NAT diagnostics', () =>
     expect(diagnoseNatFromCandidates([line], true, 'ice_failed')).toBe('ice_failed')
   })
 
+  it('keeps the transport failure for a UDP srflx line with an unreadable port', () => {
+    const line = 'a=candidate:2 1 UDP 1686052607 203.0.113.10 ? typ srflx'
+    expect(diagnoseNatFromCandidates([CANDIDATE, line], true, 'timeout')).toBe('timeout')
+    expect(diagnoseNatFromCandidates([line], true, 'ice_failed')).toBe('ice_failed')
+  })
+
+  it('requires UDP and srflx on the same candidate to rule out blocked UDP', () => {
+    const tcp = 'candidate:2 1 tcp 1686052607 203.0.113.10 41001 typ srflx'
+    expect(diagnoseNatFromCandidates([], true, 'timeout')).toBe('udp_blocked')
+    expect(diagnoseNatFromCandidates([CANDIDATE, tcp], true, 'ice_failed')).toBe('udp_blocked')
+  })
+
   it.each(['', ' raddr 0.0.0.0 rport 0'])(
     'avoids inferring symmetric NAT from an unknown local endpoint (%j)',
     (tail) => {
