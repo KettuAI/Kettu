@@ -31,6 +31,7 @@ import type { ProviderUsage } from '../opencode/provider-usage'
 import { TextRing } from '../ring'
 import type { AgentsFile, AgentUpdatesFile, RememberedInit } from '../storage'
 import { compareVersions, normalizeVersion } from '../versions'
+import type { LiveAnswer } from './antigravity-live'
 import type { AgentRuntime, RunningConfig } from './deps'
 import { keptLimitsOwner, type LimitsOwner } from './limits-owner'
 import type { ModelListCheck } from './model-lists'
@@ -337,6 +338,10 @@ export class Slot {
   limitsDeferredAfterAcpUntil = 0
   /** Timestamp of the last deferred-limits diagnostic event; 0 when not currently deferred. */
   limitsDeferredLoggedAt = 0
+  /** The question to the running Antigravity connection in flight, shared by all who ask. */
+  agyLiveRun: Promise<LiveAnswer> | null = null
+  /** The connection could not tell the limits, so it is not asked again before this (epoch ms). */
+  agyLiveHeldUntil = 0
   claudeAuthStatusRun: Promise<void> | null = null
   claudeAuthStatusReadAt = 0
   /** Upgrades an in-flight `claude auth status` probe to report signed-out state when refreshAccount joins it. */

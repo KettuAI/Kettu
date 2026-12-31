@@ -125,6 +125,7 @@ import {
   readStandaloneCliLimits,
   usesStandaloneCliLimitsProbe,
 } from './auth-refresh'
+import { askLive, canAskLive } from './antigravity-live'
 import type { ClaudeConfiguredSyncOptions, ClaudeConfiguredSyncResult } from './claude-auth-sync'
 import { prepareCodexLimitsRead } from './codex-auth-sync'
 import {
@@ -365,11 +366,7 @@ export class UsageLimits {
     slot.limitsRunProbesPlan = probesPlan
     slot.limitsRun = this.host
       .afterOpenings(slot)
-      .then(() => {
-        const read = (): Promise<void> => this.readLimits(slot, force, probesPlan)
-        const ended = (): boolean => this.host.stopped() || this.host.isDisabled(agentId)
-        return this.limitedRead(slot, readForCurrentAccount(slot, read, ended))
-      })
+      .then(() => this.askOrRead(slot, force, probesPlan))
       .then(
         () => {
           if (this.host.isOfficialDisabled(slot.id)) return
@@ -394,6 +391,15 @@ export class UsageLimits {
         }
       })
     return slot.limitsRun
+  }
+
+  /** Asks the connection of a running agent that can tell its limits, else reads them. */
+  private async askOrRead(slot: Slot, force: boolean, probesPlan: boolean): Promise<void> {
+    // While its home is busy, the read itself asks the connection or puts the question off.
+    if (!force && !this.antigravityUsageBusy(slot) && (await askLive(this, slot)) === 'read') return
+    const read = (): Promise<void> => this.readLimits(slot, force, probesPlan)
+    const ended = (): boolean => this.host.stopped() || this.host.isDisabled(slot.id)
+    await this.limitedRead(slot, readForCurrentAccount(slot, read, ended))
   }
 
   resetLimitsBackoff(slot: Slot): void {
@@ -1664,7 +1670,7 @@ export class UsageLimits {
    * Whether `slot` can read refreshed plan limits in-process via `agy acp` 1.5.31+'s `/usage`
    * slash command on an already-running session child without spawning a second `agy` process.
    */
-  private canReadAntigravityOverAcp(slot: Slot): boolean {
+  canReadAntigravityOverAcp(slot: Slot): boolean {
     if (slot.def.id !== 'antigravity') return false
     const runtime = slot.runtime
     if (!runtime || runtime.connection.isClosed || !runtime.connection.readLiveLimits) return false
@@ -1730,7 +1736,9 @@ export class UsageLimits {
   deferAntigravityLimits(slot: Slot, afterAcp = false): void {
     slot.agyWasBusy = true
     const now = Date.now()
-    if (afterAcp) slot.limitsDeferredAfterAcpUntil = now + AGY_ACP_DEFER_COOLDOWN_MS
+    if (afterAcp) {
+      slot.limitsDeferredAfterAcpUntil = slot.agyLiveHeldUntil = now + AGY_ACP_DEFER_COOLDOWN_MS
+    }
     if (!slot.limitsDeferred) {
       slot.limitsDeferred = true
       slot.limitsDeferredLoggedAt = now
@@ -1800,8 +1808,10 @@ export class UsageLimits {
           continue
         }
         const shortDebounceMs = Math.min(this.host.timings.limitsMs, EXPIRED_LIMITS_DEBOUNCE_MS)
+        const busy = this.antigravityUsageBusy(peer)
+        const flushes = peer.limitsDeferred && !busy
         const skipCooldown =
-          (peer.limitsDeferred && !this.antigravityUsageBusy(peer)) ||
+          flushes ||
           (pending.becameIdle &&
             this.canReadAntigravityInBackground(peer) &&
             now - peer.limitsReadAt >= shortDebounceMs)
@@ -1811,17 +1821,28 @@ export class UsageLimits {
           ((expired && now - peer.limitsReadAt >= shortDebounceMs) ||
             now - peer.limitsReadAt >= this.host.timings.limitsMs)
         if (!skipCooldown && !freshDue) continue
-        this.refreshLimits(peer.id, skipCooldown ? { skipCooldown: true } : undefined).catch(
-          (error: unknown) => {
-            const message = (error as Error).message
-            this.host.deps.diagnostics.log(
-              'warn',
-              `${peer.name}: the deferred plan limits read failed: ${message}`,
-            )
-          },
-        )
+        // Any other read starts a program, so in between only a running connection is asked.
+        const lastTry = Math.max(peer.limitsFailedAt, expired ? 0 : peer.limitsReadAt)
+        const between = !busy && !flushes && now - lastTry < this.host.timings.limitsBackgroundMs
+        if (between && !canAskLive(this, peer, now)) continue
+        const run = between
+          ? this.askBetweenReads(peer)
+          : this.refreshLimits(peer.id, { skipCooldown })
+        run.catch((error: unknown) => {
+          const message = (error as Error).message
+          this.host.deps.diagnostics.log(
+            'warn',
+            `${peer.name}: the deferred plan limits read failed: ${message}`,
+          )
+        })
       }
     })
+  }
+
+  private async askBetweenReads(slot: Slot): Promise<void> {
+    await this.host.afterOpenings(slot)
+    if ((await askLive(this, slot)) !== 'moved') return
+    await this.refreshLimits(slot.id)
   }
 
   async captureAgyIdentityKey(slot: Slot): Promise<string | null> {

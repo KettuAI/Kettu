@@ -21288,12 +21288,16 @@ export class SessionManager {
     const { agentId } = live.record
     const status = this.deps.agents.has(agentId) ? this.deps.agents.status(agentId) : undefined
     const model = this.modelOptionOf(live.thread.session.config, live.record.model)
+    const agy = harnessOf(agentId) === 'antigravity' && !live.record.provider
     const cachedLimit = reachedLimit(status, model, now)
     const limit =
       cachedLimit ??
-      (status && harnessOf(agentId) === 'antigravity' && !live.record.provider
-        ? inferredAntigravityQuotaLimit(status.limits, model, message, now)
-        : null)
+      (status && agy ? inferredAntigravityQuotaLimit(status.limits, model, message, now) : null)
+    // agy does not say when a limit is used up. Only a new reading shows it, and one that comes
+    // right after the turn still corrects how it ended.
+    if (agy && !cachedLimit && typeof this.deps.agents.refreshLimits === 'function') {
+      void this.deps.agents.refreshLimits(agentId, { skipCooldown: true }).catch(() => {})
+    }
     if (!limit || !status) {
       return {
         reason: 'failed',
@@ -21301,9 +21305,6 @@ export class SessionManager {
         error,
         ...(exitCode !== undefined ? { exitCode } : {}),
       }
-    }
-    if (!cachedLimit && typeof this.deps.agents.refreshLimits === 'function') {
-      void this.deps.agents.refreshLimits(agentId).catch(() => {})
     }
     return {
       reason: 'limit',
