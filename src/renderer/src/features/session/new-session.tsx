@@ -237,6 +237,7 @@ import {
   enterNewSession,
   leaveNewSession,
   noteActivity,
+  prepareNow,
   readFirstOptions,
   refreshOnMenu,
   setOption,
@@ -1417,6 +1418,7 @@ function DraftComposer({
     }
     const activeAgentId = agentId
     if (!canSend(box.source.text) || !activeAgentId || sending.current) return
+    prepareNow()
     sending.current = true
     setSubmitting(true)
     box.setError(null)

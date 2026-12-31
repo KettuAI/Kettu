@@ -1411,7 +1411,7 @@ export function BotEmptyComposer({
     [bot, savedStart],
   )
   const updateStart = (updater: (current: BotEmptyComposerStart) => BotEmptyComposerStart) => {
-    noteBotPreparedActivity()
+    noteBotPreparedActivity(true)
     const next = updater(start)
     if (isDefaultBotEmptyStart(bot, next)) clearEmptyStart(chatKey)
     else setEmptyStart(chatKey, next)
