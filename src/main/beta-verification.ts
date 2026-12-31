@@ -25,6 +25,8 @@ export const DEFAULT_BETA_CACHE_TTL_MS = 10 * 60 * 1000
 export const DEFAULT_BETA_TICK_INTERVAL_MS = 60_000
 /** Minimum cache age before crossing `minActiveMinutes` forces a server revalidation first. */
 export const DEFAULT_BETA_PROMPT_REVALIDATE_AGE_MS = 60_000
+/** How often the counted minutes are saved: a crash loses fewer, and a quit or sleep none. */
+const SAVE_EVERY_MINUTES = 10
 /** Retry interval after a transient status fetch failure before re-attempting on tick/resume. */
 export const DEFAULT_BETA_RETRY_DELAY_MS = 2 * 60 * 1000
 
@@ -161,9 +163,11 @@ export class BetaVerificationService {
     }
   }
 
-  /** Pauses active-minute counting while the OS is suspended. */
+  /** Pauses active-minute counting while the OS is suspended, and saves what was counted. */
   pause(): void {
     this.paused = true
+    // The computer may not wake up again. A write that fails is logged and tried again.
+    void this.deps.appState.flush().catch(() => {})
   }
 
   /** Resumes active-minute counting after OS wake and refreshes stale or failed beta status. */
@@ -188,9 +192,10 @@ export class BetaVerificationService {
     const version = this.deps.currentVersion()
     const current = this.ensureCurrentVersionMinutes()
     const nextMinutes = current + 1
-    this.deps.appState.update({
-      versionActiveMinutes: { version, minutes: nextMinutes },
-    })
+    this.deps.appState.update(
+      { versionActiveMinutes: { version, minutes: nextMinutes } },
+      { saveLater: nextMinutes % SAVE_EVERY_MINUTES !== 0 },
+    )
     const cached = this.cached && this.cached.version === version ? this.cached : null
     const cachedStatus = cached?.status ?? null
     const canFetch = !this.stopped && this.deps.isCloudEnabled() && this.deps.isSignedIn()
