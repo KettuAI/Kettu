@@ -1,7 +1,7 @@
 import { Settings01Icon, UserCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Avatar, AvatarFallback, AvatarImage } from '@renderer/components/ui/avatar'
-import { Masked } from '@renderer/features/settings/controls'
+import { Masked } from '@renderer/features/settings/basic-controls'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { useSettingsStore } from '@renderer/stores/settings'
