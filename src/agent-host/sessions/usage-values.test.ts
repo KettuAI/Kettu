@@ -70,6 +70,8 @@ describe("the running turn's requests in the session's tokens", () => {
     expect(apply(request(1_000, 50))).toBe(150)
     live.openCount = live.turn!.counted
     live.turn = { startedAt: 2_000, ended: false } as unknown as Live['turn']
+    // Until this turn makes a request, the session's tokens are what they are.
+    expect(apply({ usage: usage(totals(140)) }, { usage: usage(totals(150)) })).toBe(150)
     expect(apply(request(2_000, 7))).toBe(157)
     expect(after(totals(60)).total).toBe(160)
     // What is cleared is over for both.
@@ -97,6 +99,7 @@ describe("the running turn's requests in the session's tokens", () => {
     const { apply } = session(usage(totals(100)))
     expect(apply(request(1_000, Number.NaN), request(1_000, 5, Number.NaN))).toBe(100)
     expect(apply(request(1_000, -5), request(1_000, 5, -1))).toBe(100)
+    expect(apply(request(1_000, Infinity), request(1_000, 5, Infinity))).toBe(100)
     expect(apply(request(1_000, 5))).toBe(105)
   })
 
@@ -126,6 +129,12 @@ describe("the running turn's requests in the session's tokens", () => {
     expect(known.apply(request(2_000, 7), { usage: usage(totals(150)) })).toBe(157)
     expect(known.apply({ usage: usage(null), ...request(3_000, 3) })).toBe(160)
     expect(known.live.thread.session.usage).toMatchObject({ used: 10, size: 100 })
+    // So does a new count of the same request, whichever count the usage was made from.
+    const again = session(usage(totals(100)))
+    expect(again.apply(request(1_000, 0, 10, 1))).toBe(110)
+    expect(again.apply(request(1_000, 5_000, 10, 1), { usage: usage(totals(110)) })).toBe(5_110)
+    expect(again.apply({ usage: usage(totals(100)) })).toBe(5_110)
+    expect(again.after(totals(5_010)).total).toBe(5_110)
   })
 
   it('counts from the first request on, before the session has a usage', () => {

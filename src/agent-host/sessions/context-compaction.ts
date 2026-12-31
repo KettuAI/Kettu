@@ -240,10 +240,14 @@ export class ContextCompaction {
       this.host.idleCompacts.disarm(sessionId)
       // What the next request reads is the summary, which says nothing about the resume.
       live.resumeRead = null
+      const open = live.openCount
+      const all = open?.all
       this.startBackgroundCompact(live, 'idle', `Idle /compact (${usage.used}/${usage.size})`, {
         settled: (outcome, result) => {
           if (result) this.recordIdleCompactUsage(live, result)
-          if (result?.tokens) live.openCount = undefined // It came with this one's.
+          // Its count holds the open one, or loses it. A turn that goes on from that adds to it.
+          const came = result ? result.tokens || result.models.length > 0 : outcome === 'failed'
+          if (came && open && all) open.before = all
           if (outcome === 'succeeded') this.host.contextUsage.refreshContext(live, 0, true)
         },
       })

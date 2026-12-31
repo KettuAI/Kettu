@@ -196,6 +196,70 @@ describe('output speed', () => {
     })
   })
 
+  it('times each request as before when the one before it is reported again (#14667)', () => {
+    type Sent = Parameters<typeof run>[0]
+    const user = { type: 'userMessage', id: 'u', content: [] }
+    const reasoning = { type: 'reasoning', id: 'r', summary: [], content: [] }
+    const sent: Sent = [
+      [...completed(user), 1_000],
+      ['item/agentMessage/delta', { ...at, itemId: 'm', delta: 'Hi' }, 4_000],
+      usage(300, 0, 6_000),
+    ]
+    /** The latest request once the last report comes at 30,000, and its speed. */
+    const latest = (...then: Sent) => {
+      const { lastRequest, speed } = run([...sent, ...then, usage(1_000, 700, 30_000)]).thread
+        .session
+      return { at: lastRequest?.at, ms: lastRequest?.ms, first: speed?.last.firstTokenMs }
+    }
+    const next: Sent = [[...started(reasoning), 9_000]]
+    expect(latest(...next)).toEqual({ at: 6_000, ms: 24_000, first: 3_000 })
+    // It has written nothing yet.
+    expect(latest(usage(300, 0, 8_000), ...next)).toEqual(latest(...next))
+
+    // It was cut off after its call, so the next one goes out only now.
+    const over = latest(
+      ...next,
+      [...completed(reasoning), 10_000],
+      [...started(command), 11_000],
+      [...completed(command), 14_000],
+      usage(300, 0, 14_100),
+      ['item/agentMessage/delta', { ...at, itemId: 'n', delta: 'Ho' }, 17_100],
+    )
+    expect(over).toEqual({ at: 14_100, ms: 15_900, first: 3_000 })
+    // It was stopped, and the next one goes out with a message.
+    const later = { ...at, turnId: 'turn-2' }
+    const message: Sent = [
+      ['item/completed', { ...later, item: { ...user, id: 'v' } }, 20_000],
+      ['item/agentMessage/delta', { ...later, itemId: 'n', delta: 'Ho' }, 23_000],
+    ]
+    const [method, params] = usage(300)
+    const stopped = latest(...next, [method, params, 12_000, true], ...message)
+    expect(stopped).toEqual({ at: 20_000, ms: 10_000, first: 3_000 })
+    // The same in a subagent, where Kettu does not know of the stop.
+    expect(latest(...next, [method, params, 12_000], ...message)).toEqual(stopped)
+    // The same when it is told of only in the next turn.
+    const told = latest(...next, [method, { ...(params as object), ...later }, 20_000], ...message)
+    expect(told).toEqual(stopped)
+  })
+
+  it('times a request after a compaction from its end, whatever that reports as the sum', () => {
+    const user = { type: 'userMessage', id: 'u', content: [] }
+    const [method, first] = usage(300)
+    const { tokenUsage } = first as { tokenUsage: { total: object; last: object } }
+    const none = { ...tokenUsage.last, totalTokens: 90, inputTokens: 0, outputTokens: 0 }
+    for (const total of [tokenUsage.total, none]) {
+      const { lastRequest } = run([
+        [...completed(user), 1_000],
+        [method, first, 6_000],
+        [method, { ...at, tokenUsage: { ...tokenUsage, total, last: none } }, 10_000],
+        // The request before the compaction once more, which it does not hide.
+        [method, first, 11_000],
+        usage(1_000, 0, 18_000),
+      ]).thread.session
+      expect(lastRequest).toMatchObject({ at: 10_000, ms: 8_000, output: 1_000 })
+    }
+  })
+
   it('keeps the latest request with its input split from what came from the cache', () => {
     const last = {
       totalTokens: 41_210,

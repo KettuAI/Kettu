@@ -295,6 +295,9 @@ interface StreamLane {
   streamed: Set<'agent' | 'thought'>
 }
 
+/** The number of the latest request. It starts at the time, as sessions keep theirs on restart. */
+let requests = Date.now()
+
 /** One open session's mapping state, across its turns. */
 export class ClaudeMapper {
   /** The API message each lane streams now; the main thread's lane is ''. */
@@ -349,8 +352,6 @@ export class ClaudeMapper {
   private lastSentAt: number | null = null
   /** The main thread's request streaming now, timed for its speed. */
   private timing: RequestTiming | null = null
-  /** The number of the main thread's latest request, from the time on, so none comes twice. */
-  private requests = Date.now()
   /** Artifact writes whose arguments stream now, by `<lane>:<block index>`. */
   private readonly writes = new Map<string, { call: string; tool: string; json: string }>()
   /** Artifact writes waiting for their results, by call, with what their arguments were. */
@@ -653,7 +654,7 @@ export class ClaudeMapper {
         ...(counts && usage
           ? {
               lastRequest: {
-                id: ++this.requests,
+                id: ++requests,
                 at: latestTime(sentAt, ctx.thread.session.turnStartedAt) ?? ctx.now,
                 input: placeholder ? null : (usage.input_tokens ?? null),
                 cacheRead: placeholder ? null : (usage.cache_read_input_tokens ?? null),

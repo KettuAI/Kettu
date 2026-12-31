@@ -66,16 +66,16 @@ export function sumModelTokens(models: ModelTokens[], usage: TokenTotals | null)
  */
 export function countRequest(live: Live, patch: SessionPatch): SessionPatch {
   const { turn } = live
-  const { lastRequest: request, usage: update } = patch.changes
+  const { lastRequest: request, usage: given } = patch.changes
   // Tokens that are cleared take what was counted into them along.
-  if (update === null) delete live.openCount
-  if (update === null && turn) delete turn.counted
+  if (given === null) delete live.openCount
+  if (given === null && turn) delete turn.counted
   // The host itself keeps up the tokens of a subagent.
   const counts = turn && !turn.ended && !live.replaying && live.record.origin !== 'subagent'
-  if (!counts || update === null) return patch
+  if (!counts || given === null) return patch
   const { usage, lastRequest: last } = live.thread.session
   const tokens = usage?.tokens ?? null
-  let { counted = live.openCount } = turn
+  const counted = turn.counted ?? live.openCount
   const again = request?.id !== undefined && request.id === last?.id && last.output !== null
   // One of the turn before is counted already, whether it comes late or once more.
   const old = again ? !counted : request && request.at < turn.startedAt
@@ -83,17 +83,17 @@ export function countRequest(live: Live, patch: SessionPatch): SessionPatch {
     const { output, cacheRead, cacheWrite } = request
     const input = request.input ?? 0
     // What is no count would stay in the session's tokens.
-    if ([input, output, cacheRead, cacheWrite].some((n) => !(Number(n) >= 0))) return patch
+    if (![input, output, cacheRead ?? 0, cacheWrite ?? 0].every((n) => n >= 0 && n < Infinity))
+      return patch
     const total = input + output + (cacheRead ?? 0) + (cacheWrite ?? 0)
     const latest = { total, input, output, thought: null, cacheRead, cacheWrite }
     const base = again && counted ? counted.base : tokens
-    counted = { before: counted ? counted.before : tokens, base, all: addTokenTotals(base, latest) }
-    turn.counted = counted
-  } else if (!update || !counted || update.tokens?.total !== counted.base?.total) {
-    // Only a usage from before the request was counted lacks it, as Codex sends one right after.
-    return patch
-  }
-  const next = { ...(update ?? usage ?? { used: 0, size: 0, cost: null }), tokens: counted.all }
+    const all = addTokenTotals(base, latest)
+    // What was open goes on in this turn, so it stays the same object.
+    turn.counted = Object.assign(counted ?? { before: tokens }, { base, all })
+  } else if (!given || !turn.counted) return patch
+  // While a turn runs, a connection gives the tokens it read, maybe from before this count.
+  const next = { ...(given ?? usage ?? { used: 0, size: 0, cost: null }), tokens: turn.counted.all }
   return { ...patch, changes: { ...patch.changes, usage: next } }
 }
 

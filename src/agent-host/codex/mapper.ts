@@ -1542,8 +1542,10 @@ export class ThreadMapper {
         const { last, total } = (p.tokenUsage ?? {}) as Partial<ThreadTokenUsage>
         // Only a new request moves these. Not every provider sums them up.
         const id = total ? total.inputTokens + total.outputTokens : 0
-        const again = id > 0 && id === this.reported
-        this.reported = id
+        const again = id > 0 && id === this.reported && (last?.inputTokens || last?.outputTokens)
+        if (id > 0) this.reported = id
+        // A repeat tells of a next request that was cut off. One that has yet to write goes on.
+        if (again && this.firstOutputAt === null) return
         const firstOutputAt = this.firstOutputAt
         const sentAt = latestTime(this.sentAt, ctx.thread.session.turnStartedAt)
         const reasoned = this.reasoned

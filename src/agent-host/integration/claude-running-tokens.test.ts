@@ -173,3 +173,34 @@ it('keeps them when the session closes before their count comes', async () => {
   await window.untilStatus(id, 'ready')
   expect(total()).toBe(330)
 })
+
+it('takes no request after a compaction for the one before it', async () => {
+  const { window, id, prompt, total } = await start()
+  const query = await prompt('Go')
+  request(query, 100, 10)
+  await window.until(() => total() === 110)
+  const emit = (message: object) => {
+    const session = { parent_tool_use_id: null, session_id: query.sessionId }
+    query.emit({ ...message, ...session } as unknown as SdkMessage)
+  }
+  const metadata = { trigger: 'auto', pre_tokens: 110 }
+  emit({ type: 'system', subtype: 'compact_boundary', uuid: 'c-1', compact_metadata: metadata })
+  await window.until(() => window.thread(id).session.usage?.pending === true)
+  expect(window.thread(id).session.lastRequest).toBeNull()
+
+  // The start of the next one names no counts, as with some gateways, so the turn's end counts it.
+  const message = { id: 'm-2', model: 'claude-opus-5-6', role: 'assistant', content: [] }
+  const usage = { input_tokens: 200, output_tokens: 20 }
+  emit({ type: 'stream_event', event: { type: 'message_start', message } })
+  emit({ type: 'stream_event', event: { type: 'message_delta', delta: {}, usage } })
+  emit({ type: 'stream_event', event: { type: 'message_stop' } })
+  emit({ type: 'assistant', uuid: 'a-2', message: { ...message, stop_reason: 'end_turn', usage } })
+  await window.until(() => window.thread(id).session.usage?.used === 220)
+  expect(total()).toBe(110)
+
+  request(query, 300, 30)
+  await window.until(() => total() === 440)
+  result(query, 600, 60)
+  await window.untilStatus(id, 'ready')
+  expect(total()).toBe(660)
+})

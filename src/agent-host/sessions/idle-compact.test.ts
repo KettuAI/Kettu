@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IdleSessionsSettings } from '@shared/idle-release'
-import type { AgentId, SlashCommand } from '@shared/thread'
+import type { AgentId, SlashCommand, TokenTotals } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { PromptResult, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -107,7 +107,7 @@ function setup(options: Options = {}) {
               used: context.used,
               size: SIZE,
               cost: null,
-              tokens: null,
+              tokens: target.context().thread.session.usage?.tokens ?? null,
               cache: { lastRequestAt: Date.now(), ttl: context.ttl },
             },
           },
@@ -598,6 +598,89 @@ describe('compacting an idle session before its prompt cache expires (#9167)', (
     const { session } = await h.sessions.open(id)
     expect(session.status).toBe('ready')
     expect(session.usage?.used).toBe(120_000)
+  })
+
+  describe('after a turn that was stopped before its count came (#14667)', () => {
+    const count = (total: number): TokenTotals => {
+      return { total, input: total, output: 0, thought: null, cacheRead: null, cacheWrite: null }
+    }
+    const byModel = (total: number) => ({ models: [{ model: 'opus', tokens: count(total) }] })
+    const STOPPED: PromptResult = { ...DONE, stopReason: 'cancelled' }
+
+    /** A session whose turns each make one request, and are stopped unless `own` has their count. */
+    async function stopped(own: Record<string, number>, onCompact: Options['onCompact']) {
+      const requests: Record<string, number> = { 'turn 1': 110, 'turn 2': 220, 'turn 3': 50 }
+      const h = setup({
+        onCompact,
+        onTurn: async (text) => {
+          const input = requests[text]!
+          const lastRequest = { at: Date.now(), input, cacheRead: null, cacheWrite: null }
+          h.targets.get('acp-1')!.apply({
+            patches: [
+              {
+                op: 'session.update',
+                changes: { lastRequest: { ...lastRequest, output: 0, ms: null } },
+              },
+            ],
+            effects: [],
+          })
+          return text in own ? { ...DONE, tokens: count(own[text]!) } : STOPPED
+        },
+      })
+      const id = await h.start()
+      const total = async () => (await h.sessions.open(id)).session.usage?.tokens?.total
+      expect(await total()).toBe(110)
+      await pass(56 * MINUTE)
+      expect(h.compacts()).toBe(1)
+      return { h, id, total }
+    }
+
+    it.each<[string, () => PromptResult]>([
+      ['has its count', () => ({ ...DONE, tokens: count(500) })],
+      ['has its count by model only', () => ({ ...DONE, ...byModel(500) })],
+      [
+        'fails with its count',
+        () => {
+          throw new Error('no luck')
+        },
+      ],
+    ])('keeps the tokens of that turn when the compaction %s', async (_, end) => {
+      const { h, id, total } = await stopped({ 'turn 2': 220 }, async () => end())
+      expect(await total()).toBe(110)
+      await h.sessions.queue(id, say('turn 2'))
+      await h.ready(id, 2)
+      expect(await total()).toBe(330)
+    })
+
+    it('counts them once when the compaction is stopped too, and they come with the next', async () => {
+      let stop = (): void => {}
+      const { h, id, total } = await stopped(
+        { 'turn 2': 330 },
+        () => new Promise((resolve) => (stop = () => resolve(STOPPED))),
+      )
+      h.connection.cancel.mockImplementation(async () => stop())
+      await h.sessions.queue(id, say('turn 2'))
+      await h.ready(id, 2)
+      expect(await total()).toBe(330)
+    })
+
+    it('leaves what a later turn counted alone when the compaction ends only after it', async () => {
+      let end = (): void => {}
+      const { h, id, total } = await stopped(
+        { 'turn 3': 270 },
+        () => new Promise((resolve) => (end = () => resolve({ ...STOPPED, ...byModel(500) }))),
+      )
+      await h.sessions.queue(id, say('turn 2'))
+      // The message goes out although the compaction does not stop.
+      await pass(11_000)
+      await h.ready(id, 2)
+      expect(await total()).toBe(330)
+      end()
+      await pass(0)
+      await h.sessions.queue(id, say('turn 3'))
+      await h.ready(id, 3)
+      expect(await total()).toBe(380)
+    })
   })
 })
 
