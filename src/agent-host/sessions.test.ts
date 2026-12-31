@@ -40512,10 +40512,37 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     expect(sessions.canRead('phone-port', false, false)).toBe(false)
     localConnected = true
     sessions.show([s1.id], 'phone-port', false, [])
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Refocus bot+session unread' }],
+      'local-win-1',
+    )
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
     expect(sessions.canRead('phone-port', false, false, true)).toBe(false)
-    sessions.show([], 'phone-port', true, [])
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('none')
     expect(sessions.canRead('phone-port', false, false, true)).toBe(true)
     expect(sessions.canRead('phone-port', false, false, true)).toBe(false)
+
+    // (k) Headless cold Bot chat session supplied via `showingPorts` (`showingPortsForMainSession`)
+    // excludes passive Bot ports (`once === 'new'`, `open === false`) from `inFrontForUnread`, while
+    // preserving eligible direct session views (`sessions.show([id], port, true, [id])`).
+    localConnected = false
+    await sessions.close(s2.id)
+    sessions.portClosed('phone-port')
+    sessions.portClosed('mac-remote-port')
+    extraPorts.set(s2.id, ['phone-port'])
+    expect(sessions.canRead('phone-port', false, false, 'new')).toBe(false)
+    expect(sessions.inFrontForUnread(s2.id)).toBe(false)
+    // Direct active session view on another remote port (or explicit open on the same port) remains eligible.
+    sessions.show([s2.id], 'mac-remote-port', true, [s2.id])
+    expect(sessions.inFrontForUnread(s2.id)).toBe(true)
+    sessions.portClosed('mac-remote-port')
+    expect(sessions.inFrontForUnread(s2.id)).toBe(false)
+    sessions.show([s2.id], 'phone-port', true, [s2.id])
+    expect(sessions.inFrontForUnread(s2.id)).toBe(true)
+    extraPorts.delete(s2.id)
   })
 })
 

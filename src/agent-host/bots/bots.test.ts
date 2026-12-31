@@ -4695,16 +4695,26 @@ describe('BotManager & BotTools', () => {
   it('guards bots.show and isBotInFront against unfocused and passive ports while clearing on open or refocus (#14144)', async () => {
     const openedSessions: string[] = []
     const unfocusedPorts = new Set<string>(['port-unfocused'])
-    const refocusedPorts = new Set<string>()
-    const remotePorts = new Set<string>(['port-remote'])
+    const portState = new Map<string, 'active' | 'refocus' | 'passive'>()
+    const remotePorts = new Set<string>(['port-remote', 'port-direct'])
+    const directShown = new Map<string, Set<string>>()
     let localConnected = true
 
     sessions.bridge.opened = (sid) => openedSessions.push(sid)
     sessions.bridge.canRead = (port, open = false, headless = false, once) => {
-      if (once && refocusedPorts.delete(port)) open = true
-      if (unfocusedPorts.has(port)) return false
-      if (!remotePorts.has(port) || open) return true
-      return headless && !localConnected
+      if (once && portState.get(port) === 'refocus') open = portState.delete(port)
+      const ok = !unfocusedPorts.has(port) && (!remotePorts.has(port) || open)
+      if (once && (ok || once === 'new')) portState.set(port, ok ? 'active' : 'passive')
+      if (ok || unfocusedPorts.has(port)) return ok
+      return headless && portState.get(port) !== 'passive' && !localConnected
+    }
+    sessions.bridge.isSessionInFront = (sid) => {
+      const ports = new Set<string>(manager.showingPortsForMainSession(sid))
+      for (const [p, set] of directShown) if (set.has(sid)) ports.add(p)
+      const focused = [...ports].filter((p) => !unfocusedPorts.has(p))
+      if (focused.length === 0) return false
+      if (localConnected) return focused.some((p) => !remotePorts.has(p))
+      return focused.some((p) => portState.get(p) !== 'passive')
     }
 
     const bot = await manager.create({
@@ -4735,7 +4745,7 @@ describe('BotManager & BotTools', () => {
     expect(openedSessions).toEqual([])
 
     // Refocusing (opened: false with one-shot refocused flag) clears Bot and turn-end unread without clearing manualUnread (`opened`).
-    refocusedPorts.add('port-remote')
+    portState.set('port-remote', 'refocus')
     await manager.show(bot.id, 'port-remote', sessionId, false)
     expect((await manager.get(bot.id)).unread).toBe(false)
     expect(sessions.markedRead).toEqual([sessionId])
@@ -4757,6 +4767,7 @@ describe('BotManager & BotTools', () => {
 
     // On a headless host (`!localConnected`), an actively opened remote Bot view with no chat session suppresses dispatched-work unread.
     localConnected = false
+    manager.portClosed('port-unfocused')
     const noChatBot = await manager.create({
       name: 'Headless No Chat Bot',
       handle: 'headlessnochat',
@@ -4793,6 +4804,46 @@ describe('BotManager & BotTools', () => {
       permissionCount: 0,
     })
     expect((await manager.get(noChatBot.id)).unread).toBe(true)
+
+    // Headless Bot that ALREADY has a cold chat session: passive reconnect (`opened: false`) must NOT
+    // leak through `showingPortsForMainSession` + `isSessionInFront`, while an eligible direct session view still suppresses unread.
+    manager.portClosed('port-remote')
+    portState.delete('port-remote')
+    await manager.show(bot.id, 'port-remote', sessionId, false)
+    expect(manager.showingPortsForMainSession(sessionId)).toEqual(['port-remote'])
+    const reqColdPassive = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Cold chat passive reconnect job',
+      prompt: 'Run check',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: reqColdPassive.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(bot.id)).unread).toBe(true)
+
+    // Clear unread, then keep passive `port-remote` while `port-direct` opens `sessionId` directly -> suppresses unread.
+    await manager.show(bot.id, 'port-direct', sessionId, true)
+    await manager.show(null, 'port-direct')
+    expect((await manager.get(bot.id)).unread).toBe(false)
+    directShown.set('port-direct', new Set([sessionId]))
+    portState.delete('port-direct')
+    const reqDirectView = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Cold chat direct view job',
+      prompt: 'Run direct view check',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: reqDirectView.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(bot.id)).unread).toBe(false)
   })
 
   it('tracks showingPortsForMainSession and notifies shownChanged across bots.show, ensureMainSession, resetMain, and portClosed (#3825)', async () => {

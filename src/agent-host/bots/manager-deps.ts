@@ -437,7 +437,7 @@ export interface BotSessionBridge {
   isChatDirectlyWaiting?(sessionId: string): boolean
   /** Returns whether any client port currently shows this local session in front. */
   isSessionInFront?(sessionId: string): boolean
-  canRead?(port: string, open?: boolean, headless?: boolean, once?: true): boolean
+  canRead?(port: string, open?: boolean, headless?: boolean, once?: boolean | 'new'): boolean
   /** Notifies SessionManager when the set of client ports showing a Bot main session changes. */
   shownChanged?(sessionId: string): void
   /** Marks a local session as read (clears unread attention). */

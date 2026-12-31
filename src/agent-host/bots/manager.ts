@@ -639,7 +639,6 @@ export class BotManager {
   private readonly chatUnreadArmed = new Set<string>()
   /** Bot IDs currently shown in front per connected client port (`portId -> botId`). */
   private readonly shownBots = new Map<string, string>()
-  private readonly passiveBots = new Set<string>()
   /** The chat session each port shows, when it is not the main chat. */
   private readonly shownChats = new Map<string, string>()
   /** Serializes per-Bot atomic writes to `bot.json` to prevent concurrent `.tmp` races. */
@@ -1872,8 +1871,7 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) return
     const wasOpen = opened ?? previous !== shown
-    const mayRead = this.deps.sessions.canRead?.(portId, wasOpen, false, true) ?? true
-    if (mayRead || !sameBot) this.passiveBots[mayRead ? 'delete' : 'add'](portId)
+    const mayRead = this.deps.sessions.canRead?.(portId, wasOpen, false, sameBot || 'new') ?? true
     if (mayRead && bot.unread) {
       await this.setBotUnread(botId, false)
     }
@@ -1981,8 +1979,7 @@ export class BotManager {
 
   private isBotInFront(bot: Bot): boolean {
     for (const [p, id] of this.shownBots) {
-      if (id !== bot.id) continue
-      if (this.deps.sessions.canRead?.(p, false, !this.passiveBots.has(p)) !== false) return true
+      if (id === bot.id && this.deps.sessions.canRead?.(p, false, true) !== false) return true
     }
     return this.openChatSessions(bot).some(
       (sessionId) => this.deps.sessions.isSessionInFront?.(sessionId) === true,

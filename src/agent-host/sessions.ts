@@ -1574,7 +1574,7 @@ export class SessionManager {
   private readonly subagentRecords: SubagentRecords
   /** Looks at the shown sessions for a program outside Kettu that holds or wrote to one. */
   private readonly unfocusedPorts = new Set<string>()
-  private readonly refocusedPorts = new Set<string>()
+  private readonly portState = new Map<string, 'active' | 'refocus' | 'passive'>()
   private readonly outsideSyncing = new Map<string, Promise<Live | null>>()
   private readonly outsideTail = new OutsideTailTracker({
     outside: () => this.deps.outside,
@@ -14286,14 +14286,15 @@ export class SessionManager {
       )
     }
     if (this.deps.hasLocalPort?.()) return hasLocalShowing
-    return true
+    return ports.some((p) => this.portState.get(p) !== 'passive')
   }
 
-  canRead(p: string, open = false, headless = false, once?: true): boolean {
-    if (once && this.refocusedPorts.delete(p)) open = true
-    if (this.unfocusedPorts.has(p)) return false
-    if (!this.deps.portDevice || this.deps.portDevice(p) === null || open) return true
-    return headless && !this.deps.hasLocalPort?.()
+  canRead(p: string, open = false, headless = false, once?: boolean | 'new'): boolean {
+    if (once && this.portState.get(p) === 'refocus') open = this.portState.delete(p)
+    const ok = !this.unfocusedPorts.has(p) && (!this.deps.portDevice?.(p) || open)
+    if (once && (ok || once === 'new')) this.portState.set(p, ok ? 'active' : 'passive')
+    if (ok || this.unfocusedPorts.has(p)) return ok
+    return headless && this.portState.get(p) !== 'passive' && !this.deps.hasLocalPort?.()
   }
 
   watch(sessionId: string, portId: string): void {
@@ -14395,13 +14396,13 @@ export class SessionManager {
     const nextPortFocused = focused !== false
     if (!nextPortFocused) this.unfocusedPorts.add(portId)
     else this.unfocusedPorts.delete(portId)
-    if (!wasPortFocused && nextPortFocused) this.refocusedPorts.add(portId)
-    else this.refocusedPorts.delete(portId)
     const open = new Set(opened ?? [...next].filter((shown) => !previous?.has(shown)))
+    const idle = !!opened && !open.size && (!previous || this.portState.get(portId) === 'passive')
+    const nextState = !wasPortFocused && nextPortFocused ? 'refocus' : idle ? 'passive' : 'active'
+    this.portState.set(portId, nextState)
     if (nextPortFocused) for (const id of open) this.noteOpened(id)
     const refocused = !wasPortFocused && nextPortFocused && next.size > 0
-    const mayRead = (id: string) =>
-      this.canRead(portId, opened === undefined || open.has(id) || refocused)
+    const mayRead = (id: string) => this.canRead(portId, !opened || open.has(id) || refocused)
     const unseen = (r: SessionRecord, l = this.live.get(r.id)) =>
       this.persistedUnread(r) || Boolean(l?.unread || (l?.thread.session.error && !l.errorSeen))
 
@@ -14628,7 +14629,7 @@ export class SessionManager {
     const hadShown = this.shown.size > 0
     this.shown.delete(portId)
     this.unfocusedPorts.delete(portId)
-    this.refocusedPorts.delete(portId)
+    this.portState.delete(portId)
     const hasShown = this.shown.size > 0
     this.syncFollowTimer()
     for (const [sessionId, ports] of this.watchers) {
