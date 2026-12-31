@@ -233,6 +233,51 @@ it.each([false, true])(
   },
 )
 
+it('rejects a second manual target update after the asynchronous install lookup', async () => {
+  const { agents } = await createManager({
+    catalog: [CODEX],
+    settings: () => makeSettings(),
+    detect: async () => {
+      throw new Error('unexpected detection')
+    },
+  })
+  const manager = agents as unknown as {
+    targeted(): boolean
+    target(): { kind: string; version: string }
+    updateOf(): unknown
+    hasInstall(): Promise<boolean>
+    installTarget(): Promise<void>
+    detect(): Promise<void>
+    targetCommand(): string
+    emit(): void
+  }
+  vi.spyOn(agents, 'detectAll').mockResolvedValue(undefined)
+  vi.spyOn(manager, 'targeted').mockReturnValue(true)
+  vi.spyOn(manager, 'target').mockReturnValue({ kind: 'package', version: '2.0.0' })
+  vi.spyOn(manager, 'targetCommand').mockReturnValue('fixture install')
+  vi.spyOn(manager, 'updateOf').mockReturnValue({ adapterVersion: '2.0.0', cliVersion: null })
+  const checked = Promise.withResolvers<boolean>()
+  const lookup = vi.spyOn(manager, 'hasInstall').mockReturnValue(checked.promise)
+  const installed = Promise.withResolvers<void>()
+  const install = vi.spyOn(manager, 'installTarget').mockReturnValue(installed.promise)
+  vi.spyOn(manager, 'emit').mockImplementation(() => {})
+  vi.spyOn(manager, 'detect').mockResolvedValue(undefined)
+  const first = agents.update('codex')
+  const second = agents.update('codex').catch((error) => error)
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(2))
+  checked.resolve(false)
+  await Promise.resolve()
+  try {
+    expect(install).toHaveBeenCalledTimes(1)
+    expect(agents.harnessInstalling()).toBe(true)
+  } finally {
+    installed.resolve()
+  }
+  await first
+  expect(await second).toMatchObject({ code: 'busy' })
+  expect(agents.harnessInstalling()).toBe(false)
+})
+
 /** The fake that stands in for ACP also stands in for the ACP driver that wraps it. */
 function acpFake(driver: AgentDriver): NonNullable<DriverOverrides['drivers']> {
   return { acp: driver, 'acp-providers': driver }

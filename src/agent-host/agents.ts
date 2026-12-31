@@ -3975,7 +3975,9 @@ export class AgentManager {
       h.skipped = null
       await this.detect(h)
     }
-    if (await this.hasInstall(h, target.version)) return chosen()
+    const installed = await this.hasInstall(h, target.version)
+    this.assertNoInstall(h)
+    if (installed) return chosen()
     await this.runTask(
       h,
       'update',

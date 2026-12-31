@@ -658,12 +658,8 @@ function resumeDeferredRemoteRestarts(): void {
     const store = useFleetUpdatesStore.getState()
     const wait = store.harnessWaits[hostId]
     if (!wait || disconnectedWaits.has(hostId) || isHostInstallingHarness(hostId)) continue
-    if (
-      !useHostsStore
-        .getState()
-        .status?.hosts?.some((host) => host.id === hostId && host.connection.state === 'online')
-    )
-      continue
+    const hosts = useHostsStore.getState().status?.hosts
+    if (!hosts?.some((host) => host.id === hostId && host.connection.state === 'online')) continue
     const inBatch = Boolean(
       wait.batch && store.batchActive && store.batchMembers[hostId] && !store.batchSkipped[hostId],
     )
@@ -1404,7 +1400,7 @@ export function fleetHostClosed(hostId: string): void {
     if (!restart.sawDisconnect) {
       recordRestartSession(hostId, { ...restart, sawDisconnect: true })
     }
-  } else {
+  } else if (!useFleetUpdatesStore.getState().harnessWaits[hostId]?.auto) {
     setAutoSyncMember(hostId, false)
   }
 }
@@ -1984,14 +1980,16 @@ export async function skipKettuVersion(
 }
 
 export function resetFleetCompleted(): void {
+  if (Object.keys(useFleetUpdatesStore.getState().harnessWaits).length) {
+    useFleetUpdatesStore.setState({ completed: {} })
+    return
+  }
   autoRestartedVersions.clear()
   autoConfirmedRequests.clear()
   consumedConfirmations.clear()
   immediateRestartHosts.clear()
   interactiveUpdateHosts.clear()
   stalledRestartSignatures.clear()
-  disconnectedWaits.clear()
-  useFleetUpdatesStore.setState({ harnessWaits: {} })
   endFleetHarnessBatch()
   useFleetUpdatesStore.setState({
     batchActive: false,

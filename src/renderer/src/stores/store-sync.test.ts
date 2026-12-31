@@ -21991,6 +21991,53 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    it('retains a ready automatic attempt through a disconnect during installation', async () => {
+      const fleet = await harnessFixture(true)
+      try {
+        const downloading = makeUpdateStatus({
+          phase: 'downloading',
+          state: { kind: 'downloading', version: '0.1.86', percent: 20, manual: true },
+        })
+        const ready = fleet.useFleetUpdatesStore.getState().remoteStatuses.first!
+        fleet.useFleetUpdatesStore.setState({
+          remoteStatuses: {
+            first: makeUpdateStatus({
+              phase: 'available',
+              state: { kind: 'available', mode: 'install', version: '0.1.86' },
+            }),
+          },
+        })
+        fleet.install('first', false)
+        await vi.waitFor(() =>
+          expect(fleet.request).toHaveBeenCalledWith('first', 'updates.download', undefined),
+        )
+        fleet.fleetHostEvent('first', { type: 'updates.changed', status: downloading })
+        fleet.install('first', true)
+        fleet.fleetHostEvent('first', { type: 'updates.changed', status: ready })
+        fleet.fleetHostClosed('first')
+        fleet.install('first', false)
+        fleet.fleetHostOpened('first')
+        await vi.waitFor(() => expect(fleet.restarts()).toEqual(['first']))
+      } finally {
+        fleet.cleanup()
+      }
+    })
+
+    it('does not discard a live host wait when completed updates are dismissed', async () => {
+      const fleet = await harnessFixture()
+      try {
+        await fleet.updateFleetNode('first', { joinBatch: true })
+        fleet.fleetHostClosed('first')
+        fleet.resetFleetCompleted()
+        fleet.install('first', false)
+        expect(fleet.restarts()).toEqual([])
+        fleet.fleetHostOpened('first')
+        await vi.waitFor(() => expect(fleet.restarts()).toEqual(['first']))
+      } finally {
+        fleet.cleanup()
+      }
+    })
+
     it('preserves an automatic request when its batch is cancelled and rechecks policy once', async () => {
       const fleet = await harnessFixture(true)
       try {
