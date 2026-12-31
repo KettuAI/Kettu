@@ -998,7 +998,9 @@ function showFront(again = false): void {
   const focused = !windowHidden && !isWindowUnfocused()
   const key =
     sessionIds.length === 0
-      ? ''
+      ? focused
+        ? ''
+        : '0'
       : `${focused ? '1' : '0'}\n${sessionIds.map((id) => `${sessionHost(id) ?? ''}\0${id}`).join('\n')}`
   const opened = noteOpened()
   if (opened.length > 0) {
@@ -1022,8 +1024,10 @@ function showFront(again = false): void {
     force: again,
     send: (ids) => host('sessions.show', { sessionIds: ids, focused, opened }),
     onClearUnread: (ids) => {
+      if (!focused) return
       const store = useSessionsStore.getState()
       for (const id of ids) {
+        if ((isWeb || sessionHost(id) !== null) && !opened.includes(id)) continue
         const currentSummary = store.byId[id]
         if (currentSummary && unreadByItself(currentSummary)) {
           store.upsert({ ...currentSummary, attention: 'none' })
@@ -1042,6 +1046,12 @@ function showFront(again = false): void {
     send: (targetHost, params) => hostAt(targetHost, 'bots.show', { ...params, opened: false }),
     onClearUnread: () => {
       if (!focused) return
+      if (
+        (isWeb || botHome !== null) &&
+        (botMainSessionId === null || !opened.includes(botMainSessionId))
+      ) {
+        return
+      }
       if (activeBotId !== null) {
         botsState.clearUnreadLocal(activeBotId)
       }

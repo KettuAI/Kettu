@@ -206,6 +206,7 @@ function manager(
     folderDeclared?: SessionManagerDeps['folderDeclared']
     trustGeminiFolder?: SessionManagerDeps['trustGeminiFolder']
     onProjectConfigConsentsChanged?: SessionManagerDeps['onProjectConfigConsentsChanged']
+    showingPorts?: SessionManagerDeps['showingPorts']
     portDevice?: SessionManagerDeps['portDevice']
     hasLocalPort?: SessionManagerDeps['hasLocalPort']
     computerUseEnabled?: SessionManagerDeps['computerUseEnabled']
@@ -253,6 +254,7 @@ function manager(
     returned: returnedFile(rootDir, log),
     portOpen: () => false,
     ...(extra.userDataPath ? { userDataPath: extra.userDataPath } : {}),
+    ...(extra.showingPorts ? { showingPorts: extra.showingPorts } : {}),
     ...(extra.portDevice ? { portDevice: extra.portDevice } : {}),
     ...(extra.hasLocalPort ? { hasLocalPort: extra.hasLocalPort } : {}),
     ...(extra.computerUseEnabled ? { computerUseEnabled: extra.computerUseEnabled } : {}),
@@ -40314,6 +40316,163 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     finishTurn.delete(daemonAcpId)
     await vi.waitFor(() => expect(sessions.summary(sDaemon.id).status).toBe('ready'))
     expect(sessions.summary(sDaemon.id).attention).toBe('none')
+  })
+
+  it('guards unread, manualUnread, showingPorts, refocus, split-pane retention, syncShown, and remote reconnect (#14144)', async () => {
+    const repo = path.join(dir, 'repo-14144-passive-unread')
+    await mkdir(repo, { recursive: true })
+
+    let acpCounter = 0
+    const finishTurn = new Map<string, () => void>()
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-14144-${++acpCounter}`, config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      prompt: async (acpSessionId: string) =>
+        await new Promise<{ stopReason: StopReason; tokens: null }>((resolve) => {
+          finishTurn.set(acpSessionId, () => resolve({ stopReason: 'end_turn', tokens: null }))
+        }),
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const devices = new Map<string, { id: string; name: string }>([
+      ['phone-port', { id: 'phone-1', name: 'iPhone' }],
+      ['mac-remote-port', { id: 'mac-1', name: 'MacBook' }],
+    ])
+    const extraPorts = new Map<string, string[]>()
+    let localConnected = true
+
+    const { sessions } = manager(
+      {},
+      {
+        showingPorts: (sessionId) => extraPorts.get(sessionId) ?? [],
+        portDevice: (portId) => (devices.get(portId) as never) ?? null,
+        hasLocalPort: () => localConnected,
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const endActiveTurn = async (sessionId: string) => {
+      const acpId = sessions.summary(sessionId).acpSessionId!
+      await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+      finishTurn.get(acpId)?.()
+      finishTurn.delete(acpId)
+      await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+    }
+
+    const s1 = await sessions.create(
+      { agentId: 'claude-code', projectPath: repo, prompt: [{ type: 'text', text: 'Turn 1' }] },
+      'local-win-1',
+    )
+    const s2 = await sessions.create(
+      { agentId: 'claude-code', projectPath: repo, prompt: [{ type: 'text', text: 'Turn 2' }] },
+      'local-win-1',
+    )
+    await endActiveTurn(s2.id)
+
+    // (a) showing(sessionId, true) filters deps.showingPorts against unfocusedPorts, including next.size === 0.
+    extraPorts.set(s1.id, ['local-win-1', 'phone-port'])
+    sessions.show([], 'local-win-1', false)
+    expect(sessions.showing(s1.id, false)).toEqual(['local-win-1', 'phone-port'])
+    expect(sessions.showing(s1.id, true)).toEqual(['phone-port'])
+    sessions.show([], 'local-win-1', true)
+    expect(sessions.showing(s1.id, true)).toEqual(['local-win-1', 'phone-port'])
+    extraPorts.delete(s1.id)
+
+    // (b) Local window blurred at turn end -> marked unread -> sameShown && refocused clears unread.
+    sessions.show([s1.id], 'local-win-1', false, [])
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'local-win-1', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // (c) Retained session in changed branch (split-pane switch) respects mayRead on unfocused/passive ports.
+    sessions.show([s1.id], 'phone-port', true, [])
+    sessions.show([], 'local-win-1', true, [])
+    await sessions.prompt(s1.id, [{ type: 'text', text: 'Split-pane unread turn' }], 'local-win-1')
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id, s2.id], 'phone-port', true, [s2.id])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id, s2.id], 'local-win-1', false, [s2.id])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([], 'local-win-1', true, [])
+
+    // (d) syncShown(sessionId) default markRead uses inFrontForUnread, not raw inFront.
+    sessions.syncShown(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    // (f) Remote reconnect (portClosed -> show([id], port, true, [])) preserves unread.
+    sessions.portClosed('phone-port')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    // (e) Remote explicit opened: [id] and remote refocused both clear unread.
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+
+    await sessions.prompt(s1.id, [{ type: 'text', text: 'Refocus unread turn' }], 'local-win-1')
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', false, [])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // (g) Unfocused show preserves manualUnread (both omitting opened and passing opened: [id]).
+    sessions.markUnread(s1.id, true, true)
+    expect(sessions.summary(s1.id)).toMatchObject({ attention: 'unread', manualUnread: true })
+    sessions.show([s1.id], 'local-win-1', false)
+    expect(sessions.summary(s1.id)).toMatchObject({ attention: 'unread', manualUnread: true })
+    sessions.show([s1.id], 'local-win-1', false, [s1.id])
+    expect(sessions.summary(s1.id)).toMatchObject({ attention: 'unread', manualUnread: true })
+    sessions.show([s1.id], 'local-win-1', true, [s1.id])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+    expect(sessions.summary(s1.id).manualUnread).toBeUndefined()
+
+    // Headless daemon cold/evicted session preserves persistedUnread against passive remote echo.
+    localConnected = false
+    sessions.show([], 'local-win-1', true, [])
+    sessions.show([], 'phone-port', true, [])
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Cold daemon unread turn' }],
+      'mac-remote-port',
+    )
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    await sessions.close(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    expect(sessions.summary(s1.id).attention).toBe('none')
   })
 })
 

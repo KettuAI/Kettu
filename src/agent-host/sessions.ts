@@ -14294,6 +14294,7 @@ export class SessionManager {
   private canPortMarkRead(portId: string, sessionId: string, active = false): boolean {
     if (this.unfocusedPorts.has(portId)) return false
     if (!this.deps.portDevice || this.deps.portDevice(portId) === null || active) return true
+    if (!this.live.has(sessionId)) return false
     return this.inFrontForUnread(sessionId)
   }
 
@@ -14394,14 +14395,14 @@ export class SessionManager {
     for (const id of sessionIds) {
       if (this.records.has(id)) next.add(this.recordOf(id).id)
     }
-    const openedSet = new Set(opened ?? [...next].filter((shown) => !previous?.has(shown)))
-    for (const id of openedSet) this.noteOpened(id)
     const wasPortFocused = !this.unfocusedPorts.has(portId)
     const nextPortFocused = focused !== false
     if (!nextPortFocused) this.unfocusedPorts.add(portId)
     else this.unfocusedPorts.delete(portId)
+    const openedSet = new Set(opened ?? [...next].filter((shown) => !previous?.has(shown)))
+    if (nextPortFocused) for (const id of openedSet) this.noteOpened(id)
     const refocused = !wasPortFocused && nextPortFocused && next.size > 0
-    const active = (id: string) => !opened || openedSet.has(id) || refocused || !previous?.has(id)
+    const active = (id: string) => opened === undefined || openedSet.has(id) || refocused
     const mayRead = (id: string) => this.canPortMarkRead(portId, id, active(id))
 
     const sameShown =
