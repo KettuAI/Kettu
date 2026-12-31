@@ -16,7 +16,7 @@ export interface Check {
 const DURATION = /^[\d.,]+\s*(?:ms|s|sec|min|m|秒|毫秒|分|分钟|小时)$/i
 const COUNT_UNIT = /[项个条]|通过|失败|(?:tests?|checks?|cases?|pass(?:ed)?|fail(?:ed)?)\b/
 const PART = new RegExp(
-  String.raw`(?<!\S)(\d+)\s*\/\s*(\d+)(?=\s*(${COUNT_UNIT.source})|$|[，,\s])`,
+  String.raw`(?<!\S)(\d+)\s*\/\s*(\d+)(?=\s*(${COUNT_UNIT.source})|$|[\uff0c,\s])`,
   'gi',
 )
 const MONTH_DAY = /^(?:0?[1-9]|1[0-2])\s*\/\s*(?:0?[1-9]|[12]\d|3[01])$/
