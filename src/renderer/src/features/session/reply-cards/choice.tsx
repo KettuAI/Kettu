@@ -30,10 +30,13 @@ export function Choice({ card }: { card: ReplyCard }) {
   const best = namesOf(card.set.best, names)
   const [picked, pick] = usePicked(card)
   const asideCap = Math.max(72, Math.min(140, Math.floor(width * 0.3)))
+  // Allow clicking the selected radio option again to clear the choice, matching ui ask.
   const press = (name: string) =>
     pick(
       !many
-        ? [name]
+        ? picked.includes(name)
+          ? []
+          : [name]
         : picked.includes(name)
           ? picked.filter((other) => other !== name)
           : [...picked, name],
