@@ -4796,7 +4796,7 @@ export class AcpConnection implements AgentConnection {
     let chunked: TokenTotals | null = null
     let called: TokenTotals | null = null
     let failed = false
-    let ranCompact = false
+    let ranCompact: boolean | null = null // null when another prompt took this one's place
     let capturedUsageText: string | null = null
     let pendingSwitch = false
     let totalTokens: TokenTotals | null = null
@@ -4980,7 +4980,7 @@ export class AcpConnection implements AgentConnection {
       throw error
     } finally {
       if (this.prompting.get(sessionId) === promptToken) {
-        ranCompact = this.agyPendingCompact.delete(sessionId)
+        ranCompact = this.agy ? this.agyPendingCompact.delete(sessionId) : null
         const usageChunks = this.agyPromptUsageCapture.get(sessionId)
         this.agyPromptUsageCapture.delete(sessionId)
         if (usageChunks && usageChunks.length > 0) capturedUsageText = usageChunks.join('')
@@ -5025,7 +5025,7 @@ export class AcpConnection implements AgentConnection {
     this.agyMetrics?.onPromptEnd(sessionId, result.stopReason)
     this.acpMetrics?.onPromptEnd(sessionId, result.stopReason, result.tokens)
     if (planning && result.stopReason === 'end_turn') await this.showPlan(sessionId)
-    if (this.agy && result.stopReason !== 'cancelled' && compactsAgy(this.version)) {
+    if (ranCompact !== null && result.stopReason !== 'cancelled' && compactsAgy(this.version)) {
       const status = result.stopReason === 'end_turn' ? 'completed' : 'failed'
       // `cancel()` forgot the command, and agy may have been done with it just before.
       this.showCompaction(sessionId, status, ranCompact)

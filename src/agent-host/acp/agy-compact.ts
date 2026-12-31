@@ -93,13 +93,10 @@ export function classifyAgyCompactText(text: string): 'bare' | 'with_args' | nul
 }
 
 /** The compaction that runs in the thread's last turn, if any. */
-function runningCompaction(thread: ThreadState): string | null {
-  for (let i = thread.order.length - 1; i >= 0; i--) {
-    const entry = thread.byId[thread.order[i]!]
-    if (entry?.kind === 'turn_end') return null
-    if (entry?.kind === 'compaction' && entry.status === 'in_progress') return entry.id
-  }
-  return null
+function runningCompaction({ order, byId }: ThreadState): string | null {
+  const last = order.findLast((id) => ['turn_end', 'compaction'].includes(byId[id]?.kind ?? ''))
+  const entry = last === undefined ? undefined : byId[last]
+  return entry?.kind === 'compaction' && entry.status === 'in_progress' ? entry.id : null
 }
 
 /**
@@ -139,8 +136,8 @@ export class AgyRunningCompacts {
 }
 
 /**
- * Ends the running compaction, with the pending post-compact usage. When none runs, adds one that
- * is over, unless `add` is false: one that was stopped has its end already.
+ * Ends the running compaction, with the pending post-compact usage, or adds one that is over when
+ * none runs. Without `add` it does not: one that was stopped has its end already.
  */
 export function createAgyCompactionOutput(
   ctx: MapperContext,
@@ -150,10 +147,9 @@ export function createAgyCompactionOutput(
   const out: MapperOutput = { patches: [], effects: [] }
   const running = runningCompaction(ctx.thread)
   if (running !== null) out.patches.push({ op: 'entry.update', id: running, changes: { status } })
-  if (status === 'failed' || (running === null && !add)) return out
-  if (running === null) {
+  else if (add)
     addEntry(ctx, out, { kind: 'compaction', id: `c:${ctx.nextId()}`, status, summary: '' })
-  }
+  if (status === 'failed' || out.patches.length === 0) return out
   const previous = ctx.thread.session.usage
   out.patches.push({
     op: 'session.update',

@@ -314,13 +314,37 @@ describe("agy's /compact", () => {
     expect(await late.end()).toMatchObject([{ status: 'completed' }])
   })
 
-  it('adds no second one when agy is done only after the host gave up on it', async () => {
-    const slow = await runningCompact()
-    await slow.connection.cancel(slow.sessionId)
-    const id = dividers(slow.thread.entries())[0]!.id
-    const cancelled: Patch = { op: 'entry.update', id, changes: { status: 'cancelled' } }
-    slow.thread.target.apply({ patches: [cancelled], effects: [] })
-    expect(await slow.end()).toMatchObject([{ id, status: 'cancelled' }])
+  it('ends no other one when agy is done only after the host gave up on it', async () => {
+    const ends: (() => void)[] = []
+    const { connection } = connect(
+      '1.5.9',
+      () => new Promise<void>((resolve) => ends.push(resolve)),
+    )
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/tmp/agy-probe')
+    const thread = threadTarget()
+    connection.register(sessionId, thread.target)
+    const compact = () => connection.prompt(sessionId, [{ type: 'text', text: '/compact' }])
+    const shown = () => dividers(thread.entries()).map((entry) => entry.status)
+    /** Stops the last one, whose divider the host marks once it waited long enough. */
+    const giveUp = async () => {
+      await connection.cancel(sessionId)
+      const { id } = dividers(thread.entries()).at(-1)!
+      const patch: Patch = { op: 'entry.update', id, changes: { status: 'cancelled' } }
+      thread.target.apply({ patches: [patch], effects: [] })
+    }
+    const first = compact()
+    await vi.waitFor(() => expect(shown()).toEqual(['in_progress']))
+    await giveUp()
+    const second = compact()
+    await vi.waitFor(() => expect(shown()).toEqual(['cancelled', 'in_progress']))
+    ends[0]!()
+    await first
+    expect(shown()).toEqual(['cancelled', 'in_progress'])
+    await giveUp()
+    ends[1]!()
+    await second
+    expect(shown()).toEqual(['cancelled', 'cancelled'])
   })
 
   it('adds none on a version it was not checked on', async () => {
