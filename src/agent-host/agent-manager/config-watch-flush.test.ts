@@ -40,29 +40,29 @@ describe('ConfigWatch pending flush re-entrancy (#14204)', () => {
     expect(flushOf(slot)).toBeNull()
   })
 
-  it.each(['opencode', 'claude', 'claude-err', 'claude-q', 'unhealthy'] as const)('%s', async (k) => {
-    const [isC, isQ] = [k.startsWith('claude'), k === 'claude-q']
+  it.each(['o', 'c', 'e', 'q', 'u'] as const)('%s', async (k) => {
+    const f = k === 'o' ? 'openCode' : k === 'u' ? 'unhealthy' : 'claude'
+    const [isC, isQ, no] = [f === 'claude', k === 'q', () => false]
     let [calls, stops] = [0, 0]
-    const hooks = {
-      liveSessions: () => (k === 'opencode' ? 1 : 0),
-      busySessions: () => (k === 'claude' || k === 'unhealthy' ? 1 : 0), optionsKnown: () => isQ,
-    }
-    const slot = {
-      id: k, runtime: isC ? {} : null, openCodeRestartPending: k === 'opencode',
-      claudeRestartPending: k === 'claude', claudeRefreshPending: isC && k !== 'claude',
-      unhealthyRestartPending: k === 'unhealthy',
-    } as unknown as Slot
-    const watch = new ConfigWatch({
-      deps: { reportsDir: '/tmp' }, stopped: () => false, has: () => true, isDisabled: () => false,
-      hooks: () => hooks, readOptions: async () => void (slot.claudeRefreshPending = true),
-      stopProcess: async () => { stops++; if (k === 'claude-err') throw new Error('stop') },
-      sessionsChanged: () => { if (++calls < 3 && !isQ) watch.scheduleClaudePendingFlush(slot) },
+    const h = { liveSessions: () => +(k === 'o'), busySessions: () => +(k === 'c' || k === 'u') }
+    const hooks = { ...h, optionsKnown: () => isQ }
+    const flag = k === 'e' || isQ ? 'claudeRefreshPending' : `${f}RestartPending`
+    const slot = { id: k, runtime: isC ? {} : null, [flag]: true } as unknown as Slot
+    const w = new ConfigWatch({
+      deps: { reportsDir: '/tmp' },
+      stopped: no,
+      has: () => true,
+      isDisabled: no,
+      hooks: () => hooks,
+      readOptions: async () => void (slot.claudeRefreshPending = true),
+      stopProcess: async () => (++stops && k === 'e' ? Promise.reject(new Error('x')) : void 0),
+      sessionsChanged: () => ++calls < 3 && !isQ && w.scheduleClaudePendingFlush(slot),
     } as unknown as ConfigWatchHost)
-    if (k === 'opencode') watch.scheduleOpenCodePendingFlush(slot)
-    else if (isC) watch.scheduleClaudePendingFlush(slot)
-    else AgentManager.prototype['scheduleUnhealthyPendingFlush'].call({ stopped: false, hooks }, slot)
-    const f = ((k === 'opencode' ? 'openCode' : isC ? 'claude' : k) + 'IdleFlush') as 'claudeIdleFlush'
-    await expect(slot[f]).resolves.toBeUndefined()
-    expect([slot[f], stops, calls]).toEqual([null, isC && k !== 'claude' ? 1 : 0, isQ ? 1 : 0])
+    if (f === 'openCode') w.scheduleOpenCodePendingFlush(slot)
+    else if (isC) w.scheduleClaudePendingFlush(slot)
+    else
+      AgentManager.prototype['scheduleUnhealthyPendingFlush'].call({ stopped: false, hooks }, slot)
+    await expect(slot[`${f}IdleFlush`]).resolves.toBeUndefined()
+    expect([slot[`${f}IdleFlush`], stops, calls]).toEqual([null, +(isC && k !== 'c'), +isQ])
   })
 })
