@@ -449,7 +449,11 @@ export interface SessionMemoryDeps {
   readonly enabled: boolean
   /** Whether Bot memory (`layer: "bot"`) is enabled independently of `enabled` (defaults to `enabled`). */
   readonly botEnabled?: boolean
-  /** botMemory：会话另在自己的块或 Bot 上下文中看到 Bot 的记忆。 */
+  /**
+   * @param botMemory Whether the session receives Bot memory in a separate context block.
+   * @param botSession Whether to use owner-scoped guidance, even with Bot memory off.
+   * Defaults to `botMemory`.
+   */
   index(
     project: string | null,
     tools: boolean | MemoryToolAccess,

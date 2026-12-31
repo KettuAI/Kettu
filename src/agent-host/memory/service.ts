@@ -1769,6 +1769,9 @@ export class MemoryService {
    * The text a session starts with; `project` is null for a session without one.
    * Never throws on external backend timeout or error (fails open per layer so session startup is
    * never blocked).
+   *
+   * @param botSession Selects owner-scoped guidance even when the Bot memory layer is off.
+   * Defaults to `botMemory` for callers that only pass the layer flag.
    */
   async index(
     project: string | null,

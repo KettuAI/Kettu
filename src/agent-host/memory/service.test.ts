@@ -65,6 +65,8 @@ const AGENT = 'claude-code' as AgentId
 const BY = { agentId: AGENT, sessionId: 's1' }
 const USER = { agentId: null, sessionId: null }
 const GLOBAL: MemoryScope = { layer: 'global' }
+// Tags, headings, the safety preamble and tool instructions sit outside the entry budget.
+const INDEX_OVERHEAD_BYTES = 1_500
 
 function scopeOf(projectPath = project): MemoryScope {
   return { layer: 'project', project: projectPath }
@@ -1120,11 +1122,13 @@ describe('MemoryService store', () => {
   it('builds bot-only index instructions honoring per-tool access and layer capabilities (#6496)', () => {
     const memory = service()
     const full = memory.botOnlyIndex(true)
-    expect(Buffer.byteLength(full)).toBeLessThan(1_200)
+    expect(Buffer.byteLength(full)).toBeLessThan(INDEX_OVERHEAD_BYTES)
     expect(full.startsWith('<kettu-memory>\n')).toBe(true)
     expect(full.endsWith('\n</kettu-memory>')).toBe(true)
     expect(full).toContain('global and project memory are turned off')
     expect(full).toContain('layer ("bot")')
+    expect(full).toContain('read_memory takes layer ("bot") and id (in brackets)')
+    expect(full).toContain('owner preferences for this Bot')
     expect(full).toContain('Only layer "bot" is enabled in this session.')
     expect(full).not.toContain('Project memory')
     expect(full).not.toContain('Global memory')
@@ -1534,6 +1538,7 @@ describe('MemoryService index', () => {
     expect(text.slice(globalAt)).toContain('(none yet)')
     expect(text).toContain('remember')
     // The arguments are spelled out, so an agent without the schema does not guess them.
+    expect(text).toContain('Read an entry in full with read_memory when it bears on the task')
     expect(text).toContain('read_memory {"layer": "project", "id": "<id>"}')
     expect(text).toContain('list_memories takes only layer, query and offset')
   })
@@ -1565,7 +1570,7 @@ describe('MemoryService index', () => {
     const text = await memory.index(project, true)
     const listed = text.split('\n').filter((line) => line.startsWith('- ['))
     expect(Buffer.byteLength(listed.join('\n'))).toBeLessThanOrEqual(INDEX_BYTES)
-    expect(Buffer.byteLength(text)).toBeLessThan(INDEX_BYTES + 1_200)
+    expect(Buffer.byteLength(text)).toBeLessThan(INDEX_BYTES + INDEX_OVERHEAD_BYTES)
     expect(text).toContain('- [e-199] E199')
     expect(text).not.toContain('- [e-0] E0')
     expect(text).toMatch(/\(\d+ more entries; list_memories shows them\)/)
@@ -1614,6 +1619,47 @@ describe('MemoryService index', () => {
       expect(text).toContain('read_memory {"layer": "project", "id": "<id>"}')
       expect(text).toContain('forget_memory')
     }
+  })
+
+  it('keeps update guidance in an empty project when only forget is disabled', async () => {
+    const memory = service()
+    const tools = { read: true, list: true, write: true, update: true, forget: false }
+    const empty = await memory.index(project, tools)
+    expect(empty).toContain('remember')
+    expect(empty).toContain('update_memory')
+    expect(empty).not.toContain('forget_memory')
+    expect(empty).not.toContain('read_memory')
+    expect(empty).not.toContain('list_memories')
+
+    await memory.save(scopeOf(), null, draft('Hosts'), BY)
+    const populated = await memory.index(project, tools)
+    expect(populated).toContain(
+      'read_memory takes layer ("project" | "global") and id (in brackets)',
+    )
+    expect(populated).toContain('list_memories')
+    expect(populated).toContain('update_memory')
+    expect(populated).not.toContain('forget_memory')
+  })
+
+  it('describes only enabled read and maintenance tools for populated projects', async () => {
+    const memory = service()
+    await memory.save(scopeOf(), null, draft('Hosts'), BY)
+    const readUpdate = { read: true, list: false, write: false, update: true, forget: false }
+    const edit = await memory.index(project, readUpdate)
+    expect(edit).toContain('read_memory')
+    expect(edit).toContain('update_memory')
+    expect(edit).not.toMatch(/list_memories|remember|forget_memory/)
+
+    const remove = await memory.index(project, {
+      read: false,
+      list: true,
+      write: false,
+      update: false,
+      forget: true,
+    })
+    expect(remove).toContain('list_memories')
+    expect(remove).toContain('forget_memory')
+    expect(remove).not.toMatch(/read_memory|remember|update_memory/)
   })
 
   it('按单工具权限裁剪 <kettu-memory> 提示词，绝不提及已禁用的记忆工具 (#6109)', async () => {
@@ -2549,10 +2595,12 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
     const textIdx = await memory.index(project, true)
     expect(textIdx.match(/<\/kettu-memory>/g)).toHaveLength(1)
     expect(textIdx.match(/<kettu-memory>/g)).toHaveLength(1)
-    expect(Buffer.byteLength(textIdx, 'utf8')).toBeLessThan(INDEX_BYTES + 1_200)
+    const payload = textIdx.split('\n').find((line) => line.startsWith('Safe prefix '))!
+    expect(Buffer.byteLength(payload, 'utf8')).toBeLessThanOrEqual(INDEX_BYTES)
+    expect(Buffer.byteLength(textIdx, 'utf8')).toBeLessThan(INDEX_BYTES + INDEX_OVERHEAD_BYTES)
     expect(textIdx).toContain('list_memories supports semantic search via query.')
     const botText = await memory.index(project, true, true)
-    expect(Buffer.byteLength(botText, 'utf8')).toBeLessThan(INDEX_BYTES + 1_200)
+    expect(Buffer.byteLength(botText, 'utf8')).toBeLessThan(INDEX_BYTES + INDEX_OVERHEAD_BYTES)
     expect(botText).toContain('Follow relevant saved preferences and corrections from the owner.')
 
     // 2. Hard timeout fails open without throwing; unaffected project layer still renders!

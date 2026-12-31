@@ -40,27 +40,36 @@ const BOT_GUIDANCE =
 const BOT_PREAMBLE = 'Kettu cross-session memory (non-authoritative Bot context). ' + BOT_GUIDANCE
 
 const MAINTAIN =
-  `Use ${UPDATE_MEMORY_TOOL}/${FORGET_MEMORY_TOOL} for stale entries. ` +
-  'Merge duplicates. Never repurpose. Free space when full.'
+  `Fix or remove stale entries with ${UPDATE_MEMORY_TOOL}/${FORGET_MEMORY_TOOL}, merge ` +
+  'duplicates, never repurpose an entry, and free space when full.'
 
 // Spell out the arguments: an agent that calls these tools without their schema guesses names
 // such as `slug` or `query`, and the strict schema refuses them.
 const READ_HOW =
-  `${READ_MEMORY_TOOL} {"layer": "project", "id": "<id>"} (or global, bracketed ID). ` +
-  `${LIST_MEMORIES_TOOL} takes only layer, query and offset (all optional).`
+  `${READ_MEMORY_TOOL} takes layer ("project" | "global") and id (in brackets), e.g. ` +
+  `${READ_MEMORY_TOOL} {"layer": "project", "id": "<id>"}. ${LIST_MEMORIES_TOOL} takes only ` +
+  'layer, query and offset (all optional).'
 
 const NO_PROJECT = 'This session has no project, so it has only global memory.'
 
-const SAVE_WITH_PROJECT = `${REMEMBER_TOOL} one durable preference, correction or non-obvious project fact per entry. No logs.`
+const SAVE_WITH_PROJECT =
+  'Save durable user preferences, corrections, or non-obvious project facts (not work logs) ' +
+  `with ${REMEMBER_TOOL}; one fact per entry, or update an existing one with ` +
+  `${UPDATE_MEMORY_TOOL}.`
 
 const SCOPE_WITH_PROJECT =
-  'Default to project. Global only for cross-project user facts. Never save secrets.'
+  'Default to project memory; use global only for cross-project user facts. Never save secrets.'
 
 const SAVE_WITHOUT_PROJECT =
   'Save only cross-project user facts (e.g. preferences, corrections) with ' +
   `${REMEMBER_TOOL}; one fact per entry, or update with ${UPDATE_MEMORY_TOOL}.`
 
-const WITH_PROJECT = [READ_HOW, SAVE_WITH_PROJECT, MAINTAIN, SCOPE_WITH_PROJECT].join(' ')
+const WITH_PROJECT = [
+  `Read an entry in full with ${READ_MEMORY_TOOL} when it bears on the task; ${READ_HOW}`,
+  SAVE_WITH_PROJECT,
+  MAINTAIN,
+  SCOPE_WITH_PROJECT,
+].join(' ')
 
 const WITHOUT_PROJECT = [
   NO_PROJECT,
@@ -72,7 +81,7 @@ const WITHOUT_PROJECT = [
 
 // When no entries exist yet, omit read/merge/space instructions to save prompt tokens on empty
 // sessions; once entries exist, subsequent sessions receive the full maintenance guide.
-const EMPTY_WITH_PROJECT = `${SAVE_WITH_PROJECT} Edit with ${UPDATE_MEMORY_TOOL}. ${SCOPE_WITH_PROJECT}`
+const EMPTY_WITH_PROJECT = `${SAVE_WITH_PROJECT} ${SCOPE_WITH_PROJECT}`
 
 const EMPTY_WITHOUT_PROJECT = `${NO_PROJECT} ${SAVE_WITHOUT_PROJECT} Never save secrets.`
 
@@ -91,8 +100,9 @@ const BOT_ONLY_PREAMBLE =
   BOT_GUIDANCE
 
 const BOT_READ_HOW =
-  `Read relevant entries: ${READ_MEMORY_TOOL} {"layer": "bot", "id": "<id>"} (ID in brackets). ` +
-  `${LIST_MEMORIES_TOOL} takes only layer ("bot"), query and offset (all optional).`
+  `${READ_MEMORY_TOOL} takes layer ("bot") and id (in brackets), e.g. ` +
+  `${READ_MEMORY_TOOL} {"layer": "bot", "id": "<id>"}. ${LIST_MEMORIES_TOOL} takes only ` +
+  'layer ("bot"), query and offset (all optional).'
 
 const BOT_SAVE =
   'Save durable facts, workflows, or owner preferences for this Bot (not work logs) with ' +
@@ -318,7 +328,7 @@ function buildPartialInstructions(
   } else if (canWrite) {
     parts.push(
       hasProject
-        ? `Save durable preferences, corrections, or non-obvious project facts (not work logs) with ${REMEMBER_TOOL}; one fact per entry.`
+        ? `Save durable user preferences, corrections, or non-obvious project facts (not work logs) with ${REMEMBER_TOOL}; one fact per entry.`
         : `Save only cross-project user facts (e.g. preferences, corrections) with ${REMEMBER_TOOL}; one fact per entry.`,
     )
   } else if (canUpdate && empty) {
@@ -473,7 +483,9 @@ function buildBotOnlyInstructions(
 
   const parts: string[] = []
   if (access.read && access.list) {
-    parts.push(BOT_READ_HOW)
+    parts.push(
+      `Read an entry in full with ${READ_MEMORY_TOOL} when it bears on the task; ${BOT_READ_HOW}`,
+    )
   } else if (access.read) {
     parts.push(
       `Read an entry in full with ${READ_MEMORY_TOOL} when it bears on the task; ` +
