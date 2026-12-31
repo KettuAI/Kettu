@@ -120,10 +120,12 @@ async function setupHarness(options: {
         protocolVersion: 1,
         agentInfo: { name: options.def.id, version },
         agentCapabilities: {
+          auth: { logout: {} },
           sessionCapabilities: { close: {}, list: {}, ...(deletes ? { delete: {} } : {}) },
         },
         authMethods: [],
       }))
+      .onRequest(methods.agent.logout, () => ({}))
       .onRequest(methods.agent.session.new, () => {
         if (vendor.fail === 'auth_required') throw RequestError.authRequired()
         if (vendor.fail === 'network') throw new RequestError(-32603, 'fetch failed')
@@ -264,6 +266,7 @@ async function setupHarness(options: {
     },
     optionsFingerprintSeen: (agentId, mark) => store.setConfigFingerprint(agentId, mark),
     optionsProgramSeen: (agentId, mark) => store.setProgram(agentId, mark),
+    clearCachedOptions: (agentId) => store.clearCachedConfig(agentId),
     optionsSeen: (agentId, config, folder, levels, speeds, seenOpts) => {
       counts.seenOptions.push({
         keepChoices: seenOpts?.keepChoices,
@@ -869,18 +872,18 @@ describe('generic options freshness path', () => {
       await internal.usageLimits.syncDroidLocalConfig(slot)
       expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'custom:fallback-only'])
 
-      // 3. Must-Fix 4 & key-sourced `authenticatedRun`: Removing `FACTORY_API_KEY` from the effective
-      //    environment via `agentEnvChanged('droid')` clears `slot.balances` and key-sourced
-      //    `authenticatedRun` (even while `liveSessions > 0` keeps the process running), increments
-      //    `slot.droidAuthEpoch`, and falls back to `customModels`, while preserving OAuth-sourced
-      //    `authenticatedRun` markers recorded without a key.
+      // 3. Must-Fix 1 & 4: WITHOUT manually clearing cached official models (`claude-opus-4-6`,
+      //    `gpt-5.4`), removing `FACTORY_API_KEY` from the effective environment via
+      //    `agentEnvChanged('droid')` invalidates the key-backed official catalog, clears
+      //    `slot.balances` and key-sourced `authenticatedRun` (even while `liveSessions > 0`),
+      //    increments `slot.droidAuthEpoch`, and falls back to `customModels`, while preserving
+      //    OAuth-sourced `authenticatedRun` markers recorded without a key.
       expect(slot.launched).not.toBeNull()
       internal.usageLimits.noteDroidAuthState(slot, 'authenticated')
       expect(slot.authenticatedRun).toBe(slot.launched)
       expect(internal.usageLimits.hasDroidFactoryKey(slot)).toBe(true)
+      expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'custom:fallback-only'])
 
-      h.store.clearCachedConfig('droid')
-      slot.droidConfigFingerprint = null
       expect(slot.balances).toHaveLength(1)
       const prevAuthEpoch = slot.droidAuthEpoch
       delete h.extraEnv.FACTORY_API_KEY
@@ -891,12 +894,81 @@ describe('generic options freshness path', () => {
       expect(slot.droidAuthEpoch).toBeGreaterThan(prevAuthEpoch)
       expect(h.models()).toEqual(['custom:fallback-only'])
 
-      // OAuth-only `authenticated` marker (recorded when `FACTORY_API_KEY` is absent) is preserved.
+      // OAuth-only `authenticated` marker (recorded when `FACTORY_API_KEY` is absent) is preserved,
+      // and `noteOptionsObserved` replaces `droidAppliedCustomIds` (clearing deleted IDs) and clears
+      // any stale `Custom models` placeholder account once official models are observed.
       internal.usageLimits.noteDroidAuthState(slot, 'authenticated')
       expect(slot.authenticatedRun).toBe(slot.launched)
       await h.agents.agentEnvChanged('droid')
       expect(slot.authenticatedRun).toBe(slot.launched)
       expect(internal.usageLimits.hasDroidPlan(slot)).toBe(true)
+
+      await writeFile(
+        path.join(h.dir, '.factory', 'settings.json'),
+        JSON.stringify({ customModels: [] }),
+        'utf8',
+      )
+      slot.account = { kind: 'api_key', label: 'Custom models', email: null }
+      expect(await h.agents.refreshOptions('droid')).toBe('read')
+      expect(slot.account).toBeNull()
+      expect(
+        (slot as unknown as { droidAppliedCustomIds: ReadonlySet<string> }).droidAppliedCustomIds
+          .size,
+      ).toBe(0)
+
+      // 4. Must-Fix 3: Explicit `logout('droid')` without `FACTORY_API_KEY` preserves confirmed
+      //    no-plan state (`droidPlanFlag === false`) while importing configured `customModels`,
+      //    and a failing `refreshOptions('droid')` (`force: true`) restores `droidNoPlanConfirmed`.
+      await writeFile(
+        path.join(h.dir, '.factory', 'settings.json'),
+        JSON.stringify({
+          customModels: [
+            {
+              id: 'custom:post-logout',
+              model: 'deepseek-v3',
+              displayName: 'Post Logout Custom',
+              baseUrl: 'https://relay.example.com/v1',
+              provider: 'generic-chat-completion-api',
+            },
+          ],
+        }),
+        'utf8',
+      )
+      await h.agents.logout('droid')
+      expect(slot.droidNoPlanConfirmed).toBe(true)
+      expect(
+        (
+          internal.usageLimits as unknown as { droidPlanFlag: (s: unknown) => boolean | null }
+        ).droidPlanFlag(slot),
+      ).toBe(false)
+      expect(h.models()).toEqual(['custom:post-logout'])
+
+      // Failing manual refresh (`force: true`) restores `droidNoPlanConfirmed === true`.
+      h.vendor.fail = 'network'
+      await expect(h.agents.refreshOptions('droid')).rejects.toThrow('fetch failed')
+      expect(slot.droidNoPlanConfirmed).toBe(true)
+      expect(
+        (
+          internal.usageLimits as unknown as { droidPlanFlag: (s: unknown) => boolean | null }
+        ).droidPlanFlag(slot),
+      ).toBe(false)
+
+      // Signed-out keyless slot (`signIn === 'required'`, `droidNoPlanConfirmed === false`) whose
+      // runtime does not emit `auth/status_update` still imports `customModels` on `readFirstOptions(..., true)`,
+      // and `refreshOptions('droid')` against an unauthenticated `session/new` (`auth_required`) also
+      // confirms `droidNoPlanConfirmed = true` and returns `'read'`.
+      h.vendor.fail = null
+      slot.signIn = 'required'
+      slot.droidNoPlanConfirmed = false
+      await h.agents.readFirstOptions('droid', true)
+      expect(slot.droidNoPlanConfirmed).toBe(true)
+      expect(h.models()).toEqual(['custom:post-logout'])
+
+      slot.droidNoPlanConfirmed = false
+      h.vendor.fail = 'auth_required'
+      expect(await h.agents.refreshOptions('droid')).toBe('read')
+      expect(slot.droidNoPlanConfirmed).toBe(true)
+      expect(h.models()).toEqual(['custom:post-logout'])
     } finally {
       h.counts.liveSessions = 0
       fetchSpy.mockRestore()

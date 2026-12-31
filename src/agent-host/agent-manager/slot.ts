@@ -481,6 +481,8 @@ export class Slot {
   droidConfirmedNoPlanKey: string | null = null
   /** SHA-256 hash of `FACTORY_API_KEY` active when Droid reported `authenticated` (`''` for OAuth-only). */
   droidAuthenticatedKeyToken: string | null = null
+  /** Last observed non-empty `FACTORY_API_KEY` SHA-256 hash so key removal invalidates key-backed cached catalogs. */
+  droidLastFactoryKeyToken = ''
   /** Monotonic counter bumped on runtime Droid auth transitions so queued usage updates never override newer auth events. */
   droidAuthEpoch = 0
   /** Live ACP connection callbacks notified when `.factory/settings.json` or plan status changes. */

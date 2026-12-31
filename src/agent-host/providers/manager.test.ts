@@ -2578,6 +2578,38 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     expect(importedXapi.provider.id).not.toBe(base.id)
     expect(importedXapi.provider.authKind).toBe('x-api-key')
 
+    // 3. `mergeModels` sanitizes control characters / overlong display names (`<= 128` chars)
+    //    and enforces `PROVIDER_MAX_MODELS` (`500`) so providers at capacity never exceed 500.
+    const longDirtyName = `  Dirty\u0007\nName ${'X'.repeat(160)}  `
+    const sanitizedMerged = await port.mergeProviderModels!(base.id, [
+      { id: 'sanitized-m', name: longDirtyName },
+    ])
+    const savedSanitized = sanitizedMerged.models.find((m) => m.id === 'sanitized-m')!
+    expect(savedSanitized.name?.length).toBe(128)
+    expect([...(savedSanitized.name ?? '')].some((ch) => ch.charCodeAt(0) <= 0x1f)).toBe(false)
+
+    const nearCapModels = Array.from({ length: 499 }, (_, idx) => ({
+      id: `cap-m-${idx}`,
+      name: `Cap ${idx}`,
+    }))
+    const cappedProvider = await port.importProvider({
+      name: 'Near Cap Relay',
+      endpoints: { chat: 'https://cap.example.com/v1' },
+      key: 'sk-cap-relay-9999',
+      authKind: 'bearer',
+      models: nearCapModels,
+    })
+    const afterCapMerge = await port.mergeProviderModels!(cappedProvider.id, [
+      { id: 'cap-extra-1', name: 'Extra 1' },
+      { id: 'cap-extra-2', name: 'Extra 2' },
+    ])
+    expect(afterCapMerge.models).toHaveLength(500)
+    expect(afterCapMerge.models.at(-1)?.id).toBe('cap-extra-1')
+    const alreadyFullMerge = await port.mergeProviderModels!(cappedProvider.id, [
+      { id: 'cap-extra-3', name: 'Extra 3' },
+    ])
+    expect(alreadyFullMerge.models).toHaveLength(500)
+
     manager.dispose()
     library.stop()
     await library.flush()

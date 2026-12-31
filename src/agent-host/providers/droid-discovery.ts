@@ -4,6 +4,7 @@
 import path from 'node:path'
 import {
   isLoopbackUrl,
+  PROVIDER_MAX_MODELS,
   type DiscoveredConfigProvider,
   type ProviderAuthKind,
   type ProviderProtocol,
@@ -27,6 +28,7 @@ import {
   validateSecretToken,
 } from './backup'
 import { withoutSensitiveHeaders } from './library'
+import { sanitizeImportedModelName } from './model-additions'
 import type { ImportProviderPayload } from './port'
 
 function protocolOfDroidProvider(provider: DroidCustomProvider): ProviderProtocol {
@@ -297,6 +299,7 @@ export async function scanDroidDiscoveredProviders(
     const seenModels = new Set<string>()
     const models: NonNullable<ImportProviderPayload['models']>[number][] = []
     for (const item of orderedEntries) {
+      if (models.length >= PROVIDER_MAX_MODELS) break
       if (seenModels.has(item.model)) continue
       seenModels.add(item.model)
       const hasReasoning =
@@ -305,7 +308,7 @@ export async function scanDroidDiscoveredProviders(
         item.reasoningEffort !== 'off'
       models.push({
         id: item.model,
-        name: item.displayName || item.model,
+        name: sanitizeImportedModelName(item.displayName, item.model),
         ...(item.maxContextLimit ? { contextWindow: item.maxContextLimit } : {}),
         ...(hasReasoning ? { reasoning: true } : {}),
         protocols: [group.protocol],

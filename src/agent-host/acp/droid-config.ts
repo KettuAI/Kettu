@@ -46,6 +46,16 @@ const SENSITIVE_QUERY_PARAM_RE =
 const MAX_DROID_SETTINGS_BYTES = 2 * 1024 * 1024
 
 const TARGET_RECONCILE_DELAYS_MS = [0, 5, 15, 50, 150, 500] as const
+const PROMPT_END_RETRY_DELAYS_MS = [0, 5, 15, 50] as const
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
+function hasControlOrLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true
+  }
+  return LONE_SURROGATE_RE.test(value)
+}
 
 type ConfigChoice = NonNullable<ConfigOption['choices']>[number]
 
@@ -542,7 +552,12 @@ function parseDroidSettingsInternal(
   if (Array.isArray(parsed.modelFavorites)) {
     for (const item of parsed.modelFavorites) {
       const fav = nonEmptyString(item)
-      if (fav && !isKettuManagedModelValue(fav) && !modelFavorites.includes(fav)) {
+      if (
+        fav &&
+        !hasControlOrLoneSurrogate(fav) &&
+        !isKettuManagedModelValue(fav) &&
+        !modelFavorites.includes(fav)
+      ) {
         modelFavorites.push(fav)
       }
     }
@@ -563,8 +578,9 @@ function parseDroidSettingsInternal(
     if (!rawId && !rawModel) continue
 
     const model = (rawModel ?? rawId!.replace(/^custom:/i, '')).trim()
-    if (!model) continue
+    if (!model || hasControlOrLoneSurrogate(model)) continue
     const id = rawId ?? (model.startsWith('custom:') ? model : `custom:${model}`)
+    if (hasControlOrLoneSurrogate(id)) continue
     if (isKettuManagedModelValue(id) || isKettuManagedModelValue(model)) continue
 
     const displayName =
@@ -1126,6 +1142,7 @@ interface TrackedDroidSession {
   isBusy?: () => boolean
   setModel: DroidSetModelFn
   deferredSwitchPending?: boolean
+  promptEndAttempts?: number
   needsTargetReconcile?: boolean
   targetReconcileAttempts?: number
 }
@@ -1343,19 +1360,37 @@ export class DroidSessionConfig {
     this.scheduleTargetReconcile(sessionId)
   }
 
+  private schedulePromptEndReconcile(sessionId: string): void {
+    const tracked = this.liveSessions.get(sessionId)
+    if (!tracked?.deferredSwitchPending || this.promptEndTimers.has(sessionId)) return
+    const attempt = tracked.promptEndAttempts ?? 0
+    if (attempt >= PROMPT_END_RETRY_DELAYS_MS.length) return
+    tracked.promptEndAttempts = attempt + 1
+    const timer = setTimeout(() => {
+      this.promptEndTimers.delete(sessionId)
+      const current = this.liveSessions.get(sessionId)
+      if (!current?.deferredSwitchPending) return
+      const target = current.getTarget?.()
+      if (target && this.isSessionBusy(current, target)) {
+        this.schedulePromptEndReconcile(sessionId)
+        return
+      }
+      void this.reconcileOpenSessions()
+    }, PROMPT_END_RETRY_DELAYS_MS[attempt])
+    timer.unref?.()
+    this.promptEndTimers.set(sessionId, timer)
+  }
+
   onPromptEnd(sessionId: string): void {
     const tracked = this.liveSessions.get(sessionId)
     if (!tracked?.deferredSwitchPending) return
     const prev = this.promptEndTimers.get(sessionId)
-    if (prev) clearTimeout(prev)
-    const timer = setTimeout(() => {
+    if (prev) {
+      clearTimeout(prev)
       this.promptEndTimers.delete(sessionId)
-      if (this.liveSessions.get(sessionId)?.deferredSwitchPending) {
-        void this.reconcileOpenSessions()
-      }
-    }, 0)
-    timer.unref?.()
-    this.promptEndTimers.set(sessionId, timer)
+    }
+    tracked.promptEndAttempts = 0
+    this.schedulePromptEndReconcile(sessionId)
   }
 
   clear(): void {
@@ -1382,7 +1417,7 @@ export class DroidSessionConfig {
         tracked?.needsTargetReconcile &&
         (tracked.getTarget?.()?.context().thread.session.config.length ?? 0) > 0
       ) {
-        void this.reconcileOpenSessions()
+        this.scheduleTargetReconcile(sessionId)
       }
     }
     this.recordRawModelOption(sessionId, mapped, true)
@@ -1598,14 +1633,14 @@ export class DroidSessionConfig {
         const liveNow = target.context().thread.session.config
         const liveModel = findSelectModelOption(liveNow)
         if (switchedModel && liveModel && switchedModel.value !== liveModel.value) {
-          const nextThought = next.find((opt) => opt.category === 'thought_level')
+          const nextThought = next.find(isReasoningOption)
           let synced = liveNow.map((opt) =>
             opt === liveModel ? { ...liveModel, value: switchedModel.value } : opt,
           )
           if (nextThought) {
-            synced = [...synced.filter((opt) => opt.category !== 'thought_level'), nextThought]
+            synced = [...synced.filter((opt) => !isReasoningOption(opt)), nextThought]
           } else {
-            synced = synced.filter((opt) => opt.category !== 'thought_level')
+            synced = synced.filter((opt) => !isReasoningOption(opt))
           }
           target.apply({
             patches: [{ op: 'session.update', changes: { config: synced } }],

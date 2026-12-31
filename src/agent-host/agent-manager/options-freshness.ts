@@ -4,14 +4,12 @@
 
 import type { ConfigOption } from '@shared/thread'
 import { validAgyModelChoices } from '../acp/agy-model'
-import { readDroidSettings } from '../acp/droid-config'
 import { fingerprintHermesConfig } from '../acp/hermes-config'
 import { hasModelOption } from '../agent-options'
 import type { AgentDefinition } from '../catalog'
 import { antigravityLimitsExpectMultipleModels } from '../vendor-usage/antigravity'
 import { fingerprintZCodeProviderConfig } from '../zcode/credentials'
 import type { ConfigWatch, ConfigWatchHost } from './config-watch'
-import { formatDroidCustomFingerprint, formatDroidLiveFingerprint } from './droid-config-sync'
 import { agentError } from './errors'
 import { activeSessionCount, busySessionCount, liveSessionCount } from './hidden-activity'
 import type { ModelListCheck } from './model-lists'
@@ -468,10 +466,6 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
         .refreshLimits(slot.id, force ? { force: true } : undefined)
         .catch(() => {})
       check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
-    } else if (force && slot.droidNoPlanConfirmed && slot.droidConfirmedNoPlanKey === '') {
-      slot.droidNoPlanConfirmed = false
-      slot.droidConfirmedNoPlanKey = null
-      check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
     }
     if (
       check.planState === 'no-plan' &&
@@ -485,30 +479,61 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     }
     if (!force && slot.signIn === 'required') return
     if (!force && known() && !check.stale) return
+    const prevNoPlanConfirmed = slot.droidNoPlanConfirmed
+    const prevConfirmedKey = slot.droidConfirmedNoPlanKey
+    const temporarilyClearedNoPlan = force && prevNoPlanConfirmed && prevConfirmedKey === ''
+    const restoreNoPlanIfNeeded = (): void => {
+      if (!temporarilyClearedNoPlan || host.usageLimits.hasDroidPlan(slot)) return
+      slot.droidNoPlanConfirmed = prevNoPlanConfirmed
+      slot.droidConfirmedNoPlanKey = prevConfirmedKey
+    }
+    if (temporarilyClearedNoPlan) {
+      slot.droidNoPlanConfirmed = false
+      slot.droidConfirmedNoPlanKey = null
+    }
+    const wasRunning = slot.runtime !== null
     const putBack = watch.beforeOptionsStart(slot)
     const runtime =
       slot.runtime ??
       (await host.ensureReady(slot.id).catch((error: unknown) => {
+        restoreNoPlanIfNeeded()
         if (known()) {
           putBack()
           watch.genericOptionsUnread(slot, check.fingerprint)
         }
         throw error
       }))
-    const afterStart = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
     if (
-      slot.droidNoPlanConfirmed &&
+      wasRunning &&
+      force &&
+      runtime.init.capabilities.authStatus &&
+      runtime.connection.readAuthStatus
+    ) {
+      await runtime.connection.readAuthStatus({ force: true }).catch(() => {})
+    }
+    const afterStart = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
+    const keylessRequired = (slot.signIn as string) === 'required' && !hasFactoryKey
+    if (
+      (slot.droidNoPlanConfirmed || keylessRequired) &&
       afterStart.planState === 'no-plan' &&
       afterStart.hasCustomModels
     ) {
+      if (keylessRequired && !slot.droidNoPlanConfirmed) {
+        slot.droidNoPlanConfirmed = true
+        slot.droidConfirmedNoPlanKey = ''
+      }
       if (force || !known() || afterStart.stale) {
         await host.usageLimits.importDroidCustomModels(slot, log)
       }
       watch.forgetOptionsFailures(slot)
       return
     }
-    if ((slot.signIn as string) === 'required') return
+    if ((slot.signIn as string) === 'required') {
+      restoreNoPlanIfNeeded()
+      return
+    }
     if (!runtime.connection.unpromptedSessions) {
+      restoreNoPlanIfNeeded()
       slot.genericOptionsUnsupportedFingerprint = afterStart.fingerprint
       await watch.readInitOrMarkUnread(slot, runtime, undefined, null, 'first')
       return
@@ -524,12 +549,17 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
         { strict: true },
       )
     } catch (error) {
+      restoreNoPlanIfNeeded()
       watch.genericOptionsUnread(slot, afterStart.fingerprint)
       throw agentError(error)
     }
     if (read && read.length > 0 && hasModelOption(read)) {
+      if (temporarilyClearedNoPlan && !host.usageLimits.hasCachedOfficialDroidModels(slot)) {
+        restoreNoPlanIfNeeded()
+      }
       watch.forgetOptionsFailures(slot)
     } else {
+      restoreNoPlanIfNeeded()
       watch.genericOptionsUnread(slot, afterStart.fingerprint)
     }
   },
@@ -620,34 +650,9 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     return true
   },
   async noteObserved({ watch, host }, slot) {
-    const [settingsFp, runtimeInfo] = await Promise.all([
-      slot.droidObservedSettingsFp !== null
-        ? Promise.resolve(slot.droidObservedSettingsFp)
-        : readDroidSettings(host.usageLimits.droidConfigOptions(slot)).then((r) => {
-            if (!r.error) {
-              slot.droidParsedSettings = r.settings
-              slot.droidCustomModelsCount = r.settings.customModels.length
-            }
-            return r.fingerprint
-          }),
-      watch.computeGenericOptionsFingerprint(slot),
-    ])
-    if (slot.droidParsedSettings && slot.droidParsedSettings.customModels.length > 0) {
-      slot.droidAppliedCustomIds = new Set([
-        ...slot.droidAppliedCustomIds,
-        ...slot.droidParsedSettings.customModels.map((m) => m.id),
-      ])
-    }
-    const fingerprint =
-      host.usageLimits.droidPlanFlag(slot) === false && slot.droidCustomModelsCount > 0
-        ? formatDroidCustomFingerprint(settingsFp)
-        : formatDroidLiveFingerprint(
-            settingsFp,
-            runtimeInfo.fingerprint,
-            slot.droidAppliedCustomIds,
-          )
-    slot.droidConfigFingerprint = fingerprint
-    host.hooks().optionsFingerprintSeen?.(slot.id, fingerprint)
+    await host.usageLimits.recordObservedDroidOptions(slot, (s) =>
+      watch.computeGenericOptionsFingerprint(s),
+    )
   },
 }
 

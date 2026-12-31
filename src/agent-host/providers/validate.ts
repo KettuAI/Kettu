@@ -174,7 +174,7 @@ function validatePrice(value: unknown): ModelPrice | null {
   return out
 }
 
-function validateModel(value: unknown): ProviderModel {
+export function validateModel(value: unknown): ProviderModel {
   const o = fields(value, 'model')
   const id = reqString(o, 'id', PROVIDER_MAX_MODEL_ID_CHARS)
   if (!isValidModelId(id)) {

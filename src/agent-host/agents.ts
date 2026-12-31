@@ -1311,7 +1311,7 @@ export class AgentManager {
         slot.zcodeConfigFingerprint = null
         await this.readZCodeSignIn(slot)
       } else if (slot.def.id === 'droid' && (!prev || prev.configDir !== added.configDir)) {
-        slot.droidConfigFingerprint = null
+        this.usageLimits.resetDroidConfigDir(slot)
         await this.usageLimits.syncDroidLocalConfig(slot)
       }
     }
@@ -8306,6 +8306,7 @@ export class AgentManager {
     if (slot.def.id === 'codex') {
       slot.codexLastAuthCredHash = null
     }
+    if (slot.def.id === 'droid') await this.usageLimits.onDroidLogout(slot)
     if (slot.def.id === 'antigravity') {
       slot.agyStateEpoch++
       slot.agyUsesFileStorage = false
@@ -9008,11 +9009,11 @@ export class AgentManager {
     slot.account = null
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false
-    this.usageLimits.resetDroidCredentials(slot)
     slot.providersReadAt = 0
     slot.providersNextReadAt = 0
     slot.balances = []
     slot.limits.clear()
+    this.usageLimits.resetDroidCredentials(slot)
     slot.limitsReadAt = 0
     this.usageLimits.resetLimitsBackoff(slot)
     this.usageLimits.clearLimitsError(slot)

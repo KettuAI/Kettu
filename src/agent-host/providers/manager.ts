@@ -1543,10 +1543,12 @@ export class AgentProviderManager {
     return results
   }
 
+  /** 列出某智能体的终端配置加密备份列表（按时间倒序）。 */
   listTerminalBackups(agentId: AgentId): Promise<SealedConfigBackupSummary[]> {
     return this.deps.backups.list(agentId)
   }
 
+  /** 从指定加密备份恢复智能体的终端配置文件。 */
   restoreTerminalBackup(agentId: AgentId, backupId: string): Promise<void> {
     return this.deps.backups.restore(agentId, backupId)
   }
@@ -1580,9 +1582,8 @@ export class AgentProviderManager {
     const existing = discovered.matchedProviderId
       ? await this.port.getProvider(discovered.matchedProviderId)
       : null
-    if (discovered.matchedProviderId && !existing) {
+    if (discovered.matchedProviderId && !existing)
       throw new Error('Matched provider no longer exists')
-    }
     if (existing && (!found.models?.length || canReuseProviderForMerge(existing, discovered))) {
       provider =
         found.models?.length && this.port.mergeProviderModels

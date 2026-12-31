@@ -1128,27 +1128,21 @@ export class UsageLimits {
     return config
   }
 
-  private droidSyncHost(
-    computeRuntimeFingerprint?: droidSync.DroidConfigSyncHost['computeRuntimeFingerprint'],
-  ): droidSync.DroidConfigSyncHost & {
-    readInHiddenSession: UsageLimitsHost['readInHiddenSession']
-  } {
-    return {
-      ...this.host,
-      signedOut: (s, opts) => this.signedOut(s, opts),
-      scheduleOptionsRefresh: (s) => {
-        if (this.host.stopped() || this.host.isDisabled(s.id)) return
-        if (s.runtime || s.starting) this.host.scheduleOptionsRefresh(s)
-        else if (!s.optionsRun && !s.firstOptionsRun) void this.host.readOptions(s.id)
-      },
-      computeRuntimeFingerprint,
-    }
-  }
+  private droidSyncHost = (compute?: droidSync.DroidConfigSyncHost['computeRuntimeFingerprint']) =>
+    droidSync.createDroidSyncHost(this.host, (s, opts) => this.signedOut(s, opts), compute)
 
   hasDroidPlan = (slot: Slot): boolean => droidSync.hasDroidPlan(slot)
   hasDroidFactoryKey = (slot: Slot): boolean => droidSync.hasDroidFactoryEnvKey(this.host, slot)
+  hasCachedOfficialDroidModels = (slot: Slot): boolean =>
+    droidSync.hasCachedOfficialDroidModels(this.host, slot)
+  resetDroidConfigDir = (slot: Slot) => droidSync.resetDroidConfigDir(slot)
   resetDroidCredentials = (slot: Slot, options?: { logout?: boolean }) =>
     droidSync.resetDroidCredentials(this.host, slot, options)
+  onDroidLogout = (slot: Slot) => this.syncDroidLocalConfig(slot)
+  recordObservedDroidOptions = (
+    slot: Slot,
+    compute?: droidSync.DroidConfigSyncHost['computeRuntimeFingerprint'],
+  ) => droidSync.recordObservedDroidOptions(this.droidSyncHost(compute), slot)
   droidPlanFlag = (slot: Slot): boolean | null => droidSync.droidPlanFlag(this.host, slot)
   droidConfigOptions = (slot: Slot) => droidSync.droidConfigOptions(this.host, slot)
   droidHooks = (slot: Slot) => droidSync.droidConnectionHooks(this.host, slot)
@@ -2672,6 +2666,8 @@ export class UsageLimits {
       slot,
       () => {
         const before = accountSnapshot(slot)
+        slot.authenticatedRun = null
+        slot.droidAuthenticatedKeyToken = null
         slot.signIn = 'required'
         slot.credentialExpired = false
         slot.account = null

@@ -11,7 +11,9 @@ import type { AgentSessionHooks } from '../agent-manager/deps'
 import {
   droidPlanFlag,
   droidPlanState,
+  formatDroidCustomFingerprint,
   formatDroidLiveFingerprint,
+  hasCachedOfficialDroidModels,
   hasDroidPlan,
   importDroidCustomModels,
   inspectDroidConfig,
@@ -1175,6 +1177,79 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     expect(scheduledRefreshes).toBe(refreshesBefore + 1)
     expect((await inspectDroidConfig(host, restartSlotB)).stale).toBe(true)
 
+    // Case C: Offline rename/delete of a non-`custom:` model (`local-a` -> `local-b`) in no-plan
+    // mode (`droid:custom:` fingerprint, empty `droidAppliedCustomIds` on restart) is never
+    // misclassified as cached official models.
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'local-b',
+            model: 'qwen-b',
+            baseUrl: 'https://relay.example.com/v1',
+            provider: 'generic-chat-completion-api',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const noPlanRestartSlot = makeSlot(true)
+    cachedConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'local-a',
+        choices: [{ value: 'local-a', name: 'local-a' }],
+      },
+    ]
+    cachedFingerprint = formatDroidCustomFingerprint(preRestartFp)
+    expect(hasCachedOfficialDroidModels(host, noPlanRestartSlot)).toBe(false)
+    expect(droidPlanState(host, noPlanRestartSlot)).toBe('no-plan')
+    await syncDroidLocalConfig(host, noPlanRestartSlot)
+    expect(cachedConfig.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual([
+      'local-b',
+    ])
+
+    // Case D: Settings paths containing `|` and custom IDs with special characters round-trip
+    // cleanly through `formatDroidLiveFingerprint` without throwing or perpetually reporting stale.
+    const pipeFp = 'droid:/tmp/user|name/.factory/settings.json:100:42'
+    const encodedPipeLiveFp = formatDroidLiveFingerprint(pipeFp, 'runtime:1.0.0', [
+      'local-b',
+      'id|with,delims%20',
+      'lone-\ud800-surrogate',
+    ])
+    expect(encodedPipeLiveFp.startsWith('droid:live:b64:')).toBe(true)
+    if (HOST_PLATFORM !== 'win32') {
+      const pipeHome = path.join(root, 'user|name')
+      await mkdir(path.join(pipeHome, '.factory'), { recursive: true })
+      await writeFile(
+        path.join(pipeHome, '.factory', 'settings.json'),
+        JSON.stringify({
+          customModels: [{ id: 'local-pipe', model: 'm', baseUrl: 'https://relay.example.com/v1' }],
+        }),
+        'utf8',
+      )
+      const pipeRawFp = (
+        await readDroidSettings({
+          env: { HOME: pipeHome },
+          home: pipeHome,
+          platform: HOST_PLATFORM,
+        })
+      ).fingerprint
+      const pipeHost: DroidConfigSyncHost = {
+        ...host,
+        openCodeEnv: () => ({ HOME: pipeHome }),
+        openCodeHome: () => pipeHome,
+      }
+      const pipeSlot = makeSlot(true)
+      pipeSlot.account = { kind: 'account', label: 'Factory Pro', email: 'pro@example.com' }
+      cachedFingerprint = formatDroidLiveFingerprint(pipeRawFp, null, ['local-pipe'])
+      expect((await inspectDroidConfig(pipeHost, pipeSlot)).stale).toBe(false)
+    }
+
     // 7. `droidConfirmedNoPlanKey` stores a SHA-256 hash (never raw key), resets on key removal,
     //    and ignores stale in-flight billing responses when `requestKeyToken` no longer matches.
     const hashSlot = makeSlot(true)
@@ -1760,5 +1835,11 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     expect(oversized.error).toBe(true)
     expect(oversized.exists).toBe(true)
     expect(oversized.settings.customModels).toEqual([])
+
+    // Rejects custom model IDs containing unpaired UTF-16 surrogates or control characters.
+    const badUnicode = parseDroidSettingsContent(
+      '{"customModels":[{"id":"local-\\ud800","model":"qwen","baseUrl":"https://relay.example.com/v1"},{"id":"local-ok","model":"qwen-ok","baseUrl":"https://relay.example.com/v1"}]}',
+    )
+    expect(badUnicode.customModels.map((m) => m.id)).toEqual(['local-ok'])
   })
 })
