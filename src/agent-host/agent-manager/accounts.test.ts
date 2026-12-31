@@ -345,4 +345,46 @@ describe('CodeBuddy cold-start account reconciliation (#14552)', () => {
     expect(h.slot.account?.label).toBe('')
     expect(h.slot.account?.tier).toBeUndefined()
   })
+
+  it('drops stale tier when a same-id sign-in changes the plan label or email', async () => {
+    const h = await createCodebuddyHarness('Alice')
+    managers.push(h.agents)
+
+    h.slot.signIn = 'signed-in'
+    h.slot.account = {
+      kind: 'account',
+      label: 'Codebuddy Standard',
+      email: 'a@example.com',
+      id: 'id-1',
+      tier: 'Standard',
+    }
+
+    // Plan label changes for the same id: the previous tier must not survive.
+    h.setAccount({
+      kind: 'account',
+      label: 'Codebuddy Pro',
+      email: 'a@example.com',
+      id: 'id-1',
+    })
+    expect(h.slot.account?.label).toBe('Codebuddy Pro')
+    expect(h.slot.account?.tier).toBeUndefined()
+    expect(planTier(h.slot.account)).toBe('Pro')
+
+    // Differing non-null emails for the same id are a change, so the old tier is dropped too.
+    h.slot.account = {
+      kind: 'account',
+      label: 'Codebuddy Pro',
+      email: 'a@example.com',
+      id: 'id-1',
+      tier: 'Pro',
+    }
+    h.setAccount({
+      kind: 'account',
+      label: 'Codebuddy Pro',
+      email: 'b@example.com',
+      id: 'id-1',
+    })
+    expect(h.slot.account?.email).toBe('b@example.com')
+    expect(h.slot.account?.tier).toBeUndefined()
+  })
 })

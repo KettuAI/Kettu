@@ -5691,7 +5691,8 @@ export class AgentManager {
     const same =
       !idDiffers &&
       before?.kind === named.kind &&
-      (sameId || (before.label === named.label && before.email === named.email))
+      before.label === named.label &&
+      before.email === named.email
     slot.account =
       !agyPlanChanged && !options?.skipClaudeProfile && same && before.tier && !named.tier
         ? { ...named, tier: before.tier }
