@@ -1721,7 +1721,7 @@ describe('the thread database', () => {
     expect(db.page('s2', null)).not.toBeNull()
     db.close()
     const raw = new DatabaseSync(file)
-    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs').get()!.n).toBe(0)
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM blob_refs').get()!.n).toBe(0)
     expect(raw.prepare("SELECT COUNT(*) AS n FROM entries WHERE session_id = 's1'").get()!.n).toBe(
       0,
     )

@@ -1554,9 +1554,9 @@ describe('imageGeneration', () => {
       db.write('s-img', { head, entries: [{ pos: 0, entry }] })
       db.close()
 
-      // Verify raw SQLite stores bytes in blobs instead of inlining base64 in entries.json.
+      // The bytes are kept apart, named in blob_refs, instead of inlined as base64 in entries.json.
       const raw = new DatabaseSync(dbFile)
-      expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs').get()!.n).toBe(1)
+      expect(raw.prepare('SELECT COUNT(*) AS n FROM blob_refs').get()!.n).toBe(1)
       const storedJson = String(
         raw.prepare("SELECT json FROM entries WHERE entry_id = 't:ig-large'").get()!.json,
       )
