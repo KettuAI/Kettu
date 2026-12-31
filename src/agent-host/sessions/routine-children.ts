@@ -4,7 +4,6 @@
 import type { FromSession } from '@shared/thread'
 import type { SessionRecord } from '../storage'
 import type { Live } from './live'
-import { workedOn } from './resume'
 
 export interface RoutineChildCheckHost {
   getLive(sessionId: string): Live | undefined
@@ -27,9 +26,9 @@ function hasReportableWorkForStarter(
   starterId: string,
 ): boolean {
   if (childLive.turn && !childLive.turn.ended) {
-    const { entryId, reportEntryIds = [] } = childLive.turn
-    const ids = new Set(entryId ? workedOn(childLive.thread, entryId) : [])
-    for (const id of reportEntryIds) ids.add(id)
+    const ids = new Set<string>()
+    if (childLive.turn.entryId) ids.add(childLive.turn.entryId)
+    for (const id of childLive.turn.reportEntryIds ?? []) ids.add(id)
     for (const id of ids) {
       if (host.reportableCallerOf(childLive, id)?.starterId === starterId) return true
     }

@@ -1103,6 +1103,7 @@ import {
   isRecoverable,
   interruptedResumePrompt,
   interruptedResumeFrom,
+  workedOn,
 } from './sessions/resume'
 import {
   knownUsed,
@@ -43889,15 +43890,18 @@ export class SessionManager {
   }
 
   /**
-   * Records a reportable user entry id on the active turn in chronological order. A later
-   * `report: false` steer is ignored and never cancels an earlier `report: true` subscription
-   * from the same or another sender.
+   * Records a reportable user entry id on the active turn in chronological order, or, for the
+   * message Kettu carries a failed turn on with, the ids of that turn. A later `report: false`
+   * steer is ignored and never cancels an earlier `report: true` subscription from the same or
+   * another sender.
    */
   private recordTurnReportEntry(live: Live, turn: Turn, entryId: string | null): void {
     if (entryId === null || turn.ended) return
-    if (!this.reportableCallerOf(live, entryId)) return
-    const list = (turn.reportEntryIds ??= [])
-    if (!list.includes(entryId)) list.push(entryId)
+    for (const id of workedOn(live.thread, entryId)) {
+      if (!this.reportableCallerOf(live, id)) continue
+      const list = (turn.reportEntryIds ??= [])
+      if (!list.includes(id)) list.push(id)
+    }
   }
 
   private turnReportTargets(live: Live, turn: Turn): Array<{ starterId: string; entryId: string }> {

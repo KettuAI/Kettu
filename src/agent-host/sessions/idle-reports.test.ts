@@ -476,6 +476,40 @@ describe('sub-session final idle reports after not-idle turn end', () => {
     expect(fx.fake.prompts[3]!.text).not.toContain('not idle')
   })
 
+  it('tells the caller how a carried-on turn ended when a message joined it while it waited', async () => {
+    const fx = setup({ steering: true })
+    const { childId, childPrompt, childTarget } = await createParentAndChild(fx)
+    emitAgentReply(childTarget, 'a-1', 'The build runs.')
+    childPrompt.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(3))
+    fx.fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+
+    // It fails after that, so Retry carries it on with a message of Kettu's own.
+    const title = 'The turn failed'
+    const failed = {
+      kind: 'notice',
+      id: 'n-1',
+      severity: 'error',
+      title,
+      cause: 'turn_failed',
+    } as const
+    childTarget.apply({ patches: [{ op: 'entry.add', entry: failed }], effects: [] })
+    await fx.sessions.retry(childId)
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(4))
+    expect(fx.fake.prompts[3]!.text).toContain('Continue the work from where you left off')
+
+    emitAgentReply(childTarget, 'a-2', 'Waiting for the build.')
+    childTarget.apply({ patches: [], effects: [{ kind: 'waitingBackground', waiting: true }] })
+    await fx.sessions.queue(childId, [{ type: 'text', text: 'Add a title too' }])
+    await vi.waitFor(() => expect(fx.fake.steers).toHaveLength(1))
+    fx.fake.prompts[3]!.done.resolve({ stopReason: 'end_turn' })
+
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(5))
+    expect(fx.fake.prompts[4]!.text).toContain(
+      `the turn (round 1) you asked the Claude Code session ${childId} for has ended.`,
+    )
+  })
+
   it('sends a final cancelled report when a child waiting on background work is archived', async () => {
     const fx = setup()
     const { childId, childPrompt, childTarget } = await createParentAndChild(fx)
