@@ -88,6 +88,7 @@ async function cancelToSendNext(
   byUser = false,
   item?: QueuedPrompt,
   portId?: string,
+  activate = true,
 ): Promise<'interrupted'> {
   live.sendNext = true
   try {
@@ -96,7 +97,7 @@ async function cancelToSendNext(
     live.sendNext = false
     throw error
   }
-  if (item && !item.approval && !item.kettu && !item.from) {
+  if (activate && item && !item.approval && !item.kettu && !item.from) {
     host.activatePort?.(portId ?? live.queuedBy.get(item.id), live.id)
   }
   return 'interrupted'
@@ -107,12 +108,13 @@ export async function fallbackCancelForQueuedItem(
   live: Live,
   itemId: string,
   portId?: string,
+  activate = true,
 ): Promise<'interrupted' | 'queued'> {
   const item = live.thread.session.queue.find((i) => i.id === itemId)
   if (!live.turn || live.turn.ended || canSend(live.thread.session.status) || !item) {
     return 'queued'
   }
-  return cancelToSendNext(host, live, false, item, portId)
+  return cancelToSendNext(host, live, false, item, portId, activate)
 }
 
 export async function steerQueuedOrInterrupt(
@@ -162,20 +164,36 @@ export async function sendQueuedItemNow(
   live: Live,
   itemId: string,
   portId?: string,
+  byUser = true,
 ): Promise<'steered' | 'interrupted' | 'queued'> {
+  const entryItem = byUser ? live.thread.session.queue.find((i) => i.id === itemId) : undefined
+  if (
+    entryItem &&
+    live.turn &&
+    !live.turn.ended &&
+    !entryItem.approval &&
+    !entryItem.kettu &&
+    !entryItem.from
+  ) {
+    const due = live.kettuQueued.get(itemId)?.due
+    if (!due || due()) host.activatePort?.(portId ?? live.queuedBy.get(itemId), live.id)
+  }
   if (live.applyingPendingSwitch) await live.applyingPendingSwitch.catch(() => {})
   const hasPendingSwitch = live.pendingModelSwitch !== null || live.pendingProviderSwitch !== null
   if (!hasPendingSwitch && host.supportsSteering(live)) {
-    const steerOutcome = await host.steerItemWithOutcome(live, itemId, true, undefined, portId)
+    const steerOutcome = await host.steerItemWithOutcome(live, itemId, byUser, undefined, portId)
     if (steerOutcome === 'steered') return 'steered'
     if (steerOutcome === 'cancelled') return 'queued'
-    return fallbackCancelForQueuedItem(host, live, itemId, portId)
+    return fallbackCancelForQueuedItem(host, live, itemId, portId, byUser)
   }
   const item = live.thread.session.queue.find((i) => i.id === itemId)
   if (!item) throw notQueued()
   if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
+  if (byUser && !item.approval && !item.kettu && !item.from) {
+    host.activatePort?.(portId ?? live.queuedBy.get(item.id), live.id)
+  }
   host.prioritizeQueuedItem(live, item, itemId, false)
-  return cancelToSendNext(host, live, false, item, portId)
+  return cancelToSendNext(host, live, false, item, portId, byUser)
 }
 
 /**

@@ -29200,7 +29200,12 @@ export class SessionManager {
     const attempts = this.steeringInFlightOf(live)
     const existing = attempts.get(itemId)
     if (existing && !existing.cancelled) {
-      if (byUser) existing.byUser = true
+      if (byUser) {
+        existing.byUser = true
+        if (!existing.item.approval && !existing.item.kettu && !existing.item.from) {
+          this.portFocus.activateSession(portId ?? live.queuedBy.get(itemId), live.id)
+        }
+      }
       if (portId) existing.portId ??= portId
       return existing.promise
     }
@@ -29219,6 +29224,9 @@ export class SessionManager {
       )
     }
     if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
+    if (byUser && !item.approval && !item.kettu && !item.from) {
+      this.portFocus.activateSession(portId ?? live.queuedBy.get(itemId), live.id)
+    }
     const blockedBefore =
       live.turn.autoCompact !== undefined ||
       this.hasActiveCompaction(live) ||
@@ -32682,7 +32690,7 @@ export class SessionManager {
         return live.thread.session.queue.some((item) => item.id === itemId) ? 'queued' : 'sent'
       }
       if (steerOnly) return 'queued'
-      await sendQueuedItemNow(this.stepStopQueueHost(), live, itemId)
+      await sendQueuedItemNow(this.stepStopQueueHost(), live, itemId, undefined, false)
       return live.thread.session.queue.some((item) => item.id === itemId) ? 'queued' : 'sent'
     } catch (error) {
       this.deps.diagnostics.log(

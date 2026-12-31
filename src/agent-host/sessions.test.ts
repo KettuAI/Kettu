@@ -40351,6 +40351,7 @@ describe('multi-device inFront() unread protection (#5160)', () => {
 
     let acpCounter = 0
     let steerCalls = 0
+    let steerHook: ((acpSessionId: string) => Promise<'steered' | 'promptRequired'>) | null = null
     const finishTurn = new Map<string, () => void>()
     const targets = new Map<string, { apply(update: unknown): void }>()
     const connection = {
@@ -40368,8 +40369,9 @@ describe('multi-device inFront() unread protection (#5160)', () => {
         await new Promise<{ stopReason: StopReason; tokens: null }>((resolve) => {
           finishTurn.set(acpSessionId, () => resolve({ stopReason: 'end_turn', tokens: null }))
         }),
-      steer: async () => {
+      steer: async (acpSessionId: string) => {
         steerCalls++
+        if (steerHook) return await steerHook(acpSessionId)
         return 'steered' as const
       },
       cancel: async () => {},
@@ -40786,6 +40788,41 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     expect(sessions.inFrontForUnread(s1.id)).toBe(false)
     await endActiveTurn(s1.id)
     expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    // Explicit `sendNow` / `steer` activates the viewing port even when the running turn ends while
+    // `connection.steer` is in flight and returns `'promptRequired'` (draining into a new turn).
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Phone turn ending mid-steer' }],
+      'phone-port',
+      undefined,
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    const promptReqQueued = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Explicit Send now falling back via promptRequired' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(promptReqQueued.itemId).not.toBeNull()
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    steerHook = async (targetAcpId) => {
+      steerHook = null
+      const finishRunning = finishTurn.get(targetAcpId)
+      finishTurn.delete(targetAcpId)
+      finishRunning?.()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      return 'promptRequired'
+    }
+    await sessions.sendNow(s1.id, promptReqQueued.itemId!, 'phone-port')
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    expect(sessions.inFrontForUnread(s1.id)).toBe(true)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('none')
   })
 })
 
