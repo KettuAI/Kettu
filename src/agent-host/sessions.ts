@@ -23689,7 +23689,7 @@ export class SessionManager {
     let settledBotTarget = false
     for (const { pos, entry } of entries) {
       if (entry.kind === 'takeover') live.hasTakeover = true
-      if (entry.kind === 'notice' && entry.runsOn?.providerId === null) {
+      if (entry.kind === 'notice' && entry.runsOn !== undefined) {
         live.leftClaudeProvider = harnessOf(live.record.agentId) === 'claude-code'
       }
       const shown = settled(entry, now, this.folderQuestions.entryOf(live.id))
@@ -23728,6 +23728,7 @@ export class SessionManager {
       subagent,
       swarm,
     } = stored.session ?? {}
+    if (usage?.cost && (live.hasTakeover || live.leftClaudeProvider)) usage.cost = null
     const isSubagent = live.record.origin === 'subagent'
     const staleSubagent = !isSubagent && subagent != null
     const restoredConfig = this.deps.agents.restoreConfig(live.record.agentId, config, live.record)
@@ -26592,6 +26593,7 @@ export class SessionManager {
       }
     }
     if (prevPid !== nextPid) {
+      live.leftClaudeProvider ||= hasTurns && harnessOf(live.record.agentId) === 'claude-code'
       delete live.record.cache
       live.lastCacheSample = null
     }
@@ -26612,10 +26614,6 @@ export class SessionManager {
       ...(modelChanged ? contextAfterSwitch(this.deps, live) : {}),
     })
     if (hasTurns && prevPid !== nextPid) {
-      // A same-protocol switch closes the SDK session before resuming it on the user's account.
-      if (prev && !provider && harnessOf(live.record.agentId) === 'claude-code') {
-        live.leftClaudeProvider = true
-      }
       const name = providerName(this.deps.agentProviders, provider)
       const agent = this.deps.agents.name(live.record.agentId)
       const id = this.nextId(live)

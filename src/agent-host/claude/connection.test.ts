@@ -55,6 +55,7 @@ import {
   type ClaudeConnectionOptions,
 } from './connection'
 import { claudeSdkDriver } from './driver'
+import { ignoreSdkCostOnOpen } from './result-usage'
 import {
   ANSWER_IN_REPLY,
   CANCELLED,
@@ -2449,6 +2450,7 @@ describe('a turn', () => {
 
   it.each([
     ['https://relay.example.com', null],
+    ['   ', { amount: 0.05, currency: 'USD' }],
     ['https://api.anthropic.com', { amount: 0.05, currency: 'USD' }],
   ] as const)('checks the Claude cost for endpoint %s (#13097)', async (url, cost) => {
     const env = { ANTHROPIC_BASE_URL: url }
@@ -2509,16 +2511,53 @@ describe('a turn', () => {
     }
   })
 
-  it('checks the observed model when the SDK omits its breakdown (#13097)', async () => {
+  it('does not treat a blank base URL as a gateway (#13097)', () => {
+    expect(ignoreSdkCostOnOpen('  ')).toBe(false)
+    expect(ignoreSdkCostOnOpen('  ', true)).toBe(true)
+  })
+
+  it('keeps official cost when the SDK also counts a synthetic model (#13097)', async () => {
+    const usage = {
+      inputTokens: 10,
+      outputTokens: 1,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+    }
     s.sdk.script = (query) => {
       query.running()
-      const content = [{ type: 'text', text: 'ok' }]
-      query.emit(assistant(query, 'm', content, { message: { id: 'm', model: 'glm-5', content } }))
-      query.finish({ modelUsage: {}, total_cost_usd: 8 })
+      query.finish({
+        modelUsage: { 'claude-sonnet-4-6': usage, '<synthetic>': usage },
+        total_cost_usd: 0.25,
+      })
     }
     await s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
-    expect(target.thread.session.usage?.cost).toBeNull()
+    expect(target.thread.session.usage?.cost).toEqual({ amount: 0.25, currency: 'USD' })
   })
+
+  it.each([false, true])(
+    'checks the observed model even with a Claude breakdown (%s) (#13097)',
+    async (withClaude) => {
+      s.sdk.script = (query) => {
+        query.running()
+        const content = [{ type: 'text', text: 'ok' }]
+        query.emit(
+          assistant(query, 'm', content, { message: { id: 'm', model: 'glm-5', content } }),
+        )
+        const usage = {
+          inputTokens: 10,
+          outputTokens: 1,
+          cacheReadInputTokens: 0,
+          cacheCreationInputTokens: 0,
+        }
+        query.finish({
+          modelUsage: withClaude ? { 'claude-sonnet-4-6': usage } : {},
+          total_cost_usd: 8,
+        })
+      }
+      await s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+      expect(target.thread.session.usage?.cost).toBeNull()
+    },
+  )
 
   it('retains native Bedrock Claude cost when a later total is missing (#13097)', async () => {
     const t = await setup({ CLAUDE_CODE_USE_BEDROCK: '1' })

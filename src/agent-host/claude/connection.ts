@@ -2329,7 +2329,10 @@ export class ClaudeConnection implements AgentConnection {
         this.context.hooks.traffic('in', message)
         const replayed = this.gate.released(session.id)
         if (replayed) await replayed
-        if (message.type === 'result' && prior) await prior
+        if (message.type === 'result' && prior) {
+          await prior
+          prior = false
+        }
         if (session.query !== query) break
         this.handle(session, message)
       }
@@ -2885,10 +2888,7 @@ export class ClaudeConnection implements AgentConnection {
         ? spentSinceResume(totals, session.inherited, result.usage, session.model)
         : spentSince(totals, session.totals ?? {})
     session.totals = totals
-    // SDK totals include fallback Anthropic prices even after switching back to Claude.
-    const models = Object.keys(totals)
-    if (!models.length && session.model) models.push(session.model)
-    models.push(...Object.keys(session.inherited ?? {}))
+    const models = [session.model, ...Object.keys(totals), ...Object.keys(session.inherited ?? {})]
     session.ignoreSdkCost ||= models.some(isNonClaudeModel)
     for (const [model, usage] of Object.entries(totals)) {
       const size = positiveContextWindow(usage.contextWindow)
