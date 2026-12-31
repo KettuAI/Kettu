@@ -18112,6 +18112,93 @@ describe('compaction and context synchronization', () => {
     expect(afterSwitch.session.usage?.used).toBe(0)
   })
 
+  it("counts the running turn's requests until the agent's own count replaces them", async () => {
+    const repo = path.join(dir, 'repo-running-tokens')
+    await mkdir(repo, { recursive: true })
+    const totals = (total: number) => ({
+      total,
+      input: total,
+      output: 0,
+      thought: null,
+      cacheRead: null,
+      cacheWrite: null,
+    })
+    let registeredTarget: { apply: (output: unknown) => void } | null = null
+    let endPrompt: (stopReason: StopReason, tokens: ReturnType<typeof totals> | null) => void
+    const connection = {
+      isClosed: false,
+      register: (_id: string, target: typeof registeredTarget) => {
+        registeredTarget = target
+      },
+      unregister: () => {},
+      reopen: () => {},
+      cancel: async () => {},
+      closeSession: async () => {},
+      close: () => {},
+      newSession: async () => ({ sessionId: 'running-tokens-1', config: [] }),
+      prompt: () =>
+        new Promise((resolve) => {
+          endPrompt = (stopReason, tokens) => resolve({ stopReason, tokens, models: [] })
+        }),
+    }
+    const capabilities = {
+      resumeSession: false,
+      loadSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const runtime = { init: { capabilities }, connection }
+    const agents = {
+      name: () => 'Codex',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      status: () => ({ state: 'ready', capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      signedIn: () => {},
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'codex', projectPath: repo })
+    const session = async () => (await sessions.open(id)).session
+    /** A turn with one request; its total while it runs, then once it ended with that count. */
+    const turn = async (
+      input: number,
+      stopReason: StopReason,
+      own: ReturnType<typeof totals> | null,
+    ) => {
+      endPrompt = () => {}
+      const waiting = endPrompt
+      await sessions.prompt(id, [{ type: 'text', text: 'go on' }])
+      await vi.waitFor(() => expect(endPrompt).not.toBe(waiting))
+      const seen = (await session()).usage?.tokens ?? null
+      const lastRequest = { at: Date.now(), input, cacheRead: null, cacheWrite: null, output: 0 }
+      registeredTarget!.apply({
+        patches: [
+          { op: 'session.update', changes: { lastRequest: { ...lastRequest, ms: null } } },
+          {
+            op: 'session.update',
+            changes: { usage: { used: input, size: 1_000, cost: null, tokens: seen } },
+          },
+        ],
+        effects: [],
+      })
+      const running = (await session()).usage?.tokens?.total
+      endPrompt(stopReason, own)
+      await vi.waitFor(async () => expect((await session()).status).toBe('ready'))
+      return [running, (await session()).usage?.tokens?.total]
+    }
+
+    expect(await turn(50, 'end_turn', totals(60))).toEqual([50, 60])
+    expect(await turn(7, 'cancelled', null)).toEqual([67, 67])
+    expect(await turn(5, 'cancelled', totals(0))).toEqual([72, 72])
+    expect(await turn(3, 'end_turn', totals(8))).toEqual([75, 80])
+  })
+
   it('preserves usage.autoCompactWindow across turn totals, context breakdown reads, and compaction pending (#7257)', async () => {
     const repo = path.join(dir, 'repo-compact-window')
     await mkdir(repo, { recursive: true })

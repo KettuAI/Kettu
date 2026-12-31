@@ -1114,6 +1114,7 @@ import {
   countRequest,
   sameContextBreakdown,
   sumModelTokens,
+  tokensAfterTurn,
   turnCacheSample,
   suggestCacheHitRatio,
 } from './sessions/usage-values'
@@ -33333,11 +33334,7 @@ export class SessionManager {
           ? { autoCompactWindow: usage.autoCompactWindow }
           : {}),
         cost: usage?.cost ?? null,
-        // The agent's own count, in place of the requests counted as they ended.
-        tokens: addTokenTotals(
-          (turn.counted ? turn.counted.base : usage?.tokens) ?? null,
-          turnTokens,
-        ),
+        tokens: tokensAfterTurn(turn, usage?.tokens ?? null, turnTokens),
         ...(cache ? { cache } : {}),
         ...(pending ? { pending: true } : {}),
       }

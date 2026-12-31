@@ -62,8 +62,8 @@ export function sumModelTokens(models: ModelTokens[], usage: TokenTotals | null)
 /**
  * Keeps the session's tokens up with the turn that runs. An agent counts a turn only as it ends, so
  * in a long one the session would show fewer tokens than its latest request alone. Each request is
- * added as it ends, and a newer count of the same one replaces it. A connection's own usage update
- * brings the tokens the connection last saw, so the count goes into that too.
+ * added as it ends, and a newer count of the same one, sent at the same time, replaces it. The
+ * tokens in a connection's own usage update are those it last saw, so the count goes over them.
  */
 export function countRequest(live: Live, patch: SessionPatch): SessionPatch {
   const { turn } = live
@@ -77,7 +77,7 @@ export function countRequest(live: Live, patch: SessionPatch): SessionPatch {
     const total = input + (cacheRead ?? 0) + (cacheWrite ?? 0) + output
     const tokens = { total, input, output, thought: null, cacheRead, cacheWrite }
     const { counted } = turn
-    const shown = usage?.tokens ?? null
+    const shown = live.thread.session.usage?.tokens ?? null
     const before = counted?.at === at ? counted.before : (counted?.now ?? shown)
     const base = counted ? counted.base : shown
     turn.counted = { at, base, before, now: addTokenTotals(before, tokens) }
@@ -87,6 +87,17 @@ export function countRequest(live: Live, patch: SessionPatch): SessionPatch {
   if (!turn.counted || !usage) return patch
   const tokens = turn.counted.now
   return { ...patch, changes: { ...patch.changes, usage: { ...usage, tokens } } }
+}
+
+/** The session's tokens after a turn: the agent's own count, in place of the requests counted. */
+export function tokensAfterTurn(
+  { counted }: Pick<Turn, 'counted'>,
+  shown: TokenTotals | null,
+  own: TokenTotals,
+): TokenTotals {
+  // An agent that was stopped or failed may report zeros, though its requests went out.
+  if (counted && own.total === 0) return counted.now
+  return addTokenTotals(counted ? counted.base : shown, own)
 }
 
 /** The session's model option, for an agent that names no model per turn. */
