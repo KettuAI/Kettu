@@ -10492,7 +10492,7 @@ describe('custom provider readiness and model discovery for Bot and session tool
             {
               id: encodedModel,
               name: 'MiniMax Gateway · MiniMax-M4',
-              efforts: ['off', 'minimal', 'low', 'medium', 'high'],
+              efforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
             },
           ],
         },

@@ -1146,7 +1146,15 @@ const PI_EFFORT_LEVELS: readonly string[] = [
   'xhigh',
   'max',
 ]
-const PI_DEFAULT_EFFORT_LEVELS: readonly string[] = ['off', 'minimal', 'low', 'medium', 'high']
+const PI_DEFAULT_EFFORT_LEVELS: readonly string[] = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
 const OPENCODE_EFFORT_LEVELS: readonly string[] = [
   'none',
   'minimal',
@@ -1168,7 +1176,15 @@ const DEEPSEEK_EFFORT_LEVELS: readonly string[] = [
   'xhigh',
   'max',
 ]
-const DEEPSEEK_DEFAULT_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'high', 'max']
+const DEEPSEEK_DEFAULT_EFFORT_LEVELS: readonly string[] = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
 const JUNIE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh']
 const JUNIE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const CODEBUDDY_EFFORT_LEVELS: readonly string[] = [
@@ -1357,7 +1373,7 @@ export function providerModelEffortLevels(
         if (levels.some((level) => level !== 'off')) return levels
         if (levels.length > 0) return []
       }
-      if (model?.reasoning === true) return [...DEEPSEEK_DEFAULT_EFFORT_LEVELS]
+      if (model) return [...DEEPSEEK_DEFAULT_EFFORT_LEVELS]
       return []
     }
     case 'dirac': {

@@ -1113,11 +1113,13 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
           contextWindow: 200_000,
           maxTokens: 8_192,
           input: ['text', 'image'],
+          reasoningEfforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
         },
         {
           id: 'deepseek-mini',
           name: 'deepseek-mini',
           input: ['text', 'image'],
+          reasoningEfforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
         },
       ],
     })
@@ -1369,7 +1371,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     })
     expect(spec.piProvider?.model).toBe('deepseek-reasoner')
     expect(spec.piProvider?.models.map((m) => m.id)).toEqual(['deepseek-chat', 'deepseek-reasoner'])
-    expect(spec.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    expect(spec.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
   })
 
   it('populates OpenCode model variants, reasoning flag, and effortLevels across protocols', () => {
@@ -1517,7 +1519,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       (m) => m.id === 'deepseek-default-reasoning',
     )
     expect(defaultReasoning?.reasoning).toBe(true)
-    expect(defaultReasoning?.thinkingLevelMap).toBeUndefined()
+    expect(defaultReasoning?.thinkingLevelMap).toEqual({ xhigh: 'xhigh', max: 'max' })
 
     const root = await makeTempDir()
     const backups = makeBackups(root)
@@ -1591,7 +1593,15 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       baseUrl: 'https://relay.example.com/v1',
       apiKey: 'sk-relay',
     })
-    expect(unspecifiedSpec.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    expect(unspecifiedSpec.effortLevels).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
     expect(
       unspecifiedSpec.piProvider?.models.find((m) => m.id === 'unspecified-model'),
     ).toMatchObject({
@@ -1600,7 +1610,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     expect(
       unspecifiedSpec.piProvider?.models.find((m) => m.id === 'unspecified-model')
         ?.thinkingLevelMap,
-    ).toBeUndefined()
+    ).toEqual({ xhigh: 'xhigh', max: 'max' })
     expect(
       unspecifiedSpec.piProvider?.models.find((m) => m.id === 'explicit-disabled'),
     ).toMatchObject({
@@ -1646,7 +1656,15 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       baseUrl: 'https://relay.example.com/v1',
       apiKey: 'sk-relay',
     })
-    expect(unlistedSpec.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    expect(unlistedSpec.effortLevels).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
     expect(unlistedSpec.piProvider?.models[0]).toMatchObject({
       id: 'manual-model',
       reasoning: true,
@@ -1667,7 +1685,15 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       baseUrl: 'https://relay.example.com/v1',
       apiKey: 'sk-relay',
     })
-    expect(emptySpec.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    expect(emptySpec.effortLevels).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
     expect(emptySpec.piProvider?.models).toEqual([
       expect.objectContaining({ id: 'fallback-model', reasoning: true }),
     ])
@@ -1924,6 +1950,14 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
           source: 'custom',
         },
         {
+          id: 'reasoning-unspecified',
+          name: 'Reasoning Unspecified',
+          contextWindow: 64_000,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
           id: 'reasoning-off-only',
           name: 'Reasoning Off Only',
           contextWindow: 64_000,
@@ -1969,7 +2003,14 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         name: 'Reasoning Default',
         contextWindow: 128_000,
         input: ['text', 'image'],
-        reasoningEfforts: ['off', 'low', 'high', 'max'],
+        reasoningEfforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+      },
+      {
+        id: 'reasoning-unspecified',
+        name: 'Reasoning Unspecified',
+        contextWindow: 64_000,
+        input: ['text', 'image'],
+        reasoningEfforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
       },
       {
         id: 'reasoning-off-only',
@@ -1994,7 +2035,34 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       baseUrl: 'https://relay.example.com/v1',
       apiKey: 'sk-ds-relay',
     })
-    expect(defaultSpec.effortLevels).toEqual(['off', 'low', 'high', 'max'])
+    expect(defaultSpec.effortLevels).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
+
+    const unspecifiedSpec = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider,
+      binding: { providerId: 'ds-relay', mainModel: 'reasoning-unspecified' },
+      protocol: 'chat',
+      model: 'reasoning-unspecified',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-ds-relay',
+    })
+    expect(unspecifiedSpec.effortLevels).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
 
     const disabledSpec = buildSessionProviderLaunch({
       harnessId: 'deepseek',
@@ -2646,13 +2714,18 @@ describe('Claude models on the Anthropic protocol of Pi', () => {
     'claude-3-opus-latest',
     'claude-2.1',
     'claude-instant-1.2',
+  ])('adds nothing to %s', (id) => {
+    expect(fieldsOf(id)).toEqual({ compat: undefined, map: undefined })
+  })
+
+  it.each([
     'deepseek-v4.1',
     'gpt-6',
     'qwen3.5-27b-claude-4.6-opus',
     'gemma-claude-opus-4.6-distilled',
     'notclaude-opus-5',
-  ])('adds nothing to %s', (id) => {
-    expect(fieldsOf(id)).toEqual({ compat: undefined, map: undefined })
+  ])('defaults %s to xhigh and max only', (id) => {
+    expect(fieldsOf(id)).toEqual({ compat: undefined, map: { xhigh: 'xhigh', max: 'max' } })
   })
 
   it('offers the levels of the entry, and keeps those the user listed', () => {

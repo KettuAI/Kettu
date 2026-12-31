@@ -207,7 +207,7 @@ describe('mergeProviderToolOptions (#6793)', () => {
       {
         id: encoded,
         name: 'Custom Gateway · MiniMax-M4',
-        efforts: ['off', 'minimal', 'low', 'medium', 'high'],
+        efforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
       },
     ])
     expect(offer.efforts).toBeNull()

@@ -87,11 +87,23 @@ export function piThinkingLevels(model: {
   })
 }
 
+/** The thinking-level map a provider's model gets when it lists none of its own. */
+export function piProviderThinkingLevelMap(
+  id: string,
+  protocol: string | null | undefined,
+): PiClaudeTraits['thinkingLevelMap'] | { xhigh: 'xhigh'; max: 'max' } | undefined {
+  if (protocol === 'anthropic' && isClaudeModel(id)) return piClaudeTraits(id)?.thinkingLevelMap
+  return { xhigh: 'xhigh', max: 'max' }
+}
+
+function isClaudeModel(id: string): boolean {
+  return claudeVersion(id) !== null || /^(?:[^/]+\/)?claude(?:[._-]|$)/i.test(id.trim())
+}
+
 /** The levels of a provider's model that lists none of its own, on the protocol Pi reaches it on. */
 export function piProviderLevels(id: string, protocol: string | null | undefined): string[] {
-  const traits = protocol === 'anthropic' ? piClaudeTraits(id) : null
   return piThinkingLevels({
     reasoning: true,
-    ...(traits ? { thinkingLevelMap: traits.thinkingLevelMap } : {}),
+    thinkingLevelMap: piProviderThinkingLevelMap(id, protocol),
   })
 }

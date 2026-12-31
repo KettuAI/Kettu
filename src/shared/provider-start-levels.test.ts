@@ -54,11 +54,11 @@ describe("Pi on a provider's model", () => {
     ])
   })
 
-  it('has no more than the plain levels on another protocol and for another model', () => {
-    const plain = ['off', 'minimal', 'low', 'medium', 'high']
+  it('shows the full levels on another protocol and for another model', () => {
+    const full = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
     const chat = { chat: 'https://relay.example.com/v1' }
-    expect(shown('pi', provider({ id: 'claude-opus-5-6' }, chat))?.levels).toEqual(plain)
-    expect(shown('pi', provider({ id: 'deepseek-v4.1' }))?.levels).toEqual(plain)
+    expect(shown('pi', provider({ id: 'claude-opus-5-6' }, chat))?.levels).toEqual(full)
+    expect(shown('pi', provider({ id: 'deepseek-v4.1' }))?.levels).toEqual(full)
   })
 
   it('lands on a level there is when the saved one is not', () => {
@@ -69,7 +69,7 @@ describe("Pi on a provider's model", () => {
     expect(shown('pi', provider({ id: 'claude-opus-4-6' }), { picked: 'xhigh' })?.value).toBe(
       'high',
     )
-    expect(shown('pi', provider({ id: 'deepseek-v4.1' }), { picked: 'max' })?.value).toBe('high')
+    expect(shown('pi', provider({ id: 'deepseek-v4.1' }), { picked: 'max' })?.value).toBe('max')
   })
 
   it("keeps the provider's own list, and ignores an official model of the same name", () => {

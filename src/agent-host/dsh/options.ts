@@ -273,7 +273,7 @@ export function configOptions(
       id: CONFIG.agentPreset,
       name: t('dsh.agentPreset.name'),
       description: t('dsh.agentPreset.description'),
-      category: 'other',
+      category: 'model_config',
       type: 'select',
       value: activePreset,
       choices: roster.map((preset) => {
