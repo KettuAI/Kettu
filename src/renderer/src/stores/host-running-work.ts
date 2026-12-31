@@ -14,6 +14,7 @@ export type HostRunningWork =
       ok: true
       sessions: { title: string | null }[]
       terminals: RunningWork['terminals']
+      harnessInstalling?: boolean
       systemdCgroupKill: boolean
     }
   | { ok: false }
@@ -32,6 +33,7 @@ export async function readRunningWork(host: HostStatus): Promise<HostRunningWork
       ok: true,
       sessions: work.sessions,
       terminals: work.terminals,
+      harnessInstalling: work.harnessInstalling,
       systemdCgroupKill: work.systemdCgroupKill === true,
     }
   } catch (error) {

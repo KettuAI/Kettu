@@ -5473,6 +5473,7 @@ describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection
       runProgram: async (run) => {
         events.push(`run:${run.program}:${run.args.join(' ')}`)
         expect(processStopped).toBe(true)
+        expect(agents.harnessInstalling()).toBe(true)
         currentVersion = '0.178.0'
         return {
           code: 0,
@@ -5521,6 +5522,7 @@ describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection
       expect(events[1]).toBe('stop-codex')
       expect(events[2]).toContain(npmPath)
       expect(events[2]).toContain('@openai/codex@latest')
+      expect(agents.harnessInstalling()).toBe(false)
       expect(agents.status('codex').cli?.update).toBeNull()
     } finally {
       homedirSpy.mockRestore()
@@ -5652,6 +5654,7 @@ describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection
       expect(processStopped).toBe(true)
       expect(runCalls).toBe(1)
       expect(agents.status('codex').task?.state).toBe('failed')
+      expect(agents.harnessInstalling()).toBe(false)
     } finally {
       homedirSpy.mockRestore()
       await agents.stopAll()

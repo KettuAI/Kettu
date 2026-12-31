@@ -860,7 +860,7 @@ export type HostToMain =
   | { type: 'host:routines-working'; working: boolean }
   // Bot work runs on this host, which keeps the computer from idle sleep.
   | { type: 'host:bot-work-working'; working: boolean }
-  | { type: 'host:busy'; requestId: number; sessions: BusySession[] }
+  | { type: 'host:busy'; requestId: number; sessions: BusySession[]; harnessInstalling?: boolean }
   // It ends itself and wants to be started again at once, which is no crash.
   | { type: 'host:renewing' }
   // It moves stored files before it can be ready, which may take longer than a start does.

@@ -1236,6 +1236,12 @@ export class AgentManager {
     return this.statuses()
   }
 
+  harnessInstalling(): boolean {
+    return [...this.harnesses.values()].some(
+      (h) => h.task?.state === 'running' || h.installing || h.packageInstall || h.autoRun,
+    )
+  }
+
   /**
    * The harnesses whose user program the last detection found, in catalog order; call after
    * `detectAll`.

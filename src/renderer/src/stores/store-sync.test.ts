@@ -21896,6 +21896,33 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(summaryOf(agent(), { waiting: [key] }).items[0]?.phase).toBe('waiting')
     })
 
+    it('resumes a requested ready restart once the same host finishes its harness install', async () => {
+      const request = vi.fn(async () => undefined)
+      installKettuBridge(request)
+      const { useUpdatesStore } = await import('./updates')
+      const { initFleetUpdates, updateFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+      const cleanup = initFleetUpdates()
+      try {
+        const ready = makeUpdateStatus({
+          phase: 'ready',
+          state: { kind: 'ready', version: '0.1.86' },
+        })
+        useFleetUpdatesStore.setState({ remoteStatuses: { first: ready, second: ready } })
+        useUpdatesStore.setState({ fleetHarnessInstalling: ['first\0codex'] })
+        await updateFleetNode('first')
+        await updateFleetNode('second')
+        expect(request.mock.calls).toEqual([['second', 'updates.restart', undefined]])
+        useUpdatesStore.setState({ fleetHarnessInstalling: [] })
+        expect(request.mock.calls).toEqual([
+          ['second', 'updates.restart', undefined],
+          ['first', 'updates.restart', undefined],
+        ])
+      } finally {
+        cleanup()
+      }
+    })
+
     it('shows a beta remote host as updatable to 0.1.86-beta and triggers remote download cleanly', async () => {
       const requestMock = vi.fn(async (_hostId: string, method: string) => {
         if (method === 'updates.download') {
@@ -22416,6 +22443,21 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
 
       describe.each(['ssh', 'wsl'] as const)('on a computer reached over %s', (kind) => {
+        it('waits for harness installs even without sessions or terminals', async () => {
+          let harnessInstalling = true
+          const { node, restart, start } = await setupHost(kind, () => ({
+            ...idle,
+            harnessInstalling,
+          }))
+          await start()
+          expect(node()?.phase).toBe('waiting_idle')
+          await vi.advanceTimersByTimeAsync(9_000)
+          expect(restart).not.toHaveBeenCalled()
+          harnessInstalling = false
+          await vi.advanceTimersByTimeAsync(6_000)
+          expect(restart).toHaveBeenCalledOnce()
+        })
+
         it('asks an older version, which does not know the request, for its lists', async () => {
           const { read, restart, start } = await setupHost(kind, () => {
             throw coded('unknown_method')

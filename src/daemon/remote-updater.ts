@@ -131,6 +131,7 @@ const DEFAULT_PROXY_SETTINGS: ProxySettings = { mode: 'environment' }
 export interface DaemonBusyWork {
   sessions: BusySession[]
   terminals: BusyTerminal[]
+  harnessInstalling?: boolean
   /** Linux systemd 服务以 KillMode=mixed 运行时为 true，重启会终止 cgroup 内全部残留进程。 */
   systemdCgroupKill?: boolean
   /** agent-host 活跃会话探测是否完整确认；缺省视为 true（兼容旧调用方与单测）。 */
@@ -626,6 +627,7 @@ function summarizeBusy(work: DaemonBusyWork): UpdateBusySummary {
   return {
     sessions: work.sessions.length,
     waitableSessions,
+    harnessInstalling: work.harnessInstalling,
     terminals: work.terminals.length,
     ...(backgroundTerminals > 0 ? { backgroundTerminals } : {}),
     ...(terminalDetails.length > 0 ? { terminalDetails } : {}),
@@ -636,7 +638,7 @@ function summarizeBusy(work: DaemonBusyWork): UpdateBusySummary {
 }
 
 function hasBusyWork(summary: UpdateBusySummary): boolean {
-  return summary.sessions > 0 || summary.terminals > 0
+  return summary.sessions > 0 || summary.terminals > 0 || summary.harnessInstalling === true
 }
 
 function requiresConfirmation(summary: UpdateBusySummary): boolean {
@@ -645,7 +647,7 @@ function requiresConfirmation(summary: UpdateBusySummary): boolean {
 
 function hasWaitableWork(summary: UpdateBusySummary): boolean {
   const foregroundTerminals = Math.max(0, summary.terminals - (summary.backgroundTerminals ?? 0))
-  return summary.waitableSessions > 0 || foregroundTerminals > 0
+  return Boolean(summary.waitableSessions || foregroundTerminals || summary.harnessInstalling)
 }
 
 /**
@@ -660,6 +662,7 @@ function sameBusySummary(a: UpdateBusySummary, b: UpdateBusySummary): boolean {
   if (
     a.sessions !== b.sessions ||
     a.waitableSessions !== b.waitableSessions ||
+    a.harnessInstalling !== b.harnessInstalling ||
     a.terminals !== b.terminals ||
     (a.backgroundTerminals ?? 0) !== (b.backgroundTerminals ?? 0) ||
     (a.systemdCgroupKill === true) !== (b.systemdCgroupKill === true) ||
@@ -814,6 +817,7 @@ export class DaemonUpdater implements AdminUpdates {
       return {
         sessions: work.sessions,
         terminals: work.terminals,
+        harnessInstalling: work.harnessInstalling,
         ...(work.systemdCgroupKill ? { systemdCgroupKill: true } : {}),
       }
     } catch {

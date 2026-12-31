@@ -252,6 +252,7 @@ export interface UpdateBusyTerminalDetail {
 export const MAX_UPDATE_BUSY_TERMINAL_DETAILS = 12
 
 export interface UpdateBusySummary {
+  harnessInstalling?: boolean
   /** Total busy sessions (active turns, subagents, and background tasks). */
   sessions: number
   /** Working sessions that `whenIdle` can wait for (active turns and subagents). */
@@ -458,7 +459,7 @@ export function updateConfirmationChoices(
     busy.unsavedFiles === 0 &&
     backgroundTerminals === 0 &&
     !busy.probeIncomplete &&
-    (busy.waitableSessions > 0 || foregroundTerminals > 0)
+    (busy.waitableSessions > 0 || foregroundTerminals > 0 || busy.harnessInstalling === true)
   return canWait ? ['now', 'whenIdle', 'cancel'] : ['now', 'cancel']
 }
 
@@ -562,6 +563,7 @@ export interface UpdateDialogTimingInput {
   work: {
     sessions: readonly BusySession[]
     terminals: readonly BusyTerminal[]
+    harnessInstalling?: boolean
     systemdCgroupKill?: boolean
   } | null
   status: Pick<UpdateStatus, 'phase' | 'confirmation' | 'restartWhenIdle'> | null
@@ -597,8 +599,9 @@ export function deriveUpdateDialogTiming(input: UpdateDialogTimingInput): Update
   const terminals = work?.terminals ?? []
   const waiting = (status?.restartWhenIdle ?? null) !== null
   const workHasBackgroundTerminals = terminals.some((terminal) => terminal.background)
-  const workBusy = sessions.length + terminals.length > 0
-  const workWaitable = !workHasBackgroundTerminals && sessions.some(restartWaitsFor)
+  const installing = work?.harnessInstalling === true
+  const workBusy = sessions.length + terminals.length > 0 || installing
+  const workWaitable = !workHasBackgroundTerminals && (sessions.some(restartWaitsFor) || installing)
 
   if (!isWeb) {
     const notWaited = terminals.length > 0 || sessions.some((session) => !restartWaitsFor(session))
@@ -644,6 +647,7 @@ export function deriveUpdateDialogTiming(input: UpdateDialogTimingInput): Update
     ownsConfirmation &&
     confirmationBusy &&
     (confirmationBusy.sessions > 0 ||
+      confirmationBusy.harnessInstalling === true ||
       confirmationBusy.terminals > 0 ||
       confirmationBusy.unsavedFiles > 0 ||
       confirmationBusy.probeIncomplete === true),

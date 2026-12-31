@@ -1622,6 +1622,7 @@ describe('Daemon Hosts terminal-host and device-host exit cleanup and call timeo
     agentView.receive(agentChild, {
       type: 'host:busy',
       requestId: sentSessionReq.requestId,
+      harnessInstalling: true,
       sessions: [
         {
           sessionId: 'sess-live',
@@ -1638,6 +1639,7 @@ describe('Daemon Hosts terminal-host and device-host exit cleanup and call timeo
       terminals: [{ id: 'term-live', projectPath: '/tmp', title: 'sleep 60', pid: 9001 }],
     })
     await expect(sessionReply).resolves.toEqual({
+      harnessInstalling: true,
       sessions: [
         {
           sessionId: 'sess-live',

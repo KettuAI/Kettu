@@ -355,6 +355,7 @@ export async function collectDaemonBusyWork(
   })
   return {
     sessions: sessionsResult.sessions,
+    harnessInstalling: sessionsResult.harnessInstalling,
     terminals: mergeBusyTerminals(terminalResult.terminals, cgroup.processes),
     systemdCgroupKill: cgroup.inServiceCgroup,
     sessionsCovered: sessionsResult.covered,

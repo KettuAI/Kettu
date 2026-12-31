@@ -145,6 +145,7 @@ export const LISTEN_PROBLEM =
 export interface DaemonBusyWorkReport {
   sessions: BusySession[]
   terminals: BusyTerminal[]
+  harnessInstalling?: boolean
   /** Linux systemd `kettu.service`（KillMode=mixed）环境下为 true。 */
   systemdCgroupKill: boolean
   /** agent-host 活跃会话探测是否完整确认（超时或过渡态时为 false）。 */
