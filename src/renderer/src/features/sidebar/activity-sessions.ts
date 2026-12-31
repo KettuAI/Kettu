@@ -28,15 +28,15 @@ import { resolveParentRowExpansion } from '@shared/sidebar-collapsed'
 import { getProjectOwnershipIndex, type ProjectOwnershipIndex } from '@shared/project-ownership'
 import type { TaskSummary } from '@shared/workflow'
 import { projectNameHints } from '@renderer/features/session/project-names'
-import { updateTask } from '@renderer/features/tasks/actions'
 import { taskRowStatus } from '@renderer/features/tasks/model'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { isProjectArchived } from '@renderer/stores/projects'
 import {
   activeActivityTree,
+  childSummaries,
   hostOfSession,
   isPersistentCompletedSummary,
-  markSessionsRead,
+  sessionSubagents,
   type SessionNode,
 } from '@renderer/stores/sessions'
 import { rowStatus, type Background, type RowStatus } from './row-status'
@@ -906,35 +906,31 @@ export function activityItems(
 }
 
 export function collectAllUnread(...args: Parameters<typeof activityItems>) {
-  const [byId, , projects, options = {}] = args
-  const active = new Set(options.activeIds)
-  // A busy parent can still have finished children. Only finished tasks release their steps.
+  const [byId, , projects, scope = {}] = args
+  const active = new Set(scope.activeIds)
   const items = activityItems(...args)
   const rows = items.filter((item) => item.kind === 'session' || item.bucket === 'completed')
-  const taskIds = collectUnreadTaskIds(rows, new Set(options.activeTaskIds))
   const ids = new Set(collectUnreadSessionIds(rows, active))
   for (const s of Object.values(byId)) {
     if (s.origin !== 'routine' || !isUnreadCompletedSummary(s, undefined, active)) continue
     const host = hostOfSession(s)
-    if (!(options.hosts ?? [null]).includes(host) || (host && options.away?.includes(host)))
-      continue
+    if (!(scope.hosts ?? [null]).includes(host) || (host && scope.away?.includes(host))) continue
     if (!isSessionInArchivedProjectIndexed(s, projectPathIndexOf(projects))) ids.add(s.id)
   }
   for (const item of items) {
     if (item.kind !== 'task' || item.bucket === 'completed') continue
     for (const step of item.stepSessions) ids.delete(step.id)
   }
+  const waiting = (s: SessionSummary) =>
+    hasWaitingSummary(s) || isWaitingBackground(s) || hasActiveBackgroundWork(s)
   const sessionIds = [...ids].filter((id) => {
     const s = byId[id]
+    if (!s || s.prepared || s.interrupted || waiting(s)) return false
     if (s.status !== 'ready' && s.status !== 'closed') return false
-    return !s.prepared && !s.interrupted && !hasWaitingSummary(s) && !hasActiveBackgroundWork(s)
+    const agents = sessionSubagents((parent) => childSummaries(byId, parent), id)
+    return !agents.some((a) => waiting(a) || isActivelyRunning(a) || a.status === 'starting')
   })
-  return { sessionIds, taskIds }
-}
-
-export function markCompletedRead(sessionIds: string[], taskIds: string[]): void {
-  if (sessionIds.length > 0) void markSessionsRead(sessionIds)
-  for (const id of taskIds) void updateTask(id, { unread: false }).catch(() => {})
+  return { sessionIds, taskIds: collectUnreadTaskIds(rows, new Set(scope.activeTaskIds)) }
 }
 
 function sameBackground(a: Background | null, b: Background | null): boolean {

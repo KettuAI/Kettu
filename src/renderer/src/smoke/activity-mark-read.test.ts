@@ -43,6 +43,62 @@ function task(id: string, changes: Partial<TaskSummary> = {}): TaskSummary {
 }
 
 describe('collectAllUnread', () => {
+  it.each([
+    ['running', { status: 'running' }],
+    ['starting', { status: 'starting' }],
+    ['awaiting permission', { status: 'awaiting_permission', permissionCount: 1 }],
+    [
+      'waiting for background work',
+      { status: 'running', phase: 'waiting_background', stillRunning: null },
+    ],
+    ['requesting permission', { permissionCount: 1 }],
+    [
+      'working in the background',
+      { stillRunning: { commands: 1, subagents: 0, reportsBack: true } },
+    ],
+  ] as const)('keeps an unread parent until its %s subagent finishes', (_, state) => {
+    const parent = session('parent')
+    const agent = session('agent', { origin: 'subagent', parentId: parent.id, ...state })
+    expect(collectAllUnread({ parent, agent }, {}, []).sessionIds).toEqual([])
+    const finished = session('agent', { origin: 'subagent', parentId: parent.id })
+    expect(collectAllUnread({ parent, agent: finished }, {}, []).sessionIds).toEqual(['parent'])
+    expect(
+      collectAllUnread({ parent, agent: { ...agent, archivedAt: 1 } }, {}, []).sessionIds,
+    ).toEqual(['parent'])
+  })
+
+  it('checks nested subagents of routine runs and finished children independently', () => {
+    const sessions = {
+      routine: session('routine', { origin: 'routine' }),
+      root: session('root', { status: 'running' }),
+      child: session('child', { parentId: 'root' }),
+      sibling: session('sibling', { parentId: 'root' }),
+      first: session('first', { origin: 'subagent', parentId: 'routine' }),
+      second: session('second', { origin: 'subagent', parentId: 'first', status: 'starting' }),
+      worker: session('worker', { origin: 'subagent', parentId: 'child', status: 'running' }),
+    }
+    expect(collectAllUnread(sessions, {}, []).sessionIds).toEqual(['sibling'])
+    const done = {
+      ...sessions,
+      second: { ...sessions.second, status: 'closed' as const },
+      worker: { ...sessions.worker, status: 'ready' as const },
+    }
+    expect(collectAllUnread(done, {}, []).sessionIds.sort()).toEqual([
+      'child',
+      'routine',
+      'sibling',
+    ])
+  })
+
+  it('keeps a session waiting for background work even without a running summary', () => {
+    const waiting = session('waiting', {
+      status: 'running',
+      phase: 'waiting_background',
+      stillRunning: null,
+    })
+    expect(collectAllUnread({ waiting }, {}, []).sessionIds).toEqual([])
+  })
+
   it('honors explicit unread marks in foreground sessions and tasks', () => {
     const sessions = { shown: session('shown'), marked: session('marked', { manualUnread: true }) }
     const tasks = { shown: task('shown'), marked: task('marked', { manualUnread: true }) }

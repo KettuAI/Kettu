@@ -1,5 +1,6 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { ONLINE_HOSTS_FILTER } from '@shared/host-workspaces'
+import { updateTask } from '@renderer/features/tasks/actions'
 import { useBotsStore } from '@renderer/stores/bots'
 import {
   isAway,
@@ -9,7 +10,7 @@ import {
   useOtherHosts,
 } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { activityBucketVersion, useSessionsStore } from '@renderer/stores/sessions'
+import { activityBucketVersion, markSessionsRead, useSessionsStore } from '../../stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { isSideNarrow, shownSides, topFloatId, useSidesStore } from '@renderer/stores/sides'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -20,7 +21,6 @@ import {
   countActivityItems,
   countActivitySessions,
   keepSameActivityItems,
-  markCompletedRead,
   sameActivityCounts,
   shownBotChatSessionId,
   type ActivityCounts,
@@ -199,7 +199,11 @@ export function useActivitySessions(): {
   }
 }
 
-/** Take a fresh snapshot across online hosts even when Activity is closed or filtered. */
+export function markCompletedRead({ sessionIds, taskIds }: ReturnType<typeof collectAllUnread>) {
+  if (sessionIds.length > 0) void markSessionsRead(sessionIds)
+  for (const id of taskIds) void updateTask(id, { unread: false }).catch(() => {})
+}
+
 export function markAllRead(): void {
   const view = useViewStore.getState()
   const { byId: bots, chatShown, requestsById } = useBotsStore.getState()
@@ -211,13 +215,10 @@ export function markAllRead(): void {
   const activeIds = [activeKey, sideKey, botChat].join('\n').split('\n').filter(Boolean)
   const activeTaskIds = [activeTaskIdKey(view)].filter(Boolean)
   const hosts = shownHosts(otherHosts(useHostsStore.getState()), ONLINE_HOSTS_FILTER)
-  const { sessionIds, taskIds } = collectAllUnread(
-    useSessionsStore.getState().byId,
-    summaries,
-    useProjectsStore.getState().projects,
-    { hosts, bots, requestsById, activeIds, activeTaskIds, taskHosts },
-  )
-  markCompletedRead(sessionIds, taskIds)
+  const { byId } = useSessionsStore.getState()
+  const { projects } = useProjectsStore.getState()
+  const scope = { hosts, bots, requestsById, activeIds, activeTaskIds, taskHosts }
+  markCompletedRead(collectAllUnread(byId, summaries, projects, scope))
 }
 
 interface SharedCountsCache {
