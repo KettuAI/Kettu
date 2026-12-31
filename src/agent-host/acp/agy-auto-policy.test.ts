@@ -1014,6 +1014,9 @@ describe('agy-auto-policy: shell parser and evaluator hardening (#6373)', () => 
       `awk 'BEGIN { x = case/"2/"; system("id") } # "'`,
       `gawk -e 'BEGIN { print "a\\' -e '"; system("id") } # "'`,
       `gawk -e 'BEGIN { print "a\\' -e '" > "pwn" } # "'`,
+      'awk \'BEGIN{ARGV[1]="/home/user/.ssh/id_rsa";ARGC=2}{print}\'',
+      'awk \'BEGIN{ARGV[1]="/Users/dev/.config/gcloud/credentials.db";ARGC=2}{print}\'',
+      `awk 'BEGIN { x = length /"/; system("id"); y = /"/ }'`,
     ]) {
       expect(evaluateAgyCommand(cmd, ctx).safe, `expected awk blocked: ${cmd}`).toBe(false)
     }
@@ -1023,6 +1026,7 @@ describe('agy-auto-policy: shell parser and evaluator hardening (#6373)', () => 
       "awk -F: '{ print $1, $3 }' src/a.ts",
       "awk -F '|' '{ print $1 }' src/a.ts",
       'awk \'{print $1" => "$2" | "$3}\' src/a.ts',
+      'awk \'{print length($1) " => " $2}\' src/a.ts',
     ]) {
       expect(evaluateAgyCommand(cmd, ctx).safe, `expected awk allowed: ${cmd}`).toBe(true)
     }

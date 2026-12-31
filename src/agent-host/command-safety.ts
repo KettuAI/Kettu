@@ -1236,7 +1236,7 @@ const AWK_VAL = /^(?!(?:do|else|exit|print|printf|return)$)[A-Za-z_]|^[\d\]]|^\+
 const AWK_STR = /"(?:\\[^\r\n]|[^"\\\r\n])*"/y
 const AWK_RE = /\/(?:\\[^\r\n]|[^/\\[\r\n]|\[(?:\^?[^^\]\\/"[\r\n])[^\]\\/"[\r\n]*\])*\//y
 const AWK_TOK = /[ \t\r]+|\n|#[^\n]*|[A-Za-z_]\w*(?:::\w+)*|\d+(?:\.\d*)?|\+\+|--|[!-[\]-~]/y
-// Mask strings in one unambiguous awk program arg; fail closed on ambiguity or -e/--source.
+// Mask strings in one unambiguous awk program arg; return raw args on ambiguity or -e/--source.
 export function maskAwkArgs(args: readonly string[]): readonly string[] {
   let prog = -1
   for (let i = 0, end = false; i < args.length; i++) {
@@ -1262,7 +1262,7 @@ export function maskAwkArgs(args: readonly string[]): readonly string[] {
     i = re.lastIndex
     if (re !== AWK_TOK) prev = re === AWK_STR ? 'val' : 'ambig'
     else if (!/[ \t\r#]/.test(ch))
-      prev = tok === ')' || tok === 'case' ? 'ambig' : AWK_VAL.test(tok) ? 'val' : 'op'
+      prev = /^(?:\)|case|length)$/.test(tok) ? 'ambig' : AWK_VAL.test(tok) ? 'val' : 'op'
   }
   return args.map((a, i) => (i === prog ? out : a))
 }
