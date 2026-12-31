@@ -37,7 +37,6 @@ import {
   type BrowserDevToolsMode,
   type BrowserDialogType,
   type BrowserAnnotatedEvent,
-  type BrowserElementRect,
   type BrowserFindOptions,
   type BrowserFindResult,
   type BrowserJavaScriptDialog,
@@ -68,7 +67,6 @@ import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
 import type { AllowedSites } from '@shared/ipc'
 import { keepTree } from './accessibility-tree'
 import {
-  annotationCaptureBounds,
   ANNOTATE_BINDING,
   ANNOTATE_WORLD,
   buildAnnotateInstallScript,
@@ -76,6 +74,7 @@ import {
   parseBindingMessage,
   sanitizeAnnotatedPayload,
 } from './annotate'
+import { CAPTURE_TIMEOUT_MS, captureAnnotationRegion, stillOf } from './annotation-capture'
 import {
   BrowserCertExceptions,
   buildBrowserCertError,
@@ -117,9 +116,6 @@ export const DEFAULT_BOUNDS: BrowserBounds = { x: 0, y: 0, width: 1280, height: 
 /** How long a navigation an agent asked for may take. */
 export const NAVIGATION_TIMEOUT_MS = 30_000
 
-/** How long a screenshot for a message may take before it gives up. */
-export const CAPTURE_TIMEOUT_MS = 10_000
-
 /** How long the overlay stays after the turn ended, while its light and pill leave. */
 const OVERLAY_LEAVE_MS = 480
 
@@ -128,9 +124,6 @@ const OVERLAY_KEEP_MS = 60_000
 
 /** 截图结束恢复视口/缩放后，撤除静态遮罩前等待新帧提交的最长兜底时限（毫秒）。 */
 export const COVER_UNCOVER_TIMEOUT_MS = 250
-
-/** How long a still of a page may take; a page that draws no frame gets no cover. */
-const STILL_MS = 500
 
 /** 解冻恢复可见前等待合成器产出首个有效帧的最长时限（毫秒），超时后降级直接显示以避免阻塞。 */
 export const THAW_FRAME_TIMEOUT_MS = 120
@@ -341,25 +334,6 @@ function normalizeDialogUrl(value: unknown, fallback: string | null): string | n
     return value.slice(0, BROWSER_DIALOG_LIMITS.url)
   }
   return fallback ? fallback.slice(0, BROWSER_DIALOG_LIMITS.url) : null
-}
-
-/** What a page's view shows now, or null when it cannot be read in time. */
-function stillOf(contents: WebContents): Promise<Electron.NativeImage | null> {
-  if (typeof contents.capturePage !== 'function') return Promise.resolve(null)
-  return new Promise((resolve) => {
-    let settled = false
-    const finish = (image: Electron.NativeImage | null): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(image)
-    }
-    const timer = setTimeout(() => finish(null), STILL_MS)
-    void contents
-      .capturePage()
-      .then((image) => finish(image))
-      .catch(() => finish(null))
-  })
 }
 
 interface Browser {
@@ -1810,10 +1784,6 @@ export class BrowserViews {
     })
   }
 
-  /**
-   * Enables or exits annotation mode on the selected tab. Refuses to enable when no
-   * annotatable http(s) page is loaded, the page errored/crashed, or an agent actively owns input.
-   */
   async setAnnotate(sessionId: string, enabled: boolean | 'region'): Promise<boolean> {
     const browser = this.browsers.get(sessionId)
     const tab = browser ? this.selectedTab(browser) : null
@@ -4795,7 +4765,7 @@ export class BrowserViews {
       if (method === 'Runtime.bindingCalled') {
         const record = params as { name?: unknown; payload?: unknown; executionContextId?: unknown }
         if (record.name === ANNOTATE_BINDING) {
-          this.handleAnnotateBinding(tabId, record.payload, record.executionContextId)
+          void this.handleAnnotateBinding(tabId, record.payload, record.executionContextId)
         }
         return
       }
@@ -4889,76 +4859,51 @@ export class BrowserViews {
     }
   }
 
-  /** Processes a validated pick or exit message sent from the tab's isolated annotation world. */
-  private handleAnnotateBinding(tabId: string, payload: unknown, contextId: unknown): void {
+  private async handleAnnotateBinding(
+    tabId: string,
+    payload: unknown,
+    contextId: unknown,
+  ): Promise<void> {
     const tab = this.tabs.get(tabId)
     if (!tab || !tab.annotating) return
-    if (tab.annotateContextId !== null && contextId !== tab.annotateContextId) return
+    const context = tab.annotateContextId
+    if (context !== null && contextId !== context) return
     const message = parseBindingMessage(payload, tab.annotateToken)
     if (!message) return
-    if (message.type === 'exit') {
-      void this.disableAnnotate(tab)
-      return
-    }
+    if (message.type === 'exit') return this.disableAnnotate(tab)
+    const sessionId = tab.sessionId
+    const focusHost = () => liveContents(tab.hostWindow ?? this.deps.window(tab.sessionId))?.focus()
     if (message.type === 'region') {
-      if (tab.annotatingRegion) void this.captureAnnotationRegion(tab, message.rect)
+      const contents = this.contentsOf(tab)
+      if (!tab.annotatingRegion || !contents || !tab.view || context === null) return
+      const url = contents.getURL()
+      const op = tab.annotateOp
+      const isSameOverlay = () =>
+        tab.annotateOp === op && this.contentsOf(tab) === contents && contents.getURL() === url
+      const isCurrent = () =>
+        isSameOverlay() && tab.sessionId === sessionId && this.isShown(tab) && this.canAnnotate(tab)
+      const bytes = await captureAnnotationRegion({
+        contents,
+        view: tab.view,
+        rect: message.rect,
+        pageScale: message.pageScale,
+        contextId: context,
+        drawnScale: () => this.drawnScale(tab),
+        isSameOverlay,
+        isCurrent,
+      })
+      if (bytes && isCurrent()) {
+        focusHost()
+        this.deps.annotated?.({ sessionId, tabId, url, bytes })
+      }
       return
     }
     if (tab.annotatingRegion) return
-    const annotation = sanitizeAnnotatedPayload(
-      message.element,
-      this.urlOf(tab),
-      tab.lastTitle,
-      tab.id,
-    )
+    const { element } = message
+    const annotation = sanitizeAnnotatedPayload(element, this.urlOf(tab), tab.lastTitle, tabId)
     if (!annotation) return
-    // The note editor lives in the trusted host renderer, not in the page.
-    liveContents(tab.hostWindow ?? this.deps.window(tab.sessionId))?.focus()
-    this.deps.annotated?.({ sessionId: tab.sessionId, tabId: tab.id, annotation })
-  }
-
-  private async captureAnnotationRegion(tab: Tab, rect: BrowserElementRect): Promise<void> {
-    const contents = this.contentsOf(tab)
-    const view = tab.view
-    const sessionId = tab.sessionId
-    const op = tab.annotateOp
-    const contextId = tab.annotateContextId
-    if (!contents || !view || contextId === null) return
-    const url = contents.getURL()
-    const isSameOverlay = () =>
-      tab.sessionId === sessionId &&
-      tab.annotateOp === op &&
-      this.contentsOf(tab) === contents &&
-      contents.getURL() === url
-    const isCurrent = () => isSameOverlay() && this.isShown(tab) && this.canAnnotate(tab)
-    if (!isCurrent()) return
-    const { width, height } = view.getBounds()
-    const bounds = annotationCaptureBounds(rect, { width, height })
-    try {
-      if (!bounds) return
-      const image = await this.steady(tab.id, () => contents.capturePage(bounds), {
-        timeoutMs: CAPTURE_TIMEOUT_MS,
-      })
-      if (!isCurrent() || image.isEmpty()) return
-      const currentBounds = view.getBounds()
-      if (width !== currentBounds.width || height !== currentBounds.height) return
-      liveContents(tab.hostWindow ?? this.deps.window())?.focus()
-      const bytes = image.toPNG({ scaleFactor: Math.max(1, ...image.getScaleFactors()) })
-      this.deps.annotated?.({ sessionId, tabId: tab.id, url, bytes })
-    } catch (error) {
-      log.warn(`Could not capture a browser region: ${(error as Error).message}`)
-    } finally {
-      if (isSameOverlay()) {
-        void contents.debugger
-          .sendCommand('Runtime.evaluate', {
-            expression: 'globalThis.__kettuRegionReady?.()',
-            contextId,
-          })
-          .catch((error: unknown) =>
-            log.warn(`Could not resume region annotation: ${String(error)}`),
-          )
-      }
-    }
+    focusHost()
+    this.deps.annotated?.({ sessionId, tabId, annotation })
   }
 
   /**

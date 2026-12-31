@@ -654,18 +654,19 @@ export function sanitizeAnnotatedPayload(
 
 export type AnnotateBindingMessage =
   | { type: 'pick'; element: unknown }
-  | { type: 'region'; rect: BrowserElementRect }
+  | { type: 'region'; rect: BrowserElementRect; pageScale: number }
   | { type: 'exit' }
 
-/** Maps a visible-viewport fraction to the page view's device-independent pixels. */
+/** Maps visual-viewport CSS pixels to view DIPs and clips them to the capture surface. */
 export function annotationCaptureBounds(
   rect: BrowserElementRect,
   size: { width: number; height: number },
+  scale: number,
 ): BrowserElementRect | null {
-  const x = Math.floor(rect.x * size.width)
-  const y = Math.floor(rect.y * size.height)
-  const right = Math.min(size.width, Math.ceil((rect.x + rect.width) * size.width))
-  const bottom = Math.min(size.height, Math.ceil((rect.y + rect.height) * size.height))
+  const x = Math.floor(rect.x * scale)
+  const y = Math.floor(rect.y * scale)
+  const right = Math.min(size.width, Math.ceil((rect.x + rect.width) * scale))
+  const bottom = Math.min(size.height, Math.ceil((rect.y + rect.height) * scale))
   return right - x >= 2 && bottom - y >= 2 ? { x, y, width: right - x, height: bottom - y } : null
 }
 
@@ -688,19 +689,25 @@ export function parseBindingMessage(
   }
   if (parsed.type === 'region' && isRecord(parsed.rect)) {
     const { x, y, width, height } = parsed.rect
+    const { pageScale } = parsed
     if (
       typeof x === 'number' &&
+      Number.isFinite(x) &&
       x >= 0 &&
       typeof y === 'number' &&
+      Number.isFinite(y) &&
       y >= 0 &&
       typeof width === 'number' &&
+      Number.isFinite(width) &&
       width > 0 &&
-      x + width <= 1 &&
       typeof height === 'number' &&
+      Number.isFinite(height) &&
       height > 0 &&
-      y + height <= 1
+      typeof pageScale === 'number' &&
+      Number.isFinite(pageScale) &&
+      pageScale > 0
     )
-      return { type: 'region', rect: { x, y, width, height } }
+      return { type: 'region', rect: { x, y, width, height }, pageScale }
   }
   return null
 }
@@ -741,7 +748,7 @@ function buildRegionInstallScript(token: string): string {
   );
   const viewport = () => {
     const v = window.visualViewport;
-    return { x: v.offsetLeft, y: v.offsetTop, width: v.width, height: v.height };
+    return { x: v.offsetLeft, y: v.offsetTop, width: v.width, height: v.height, scale: v.scale };
   };
   const clamp = (n, max) => Math.max(0, Math.min(n, max));
   const reset = () => { drag = null; box.hidden = true; };
@@ -781,9 +788,8 @@ function buildRegionInstallScript(token: string): string {
     // Wait until the frame without a drag rectangle has been painted.
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (disposed) return;
-      send({ type: 'region', rect: {
-        x: left / v.width, y: top / v.height,
-        width: right / v.width - left / v.width, height: bottom / v.height - top / v.height
+      send({ type: 'region', pageScale: v.scale, rect: {
+        x: left, y: top, width: right - left, height: bottom - top
       } });
     }));
   });

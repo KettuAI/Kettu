@@ -58,6 +58,7 @@ class FakeWebContents extends EventEmitter {
   closedCount = 0
   throttling: boolean | null = null
   focused = false
+  zoomFactor = 1
 
   async loadURL(url: string): Promise<void> {
     this.loadedUrls.push(url)
@@ -70,6 +71,10 @@ class FakeWebContents extends EventEmitter {
 
   getTitle(): string {
     return this.title
+  }
+
+  getZoomFactor(): number {
+    return this.zoomFactor
   }
 
   isDestroyed(): boolean {
@@ -196,6 +201,7 @@ vi.mock('electron', () => ({
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 
 const { BrowserOriginStore } = await import('./origins')
+const { CAPTURE_TIMEOUT_MS } = await import('./annotation-capture')
 const { BrowserViews } = await import('./views')
 
 describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
@@ -390,6 +396,7 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
     webContents.emit('did-stop-loading')
     expect(await views.setAnnotate(sessionId, 'region')).toBe(true)
     expect(states.at(-1)?.annotatingRegion).toBe(true)
+    webContents.zoomFactor = 1.25
 
     const expression = webContents.debugger.commands.findLast(
       (command) => command.method === 'Runtime.evaluate',
@@ -398,16 +405,17 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
     expect(token).toBeDefined()
     const capturePage = vi.fn()
     Object.assign(webContents, { capturePage })
-    const send = (rect: object, executionContextId = 101) =>
+    const send = (rect: object, executionContextId = 101, pageScale: unknown = 2) =>
       webContents.debugger.emit('message', {}, 'Runtime.bindingCalled', {
         name: '__kettuAnnotateReport',
         executionContextId,
-        payload: JSON.stringify({ token, type: 'region', rect }),
+        payload: JSON.stringify({ token, type: 'region', rect, pageScale }),
       })
-    const rect = { x: 0.25, y: 0.25, width: 0.5, height: 0.5 }
+    const rect = { x: 200, y: 120, width: 40, height: 40 }
     send({ ...rect, x: -0.1 })
-    send({ ...rect, width: 0.8 })
     send({ ...rect, height: 0 })
+    send(rect, 101, 0)
+    send(rect, 101, '2')
     send(rect, 102)
     await Promise.resolve()
     expect(capturePage).not.toHaveBeenCalled()
@@ -420,7 +428,7 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
     capturePage.mockResolvedValueOnce(image)
     send(rect)
     await vi.waitFor(() => expect(annotated).toHaveLength(1))
-    expect(capturePage).toHaveBeenCalledWith({ x: 160, y: 120, width: 320, height: 240 })
+    expect(capturePage).toHaveBeenCalledWith({ x: 500, y: 300, width: 100, height: 100 })
     expect(image.toPNG).toHaveBeenCalledWith({ scaleFactor: 2 })
     expect(annotated[0]).toEqual({ sessionId, tabId, url, bytes: image.toPNG() })
 
@@ -435,6 +443,69 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
     finish(image)
     await new Promise((resolve) => setImmediate(resolve))
     expect(annotated).toHaveLength(1)
+  })
+
+  it('keeps a region overlay usable across draft transfer and capture timeout', async () => {
+    const { views, annotated, states } = await setup()
+    const draft = `${DRAFT_BROWSER_PREFIX}/region`
+    views.show(draft, null, false)
+    views.setBounds(draft, { x: 100, y: 40, width: 640, height: 480, radius: 0 })
+    views.newTab(draft)
+    views.navigate(draft, 'https://preview.example.com/')
+    const { webContents } = createdViews[0]!
+    webContents.emit('did-stop-loading')
+    expect(await views.setAnnotate(draft, 'region')).toBe(true)
+
+    const commands = webContents.debugger.commands
+    const expression = commands.findLast((command) => command.method === 'Runtime.evaluate')?.params
+      ?.expression
+    const token = /const token = "([0-9a-f-]+)"/i.exec(String(expression))?.[1]
+    const send = () =>
+      webContents.debugger.emit('message', {}, 'Runtime.bindingCalled', {
+        name: '__kettuAnnotateReport',
+        executionContextId: 101,
+        payload: JSON.stringify({
+          token,
+          type: 'region',
+          rect: { x: 500, y: 300, width: 100, height: 80 },
+          pageScale: 1,
+        }),
+      })
+    const resumes = () =>
+      commands.filter(
+        (command) => command.params?.expression === 'globalThis.__kettuRegionReady?.()',
+      ).length
+    const image = {
+      isEmpty: () => false,
+      getScaleFactors: () => [1],
+      toPNG: () => Buffer.from([1]),
+    }
+    const pending = Promise.withResolvers<typeof image>()
+    const capturePage = vi.fn().mockReturnValueOnce(pending.promise)
+    Object.assign(webContents, { capturePage })
+
+    send()
+    expect(capturePage).toHaveBeenCalledWith({ x: 500, y: 300, width: 100, height: 80 })
+    expect(views.transferSession(draft, 'session')).toBe(true)
+    pending.resolve(image)
+    await vi.waitFor(() => expect(resumes()).toBe(1))
+    expect(annotated).toHaveLength(0)
+
+    vi.useFakeTimers()
+    try {
+      capturePage.mockReturnValueOnce(new Promise(() => {}))
+      send()
+      await vi.advanceTimersByTimeAsync(CAPTURE_TIMEOUT_MS)
+      expect(resumes()).toBe(2)
+      expect(states.at(-1)?.annotatingRegion).toBe(true)
+      expect(webContents.debugger.isAttached()).toBe(true)
+      expect(annotated).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+    capturePage.mockResolvedValueOnce(image)
+    send()
+    await vi.waitFor(() => expect(annotated[0]?.sessionId).toBe('session'))
   })
 
   it('returns false when transferring a draft key that has no open browser', async () => {

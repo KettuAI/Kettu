@@ -22781,16 +22781,22 @@ export class SessionManager {
     const { attachment } = ref
     // Not sent, as a message held back before it went: its record is still the one it names.
     if (!attachment.sent) return store.held([attachment.id]).length > 0 ? attachment : null
+    const note = attachment.browserNote === undefined ? {} : { browserNote: attachment.browserNote }
     if (attachment.blob) {
       const data = await bytes(attachment.blob)
       if (data) {
         const mimeType = attachment.mimeType ?? 'application/octet-stream'
-        return store.add({ bytes: data, mimeType, name: attachment.name }, attachment.thumb)
+        const copy = await store.add(
+          { bytes: data, mimeType, name: attachment.name },
+          attachment.thumb,
+        )
+        return { ...copy, ...note }
       }
     }
     if (!attachment.uri) return null
     const kind = attachment.type === 'folder' ? 'folder' : 'file'
-    return store.addPath(fileURLToPath(attachment.uri), kind, attachment.thumb)
+    const copy = await store.addPath(fileURLToPath(attachment.uri), kind, attachment.thumb)
+    return copy.type === 'image' ? { ...copy, ...note } : copy
   }
 
   putBack(sessionId: string): Promise<{ draft: UserContent[] }> {
