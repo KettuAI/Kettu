@@ -5827,6 +5827,7 @@ export class BotManager {
         this.pendingRework.delete(reqId)
         this.wakeBoundaries.delete(reqId)
         this.deliveryCleanupFailures.delete(reqId)
+        void this.deps.toolFiles?.releaseStaged(req)
         this.requests.delete(reqId)
       }
     }
@@ -10661,6 +10662,7 @@ export class BotManager {
     for (const earlier of group) {
       if (earlier.supersededBy) continue
       earlier.supersededBy = next.id
+      void this.deps.toolFiles?.releaseStaged(earlier)
       earlier.updatedAt = now
       this.pendingRework.delete(earlier.id)
       this.wakeBoundaries.delete(earlier.id)
@@ -11564,6 +11566,7 @@ export class BotManager {
       extraFolder: request.extraFolder,
     })
     request.sessionId = match.sessionId
+    void this.deps.toolFiles?.releaseStaged(request)
     this.lastWaitingProbeFailure.delete(request.id)
     request.branch = typeof match.branch === 'string' ? match.branch : null
     request.worktree =
@@ -11726,14 +11729,20 @@ export class BotManager {
     const writer = this.writesFiles(request)
     if (writer) this.launchingWriters.add(request.id)
     this.launching.add(request.id)
-    let postLaunchRemoteUpdate: {
-      state: BotWorkSessionState
-      deliveryAt?: number | null
-    } | null = null
-    const { attachmentIds: ids, targetHostId, prompt: body } = request
+    let postLaunchRemoteUpdate: Pick<BotRemoteRequestSessionMatch, 'state' | 'deliveryAt'> | null =
+      null
+    const { attachmentIds: ids, targetHostId, prompt: body, status } = request
+    const generation = this.requestGenerationOf(request.id)
+    const stale = () =>
+      ids &&
+      (this.disposed ||
+        this.requests.get(request.id) !== request ||
+        request.status !== status ||
+        this.requestGenerationOf(request.id) !== generation)
     try {
       if (fromOutside && level === 'read') this.assertReadHeld(request)
       const prompt = ids ? await this.deps.toolFiles!.message(body, ids, targetHostId) : body
+      if (stale()) return request
       if (request.targetHostId === null) {
         const extraOptions: Record<string, string | boolean> = {}
         if (request.serviceTier) {
@@ -11799,6 +11808,7 @@ export class BotManager {
           ...(localHostName ? { hostName: localHostName } : {}),
         }
         const role = (await this.refreshRole(bot.id)).markdown.trim()
+        if (stale()) return request
         const dispatchContext = useWorktree
           ? deliveryContext({ botName: bot.name, botHandle: bot.handle, branch: null, role })
           : (workRulesContext({ botName: bot.name, botHandle: bot.handle, role }) ?? undefined)
@@ -11847,12 +11857,7 @@ export class BotManager {
               inLaunch: true,
               skipApplyState: true,
             })
-            if (adopted) {
-              postLaunchRemoteUpdate = {
-                state: observed.state,
-                deliveryAt: observed.deliveryAt,
-              }
-            }
+            if (adopted) postLaunchRemoteUpdate = observed
           }
           if (!adopted && this.shouldProbeRemoteAfterDispatchError(remoteRes)) {
             const probe = await this.findExistingRemoteSession(request)
@@ -11861,12 +11866,7 @@ export class BotManager {
                 inLaunch: true,
                 skipApplyState: true,
               })
-              if (adopted) {
-                postLaunchRemoteUpdate = {
-                  state: probe.match.state,
-                  deliveryAt: probe.match.deliveryAt,
-                }
-              }
+              if (adopted) postLaunchRemoteUpdate = probe.match
             } else if (probe.kind === 'failed') {
               this.deps.log(
                 'warn',
@@ -11907,15 +11907,11 @@ export class BotManager {
           request.error = null
           request.summary = null
           this.noteWaitOver(bot, request)
-          if (observed && observed.sessionId === request.sessionId) {
-            postLaunchRemoteUpdate = {
-              state: observed.state,
-              deliveryAt: observed.deliveryAt,
-            }
-          }
+          if (observed?.sessionId === request.sessionId) postLaunchRemoteUpdate = observed
         }
       }
     } catch (err) {
+      if (stale()) return request
       if (ids && targetHostId && err instanceof SessionToolError && err.code === 'unavailable') {
         this.holdForHost(request)
       } else {
@@ -11923,16 +11919,17 @@ export class BotManager {
         setWorkError(request, err)
         request.endedAt = this.now()
       }
+    } finally {
+      this.launching.delete(request.id)
+      if (writer) {
+        this.launchingWriters.delete(request.id)
+        this.noteFolderKind(request)
+      }
     }
     const launchedAsRunning = request.status === 'running'
-    if (ids && (launchedAsRunning || request.status === 'failed')) {
-      if (targetHostId || !launchedAsRunning) await this.deps.toolFiles!.store.release(ids)
-      delete request.attachmentIds
-    }
-    this.launching.delete(request.id)
-    if (writer) {
-      this.launchingWriters.delete(request.id)
-      this.noteFolderKind(request)
+    if (ids && launchedAsRunning) {
+      if (targetHostId) await this.deps.toolFiles!.releaseStaged(request)
+      else delete request.attachmentIds
     }
     if (this.disposed) return request
     request.updatedAt = this.now()
@@ -13365,6 +13362,7 @@ export class BotManager {
 
   /** Clears transient in-memory trackers for a permanently removed `BotRequest`. */
   private forgetRequestState(req: BotRequest): boolean {
+    void this.deps.toolFiles?.releaseStaged(req)
     this.heldAnswers.delete(req.id)
     this.pendingRework.delete(req.id)
     this.wakeBoundaries.delete(req.id)

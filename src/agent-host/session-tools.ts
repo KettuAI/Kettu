@@ -3543,10 +3543,13 @@ export class SessionTools {
       ...(params.report ? {} : { report: false as const }),
     })
     if (outcome.status === 'failed') {
-      throw new SessionToolError(
+      const error = new SessionToolError(
         outcome.errorCode ?? 'not_allowed',
         outcome.error ?? 'Failed to dispatch Bot session.',
       )
+      // A recorded request owns its staged files for retry. Only a refusal leaves them here.
+      if (outcome.requestId) return failure(error)
+      throw error
     }
     const sessionId = outcome.sessionId ?? outcome.requestId
     const nowIso = iso(this.now())

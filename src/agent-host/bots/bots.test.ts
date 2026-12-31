@@ -5907,6 +5907,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
   let remoteCalls: BotRemoteCall[] = []
 
   const stores: Attachments[] = []
+  let rejectDispatch = false
   function makeManager(
     options: { waitHostMs?: number; toolFiles?: SessionToolFiles } = {},
   ): BotManager {
@@ -5939,6 +5940,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         }
         if (!online) return { ok: false, code: 'offline', message: 'DevBox is offline.' }
         if (call.kind === 'dispatch_session') {
+          if (rejectDispatch) return { ok: false, code: 'failed', message: 'Launch failed' }
           return { ok: true, data: { sessionId: `remote-${remoteSeq++}`, branch: null } }
         }
         if (call.kind === 'session_state') {
@@ -5961,6 +5963,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
 
   beforeEach(async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3695-'))
+    rejectDispatch = false
     sessions = makeFakeSessionBridge()
     clock = 1_000_000
     online = false
@@ -6087,6 +6090,82 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       for (const file of files) expect(() => store.get(file.id)).toThrow()
     },
   )
+
+  const devbox = { targetHostId: 'devbox', projectPath: '/srv/api' }
+
+  it.each([true, false])('honors cancellation during upload (upload succeeds: %s)', async (ok) => {
+    online = true
+    const { manager, params, files, bridge, store } = await setupAttachments()
+    let finish!: (answer: HostBridgeAnswer) => void
+    const upload = new Promise<HostBridgeAnswer>((resolve) => {
+      finish = resolve
+    })
+    bridge.mockResolvedValueOnce({ ok: true, data: files[0] }).mockReturnValueOnce(upload)
+    const launching = manager.dispatch({ ...params, ...devbox })
+    await vi.waitFor(() => expect(bridge).toHaveBeenCalledTimes(2))
+    const [work] = await manager.workOf(params.botId)
+    await manager.cancelRequest(work!.id)
+    finish(ok ? { ok: true, data: files[1] } : { ok: false, code: 'offline', message: 'Offline' })
+    expect(await launching).toMatchObject({ status: 'cancelled', sessionId: null })
+    expect(remoteCalls.some((call) => call.kind === 'dispatch_session')).toBe(false)
+    for (const file of files) expect(store.view(file.id)).toEqual(file)
+    await manager.deleteRequests([work!.id])
+    for (const file of files) expect(() => store.get(file.id)).toThrow()
+  })
+
+  it('reuploads all attachments on retry after remote dispatch fails', async () => {
+    online = true
+    const { manager, params, bridge, files, store } = await setupAttachments()
+    for (const attempt of [1, 2]) {
+      for (const file of files) {
+        bridge.mockResolvedValueOnce({ ok: true, data: { ...file, id: attempt + '-' + file.name } })
+      }
+    }
+    rejectDispatch = true
+    const failed = await manager.dispatch({ ...params, ...devbox })
+    expect(failed.status).toBe('failed')
+    expect(failed.attachmentIds).toEqual(params.attachmentIds)
+    for (const file of files)
+      expect(await store.bytes(store.get(file.id))).toEqual(Buffer.from(file.name))
+    rejectDispatch = false
+    expect((await manager.retryPending(failed.id)).status).toBe('running')
+    const calls = remoteCalls.filter((call) => call.kind === 'dispatch_session')
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toMatchObject({
+      prompt: [
+        { type: 'text', text: params.prompt },
+        { ref: { attachment: { id: '2-a.txt' } } },
+        { ref: { attachment: { id: '2-b.txt' } } },
+      ],
+    })
+    for (const file of files) expect(() => store.get(file.id)).toThrow()
+  })
+
+  it('releases cancelled queued attachments only when permanently deleted', async () => {
+    online = true
+    const { manager, params, files, store } = await setupAttachments()
+    await dispatchRemote(manager, params.botId)
+    const queued = await manager.dispatch({ ...params, ...devbox })
+    expect(queued.status).toBe('queued')
+    await manager.cancelRequest(queued.id)
+    for (const file of files) expect(store.view(file.id)).toEqual(file)
+    await manager.deleteRequests([queued.id])
+    for (const file of files) expect(() => store.get(file.id)).toThrow()
+  })
+
+  it('releases staged attachments when a replacement supersedes the request', async () => {
+    const { manager, params, files, store } = await setupAttachments()
+    const waiting = await manager.dispatch({ ...params, ...devbox })
+    expect(waiting.status).toBe('waiting_host')
+    await manager.dispatch({
+      ...devbox,
+      botId: params.botId,
+      retryOf: waiting.id,
+      title: 'Replacement',
+      prompt: 'New work',
+    })
+    for (const file of files) expect(() => store.get(file.id)).toThrow()
+  })
 
   it('waits outside the concurrency count and starts once the computer is back', async () => {
     const manager = makeManager()

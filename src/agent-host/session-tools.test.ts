@@ -9210,6 +9210,34 @@ describe('session tool attachments', () => {
     expect(await h.remote.bytes(h.remote.get(part.ref.attachment.id))).toEqual(h.audio)
   })
 
+  it.each(['work', ''])('keeps files only for recorded failures (%s)', async (requestId) => {
+    const h = await setup(onTestFinished)
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async () => ({
+      requestId,
+      sessionId: null,
+      status: 'failed',
+      targetHostName: 'Home',
+      projectName: 'Workspace',
+      branch: null,
+      error: 'Launch failed',
+    }))
+    const bot = makeToolDeps({
+      sessions: [{ ...session('starter', null), origin: 'bot_main', botId: 'bot' }],
+      botIdOfSession: () => 'bot',
+      botDispatch,
+      dispatcher: h.dispatcher,
+      toolFiles: h.toolFiles,
+    })
+    const result = await bot.call(caller, 'start_session', {
+      prompt: 'Process',
+      attachments: [h.files[1]],
+    })
+    expect(result.isError).toBe(true)
+    const id = botDispatch.mock.calls[0]![0].attachmentIds![0]!
+    if (requestId) expect(await h.local.bytes(h.local.get(id))).toEqual(h.audio)
+    else expect(() => h.local.get(id)).toThrow()
+  })
+
   it('rejects malformed or unrelated refs on the follow-up RPC', () => {
     const validate = createValidators('linux')
     for (const ref of [

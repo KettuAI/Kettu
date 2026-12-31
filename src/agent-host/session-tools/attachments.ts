@@ -34,6 +34,14 @@ export class SessionToolFiles {
     private readonly bridge: (call: HostBridgeCall) => Promise<HostBridgeAnswer>,
   ) {}
 
+  // Cancelled and expired work can still be retried until it is replaced or removed.
+  async releaseStaged(request: { attachmentIds?: string[] }): Promise<void> {
+    const ids = request.attachmentIds
+    if (!ids) return
+    delete request.attachmentIds
+    await this.store.release(ids)
+  }
+
   // Snapshot bytes, never a path that could point elsewhere when a queued message runs.
   async stage(caller: Caller, paths: unknown, text: string): Promise<string[]> {
     if (!Array.isArray(paths) || paths.length > ATTACHMENT_LIMIT) {
