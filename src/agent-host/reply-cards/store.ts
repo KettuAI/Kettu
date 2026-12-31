@@ -110,8 +110,7 @@ export async function previewLocalCardFolder(rawFolder: string): Promise<LocalCa
       ],
     }
   }
-  const { root } = path.parse(rawFolder)
-  const folder = root + rawFolder.slice(root.length).replace(/[\\/]+$/, '')
+  const folder = path.resolve(rawFolder)
   const dirStat = await lstat(folder).catch(() => null)
   if (!dirStat || !dirStat.isDirectory() || dirStat.isSymbolicLink()) return NOT_CARD_FOLDER
   const manifestPath = path.join(folder, CARD_MANIFEST)

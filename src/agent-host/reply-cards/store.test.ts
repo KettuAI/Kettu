@@ -239,6 +239,8 @@ describe('ReplyCardStore', () => {
     expect((await previewLocalCardFolder(linkedDir)).ok).toBe(false)
     expect((await previewLocalCardFolder(`${linkedDir}/`)).ok).toBe(false)
     expect((await previewLocalCardFolder(`${linkedDir}///`)).ok).toBe(false)
+    expect((await previewLocalCardFolder(`${linkedDir}/.`)).ok).toBe(false)
+    expect((await previewLocalCardFolder(`${linkedDir}/./`)).ok).toBe(false)
 
     const linkedManifestDir = path.join(data, 'linked-manifest')
     await mkdir(linkedManifestDir, { recursive: true })
