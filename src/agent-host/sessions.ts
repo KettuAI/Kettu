@@ -14397,7 +14397,8 @@ export class SessionManager {
     if (!nextPortFocused) this.unfocusedPorts.add(portId)
     else this.unfocusedPorts.delete(portId)
     const open = new Set(opened ?? [...next].filter((shown) => !previous?.has(shown)))
-    const idle = !!opened && !open.size && (!previous || this.portState.get(portId) === 'passive')
+    const wasPassive = this.portState.get(portId) === 'passive'
+    const idle = !next.size ? wasPassive : !!opened && !open.size && (!previous || wasPassive)
     const nextState = !wasPortFocused && nextPortFocused ? 'refocus' : idle ? 'passive' : 'active'
     this.portState.set(portId, nextState)
     if (nextPortFocused) for (const id of open) this.noteOpened(id)

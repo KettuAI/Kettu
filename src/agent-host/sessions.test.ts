@@ -40535,6 +40535,18 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     extraPorts.set(s2.id, ['phone-port'])
     expect(sessions.canRead('phone-port', false, false, 'new')).toBe(false)
     expect(sessions.inFrontForUnread(s2.id)).toBe(false)
+    // Empty `sessions.show([], port, true)` (omitting `opened`, as `showOnHosts` does for empty lists)
+    // must preserve passive Bot state rather than promoting the port to active, while preserving active state after explicit open.
+    sessions.show([], 'phone-port', true)
+    expect(sessions.canRead('phone-port', false, true)).toBe(false)
+    expect(sessions.inFrontForUnread(s2.id)).toBe(false)
+    expect(sessions.canRead('phone-port', true, false, true)).toBe(true)
+    sessions.show([], 'phone-port', true)
+    expect(sessions.canRead('phone-port', false, true)).toBe(true)
+    // Reset phone-port back to passive for direct-view checks below.
+    sessions.portClosed('phone-port')
+    expect(sessions.canRead('phone-port', false, false, 'new')).toBe(false)
+    expect(sessions.inFrontForUnread(s2.id)).toBe(false)
     // Direct active session view on another remote port (or explicit open on the same port) remains eligible.
     sessions.show([s2.id], 'mac-remote-port', true, [s2.id])
     expect(sessions.inFrontForUnread(s2.id)).toBe(true)
