@@ -1578,9 +1578,10 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
       expect(mgrA.remoteHandoffs.hasActiveOutbound()).toBe(false)
     })
 
-    it('runs a queued trailing rerun even when the first pass throws and propagates the error', async () => {
+    it('logs transient pass errors, still runs queued trailing reruns, and does not abort host_online', async () => {
       currentMgrB = makeManagerB()
       let readCalls = 0
+      const warnings: string[] = []
       let releaseFirstRead: (() => void) | null = null
       const firstReadStarted = new Promise<void>((resolve) => {
         releaseFirstRead = resolve
@@ -1636,7 +1637,9 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
           return { ok: true, data: [] }
         },
         emit: () => {},
-        log: () => {},
+        log: (level, msg) => {
+          if (level === 'warn') warnings.push(msg)
+        },
         now: () => clock,
         reportDebounceMs: 10,
       })
@@ -1656,7 +1659,7 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
       const started = await mgrA.remoteHandoffs.startRemoteHandoff({
         target: { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', bot: targetB },
         sessionId: 'user-failed-pass-rerun-13931',
-        text: 'Verify failed pass still runs queued rerun',
+        text: 'Verify failed pass still runs queued rerun without breaking host_online',
         title: 'Failed pass rerun',
       })
       const workSessionB = fakeB.createdWork[0]!.sessionId
@@ -1669,12 +1672,16 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
 
       const first = mgrA.remoteHandoffs.reconcileOutboundForHost('host-b')
       await firstReadStarted
-      const queued = mgrA.remoteHandoffs.reconcileOutboundForHost('host-b')
-      expect(queued).toBe(first)
+      const hostOnline = mgrA.onRemoteEvent({
+        kind: 'host_online',
+        hostId: 'host-b',
+        hostName: 'Host B',
+      })
 
       unblockFirstRead!()
-      await expect(first).rejects.toThrow('transient persist failure')
+      await expect(Promise.all([first, hostOnline])).resolves.toBeDefined()
       expect(readCalls).toBe(2)
+      expect(warnings.some((w) => w.includes('transient persist failure'))).toBe(true)
       expect(fakeA.handoffEntries.find((e) => e.entryId === started.entryId)).toMatchObject({
         status: 'completed',
         summary: 'Recovered on queued rerun.',
@@ -1853,7 +1860,7 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
       })
     })
 
-    it('schedules bounded retry in finally even when initial session_update reconciliation rejects', async () => {
+    it('schedules bounded retry when initial session_update reconciliation hits a transient error', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       try {
         currentMgrB = makeManagerB()
@@ -1894,19 +1901,17 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
           'persist',
         ).mockRejectedValueOnce(new Error('persist failed on first read'))
 
-        await expect(
-          mgrA.onRemoteEvent({
-            kind: 'session_update',
-            hostId: 'host-b',
-            sessionId: workSessionB,
-            status: 'ready',
-            permissionCount: 0,
-            workPending: false,
-          }),
-        ).rejects.toThrow('persist failed on first read')
+        await mgrA.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'host-b',
+          sessionId: workSessionB,
+          status: 'ready',
+          permissionCount: 0,
+          workPending: false,
+        })
         expect(readCount).toBe(1)
 
-        await finishWorkTurn(currentMgrB, fakeB, workSessionB, 'Recovered after initial reject.')
+        await finishWorkTurn(currentMgrB, fakeB, workSessionB, 'Recovered after initial error.')
         await vi.advanceTimersByTimeAsync(1_000)
         const activeReconcile = (
           mgrA.remoteHandoffs as unknown as { outboundReconciles: Map<string, Promise<void>> }
@@ -1916,12 +1921,89 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
         expect(readCount).toBe(2)
         expect(fakeA.handoffEntries.find((e) => e.entryId === started.entryId)).toMatchObject({
           status: 'completed',
-          summary: 'Recovered after initial reject.',
+          summary: 'Recovered after initial error.',
         })
         expect(mgrA.remoteHandoffs.hasActiveOutbound()).toBe(false)
       } finally {
         vi.useRealTimers()
       }
+    })
+
+    it('matches botRequestId even when botSessionId changed and backfills null botSessionId on active update', async () => {
+      currentMgrB = makeManagerB()
+      const mgrA = makeManagerA(() => currentMgrB)
+      await Promise.all([loadAndRecover(mgrA), loadAndRecover(currentMgrB)])
+
+      const botB = await currentMgrB.create({
+        name: 'Worker B',
+        handle: 'worker-b',
+        agentId: 'claude-code',
+        chatLevel: 'full',
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
+      })
+      const remoteBots = await mgrA.remoteHandoffs.listRemoteBots()
+      const targetB = remoteBots[0]!.bots.find((b) => b.id === botB.id)!
+
+      // Case 1: target restarted under a new sessionId while keeping the same botRequestId.
+      const started1 = await mgrA.remoteHandoffs.startRemoteHandoff({
+        target: { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', bot: targetB },
+        sessionId: 'user-reqid-match-13931',
+        text: 'Verify botRequestId fallback when sessionId changes',
+        title: 'botRequestId fallback',
+      })
+      const work1 = fakeB.createdWork[0]!.sessionId
+      await finishWorkTurn(currentMgrB, fakeB, work1, 'Matched via botRequestId.')
+
+      await mgrA.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-b',
+        sessionId: 'b-retried-new-session',
+        botRequestId: started1.requestId,
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+      })
+      expect(fakeA.handoffEntries.find((e) => e.entryId === started1.entryId)).toMatchObject({
+        status: 'completed',
+        summary: 'Matched via botRequestId.',
+      })
+
+      // Case 2: queued handoff with botSessionId=null learns sessionId on active update, then settles on session_removed.
+      const started2 = await mgrA.remoteHandoffs.startRemoteHandoff({
+        target: { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', bot: targetB },
+        sessionId: 'user-backfill-13931',
+        text: 'Verify active backfill enables session_removed match',
+        title: 'Active backfill',
+      })
+      const work2 = fakeB.createdWork[1]!.sessionId
+      const outboundMap = (
+        mgrA.remoteHandoffs as unknown as {
+          outbound: Map<string, { botSessionId: string | null; requestId?: string }>
+        }
+      ).outbound
+      const rec2 = [...outboundMap.values()].find((r) => r.requestId === started2.requestId)!
+      rec2.botSessionId = null
+
+      await mgrA.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-b',
+        sessionId: work2,
+        botRequestId: started2.requestId,
+        status: 'running',
+        permissionCount: 0,
+      })
+      expect(rec2.botSessionId).toBe(work2)
+
+      await finishWorkTurn(currentMgrB, fakeB, work2, 'Settled via session_removed after backfill.')
+      await mgrA.onRemoteEvent({
+        kind: 'session_removed',
+        hostId: 'host-b',
+        sessionId: work2,
+      })
+      expect(fakeA.handoffEntries.find((e) => e.entryId === started2.entryId)).toMatchObject({
+        status: 'completed',
+        summary: 'Settled via session_removed after backfill.',
+      })
     })
   })
 })
