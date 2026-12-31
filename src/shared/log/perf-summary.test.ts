@@ -261,4 +261,43 @@ describe('summarizePerfLogs', () => {
     expect(text).toContain('Patch Apply:')
     expect(text).toContain('Worker (highlight):')
   })
+
+  it('takes the last start alone, and lists what was held and started', () => {
+    const t0 = Date.parse('2026-12-30T02:00:00.000Z')
+    const line = (minute: number, proc: string, cat: string, fields: Record<string, unknown>) =>
+      JSON.stringify({
+        time: new Date(t0 + minute * 60_000).toISOString(),
+        mono: minute * 60_000,
+        process: proc,
+        cat,
+        ...fields,
+      })
+    const held = { upMin: 30, nodes: 9_000, sessions: 8, entries: 2_400, keptSessions: 2 }
+
+    const summary = summarizePerfLogs([
+      line(0, 'main', 'startup', {
+        stages: { firstInteractive: 900, sessionPainted: 5_000 },
+        took: { themes: 40, account: 7 },
+      }),
+      line(60, 'main', 'startup', { stages: { firstInteractive: 800 }, took: { themes: 30 } }),
+      line(60, 'agent-host', 'startup', { loadMs: 300, totalMs: 700, took: { construct: 90 } }),
+      line(90, 'renderer', 'memory', { ...held, reason: 'timer', heapMb: 512, hostHeapMb: 640 }),
+      line(120, 'agent-host', 'spawns', { minutes: 60, git: { focus: 4, timer: 2 } }),
+      line(180, 'agent-host', 'spawns', { minutes: 60, git: { timer: 3 }, gh: { timer: 1 } }),
+    ])!
+
+    expect(summary.startup).toEqual({ firstInteractive: 800 })
+    expect(summary.startupTook).toEqual({ main: { themes: 30 }, 'agent-host': { construct: 90 } })
+    expect(summary.memory).toEqual([
+      expect.objectContaining({ reason: 'timer', heapMb: 512, processMb: null, hostHeapMb: 640 }),
+    ])
+    expect(summary.started).toEqual({
+      minutes: 120,
+      byKind: { git: { focus: 4, timer: 5 }, gh: { timer: 1 } },
+    })
+    const text = formatPerfSummaryText(summary)
+    expect(text).toContain('Slowest Startup Steps of main (ms): themes=30')
+    expect(text).toContain('heap=512MB, process=?MB, host heap=640MB')
+    expect(text).toContain('git: focus=4, timer=5')
+  })
 })

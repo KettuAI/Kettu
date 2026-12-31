@@ -74,6 +74,16 @@ const VALID_STEP_STATES = new Set<FollowStepState>([
   'error',
 ])
 
+/** `ids` once each and in order, as the host keeps them, so a long list is seldom sorted here. */
+function inOrder(ids: readonly string[]): string[] {
+  const ordered = ids.every((id, i) => i === 0 || ids[i - 1]! < id)
+  return ordered ? [...ids] : [...new Set(ids)].sort()
+}
+
+function sameIds(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  return a?.length === b?.length && (a?.every((id, i) => id === b![i]) ?? true)
+}
+
 function openPullRequestOf(session: SessionSummary): number | undefined {
   if (session.prs) {
     const open = session.prs.find((pr) => pr.state === 'open' || pr.state === 'draft')
@@ -917,7 +927,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       ...(followRunning.length > 0 ? { running: followRunning } : {}),
       ...(followBackground.length > 0 ? { background: followBackground } : {}),
       ...(input.activeSessionIds !== undefined
-        ? { sessions: [...new Set(input.activeSessionIds)].sort() }
+        ? { sessions: inOrder(input.activeSessionIds) }
         : {}),
       ...(input.bots !== undefined ? { bots: botsRecord } : {}),
       ...(input.projects !== undefined ? { projects: projectsRecord } : {}),
@@ -940,7 +950,9 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
 
 /** The snapshots one after another, which tell when background tasks ended and what is no news. */
 export class LiveActivityReport {
+  /** The last snapshot without the ids of all sessions, and those ids. */
   private lastJson = ''
+  private lastIds: string[] | undefined
   /** By session that waits on background tasks, when the turn that left them ended. */
   private waiting = new Map<string, number>()
   /** By session whose tasks are over, that turn's end and when they ended. */
@@ -953,9 +965,12 @@ export class LiveActivityReport {
       ...input,
       backgroundEndedAt: (s) => this.over.get(s.id)?.at,
     })
-    const json = JSON.stringify(activity)
-    if (json === this.lastJson) return null
+    // The ids seldom change and are most of the text, so they are compared on their own.
+    const { sessions: ids, ...follow } = activity.follow ?? {}
+    const json = JSON.stringify({ ...activity, follow })
+    if (json === this.lastJson && sameIds(ids, this.lastIds)) return null
     this.lastJson = json
+    this.lastIds = ids
     return activity
   }
 

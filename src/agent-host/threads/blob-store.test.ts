@@ -206,6 +206,26 @@ describe('blob-store', () => {
     }
   })
 
+  it('keeps media in the database when its file cannot be written', () => {
+    const root = tempDir()
+    const dbFile = path.join(root, 'threads.db')
+    const db = createV20Db(dbFile)
+    const warnings: string[] = []
+    try {
+      // A file where the folder belongs.
+      writeFileSync(blobsDirForDb(dbFile), '')
+      const store = new ThreadBlobStore(db, blobsDirForDb(dbFile), (_, msg) => warnings.push(msg))
+      const bytes = new Uint8Array([7, 8, 9])
+      const hash = blobHash(bytes)
+      insertThreadRow(db, 's1')
+      store.put('s1', { hash, mime: 'image/png', data: bytes }, true)
+      expect(store.get('s1', hash)).toEqual({ hash, mime: 'image/png', data: bytes })
+      expect(warnings).toHaveLength(1)
+    } finally {
+      db.close()
+    }
+  })
+
   it('sweeps orphaned files and stale temp files while preserving active temp files, referenced blobs, and symlinks', () => {
     const root = tempDir()
     const blobsDir = path.join(root, 'blobs')
@@ -239,13 +259,14 @@ describe('blob-store', () => {
     expect(sweepExternalBlobs(path.join(root, 'missing-dir'), new Set())).toEqual({
       removedBlobs: 0,
       removedTemps: 0,
+      keptBlobs: 0,
     })
 
     const result = sweepExternalBlobs(blobsDir, new Set([keptHash]), {
       minTempAgeMs: 60_000,
       now: () => nowMs,
     })
-    expect(result).toEqual({ removedBlobs: 1, removedTemps: 1 })
+    expect(result).toEqual({ removedBlobs: 1, removedTemps: 1, keptBlobs: 0 })
     expect(existsSync(blobFilePath(blobsDir, keptHash))).toBe(true)
     expect(existsSync(blobFilePath(blobsDir, orphanHash))).toBe(false)
     expect(existsSync(staleTemp)).toBe(false)
@@ -253,6 +274,16 @@ describe('blob-store', () => {
     expect(existsSync(unrelated)).toBe(true)
     expect(existsSync(outsideTarget)).toBe(true)
     expect(readFileSync(outsideTarget, 'utf8')).toBe('outside')
+
+    // Far more files than a crash leaves belong to another database, so they stay.
+    for (let i = 0; i < 101; i++) {
+      const data = Buffer.from(`another database's ${i}`)
+      writeExternalBlobFile(blobsDir, blobHash(data), data)
+    }
+    expect(sweepExternalBlobs(blobsDir, new Set([keptHash]))).toMatchObject({
+      removedBlobs: 0,
+      keptBlobs: 101,
+    })
 
     // Reject path traversal hashes on blobFilePath.
     expect(() => blobFilePath(blobsDir, '../etc/passwd')).toThrow(/Invalid blob hash/)

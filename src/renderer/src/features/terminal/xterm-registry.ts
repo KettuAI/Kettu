@@ -7,6 +7,7 @@ import { TerminalInputQueue, TerminalReplayGate } from '@shared/terminal-input'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { openSessionLink } from '@renderer/features/session/open-link'
+import { countCache } from '@renderer/lib/cache-sizes'
 import { copyOrTell, tellPasteBlocked } from '@renderer/lib/clipboard'
 import { ClipboardBlocked, readClipboardText } from '@renderer/lib/clipboard-access'
 import { createCssColorResolver } from '@renderer/lib/css-color'
@@ -139,6 +140,7 @@ export interface Instance {
 
 const instances = new Map<string, Promise<Instance>>()
 const ready = new Map<string, Instance>()
+countCache('terminals', () => ready.size)
 
 setLiveTerminalSizeProvider((panel, split) => {
   if (split) return null

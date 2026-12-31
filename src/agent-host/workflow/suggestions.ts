@@ -475,6 +475,11 @@ function problemLines(
 
 export class WorkflowSuggestions {
   private data: SuggestionsFile = emptySuggestionsFile()
+  /** `cards` by session; `load` and `trim`, which follows each new card, put other `cards` there. */
+  private grouped: {
+    cards: SuggestionsFile['suggestions']
+    bySession: Map<string, SuggestionRecord[]>
+  } | null = null
   /** Cards whose Start or Save is under way. */
   private readonly running = new Set<string>()
   /** Hashes written during this host run, protected from concurrent post-ready sweep. */
@@ -850,8 +855,14 @@ export class WorkflowSuggestions {
    * can go on.
    */
   waitingCount(sessionId: string): number {
+    // Asked for one session after another, and most have none of the many kept.
+    const cards = this.data.suggestions
+    if (this.grouped?.cards !== cards) {
+      const bySession = Map.groupBy(Object.values(cards), (record) => record.sessionId)
+      this.grouped = { cards, bySession }
+    }
     let count = 0
-    for (const record of Object.values(this.data.suggestions)) {
+    for (const record of this.grouped.bySession.get(sessionId) ?? []) {
       if (waitingStart(record, sessionId)) count++
     }
     return count

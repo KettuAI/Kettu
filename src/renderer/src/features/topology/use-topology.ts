@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { DiscoveredHosts } from '@shared/remote/discovery'
-import type { RemoteStatus } from '@shared/remote/status'
+import { sshIdleTimeoutMinutes } from '@shared/remote/hosts'
+import { STATUS_LIVE_MS, type RemoteStatus } from '@shared/remote/status'
 import { pollInTurn } from '@shared/remote/poll'
 import { withSessions } from '@shared/remote/sessions'
 import {
@@ -10,8 +11,15 @@ import {
   type TopoComputer,
   type Topology,
 } from '@shared/remote/topology'
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { isWeb } from '@renderer/lib/platform'
-import { useHomeHost, useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
+import {
+  useHomeHost,
+  useHostsStore,
+  useOtherHost,
+  useOtherHosts,
+  type OtherHost,
+} from '@renderer/stores/hosts'
 import { scopeOfHost } from '@renderer/stores/host-scope'
 import { useRemoteStore } from '@renderer/stores/remote'
 import type { TopologyScope } from '@renderer/stores/topology'
@@ -20,6 +28,9 @@ import { useDiscoveredHosts, useRereadDiscovered } from '../settings/use-discove
 
 /** How often the all-computers view reads the other computers' sessions while it is open. */
 const FLEET_POLL_MS = 3_000
+
+/** How long after a read of the status the next one keeps its numbers live. */
+const STATUS_RENEW_MS = STATUS_LIVE_MS - 10_000
 
 function otherComputer(host: OtherHost, status: RemoteStatus | null): TopoComputer {
   return {
@@ -92,6 +103,39 @@ export function useLocalTopology(
       account: target ? null : account,
     })
   }, [hostId, localStatus, targetStatus, others, online, relayNodes, self, account])
+}
+
+/**
+ * Keeps the round trips and byte counters in the status of `hostId`'s computer, or of this one when
+ * it is null, live while the page is in view: a change of those alone comes at once only to who
+ * reads the status. It comes as any other change does, so the answers are not used.
+ */
+function useLiveStatus(hostId: string | null): void {
+  const selfOnline = useSelfOnline()
+  const host = useOtherHost(hostId)
+  const online = hostId === null ? selfOnline : host?.connection.state === 'online'
+  // Each read counts as use, so going on would keep such a computer from disconnecting when idle.
+  const idles = sshIdleTimeoutMinutes(host?.ssh) > 0
+  useEffect(() => {
+    if (!online) return
+    const read = async (): Promise<void> => {
+      await scopeOfHost(hostId).api.remote.status()
+    }
+    let stop: (() => void) | undefined
+    const follow = (hidden: boolean): void => {
+      stop?.()
+      stop = undefined
+      if (hidden) return
+      if (idles) void read().catch(() => {})
+      else stop = pollInTurn(read, STATUS_RENEW_MS)
+    }
+    follow(isPageHidden())
+    const unsubscribe = subscribePageVisibility(follow)
+    return () => {
+      unsubscribe()
+      stop?.()
+    }
+  }, [hostId, online, idles])
 }
 
 /** The other computers' remote access status, read while `active`, by host id. */
@@ -185,6 +229,7 @@ export function useLiveTopology(
   const fleet = scope === 'fleet'
   const account = useDiscoveredHosts()
   useRereadDiscovered()
+  useLiveStatus(fleet ? null : hostId)
   const local = useLocalTopology(hostId, account)
   const all = useFleetTopology(fleet, account)
   const remoteOn = scopeOfHost(hostId).useRemoteStore((s) => s.status?.state === 'on')

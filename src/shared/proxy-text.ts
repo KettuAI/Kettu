@@ -22,6 +22,8 @@ export function hasCredentials(url: string): boolean {
 /** Masks inline proxy credentials (both `scheme://user:pass@host` and bare `user:pass@host`). */
 export function redactProxyCredentials(url: string): string {
   const trimmed = url.trim()
+  // Before a raw hash, even a parseable authority may be part of the credentials.
+  if (trimmed.includes('#')) return trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)?.*@/is, '$1•••@')
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
     const masked = trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#\\]*@/i, '$1•••@')
     if (masked !== trimmed) return masked

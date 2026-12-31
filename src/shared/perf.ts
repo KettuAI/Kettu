@@ -2,6 +2,8 @@
 // Performance logs never leave the computer on their own; they are only included when the user
 // reviews and manually submits or saves a problem report.
 
+import { SCRIPT_FILE } from './app-scheme'
+
 /** Prefix of per-process performance log files in the logs folder (`perf-<process>.log`). */
 export const PERF_PREFIX = 'perf-'
 
@@ -37,6 +39,10 @@ export const PERF_THRESHOLDS = {
   windowMs: 5_000,
   /** Interval for L1 renderer DOM and heap snapshots while visible. */
   domSampleMs: 15_000,
+  /** Interval for the always-on record of what a page holds. */
+  memoryMs: 30 * 60_000,
+  /** How long a window was hidden before that record is also written as it shows again. */
+  memoryAfterHiddenMs: 60_000,
 } as const
 
 export interface RendererFrameRecord {
@@ -54,15 +60,52 @@ export interface RendererFrameRecord {
   view: string
 }
 
+/** What some work was done for: the window coming to the front, a turn that ended, and so on. */
+export type WorkCause = 'focus' | 'turn' | 'timer' | 'user' | 'start' | 'other'
+
+const WORK_CAUSES: ReadonlySet<unknown> = new Set<WorkCause>([
+  'focus',
+  'turn',
+  'timer',
+  'user',
+  'start',
+  'other',
+])
+
+export function isWorkCause(value: unknown): value is WorkCause {
+  return WORK_CAUSES.has(value)
+}
+
+/** One script of a long frame, named by our own bundle or by the browser. */
+export interface LongFrameScript {
+  ms: number
+  /** Style and layout this script asked for while it ran. */
+  forcedMs?: number
+  /** The bundle's file, and the character in it where the called function starts. */
+  file?: string
+  pos?: number
+  fn?: string
+  /** What called it, such as `BUTTON.onclick` or `TimerHandler:setTimeout`. */
+  by?: string
+}
+
 export interface RendererLoafRecord {
   cat: 'loaf'
   at: number
   ms: number
   blockMs: number
   layoutMs?: number
+  /** Style and layout that all scripts of the frame asked for while they ran. */
+  forcedMs?: number
   view: string
   lastAction?: string
+  /** From that action to the start of the frame; 0 when it came during the frame. */
+  lastActionAgoMs?: number
+  /** The slowest script, as `file:function`. */
   script?: string
+  /** The slowest scripts, slowest first. */
+  scripts?: LongFrameScript[]
+  heapMb?: number
 }
 
 export interface RendererInteractionRecord {
@@ -132,6 +175,40 @@ export interface RendererWorkerRecord {
   view: string
 }
 
+/** The first content a page drew after it loaded: a session, or New session ready for input. */
+export interface RendererLaunchRecord {
+  cat: 'launch'
+  at: number
+  shown: LaunchContent
+  /** Since the page began to load. */
+  ms: number
+  view: string
+}
+
+export type LaunchContent = 'session' | 'new'
+
+/** What a page holds, every half hour and when its window shows again after a while. */
+export interface RendererMemoryRecord {
+  cat: 'memory'
+  at: number
+  reason: 'timer' | 'shown'
+  /** Minutes since the page loaded. */
+  upMin: number
+  /** Minutes the window has been hidden for, or was until it showed again just now. */
+  hiddenMin?: number
+  heapMb?: number
+  nodes: number
+  /** Sessions whose entries the page has in memory, those entries, and the most of one session. */
+  sessions: number
+  entries: number
+  longestSession: number
+  /** Sessions still drawn behind the shown ones. */
+  keptSessions: number
+  /** How many things each of the larger caches holds, by the cache's name. */
+  caches: Record<string, number>
+  view: string
+}
+
 export type RendererPerfRecord =
   | RendererFrameRecord
   | RendererLoafRecord
@@ -140,6 +217,8 @@ export type RendererPerfRecord =
   | RendererSpanRecord
   | RendererPatchRecord
   | RendererWorkerRecord
+  | RendererLaunchRecord
+  | RendererMemoryRecord
 
 /** An active independent local performance recording session (no verbose or debug ports). */
 export interface PerfRecording {
@@ -174,6 +253,13 @@ const MAX_PAST_MS = 5 * 60_000
 const MAX_FUTURE_MS = 60_000
 const SAFE_LABEL = /^[A-Za-z0-9._:@/-]+$/
 const MAX_METRIC = 86_400_000
+/** The most scripts a long frame's record names. */
+export const MAX_FRAME_SCRIPTS = 3
+const FUNCTION_NAME = /^[\w$#.<>]{1,80}$/
+// A kind of call, or an event with its target's tag: never the id or address of an element.
+const CALLER = /^[A-Za-z][\w-]{0,40}(?:[.:][A-Za-z][\w-]{0,40}){0,3}$/
+const MAX_CACHES = 16
+const CACHE_NAME = /^[A-Za-z]{1,32}$/
 
 function safeLabel(value: unknown, fallback?: string): string | undefined {
   if (typeof value !== 'string') return fallback
@@ -193,6 +279,41 @@ function safeNonNegInt(value: unknown): number | null {
 function safeOptionalNonNegInt(value: unknown): number | undefined | null {
   if (value === undefined) return undefined
   return safeNonNegInt(value)
+}
+
+/** A script of a long frame with nothing that is not a name of ours, or null when it is not one. */
+export function longFrameScript(raw: unknown): LongFrameScript | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const { ms, forcedMs, file, pos, fn, by } = raw as Record<string, unknown>
+  const duration = safeNonNegInt(ms)
+  if (duration === null) return null
+  const own = typeof file === 'string' && SCRIPT_FILE.test(file)
+  return {
+    ms: duration,
+    ...optionalInt('forcedMs', forcedMs),
+    // A function that is not in our bundle can have any name.
+    ...(own && {
+      file,
+      ...optionalInt('pos', pos),
+      ...(typeof fn === 'string' && FUNCTION_NAME.test(fn) && { fn }),
+    }),
+    ...(typeof by === 'string' && CALLER.test(by) && { by }),
+  }
+}
+
+function optionalInt<K extends string>(key: K, value: unknown): { [P in K]?: number } {
+  const count = safeNonNegInt(value)
+  return count === null ? {} : ({ [key]: count } as { [P in K]?: number })
+}
+
+function safeCaches(value: unknown): Record<string, number> {
+  if (typeof value !== 'object' || value === null) return {}
+  const caches: Record<string, number> = {}
+  for (const [name, size] of Object.entries(value).slice(0, MAX_CACHES)) {
+    const count = safeNonNegInt(size)
+    if (count !== null && CACHE_NAME.test(name)) caches[name] = count
+  }
+  return caches
 }
 
 function clampAt(value: unknown, now: number): number | null {
@@ -255,15 +376,23 @@ function parseRecord(raw: unknown, now: number): RendererPerfRecord | null {
       if (ms === null || blockMs === null || layoutMs === null) return null
       const lastAction = safeLabel(item['lastAction'])
       const script = safeLabel(item['script'])
+      const scripts = Array.isArray(item['scripts'])
+        ? item['scripts'].slice(0, MAX_FRAME_SCRIPTS).flatMap((raw) => longFrameScript(raw) ?? [])
+        : []
       return {
         cat: 'loaf',
         at,
         ms,
         blockMs,
         ...(layoutMs !== undefined ? { layoutMs } : {}),
+        ...optionalInt('forcedMs', item['forcedMs']),
         view,
-        ...(lastAction ? { lastAction } : {}),
+        ...(lastAction
+          ? { lastAction, ...optionalInt('lastActionAgoMs', item['lastActionAgoMs']) }
+          : {}),
         ...(script ? { script } : {}),
+        ...(scripts.length > 0 ? { scripts } : {}),
+        ...optionalInt('heapMb', item['heapMb']),
       }
     }
     case 'interaction': {
@@ -411,6 +540,47 @@ function parseRecord(raw: unknown, now: number): RendererPerfRecord | null {
         execMaxMs,
         totalExecMs,
         ...(cacheHits !== undefined ? { cacheHits } : {}),
+        view,
+      }
+    }
+    case 'launch': {
+      const { shown } = item
+      const ms = safeNonNegInt(item['ms'])
+      if ((shown !== 'session' && shown !== 'new') || ms === null) return null
+      return { cat: 'launch', at, shown, ms, view }
+    }
+    case 'memory': {
+      const { reason } = item
+      const upMin = safeNonNegInt(item['upMin'])
+      const nodes = safeNonNegInt(item['nodes'])
+      const sessions = safeNonNegInt(item['sessions'])
+      const entries = safeNonNegInt(item['entries'])
+      const longestSession = safeNonNegInt(item['longestSession'])
+      const keptSessions = safeNonNegInt(item['keptSessions'])
+      if (
+        (reason !== 'timer' && reason !== 'shown') ||
+        upMin === null ||
+        nodes === null ||
+        sessions === null ||
+        entries === null ||
+        longestSession === null ||
+        keptSessions === null
+      ) {
+        return null
+      }
+      return {
+        cat: 'memory',
+        at,
+        reason,
+        upMin,
+        ...optionalInt('hiddenMin', item['hiddenMin']),
+        ...optionalInt('heapMb', item['heapMb']),
+        nodes,
+        sessions,
+        entries,
+        longestSession,
+        keptSessions,
+        caches: safeCaches(item['caches']),
         view,
       }
     }
