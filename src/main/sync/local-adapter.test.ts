@@ -893,6 +893,63 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
     },
   )
 
+  it.each(['changed', 'cleared', 'unchanged'])(
+    'checks local edits before retrying a deferred plugin secret: %s',
+    async (edit) => {
+      const shared = {
+        vault: new FakeSyncVaultServer(),
+        marketPackages: makeStandardPackages(),
+        enableNewDomains: true,
+      }
+      const a = await createDesktopDevice({ ...shared, deviceId: 'source', deviceName: 'Source' })
+      const b = await createDesktopDevice({
+        ...shared,
+        deviceId: 'receiver',
+        deviceName: 'Receiver',
+      })
+      const id = 'p123456789abc'
+      const itemId = `plugin-secret:${id}`
+      try {
+        a.pluginSecrets[id] = { token: 'initial' }
+        const { recovery } = await a.service.enableFresh()
+        await b.service.restoreWithRecoveryCode(recovery.recoveryCode)
+        expect(b.pluginSecrets[id]).toEqual({ token: 'initial' })
+        a.pluginSecrets[id] = { token: 'remote' }
+        await a.service.syncNow()
+        const apply = b.adapter.applyRemoteChanges.bind(b.adapter)
+        const spy = vi.spyOn(b.adapter, 'applyRemoteChanges').mockImplementation(async (batch) => {
+          if (batch.upserts.some((item) => item.itemId === itemId)) b.setAgentHostOnline(false)
+          try {
+            return await apply(batch)
+          } finally {
+            b.setAgentHostOnline(true)
+          }
+        })
+        await b.service.syncNow()
+        expect(
+          spy.mock.calls.some(([batch]) => batch.upserts.some((item) => item.itemId === itemId)),
+        ).toBe(true)
+        spy.mockRestore()
+        expect(b.pluginSecrets[id]).toEqual({ token: 'initial' })
+        if (edit === 'changed') b.pluginSecrets[id] = { token: 'mine' }
+        if (edit === 'cleared') delete b.pluginSecrets[id]
+        const next = await b.service.syncNow()
+        const expected = edit === 'unchanged' ? 'remote' : edit === 'changed' ? 'mine' : undefined
+        expect(b.pluginSecrets[id]?.token).toBe(expected)
+        expect(
+          next.conflicts.some(
+            (conflict) => conflict.domain === 'secrets' && conflict.itemId === itemId,
+          ),
+        ).toBe(edit !== 'unchanged')
+        await b.service.syncNow()
+        expect(b.pluginSecrets[id]?.token).toBe(expected)
+      } finally {
+        await b.dispose()
+        await a.dispose()
+      }
+    },
+  )
+
   it('leaves legacy local plugin secrets untouched across devices, including cloud deletions', async () => {
     const shared = {
       vault: new FakeSyncVaultServer(),

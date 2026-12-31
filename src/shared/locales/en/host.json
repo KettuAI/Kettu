@@ -2420,6 +2420,7 @@
     "noPlugin": "There’s no plugin.json in {{url}}",
     "gitUnavailable": "Git couldn’t fetch the plugin. Check the address, branch or tag, and make sure Git on this computer can clone it without a prompt.",
     "gitFolder": "Choose a plugin folder inside the Git repository.",
+    "inventoryUnavailable": "Kettu couldn’t read the installed plugins. Retry when the file is accessible, or restore the plugin inventory from a valid backup.",
     "gitChanged": "The Git revision changed. Review the latest update before installing.",
     "installChanged": "The plugin has changed since installation. This install can no longer be undone.",
     "noPlan": "That check of the plugin is no longer kept. Check the plugin again.",

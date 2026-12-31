@@ -1,6 +1,7 @@
 // The host's record of each installed plugin: where it came from, the version in place, what it
 // holds, the ids its items are kept by, and an update that waits for the user.
 
+import { readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { isArtifactTypeName } from '@shared/artifact-types'
 import { gitPluginSource } from '@shared/plugin-git'
@@ -980,20 +981,33 @@ export function emptyPluginsFile(): PluginsFile {
   return { version: 1, plugins: {} }
 }
 
+class PluginInventory extends JsonFile<PluginsFile> {
+  override async load(): Promise<PluginsFile> {
+    const inventory = await super.load()
+    if (this.status === 'corrupt' || this.readOnly) inventory.incomplete = true
+    if (this.status === 'missing') {
+      // Recovery renames the damaged file before returning. The backup survives a failed write.
+      const entries = await readdir(path.dirname(this.file)).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return []
+          throw error
+        },
+      )
+      const prefix = `${path.basename(this.file)}.corrupt-`
+      if (entries.some((name) => name.startsWith(prefix) && name.endsWith('.json')))
+        inventory.incomplete = true
+    }
+    return inventory
+  }
+}
+
 export function pluginsFile(userDataPath: string, log: LogFn): JsonFile<PluginsFile> {
-  const file: JsonFile<PluginsFile> = new JsonFile<PluginsFile>({
+  return new PluginInventory({
     file: path.join(userDataPath, 'state', 'kettu-plugins.json'),
     version: PLUGINS_VERSION,
     migrations: PLUGINS_MIGRATIONS,
     parse: parsePluginsFile,
-    empty: () => {
-      const empty = emptyPluginsFile()
-      if (file.status === 'newer' || file.status === 'corrupt') empty.incomplete = true
-      // Recovery moved the unreadable file aside. Don't mistake it for a fresh install next launch.
-      if (file.status === 'corrupt') file.save(empty)
-      return empty
-    },
+    empty: emptyPluginsFile,
     log,
   })
-  return file
 }

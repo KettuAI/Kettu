@@ -1350,11 +1350,8 @@ export class ConfigSyncManager {
       if (optKey !== null && !this.optionalDomains[optKey]) return false
     }
     // What earlier versions uploaded stays as it is: never taken, changed or deleted from here.
-    if (
-      domain === 'secrets' &&
-      (isAddedAgentEnv(itemId) || this.options.adapter.isLocalPluginSecret?.(itemId))
-    )
-      return false
+    if (domain === 'secrets')
+      return !isAddedAgentEnv(itemId) && !this.options.adapter.isLocalPluginSecret?.(itemId)
     return true
   }
 
@@ -3696,7 +3693,8 @@ export class ConfigSyncManager {
 
         if (existing.pendingApply) {
           if (
-            existing.pendingApply === 'failed' &&
+            (existing.pendingApply === 'failed' ||
+              existing.pendingApplyReason === 'plugins_unavailable') &&
             existing.pendingLocalChecksum !== undefined &&
             existing.pendingLocalChecksum !== checksum &&
             existing.record.checksum !== checksum
@@ -3760,12 +3758,15 @@ export class ConfigSyncManager {
         if (isScopeUnavailable(domain, entry.record.itemId, unavailableScopes)) continue
         if (
           entry.gated ||
-          entry.pendingApply ||
           entry.pendingDeleteApply ||
           entry.conflictHold ||
           state.stagedExecutables[`${domain}:${entry.record.itemId}`] ||
           this.hasUnresolvedConflict(domain, entry.record.itemId, state)
-        ) {
+        )
+          continue
+        if (entry.pendingApply) {
+          if (entry.pendingApplyReason === 'plugins_unavailable' && entry.pendingLocalChecksum)
+            this.holdUnsyncedLocal(state, key, null, now)
           continue
         }
         if (
@@ -3826,27 +3827,21 @@ export class ConfigSyncManager {
   }
 
   /** Turns a pending apply or delete into a conflict because the local item changed meanwhile. */
-  private holdUnsyncedLocal(
-    state: PersistedSyncState,
-    key: string,
-    value: unknown,
-    now: number,
-  ): void {
+  private holdUnsyncedLocal(state: PersistedSyncState, key: string, value: unknown, now: number) {
     const { etag, revision, remoteItemId, record: remote } = state.items[key]!
     state.lamport += 1
-    const merged = mergeCollectionItem(
-      createActiveRecord({
-        domain: remote.domain,
-        itemId: remote.itemId,
-        value,
-        lamport: state.lamport,
-        updatedAt: now,
-        deviceId: this.options.deviceId,
-        baseChecksum: null,
-      }),
-      remote,
-      { now },
-    )
+    const local = {
+      domain: remote.domain,
+      itemId: remote.itemId,
+      lamport: state.lamport,
+      deviceId: this.options.deviceId,
+      baseChecksum: null,
+    }
+    const changed =
+      value === null
+        ? createTombstoneRecord({ ...local, deletedAt: now })
+        : createActiveRecord({ ...local, value, updatedAt: now })
+    const merged = mergeCollectionItem(changed, remote, { now })
     state.items[key] = {
       etag,
       revision,

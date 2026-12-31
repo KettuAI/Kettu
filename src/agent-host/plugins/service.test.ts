@@ -88,6 +88,7 @@ async function host(
   data: PluginsFile = emptyPluginsFile(),
   options: {
     userDataPath?: string
+    beforeLoad?: () => void
     exec?: Exec
     appVersion?: string
     autoUpdateSafeExtensions?: boolean
@@ -162,7 +163,10 @@ async function host(
     userDataPath: dir,
     exec: options.exec,
     file: {
-      load: async () => structuredClone(saved),
+      load: async () => {
+        options.beforeLoad?.()
+        return structuredClone(saved)
+      },
       save: (value) => {
         saved = structuredClone(value)
       },
@@ -628,6 +632,28 @@ it.each(['menu', 'restart', 'server only', 'missing', 'invalid'])(
   30000,
 )
 
+it('re-reads the original inventory before installing after a temporary read failure', async () => {
+  const first = await host()
+  const { plugin } = await installFolder(first)
+  const original = first.saved()
+  first.plugins.stop()
+  let blocked = true
+  const reopened = await host(original, {
+    beforeLoad: () => {
+      if (blocked) throw new Error('EIO')
+    },
+  })
+  const install = async () =>
+    reopened.plugins.install((await reopened.plugins.inspect(fromMarket)).token)
+  await expect(install()).rejects.toMatchObject({ code: 'unavailable' })
+  expect(reopened.saved()).toEqual(original)
+  blocked = false
+  const added = await install()
+  expect(reopened.saved().plugins[plugin.id]).toEqual(original.plugins[plugin.id])
+  expect(reopened.saved().plugins[added.id]).toBeDefined()
+  expect(reopened.saved().incomplete).toBeUndefined()
+})
+
 it('distinguishes a new plugin inventory from a corrupt one across restarts', async () => {
   const file = pluginsFile(root, log)
   expect(await file.load()).toEqual(emptyPluginsFile())
@@ -635,6 +661,8 @@ it('distinguishes a new plugin inventory from a corrupt one across restarts', as
   await writeFile(file.file, '{')
   expect((await file.load()).incomplete).toBe(true)
   await file.flush()
+  expect(existsSync(file.file)).toBe(false)
+  expect(existsSync(file.backupPath!)).toBe(true)
   expect((await pluginsFile(root, log).load()).incomplete).toBe(true)
   await writeFile(file.file, JSON.stringify(emptyPluginsFile()))
   expect((await pluginsFile(root, log).load()).incomplete).toBeUndefined()

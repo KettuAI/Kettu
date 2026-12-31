@@ -673,10 +673,7 @@ export class PluginsService {
     }
   }
 
-  /**
-   * Makes a change in turn, and again after a program it needs was fetched: a download can take
-   * minutes, in which every other change goes on, a recall first of all.
-   */
+  /** Fetch outside the queue so that recalls and other changes can proceed, then retry. */
   private async withProgram<T>(change: () => Promise<T>): Promise<T> {
     const fetched: ProgramNeeded[] = []
     this.changing++
@@ -1101,10 +1098,7 @@ export class PluginsService {
       )
   }
 
-  /**
-   * Reads a source's package and says what it holds and would run. Fetching it is all that
-   * happens: nothing is written into the host's data and nothing of it runs.
-   */
+  /** Inspect a package without installing or running it. */
   async inspect(source: PluginSource): Promise<PluginPlan> {
     const plan = await this.plan(source, null)
     const { contents } = this.plans.get(plan.token)!.pkg
@@ -1135,6 +1129,8 @@ export class PluginsService {
     const [fetched] = await Promise.all([this.fetch(asked), this.deps.recalls?.fresh()])
     const source = fetched.source ?? asked
     const file = await this.load()
+    if (file.incomplete === true)
+      throw new HostError('unavailable', t('plugins.inventoryUnavailable'))
     const id = pluginId(source, this.platform)
     const token = randomUUID()
     for (const [key, plan] of this.plans) {
@@ -1245,11 +1241,7 @@ export class PluginsService {
     ])
   }
 
-  /**
-   * Uninstalls a plugin with every item it brought and its own folder. An undoable uninstall keeps its folder, data and secrets for
-   * `UNINSTALL_UNDO_MS`, so `restore` brings it back as it was; the folder is listed for removal,
-   * so a host that stops meanwhile removes it when it starts again.
-   */
+  /** Undo keeps the folder, data and secrets until UNINSTALL_UNDO_MS or a host restart. */
   uninstall(id: string, options?: UninstallOptions): Promise<void> {
     return this.queued(() => this.uninstallLocked(id, options))
   }
@@ -1964,6 +1956,8 @@ export class PluginsService {
     const accepted = await this.refuseRecalled(source, fetched, before, acceptRecall)
     const was = before ? await this.snapshot(before) : null
     const file = await this.load()
+    if (file.incomplete === true || file.plugins[id] !== before)
+      throw new HostError('unavailable', t('plugins.inventoryUnavailable'))
     const undoable = this.trash.has(id)
     if (!before && !undoable && file.pendingRemovals?.includes(id)) {
       try {
@@ -2377,8 +2371,17 @@ export class PluginsService {
 
   load(): Promise<PluginsFile> {
     if (this.data) return Promise.resolve(this.data)
-    this.loading ??= this.deps.file.load().then(
-      async (file) => {
+    this.loading ??= this.deps.file
+      .load()
+      .catch((error: unknown): PluginsFile => {
+        this.deps.log('warn', `Could not read the installed plugins: ${(error as Error).message}`)
+        return { ...emptyPluginsFile(), incomplete: true }
+      })
+      .then(async (file) => {
+        if (file.incomplete === true) {
+          this.loading = null
+          return file
+        }
         await readAllowances(Object.values(file.plugins), (record) => this.packageDir(record))
         const refreshed = await refreshStaleManifests(Object.values(file.plugins), {
           appVersion: this.deps.appVersion,
@@ -2389,12 +2392,7 @@ export class PluginsService {
         })
         if (refreshed) this.deps.file.save(file)
         return (this.data = file)
-      },
-      (error: unknown) => {
-        this.deps.log('warn', `Could not read the installed plugins: ${(error as Error).message}`)
-        return (this.data = { ...emptyPluginsFile(), incomplete: true })
-      },
-    )
+      })
     return this.loading
   }
 }

@@ -2399,6 +2399,7 @@
     "noPlugin": "{{url}} 里没有 plugin.json",
     "gitUnavailable": "Git 无法获取插件。请检查地址、分支或标签，并确认安装插件的电脑已配置好 Git，能免交互克隆该仓库。",
     "gitFolder": "请选择 Git 仓库内的插件目录。",
+    "inventoryUnavailable": "无法读取已安装的插件。请在文件恢复可读后重试，或从有效备份恢复插件清单。",
     "gitChanged": "Git 提交已变化，请重新查看更新后再安装。",
     "installChanged": "插件在安装后已发生变化，无法再撤销这次安装。",
     "noPlan": "这次检查的结果已经不在了，请重新检查这个插件。",
