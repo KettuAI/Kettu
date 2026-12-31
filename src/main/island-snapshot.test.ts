@@ -69,6 +69,87 @@ function makeHostInput(
 }
 
 describe('buildIslandSnapshot', () => {
+  it('resolves the owning Bot across hosts and only replaces its own workspace name', () => {
+    const running = { agentId: 'codex', status: 'running' } as const
+    const bot = { botId: 'b', role: 'work', botName: 'Saved alice@example.com' } as const
+    const work = { ...running, origin: 'bot_work', bot } as const
+    const local = [
+      makeSession({
+        ...running,
+        id: 'main',
+        origin: 'bot_main',
+        bot: { ...bot, role: 'main' },
+        projectPath: '/data/bots/b/workspace',
+        title: 'Plan alice@example.com /Users/alice/project',
+      }),
+      makeSession({
+        ...work,
+        id: 'dispatch',
+        bot: { ...bot, homeHostId: 'paired' },
+        projectPath: '/repos/product',
+        title: 'Fix sk-live-1234567890abcd',
+      }),
+      makeSession({
+        ...work,
+        id: 'missing',
+        bot: { ...bot, homeHostId: 'offline' },
+        projectPath: '/repos/workspace',
+        title: 'Bearer secretvalue',
+      }),
+    ]
+    const paired = [
+      makeSession({
+        ...work,
+        id: 'work',
+        projectPath: 'D:\\app\\bots\\b\\workspace\\',
+        title: 'Review Bearer xyz987 C:\\Private\\app.ts',
+      }),
+      makeSession({
+        ...running,
+        id: 'user',
+        projectPath: '/repo/workspace',
+        title: 'Build\n api_key=private ~/secret/file C:/Users/bob/doc',
+      }),
+    ]
+    const input = {
+      now: NOW,
+      appVersion: '1',
+      quotaDisplayMode: 'used',
+      hosts: [
+        makeHostInput({
+          id: 'local',
+          name: 'Local',
+          platform: 'darwin',
+          sessions: new Map(local.map((s) => [s.id, s])),
+          botNames: new Map([['b', 'Local Bot /home/me/work']]),
+        }),
+        makeHostInput({
+          id: 'paired',
+          name: 'PC',
+          platform: 'win32',
+          sessions: new Map(paired.map((s) => [s.id, s])),
+          botNames: new Map([['b', 'Remote Bot token=secret']]),
+        }),
+      ],
+    } as const
+    for (const snapshot of [
+      buildIslandSnapshot(input),
+      buildIslandSnapshot({ ...input, includeSessionTitles: false }),
+    ]) {
+      expect(snapshot.activeSessions.map((s) => s.title)).toEqual([null, null, null, null, null])
+      expect(JSON.stringify(snapshot)).not.toContain('Plan')
+    }
+    const snapshot = buildIslandSnapshot({ ...input, includeSessionTitles: true })
+    const sessions = Object.fromEntries(snapshot.activeSessions.map((s) => [s.sessionId, s]))
+    expect(sessions).toMatchObject({
+      main: { origin: 'bot_main', botName: 'Local Bot', project: 'Local Bot', title: 'Plan' },
+      dispatch: { origin: 'bot_work', botName: 'Remote Bot', project: 'product', title: 'Fix' },
+      missing: { botName: 'Saved', project: 'workspace', title: null },
+      work: { botName: 'Remote Bot', project: 'Remote Bot', title: 'Review' },
+      user: { origin: 'user', botName: null, project: 'workspace', title: 'Build' },
+    })
+  })
+
   it('excludes Bot work replies from host and total unread counts but keeps active work', () => {
     const work = { origin: 'bot_work', agentId: 'codex' } as const
     const sessions = [
@@ -266,6 +347,9 @@ describe('buildIslandSnapshot', () => {
           hostId: 'host-win',
           hostName: 'Windows PC',
           sessionId: 'sess-win-wait',
+          origin: 'user',
+          botName: null,
+          title: null,
           agentId: 'antigravity',
           model: 'gemini-4-neon',
           project: 'my-project',
@@ -281,6 +365,9 @@ describe('buildIslandSnapshot', () => {
           hostId: 'local',
           hostName: 'Mac mini',
           sessionId: 'sess-local-run',
+          origin: 'user',
+          botName: null,
+          title: null,
           agentId: 'claude-code',
           model: 'claude-sonnet-4-6',
           project: 'kettu',
@@ -936,6 +1023,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
     async ({ platform, hostName, projectPath, detailPath, forbiddenPrefix }) => {
       let clock = NOW
       let currentLimitView: LimitView = 'left'
+      let titles = false
       let localEventListener: ((event: HostEvent) => void) | null = null
       let localCloseListener: (() => void) | null = null
       let localConnectCalls = 0
@@ -944,6 +1032,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
       const localSession = makeSession({
         id: `sess-${platform}-local`,
         agentId: 'codex',
+        title: 'Local title',
         projectPath,
         status: 'running',
         phase: 'edit',
@@ -958,16 +1047,18 @@ describe('IslandBridge snapshot integration across platforms', () => {
       const remoteSession = makeSession({
         id: 'sess-mac-remote',
         agentId: 'antigravity',
+        title: 'Remote title',
         projectPath: '/Users/dev/repos/kettu',
         status: 'awaiting_permission',
         attention: 'permission',
         permissionCount: 1,
       })
 
-      const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 10 })
+      const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 60_000 })
       const bridge = new IslandBridge({
         enabled: () => false,
         snapshotEnabled: () => true,
+        snapshotTitles: () => titles,
         allowed: () => true,
         windowFocused: () => false,
         colorMode: () => 'dark',
@@ -991,6 +1082,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
           }
         },
         callRemote: async (_hostId, method) => {
+          if (method === 'bots.list') return { bots: [{ id: 'b', name: 'Live Bot' }] } as never
           if (method === 'sessions.list') return [remoteSession] as never
           if (method === 'sessions.requests') {
             return {
@@ -1083,6 +1175,31 @@ describe('IslandBridge snapshot integration across platforms', () => {
       ])
       expect(JSON.stringify(live)).not.toContain('secret123')
       expect(JSON.stringify(live)).not.toContain(forbiddenPrefix)
+
+      // Changing just the preference bypasses the throttle without any feed events.
+      const readTitles = () =>
+        (JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot).activeSessions.map(
+          (s) => s.title,
+        )
+      expect(readTitles()).toEqual([null, null])
+      titles = true
+      bridge.settingsChanged()
+      await vi.waitFor(() => expect(readTitles()).toEqual(['Remote title', 'Local title']))
+      titles = false
+      bridge.settingsChanged()
+      await vi.waitFor(() => expect(readTitles()).toEqual([null, null]))
+
+      localEventListener!({
+        type: 'session.summary',
+        summary: {
+          ...localSession,
+          origin: 'bot_work',
+          bot: { botId: 'b', role: 'work', homeHostId: 'host-mac' },
+        },
+      })
+      await writer.flush()
+      const dispatched = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+      expect(dispatched.activeSessions.find((s) => s.hostId === 'local')?.botName).toBe('Live Bot')
 
       // Local agent-host restart reconnects on non-macOS while snapshot export is active.
       clock += 5_000

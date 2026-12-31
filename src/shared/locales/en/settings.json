@@ -1142,6 +1142,11 @@
       "description": "Sessions waiting for your approval.",
       "keywords": "badge"
     },
+    "islandSnapshotTitles": {
+      "name": "Include session titles in island-snapshot.json",
+      "description": "Local apps and scripts can read titles from this computer and paired hosts. Titles may contain sensitive information.",
+      "keywords": "Dynamic Island snapshot status bar export privacy"
+    },
     "island": {
       "name": "Dynamic Island",
       "description": "Show items needing you in the top Dynamic Island to reply inline, replacing those system notifications.",

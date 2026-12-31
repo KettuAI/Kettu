@@ -128,6 +128,7 @@ export interface IslandBridgeDeps {
    * without enabling or spawning the macOS helper.
    */
   snapshotEnabled?: () => boolean
+  snapshotTitles?: () => boolean
   /** Whether a kind's notification switch is on, which governs the island's pops too. */
   allowed(kind: HostAttention['kind'] | 'update'): boolean
   windowFocused(): boolean
@@ -296,6 +297,7 @@ export class IslandBridge {
   private limitView: LimitView
   private quitting = false
   private snapshotWritten = false
+  private snapshotTitles: boolean
   private readonly snapshot: IslandSnapshotWriter | null
   private readonly localPlatform: string
   /** The other hosts this computer knows, by id, with their names and platforms. */
@@ -309,6 +311,7 @@ export class IslandBridge {
     this.display = deps.display?.() ?? DEFAULT_ISLAND_DISPLAY
     this.limitView = deps.limitView?.() ?? 'used'
     this.snapshot = deps.snapshot ?? null
+    this.snapshotTitles = deps.snapshotTitles?.() ?? false
     this.localPlatform = deps.localPlatform ?? process.platform
   }
 
@@ -389,9 +392,13 @@ export class IslandBridge {
       this.changed()
     }
     this.appearanceChanged()
+    const titles = this.deps.snapshotTitles?.() ?? false
+    const titlesChanged = titles !== this.snapshotTitles
+    this.snapshotTitles = titles
     if (this.windowShown && this.snapshotActive()) {
       this.ensureHostsConnected()
       this.publishSnapshot()
+      if (titlesChanged) void this.snapshot?.flush()
     } else if (!this.snapshotActive()) {
       this.snapshot?.cancel()
       if ((this.phase === 'off' || this.phase === 'failed') && !this.trackingHosts()) {
@@ -1238,6 +1245,7 @@ export class IslandBridge {
         platform: this.localPlatform,
         online: !this.quitting && this.local !== null && this.hosts.has(LOCAL),
         sessions: localFeed?.sessions ?? emptySessions,
+        botNames: localFeed?.botNames,
         requests: localFeed?.requests ?? emptyRequests,
         tasks: localFeed?.tasks ?? emptyTasks,
       },
@@ -1252,6 +1260,7 @@ export class IslandBridge {
         platform: meta.platform,
         online: !this.quitting && Boolean(tracked?.host && !tracked.host.offline),
         sessions: tracked?.feed.sessions ?? emptySessions,
+        botNames: tracked?.feed.botNames,
         requests: tracked?.feed.requests ?? emptyRequests,
         tasks: tracked?.feed.tasks ?? emptyTasks,
       })
@@ -1266,6 +1275,7 @@ export class IslandBridge {
         appVersion: this.deps.version,
         now: this.now(),
         quotaDisplayMode: this.limitView,
+        includeSessionTitles: this.snapshotTitles,
         hosts: this.snapshotHostInputs(),
       })
     } catch (error) {

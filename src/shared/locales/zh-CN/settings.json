@@ -1140,6 +1140,11 @@
       "description": "等待你授权的会话。",
       "keywords": "角标 数字 badge"
     },
+    "islandSnapshotTitles": {
+      "name": "在 island-snapshot.json 中包含会话标题",
+      "description": "本地应用和脚本可以读取本机及配对主机的会话标题。标题可能含有敏感信息。",
+      "keywords": "灵动岛 快照 状态栏 导出 隐私"
+    },
     "island": {
       "name": "灵动岛",
       "description": "在屏幕顶部灵动岛展示待处理事项并就地回复；开启后替代同类系统通知。",

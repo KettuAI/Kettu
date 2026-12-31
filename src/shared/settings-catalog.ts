@@ -1498,6 +1498,22 @@ const ENTRIES = {
     systems: ['darwin'],
     ...flag('notifications', 'island', (file) => file.notifications.island),
   },
+  'notifications.island-snapshot-titles': {
+    section: 'notifications',
+    row: 'island-snapshot-titles',
+    group: 'notifications.groups.how',
+    name: 'notifications.islandSnapshotTitles.name',
+    description: 'notifications.islandSnapshotTitles.description',
+    keywords: 'notifications.islandSnapshotTitles.keywords',
+    part: 'desktop',
+    access: 'ask',
+    plugins: 'closed',
+    ...flag(
+      'notifications',
+      'islandSnapshotTitles',
+      (file) => file.notifications.islandSnapshotTitles,
+    ),
+  },
   'notifications.permission': {
     section: 'notifications',
     row: 'permission',

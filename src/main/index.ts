@@ -1329,6 +1329,7 @@ async function start(): Promise<void> {
       nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) &&
       settings.get().notifications.island,
     snapshotEnabled: () => true,
+    snapshotTitles: () => settings.get().notifications.islandSnapshotTitles,
     allowed: (kind) =>
       kind === 'update'
         ? settings.get().notifications.updates

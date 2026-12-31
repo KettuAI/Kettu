@@ -67,6 +67,8 @@ const MAX_LINE_CHARS = 300
 const MAX_WHOLE_CHARS = 20_000
 const MAX_WHOLE_TOTAL_CHARS = 200_000
 
+type BotNameSource = { botNames?: ReadonlyMap<string, string> }
+
 /** What one host reports, as the bridge keeps it. */
 export interface HostState {
   /** The key its rows and requests carry: `local` for this computer. */
@@ -656,15 +658,15 @@ function modelName(options: AgentOptions | undefined, model: string | null): str
  * - `homeHostId` 为非空宿主 ID 时（跨机派发工作会话），按目标宿主 ID 查 `hostsById` 中对应宿主的 `botNames`；
  * - 查不到或 Bot 已删除时返回 undefined，由 `botSessionTitle` 优雅回退至快照名 `summary.bot.botName`。
  */
-function liveBotName(
-  state: HostState,
+export function liveBotName(
+  state: BotNameSource,
   summary: SessionSummary,
-  hostsById: ReadonlyMap<string, HostState>,
+  hostsById: ReadonlyMap<string, BotNameSource>,
 ): string | undefined {
   const bot = summary.bot
   if (!bot) return undefined
   const ownerHost = bot.homeHostId ? hostsById.get(bot.homeHostId) : state
-  return ownerHost?.botNames.get(bot.botId)
+  return ownerHost?.botNames?.get(bot.botId)
 }
 
 function buildRow(

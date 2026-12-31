@@ -159,6 +159,17 @@ export function useNotificationsSection(): SectionDef {
       layout: 'custom',
       render: () => <IslandManageRow />,
     })
+    rows.push({
+      id: 'island-snapshot-titles',
+      setting: 'notifications.island-snapshot-titles',
+      group: how,
+      render: () => (
+        <NotificationSwitch
+          field="islandSnapshotTitles"
+          label={t('notifications.islandSnapshotTitles.name')}
+        />
+      ),
+    })
   }
   const badge = isMac ? t('notifications.badge.nameDock') : t('notifications.badge.nameTaskbar')
   rows.push(

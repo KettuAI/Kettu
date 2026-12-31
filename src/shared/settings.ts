@@ -494,6 +494,7 @@ export interface SettingsFile {
     // macOS: the notch island shows what needs the user, in place of the notifications of the
     // kinds it shows, while it runs
     island: boolean
+    islandSnapshotTitles: boolean
     // macOS: cutout presentation style — auto-detect, top-attached notch, or floating pill
     islandStyle: IslandStyle
     // macOS: target display — follow window focus, follow mouse cursor, or pin to a monitor
@@ -1585,6 +1586,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     toastDuration: DEFAULT_IN_APP_TOAST_DURATION,
     badge: true,
     island: true,
+    islandSnapshotTitles: false,
     islandStyle: 'auto',
     islandDisplay: { mode: 'follow' },
   },

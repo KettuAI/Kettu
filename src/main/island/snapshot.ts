@@ -30,7 +30,7 @@ import {
 import type { ToolKind } from '@shared/thread'
 import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { IslandPhase } from './protocol'
-import type { IslandTaskState } from './view'
+import { liveBotName, type IslandTaskState } from './view'
 
 export interface IslandSnapshotLog {
   warn(message: string): void
@@ -44,6 +44,7 @@ const FILE_MODE = 0o600
 const RENAME_RETRIES = 5
 const MAX_HOST_NAME_CHARS = 80
 const MAX_PROJECT_NAME_CHARS = 80
+const MAX_TITLE_CHARS = 120
 const MAX_MODEL_CHARS = 120
 const MAX_ACTIVITY_CHARS = 80
 const MAX_IDENT_CHARS = 40
@@ -84,6 +85,9 @@ export interface IslandSnapshotSession {
   hostId: string
   hostName: string
   sessionId: string
+  origin: SessionSummary['origin']
+  botName: string | null
+  title: string | null
   agentId: string
   model: string | null
   project: string
@@ -112,6 +116,7 @@ export interface SnapshotHostInput {
   platform: string
   online: boolean
   sessions: ReadonlyMap<string, SessionSummary>
+  botNames?: ReadonlyMap<string, string>
   requests: ReadonlyMap<string, { requests: PendingRequest[]; askedAt: Record<string, number> }>
   tasks: ReadonlyMap<string, IslandTaskState>
 }
@@ -121,6 +126,7 @@ export interface BuildIslandSnapshotInput {
   now: number
   quotaDisplayMode: LimitView
   hosts: readonly SnapshotHostInput[]
+  includeSessionTitles?: boolean
 }
 
 export interface BuildOfflineSnapshotInput {
@@ -184,9 +190,9 @@ const TOKEN_PREFIX_RE =
   /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9]{8,}\b/g
 const SECRET_KV_RE =
   /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token)\s*[:=]\s*\S+/gi
-const WIN_PATH_RE = /[A-Za-z]:\\[^\s"'<>|]+/g
+const WIN_PATH_RE = /\b[A-Za-z]:[\\/][^\s"'<>|]+/g
 const UNC_PATH_RE = /\\\\[^\s"'\\]+\\[^\s"']+/g
-const UNIX_ABS_PATH_RE = /(^|[\s"'(=])\/(?:[^\s"'/]+\/)+[^\s"']*/g
+const UNIX_ABS_PATH_RE = /(^|[\s"'(=:])~?\/[^\s"']+/g
 
 /**
  * Strips control characters, redacts accidental emails/secrets/filesystem paths, collapses
@@ -226,9 +232,13 @@ export function basenameOnly(rawPath: string): string {
   return sanitizeText(leaf, MAX_PROJECT_NAME_CHARS)
 }
 
-function projectDisplayName(projectPath: string, scratch: boolean): string {
-  if (scratch) return ''
-  return basenameOnly(projectPath)
+function projectDisplayName(summary: SessionSummary, botName: string | null): string {
+  if (botName && summary.bot) {
+    const path = summary.projectPath.replace(/[\\/]+/g, '/').replace(/\/$/, '')
+    const workspace = `/bots/${summary.bot.botId}/workspace`
+    if (summary.origin === 'bot_main' || path.endsWith(workspace)) return botName
+  }
+  return summary.scratch ? '' : basenameOnly(summary.projectPath)
 }
 
 function sanitizePlatform(platform: string): string {
@@ -403,6 +413,7 @@ function finiteTimestamp(value: number | null | undefined): number | null {
 /** Builds a strictly sanitized, read-only multi-host snapshot from the current main-process feeds. */
 export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnapshot {
   const hosts: IslandSnapshotHost[] = []
+  const hostsById = new Map(input.hosts.map((host) => [host.id, host]))
   const candidates: {
     session: IslandSnapshotSession
     updatedAt: number
@@ -491,6 +502,9 @@ export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnap
               : safeRunningActivity(summary, summary.activity ?? null)
 
       const model = summary.model ? sanitizeText(summary.model, MAX_MODEL_CHARS) || null : null
+      const name = liveBotName(host, summary, hostsById) ?? summary.bot?.botName
+      const botName = name ? sanitizeText(name, MAX_PROJECT_NAME_CHARS) || null : null
+      const title = input.includeSessionTitles && summary.title
       const plan =
         summary.plan && summary.plan.total > 0
           ? { done: summary.plan.done, total: summary.plan.total }
@@ -503,9 +517,12 @@ export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnap
           hostId: host.id,
           hostName,
           sessionId: summary.id,
+          origin: summary.origin,
+          botName,
+          title: title ? sanitizeText(title, MAX_TITLE_CHARS) || null : null,
           agentId: summary.agentId,
           model,
-          project: projectDisplayName(summary.projectPath, summary.scratch),
+          project: projectDisplayName(summary, botName),
           status,
           waitingForUser,
           waitingKind,
