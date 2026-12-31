@@ -8258,7 +8258,7 @@ export class BotManager {
       start?: BotChatStart
       preparedId?: string
     },
-    sender?: { portId?: string; device?: FromDevice },
+    sender?: { portId?: string; device?: FromDevice; language?: string },
   ): Promise<{ sessionId: string; bot: BotView }> {
     await this.load()
     const bot = this.bots.get(params.botId)
@@ -9068,7 +9068,7 @@ export class BotManager {
       trackAsOther: boolean
       start?: BotChatStart
       preparedId?: string
-      sender?: { portId?: string; device?: FromDevice }
+      sender?: { portId?: string; device?: FromDevice; language?: string }
       /** The chat it goes to although another may be the main one by now. */
       into?: string
     },

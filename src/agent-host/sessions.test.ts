@@ -5135,8 +5135,8 @@ describe('agent-given session titles', () => {
         settings: {
           ...titleSettings,
           localizeUpstreamTitles: true,
-          locale: 'zh-CN',
-          sessionTitleConstraints: constraint,
+          locale: 'en',
+          sessionTitleConstraints: '',
         },
         botChatAutoTitleEligible: () => true,
         onBotChatTitleChanged: (sessionId, title, source) => {
@@ -5153,9 +5153,14 @@ describe('agent-given session titles', () => {
       mode: 'default',
       autoTitle: true,
     })
-    await listedSessions.queue(listedBotMainId, [
-      { type: 'text', text: '帮我看下缓存击穿怎么解决' },
-    ])
+    await listedSessions.queue(
+      listedBotMainId,
+      [{ type: 'text', text: '帮我看下缓存击穿怎么解决' }],
+      undefined,
+      undefined,
+      undefined,
+      { language: 'zh-CN' },
+    )
     await vi.waitFor(() =>
       expect(listedSessions.summary(listedBotMainId).title).toBe('排查缓存击穿问题'),
     )
