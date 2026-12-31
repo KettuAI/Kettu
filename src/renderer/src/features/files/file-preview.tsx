@@ -147,7 +147,6 @@ import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
 import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { fileQuote, linesPassage, selectedPassage, type FilePassage } from './file-quote'
 import { mentionPaths, quoteInComposer, useComposerTarget } from './mention-lines'
-import type { PassageAt } from './passage-actions'
 import { askAboutPassage, usePassageComment } from './passage-send'
 import { resolveFilePath } from './file-location'
 import { rootFileDisplayPath } from './multi-root'
@@ -165,9 +164,6 @@ const SheetStage = lazyPart(() => import('./sheet-viewer'))
 const PptxStage = lazyPart(() => import('./pptx-viewer'))
 const MarkdownReader = lazyPart(() => import('./markdown-reader'))
 const SelectionActions = lazyPart(() => import('./selection-actions'))
-const PassageActions = lazyPart(() =>
-  import('./passage-actions').then((module) => ({ default: module.PassageActions })),
-)
 
 /** The picture's controls and zoom, which its stage hands up to the header. */
 export interface Picture {
@@ -261,6 +257,7 @@ export function FilePreview({
   )
   const [draftPop, setDraftPop] = useState<{
     tabId: string
+    quote?: FilePassage
     root?: string
     path: string
     displayPath: string
@@ -270,9 +267,8 @@ export function FilePreview({
   } | null>(null)
   const activeDraftPop = draftPop?.tabId === file.path ? draftPop : null
   const floatingChatOpen = floatingChat.active && !!floatingChat.sessionId
-  const send = usePassageSend(projectPath, panel, file)
   const isCodeSelectionTrackable =
-    (floatingChatOpen || send.actions.canComment || send.actions.agent !== null) &&
+    (floatingChatOpen || !!composerTarget) &&
     !file.agent &&
     file.content?.kind === 'text' &&
     !rendered(file, source) &&
@@ -280,19 +276,9 @@ export function FilePreview({
   const [codeToolbar, setCodeToolbar] = useState<{
     passage: FilePassage
     rect: AnchorRect
-    place: { at: PassageAt; width: number }
   } | null>(null)
   const activeCodeToolbar = isCodeSelectionTrackable ? codeToolbar : null
 
-  // While a comment on code is written its words keep their place.
-  const writingCode = useRef(false)
-  const closeCodeToolbar = () => {
-    writingCode.current = false
-    setCodeToolbar(null)
-  }
-
-  // Track text selections in the code editor to float Comment and Ask beside them, or the floating
-  // chat's own actions during fullscreen preview.
   useEffect(() => {
     if (!isCodeSelectionTrackable) return
     const container = root.current
@@ -301,8 +287,11 @@ export function FilePreview({
     let dragging = false
 
     const read = () => {
-      if (writingCode.current) return
-      if (dragging || document.activeElement?.closest('.cm-panel')) {
+      if (
+        dragging ||
+        !container.contains(document.activeElement) ||
+        document.activeElement?.closest('.cm-panel')
+      ) {
         setCodeToolbar(null)
         return
       }
@@ -312,7 +301,7 @@ export function FilePreview({
         return
       }
       const rect = measureCodeSelectionRect(container)
-      setCodeToolbar(rect ? { passage, rect, place: placeIn(bodyRef.current, rect) } : null)
+      setCodeToolbar(rect ? { passage, rect } : null)
     }
 
     const schedule = () => {
@@ -322,7 +311,6 @@ export function FilePreview({
 
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target instanceof Node ? event.target : null
-      if (writingCode.current) return
       if (
         target instanceof Element &&
         target.closest('[data-preview-selection-toolbar], .ads-selbar')
@@ -343,7 +331,6 @@ export function FilePreview({
 
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
-      if (writingCode.current) return
       setCodeToolbar((current) => {
         if (!current) return null
         event.preventDefault()
@@ -352,7 +339,8 @@ export function FilePreview({
     }
 
     const onSelectionChange = () => {
-      if (dragging || writingCode.current) return
+      if (dragging) return
+      if (!container.contains(document.activeElement)) return setCodeToolbar(null)
       const passage = passageIn(container, projectPath, file, source)
       if (!passage) setCodeToolbar(null)
     }
@@ -490,12 +478,41 @@ export function FilePreview({
     },
     [projectPath, file.path, externalRoot, relPath, displayPath],
   )
-  const openSelectionReview = (): void => {
+  const quoteCode = (passage: FilePassage, comment = '') => {
+    if (!composerTarget || !passage.lines) {
+      toast(t('tree.noComposer'))
+      return false
+    }
+    let inserted = false
+    emitAppEvent({
+      kind: 'quote-into-composer',
+      onInserted: () => {
+        inserted = true
+      },
+      ...composerTarget,
+      quote: {
+        text: passage.text,
+        file: {
+          projectPath,
+          ...(externalRoot && { root: externalRoot }),
+          path: relPath,
+          startLine: passage.lines[0],
+          endLine: passage.lines[1],
+          column: passage.column ?? 0,
+          comment,
+        },
+      },
+    })
+    if (inserted) setCodeToolbar(null)
+    else toast(t('tree.noComposer'))
+    return inserted
+  }
+  const openSelectionReview = (quote = false): void => {
     const passage = passageIn(root.current, projectPath, file, source)
     if (!passage?.lines) return
-    const selRect = root.current
-      ?.querySelector<HTMLElement>('.cm-selectionBackground')
-      ?.getBoundingClientRect()
+    const selRect =
+      (quote && activeCodeToolbar?.rect) ||
+      root.current?.querySelector<HTMLElement>('.cm-selectionBackground')?.getBoundingClientRect()
     const bodyRect = root.current
       ?.querySelector<HTMLElement>('.kp-doc__body')
       ?.getBoundingClientRect()
@@ -509,8 +526,10 @@ export function FilePreview({
             bottom: bodyRect.top + 48,
           }
         : { left: 200, right: 420, top: 160, bottom: 184 }
+    setCodeToolbar(null)
     setDraftPop({
       tabId: file.path,
+      ...(quote && { quote: passage }),
       ...(externalRoot && { root: externalRoot }),
       path: relPath,
       displayPath,
@@ -530,6 +549,10 @@ export function FilePreview({
       return
     }
     if (!composerTarget) return
+    if (passage?.lines && !rendered(file, source)) {
+      quoteCode(passage)
+      return
+    }
     const missed = passage
       ? quoteInComposer(composerTarget, fileQuote(displayPath, passage))
       : mentionPaths(composerTarget, fileRoot, [
@@ -642,7 +665,7 @@ export function FilePreview({
                   headerNote.unavailable ? t('preview.addNoteSelectHint') : t('preview.addNote')
                 }
                 unavailable={headerNote.unavailable}
-                onClick={openSelectionReview}
+                onClick={() => openSelectionReview()}
               >
                 <PaneIcon icon={Comment01Icon} />
               </PanelButton>
@@ -781,20 +804,12 @@ export function FilePreview({
           />
         )}
         {activeCodeToolbar && !floatingChatOpen && (
-          <PartBoundary>
-            <PassageActions
-              key={`${activeCodeToolbar.passage.lines?.join('-')}:${activeCodeToolbar.passage.text}`}
-              {...send.actions}
-              passage={activeCodeToolbar.passage}
-              {...activeCodeToolbar.place}
-              onAsk={(passage) => {
-                closeCodeToolbar()
-                send.actions.onAsk(passage)
-              }}
-              onWriting={() => (writingCode.current = true)}
-              onClose={closeCodeToolbar}
-            />
-          </PartBoundary>
+          <PreviewSelectionToolbar
+            rect={activeCodeToolbar.rect}
+            containerRef={bodyRef}
+            onQuoteToChat={mention}
+            onComment={() => openSelectionReview(true)}
+          />
         )}
         {activeCodeToolbar && floatingChatOpen && (
           <PreviewSelectionToolbar
@@ -808,14 +823,24 @@ export function FilePreview({
           <FileCommentPop
             key={`${activeDraftPop.tabId}:${activeDraftPop.range[0]}-${activeDraftPop.range[1]}`}
             panel={panel}
+            toComposer={!!activeDraftPop.quote}
             projectPath={projectPath}
-            draftPath={activeDraftPop.tabId}
+            draftPath={
+              activeDraftPop.quote
+                ? `${activeDraftPop.tabId}:quote:${activeDraftPop.quote.column}:${activeDraftPop.text.length}`
+                : activeDraftPop.tabId
+            }
             path={activeDraftPop.displayPath}
             range={activeDraftPop.range}
             text={activeDraftPop.text}
             at={activeDraftPop.at}
             onCancel={() => setDraftPop(null)}
             onSubmit={(comment) => {
+              if (activeDraftPop.quote) {
+                if (!quoteCode(activeDraftPop.quote, comment)) return false
+                setDraftPop(null)
+                return
+              }
               addFileReview(panel, {
                 projectPath,
                 ...(activeDraftPop.root && { root: activeDraftPop.root }),
@@ -833,9 +858,6 @@ export function FilePreview({
     </div>
   )
 }
-
-/** The height a comment's card takes, with the gap over it. */
-const COMMENT_CARD_ROOM = 150
 
 /** The file as the bar and a quote name it: under its folder's name when outside the project. */
 function displayPathOf(projectPath: string, file: OpenFile): string {
@@ -859,7 +881,9 @@ function passageIn(
     const state = getBuffer(projectPath, file.path)?.state
     if (!state) return null
     const { from, to } = state.selection.main
-    return selectedPassage(state.doc, from, to)
+    const passage = selectedPassage(state.doc, from, to)
+    if (passage?.lines) passage.column = Math.max(0, from - state.doc.line(passage.lines[0]).from)
+    return passage
   }
   const selection = window.getSelection()
   const body = root?.querySelector('.kp-doc__body')
@@ -869,15 +893,6 @@ function passageIn(
   if (read) return read
   const text = selection.toString().trim()
   return text ? { lines: null, text } : null
-}
-
-/** Where selected code lies in the file's body, with room under it for the comment's card. */
-function placeIn(body: HTMLElement | null, rect: AnchorRect): { at: PassageAt; width: number } {
-  const box = body?.getBoundingClientRect() ?? { left: 0, top: 0, width: 0, height: 0 }
-  const y = rect.top - box.top
-  const height = Math.max(0, Math.min(rect.bottom - rect.top, box.height - y - COMMENT_CARD_ROOM))
-  const at = { x: rect.left - box.left, y, width: rect.right - rect.left, height, range: null }
-  return { at, width: box.width }
 }
 
 /** Measures the viewport rect of the active CodeMirror selection clamped to its scroll viewport. */

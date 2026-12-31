@@ -4,6 +4,9 @@
 import { create } from 'zustand'
 import { isDraftQuote, quoteSource, sameQuote, type SideQuote } from '@shared/prompt-stash'
 import { randomId } from '@shared/random-id'
+import { fileNoteMessage, lineRef } from '@renderer/features/files/file-quote'
+import { rootFileDisplayPath } from '@renderer/features/files/multi-root'
+import { nameOf } from '@renderer/features/files/paths'
 import { i18n } from '@renderer/lib/i18n'
 import { formatSelectionQuoteBlock, normalizeQuoteText } from '../selection-quote'
 import { readDraftQuotes, writeDraftQuotes, type DraftQuote } from './drafts'
@@ -56,6 +59,17 @@ export function switchSideQuote(draft: string, id: string): void {
   )
 }
 
+export function editFileQuote(draft: string, id: string, comment: string): void {
+  setDraftQuotes(
+    draft,
+    draftQuotes(draft).map((quote) =>
+      quote.id === id && quote.file
+        ? { ...quote, file: { ...quote.file, comment: comment.trim() } }
+        : quote,
+    ),
+  )
+}
+
 /** Single-line collapsed summary shown inside the compact inline quote chip. */
 export function quoteSummary(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
@@ -88,11 +102,16 @@ export function findQuoteTokens(
     const id = match[1]!
     const quote = resolve(id)
     if (!quote) continue
+    const { file } = quote
     matches.push({
       from: match.index,
       to: match.index + match[0].length,
       quote,
-      label: quote.side ? sideQuoteTitle(quote.side) : quoteSummary(quote.text),
+      label: file
+        ? lineRef(nameOf(file.path), [file.startLine, file.endLine])
+        : quote.side
+          ? sideQuoteTitle(quote.side)
+          : quoteSummary(quote.text),
     })
   }
   return matches
@@ -140,10 +159,16 @@ export function serializeComposerQuotes(text: string, quotes: readonly DraftQuot
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!
     pushText(text.slice(cursor, token.from), i > 0, true)
-    const { side } = token.quote
-    const block = formatSelectionQuoteBlock(
-      side ? `${sideQuoteTitle(side)}\n\n${token.quote.text}` : token.quote.text,
-    )
+    const { side, file, text: passage } = token.quote
+    const block = file
+      ? fileNoteMessage(
+          rootFileDisplayPath(file.root, file.path, file.projectPath),
+          { lines: [file.startLine, file.endLine], text: passage },
+          file.comment,
+        )
+      : formatSelectionQuoteBlock(
+          side ? `${sideQuoteTitle(side)}\n\n${token.quote.text}` : token.quote.text,
+        )
     if (block) parts.push(block)
     cursor = token.to
   }
@@ -208,8 +233,8 @@ export function addDraftQuote(
   currentText: string,
   input: DraftQuoteInput,
 ): DraftQuote | null {
-  const text = normalizeQuoteText(input.text)
-  if (!text) return null
+  const text = input.file ? input.text : normalizeQuoteText(input.text)
+  if (!text.trim()) return null
   const current = draftQuotes(draft)
   const used = new Set(current.map((item) => item.id))
   QUOTE_TOKEN_RE.lastIndex = 0
@@ -247,7 +272,11 @@ export function decodeClipboardQuotes(payload: string): ClipboardQuotesPayload |
     const quotes: DraftQuote[] = []
     for (const item of record.quotes) {
       if (!isDraftQuote(item)) continue
-      quotes.push({ id: item.id, text: normalizeQuoteText(item.text), ...quoteSource(item) })
+      quotes.push({
+        id: item.id,
+        text: item.file ? item.text : normalizeQuoteText(item.text),
+        ...quoteSource(item),
+      })
     }
     if (quotes.length === 0) return null
     return { raw: record.raw, quotes }
@@ -277,7 +306,7 @@ export function importDraftQuotes(
 
   for (const item of incoming) {
     const existing = byId.get(item.id)
-    if (existing && sameQuote(existing, item)) {
+    if (existing && !item.file && sameQuote(existing, item)) {
       idMap.set(item.id, item.id)
       continue
     }

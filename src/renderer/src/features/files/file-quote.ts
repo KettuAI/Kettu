@@ -10,6 +10,7 @@ export interface FilePassage {
   /** The first and last line it covers, from 1; null for a passage of rendered Markdown. */
   lines: [number, number] | null
   text: string
+  column?: number
   /** Rendered Markdown's words, quoted as prose under the lines of the blocks they lie in. */
   prose?: boolean
 }

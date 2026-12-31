@@ -677,8 +677,9 @@ export function usePromptBox({
     (input: DraftQuoteInput) => {
       const current = editor.current?.text() ?? source.text
       const quote = addDraftQuote(draft, current, input)
-      if (!quote) return
+      if (!quote) return false
       insertAtCaret(quoteToken(quote.id))
+      return true
     },
     [draft, insertAtCaret, source],
   )
@@ -831,11 +832,11 @@ export function usePromptBox({
         }
         if (
           event.kind === 'quote-into-composer' &&
-          event.sessionId === sessionId &&
+          event.draft === draft &&
           (event.paneId == null || event.paneId === paneId)
         ) {
           closeHistory()
-          insertQuote(event.quote)
+          if (insertQuote(event.quote)) event.onInserted?.()
         }
         if (
           event.kind === 'insert-at-caret' &&

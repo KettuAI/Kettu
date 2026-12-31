@@ -1074,8 +1074,9 @@ const chipPlugin = ViewPlugin.fromClass(
         const chip = this.chipAt(element)
         if (!chip) return false
         if (target?.closest('[data-chip-remove]')) {
+          // Keep focus here, but remove only on click. CodeMirror can reuse this
+          // element for the next chip between mousedown and click.
           event.preventDefault()
-          this.removeChip(chip)
           return true
         }
         const hooks = this.view.state.facet(chipHooks)

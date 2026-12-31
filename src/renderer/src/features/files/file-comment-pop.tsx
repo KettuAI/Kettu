@@ -37,7 +37,8 @@ interface FileCommentPopProps {
   text: string
   at: AnchorBox
   onCancel: () => void
-  onSubmit: (comment: string) => void
+  toComposer?: boolean
+  onSubmit: (comment: string) => void | false
 }
 
 /**
@@ -53,6 +54,7 @@ export function FileCommentPop({
   text,
   at,
   onCancel,
+  toComposer = false,
   onSubmit,
 }: FileCommentPopProps) {
   const { t } = useTranslation(['files', 'artifacts'])
@@ -70,6 +72,7 @@ export function FileCommentPop({
 
   const isSummary = text.length > QUOTE_LIMIT
   const label = lineRef(nameOf(path), range)
+  const placeholder = toComposer ? t('files:note.placeholder') : t('files:review.placeholder')
 
   useLayoutEffect(() => {
     const el = popRef.current
@@ -99,9 +102,8 @@ export function FileCommentPop({
 
   const submit = () => {
     const trimmed = body.trim()
-    if (!trimmed) return
-    clearReviewDraft(panel, draftKeyPath, startLine, endLine)
-    onSubmit(trimmed)
+    if (!trimmed && !toComposer) return
+    if (onSubmit(trimmed) !== false) clearReviewDraft(panel, draftKeyPath, startLine, endLine)
   }
 
   const cancel = () => {
@@ -114,13 +116,15 @@ export function FileCommentPop({
       ref={popRef}
       role="dialog"
       data-file-comment-pop=""
-      aria-label={t('files:review.addTitle', { target: label })}
+      aria-label={
+        toComposer ? t('files:note.title') : t('files:review.addTitle', { target: label })
+      }
       className="kp-review-pop"
       initial={reduce ? false : { y: 6, opacity: 0 }}
       animate={{ y: 0, opacity: 1, transition: { duration: reduce ? 0 : 0.16 } }}
       onPointerDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
-        if (event.key !== 'Escape') return
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return
         event.preventDefault()
         event.stopPropagation()
         onCancel()
@@ -141,8 +145,8 @@ export function FileCommentPop({
         autoFocus
         value={body}
         rows={2}
-        placeholder={t('files:review.placeholder')}
-        aria-label={t('files:review.placeholder')}
+        placeholder={placeholder}
+        aria-label={placeholder}
         onChange={(event) => updateBody(event.target.value)}
         onKeyDown={(event) => {
           if (
@@ -161,8 +165,12 @@ export function FileCommentPop({
         <Button variant="ghost" size="sm" onClick={cancel}>
           {t('artifacts:comments.cancel')}
         </Button>
-        <Button size="sm" disabled={!body.trim()} onClick={submit}>
-          {t('files:review.addButton')}
+        <Button size="sm" disabled={!toComposer && !body.trim()} onClick={submit}>
+          {toComposer
+            ? body.trim()
+              ? t('files:review.toComposer')
+              : t('files:preview.quoteShort')
+            : t('files:review.addButton')}
           <kbd className="kp-review-pop__kbd">{formatShortcut('Mod+Enter')}</kbd>
         </Button>
       </div>

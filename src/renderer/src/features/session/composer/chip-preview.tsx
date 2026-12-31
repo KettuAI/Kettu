@@ -1,4 +1,5 @@
 import { Alert02Icon, BubbleChatIcon, GlobalIcon, SparklesIcon } from '@hugeicons/core-free-icons'
+import { FileQuotePreview } from './file-quote-editor'
 import { useTranslation } from 'react-i18next'
 import { isFullAccessMode } from '@shared/agents'
 import { githubReferenceFromLink } from '@shared/git'
@@ -329,6 +330,7 @@ export function ChipPreview({
   inSession,
   onOpen,
   onSwitch,
+  onEditQuote,
 }: {
   chip: Chip
   item: DraftAttachment | undefined
@@ -343,13 +345,23 @@ export function ChipPreview({
   onOpen?: (() => void) | null
   /** Has a side chat's quote hold its summary or the whole of it. */
   onSwitch?: (id: string) => void
+  onEditQuote?: (id: string) => void
 }) {
   const { t } = useTranslation('composer')
   const thread = useSettingsStore((s) => s.settings.thread)
   useSiteDomains()
   if (chip.kind === 'command') return null
   if (chip.kind === 'quote') {
-    const { side } = chip.quote
+    const { side, file } = chip.quote
+    if (file)
+      return (
+        <FileQuotePreview
+          file={file}
+          text={chip.quote.text}
+          onOpen={onOpen}
+          onEdit={onEditQuote ? () => onEditQuote(chip.quote.id) : undefined}
+        />
+      )
     const canJump = Boolean((chip.quote.entryId || side) && onOpen)
     return (
       <div className="w-85 max-w-full px-3 py-2.5">

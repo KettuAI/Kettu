@@ -1,5 +1,6 @@
 // In-app events between parts of the interface that do not share a store.
 
+import type { DraftQuote } from '@shared/prompt-stash'
 import type { Incoming } from '@renderer/features/files/upload'
 
 /** What a composer did with a captured area of the screen, or why it could not take it. */
@@ -20,15 +21,10 @@ export type AppEvent =
   // A selected passage quoted into the session's composer as an inline quote chip.
   | {
       kind: 'quote-into-composer'
-      sessionId: string
+      draft: string
       paneId: string | null
-      quote: {
-        text: string
-        entryId?: string
-        start?: number
-        end?: number
-        turnNumber?: number
-      }
+      quote: Omit<DraftQuote, 'id'>
+      onInserted?: () => void
     }
   // Inline text (such as a dragged GitHub reference) inserted right after the active caret.
   | { kind: 'insert-at-caret'; sessionId: string | null; text: string }

@@ -781,12 +781,23 @@ export default function CodeEditor({
     buffer.jumped = file.jump
     const rawLine = Number.isFinite(file.line) ? Math.trunc(file.line) : 1
     const line = Math.min(Math.max(rawLine, 1), editor.state.doc.lines)
-    const at = editor.state.doc.line(line).from
+    const doc = editor.state.doc
+    const row = doc.line(line)
+    const at = row.from
+    const excerpt = file.excerpt
+    const from = at + (excerpt?.column ?? 0)
+    const to = from + (excerpt?.text.length ?? 0)
+    // A stale reference can still reveal the line without selecting unrelated code.
+    const matches =
+      excerpt &&
+      from <= row.to &&
+      to <= doc.length &&
+      doc.sliceString(from, to, '\n') === excerpt.text
     editor.dispatch({
-      selection: { anchor: at },
+      selection: matches ? { anchor: from, head: to } : { anchor: at },
       effects: [markLine.of(line), EditorView.scrollIntoView(at, { y: 'center' })],
     })
-  }, [projectPath, file.line, file.jump, file.path, file.resets])
+  }, [projectPath, file.line, file.jump, file.path, file.resets, file.excerpt])
 
   return <div ref={box} className="absolute inset-0" data-selectable="" data-code-editor="" />
 }
