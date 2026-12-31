@@ -11566,7 +11566,6 @@ export class BotManager {
       extraFolder: request.extraFolder,
     })
     request.sessionId = match.sessionId
-    void this.deps.toolFiles?.releaseStaged(request)
     this.lastWaitingProbeFailure.delete(request.id)
     request.branch = typeof match.branch === 'string' ? match.branch : null
     request.worktree =
@@ -11733,15 +11732,21 @@ export class BotManager {
       null
     const { attachmentIds: ids, targetHostId, prompt: body, status } = request
     const generation = this.requestGenerationOf(request.id)
-    const stale = () =>
-      ids &&
-      (this.disposed ||
-        this.requests.get(request.id) !== request ||
-        request.status !== status ||
-        this.requestGenerationOf(request.id) !== generation)
+    const files = this.deps.toolFiles
+    const copies: string[] = []
+    let skipped = false
+    const stale = () => {
+      skipped =
+        !!ids &&
+        (this.disposed ||
+          this.requests.get(request.id) !== request ||
+          request.status !== status ||
+          this.requestGenerationOf(request.id) !== generation)
+      return skipped
+    }
     try {
       if (fromOutside && level === 'read') this.assertReadHeld(request)
-      const prompt = ids ? await this.deps.toolFiles!.message(body, ids, targetHostId) : body
+      const prompt = ids ? await files!.message(body, ids, targetHostId, copies) : body
       if (stale()) return request
       if (request.targetHostId === null) {
         const extraOptions: Record<string, string | boolean> = {}
@@ -11773,9 +11778,7 @@ export class BotManager {
           ...(request.role ? { role: request.role } : {}),
           worktree: useWorktree && !currentBranch,
           ...(currentBranch ? { currentBranch: true as const } : {}),
-          ...(request.repositories && request.repositories.length > 0
-            ? { repositories: request.repositories }
-            : {}),
+          ...(request.repositories?.length ? { repositories: request.repositories } : {}),
           ...(request.baseBranch ? { baseBranch: request.baseBranch } : {}),
           ...(request.extraFolder || request.workspace ? { registerProject: false } : {}),
           bot: botRef,
@@ -11832,9 +11835,7 @@ export class BotManager {
             ...(request.role ? { role: request.role } : {}),
             worktree: useWorktree && !currentBranch,
             ...(currentBranch ? { currentBranch: true as const } : {}),
-            ...(request.repositories && request.repositories.length > 0
-              ? { repositories: request.repositories }
-              : {}),
+            ...(request.repositories?.length ? { repositories: request.repositories } : {}),
             ...(request.baseBranch ? { baseBranch: request.baseBranch } : {}),
             ...(request.extraFolder ? { extraFolder: true } : {}),
             ...(request.authorizedRoots && request.authorizedRoots.length > 0
@@ -11925,12 +11926,10 @@ export class BotManager {
         this.launchingWriters.delete(request.id)
         this.noteFolderKind(request)
       }
+      if (skipped && !this.disposed) this.drainAfter(request)
+      if (copies.length && (skipped || !request.sessionId)) await files!.store.release(copies)
     }
     const launchedAsRunning = request.status === 'running'
-    if (ids && launchedAsRunning) {
-      if (targetHostId) await this.deps.toolFiles!.releaseStaged(request)
-      else delete request.attachmentIds
-    }
     if (this.disposed) return request
     request.updatedAt = this.now()
     await this.persistRequests()

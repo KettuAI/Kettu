@@ -73,7 +73,12 @@ export class SessionToolFiles {
     }
   }
 
-  async message(text: string, ids: string[], hostId?: string | null): Promise<UserContent[]> {
+  async message(
+    text: string,
+    ids: string[],
+    hostId?: string | null,
+    localCopies?: string[],
+  ): Promise<UserContent[]> {
     const content: UserContent[] = [{ type: 'text', text }]
     for (const id of ids) {
       let attachment = this.store.view(id)
@@ -91,6 +96,11 @@ export class SessionToolFiles {
         }
         attachment = reply.data as Attachment
         if (!attachment?.id) throw invalid(`Missing attachment id for "${name}".`)
+      } else if (localCopies) {
+        // The session consumes its records on send. Keep the Bot request's originals for retry.
+        const source = { name: attachment.name, ...(await this.store.read(id)) }
+        attachment = await this.store.add(source, null)
+        localCopies.push(attachment.id)
       }
       content.push({ type: 'ref', ref: { kind: 'attachment', attachment } })
     }

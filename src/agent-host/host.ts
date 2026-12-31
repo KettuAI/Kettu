@@ -692,6 +692,7 @@ import {
   imagesFor,
   digestsFor,
   memoryCall,
+  botDispatchParams,
   browserApp,
   BY_USER,
 } from './host/helpers'
@@ -3198,32 +3199,7 @@ export class AgentHost {
         botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
         botDispatch: async (params) => {
           const started = await this.bots.dispatchAsking(
-            {
-              botId: params.botId,
-              targetHostId: params.hostId,
-              projectPath: params.projectPath,
-              ...(params.workspace ? { workspace: true as const } : {}),
-              title: params.title,
-              prompt: params.prompt,
-              attachmentIds: params.attachmentIds,
-              ...(params.agentId ? { agentId: params.agentId } : {}),
-              ...(params.model !== undefined ? { model: params.model } : {}),
-              ...(params.effort !== undefined ? { effort: params.effort } : {}),
-              ...(params.mode !== undefined ? { mode: params.mode } : {}),
-              ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
-              ...(params.role !== undefined ? { role: params.role } : {}),
-              worktree: params.worktree === true,
-              ...(params.currentBranch ? { currentBranch: true as const } : {}),
-              ...(params.repositories ? { repositories: params.repositories } : {}),
-              ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
-              ...(params.visibility ? { visibility: params.visibility } : {}),
-              ...(params.retryOf ? { retryOf: params.retryOf } : {}),
-              ...(params.after ? { after: params.after } : {}),
-              ...(params.report === false ? { report: false as const } : {}),
-              ...(params.fromFolderWork
-                ? { parentSessionId: params.sourceSessionId }
-                : { source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null } }),
-            },
+            botDispatchParams(params),
             params.sourceSessionId,
             (ask) =>
               this.botTools.requestForDispatch(

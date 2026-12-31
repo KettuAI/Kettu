@@ -21,6 +21,9 @@ export const HOST_BRIDGE_DISCOVERY_TIMEOUT_MS = 10_000
 /** Timeout for remote bridge RPC calls forwarded to another host. */
 export const HOST_BRIDGE_CALL_TIMEOUT_MS = 45_000
 
+/** Allow the remote attachments.add call its full 120 seconds plus bridge overhead. */
+export const HOST_BRIDGE_UPLOAD_TIMEOUT_MS = 125_000
+
 /** Timeout for slow remote Bot dispatch/migration calls (`sessions.create` / `bots.moveIn`). */
 export const HOST_BRIDGE_DISPATCH_TIMEOUT_MS = 120_000
 

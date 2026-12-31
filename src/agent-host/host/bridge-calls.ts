@@ -11,6 +11,7 @@ import {
   HOST_BRIDGE_CALL_TIMEOUT_MS,
   HOST_BRIDGE_DISCOVERY_TIMEOUT_MS,
   HOST_BRIDGE_DISPATCH_TIMEOUT_MS,
+  HOST_BRIDGE_UPLOAD_TIMEOUT_MS,
   LATE_REMOTE_DISPATCH_TTL_MS,
 } from './timings'
 
@@ -168,7 +169,9 @@ export class BridgeCalls {
         ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
         : call.kind === 'computer_call' || call.kind === 'remote_desktop_agent_call'
           ? 95_000
-          : HOST_BRIDGE_CALL_TIMEOUT_MS
+          : call.kind === 'upload_attachment'
+            ? HOST_BRIDGE_UPLOAD_TIMEOUT_MS
+            : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<HostBridgeAnswer>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.hostCalls.delete(callId)) return
