@@ -372,10 +372,14 @@ export function preparedConfig(
     (takes(model, modelPick) || acceptsCustomModel(model, modelPick))
       ? modelPick
       : null
-  const noLevel = typeof pickedModel === 'string' && modelHasNoLevels(noLevels, pickedModel)
+  const sameModel = pickedModel !== null && pickedModel === model?.value
+  const noLevel =
+    !sameModel && typeof pickedModel === 'string' && modelHasNoLevels(noLevels, pickedModel)
   const hasLevel = config.some((o) => o.category === 'thought_level')
   const addedLevel =
-    !hasLevel && !noLevel && typeof pickedModel === 'string' ? levels[pickedModel] : undefined
+    !sameModel && !hasLevel && !noLevel && typeof pickedModel === 'string'
+      ? levels[pickedModel]
+      : undefined
   const noSpeed = typeof pickedModel === 'string' && modelHasNoSpeeds(noSpeeds, pickedModel)
   const hasSpeed = config.some(isSpeedOption)
   const addedSpeed =
@@ -394,7 +398,8 @@ export function preparedConfig(
     if (option.category === 'thought_level' && typeof pickedModel === 'string') {
       // 目标模型已知不支持思考等级时，在等待上游返回前立即隐藏旧思考等级。
       if (noLevel) return []
-      const base = levels[pickedModel] ?? option
+      // The cached level can be a previous session's choice, not this session's default.
+      const base = sameModel ? option : (levels[pickedModel] ?? option)
       return [previewEffortForPickedModel(base, pickedModel)]
     }
     if (isSpeedOption(option) && typeof pickedModel === 'string') {
@@ -563,8 +568,14 @@ export function startValues(
     ) {
       const explicitPick = picks[option.id] !== undefined
       const saved = rememberedEffortForModel(entry?.rememberedEfforts, selectedModel, model)
-      const expected = supportedRememberedEffort(option, saved) ?? defaultValueOf(option)
-      if (explicitPick || option.value !== expected) {
+      const restored = supportedRememberedEffort(option, saved)
+      const preparedValue = flags.prepared?.find((o) => o.id === option.id)?.value
+      const shouldEmit = explicitPick
+        ? true
+        : flags.prepared !== undefined
+          ? restored !== null && option.value !== preparedValue
+          : option.value !== (restored ?? defaultValueOf(option))
+      if (shouldEmit) {
         values[option.id] = option.value
       }
       continue

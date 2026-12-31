@@ -4489,6 +4489,175 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       preparedMod.sessionStarted(null, 'codex', 'final-session')
     })
 
+    describe('CodeBuddy draft effort', () => {
+      const model: ConfigOption = {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'hy4std',
+        choices: [
+          { value: 'hy4std', name: 'Hy' },
+          { value: 'minimax-m4', name: 'MiniMax-M4' },
+        ],
+      }
+      const effort: ConfigOption = {
+        id: 'thought_level',
+        name: 'Thinking',
+        category: 'thought_level',
+        type: 'select',
+        value: 'enabled',
+        choices: [
+          { value: 'enabled', name: 'On (default)' },
+          { value: 'high', name: 'High' },
+        ],
+      }
+      const entry = {
+        agentId: 'codebuddy' as const,
+        config: [model, effort],
+        levels: { 'minimax-m4': { ...effort, value: 'high' } },
+        remembered: {},
+        rememberedEfforts: { 'deepseek-v4.1-flash': 'high' },
+        observedAt: 1,
+      }
+      const picks = { model: 'minimax-m4' }
+      const prepared = [{ ...model, value: picks.model }, effort]
+
+      it('shows the prepared effort over a stale cached level on the same model', async () => {
+        const { resolveStartConfig } =
+          await import('@renderer/features/session/new-session/use-start-config')
+        const { startValues } = await import('@renderer/features/session/new-session/start-options')
+        expect(resolveStartConfig(entry, picks, { config: prepared })?.[1]?.value).toBe('enabled')
+        expect(startValues(entry, picks, { prepared })).toEqual(picks)
+        expect(startValues(entry, {}, { prepared })).toEqual(picks)
+      })
+
+      it('diffs against the live effort and omits stale cached levels on untouched model switch', async () => {
+        const { startValues } = await import('@renderer/features/session/new-session/start-options')
+        const saved = { ...entry, rememberedEfforts: { 'minimax-m4': 'high' } }
+        expect(startValues(saved, picks, { prepared })).toEqual({ ...picks, thought_level: 'high' })
+        // Untouched model switch with no rememberedEfforts[target] must NOT emit stale levels[target].
+        expect(startValues(entry, picks, { prepared: entry.config })).toEqual(picks)
+        const manual = { ...picks, thought_level: 'enabled' }
+        expect(startValues(entry, manual, { prepared })).toEqual(manual)
+      })
+
+      it('keeps a manual effort on model reselection until the prepared summary confirms it', async () => {
+        const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const { prepare, receivePrepared, setOption, settleOptions } =
+          await import('@renderer/features/session/new-session/prepared')
+        const { startValues } = await import('@renderer/features/session/new-session/start-options')
+        useAgentOptionsStore.setState({ byId: { codebuddy: entry }, picks: {}, prepared: null })
+        const draft = () => picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')
+        const summary = makePreparedSummary('live', 'codebuddy', prepared)
+        hostMock.mockResolvedValueOnce(summary)
+        await prepare({
+          hostId: null,
+          agentId: 'codebuddy',
+          projectPath: '/project',
+          parentId: null,
+        })
+        setOption(null, 'codebuddy', 'model', picks.model)
+        setOption(null, 'codebuddy', 'thought_level', 'high')
+        setOption(null, 'codebuddy', 'model', picks.model)
+        await settleOptions(null, 'codebuddy')
+        expect(hostMock).toHaveBeenCalledWith('sessions.setConfigOption', {
+          sessionId: 'live',
+          optionId: 'thought_level',
+          value: 'high',
+        })
+        expect(startValues(entry, draft(), { prepared })).toEqual({
+          ...picks,
+          thought_level: 'high',
+        })
+        const confirmed = [
+          { ...model, value: picks.model },
+          { ...effort, value: 'high' },
+        ]
+        receivePrepared({ ...makePreparedSummary('live', 'codebuddy', confirmed), bot: null }, null)
+        expect(draft()).toBeUndefined()
+        expect(startValues(entry, draft(), { prepared: confirmed })).toEqual(picks)
+      })
+
+      it('retries a cross-agent pending effort that prepare did not apply', async () => {
+        const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const { prepare, setOption, settleOptions } =
+          await import('@renderer/features/session/new-session/prepared')
+        const { startValues } = await import('@renderer/features/session/new-session/start-options')
+        useAgentOptionsStore.setState({ byId: { codebuddy: entry }, picks: {}, prepared: null })
+        const target = { hostId: null, projectPath: '/project', parentId: null }
+        hostMock.mockResolvedValueOnce(makePreparedSummary('other', 'codex', []))
+        await prepare({ ...target, agentId: 'codex' })
+        const pendingOptions = { thought_level: 'high' }
+        setOption(null, 'codebuddy', 'model', picks.model)
+        setOption(null, 'codebuddy', 'thought_level', pendingOptions.thought_level)
+        const pending = picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')
+        expect(startValues(entry, pending)).toEqual({ ...picks, ...pendingOptions })
+        hostMock.mockResolvedValueOnce(makePreparedSummary('target', 'codebuddy', prepared))
+        await prepare({ ...target, agentId: 'codebuddy' })
+        expect(hostMock).toHaveBeenCalledWith('sessions.prepare', {
+          agentId: 'codebuddy',
+          projectPath: '/project',
+          options: { ...picks, ...pendingOptions },
+        })
+        await settleOptions(null, 'codebuddy')
+        expect(hostMock).toHaveBeenCalledWith('sessions.setConfigOption', {
+          sessionId: 'target',
+          optionId: 'thought_level',
+          value: 'high',
+        })
+        const draft = picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')
+        expect(startValues(entry, draft, { prepared })).toEqual({ ...picks, ...pendingOptions })
+      })
+
+      it('keeps explicit effort on reselecting a remembered model before prepare and settles on replacement summary', async () => {
+        const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const { prepare, receivePrepared, setOption, settleOptions } =
+          await import('@renderer/features/session/new-session/prepared')
+        const rememberedEntry = { ...entry, remembered: { model: 'minimax-m4' } }
+        useAgentOptionsStore.setState({
+          byId: { codebuddy: rememberedEntry },
+          picks: {},
+          prepared: null,
+        })
+        const draft = () => picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')
+        setOption(null, 'codebuddy', 'thought_level', 'high')
+        setOption(null, 'codebuddy', 'model', 'minimax-m4')
+        expect(draft()).toEqual({ thought_level: 'high', model: 'minimax-m4' })
+        setOption(null, 'codebuddy', 'model', 'hy4std')
+        expect(draft()).toEqual({ model: 'hy4std' })
+
+        // Replacement prepared summary with newer openedAt settles matching thought_level pick.
+        useAgentOptionsStore.setState({
+          byId: { codebuddy: entry },
+          picks: {},
+          prepared: null,
+        })
+        const liveSummary = makePreparedSummary('live', 'codebuddy', prepared)
+        hostMock.mockResolvedValueOnce(liveSummary)
+        await prepare({
+          hostId: null,
+          agentId: 'codebuddy',
+          projectPath: '/project',
+          parentId: null,
+        })
+        setOption(null, 'codebuddy', 'thought_level', 'high')
+        await settleOptions(null, 'codebuddy')
+        expect(draft()?.thought_level).toBe('high')
+        const replacementSummary = {
+          ...makePreparedSummary('replacement', 'codebuddy', [
+            { ...model, value: 'minimax-m4' },
+            { ...effort, value: 'high' },
+          ]),
+          bot: null,
+        }
+        replacementSummary.prepared!.openedAt = (liveSummary.prepared?.openedAt ?? 0) + 100
+        receivePrepared(replacementSummary, null)
+        expect(useAgentOptionsStore.getState().prepared?.summary?.id).toBe('replacement')
+        expect(draft()?.thought_level).toBeUndefined()
+      })
+    })
+
     it('uses per-model rememberedEfforts per host, keeps unsupported fallback at model default, and handles legacy hosts without rememberedEfforts (#10227)', async () => {
       const optionsMod = await import('./agent-options')
       const preparedMod = await import('@renderer/features/session/new-session/prepared')

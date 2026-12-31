@@ -351,6 +351,17 @@ function hostSshFailureMessage(hostId: string | null, wakeResult?: unknown): str
   return sshFailureText(i18n.getFixedT(null, 'settings'), failure)
 }
 
+function pendingEffort(
+  config: readonly ConfigOption[] | undefined,
+  optionId: string,
+  value: string | boolean,
+): boolean {
+  const option = config?.find((o) => o.id === optionId)
+  return (
+    option?.category === 'thought_level' && option.value !== value && isConfigValue(option, value)
+  )
+}
+
 /** Opens or reuses the prepared session; with `replace`, a new one in place of the one held. */
 export async function prepare(t: PrepareTarget, replace = false): Promise<void> {
   const key = keyOf(t)
@@ -428,6 +439,8 @@ async function openPrepared(
     for (const [optionId, value] of Object.entries(picks ?? {})) {
       if (isDraftOnlyPick(t.hostId, t.agentId, optionId, value)) continue
       markTouchedOption(t.hostId, t.agentId, optionId)
+      // Let flushPicks retry a supported effort the agent did not apply during prepare.
+      if (pendingEffort(summary.prepared.config, optionId, value)) continue
       settlePick(t.hostId, t.agentId, optionId, value)
     }
     // Picks made while it opened go to it now, serialized in dependency order.
@@ -560,6 +573,13 @@ export function receivePrepared(summary: SessionSummary, hostId: string | null):
   // 若预热会话的最新配置已不再包含先前被拒绝的选项（如切换至不支持思考等级的模型），清理残留拒绝记录。
   const liveConfig = summary.prepared?.config
   if (liveConfig) {
+    for (const option of liveConfig) {
+      if (option.category !== 'thought_level') continue
+      const key = setKey(hostId, summary.agentId, option.id)
+      if (!queuedValues.has(key) && !draftOnlyOptions.has(key)) {
+        settlePick(hostId, summary.agentId, option.id, option.value)
+      }
+    }
     const prefix = `${agentKey(hostId, summary.agentId)}\0`
     const liveIds = new Set(liveConfig.map((o) => o.id))
     for (const key of refused.keys()) {
@@ -706,14 +726,19 @@ export function setOption(
   const state = useAgentOptionsStore.getState()
   const before = picksOf(state, hostId, agentId) ?? {}
   const entry = optionsOn(state, hostId)[agentId]
-  const config = preparedFor(state, hostId, agentId)?.summary?.prepared?.config ?? entry?.config
-  const isModel = config?.some((o) => o.id === optionId && o.category === 'model')
+  const preparedLiveConfig = preparedFor(state, hostId, agentId)?.summary?.prepared?.config
+  const config = preparedLiveConfig ?? entry?.config
+  const model = config?.find((o) => o.id === optionId && o.category === 'model')
   pickOption(hostId, agentId, optionId, value)
   sendOption(hostId, agentId, optionId, value, options?.remember)
-  if (!config || !isModel || typeof value !== 'string') return
+  if (!config || !model || typeof value !== 'string') return
+  const activeModel =
+    before[optionId] ??
+    (preparedLiveConfig ? model.value : (entry?.remembered[optionId] ?? model.value))
   const effortAdjusted =
     entry?.rememberedEfforts !== undefined
       ? (() => {
+          if (activeModel === value) return before
           const thoughtIds = new Set(
             [...config, ...Object.values(entry.levels ?? {})]
               .filter((o) => o.category === 'thought_level')
@@ -821,10 +846,13 @@ function sendOption(
     sets.delete(setting)
     if (optionQueues.get(sessionId) === setting) optionQueues.delete(sessionId)
     if (queuedValues.get(key)?.seq === seq) queuedValues.delete(key)
+    const current = useAgentOptionsStore.getState().prepared?.summary
     if (
       gen === preparedGen &&
       latestSet.get(key) === seq &&
-      useAgentOptionsStore.getState().prepared?.summary?.id === sessionId
+      current?.id === sessionId &&
+      // The RPC can finish before the summary arrives. Keep a manual effort for create meanwhile.
+      (remember === false || !pendingEffort(current.prepared?.config, optionId, value))
     ) {
       settlePick(hostId, agentId, optionId, value)
     }
