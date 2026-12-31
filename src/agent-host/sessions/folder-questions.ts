@@ -84,6 +84,8 @@ export interface FolderQuestionsHost {
   readonly live: Map<string, Live>
   readonly records: Map<string, SessionRecord>
   botWorkRequestState?(sessionId: string): 'active' | 'terminal' | 'unknown'
+  /** Settles the live card of a question that turned out stale. */
+  settleStaleCard?(sessionId: string, entryId: string): void
   touch(sessionId: string): void
 }
 
@@ -99,6 +101,7 @@ const openedByUser = (record: SessionRecord): boolean =>
  */
 export class FolderQuestions {
   private readonly open = new Map<string, FolderQuestion>()
+  private readonly dropping = new Set<string>()
 
   constructor(
     private readonly host: FolderQuestionsHost,
@@ -115,6 +118,15 @@ export class FolderQuestions {
       this.open.set(id, question)
     }
     if (this.open.size !== Object.keys(sessions).length) this.save()
+  }
+
+  /** The pending questions of Bot work sessions, to verify against the Bots ledger once loaded. */
+  botWorkSessionIds(): string[] {
+    const ids: string[] = []
+    for (const id of this.open.keys()) {
+      if (this.recordOf(id)?.origin === 'bot_work') ids.push(id)
+    }
+    return ids
   }
 
   flush(): Promise<void> {
@@ -172,13 +184,20 @@ export class FolderQuestions {
   }
 
   private dropStale(sessionId: string): boolean {
+    if (this.dropping.has(sessionId)) return false
     const question = this.open.get(sessionId)
     if (!question) return false
     const record = this.recordOf(sessionId)
     if (record && this.staleBotWork(sessionId, record)) {
-      this.open.delete(sessionId)
-      this.save()
-      this.touchFrom(sessionId)
+      this.dropping.add(sessionId)
+      try {
+        this.open.delete(sessionId)
+        this.save()
+        this.host.settleStaleCard?.(sessionId, question.entryId)
+        this.touchFrom(sessionId)
+      } finally {
+        this.dropping.delete(sessionId)
+      }
       return true
     }
     return false

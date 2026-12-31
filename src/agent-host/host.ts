@@ -5445,6 +5445,11 @@ export class AgentHost {
         void host.bots.syncChannels()
       },
     })
+    const pendingBotFolderQuestions = host.sessions.pendingBotWorkFolderQuestionIds()
+    if (pendingBotFolderQuestions.length > 0) {
+      await host.bots.recallBotWorkRequestsForSessions(pendingBotFolderQuestions)
+      host.sessions.recheckFolderQuestions()
+    }
     await startup.measure('dispatcher', () => host.dispatcher.load())
     const reconcileInbox = (): void =>
       reconcileOpenAgentInbox(host.agentInbox, {

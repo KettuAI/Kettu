@@ -1770,6 +1770,7 @@ export class SessionManager {
         live: this.live,
         records: this.records,
         botWorkRequestState: deps.botWorkRequestState,
+        settleStaleCard: (sessionId, entryId) => this.settleStaleFolderCard(sessionId, entryId),
         touch: (sessionId) => this.touch(sessionId),
       },
       folderQuestionsFile(path.dirname(deps.file.file), (level, message) =>
@@ -2723,6 +2724,20 @@ export class SessionManager {
     if (this.promptPrefixSweepPending) {
       await this.sweepPromptPrefixes()
     }
+  }
+
+  /** Pending folder questions of Bot work sessions, for the Bots ledger to recall on demand. */
+  pendingBotWorkFolderQuestionIds(): string[] {
+    return this.folderQuestions.botWorkSessionIds()
+  }
+
+  /** Rechecks pending Bot work folder questions after their requests were recalled from storage. */
+  recheckFolderQuestions(): void {
+    for (const id of this.folderQuestions.botWorkSessionIds()) this.folderQuestions.asks(id)
+  }
+
+  private settleStaleFolderCard(sessionId: string, entryId: string): void {
+    this.projectGate.settleStaleCard(sessionId, entryId)
   }
 
   // Lookups.

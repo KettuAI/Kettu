@@ -421,6 +421,12 @@ export class ProjectGate {
     if (live) this.settleCard(live, question.entryId, { decision: 'timeout' })
   }
 
+  /** Settles the live card of a folder question dropped as stale, without touching the list. */
+  settleStaleCard(sessionId: string, entryId: string): void {
+    const live = this.host.live.get(sessionId)
+    if (live) this.settleCard(live, entryId, { decision: 'timeout' })
+  }
+
   private settleCard(
     live: Live,
     entryId: string,

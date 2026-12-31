@@ -55,7 +55,9 @@ afterEach(async () => {
 })
 
 /** The app on the test's data folder; `stop` ends it as a quit does. */
-async function launch() {
+async function launch(options?: {
+  botWorkRequestState?: (sessionId: string) => BotWorkRequestState
+}) {
   /** Every summary and removal; a summary with the windows it went to, undefined for all. */
   const told: {
     kind: 'summary' | 'removed'
@@ -168,6 +170,7 @@ async function launch() {
       }) as never,
     projectHooks,
     projectMcp: new ProjectMcpAnswers(projectMcpFile(dir, log)),
+    ...(options?.botWorkRequestState ? { botWorkRequestState: options.botWorkRequestState } : {}),
     folderDeclared: async (cwd): Promise<FolderDeclared> => ({
       servers: [],
       settings:
@@ -352,6 +355,29 @@ describe('a card about a folder that waits for an answer', () => {
     )
     expect(Object.keys(stored.sessions)).toEqual(['ordinary'])
     expect(touched).toContain('bot-work')
+  })
+
+  it('settles a live card to timeout when stale Bot work drops its question', async () => {
+    let state: BotWorkRequestState = 'active'
+    const { sessions, cards, asks } = await launch({ botWorkRequestState: () => state })
+    const { sessionId } = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Go',
+      title: 'Bot work',
+      level: 'read',
+      bot: { botId: 'bot-1', role: 'work', botName: 'Bot' },
+    })
+    await expect.poll(() => sessions.summary(sessionId).status).toBe('ready')
+    expect(await cards(sessionId)).toMatchObject([{ decision: null }])
+    expect(asks(sessionId)).toEqual([true])
+    expect(sessions.pendingBotWorkFolderQuestionIds()).toEqual([sessionId])
+
+    state = 'terminal'
+    expect(asks(sessionId)).toEqual([false])
+    expect(await cards(sessionId)).toMatchObject([{ decision: 'timeout' }])
+    expect(sessions.pendingBotWorkFolderQuestionIds()).toEqual([])
   })
 
   it('is answered after its session left memory, for the next session of the folder', async () => {
