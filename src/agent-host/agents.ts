@@ -650,7 +650,7 @@ export class AgentManager {
   async prepareRemove(agentId: AgentId, release = false): Promise<void> {
     const slot = this.slots.get(agentId)
     if (!slot) return
-    if (release) releaseSlotRemoval(slot)
+    if (release) await releaseSlotRemoval(slot)
     else await this.stopSlotForRemoval(slot)
   }
 
@@ -1308,6 +1308,9 @@ export class AgentManager {
       // A newly added default instance shows at once; its slot already exists for the harness.
       else if (!before && after) {
         const home = this.home(h)
+        if (!this.has(home.id)) continue
+        await releaseSlotRemoval(home)
+        if (!this.has(home.id)) continue
         if (h.def.id === 'glm') await this.readGlmSignIn(home)
         if (h.def.id === 'zcode') await this.readZCodeSignIn(home)
         if (h.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(home)
@@ -1316,8 +1319,9 @@ export class AgentManager {
       }
     }
     const removedSlots = removed.map((id) => previousSlots.get(id)).filter((s): s is Slot => !!s)
-    await Promise.all(removedSlots.map((slot) => this.stopSlotForRemoval(slot)))
-    for (const agentId of removed) this.deps.removed?.(agentId)
+    const gone = (s: Slot) => this.slots.get(s.id) !== s || !this.has(s.id)
+    await Promise.all(removedSlots.map((s) => gone(s) && this.stopSlotForRemoval(s)))
+    for (const agentId of removed) if (!this.has(agentId)) this.deps.removed?.(agentId)
     // Refresh file-backed token state for newly added or reconfigured accounts.
     for (const added of next.addedAgents) {
       const slot = this.slots.get(added.id)
@@ -1339,8 +1343,11 @@ export class AgentManager {
       }
     }
     // Turning an agent off stops its process and deletes nothing.
+    const off = (id: AgentId) => this.deps.settings().disabledAgents.includes(id)
     const turnedOff = next.disabledAgents.filter((id) => !previous.disabledAgents.includes(id))
-    const offSlots = turnedOff.map((id) => this.slots.get(id)).filter((s): s is Slot => !!s)
+    for (const id of previous.disabledAgents)
+      if (!off(id) && this.has(id) && !this.slot(id).added) await releaseSlotRemoval(this.slot(id))
+    const offSlots = turnedOff.filter(off).flatMap((id) => this.slots.get(id) ?? [])
     await Promise.all(
       offSlots.map((s) =>
         Promise.all([this.stopProcess(s), this.usageLimits.cancelAntigravityUsage(s)]),
@@ -1394,7 +1401,7 @@ export class AgentManager {
     this.emitAll()
     if (this.configWatch.openCodeWatchEnabled && !this.stopped)
       this.configWatch.syncOpenCodeWatchers()
-    return removed
+    return removed.filter((id) => !this.has(id))
   }
 
   // Lifecycle.
