@@ -558,6 +558,9 @@ export class Slot {
   /** It refused its account as one of its `movedAccounts`, until a sign-in or session succeeds. */
   accountRefused = false
   idleTimer: ReturnType<typeof setTimeout> | null = null
+  /** The process was started to read the quota, and nothing else has asked for it since. */
+  quotaOnly = false
+  quotaOnlyTimer: ReturnType<typeof setTimeout> | null = null
   progressTimer: ReturnType<typeof setTimeout> | null = null
   lastStatus = ''
 

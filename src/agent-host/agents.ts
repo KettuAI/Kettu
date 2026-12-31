@@ -527,7 +527,7 @@ export class AgentManager {
       isDisabled: (agentId) => this.isDisabled(agentId),
       slot: (agentId) => this.slot(agentId),
       detectAll: () => this.detectAll(),
-      ensureReady: (agentId) => this.ensureReady(agentId),
+      ensureReady: (agentId, quotaOnly) => this.ensureReady(agentId, quotaOnly),
       programVersion: (h, spec) => this.programVersion(h, spec),
       startEnv: (slot) => this.startEnv(slot),
       driver: (slot) => this.driver(slot),
@@ -1447,9 +1447,10 @@ export class AgentManager {
   /**
    * Starts the agent if needed; rejects with `agent_unavailable` when it cannot run. Everything is
    * checked again after each wait, so between the last check and `slot.starting` nothing else
-   * runs, and callers that waited together share one start.
+   * runs, and callers that waited together share one start. A `quotaOnly` process is any other
+   * caller's from the moment it asks.
    */
-  async ensureReady(agentId: AgentId): Promise<AgentRuntime> {
+  async ensureReady(agentId: AgentId, quotaOnly = false): Promise<AgentRuntime> {
     // A session keeps its agent, which may have been removed since.
     this.registeredSlot(agentId)
     this.assertEnabled(agentId)
@@ -1457,6 +1458,7 @@ export class AgentManager {
     for (let detected = false; ;) {
       const slot = this.registeredSlot(agentId)
       this.assertEnabled(agentId)
+      if (!quotaOnly) slot.quotaOnly = false
       const { h } = slot
       if (slot.stopping) await slot.stopping
       else if (h.installing) await h.installing.catch(() => {})
@@ -1470,6 +1472,7 @@ export class AgentManager {
           throw new HostError('busy', t('agent.busyTask', { agent: h.def.name }))
         }
         if (detected || slot.state === 'failed') {
+          slot.quotaOnly = quotaOnly
           return this.start(slot, startSpec(slot, this.stopped))
         }
         if (h.detection?.state !== 'available' || (await this.chosenLeft(h))) await this.detect(h)
@@ -5049,6 +5052,7 @@ export class AgentManager {
     const slot = this.slots.get(agentId)
     if (!slot) return
     this.usageLimits.scheduleDeferredLimitsFlush(slot)
+    if (this.hooks.liveSessions(agentId) > 0) slot.quotaOnly = false
     const live = liveSessionCount(slot, this.hooks)
     if (live === 0 && slot.openCodeRestartPending && !this.stopped) {
       this.configWatch.scheduleOpenCodePendingFlush(slot)

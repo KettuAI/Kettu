@@ -156,6 +156,7 @@ import {
 } from './timings'
 import { agentError, limitsErrorActionOf } from './errors'
 import { OWN_EXTRA_USAGE } from './observed-limits'
+import { endQuotaOnly } from './quota-only'
 import { ReadTurns, type ReadTurn } from './read-turns'
 
 /** What it needs of the agent manager. */
@@ -172,7 +173,8 @@ export interface UsageLimitsHost {
   isDisabled(agentId: AgentId): boolean
   slot(agentId: AgentId): Slot
   detectAll(): Promise<void>
-  ensureReady(agentId: AgentId): Promise<AgentRuntime>
+  /** `quotaOnly` leaves a process it starts marked as one nothing but the quota needs. */
+  ensureReady(agentId: AgentId, quotaOnly: boolean): Promise<AgentRuntime>
   programVersion(h: Harness, spec?: LaunchSpec | null): string | null
   startEnv(slot: Slot): Env
   driver(slot: Slot): AgentDriver
@@ -386,6 +388,8 @@ export class UsageLimits {
             this.resetLimitsBackoff(slot)
             this.limitsReadEnded(slot, null)
           }
+          const answered = slot.limitsReadAt >= now
+          if (answered && slot.limits.size + slot.balances.length > 0) endQuotaOnly(slot, this.host)
         },
         (error: unknown) => {
           if (this.host.isOfficialDisabled(slot.id)) return
@@ -651,7 +655,7 @@ export class UsageLimits {
         runProgram: this.host.deps.runProgram,
         agentEnv: (id) => this.host.deps.env.agentEnv(id),
         display: (s) => this.host.display(s),
-        ensureReady: (id) => this.host.ensureReady(id),
+        ensureReady: (id) => this.host.ensureReady(id, true),
         logWarn: (message) => this.host.deps.diagnostics.log('warn', message),
         clearLimitsError: (s) => this.clearLimitsError(s),
         signedOut: (s, opts) => this.signedOut(s, opts),
@@ -661,6 +665,7 @@ export class UsageLimits {
       })
       return
     }
+    const quotaOnly = !slot.runtime || slot.quotaOnly
     if (slot.def.id === 'grok' && force) {
       slot.grokIdentityCache = null
       if (slot.runtime && liveSessionCount(slot, this.host.hooks()) === 0) {
@@ -668,7 +673,7 @@ export class UsageLimits {
       }
     }
     const wasRunning = Boolean(slot.runtime && !slot.runtime.connection.isClosed)
-    const runtime = await this.host.ensureReady(slot.id)
+    const runtime = await this.host.ensureReady(slot.id, quotaOnly)
     const { connection } = runtime
     if (slot.def.id === 'grok') return this.readGrokLimits(slot, runtime, force, wasRunning)
     if (connection.request && slot.def.id === 'mistral-vibe') {
@@ -1524,7 +1529,7 @@ export class UsageLimits {
    * plan when signed in, and refuses the session when signed out.
    */
   private async askAntigravitySignIn(slot: Slot): Promise<string | null> {
-    const runtime = await this.host.ensureReady(slot.id)
+    const runtime = await this.host.ensureReady(slot.id, true)
     if (!runtime.connection.unpromptedSessions) return slot.signInMethod
     const log = (message: string): void =>
       this.host.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
@@ -1972,6 +1977,7 @@ export class UsageLimits {
     }
     if (slot.runtime && !slot.runtime.connection.unpromptedSessions) return false
     const wasRunning = Boolean(slot.runtime)
+    const quotaOnly = !wasRunning || slot.quotaOnly
     if (options?.restartIdle && slot.runtime && liveSessionCount(slot, this.host.hooks()) === 0) {
       // A long-lived idle `agy acp` process keeps pre-upgrade tier metadata cached; restart it
       // only when no live sessions are attached so existing sessions are never interrupted.
@@ -1989,7 +1995,7 @@ export class UsageLimits {
     const prevDetail = slot.detail
     const prevFailures = [...slot.failures]
     try {
-      const runtime = await this.host.ensureReady(slot.id)
+      const runtime = await this.host.ensureReady(slot.id, quotaOnly)
       if (!runtime.connection.unpromptedSessions) return false
       const read = await this.host.readInHiddenSession(slot, runtime, log, undefined, {
         allowAgyShrink: options?.allowShrink === true,

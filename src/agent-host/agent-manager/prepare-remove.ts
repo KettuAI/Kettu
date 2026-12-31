@@ -15,7 +15,8 @@ export interface PrepareRemoveDeps {
   cancelAntigravityUsage(slot: Slot): Promise<void>
 }
 
-function inFlightRefreshes(slot: Slot): Promise<unknown>[] {
+/** What the agent is asked for now, besides its sessions. */
+export function inFlightRefreshes(slot: Slot): Promise<unknown>[] {
   const pending: Promise<unknown>[] = [...slot.accountRefreshRuns]
   for (const run of [
     limitsUnderWay(slot),
