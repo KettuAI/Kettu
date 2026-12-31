@@ -298,6 +298,20 @@ const SPONSORS = [
     },
     icon: (idSuffix) => embedProviderIcon('hualong.svg', idSuffix),
   },
+  {
+    slug: 'flymux',
+    name: { zh: 'FlyMux', en: 'FlyMux' },
+    tag: { zh: '送 ¥5', en: '¥5 Credit' },
+    line1: {
+      zh: '聚合 Claude、GPT、DeepSeek 多模型 API',
+      en: 'Unified Claude, GPT & DeepSeek API',
+    },
+    line2: {
+      zh: '多渠道自动容错 · 可开票对公 · 新人送 ¥5',
+      en: 'Auto failover · B2B invoices · ¥5 credit',
+    },
+    icon: (idSuffix) => embedProviderIcon('flymux.svg', idSuffix),
+  },
 ]
 
 /** @param {string} value */

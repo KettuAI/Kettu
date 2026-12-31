@@ -129,6 +129,7 @@ import zhipuUrl from '@lobehub/icons-static-svg/icons/zhipu-color.svg'
 import apophiscodeUrl from '@renderer/assets/providers/apophiscode.svg'
 import packycodeUrl from '@renderer/assets/providers/packycode.svg'
 import codecatUrl from '@renderer/assets/providers/codecat.svg'
+import flymuxUrl from '@renderer/assets/providers/flymux.svg'
 import hrouterUrl from '@renderer/assets/providers/hrouter.svg'
 import hualongUrl from '@renderer/assets/providers/hualong.svg'
 import infistarUrl from '@renderer/assets/providers/infistar.svg'
@@ -179,6 +180,7 @@ export const BRAND_ASSETS: Readonly<Record<BrandIconKey, BrandAsset>> = {
   fireworks: { kind: 'img', src: fireworksUrl },
   fishaudio: { kind: 'inline', svg: fishaudioSvg },
   flux: { kind: 'inline', svg: fluxSvg },
+  flymux: { kind: 'img', src: flymuxUrl, tile: true },
   gemini: { kind: 'img', src: geminiUrl },
   github: { kind: 'inline', svg: githubSvg },
   grok: { kind: 'inline', svg: grokSvg },
