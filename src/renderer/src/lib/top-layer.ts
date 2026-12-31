@@ -1,5 +1,6 @@
 import {
   createTopLayerCoordinator,
+  resolveToastTier,
   type RectBox,
   type TopLayerTier,
 } from './protected-surface-core'
@@ -261,6 +262,21 @@ export function subscribeTopLayerChange(listener: () => void): () => void {
   return () => {
     unsubCoordinator()
     geometryListeners.delete(listener)
+  }
+}
+
+/** Follow ordinary dialogs, but keep the themed hint below trust surfaces. */
+export function activateQuitHintLayer(element: HTMLElement): () => void {
+  const id = nextTopLayerId('quit-hint')
+  const show = () => {
+    const tier = resolveToastTier(activeTopLayerTiers())
+    activateTopLayer({ id, element, tier: tier === 'protected-toast' ? 'toast' : tier })
+  }
+  show()
+  const unsubscribe = subscribeTopLayerChange(show)
+  return () => {
+    unsubscribe()
+    deactivateTopLayer(id)
   }
 }
 

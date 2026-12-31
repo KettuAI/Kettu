@@ -1,8 +1,11 @@
 import { useEffect, useId, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import { applyHostTopLayerWrapperStyle } from '@renderer/components/ui/top-layer'
 import { springs } from '@renderer/lib/motion'
 import { platform } from '@renderer/lib/platform'
+import { activateQuitHintLayer } from '@renderer/lib/top-layer'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { quitHintKeys, useQuitHintStore, type QuitHintShown } from '@renderer/stores/quit-hint'
 
@@ -18,11 +21,10 @@ export function QuitHint() {
     return () => useOverlayStore.getState().set(id, false)
   }, [id, shown])
   return (
-    <div role="status" className="pointer-events-none fixed inset-0 z-50 grid place-items-center">
-      <AnimatePresence>
-        {shown && (
+    <AnimatePresence>
+      {shown && (
+        <QuitHintLayer key={shown.expiresAt}>
           <motion.div
-            key={shown.expiresAt}
             data-overlay-layer=""
             initial={{ opacity: 0, scale: 0.94 }}
             animate={{ opacity: 1, scale: 1 }}
@@ -46,9 +48,31 @@ export function QuitHint() {
               {t('quit.again')}
             </span>
           </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+        </QuitHintLayer>
+      )}
+    </AnimatePresence>
+  )
+}
+
+function mountQuitHint(element: HTMLDivElement | null) {
+  if (!element) return
+  applyHostTopLayerWrapperStyle(element)
+  return activateQuitHintLayer(element)
+}
+
+function QuitHintLayer({ children }: { children: ReactNode }) {
+  return createPortal(
+    <div
+      ref={mountQuitHint}
+      popover="manual"
+      data-kettu-top-layer="quit-hint"
+      className="kettu-host-top-layer"
+      role="status"
+      aria-live="polite"
+    >
+      <div className="pointer-events-none fixed inset-0 grid place-items-center">{children}</div>
+    </div>,
+    document.body,
   )
 }
 
