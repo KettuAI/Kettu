@@ -2931,6 +2931,8 @@
       "foldedNext_other": "后面还有 {{count}} 步",
       "kept": "改好的文件都留着。",
       "keptUncommitted": "改好的文件都留着，还没提交。",
+      "halfway_other": "「{{step}}」做到一半，改好的文件都留着。",
+      "halfwayUncommitted_other": "「{{step}}」做到一半，改好的文件都留着，还没提交。",
       "uncommitted_other": "{{count}} 个文件还没提交",
       "moreFiles_other": "还有 {{count}} 个",
       "seeSteps": "看每一步",

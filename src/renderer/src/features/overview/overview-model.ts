@@ -12,7 +12,7 @@ import { formatCjkBoundaries } from '@shared/overview-flow'
 import { FAILED_RUN_STATUSES, isActiveRun, type RoutineView } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
 import { keptSteps } from '@shared/task-steps'
-import type { TaskSummary } from '@shared/workflow'
+import { doneSteps, type TaskSummary } from '@shared/workflow'
 import { useInboxSenders, type InboxSenderRow } from '@renderer/features/inbox/senders-model'
 import {
   optimisticallyClearedSessions,
@@ -205,7 +205,6 @@ function mapTaskToWorkItem(
   }
 
   const steps = keptSteps(task)
-  const doneSteps = steps.filter((s) => s.state === 'done').length
   const live = task.status === 'running'
 
   return {
@@ -225,7 +224,7 @@ function mapTaskToWorkItem(
     agentId: task.agents[0] ?? null,
     bot: null,
     botName: null,
-    stepProgress: steps.length > 0 ? { done: doneSteps, total: steps.length } : null,
+    stepProgress: steps.length > 0 ? { done: doneSteps(steps), total: steps.length } : null,
     subsessions: [],
     canStop: live,
     canArchive: !live && task.archivedAt === null,
@@ -843,7 +842,7 @@ export function overviewRowStatusLine(
       return t('overview.status.workflowStopped')
     }
     if (task.status === 'done') {
-      return t('overview.status.workflowDone', { count: keptSteps(task).length })
+      return t('overview.status.workflowDone', { count: doneSteps(task.steps) })
     }
     if (task.status === 'dropped') {
       return t('overview.status.workflowDropped')
