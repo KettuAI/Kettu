@@ -57,6 +57,7 @@ import {
   collectUnreadSessionIds,
   collectUnreadTaskIds,
   completedPickOrder,
+  markCompletedRead,
   shownBotChatSessionId,
   unreadIdsForOpen,
   type ActivityItem,
@@ -71,7 +72,7 @@ import { RenameScope } from './rename-scope'
 import { SessionRow } from './session-row'
 import { setSidebarTabStopKey } from './tab-stop-store'
 import { TaskRow } from './task-row'
-import { markCompletedRead, useActivitySessions } from './use-activity-sessions'
+import { useActivitySessions } from './use-activity-sessions'
 
 const ACTIVITY_WAITING_GROUP = 'activity:waiting'
 const ACTIVITY_INTERRUPTED_GROUP = 'activity:interrupted'

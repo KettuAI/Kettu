@@ -537,7 +537,7 @@ export function useKeyboardShortcuts(): void {
       if (matchCustom('nextSession')) {
         return run(event, () => stepSession(1))
       }
-      if (matchCustom('markAllRead') && !layerOpen()) {
+      if (!view.settings.open && matchCustom('markAllRead') && !layerOpen()) {
         if (event.repeat) return event.preventDefault()
         return run(event, markAllRead)
       }

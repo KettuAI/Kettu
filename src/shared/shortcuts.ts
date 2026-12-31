@@ -1263,6 +1263,7 @@ export function shouldAllowShortcutInFocus(
       id === 'showShortcuts' ||
       id === 'previousSession' ||
       id === 'nextSession' ||
+      id === 'markAllRead' ||
       id === 'jumpToMessage' ||
       id === 'toggleSwarm' ||
       id === 'newSideChat'

@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next'
 import { collectWorkflowStepSessions, hasWorkflowSessionWaiting } from '@shared/activity-workflow'
 import {
+  hasActiveBackgroundWork,
   isActivelyRunning,
   isWaitingBackground,
   showsFailure,
@@ -27,6 +28,7 @@ import { resolveParentRowExpansion } from '@shared/sidebar-collapsed'
 import { getProjectOwnershipIndex, type ProjectOwnershipIndex } from '@shared/project-ownership'
 import type { TaskSummary } from '@shared/workflow'
 import { projectNameHints } from '@renderer/features/session/project-names'
+import { updateTask } from '@renderer/features/tasks/actions'
 import { taskRowStatus } from '@renderer/features/tasks/model'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { isProjectArchived } from '@renderer/stores/projects'
@@ -34,6 +36,7 @@ import {
   activeActivityTree,
   hostOfSession,
   isPersistentCompletedSummary,
+  markSessionsRead,
   type SessionNode,
 } from '@renderer/stores/sessions'
 import { rowStatus, type Background, type RowStatus } from './row-status'
@@ -356,10 +359,7 @@ function isUnreadCompletedSummary(
   )
 }
 
-export function isUnreadCompletedTask(
-  task: TaskSummary,
-  activeTaskIds?: ReadonlySet<string>,
-): boolean {
+function isUnreadCompletedTask(task: TaskSummary, activeTaskIds?: ReadonlySet<string>): boolean {
   const shown = !task.manualUnread && activeTaskIds?.has(task.id)
   return task.archivedAt === null && task.unread && !shown
 }
@@ -903,6 +903,38 @@ export function activityItems(
       b.updatedAt - a.updatedAt ||
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   )
+}
+
+export function collectAllUnread(...args: Parameters<typeof activityItems>) {
+  const [byId, , projects, options = {}] = args
+  const active = new Set(options.activeIds)
+  // A busy parent can still have finished children. Only finished tasks release their steps.
+  const items = activityItems(...args)
+  const rows = items.filter((item) => item.kind === 'session' || item.bucket === 'completed')
+  const taskIds = collectUnreadTaskIds(rows, new Set(options.activeTaskIds))
+  const ids = new Set(collectUnreadSessionIds(rows, active))
+  for (const s of Object.values(byId)) {
+    if (s.origin !== 'routine' || !isUnreadCompletedSummary(s, undefined, active)) continue
+    const host = hostOfSession(s)
+    if (!(options.hosts ?? [null]).includes(host) || (host && options.away?.includes(host)))
+      continue
+    if (!isSessionInArchivedProjectIndexed(s, projectPathIndexOf(projects))) ids.add(s.id)
+  }
+  for (const item of items) {
+    if (item.kind !== 'task' || item.bucket === 'completed') continue
+    for (const step of item.stepSessions) ids.delete(step.id)
+  }
+  const sessionIds = [...ids].filter((id) => {
+    const s = byId[id]
+    if (s.status !== 'ready' && s.status !== 'closed') return false
+    return !s.prepared && !s.interrupted && !hasWaitingSummary(s) && !hasActiveBackgroundWork(s)
+  })
+  return { sessionIds, taskIds }
+}
+
+export function markCompletedRead(sessionIds: string[], taskIds: string[]): void {
+  if (sessionIds.length > 0) void markSessionsRead(sessionIds)
+  for (const id of taskIds) void updateTask(id, { unread: false }).catch(() => {})
 }
 
 function sameBackground(a: Background | null, b: Background | null): boolean {
