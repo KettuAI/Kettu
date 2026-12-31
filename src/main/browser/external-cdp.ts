@@ -1,6 +1,8 @@
 // Flattened CDP WebSocket client for Chrome 144+ native remote debugging (`DevToolsActivePort`).
 // Multiplexes browser-level commands and per-tab attached sessions over one loopback WebSocket.
 
+import type { ClientRequest } from 'node:http'
+import type { Socket } from 'node:net'
 import WebSocket from 'ws'
 import { CHROME_APPROVAL_URL, chromeOwnsSocket } from './autoconnect-port'
 import type { CdpMessageListener, CdpTarget } from './transport'
@@ -106,6 +108,32 @@ export class ExternalCdpTarget implements CdpTarget {
   }
 }
 
+// ws can supply an already-connected socket. Never send the upgrade after timeout or reset.
+function finishChromeRequest(req: ClientRequest, settled: () => boolean): void {
+  const onSocket = (tcp: Socket): void => {
+    const stopped = (): boolean => settled() || req.destroyed || tcp.destroyed
+    const verify = async (): Promise<void> => {
+      if (stopped()) return
+      try {
+        const port = tcp.localPort
+        const verified = port !== undefined && (await chromeOwnsSocket(port, stopped))
+        if (stopped()) return
+        if (verified) {
+          req.end()
+          return
+        }
+      } catch {
+        // A failed probe must never authorize an upgrade.
+      }
+      if (!stopped()) req.destroy(new Error('Could not verify the Chrome connection.'))
+    }
+    if (tcp.connecting) tcp.once('connect', () => void verify())
+    else void verify()
+  }
+  if (req.socket) onSocket(req.socket)
+  else req.once('socket', onSocket)
+}
+
 export class ExternalCdpClient {
   private ws: WebSocket | null = null
   private nextId = 1
@@ -128,18 +156,14 @@ export class ExternalCdpClient {
     this.closed = false
     const timeoutMs = this.options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS
     await new Promise<void>((resolve, reject) => {
+      let settled = false
       const socket = new WebSocket(this.options.wsUrl, {
         finishRequest: (req) => {
           if (this.options.wsUrl !== CHROME_APPROVAL_URL) return req.end()
-          req.once('socket', (tcp) => {
-            tcp.once('connect', async () => {
-              if (tcp.localPort && (await chromeOwnsSocket(tcp.localPort))) req.end()
-              else req.destroy(new Error('Could not verify the Chrome connection.'))
-            })
-          })
+          finishChromeRequest(req, () => settled || this.closed)
         },
       })
-      let settled = false
+      this.ws = socket
       const timer = setTimeout(() => {
         if (settled) return
         settled = true
@@ -159,7 +183,6 @@ export class ExternalCdpClient {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        this.ws = socket
         this.bindSocket(socket)
         resolve()
       })
