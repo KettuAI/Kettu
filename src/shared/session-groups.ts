@@ -37,7 +37,9 @@ export function listed(summary: SessionSummary): boolean {
 
 /** A Bot reports its work in its own chat, so the work session needs no separate unread signal. */
 export function hasUnreadReply(summary: Pick<SessionSummary, 'origin' | 'attention'>): boolean {
-  return summary.attention === 'unread' && summary.origin !== 'bot_work'
+  return (
+    summary.attention === 'unread' && summary.origin !== 'bot_work' && summary.origin !== 'subagent'
+  )
 }
 
 /**

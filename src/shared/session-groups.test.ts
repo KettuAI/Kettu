@@ -8,6 +8,7 @@ import {
 import {
   activeSubagentCount,
   groupSessions,
+  hasUnreadReply,
   isGroupRunning,
   limitReaders,
   limitRows,
@@ -130,6 +131,10 @@ describe('session-groups officialDisabled filtering (#6702)', () => {
     ])
     expect(reachedLimit(disabledCodex, undefined, NOW)).toBeNull()
   })
+})
+
+it('excludes subagent replies even before filtering listed sessions', () => {
+  expect(hasUnreadReply({ origin: 'subagent', attention: 'unread' })).toBe(false)
 })
 
 it('keeps Bot work listed without letting its unread reply take a finished slot', () => {

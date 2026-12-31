@@ -73,6 +73,7 @@ describe('buildIslandSnapshot', () => {
     const work = { origin: 'bot_work', agentId: 'codex' } as const
     const sessions = [
       makeSession({ ...work, id: 'done', attention: 'unread' }),
+      makeSession({ id: 'chat', agentId: 'codex', origin: 'bot_main', attention: 'unread' }),
       makeSession({ ...work, id: 'failed', status: 'failed', attention: 'error' }),
       makeSession({ ...work, id: 'running', status: 'running' }),
       makeSession({
@@ -96,8 +97,8 @@ describe('buildIslandSnapshot', () => {
       quotaDisplayMode: 'used',
       hosts: [host],
     })
-    expect(snapshot.hosts[0]).toMatchObject({ unread: 0, running: 1, waiting: 1 })
-    expect(snapshot.summary).toEqual({ unread: 0, running: 1, waiting: 1 })
+    expect(snapshot.hosts[0]).toMatchObject({ unread: 1, running: 1, waiting: 1 })
+    expect(snapshot.summary).toEqual({ unread: 1, running: 1, waiting: 1 })
     expect(snapshot.activeSessions.map((s) => s.sessionId)).toEqual(['waiting', 'running'])
   })
 
