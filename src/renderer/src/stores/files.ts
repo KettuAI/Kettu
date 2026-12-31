@@ -157,7 +157,8 @@ export interface OpenFile {
   line: number | null
   /** Counts requests to show `line`, so the editor jumps once per request, not on every visit. */
   jump: number
-  excerpt?: { column: number; text: string } | undefined
+  /** Drafts retain the column. Sent quotes only carry their starting line and text. */
+  excerpt?: { column?: number; text: string } | undefined
   content: FileContent | null
   error: string | null
   /** The last read failed because the file is no longer on disk; read only with `error`. */

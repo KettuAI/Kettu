@@ -426,6 +426,15 @@ const reviewPinGutter = gutter({
   },
 })
 
+// Sent quotes have no column. A multiline selection must end its first row at the newline,
+// while a single-line snippet is safe to select only if it occurs once on that row.
+function excerptColumn(row: string, text: string): number {
+  const newline = text.indexOf('\n')
+  if (newline >= 0) return row.length - newline
+  const column = row.indexOf(text)
+  return column === row.lastIndexOf(text) ? column : -1
+}
+
 // The line a reference points at, marked across its number and its text until another one is.
 const markLine = StateEffect.define<number | null>()
 const marked = StateField.define<number | null>({
@@ -785,11 +794,14 @@ export default function CodeEditor({
     const row = doc.line(line)
     const at = row.from
     const excerpt = file.excerpt
-    const from = at + (excerpt?.column ?? 0)
+    const column = excerpt ? (excerpt.column ?? excerptColumn(row.text, excerpt.text)) : 0
+    const from = at + column
     const to = from + (excerpt?.text.length ?? 0)
     // A stale reference can still reveal the line without selecting unrelated code.
     const matches =
       excerpt &&
+      rawLine === line &&
+      column >= 0 &&
       from <= row.to &&
       to <= doc.length &&
       doc.sliceString(from, to, '\n') === excerpt.text

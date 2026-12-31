@@ -297,9 +297,14 @@ function PageItems({ page, onOpen }: { page: PagePreview; onOpen: () => void }) 
 export function FileLink({
   file,
   label,
+  excerpt,
   'data-icon-gap-start': iconGapStart,
   'data-icon-gap-end': iconGapEnd,
-}: { file: FileRef & { projectPath: string }; label?: ReactNode } & IconGapProps) {
+}: {
+  file: FileRef & { projectPath: string }
+  label?: ReactNode
+  excerpt?: string | null
+} & IconGapProps) {
   const sessionId = useContext(SessionIdContext)
   const fileRoot = file.root ?? file.projectPath
   const htmlPreviewAllowed = useHtmlPreview(sessionId, fileRoot)
@@ -352,7 +357,11 @@ export function FileLink({
       onOpen={
         isFolder
           ? () => revealFolder(file.projectPath, file.path, folderOptions)
-          : () => openFile(file.projectPath, file.path, file.line, openOptions)
+          : () =>
+              openFile(file.projectPath, file.path, file.line, {
+                ...openOptions,
+                ...(excerpt && { excerpt: { text: excerpt } }),
+              })
       }
       onOpenEntry={(entryPath, entryFolder) => {
         if (entryFolder) revealFolder(file.projectPath, entryPath, folderOptions)

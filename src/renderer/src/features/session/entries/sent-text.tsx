@@ -1,10 +1,18 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { FileLink } from '@renderer/features/files/file-link'
+import {
+  FileRefPendingEffect,
+  FileRefsSnapshotContext,
+  resolveFileRefInSnapshot,
+  UNPROVIDED_FILE_REFS,
+} from '@renderer/features/files/file-refs'
+import { rootFileDisplayPath } from '@renderer/features/files/multi-root'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { findChips, type Chip, type ChipContext } from '../composer/chips'
 import { BlockCopy, BlockSpacer } from '../markdown/block-frame'
 import { fenceFileName, fenceLanguage } from '../markdown/code-meta'
-import { splitUserMessageSegments } from './sent-text-segments'
+import { splitUserMessageSegments, type UserMessageSegment } from './sent-text-segments'
 
 const QUOTE_CLAMP_LINES = 4
 // Short single-paragraph quotes cannot wrap past 4 lines even in narrow bubbles, so skip observing.
@@ -99,6 +107,44 @@ function VerbatimChips({
     nodes.push(<Fragment key={`t:${cursor}`}>{text.slice(cursor)}</Fragment>)
   }
   return <div className="min-w-0 whitespace-pre-wrap wrap-anywhere">{nodes}</div>
+}
+
+function SentFileSource({ raw, target, excerpt }: Extract<UserMessageSegment, { kind: 'file' }>) {
+  const snapshot = useContext(FileRefsSnapshotContext)
+  const fallback = <div className="whitespace-pre-wrap wrap-anywhere">{raw}</div>
+  if (snapshot === UNPROVIDED_FILE_REFS || !snapshot.projectPath) return fallback
+
+  // File quotes store literal paths. The inline reference resolver decodes percent escapes
+  // and expects spaces to be escaped. Added roots include their folder name in the quote.
+  const matches = []
+  const pending = []
+  for (const root of snapshot.roots) {
+    const prefix = rootFileDisplayPath(root, '', snapshot.projectPath)
+    if (!target.startsWith(prefix)) continue
+    const path = target.slice(prefix.length).replace(/[%\s]/g, encodeURIComponent)
+    const lookup = resolveFileRefInSnapshot(path, false, {
+      ...snapshot,
+      roots: [root],
+      grantedRoots: null,
+    })
+    if (lookup.ref) matches.push(lookup.ref)
+    if (lookup.unindexedInlineRoots) pending.push(lookup.unindexedInlineRoots)
+  }
+  if (pending.length > 0) {
+    return (
+      <>
+        <FileRefPendingEffect unindexedInlineRoots={pending.join('\0')} pendingLinkChecks="" />
+        {fallback}
+      </>
+    )
+  }
+  const file = matches.length === 1 ? matches[0] : null
+  if (!file?.line) return fallback
+  return (
+    <div className="min-w-0">
+      <FileLink file={file} excerpt={excerpt} />
+    </div>
+  )
 }
 
 function UserCodeBlock({ language, meta, code }: { language: string; meta: string; code: string }) {
@@ -202,6 +248,9 @@ export function SentText({
   return (
     <div className="ks-user-text ks-user-text--blocks">
       {segments.map((segment, index) => {
+        if (segment.kind === 'file') {
+          return <SentFileSource key={`f:${segment.offset}`} {...segment} />
+        }
         if (segment.kind === 'text') {
           return (
             <VerbatimChips
