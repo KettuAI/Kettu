@@ -80,6 +80,7 @@ class FakeWebContents extends EventEmitter {
   title = ''
   destroyed = false
   focused = false
+  audible = false
   backgroundThrottling = true
   devToolsTarget: FakeWebContents | null = null
   devToolsOpen = false
@@ -158,6 +159,10 @@ class FakeWebContents extends EventEmitter {
 
   isLoading(): boolean {
     return false
+  }
+
+  isCurrentlyAudible(): boolean {
+    return this.audible
   }
 
   isFocused(): boolean {
@@ -3342,6 +3347,116 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       expect(first.isDestroyed()).toBe(true)
       expect(second.isDestroyed()).toBe(true)
       expect(selected.isDestroyed()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('releases a hidden tab whose load hangs, and keeps one whose load gets on (#14491)', async () => {
+    const { views, states } = await setup(new FakeBrowserWindow(), { idleReleaseMs: 50 })
+    const sessionId = 'sess-hung-load-14491'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
+    const load = (url: string) => {
+      const id = views.newTab(sessionId)!
+      views.navigate(sessionId, url)
+      const contents = createdViews.at(-1)!.webContents
+      contents.emit('did-start-loading')
+      return { id, contents }
+    }
+    vi.useFakeTimers()
+    try {
+      const hung = load('https://hung.example/')
+      const slow = load('https://slow.example/')
+      const playing = load('https://playing.example/')
+      playing.contents.audible = true
+      const shown = load('https://shown.example/')
+      const gone = () => [hung, slow, playing, shown].map((tab) => tab.contents.isDestroyed())
+
+      vi.advanceTimersByTime(45)
+      slow.contents.debugger.emit('message', {}, 'Network.dataReceived', {})
+      vi.advanceTimersByTime(10)
+      expect(gone()).toEqual([true, false, false, false])
+      expect(states.at(-1)?.tabs.find((tab) => tab.id === hung.id)).toMatchObject({
+        released: true,
+        loading: false,
+      })
+
+      // Data stops coming, then the sound stops; the tab on screen stays, however long it takes.
+      vi.advanceTimersByTime(45)
+      expect(gone()).toEqual([true, true, false, false])
+      playing.contents.audible = false
+      playing.contents.emit('audio-state-changed', { audible: false })
+      vi.advanceTimersByTime(49)
+      expect(gone()).toEqual([true, true, false, false])
+      vi.advanceTimersByTime(1)
+      expect(gone()).toEqual([true, true, true, false])
+
+      views.selectTab(sessionId, hung.id)
+      expect(createdViews.at(-1)!.webContents.loadedUrls).toEqual(['https://hung.example/'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('looks at a hidden tab again when its load fails or its page stops responding (#14491)', async () => {
+    const { views } = await setup(new FakeBrowserWindow(), { idleReleaseMs: 50 })
+    const sessionId = 'sess-failed-load-14491'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
+    const url = 'https://slow.example/'
+    const load = () => {
+      views.newTab(sessionId)
+      views.navigate(sessionId, url)
+      return createdViews.at(-1)!.webContents
+    }
+    vi.useFakeTimers()
+    try {
+      const failing = load()
+      const stuck = load()
+      load()
+      vi.advanceTimersByTime(45)
+      for (const contents of [failing, stuck]) {
+        contents.debugger.emit('message', {}, 'Network.dataReceived', {})
+      }
+      vi.advanceTimersByTime(10)
+      expect([failing.isDestroyed(), stuck.isDestroyed()]).toEqual([false, false])
+      failing.emit('did-fail-load', {}, -101, 'ERR_CONNECTION_RESET', url, true)
+      expect([failing.isDestroyed(), stuck.isDestroyed()]).toEqual([true, false])
+      stuck.emit('unresponsive')
+      expect(stuck.isDestroyed()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('releases a hidden tab an agent left hanging, whether its turn or its wait ends last (#14491)', async () => {
+    const { views, tools } = await setup(new FakeBrowserWindow(), {
+      idleReleaseMs: 50,
+      linkControl: true,
+    })
+    const open = async (sessionId: string) => {
+      void tools.call(1, sessionId, 'browser_navigate', { url: 'http://127.0.0.1:3000/' })
+      await vi.advanceTimersByTimeAsync(0)
+      return views.tabContents(views.agentTab(sessionId)!)!
+    }
+    vi.useFakeTimers()
+    try {
+      const turnLast = await open('sess-turn-last')
+      await vi.advanceTimersByTimeAsync(NAVIGATION_TIMEOUT_MS)
+      expect(turnLast.isDestroyed()).toBe(false)
+      tools.turnEnded('sess-turn-last')
+      await vi.advanceTimersByTimeAsync(49)
+      expect(turnLast.isDestroyed()).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(turnLast.isDestroyed()).toBe(true)
+
+      const waitLast = await open('sess-wait-last')
+      tools.turnEnded('sess-wait-last')
+      await vi.advanceTimersByTimeAsync(NAVIGATION_TIMEOUT_MS - 1)
+      expect(waitLast.isDestroyed()).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(waitLast.isDestroyed()).toBe(true)
     } finally {
       vi.useRealTimers()
     }

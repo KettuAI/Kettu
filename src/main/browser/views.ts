@@ -81,6 +81,7 @@ import {
 } from './cert-exceptions'
 import { appendConsoleError, parseCdpConsoleError } from './console-errors'
 import { deviceCommands, deviceOf, metricsOf } from './emulation'
+import { watchLoad } from './load-watch'
 import { isBlockingBrowserNotice, LocalMediaRangeTracker } from './media-range'
 import {
   classifyNavigationGuard,
@@ -224,6 +225,8 @@ interface Tab {
   /** 当前页面视图是否处于屏幕可见状态，用于在从可见切换为隐藏瞬间刷新 `lastShown`。 */
   shown: boolean
   loading: boolean
+  /** When its page last showed that its load gets on, in ms since the epoch. */
+  loadAliveAt: () => number
   /** Its page was released to stay within the live limit; showing it loads it again. */
   released: boolean
   /** The navigation that has not ended yet, by the page's promise handlers. */
@@ -539,6 +542,7 @@ export class BrowserViews {
           },
           () => {
             if (tab) this.emitTab(tab)
+            this.scheduleIdleRelease()
           },
         )
       },
@@ -2170,6 +2174,7 @@ export class BrowserViews {
     if (tab.loading && !contents.isLoading()) {
       tab.loading = false
       this.emitTab(tab)
+      this.scheduleIdleRelease()
     }
   }
 
@@ -2731,6 +2736,7 @@ export class BrowserViews {
       lastShown: Date.now(),
       shown: false,
       loading: false,
+      loadAliveAt: () => 0,
       released: false,
       pending: null,
       asking: false,
@@ -2927,7 +2933,8 @@ export class BrowserViews {
     // Chromium reports the held-up navigation as finished; it settles when the answer comes.
     tab.loading = false
     this.originWaiters(tab.sessionId, true)
-    void this.origins.ask(tab.sessionId, origin, tab.id).then((decision) => {
+    const answer = this.origins.ask(tab.sessionId, origin, tab.id)
+    void answer.then((decision) => {
       tab.asking = false
       if (pendingNav) this.navReplay.endOriginPrompt(tab.id, pendingNav)
       this.originWaiters(tab.sessionId, false)
@@ -2966,6 +2973,8 @@ export class BrowserViews {
       })
       this.emitTab(tab)
     })
+    // Once the above has dealt with the answer, only a load it let through may keep the tab.
+    void answer.finally(() => this.scheduleIdleRelease())
   }
 
   /**
@@ -2991,10 +3000,10 @@ export class BrowserViews {
     const restart = (): void => {
       if (done) return
       clearTimeout(timer)
-      timer = setTimeout(
-        () => finish({ ok: false, error: 'Navigation timed out' }),
-        NAVIGATION_TIMEOUT_MS,
-      )
+      timer = setTimeout(() => {
+        finish({ ok: false, error: 'Navigation timed out' })
+        this.scheduleIdleRelease()
+      }, NAVIGATION_TIMEOUT_MS)
     }
     restart()
     tab.pending = finish
@@ -3139,7 +3148,6 @@ export class BrowserViews {
       const controlActive = (this.deps.control?.(tab.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
       const agentInTurn = browser?.strip.agent === tab.id && (controlActive || !!browser?.driving)
       const busy =
-        tab.loading ||
         tab.asking ||
         tab.pending !== null ||
         tab.dialog !== null ||
@@ -3151,6 +3159,7 @@ export class BrowserViews {
         live: tab.view !== null,
         lastShown: tab.lastShown,
         keep: tab === making || onScreen || agentInTurn || busy,
+        loadAliveAt: tab.loading ? tab.loadAliveAt() : null,
       }
     })
   }
@@ -3966,6 +3975,7 @@ export class BrowserViews {
   private wire(tab: Tab, view: WebContentsView): void {
     const contents = view.webContents
     const emit = () => this.emitTab(tab)
+    tab.loadAliveAt = watchLoad(contents)
     contents.on('did-start-loading', () => {
       this.syncHostFocus(tab.hostWindow)
       tab.loading = true
@@ -4101,6 +4111,7 @@ export class BrowserViews {
       emit()
       if (tab.asking) return
       this.endNavigation(tab, { ok: false, error })
+      this.scheduleIdleRelease()
     })
     // A crashed or hung page shows as it was; the pane says so, with Reload.
     const fail = (kind: 'crashed' | 'unresponsive', message: string): void => {
@@ -4112,6 +4123,7 @@ export class BrowserViews {
       if (this.browsers.get(tab.sessionId)?.strip.agent === tab.id) {
         this.deps.failed?.(tab.sessionId, kind, message)
       }
+      this.scheduleIdleRelease()
     }
     contents.on('render-process-gone', (_event, details) => {
       // A page closed on purpose is gone before its renderer.
@@ -4122,7 +4134,6 @@ export class BrowserViews {
       if (browser && browser.strip.selected === tab.id) this.abortPendingThaw(browser)
       log.warn(`A page's renderer is gone: ${details.reason} (${details.exitCode})`)
       fail('crashed', 'The page crashed.')
-      this.scheduleIdleRelease()
     })
     contents.on('unresponsive', () => {
       log.warn('A page stopped responding')
@@ -5207,8 +5218,10 @@ export class BrowserViews {
         }
       }
       // Agent 结束对浏览器控制时，从此刻重新开始隐藏空闲计时，避免长回合结束后立刻被回收。
-      if ((this.deps.control?.(sessionId) ?? IDLE_CONTROL).kind === 'idle' && browser.strip.agent) {
-        const agentTab = this.tabs.get(browser.strip.agent)
+      if ((this.deps.control?.(sessionId) ?? IDLE_CONTROL).kind === 'idle') {
+        // `setDriving` says so after the check below, or never when the turn changed browsers.
+        browser.driving = false
+        const agentTab = browser.strip.agent ? this.tabs.get(browser.strip.agent) : null
         if (agentTab && !agentTab.shown) agentTab.lastShown = Date.now()
       }
       this.syncThrottling(browser)
