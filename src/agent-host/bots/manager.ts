@@ -541,7 +541,7 @@ import {
   type BotOpenWorkHost,
 } from './open-work'
 import { BotPages } from './bot-pages'
-import { BotChatViews } from './chat-view'
+import { BotChatViews, runBotShowReadEffects } from './chat-view'
 import { RequestLedger } from './request-ledger'
 import { WebhookCallLog } from './webhook-calls'
 import { takeOverForCall } from './webhook-follow'
@@ -1876,22 +1876,22 @@ export class BotManager {
     if (expectedChat) this.shownChats.set(portId, expectedChat)
     else this.shownChats.delete(portId)
     await this.load()
-    if (this.shownBots.get(portId) !== botId || this.shownChats.get(portId) !== expectedChat) return
-    const shown = this.shownSessionOf(portId)
-    if (previous && previous !== shown) {
-      this.deps.sessions.shownChanged?.(previous, { markRead: false })
-    }
     const bot = this.bots.get(botId)
-    if (!bot) return
-    const mayRead = this.deps.sessions.portFocus?.showBot(portId, false, true, shown, botId) ?? true
-    if (mayRead && bot.unread) await this.setBotUnread(botId, false)
-    if (mayRead) await this.failures.botSeen(botId)
-    if (shown) {
-      if (mayRead && (opened ?? previous !== shown)) this.deps.sessions.opened?.(shown)
-      if (mayRead) this.deps.sessions.markRead?.(shown)
-      if (previous !== shown) this.deps.sessions.shownChanged?.(shown, { markRead: false })
-    }
-    if (bot.external) this.external.shown(bot, shown)
+    const outcome = await runBotShowReadEffects({
+      hasBot: Boolean(bot),
+      stillSelected: () =>
+        this.shownBots.get(portId) === botId && this.shownChats.get(portId) === expectedChat,
+      shownOf: () => this.shownSessionOf(portId),
+      canRead: (id) =>
+        this.deps.sessions.portFocus?.showBot(portId, false, true, id, botId) ?? true,
+      clearUnread: bot?.unread ? () => this.setBotUnread(botId, false) : null,
+      markBotSeen: () => this.failures.botSeen(botId),
+      previous,
+      opened,
+      sessions: this.deps.sessions,
+    })
+    if (!outcome.active || !bot) return
+    if (bot.external) this.external.shown(bot, outcome.shown)
     // Self-heal any finished local work or stale holds when viewing this Bot.
     void this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false }).catch(() => {})
     void this.remoteReconciler.reconcileRemoteActiveWork({ botId })?.catch(() => {})
@@ -1917,12 +1917,10 @@ export class BotManager {
     if (!portId || this.shownBots.get(portId) !== botId) return
     const previous = this.shownSessionOf(portId)
     this.shownChats.set(portId, sessionId)
-    if (previous && previous !== sessionId) {
-      this.deps.sessions.shownChanged?.(previous, { markRead: false })
-    }
     if (previous !== sessionId) {
-      const focused = this.deps.sessions.portFocus?.isFocused(portId) ?? true
-      this.deps.sessions.shownChanged?.(sessionId, { markRead: focused })
+      if (previous) this.deps.sessions.shownChanged?.(previous, { markRead: false })
+      const markRead = this.deps.sessions.portFocus?.isFocused(portId) ?? true
+      this.deps.sessions.shownChanged?.(sessionId, { markRead })
     }
   }
 

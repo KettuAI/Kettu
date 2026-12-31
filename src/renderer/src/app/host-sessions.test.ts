@@ -1398,4 +1398,123 @@ describe('web page-visibility focus guards and bootstrap Bot focus sync (#14144)
       stop()
     }
   })
+
+  it('replays an explicit chatless Bot opening on refocus when blur superseded its queued send, while keeping unfocused updates passive', async () => {
+    vi.resetModules()
+    const storage = createQuotaStorage()
+    vi.stubGlobal('localStorage', storage)
+    let stallFirstBotShow: Promise<void> | null = null
+    let releaseStall!: () => void
+    const localCalls: Array<{ method: string; params: unknown }> = []
+    vi.stubGlobal('window', {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      kettu: {
+        client: 'desktop',
+        agents: {
+          request: vi.fn(async (method: string, params?: unknown) => {
+            if (method === 'sessions.show' || method === 'bots.show') {
+              localCalls.push({ method, params })
+              if (
+                method === 'bots.show' &&
+                (params as { botId?: string })?.botId === 'bot-x' &&
+                stallFirstBotShow
+              ) {
+                await stallFirstBotShow
+              }
+            }
+            return undefined
+          }),
+        },
+        hosts: {
+          request: vi.fn(async () => undefined),
+        },
+      },
+    })
+    vi.stubGlobal('document', {
+      hidden: false,
+      activeElement: null,
+      hasFocus: () => true,
+      documentElement: {
+        dataset: {},
+        hasAttribute: () => false,
+        toggleAttribute: () => false,
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })
+
+    const [{ showFront }, { setWindowBlurred }, { useBotsStore }, { useViewStore }] =
+      await Promise.all([
+        import('@renderer/app/bootstrap'),
+        import('@renderer/lib/page-visibility'),
+        import('@renderer/stores/bots'),
+        import('@renderer/stores/view'),
+      ])
+
+    useBotsStore.setState({
+      byId: {
+        'bot-x': { id: 'bot-x', name: 'Bot X', handle: 'bot-x', mainSessionId: null } as never,
+        'bot-a': { id: 'bot-a', name: 'Bot A', handle: 'bot-a', mainSessionId: null } as never,
+      },
+      homes: { 'bot-x': null, 'bot-a': null },
+      chatShown: {},
+    })
+
+    stallFirstBotShow = new Promise<void>((resolve) => {
+      releaseStall = resolve
+    })
+
+    // 1. Actively open chatless Bot X while stalling its `bots.show` request on the host queue.
+    useViewStore.setState({ main: { kind: 'bot', botId: 'bot-x' } as never })
+    showFront()
+    await vi.waitFor(() => {
+      expect(localCalls).toContainEqual({
+        method: 'bots.show',
+        params: { botId: 'bot-x', opened: true },
+      })
+    })
+
+    // 2. Select chatless Bot A while focused; its `bots.show(..., { opened: true })` queues behind Bot X.
+    useViewStore.setState({ main: { kind: 'bot', botId: 'bot-a' } as never })
+    showFront()
+
+    // 3. Blur before Bot A's queued request runs; unfocused updates remain passive and downgrade the queued send.
+    setWindowBlurred(true)
+    showFront()
+    showFront()
+
+    stallFirstBotShow = null
+    releaseStall()
+    await vi.waitFor(() => {
+      expect(localCalls).toContainEqual({
+        method: 'bots.show',
+        params: { botId: 'bot-a', opened: false },
+      })
+    })
+    expect(localCalls).not.toContainEqual({
+      method: 'bots.show',
+      params: { botId: 'bot-a', opened: true },
+    })
+
+    // 4. Refocusing Bot A replays its pending explicit opening (`opened: true`), then clears the pending flag.
+    localCalls.length = 0
+    setWindowBlurred(false)
+    showFront()
+    await vi.waitFor(() => {
+      expect(localCalls).toContainEqual({
+        method: 'bots.show',
+        params: { botId: 'bot-a', opened: true },
+      })
+    })
+
+    localCalls.length = 0
+    showFront(true)
+    await vi.waitFor(() => {
+      expect(localCalls).toContainEqual({
+        method: 'bots.show',
+        params: { botId: 'bot-a', opened: false },
+      })
+    })
+  })
 })

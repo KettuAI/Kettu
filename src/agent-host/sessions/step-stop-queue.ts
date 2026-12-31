@@ -27,7 +27,11 @@ export interface StepStopQueueHost {
   drainQueue(live: Live, chosen?: boolean): void
   drainNextAfterTurn(live: Live): void
   supportsSteering(live: Live): boolean
-  activatePort?(portId: string | undefined, sessionId: string): void
+  activatePort?(
+    portId: string | undefined,
+    sessionId: string,
+    expectedEpoch?: number,
+  ): number | undefined
   logDeferredSteerWarn?(sessionId: string, itemId: string, error: unknown): void
   steerItemWithOutcome(
     live: Live,
@@ -35,6 +39,7 @@ export interface StepStopQueueHost {
     byUser: boolean,
     options?: { quickReply?: true },
     portId?: string,
+    portEpoch?: number,
   ): Promise<'steered' | 'cancelled' | 'promptRequired' | 'blocked' | 'deferred'>
   cancel(sessionId: string, options?: { byUser?: boolean }): Promise<void>
 }
@@ -89,8 +94,15 @@ async function cancelToSendNext(
   item?: QueuedPrompt,
   portId?: string,
   activate = true,
+  portEpoch?: number,
 ): Promise<'interrupted'> {
   const actingPort = portId ?? (item ? live.queuedBy.get(item.id) : undefined)
+  const isUserItem = Boolean(item && !item.approval && !item.kettu && !item.from)
+  const resolvedEpoch =
+    activate && isUserItem
+      ? (portEpoch ??
+        (host.activatePort ? (host.activatePort(actingPort, live.id) ?? 0) : undefined))
+      : portEpoch
   live.sendNext = true
   try {
     await host.cancel(live.id, { byUser })
@@ -98,8 +110,8 @@ async function cancelToSendNext(
     live.sendNext = false
     throw error
   }
-  if (activate && item && !item.approval && !item.kettu && !item.from) {
-    host.activatePort?.(actingPort, live.id)
+  if (activate && isUserItem) {
+    host.activatePort?.(actingPort, live.id, resolvedEpoch)
   }
   return 'interrupted'
 }
@@ -110,12 +122,13 @@ export async function fallbackCancelForQueuedItem(
   itemId: string,
   portId?: string,
   activate = true,
+  portEpoch?: number,
 ): Promise<'interrupted' | 'queued'> {
   const item = live.thread.session.queue.find((i) => i.id === itemId)
   if (!live.turn || live.turn.ended || canSend(live.thread.session.status) || !item) {
     return 'queued'
   }
-  return cancelToSendNext(host, live, false, item, portId, activate)
+  return cancelToSendNext(host, live, false, item, portId, activate, portEpoch)
 }
 
 export async function steerQueuedOrInterrupt(
@@ -124,14 +137,33 @@ export async function steerQueuedOrInterrupt(
   itemId: string,
   options?: { quickReply?: true },
   portId?: string,
+  portEpoch?: number,
 ): Promise<void> {
-  const outcome = await host.steerItemWithOutcome(live, itemId, true, options, portId)
+  let resolvedEpoch = portEpoch
+  if (resolvedEpoch === undefined && host.activatePort) {
+    const item = live.thread.session.queue.find((i) => i.id === itemId)
+    if (item && live.turn && !live.turn.ended && !item.approval && !item.kettu && !item.from) {
+      const due = live.kettuQueued.get(itemId)?.due
+      if (!due || due()) {
+        resolvedEpoch = host.activatePort(portId ?? live.queuedBy.get(itemId), live.id) ?? 0
+      }
+    }
+  }
+  const outcome = await host.steerItemWithOutcome(
+    live,
+    itemId,
+    true,
+    options,
+    portId,
+    resolvedEpoch,
+  )
   if (outcome === 'promptRequired') {
-    await fallbackCancelForQueuedItem(host, live, itemId, portId)
+    await fallbackCancelForQueuedItem(host, live, itemId, portId, true, resolvedEpoch)
   } else if (outcome === 'deferred' && live.turn && !live.turn.ended) {
     ;(live.turn.deferredSteers ??= new Map()).set(itemId, {
       ...(options ?? {}),
       ...(portId ? { portId } : {}),
+      ...(resolvedEpoch !== undefined ? { portEpoch: resolvedEpoch } : {}),
     })
   }
 }
@@ -150,6 +182,7 @@ export function drainDeferredQueuedSteers(host: StepStopQueueHost, live: Live, t
           itemId,
           options.quickReply ? { quickReply: true } : undefined,
           options.portId,
+          options.portEpoch,
         )
         host.flushPatches(live)
       } catch (error) {
@@ -168,6 +201,7 @@ export async function sendQueuedItemNow(
   byUser = true,
 ): Promise<'steered' | 'interrupted' | 'queued'> {
   const entryItem = byUser ? live.thread.session.queue.find((i) => i.id === itemId) : undefined
+  let portEpoch: number | undefined
   if (
     entryItem &&
     live.turn &&
@@ -177,24 +211,35 @@ export async function sendQueuedItemNow(
     !entryItem.from
   ) {
     const due = live.kettuQueued.get(itemId)?.due
-    if (!due || due()) host.activatePort?.(portId ?? live.queuedBy.get(itemId), live.id)
+    if (!due || due()) {
+      portEpoch = host.activatePort
+        ? (host.activatePort(portId ?? live.queuedBy.get(itemId), live.id) ?? 0)
+        : undefined
+    }
   }
   if (live.applyingPendingSwitch) await live.applyingPendingSwitch.catch(() => {})
   const hasPendingSwitch = live.pendingModelSwitch !== null || live.pendingProviderSwitch !== null
   if (!hasPendingSwitch && host.supportsSteering(live)) {
-    const steerOutcome = await host.steerItemWithOutcome(live, itemId, byUser, undefined, portId)
+    const steerOutcome = await host.steerItemWithOutcome(
+      live,
+      itemId,
+      byUser,
+      undefined,
+      portId,
+      portEpoch,
+    )
     if (steerOutcome === 'steered') return 'steered'
     if (steerOutcome === 'cancelled') return 'queued'
-    return fallbackCancelForQueuedItem(host, live, itemId, portId, byUser)
+    return fallbackCancelForQueuedItem(host, live, itemId, portId, byUser, portEpoch)
   }
   const item = live.thread.session.queue.find((i) => i.id === itemId)
   if (!item) throw notQueued()
   if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
-  if (byUser && !item.approval && !item.kettu && !item.from) {
-    host.activatePort?.(portId ?? live.queuedBy.get(item.id), live.id)
+  if (byUser && !item.approval && !item.kettu && !item.from && host.activatePort) {
+    portEpoch = host.activatePort(portId ?? live.queuedBy.get(item.id), live.id, portEpoch) ?? 0
   }
   host.prioritizeQueuedItem(live, item, itemId, false)
-  return cancelToSendNext(host, live, false, item, portId, byUser)
+  return cancelToSendNext(host, live, false, item, portId, byUser, portEpoch)
 }
 
 /**
@@ -205,11 +250,21 @@ export async function enqueueQueuedPrompt(
   host: StepStopQueueHost,
   live: Live,
   item: QueuedPrompt,
-  params: { kettu?: true; from?: unknown; portId?: string; language?: string; stepStop: boolean },
+  params: {
+    kettu?: true
+    from?: unknown
+    portId?: string
+    portEpoch?: number
+    language?: string
+    stepStop: boolean
+  },
 ): Promise<{ itemId: string | null }> {
   const { kettu, from, portId, language, stepStop } = params
+  let resolvedEpoch = params.portEpoch
   if (!kettu && !from) {
-    if (!item.approval) host.activatePort?.(portId, live.id)
+    if (!item.approval && host.activatePort) {
+      resolvedEpoch = host.activatePort(portId, live.id, resolvedEpoch) ?? 0
+    }
     host.onUserPrompt?.(live.id)
     const excludeTurnId = live.turn && !live.turn.ended ? live.turn.turnId : undefined
     host.resolveInboxOnContinuation(live.id, excludeTurnId)
@@ -250,7 +305,7 @@ export async function enqueueQueuedPrompt(
   if (live.turn && !live.turn.ended && stillQueued()) {
     try {
       host.prioritizeQueuedItem(live, item, item.id, false)
-      await cancelToSendNext(host, live, true)
+      await cancelToSendNext(host, live, true, item, portId, !kettu && !from, resolvedEpoch)
       if (stillQueued()) {
         if (live.thread.session.queue.length > 1) host.pauseQueue(live)
         if (canSend(live.thread.session.status)) {

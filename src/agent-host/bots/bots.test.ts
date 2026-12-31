@@ -4856,6 +4856,55 @@ describe('BotManager & BotTools', () => {
       options: { markRead: false },
     })
 
+    // Losing focus during `setBotUnread` or `failures.botSeen` rechecks eligibility after each await
+    // so `botSeen`, `sessions.opened`, and `sessions.markRead` do not run while unfocused.
+    await manager.sendMain({ botId: bot.id, text: 'Blur during setBotUnread turn' })
+    sessions.runningSessions.add(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+    sessions.runningSessions.delete(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    expect((await manager.get(bot.id)).unread).toBe(true)
+
+    const internalMgr = manager as unknown as {
+      setBotUnread: (id: string, unread: boolean) => Promise<void>
+      failures: { botSeen: (id: string) => Promise<void> }
+    }
+    const origSetBotUnread = internalMgr.setBotUnread.bind(manager)
+    const origBotSeen = internalMgr.failures.botSeen.bind(internalMgr.failures)
+    let botSeenCalls = 0
+    internalMgr.failures.botSeen = async (id: string) => {
+      botSeenCalls++
+      return origBotSeen(id)
+    }
+    internalMgr.setBotUnread = async (id: string, unread: boolean) => {
+      await origSetBotUnread(id, unread)
+      portFocus.syncSessions('port-remote', new Set(), false, [])
+    }
+    sessions.markedRead.length = 0
+    openedSessions.length = 0
+    portFocus.delete('port-remote')
+    portFocus.syncSessions('port-remote', new Set(), true, [])
+    await manager.show(bot.id, 'port-remote', sessionId, true)
+    expect(botSeenCalls).toBe(0)
+    expect(sessions.markedRead).toEqual([])
+    expect(openedSessions).toEqual([])
+    internalMgr.setBotUnread = origSetBotUnread
+
+    internalMgr.failures.botSeen = async (id: string) => {
+      botSeenCalls++
+      await origBotSeen(id)
+      portFocus.syncSessions('port-remote', new Set(), false, [])
+    }
+    await manager.show(null, 'port-remote')
+    portFocus.delete('port-remote')
+    portFocus.syncSessions('port-remote', new Set(), true, [])
+    await manager.show(bot.id, 'port-remote', sessionId, true)
+    expect(botSeenCalls).toBe(1)
+    expect(sessions.markedRead).toEqual([])
+    expect(openedSessions).toEqual([])
+    internalMgr.failures.botSeen = origBotSeen
+    await manager.show(null, 'port-remote')
+
     // Leaving, disconnecting, or unfocused `bots.show` passes `{ markRead: false }` to `shownChanged`
     // so another active port on a headless host never wipes unread when a port leaves/closes.
     await manager.show(bot.id, 'port-remote', sessionId, true)

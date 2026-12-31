@@ -4687,6 +4687,97 @@ describe('strict session host resolution and no silent local fallback (#11158)',
         await fgDuringProbe
         expect(payloadsLocal).toHaveLength(1)
         forgetSessionHost('unprobed-bare-before-blur')
+
+        // A blur report carrying both a known local session and an unresolved bare ID delivers
+        // `focused: false` immediately without blocking on `sessions.summary`, updates the selection
+        // once the probe confirms local ownership if still current, and never clobbers a refocus.
+        payloadsLocal.length = 0
+        let releaseBlurProbe1!: (value: { summary: null }) => void
+        const blurProbeGate1 = new Promise<{ summary: null }>((resolve) => {
+          releaseBlurProbe1 = resolve
+        })
+        localReq.mockImplementation(async (method: string, params?: unknown) => {
+          if (method === 'sessions.summary') return blurProbeGate1
+          if (method === 'sessions.show' || method === 'bots.show') {
+            payloadsLocal.push({ method, params })
+          }
+          return { ok: true }
+        })
+        const blurWithUnknown1 = host('sessions.show', {
+          sessionIds: ['known-local-1', 'unprobed-during-blur-1'],
+          focused: false,
+          opened: [],
+        })
+        await vi.waitFor(() => {
+          expect(payloadsLocal).toEqual([
+            {
+              method: 'sessions.show',
+              params: {
+                sessionIds: ['known-local-1'],
+                reminders: true,
+                focused: false,
+                opened: [],
+              },
+            },
+          ])
+        })
+        releaseBlurProbe1({ summary: { id: 'unprobed-during-blur-1' } as unknown as null })
+        await blurWithUnknown1
+        expect(payloadsLocal).toEqual([
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: false, opened: [] },
+          },
+          {
+            method: 'sessions.show',
+            params: {
+              sessionIds: ['known-local-1', 'unprobed-during-blur-1'],
+              reminders: true,
+              focused: false,
+              opened: [],
+            },
+          },
+        ])
+        forgetSessionHost('unprobed-during-blur-1')
+
+        payloadsLocal.length = 0
+        let releaseBlurProbe2!: (value: { summary: null }) => void
+        const blurProbeGate2 = new Promise<{ summary: null }>((resolve) => {
+          releaseBlurProbe2 = resolve
+        })
+        localReq.mockImplementation(async (method: string, params?: unknown) => {
+          if (method === 'sessions.summary') return blurProbeGate2
+          if (method === 'sessions.show' || method === 'bots.show') {
+            payloadsLocal.push({ method, params })
+          }
+          return { ok: true }
+        })
+        const blurWithUnknown2 = host('sessions.show', {
+          sessionIds: ['known-local-1', 'unprobed-during-blur-2'],
+          focused: false,
+          opened: [],
+        })
+        await vi.waitFor(() => expect(payloadsLocal).toHaveLength(1))
+        const refocusBeforeProbeDone = host('sessions.show', {
+          sessionIds: ['known-local-1'],
+          focused: true,
+          opened: [],
+        })
+        await refocusBeforeProbeDone
+        expect(payloadsLocal).toEqual([
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: false, opened: [] },
+          },
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: true, opened: [] },
+          },
+        ])
+        releaseBlurProbe2({ summary: { id: 'unprobed-during-blur-2' } as unknown as null })
+        await blurWithUnknown2
+        expect(payloadsLocal).toHaveLength(2)
+        forgetSessionHost('unprobed-during-blur-2')
       } finally {
         process.off('unhandledRejection', onUnhandled)
       }

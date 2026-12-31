@@ -108,8 +108,45 @@ describe('PortFocus (#14144)', () => {
 
     // `activateSession` promotes a focused shown or Bot-shown session, and ignores unfocused/unshown ports.
     botPorts.set('c-bot', ['remote-2'])
-    focus.activateSession('remote-2', 'c-bot')
+    const botEpoch = focus.activateSession('remote-2', 'c-bot')
+    expect(typeof botEpoch).toBe('number')
     expect(focus.canReadSession('remote-2', 'c-bot')).toBe(true)
     expect(focus.isBotInFront('remote-2')).toBe(true)
+    // Unbroken visibility accepts delayed activation with the matching epoch.
+    expect(focus.activateSession('remote-2', 'c-bot', botEpoch)).toBe(botEpoch)
+
+    // Clearing the Bot and passively restoring it invalidates the earlier epoch (and cleans Bot-only active chat entries).
+    botPorts.delete('c-bot')
+    focus.clearBot('remote-2')
+    botPorts.set('c-bot', ['remote-2'])
+    expect(focus.showBot('remote-2', false, false, 'c-bot', 'bot-1')).toBe(false)
+    expect(focus.activateSession('remote-2', 'c-bot', botEpoch)).toBeUndefined()
+    expect(focus.canReadSession('remote-2', 'c-bot')).toBe(false)
+    expect(focus.isBotInFront('remote-2')).toBe(false)
+    botPorts.delete('c-bot')
+    focus.clearBot('remote-2')
+
+    // Session hide + passive restore (`opened: []`) and port delete + passive restore both reject delayed epochs,
+    // while a fresh immediate user action (`expectedEpoch` omitted) promotes with a strictly newer epoch.
+    shown.set('remote-2', new Set(['s-steer']))
+    focus.syncSessions('remote-2', new Set(['s-steer']), true, [])
+    const steerEpoch1 = focus.activateSession('remote-2', 's-steer')
+    expect(typeof steerEpoch1).toBe('number')
+    expect(focus.canReadSession('remote-2', 's-steer')).toBe(true)
+    shown.set('remote-2', new Set())
+    focus.syncSessions('remote-2', new Set(), true, [])
+    shown.set('remote-2', new Set(['s-steer']))
+    focus.syncSessions('remote-2', new Set(['s-steer']), true, [])
+    expect(focus.canReadSession('remote-2', 's-steer')).toBe(false)
+    expect(focus.activateSession('remote-2', 's-steer', steerEpoch1)).toBeUndefined()
+    expect(focus.canReadSession('remote-2', 's-steer')).toBe(false)
+
+    const steerEpoch2 = focus.activateSession('remote-2', 's-steer')
+    expect(steerEpoch2).toBeGreaterThan(steerEpoch1!)
+    expect(focus.canReadSession('remote-2', 's-steer')).toBe(true)
+    focus.delete('remote-2')
+    focus.syncSessions('remote-2', new Set(['s-steer']), true, [])
+    expect(focus.activateSession('remote-2', 's-steer', steerEpoch2)).toBeUndefined()
+    expect(focus.canReadSession('remote-2', 's-steer')).toBe(false)
   })
 })

@@ -26,9 +26,11 @@ import { qualifyFolderAnswer, qualifyFolderChange } from './host-folder-change'
 import { hostOfPath, hostPath, onHost } from './host-paths'
 import {
   dispatchHostShow,
+  dispatchLocalSessionShow,
   downgradeBotShow,
   forgetHostShowQueue,
   isBlurShow,
+  nextSessionShowSeq,
 } from './host-show-queue'
 import {
   qualifyRemoteArchivedStats,
@@ -577,6 +579,7 @@ export function hostAt<M extends HostMethod>(
 ): Promise<HostResult<M>> {
   const isShow = method === 'sessions.show' || method === 'bots.show'
   const blur = isShow && isBlurShow(method, given)
+  if (method === 'sessions.show') nextSessionShowSeq(hostId)
   if (isShow && hostId !== null && knownRemoteHost(hostId)) {
     const showParams = given as { botId?: string | null; focused?: boolean } | undefined
     if (method === 'bots.show') botShowing[showParams?.botId ? 'add' : 'delete'](hostId)
@@ -648,19 +651,13 @@ async function showOnHosts(
   await dispatchShowOnHosts(sessionIds, showing, {
     hostOf: (id) => resolveSessionHost(id) ?? null,
     sendLocal: (ids) =>
-      dispatchHostShow(null, focused === false, async (isSuperseded) => {
-        if (isSuperseded()) return
-        let kept = ids
-        if (!ids.every((id) => resolveSessionHost(id) === null)) {
-          const keep = await Promise.all(
-            ids.map((id) =>
-              resolveSessionHost(id) === null ? true : probeLocalSession(id).catch(() => false),
-            ),
-          )
-          if (isSuperseded()) return
-          kept = ids.filter((_, i) => keep[i])
-        }
-        return window.kettu.agents.request('sessions.show', payload(kept)).catch(rethrowPortError)
+      dispatchLocalSessionShow({
+        ids,
+        blur: focused === false,
+        isKnownLocal: (id) => resolveSessionHost(id) === null,
+        probeLocal: probeLocalSession,
+        send: (kept) =>
+          window.kettu.agents.request('sessions.show', payload(kept)).catch(rethrowPortError),
       }),
     sendRemote: (hostId, ids) => hostAt(hostId, 'sessions.show', payload(ids)),
   })

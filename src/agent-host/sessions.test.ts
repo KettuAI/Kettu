@@ -40866,6 +40866,88 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     expect(sessions.inFrontForUnread(s1.id)).toBe(true)
     await endActiveTurn(s1.id)
     expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // (m) Delayed activation after `connection.steer` settles does NOT reactivate a port that hid and
+    // passively restored (`opened: []`) while steering was pending, whereas a fresh user request
+    // joining an in-flight automatic steer activates immediately.
+    steeringSupported = true
+    localConnected = false
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Turn before mid-steer passive restore' }],
+      'phone-port',
+      undefined,
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    const midSteerQueued = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Steered before transient drop' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    let releaseMidSteer!: (outcome: 'steered') => void
+    const midSteerGate = new Promise<'steered'>((resolve) => {
+      releaseMidSteer = resolve
+    })
+    steerHook = async () => midSteerGate
+    const pendingUserSteer = sessions.steer(s1.id, midSteerQueued.itemId!, undefined, 'phone-port')
+    await vi.waitFor(() => expect(sessions.inFrontForUnread(s1.id)).toBe(true))
+    // Transient hide + passive restore while `connection.steer` is waiting.
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    releaseMidSteer('steered')
+    await pendingUserSteer
+    steerHook = null
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    // Now test a fresh user `steer` joining an in-flight automatic background-wait steer: immediate activation holds.
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Turn before joining automatic steer' }],
+      'phone-port',
+      undefined,
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    const joinAutoQueued = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Auto-steered then joined by user' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    let releaseAutoSteer!: (outcome: 'steered') => void
+    const autoSteerGate = new Promise<'steered'>((resolve) => {
+      releaseAutoSteer = resolve
+    })
+    let autoSteerEntered = false
+    steerHook = async () => {
+      autoSteerEntered = true
+      return autoSteerGate
+    }
+    targets.get(acpId)?.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    await vi.waitFor(() => expect(autoSteerEntered).toBe(true))
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    const joinedSteer = sessions.steer(s1.id, joinAutoQueued.itemId!, undefined, 'phone-port')
+    await vi.waitFor(() => expect(sessions.inFrontForUnread(s1.id)).toBe(true))
+    releaseAutoSteer('steered')
+    await joinedSteer
+    steerHook = null
+    expect(sessions.inFrontForUnread(s1.id)).toBe(true)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('none')
   })
 })
 
