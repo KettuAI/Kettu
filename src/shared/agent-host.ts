@@ -662,6 +662,8 @@ export interface AttachmentBytes {
 export interface AgentAccount {
   kind: 'account' | 'api_key' | 'external' | 'gateway' | 'none'
   label: string // "Claude Max", "ChatGPT Plus", "Anthropic API key"
+  /** CodeBuddy sign-in supplied the label, rather than billing. */
+  nicknameLabel?: true
   email: string | null
   /** The subscription's multiple of the base plan, such as "5x" of Claude Max; absent when unknown. */
   tier?: string
