@@ -584,6 +584,24 @@ it('says so when a narrower order leaves an unranked agent read-only', async () 
   expect((await work.orderNow()).level).toBe('commands')
 })
 
+it.each(['claude-code', 'opencode'])(
+  'raises work that may run commands to full (%s)',
+  async (agent) => {
+    const h = await startHost()
+    const work = await h.deliver('full', 'auto')
+    await work.change({ agent })
+    expect(await work.level()).toBe('commands')
+    const out = await work.change({ mode: 'full-access', text: 'Go on' })
+    expect(out.isError, JSON.stringify(out.content)).toBeUndefined()
+    await vi.waitFor(() =>
+      expect(h.seen.find((item) => item.text.includes('Go on'))).toMatchObject({
+        mode: agent === 'opencode' ? 'build' : 'bypassPermissions',
+        level: 'full',
+      }),
+    )
+  },
+)
+
 it('does not run a raise that could not be saved in the end', async () => {
   const h = await startHost()
   const work = await h.deliver('full', 'plan')

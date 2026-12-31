@@ -71,6 +71,12 @@ function knownModeOf(live: Live): string | null {
   return ownModeOf(live) ?? storedModeOfRecord(live.record, null) ?? null
 }
 
+/** Whether work at `level` may run in `mode`, where an unranked agent's widest is full access. */
+function isModeWithin(agentId: AgentId, mode: string, level: BotGrantLevel): boolean {
+  if (level !== 'full' && isUnrankedWidestMode(mode, agentId)) return false
+  return botModeAllowedByCeiling(agentId, mode, level)
+}
+
 function ownScopeOf(live: Live): PermissionScope | null {
   return live.outsideTurn ? live.outsideTurn.before : live.routineScope
 }
@@ -207,7 +213,7 @@ export class BotLevels {
     const mode = knownModeOf(live)
     // The note stays where that could not be saved.
     const before = botWorkRaise ?? botWorkPermission
-    if (before && mode && botModeAllowedByCeiling(agentId, mode, before.level)) return false
+    if (before && mode && isModeWithin(agentId, mode, before.level)) return false
     return this.raiseWork(sessionId, level)
   }
 
@@ -257,8 +263,7 @@ export class BotLevels {
     if (!(await this.lowerWork(live.id, asks ? 'read' : level, beforePrompt))) return false
     // The agent may have kept its mode all the same.
     const mode = ownModeOf(live)
-    if (mode === null || isUnrankedWidestMode(mode, agentId)) return false
-    if (!botModeAllowedByCeiling(agentId, mode, level)) return false
+    if (mode === null || !isModeWithin(agentId, mode, level)) return false
     return !asks || level === 'read' || this.raiseWork(live.id, level)
   }
 
