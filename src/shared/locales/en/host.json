@@ -3177,6 +3177,7 @@
       "targetNeedsUpdate": "Update Kettu on {{name}} to {{version}} or later before moving this Bot there. Nothing was changed.",
       "unverifiedKept": "“{{name}}” is now on {{host}}, but file verification was not returned. Its original folder was kept at {{path}}.",
       "verifyFailedKept": "“{{name}}” is now on {{host}}, but file verification failed ({{detail}}). Its original folder was kept at {{path}}.",
+      "fileChanged": "“{{path}}” changed while being read. Please try again.",
       "unsupportedEntry": "Cannot move unsupported file “{{path}}”. The original folder on this computer was kept.",
       "symlinkWindowsPermission": "Could not create symbolic link “{{path}}” on Windows: permission denied. Turn on Windows Developer Mode or run as administrator, then try again.",
       "symlinkFailed": "Could not create symbolic link “{{path}}”: {{reason}}."

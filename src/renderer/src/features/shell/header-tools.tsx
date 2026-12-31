@@ -33,11 +33,12 @@ import {
 import { useSideTool } from '@renderer/features/side-window/use-sides'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { usePane } from '@renderer/features/split/pane-context'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   DeleteSessionDialog,
   SessionMenuHeader,
   SessionMenuItems,
-} from '@renderer/features/sidebar/session-menu'
+} from '@renderer/features/sidebar/session-menu-lazy'
 import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
@@ -544,24 +545,30 @@ export function SessionMoreMenu({
           finalFocus={menu?.finalFocus}
           onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
         >
-          <SessionMenuHeader summary={summary} session={session} />
-          <SessionMenuItems
-            summary={summary}
-            place="more"
-            onRename={onRename}
-            onNewSubSession={onNewSubSession}
-            onDelete={() => setDeleting(true)}
-            onClose={() => setOpen(false)}
-            scripts={scripts}
-          />
+          <PartBoundary>
+            <SessionMenuHeader summary={summary} session={session} />
+            <SessionMenuItems
+              summary={summary}
+              place="more"
+              onRename={onRename}
+              onNewSubSession={onNewSubSession}
+              onDelete={() => setDeleting(true)}
+              onClose={() => setOpen(false)}
+              scripts={scripts}
+            />
+          </PartBoundary>
         </DropdownMenuContent>
       </DropdownMenu>
-      <DeleteSessionDialog
-        sessionId={summary.id}
-        title={sessionTitle(summary)}
-        open={deleting}
-        onOpenChange={setDeleting}
-      />
+      {deleting && (
+        <PartBoundary>
+          <DeleteSessionDialog
+            sessionId={summary.id}
+            title={sessionTitle(summary)}
+            open={deleting}
+            onOpenChange={setDeleting}
+          />
+        </PartBoundary>
+      )}
     </>
   )
 }

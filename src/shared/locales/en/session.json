@@ -1718,7 +1718,9 @@
       "balanceUsedUp": "Balance used up",
       "limit": {
         "used": "{{limit}} limit {{percent}}% used",
-        "left": "{{limit}} limit {{percent}}% left"
+        "left": "{{limit}} limit {{percent}}% left",
+        "amountUsed": "{{limit}} limit {{amount}} used",
+        "amountLeft": "{{limit}} limit {{amount}} left"
       },
       "tag": {
         "unsupported": "Unsupported",

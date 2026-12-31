@@ -65,9 +65,12 @@ function answered(
   t: TFunction<'session'>,
   draftName: string | null,
 ): string | null {
-  const names = card.rows.map((row) => plainCell(row[0] ?? ''))
+  const literal = card.type === 'choice' && card.set.literal === 'true'
+  const names = card.rows.map((row) => (literal ? (row[0] ?? '') : plainCell(row[0] ?? '')))
   switch (card.type) {
     case 'choice': {
+      // An option may hold a separator, and part of it may be another option.
+      if (literal && names.includes(said)) return said
       const parts = new Set([said, ...said.split(/\s*[、,，;；\n]\s*/)])
       const picked = names.filter((name) => parts.has(name))
       return picked.length > 0 ? picked.join(t('cards.listSeparator')) : null

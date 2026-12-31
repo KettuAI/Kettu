@@ -784,7 +784,7 @@ export class RemoteBotHandoffs {
       for (const host of remoteHosts) {
         if (!host.online) continue
         for (const bot of host.bots) {
-          if (bot.handle.toLowerCase() !== clean) continue
+          if (bot.relocatedTo || bot.handle.toLowerCase() !== clean) continue
           const dedupKey = `${host.hostId}\0${bot.id}`
           if (seenLocalKeys.has(dedupKey) || !this.canSeeRemoteBot(sessionId, bot)) continue
           seenLocalKeys.add(dedupKey)
@@ -812,7 +812,7 @@ export class RemoteBotHandoffs {
   } {
     const { target, sessionId } = params
     const { bot } = target
-    if (!this.canSeeRemoteBot(sessionId, bot)) {
+    if (bot.relocatedTo || !this.canSeeRemoteBot(sessionId, bot)) {
       throw notFound(`Bot ${bot.id} not found`)
     }
     const trail = this.host.handoffTrailOf(sessionId)
@@ -1472,7 +1472,7 @@ export function admitInboundRemoteHandoff(params: {
   if (!allowAgentHandoff) {
     throw new HostError('forbidden', 'Agent handoff to Bots is turned off in Settings.')
   }
-  if (!bot) throw notFound(`Bot ${input.botId} not found`)
+  if (!bot || bot.relocatedTo) throw notFound(`Bot ${input.botId} not found`)
   const collab = normalizeBotCollab(bot.collab)
   if (collab.private) {
     const allowed =

@@ -1,4 +1,4 @@
-import { lstat, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   BOT_EXPORT_MAX_BYTES,
@@ -32,6 +32,8 @@ import { botExportName, botExportZip } from './export'
 import { assertMayLeave } from './external'
 import {
   canonicalMovePath,
+  MoveFileLimitError,
+  readMoveFile,
   restoreSetAsideDir,
   setAsideExistingDir,
   validateMoveFiles,
@@ -58,6 +60,14 @@ import { blankMainChat, withReturnedChats } from './moved-chats'
 import type { BotGroups } from './bot-groups'
 import type { RequestLedger } from './request-ledger'
 import type { BotTargets } from './bot-targets'
+
+async function readAvatarFile(file: string, name: string, remaining: number, limit: number) {
+  const result = await readMoveFile(file, name, remaining, limit).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  })
+  return result?.bytes ?? null
+}
 
 /** What it needs of the Bot manager. */
 export interface BotMovesHost {
@@ -107,19 +117,18 @@ export class BotMoves {
     const avatars: BotMoveFile[] = []
     for (const fileName of new Set(avatarFiles(bot.avatar))) {
       if (!isSafeMovePath(fileName)) continue
-      const bytes = await readFile(path.join(this.host.storage.botDir(bot.id), fileName)).catch(
-        () => null,
-      )
-      if (!bytes) continue
-      budget.left -= bytes.byteLength
-      if (budget.left < 0) {
+      const file = path.join(this.host.storage.botDir(bot.id), fileName)
+      const bytes = await readAvatarFile(file, fileName, budget.left, limit).catch((error) => {
+        if (!(error instanceof MoveFileLimitError)) throw error
         throw new HostError(
           'conflict',
           t(limit < BOT_EXPORT_MAX_BYTES ? 'bot.export.tooLargeHere' : 'bot.export.tooLarge', {
             mb: mebibytes(limit),
           }),
         )
-      }
+      })
+      if (!bytes) continue
+      budget.left -= bytes.byteLength
       avatars.push({ path: fileName, data: bytes.toString('base64') })
     }
     const primaryAvatarFile =
@@ -137,6 +146,7 @@ export class BotMoves {
       if (error instanceof UnsupportedMoveEntryError) {
         throw new HostError('conflict', t('bot.move.unsupportedEntry', { path: error.relPath }))
       }
+      if (!(error instanceof MoveFileLimitError)) throw error
       throw new HostError(
         'conflict',
         t(limit < BOT_EXPORT_MAX_BYTES ? 'bot.export.tooLargeHere' : 'bot.export.tooLarge', {
@@ -214,17 +224,10 @@ export class BotMoves {
     const collectedAvatars: BotMoveAvatarFile[] = []
     for (const fileName of new Set(avatarFiles(latestBot.avatar))) {
       if (!isSafeMovePath(fileName)) continue
-      const bytes = await readFile(path.join(this.host.storage.botDir(bot.id), fileName)).catch(
-        () => null,
-      )
+      const file = path.join(this.host.storage.botDir(bot.id), fileName)
+      const bytes = await readAvatarFile(file, fileName, budget.left, BOT_MOVE_MAX_BYTES)
       if (!bytes) continue
       budget.left -= bytes.byteLength
-      if (budget.left < 0) {
-        throw new HostError(
-          'conflict',
-          `The Bot's files are larger than ${Math.round(BOT_MOVE_MAX_BYTES / 1024 / 1024)} MB.`,
-        )
-      }
       collectedAvatars.push({ fileName, data: bytes.toString('base64') })
     }
     const primaryAvatarFile =

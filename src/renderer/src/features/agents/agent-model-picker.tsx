@@ -79,18 +79,29 @@ import { ShimmerText } from '@renderer/components/affect/shimmer-loader'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { UltraGradientFloor } from './ultra-gradient-floor'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
-import { EffortAmbientGlow, EffortControl } from '@renderer/features/agents/effort-control'
+import {
+  EffortAmbientGlow,
+  EffortControl,
+  UnifiedHead,
+} from '@renderer/features/agents/agent-model-picker-lazy'
 import { effortGlowRank } from '@renderer/features/agents/effort-rank'
 import { ModelRefreshButton } from '@renderer/features/agents/model-refresh'
 import { effortUnavailableNote } from '@renderer/features/agents/effort-note'
 import { useMenuGateway } from '@renderer/features/agents/menu-gateway'
 import { useModelNotes } from '@renderer/features/agents/use-model-notes'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
-import { UnifiedHead, type RowSource } from '@renderer/features/agents/agent-picker-head'
-import { ROLES_SLOT, UnifiedRail, type RailSlot } from '@renderer/features/agents/agent-picker-rail'
+import type { RowSource } from '@renderer/features/agents/agent-picker-head'
+import { UnifiedRail } from '@renderer/features/agents/agent-picker-rail'
+import {
+  ROLES_SLOT,
+  resolveRailAgentQuota,
+  type RailQuotaContext,
+  type RailSlot,
+} from '@renderer/features/agents/rail-tooltip'
 import {
   chosenOrigin,
   namedModelText,
@@ -162,6 +173,7 @@ import {
 import {
   agentPickerRow,
   agentTag,
+  type AgentQuotaLine,
   type AgentTag,
 } from '@renderer/features/session/new-session/agent-tag'
 import { suggestedAgent } from '@renderer/features/session/new-session/role-choice'
@@ -415,6 +427,7 @@ function overlayConfig(
 const NO_PROVIDERS: readonly ModelProvider[] = []
 const EMPTY_AGENT_IDS: readonly AgentId[] = []
 const EMPTY_TAGS: ReadonlyMap<AgentId, AgentTag | null> = new Map()
+const EMPTY_QUOTAS: ReadonlyMap<AgentId, AgentQuotaLine | null> = new Map()
 // Matches ModelPicker's 240 ms close transition so rail dots and badges stay steady while fading out.
 const POPUP_CLOSE_SETTLE_MS = 260
 
@@ -773,6 +786,61 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     if (config && config.length > 0) return config
     return ownOptions?.config ?? []
   }, [isBotMode, config, ownOptions?.config])
+
+  const quotas = useMemo<ReadonlyMap<AgentId, AgentQuotaLine | null>>(() => {
+    if (!popupActive) return EMPTY_QUOTAS
+    const context: RailQuotaContext = {
+      now,
+      view: limitView,
+      activeAgentId,
+      effectiveActiveProvider,
+      isBotMode,
+      botModel: botChoiceModel,
+      ownConfig: ownOptions?.config,
+      agentId,
+      config,
+      originalAgentId,
+      originalConfig,
+      sessionProvider,
+    }
+    return new Map(
+      agents.map((status) => {
+        const cfg = hostProviderConfigs[status.id]
+        const officialDisabled =
+          supportsModelProviders(status.harnessId) && cfg?.officialDisabled === true
+        return [
+          status.id,
+          resolveRailAgentQuota(
+            status,
+            {
+              limits: newestLimits(readings, status),
+              startModel: startModels.get(status.id),
+              officialDisabled,
+            },
+            context,
+          ),
+        ]
+      }),
+    )
+  }, [
+    popupActive,
+    agents,
+    now,
+    limitView,
+    readings,
+    startModels,
+    activeAgentId,
+    effectiveActiveProvider,
+    isBotMode,
+    botChoiceModel,
+    ownOptions?.config,
+    agentId,
+    config,
+    originalAgentId,
+    originalConfig,
+    sessionProvider,
+    hostProviderConfigs,
+  ])
 
   // Bot-mode trigger calculations.
   const botOwnModel =
@@ -2822,6 +2890,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               hasRoles={hasRoles}
               activeRoleTitle={shownRole?.title ?? null}
               tags={tags}
+              quotas={quotas}
               hostId={hostId}
               hostProviders={hostProviders}
               hostProviderConfigs={hostProviderConfigs}
@@ -2837,27 +2906,29 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             />
           }
           head={(row, pointing, anyRated) => (
-            <UnifiedHead
-              isRoles={isRolesView}
-              roleCount={roles?.length ?? 0}
-              onManageRoles={() => {
-                changeOpen(false)
-                openHostSettingsItem(hostId, 'roles', null)
-              }}
-              status={shownStatus}
-              tag={shownTag}
-              showCols={!isRolesView && !cardBody && !reading && Boolean(anyRated)}
-              source={row ? rowSources.get(row.id) : undefined}
-              gateway={shownGateway}
-              aboutRow={pointing}
-              hasProvider={hasBoundProviders}
-              officialDisabled={shownOfficialDisabled}
-              refresh={
-                shownStatus && !isRolesView && !cardBody && !shownOfficialDisabled ? (
-                  <ModelRefreshButton key={shownStatus.id} hostId={hostId} status={shownStatus} />
-                ) : undefined
-              }
-            />
+            <PartBoundary>
+              <UnifiedHead
+                isRoles={isRolesView}
+                roleCount={roles?.length ?? 0}
+                onManageRoles={() => {
+                  changeOpen(false)
+                  openHostSettingsItem(hostId, 'roles', null)
+                }}
+                status={shownStatus}
+                tag={shownTag}
+                showCols={!isRolesView && !cardBody && !reading && Boolean(anyRated)}
+                source={row ? rowSources.get(row.id) : undefined}
+                gateway={shownGateway}
+                aboutRow={pointing}
+                hasProvider={hasBoundProviders}
+                officialDisabled={shownOfficialDisabled}
+                refresh={
+                  shownStatus && !isRolesView && !cardBody && !shownOfficialDisabled ? (
+                    <ModelRefreshButton key={shownStatus.id} hostId={hostId} status={shownStatus} />
+                  ) : undefined
+                }
+              />
+            </PartBoundary>
           )}
           busy={busyText}
           idleCaption={idleCaption}
@@ -2915,48 +2986,54 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           effortUnavailable={effortNote?.text}
           effortUnavailableHint={effortNote?.hint}
           effortSlot={
+            popupActive &&
             !isRolesView &&
             !reading &&
             !cardBody &&
             (shownEfforts.length > 0 || effortUnsupported) ? (
-              <EffortControl
-                levels={shownEfforts}
-                value={shownDial?.shown ?? ''}
-                onChange={handleEffortChange}
-                label={names.effort}
-                style={effortStyle}
-                unavailable={effortNote?.text}
-                unavailableHint={effortNote?.hint}
-                disabled={
-                  viewingCurrent && shownEffortOpt ? lockedNow(shownEffortOpt, running) : false
-                }
-                appearanceMenu={{
-                  onStyleChange: (next) => {
-                    void useSettingsStore.getState().update({ appearance: { effortStyle: next } })
-                  },
-                  effortGlow,
-                  onGlowChange: (checked) => {
-                    void useSettingsStore.getState().update({ appearance: { effortGlow: checked } })
-                  },
-                  ...(levelsTranslate(i18n.language) && {
-                    translated: {
-                      on: effortTranslated,
-                      onChange: (checked: boolean) =>
-                        void useSettingsStore
-                          .getState()
-                          .update({ appearance: { effortTranslated: checked } }),
+              <PartBoundary>
+                <EffortControl
+                  levels={shownEfforts}
+                  value={shownDial?.shown ?? ''}
+                  onChange={handleEffortChange}
+                  label={names.effort}
+                  style={effortStyle}
+                  unavailable={effortNote?.text}
+                  unavailableHint={effortNote?.hint}
+                  disabled={
+                    viewingCurrent && shownEffortOpt ? lockedNow(shownEffortOpt, running) : false
+                  }
+                  appearanceMenu={{
+                    onStyleChange: (next) => {
+                      void useSettingsStore.getState().update({ appearance: { effortStyle: next } })
                     },
-                  }),
-                  onOpenSettings: () => {
-                    changeOpen(false)
-                    openSettingsRow('appearance', null, 'effort-style')
-                  },
-                }}
-              />
+                    effortGlow,
+                    onGlowChange: (checked) => {
+                      void useSettingsStore
+                        .getState()
+                        .update({ appearance: { effortGlow: checked } })
+                    },
+                    ...(levelsTranslate(i18n.language) && {
+                      translated: {
+                        on: effortTranslated,
+                        onChange: (checked: boolean) =>
+                          void useSettingsStore
+                            .getState()
+                            .update({ appearance: { effortTranslated: checked } }),
+                      },
+                    }),
+                    onOpenSettings: () => {
+                      changeOpen(false)
+                      openSettingsRow('appearance', null, 'effort-style')
+                    },
+                  }}
+                />
+              </PartBoundary>
             ) : undefined
           }
           ambientEffect={(() => {
             if (
+              !popupActive ||
               !effortGlow ||
               isRolesView ||
               reading ||
@@ -2968,7 +3045,11 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             }
             const idx = shownEfforts.findIndex((e) => e.id === (shownDial?.shown ?? ''))
             const rank = effortGlowRank(idx >= 0 ? idx : shownEfforts.length - 1, shownEfforts)
-            return rank > 0 ? <EffortAmbientGlow rank={rank} /> : undefined
+            return rank > 0 ? (
+              <PartBoundary>
+                <EffortAmbientGlow rank={rank} />
+              </PartBoundary>
+            ) : undefined
           })()}
           selects={shownSelects}
           toggles={shownToggles}

@@ -924,6 +924,36 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Git surface, line, selection, and popover tokens shared across cold-boot styles (tray popovers,
+   Files pane diff headers, changes-card buttons) and lazy Git views; built from the theme's tokens
+   on every theme scope so installed themes color them too. */
+:root,
+[data-theme] {
+  --git-bar: light-dark(var(--bg-subtle), color-mix(in srgb, var(--bg-surface) 77%, var(--bg-app)));
+  /* What a field or an outlined button is filled with on the gray. */
+  --git-well: var(--bg-raised);
+  --git-line: rgb(from var(--fill-ink) r g b / 9%);
+  --git-button-line: rgb(from var(--fill-ink) r g b / 15%);
+  /* The selected row while its list has the focus, and while it has not. */
+  --git-select: light-dark(
+    rgb(from var(--control-on) r g b / 14%),
+    rgb(from var(--control-on) r g b / 24%)
+  );
+  --git-select-idle: light-dark(
+    rgb(from var(--fill-ink) r g b / 7.5%),
+    rgb(from var(--fill-ink) r g b / 10%)
+  );
+  --git-zebra: light-dark(
+    rgb(from var(--fill-ink) r g b / 1.7%),
+    rgb(from var(--fill-ink) r g b / 2.9%)
+  );
+  --git-pop-bg: light-dark(var(--bg-raised), var(--bg-surface));
+  --git-pop-head: light-dark(
+    var(--git-bar),
+    color-mix(in srgb, var(--fill-ink) 3.5%, var(--bg-surface))
+  );
+}
+
 /* System reduce-motion and app Reduce motion always override theme motion tokens. */
 @media (prefers-reduced-motion: reduce) {
   :root,

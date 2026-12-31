@@ -69,6 +69,39 @@ function makeHostInput(
 }
 
 describe('buildIslandSnapshot', () => {
+  it('excludes Bot work replies from host and total unread counts but keeps active work', () => {
+    const work = { origin: 'bot_work', agentId: 'codex' } as const
+    const sessions = [
+      makeSession({ ...work, id: 'done', attention: 'unread' }),
+      makeSession({ id: 'chat', agentId: 'codex', origin: 'bot_main', attention: 'unread' }),
+      makeSession({ ...work, id: 'failed', status: 'failed', attention: 'error' }),
+      makeSession({ ...work, id: 'running', status: 'running' }),
+      makeSession({
+        ...work,
+        id: 'waiting',
+        status: 'awaiting_permission',
+        attention: 'permission',
+        permissionCount: 1,
+        directPermissionCount: 1,
+      }),
+    ]
+    const host = makeHostInput({
+      id: 'remote',
+      name: 'Remote',
+      platform: 'linux',
+      sessions: new Map(sessions.map((s) => [s.id, s])),
+    })
+    const snapshot = buildIslandSnapshot({
+      appVersion: '0.1.64',
+      now: NOW,
+      quotaDisplayMode: 'used',
+      hosts: [host],
+    })
+    expect(snapshot.hosts[0]).toMatchObject({ unread: 1, running: 1, waiting: 1 })
+    expect(snapshot.summary).toEqual({ unread: 1, running: 1, waiting: 1 })
+    expect(snapshot.activeSessions.map((s) => s.sessionId)).toEqual(['waiting', 'running'])
+  })
+
   it('aggregates local and remote hosts with accurate summary counts and activeSessions', () => {
     const localRunning = makeSession({
       id: 'sess-local-run',

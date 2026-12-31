@@ -27078,6 +27078,101 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           sessBCard.unmount()
           sessAV2Card.unmount()
         }
+
+        // 5. Settled decision card expanded in thread passes onEnlarge to DecisionFullCard, and
+        //    enlarging it opens the read-only compare stage highlighting the picked option (#14631).
+        resetAll()
+        const settledEntry = makeDecisionEntry('dec-settled', {
+          recommendedA: true,
+          status: 'answered',
+          answer: { kind: 'pick', optionId: 'B', answeredAt: 1500 },
+        })
+        seedThreadEntry('sess-settled', settledEntry)
+
+        const settledThread = mountComponent(() =>
+          renderThreadCard({
+            sessionId: 'sess-settled',
+            entryId: 'dec-settled',
+            agentName: 'Claude',
+          }),
+        )
+        try {
+          const toggle = collectElements(
+            settledThread.current,
+            (el) => el.props.className === 'ks-dec-settled__toggle',
+          )[0]
+          expect(toggle).toBeDefined()
+          ;(toggle!.props.onClick as () => void)()
+
+          const fullCard = collectElements(
+            settledThread.current,
+            (el) => el.type === DecisionFullCard,
+          )[0]
+          expect(fullCard).toBeDefined()
+          expect(typeof fullCard!.props.onEnlarge).toBe('function')
+          ;(fullCard!.props.onEnlarge as () => void)()
+          expect(inboxUiMod.useInboxUiStore.getState().enlargedDecision).toEqual({
+            sessionId: 'sess-settled',
+            entryId: 'dec-settled',
+          })
+        } finally {
+          settledThread.unmount()
+        }
+
+        const inlineSettled = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-settled',
+            entry: settledEntry,
+            agentName: 'Claude',
+            onEnlarge: () => inboxUiMod.openInboxRequest('sess-settled', 'dec-settled', true),
+          }),
+        )
+        try {
+          const enlargeBtn = collectElements(
+            inlineSettled.current,
+            (el) => el.type === 'button' && el.props.className === 'ks-dec__icon-btn',
+          )[0]
+          expect(enlargeBtn).toBeDefined()
+        } finally {
+          inlineSettled.unmount()
+        }
+
+        const enlargedSettled = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-settled',
+            entry: settledEntry,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        try {
+          const stage = findCompareStage(enlargedSettled.current)
+          expect(stage).toBeDefined()
+          expect(stage?.props.readOnly).toBe(true)
+          expect(stage?.props.selectedId).toBe('B')
+        } finally {
+          enlargedSettled.unmount()
+        }
+
+        const withdrawnEntry = makeDecisionEntry('dec-withdrawn', {
+          recommendedA: true,
+          status: 'withdrawn',
+        })
+        const enlargedWithdrawn = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-settled',
+            entry: withdrawnEntry,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        try {
+          const stage = findCompareStage(enlargedWithdrawn.current)
+          expect(stage).toBeDefined()
+          expect(stage?.props.readOnly).toBe(true)
+        } finally {
+          enlargedWithdrawn.unmount()
+        }
       } finally {
         Object.assign(window, {
           addEventListener: origAddEventListener,

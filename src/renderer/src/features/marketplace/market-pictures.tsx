@@ -111,14 +111,17 @@ export function ThemePicture({
   light,
   dark,
   image,
+  frame,
 }: {
   light?: ThemeColors
   dark?: ThemeColors
   /** The theme's own preview picture, when it brings one. */
   image?: string | null
+  /** Told the element, to read the picture once it is in view. */
+  frame?: (element: Element | null) => void
 }) {
   return (
-    <div className="mkt-pic__v">
+    <div ref={frame} className="mkt-pic__v">
       {image ? (
         <img className="mkt-pic__img" src={image} alt="" loading="lazy" decoding="async" />
       ) : (

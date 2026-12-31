@@ -120,12 +120,9 @@ import { statusFields } from './themed-rows'
 import { cacheGone, useGoneLabel, useSessionCache } from './session-cache'
 import { SessionCard } from './session-card'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
-import {
-  DeleteSessionDialog,
-  MultiSessionMenuItems,
-  SessionMenuItems,
-  SessionTitleField,
-} from './session-menu'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import { DeleteSessionDialog, MultiSessionMenuItems, SessionMenuItems } from './session-menu-lazy'
+import { SessionTitleField } from './session-title-field'
 import { runSessionMenuAccelerator } from './session-menu-model'
 import { sessionPullRequests } from './session-prs'
 import { WorktreeRowMark } from '@renderer/features/session/worktree/worktree-tag'
@@ -1144,29 +1141,31 @@ export const SessionRow = memo(function SessionRow({
 
   const menuItems =
     menuMounted || moreMounted ? (
-      picked ? (
-        <MultiSessionMenuItems
-          ids={picked}
-          onClose={() => {
-            setMenuOpen(false)
-            setMoreOpen(false)
-          }}
-          onDelete={() => setDeleting(true)}
-        />
-      ) : (
-        <SessionMenuItems
-          summary={summary}
-          what
-          onClose={() => {
-            setMenuOpen(false)
-            setMoreOpen(false)
-          }}
-          onRename={rename.menu.onRename}
-          onNewSubSession={rename.menu.onLeave}
-          onDelete={() => setDeleting(true)}
-          subagents={away ? undefined : node.subagents}
-        />
-      )
+      <PartBoundary>
+        {picked ? (
+          <MultiSessionMenuItems
+            ids={picked}
+            onClose={() => {
+              setMenuOpen(false)
+              setMoreOpen(false)
+            }}
+            onDelete={() => setDeleting(true)}
+          />
+        ) : (
+          <SessionMenuItems
+            summary={summary}
+            what
+            onClose={() => {
+              setMenuOpen(false)
+              setMoreOpen(false)
+            }}
+            onRename={rename.menu.onRename}
+            onNewSubSession={rename.menu.onLeave}
+            onDelete={() => setDeleting(true)}
+            subagents={away ? undefined : node.subagents}
+          />
+        )}
+      </PartBoundary>
     ) : null
 
   // A row on a computer that is away keeps only More.
@@ -1635,13 +1634,17 @@ export const SessionRow = memo(function SessionRow({
         </ul>
       )}
       {treeLeft !== null && <TreeLine last={branch === 'last'} left={treeLeft} />}
-      <DeleteSessionDialog
-        sessionId={summary.id}
-        title={title}
-        ids={picked ?? undefined}
-        open={deleting}
-        onOpenChange={setDeleting}
-      />
+      {deleting && (
+        <PartBoundary>
+          <DeleteSessionDialog
+            sessionId={summary.id}
+            title={title}
+            ids={picked ?? undefined}
+            open={deleting}
+            onOpenChange={setDeleting}
+          />
+        </PartBoundary>
+      )}
     </motion.li>
   )
 })

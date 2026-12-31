@@ -8,17 +8,10 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
-import {
-  Alert02Icon,
-  ArrowRight01Icon,
-  Calendar03Icon,
-  PlusSignIcon,
-  TickDouble02Icon,
-} from '@hugeicons/core-free-icons'
+import { Alert02Icon, PlusSignIcon, TickDouble02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { routineBotHostsToLoad } from '@shared/routine-bot'
 import {
@@ -32,7 +25,6 @@ import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { PAGE_TITLE, PageHead } from '@renderer/features/shell/top-bar'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
-import { Pill } from '@renderer/features/settings/controls'
 import { basename } from '@renderer/lib/format'
 import { errorMessage, routineHost } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
@@ -43,9 +35,9 @@ import { ONLINE_HOSTS, openRoutine, returnedTo, useViewStore } from '@renderer/s
 import { useActiveHostWorkspace, useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { openFilledRoutine } from './actions'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
-import { ROUTINE_EXAMPLES, routineExample, type RoutineExampleId } from './examples'
+import { RoutineExampleCards } from './example-cards'
 import { Notice, SettingsStyles } from './kit'
-import { offRoutines, onRoutines, routineUnseenKind, scheduleWords } from './model'
+import { offRoutines, onRoutines, routineUnseenKind } from './model'
 import { RoutineCard, RoutineCardGroup, RoutineCardsLoading } from './routine-card'
 import { RunAnnouncements } from './run-history'
 import { useWindowRoutines } from './window-routines'
@@ -420,40 +412,8 @@ function Examples() {
       </div>
       <SectionHead title={t('examples.heading')} />
       <p className="ui-sg-hint k-rex__hint">{t('examples.hint')}</p>
-      <div className="k-rex">
-        {ROUTINE_EXAMPLES.map((id, i) => (
-          <ExampleCard key={id} id={id} index={i} />
-        ))}
-      </div>
+      <RoutineExampleCards rise onSelect={(id) => openFilledRoutine({ example: id })} />
     </>
-  )
-}
-
-function ExampleCard({ id, index }: { id: RoutineExampleId; index: number }) {
-  const { t } = useTranslation('routines')
-  const example = routineExample(id)
-  const level = t(`permission.level.${example.scope.level}.name`)
-  return (
-    <button
-      type="button"
-      aria-label={t('examples.open', { name: example.name })}
-      onClick={() => openFilledRoutine({ example: id })}
-      className="ui-sg-card k-rex__card ui-as-rise"
-      style={{ '--i': index } as CSSProperties}
-    >
-      <b>{example.name}</b>
-      <p>{example.prompt}</p>
-      <span className="k-rex__badges">
-        <Pill>
-          <Icon icon={Calendar03Icon} size={12} />
-          {scheduleWords(example.schedule)}
-        </Pill>
-        <Pill>{example.scope.web ? t('examples.web', { level }) : level}</Pill>
-      </span>
-      <span aria-hidden className="k-rex__use">
-        {t('examples.use')} <Icon icon={ArrowRight01Icon} size={13} />
-      </span>
-    </button>
   )
 }
 

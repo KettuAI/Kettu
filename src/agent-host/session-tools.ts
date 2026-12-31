@@ -2859,6 +2859,9 @@ export class SessionTools {
       caller,
       true,
     )
+    const parentId =
+      caller.external?.transport === 'plugin' ? caller.external.parentSessionId : undefined
+    if (parentId && remoteHost?.hostId) throw notAllowed('Plugin child must run on same host.')
     // Work in the Bot's own folder goes to a project through the same path as the main chat;
     // a Bot workspace Routine always routes through botDispatch so Bot grants and limits apply.
     const hasExplicitProject = typeof projectParam === 'string' && projectParam.trim() !== ''
@@ -3116,6 +3119,7 @@ export class SessionTools {
       })
       try {
         started = await this.deps.start(ownerId, {
+          ...(parentId === undefined ? {} : { parentId }),
           prompt: batch ? await batch.message() : prompt,
           ...(value === undefined ? {} : { title: value }),
           ...(agentId === undefined ? {} : { agentId }),
@@ -3134,6 +3138,7 @@ export class SessionTools {
         this.noteStartSuccess(localFailureKey)
       } catch (error) {
         this.noteStartFailure(localFailureKey, error)
+        if (parentId !== undefined && error instanceof HostError) mapHostError(error)
         if (
           error instanceof HostError &&
           (error.code === 'invalid_params' || error.code === 'git_error')
