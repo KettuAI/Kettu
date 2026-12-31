@@ -19,6 +19,7 @@ import {
   useInboxRequestsStore,
 } from '@renderer/features/inbox/use-requests'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
+import { doingOf } from '@renderer/features/session/doing-text'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import {
   type ActivityItem,
@@ -956,10 +957,7 @@ export function overviewRowStatusLine(
   }
 
   if (item.state === 'run') {
-    if (summary.plan?.current?.text) return summary.plan.current.text
-    if (summary.activity) return summary.activity.detail || summary.activity.title
-    if (summary.status === 'starting') return t('overview.status.starting')
-    return t('overview.status.running')
+    return doingOf(summary).text
   }
 
   if (item.state === 'done') {

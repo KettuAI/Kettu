@@ -2,6 +2,8 @@
 // handed it in, as plain text.
 
 import { cutText } from '@shared/whole-text'
+import { doneSteps, type TaskStepSummary } from '@shared/workflow'
+import { t } from '../i18n'
 import type { RoundRecord, TaskRecord } from './model'
 
 const DID_CHARS = 80
@@ -74,13 +76,17 @@ function handedIn(round: RoundRecord | undefined, most: number, chars: number): 
   )
 }
 
-/** What a step's latest finished round did. */
+/** One full stop at the end, not the last dot of an ellipsis. */
+const FULL_STOP = /(?<![.。])[.。]$/
+
+/** What a step's latest finished round did, as a line of a list: without its full stop. */
 export function didOf(rounds: readonly RoundRecord[]): string | null {
-  return handedIn(
+  const sentence = handedIn(
     rounds.findLast((round) => round.state === 'done'),
     1,
     DID_CHARS,
   )
+  return sentence?.replace(FULL_STOP, '').trimEnd() || null
 }
 
 /** What came out of a task that ended as done: what its last finished agent handed in. */
@@ -93,4 +99,10 @@ export function resultOf(task: TaskRecord): string | null {
       undefined,
     )
   return handedIn(last, 2, RESULT_CHARS)
+}
+
+/** What the notice of a task that ended says under its title: how many steps are really done. */
+export function endedBody(workflow: string, steps: readonly TaskStepSummary[]): string {
+  const count = doneSteps(steps)
+  return count > 0 ? t('tasks.endedBody', { workflow, count }) : workflow
 }

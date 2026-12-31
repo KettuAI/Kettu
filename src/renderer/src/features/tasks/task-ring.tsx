@@ -30,15 +30,17 @@ function taskSegments(task: Pick<TaskSummary, 'steps' | 'status'>): Segment[] {
 export function TaskRing({
   task,
   size = 14,
+  gap,
   className,
 }: {
   task: Pick<TaskSummary, 'steps' | 'status'>
   size?: number
+  gap?: number
   className?: string
 }) {
   const steps = taskSegments(task).map((segment): RingStep => ({
     state: segment === 'not_reached' ? 'waiting' : segment,
     look: STROKE[segment],
   }))
-  return <StepRing steps={steps} size={size} className={className} />
+  return <StepRing steps={steps} size={size} gap={gap} className={className} />
 }

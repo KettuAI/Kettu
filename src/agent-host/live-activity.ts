@@ -27,6 +27,7 @@ import type { FollowStepState } from '@shared/remote/push'
 import { cutText } from '@shared/whole-text'
 import { formatStepTitle, type RoundView, type TaskNeed, type TaskView } from '@shared/workflow'
 import { t } from './i18n'
+import { endedBody } from './workflow/brought-about'
 import { WORKING } from './workflow/views'
 
 /** 失败状态在实时活动中的展示窗口（15 分钟）。 */
@@ -556,12 +557,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       const lastDoneRound = pickLatestRound(task.rounds.filter((r) => r.state === 'done'))
       const doneBody =
         firstNonEmptyLine(lastDoneRound?.note) ??
-        (task.workflowName.trim()
-          ? t('tasks.endedBody', {
-              workflow: task.workflowName.trim(),
-              steps: task.steps.length,
-            })
-          : undefined)
+        (task.workflowName.trim() ? endedBody(task.workflowName.trim(), task.steps) : undefined)
       const donePlan = buildTaskPlan(task, names, undefined)
       followTasks[task.id] = {
         title,

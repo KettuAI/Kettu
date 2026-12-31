@@ -939,6 +939,10 @@ export interface TaskStepSummary {
   endedAt: number | null
 }
 
+/** How many of these steps are done; one the user left out is not. */
+export const doneSteps = (steps: readonly Pick<TaskStepSummary, 'state' | 'skipped'>[]): number =>
+  steps.filter((step) => step.state === 'done' && !step.skipped).length
+
 /** A task as the sidebar row and its hover card show it. */
 export interface TaskSummary {
   id: string

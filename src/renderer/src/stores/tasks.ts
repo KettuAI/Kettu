@@ -156,6 +156,8 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
     a.endedEarly !== b.endedEarly ||
     a.result !== b.result ||
     a.sendBackLimit !== b.sendBackLimit ||
+    a.endedEarly !== b.endedEarly ||
+    a.result !== b.result ||
     a.steps.length !== b.steps.length ||
     (a.edges?.length ?? -1) !== (b.edges?.length ?? -1) ||
     a.agents.length !== b.agents.length

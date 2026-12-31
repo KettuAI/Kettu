@@ -38,7 +38,7 @@ import {
   useViewStore,
   type MainView,
 } from '@renderer/stores/view'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSessionFolder } from '@renderer/lib/session-folder'
 
@@ -245,6 +245,17 @@ const MainAreaContent = memo(function MainAreaContent({
       })
       .join('\n'),
   )
+  // The worktree the latest workflow of each session in view left its files in, once it ended: its
+  // card counts what is not committed there. Older cards are history and read nothing.
+  const leftIn = useTasksStore((s) =>
+    shownSessions
+      .split('\n')
+      .flatMap((id) => {
+        const task = id ? taskFrom(s.summaries, id) : undefined
+        return task?.worktreePath && task.status !== 'running' ? [task.worktreePath] : []
+      })
+      .join('\n'),
+  )
   // Which project each extra folder in view is worked in from, one `folder\0project` a line.
   const startedFrom = useSessionsStore((s) =>
     allPanes(layout)
@@ -375,8 +386,9 @@ const MainAreaContent = memo(function MainAreaContent({
       })
       if (active) resolved.push(active)
     }
+    if (leftIn) resolved.push(...leftIn.split('\n'))
     showProjects([...new Set(resolved)])
-  }, [paths, worktrees, startedFrom, projects, repositories, selectedRepos, focusedFolder])
+  }, [paths, worktrees, leftIn, startedFrom, projects, repositories, selectedRepos, focusedFolder])
 
   if (main.kind === 'overview') {
     return (
