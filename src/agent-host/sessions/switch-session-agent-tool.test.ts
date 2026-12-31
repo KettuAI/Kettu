@@ -368,7 +368,39 @@ async function waitForStatus(
 }
 
 describe('SessionManager.switchAgentFromTool + switch_session_agent integration (#7573)', () => {
-  it('estimates all turns after switching agents and switching back (#13097)', async () => {
+  it('ignores an agent total during takeover replay (#13097)', async () => {
+    const h = await createUsageHarness()
+    const { id } = await h.sessions.create({
+      agentId: 'codex',
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'Start' }],
+    })
+    await waitForStatus(h.sessions, id, 'ready')
+    await h.sessions.switchAgentFromTool(id, { agentId: 'claude-code', text: 'Continue' })
+    await waitForStatus(h.sessions, id, 'ready')
+    const live = h.sessions['live'].get(id)!
+    const takeover = live.thread.order.find((key) => live.thread.byId[key]?.kind === 'takeover')!
+    expect(takeover).toBeDefined()
+    await h.sessions['replays'].load(live, live.connection!, [], true, async () => {
+      expect(live.target.context().replaying).toBe(true)
+      expect(live.thread.byId[takeover]).toBeUndefined()
+      const cost = { amount: 3, currency: 'USD' }
+      const usage = { used: 120, size: 200_000, tokens: null, cost }
+      live.target.apply({ patches: [{ op: 'session.update', changes: { usage } }], effects: [] })
+      expect(live.thread.session.usage?.cost).toBeNull()
+      return { config: live.thread.session.config }
+    })
+    expect(live.thread.byId[takeover]?.kind).toBe('takeover')
+    expect(live.thread.session.usage).toMatchObject({ used: 120, cost: null })
+    const amount = 100 * priceFor('gpt-5.4')!.input + 100 * priceFor('claude-sonnet-4-6')!.input
+    expect((await h.sessions.usages([id]))[0]!.usage?.cost).toEqual({
+      amount,
+      currency: 'USD',
+      source: 'estimated',
+    })
+  })
+
+  async function createUsageHarness() {
     const h = await createSwitchToolHarness({
       onPrompt: async (agentId, _id, _text, target) => {
         h.emitReply(target, 'Done')
@@ -390,6 +422,11 @@ describe('SessionManager.switchAgentFromTool + switch_session_agent integration 
         return { stopReason: 'end_turn', tokens, models: [{ model, tokens }] }
       },
     })
+    return h
+  }
+
+  it('estimates all turns after switching agents and switching back (#13097)', async () => {
+    const h = await createUsageHarness()
     const { id } = await h.sessions.create({
       agentId: 'claude-code',
       projectPath: h.repoDir,

@@ -10257,7 +10257,6 @@ export class SessionManager {
         }
         break
       case 'thread.reset':
-        live.hasTakeover = false
         live.positions.clear()
         live.nextPos = 0
         live.dirty.clear()
