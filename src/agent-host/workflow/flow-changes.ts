@@ -5,6 +5,7 @@
 // until then: passing may cut or merge branches, which takes a while, and a restart in between
 // finds the entry and passes it.
 
+import { canFinishEarly } from '@shared/task-steps'
 import {
   canSkipStep,
   isBackArrow,
@@ -21,6 +22,7 @@ import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import type { WorktreeRecord } from '../storage'
 import { reopenEndedTask } from './breaker'
+import { begun } from './cut-short'
 import type { TaskGit } from './git'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
 import { isLeftOut, landing, putBack } from './left-out'
@@ -33,7 +35,7 @@ import type {
   WaitingRecord,
 } from './model'
 import { holdWaitingEntriesAtStart, isPickStuck, unblockWaiting } from './round-state'
-import { laneOf, LIVE, WORKING } from './views'
+import { laneOf, LIVE, summaryOf, WORKING } from './views'
 import {
   abortWorktreeMerge,
   mergeWorktreeBranch,
@@ -81,6 +83,8 @@ export interface FlowChangesHost {
   stopFrom(task: TaskRecord, target: string, except: string, keepLanes: readonly string[]): void
   afterReport(task: TaskRecord, round: RoundRecord): Promise<unknown>
   follow(task: TaskRecord, round: RoundRecord): Promise<unknown>
+  /** Closes a round as done, without following its outcome. */
+  settle(task: TaskRecord, round: RoundRecord): void
   end(
     task: TaskRecord,
     from: Pick<RoundRecord, 'id' | 'lane' | 'merge'>,
@@ -457,31 +461,49 @@ export class FlowChanges {
     return task
   }
 
-  /** Ends the task as done where it is; the branches that are finished are merged first. */
+  /**
+   * Ends the task as done where it is; the branches that are finished are merged first. A step that
+   * only waits for the user's review is done: they let it go by ending the task.
+   */
   finishEarly(taskId: string, options?: ChangeOptions): Promise<TaskView> {
     return this.host.locked(async () => {
       const task = this.running(taskId)
-      if (!task.rounds.some((r) => r.state === 'done')) throw refused(t('tasks.finishEarlyNoDone'))
+      if (!canFinishEarly(summaryOf(task))) throw refused(t('tasks.finishEarlyNoDone'))
       const live = task.rounds.filter((r) => LIVE.has(r.state))
-      const atWork = new Set(
-        live.filter((r) => WORKING.has(r.state) || r.state === 'stuck').map((r) => r.lane),
+      const { waiting } = task
+      // Sent back and not begun again: what these handed in is no more finished than work underway.
+      const redo = [...waiting, ...live.filter((r) => !begun(r) && r.state !== 'person')].filter(
+        (at) => at.sentBack,
       )
+      const unfinished = new Set([
+        ...live.filter((r) => WORKING.has(r.state) || r.state === 'stuck').map((r) => r.lane),
+        ...redo.flatMap((at) => ('lane' in at ? at.lane : at.arrivals)),
+      ])
       const arrived = new Set([
-        ...task.rounds.filter((r) => r.state === 'done').map((r) => r.lane),
-        ...task.waiting.flatMap((w) => w.arrivals),
+        ...task.rounds
+          .filter((r) => r.state === 'done' || r.state === 'reviewing')
+          .map((r) => r.lane),
+        ...waiting.flatMap((w) => w.arrivals),
         ...live.flatMap((r) => r.merge?.lanes ?? []),
       ])
       const finished = task.lanes.flatMap((lane) =>
         lane.id !== MAIN &&
         lane.state === 'open' &&
         lane.worktree &&
-        !atWork.has(lane.id) &&
+        !unfinished.has(lane.id) &&
         arrived.has(lane.id)
           ? [{ lane, worktree: lane.worktree }]
           : [],
       )
       const ownMerge = task.ending !== null || live.some((r) => r.lane === MAIN && r.merge !== null)
-      for (const round of live) this.host.stopRound(task, round)
+      for (const { stepId } of redo) {
+        const before = task.rounds.findLast((r) => r.stepId === stepId && r.state === 'done')
+        if (before) before.notRedone = true
+      }
+      for (const round of live) {
+        if (round.state === 'reviewing') this.host.settle(task, round)
+        else this.host.stopRound(task, round)
+      }
       task.waiting = []
       task.ahead = {}
       await this.mergeFinished(task, finished, ownMerge)
@@ -552,6 +574,7 @@ export class FlowChanges {
       const before = outcomeOf(step, round?.outcome ?? '')
       if (
         round?.state !== 'done' ||
+        round.notRedone ||
         !before ||
         isLeftOut(task, stepId) ||
         task.waiting.some((w) => w.stepId === stepId)

@@ -921,9 +921,15 @@ export interface TaskStepSummary {
   skipped?: true
   /**
    * Its agent was stopped before it handed anything in, as the task ended or the user left the step
-   * out: what it changed is still in its folder. Omitted otherwise.
+   * out: what it changed is still in its folder. So is a step whose work was sent back when the task
+   * ended early. Omitted otherwise.
    */
   stoppedHalfway?: true
+  /**
+   * It handed in its work and only waits for the user's review, so it is done where the task ends
+   * early. Omitted otherwise and by older hosts.
+   */
+  inReview?: true
   /** What its latest finished round brought about, in one short line; absent without one. */
   did?: string
   rounds: number

@@ -7,6 +7,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
+import { canFinishEarly } from '@shared/task-steps'
 import type { StepState, TaskStart, TaskView, WorkflowDefaultStepAgent } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import { endedBody } from './brought-about'
@@ -125,7 +126,7 @@ interface Options {
   defaultStepAgent?: WorkflowDefaultStepAgent
   merge?: (branch: string) => MergeResult
   remoteCall?: (call: HostBridgeCall) => HostBridgeAnswer
-  workingLimit?: number
+  workingLimit?: number | (() => number)
 }
 
 async function open(options: Options) {
@@ -275,7 +276,14 @@ async function open(options: Options) {
           },
         }
       : {}),
-    ...(options.workingLimit ? { workingLimit: () => options.workingLimit! } : {}),
+    ...(options.workingLimit !== undefined
+      ? {
+          workingLimit: () =>
+            typeof options.workingLimit === 'function'
+              ? options.workingLimit()
+              : options.workingLimit!,
+        }
+      : {}),
     exists: async () => true,
     log: () => {},
     now: () => ++time,
@@ -1032,6 +1040,233 @@ describe('ending a task early', () => {
     expect(h.aborted).toEqual(['/wt/main', '/wt/main'])
     expect(h.merges.at(-1)).toBe('task-back into /wt/main')
     expect(h.view().keptWorktrees?.map((kept) => kept.branch)).toContain('task-front')
+  })
+})
+
+describe('ending a task early with a step in review', () => {
+  const REVIEW = 'you_review: true'
+  const REVIEWED = flow({
+    plan: { arrows: [['Done', 'build']], extra: REVIEW },
+    build: { arrows: [['Done', 'check']], extra: REVIEW },
+    check: {
+      arrows: [
+        ['Pass', 'ship'],
+        ['Fail', 'build', 1],
+      ],
+    },
+    ship: { arrows: [['Done', '!done']] },
+  })
+  const FRONT_REVIEWED = flow({
+    split: { arrows: [['Done', ['front', 'back']]] },
+    front: { arrows: [['Done', 'join']], extra: REVIEW },
+    back: { arrows: [['Done', 'join']] },
+    join: { arrows: [['Done', '!done']] },
+  })
+
+  const review = async (h: Harness, stepId: string, approve: boolean, note?: string) => {
+    await h.engine.review(h.view().id, h.round(stepId)!.id, approve, note ?? null)
+    await h.settle()
+  }
+  const offered = (h: Harness) => canFinishEarly(h.view())
+  const lanes = (h: Harness) =>
+    Object.fromEntries(h.record().lanes.map((lane) => [lane.id.split('~')[0], lane.state]))
+
+  /** The build has handed in its work, which the user has yet to look at. */
+  const inReview = async (options: Partial<Options> = {}, extra: Partial<TaskStart> = {}) => {
+    const h = await open({ workflow: REVIEWED, ...options })
+    await h.start(extra, { sessionId: 'source' })
+    await h.report('plan', null, 'Wrote the plan.')
+    await review(h, 'plan', true)
+    await h.report('build', null, 'Built the button. It is blue.')
+    expect(h.step('build')).toMatchObject({ state: 'needs_you', inReview: true })
+    return h
+  }
+
+  it('counts it as done everywhere', async () => {
+    const h = await inReview()
+    const session = h.round('build')!.sessionId!
+    const view = await h.finishEarly()
+    expect(h.states()).toMatchObject({ plan: 'done', build: 'done', check: 'not_reached' })
+    expect(h.step('build').did).toBe('Built the button')
+    expect(h.step('build').inReview).toBeUndefined()
+    expect(h.step('build').stoppedHalfway).toBeUndefined()
+    expect(h.cancelled).not.toContain(session)
+    expect(view.result).toBe('Built the button. It is blue.')
+    expect(view.arrows).toContainEqual(expect.objectContaining({ from: 'build', taken: 1 }))
+    expect(endedBody('Flow', view.steps)).toBe('Flow · 2 steps')
+    expect(deliveryOf(h.ended[0]!, null, 5_000)).toMatchObject({
+      steps: 2,
+      result: 'Built the button. It is blue.',
+    })
+    expect(h.told()).toContain('after 2 finished steps.')
+    expect(h.told()).toContain('(build: state=done,')
+    expect(h.told()).toContain('Last finished step:\n- build')
+    expect(h.told()).not.toContain('halfway')
+    expect((await h.again()).states()).toMatchObject({ build: 'done' })
+  })
+
+  it('tells the agent that ended it so', async () => {
+    const h = await inReview()
+    const said = await h.tool('manage_task', { action: 'finish_early' })
+    expect(said).toContain('- BUILD (build): done. Built the button')
+    expect(said).toContain('Result: Built the button. It is blue.')
+    expect(said).not.toContain('halfway')
+  })
+
+  it('can end with nothing else done, but not before anything was handed in', async () => {
+    const h = await open({ workflow: REVIEWED })
+    await h.start()
+    expect(offered(h)).toBe(false)
+    await expect(h.finishEarly()).rejects.toMatchObject({ code: 'conflict' })
+    await h.report('plan', null, 'Wrote the plan.')
+    expect(offered(h)).toBe(true)
+    await h.finishEarly()
+    expect(h.view()).toMatchObject({ status: 'done', result: 'Wrote the plan.' })
+    expect(h.step('plan').state).toBe('done')
+  })
+
+  it('merges the branch it worked on, and stops the one still at work', async () => {
+    const h = await open({ workflow: FRONT_REVIEWED })
+    await h.start()
+    await h.report('split')
+    await h.report('front')
+    await h.finishEarly()
+    expect(h.merges).toEqual(['task-front into /wt/main'])
+    expect(lanes(h)).toEqual({ main: 'open', front: 'merged', back: 'abandoned' })
+    expect(h.states()).toMatchObject({ front: 'done', back: 'not_reached' })
+    expect(h.step('back').stoppedHalfway).toBe(true)
+    // The other branch was cut short, so the task came to no result.
+    expect(h.view().result).toBeUndefined()
+  })
+
+  it.each(['conflicts', 'files not committed'])('keeps its branch with %s', async (why) => {
+    const h = await open({
+      workflow: FRONT_REVIEWED,
+      merge: () =>
+        why === 'conflicts'
+          ? { merged: false, conflicts: ['app.ts'], error: null }
+          : { merged: true, conflicts: [], error: null },
+    })
+    await h.start()
+    await h.report('split')
+    await h.report('front')
+    if (why !== 'conflicts') h.uncommitted.set('/wt/task-front', ['app.ts'])
+    await h.finishEarly()
+    expect(h.view().status).toBe('done')
+    expect(h.step('front').state).toBe('done')
+    expect(h.merging.size).toBe(0)
+    expect(lanes(h)).toMatchObject({ front: 'abandoned' })
+    expect(h.view().keptWorktrees?.map((kept) => kept.branch)).toContain('task-front')
+  })
+
+  it.each(['at work', 'queued', 'blocked'])(
+    'is halfway once it was sent back, with the work on it %s',
+    async (how) => {
+      let missing = false
+      let limit = 5
+      const h = await inReview(
+        {
+          agents: () => [agent('claude-code'), agent('codex', { missing })],
+          workingLimit: () => limit,
+        },
+        { pins: { build: { agentId: 'codex', model: 'opus', effort: null } } },
+      )
+      if (how === 'queued') limit = 0
+      if (how === 'blocked') missing = true
+      await review(h, 'build', false, 'Make it green.')
+      expect(h.round('build')!.n).toBe(how === 'blocked' ? 1 : 2)
+      expect(h.round('build')!.state).toBe(
+        how === 'at work' ? 'working' : how === 'queued' ? 'queued' : 'done',
+      )
+      const said = await h.tool('manage_task', { action: 'finish_early' })
+      for (const now of [h, await h.again()]) {
+        expect(now.states()).toMatchObject({ plan: 'done', build: 'not_reached' })
+        expect(now.step('build').stoppedHalfway).toBe(true)
+        expect(now.step('build').did).toBeUndefined()
+        expect(now.view().result).toBeUndefined()
+      }
+      expect(endedBody('Flow', h.view().steps)).toBe('Flow · 1 step')
+      expect(said).toContain('- BUILD (build): stopped halfway')
+      expect(said).toContain('what it had handed in before does not count')
+      expect(said).not.toContain('Built the button')
+      expect(h.told()).toContain('Last finished step:\n- plan')
+      await expect(h.change('build', 'Done')).rejects.toMatchObject({ code: 'conflict' })
+    },
+  )
+
+  it('delivers what it handed in, but not what was sent back', async () => {
+    const link = {
+      kind: 'link' as const,
+      title: 'Preview',
+      detail: null,
+      url: 'https://example.com/preview',
+    }
+    for (const sentBack of [false, true]) {
+      const h = await open({ workflow: REVIEWED })
+      await h.start()
+      await h.report('plan')
+      await review(h, 'plan', true)
+      await h.engine.report(h.round('build')!.sessionId!, {
+        outcome: null,
+        note: 'Built it.',
+        artifactId: null,
+        deliverables: [link],
+      })
+      await h.settle()
+      if (sentBack) await review(h, 'build', false, 'Make it green.')
+      expect(h.view().deliverables).toEqual([link])
+      await h.finishEarly()
+      expect(h.view().deliverables).toEqual(sentBack ? [] : [link])
+    }
+  })
+
+  it('needs another step that is done while the only one is done again', async () => {
+    const h = await open({ workflow: REVIEWED })
+    await h.start()
+    await h.report('plan')
+    await review(h, 'plan', false, 'Too long.')
+    expect(offered(h)).toBe(false)
+    await expect(h.finishEarly()).rejects.toMatchObject({ code: 'conflict' })
+    expect(h.round('plan')!.state).toBe('working')
+    await h.report('plan', null, 'Wrote a shorter plan.')
+    await h.finishEarly()
+    expect(h.view().result).toBe('Wrote a shorter plan.')
+  })
+
+  it('leaves the branch of a step that was sent back', async () => {
+    let limit = 5
+    const h = await open({ workflow: FRONT_REVIEWED, workingLimit: () => limit })
+    await h.start()
+    await h.report('split')
+    await h.report('front')
+    limit = 1
+    await review(h, 'front', false, 'Make it green.')
+    expect(h.round('front')!.state).toBe('queued')
+    await h.finishEarly()
+    expect(h.merges).toEqual([])
+    expect(lanes(h)).toMatchObject({ front: 'abandoned' })
+  })
+
+  it('stays halfway when it asked something midway', async () => {
+    const h = await open({ workflow: REVIEWED })
+    await h.start()
+    await h.report('plan')
+    await review(h, 'plan', true)
+    h.engine.waiting(h.round('build')!.sessionId!, true)
+    await h.settle()
+    expect(h.step('build').state).toBe('needs_you')
+    expect(h.step('build').inReview).toBeUndefined()
+    await h.finishEarly()
+    expect(h.step('build')).toMatchObject({ state: 'not_reached', stoppedHalfway: true })
+  })
+
+  it('stops with the workflow as before', async () => {
+    const h = await inReview()
+    await h.engine.cancel(h.view().id)
+    expect(h.view().status).toBe('cancelled')
+    expect(h.states()).toMatchObject({ plan: 'done', build: 'not_reached' })
+    expect(h.step('build').stoppedHalfway).toBeUndefined()
+    expect(h.view().result).toBeUndefined()
   })
 })
 

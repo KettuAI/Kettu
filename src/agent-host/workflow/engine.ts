@@ -958,6 +958,7 @@ export class TaskEngine implements TaskSessionHooks {
       stopFrom: (task, target, except, keep) => this.stopFrom(task, target, except, keep),
       afterReport: (task, round) => this.afterReport(task, round, false),
       follow: (task, round) => this.follow(task, round),
+      settle: (task, round) => this.settle(task, round),
       end: (task, from, end) => this.end(task, from, end),
       finish: (task, end) => this.finish(task, end),
       git: deps.git,
