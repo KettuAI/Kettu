@@ -6,7 +6,7 @@ import { isStopIntent } from '@shared/workflow-stop-intent'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { canSend } from './agent-tasks'
-import type { Live } from './live'
+import type { Live, Turn } from './live'
 import { notQueued } from './prompt-queue'
 import { isOwnPrompt } from './prompt-sender'
 import { userContentText } from './step-user-text'
@@ -27,10 +27,14 @@ export interface StepStopQueueHost {
   drainQueue(live: Live, chosen?: boolean): void
   drainNextAfterTurn(live: Live): void
   supportsSteering(live: Live): boolean
+  activatePort?(portId: string | undefined, sessionId: string): void
+  logDeferredSteerWarn?(sessionId: string, itemId: string, error: unknown): void
   steerItemWithOutcome(
     live: Live,
     itemId: string,
     byUser: boolean,
+    options?: { quickReply?: true },
+    portId?: string,
   ): Promise<'steered' | 'cancelled' | 'promptRequired' | 'blocked' | 'deferred'>
   cancel(sessionId: string, options?: { byUser?: boolean }): Promise<void>
 }
@@ -82,6 +86,8 @@ async function cancelToSendNext(
   host: StepStopQueueHost,
   live: Live,
   byUser = false,
+  item?: QueuedPrompt,
+  portId?: string,
 ): Promise<'interrupted'> {
   live.sendNext = true
   try {
@@ -90,6 +96,9 @@ async function cancelToSendNext(
     live.sendNext = false
     throw error
   }
+  if (portId && item && !item.approval && !item.kettu && !item.from) {
+    host.activatePort?.(portId, live.id)
+  }
   return 'interrupted'
 }
 
@@ -97,16 +106,54 @@ export async function fallbackCancelForQueuedItem(
   host: StepStopQueueHost,
   live: Live,
   itemId: string,
+  portId?: string,
 ): Promise<'interrupted' | 'queued'> {
-  if (
-    !live.turn ||
-    live.turn.ended ||
-    canSend(live.thread.session.status) ||
-    !live.thread.session.queue.some((i) => i.id === itemId)
-  ) {
+  const item = live.thread.session.queue.find((i) => i.id === itemId)
+  if (!live.turn || live.turn.ended || canSend(live.thread.session.status) || !item) {
     return 'queued'
   }
-  return cancelToSendNext(host, live)
+  return cancelToSendNext(host, live, false, item, portId)
+}
+
+export async function steerQueuedOrInterrupt(
+  host: StepStopQueueHost,
+  live: Live,
+  itemId: string,
+  options?: { quickReply?: true },
+  portId?: string,
+): Promise<void> {
+  const outcome = await host.steerItemWithOutcome(live, itemId, true, options, portId)
+  if (outcome === 'promptRequired') {
+    await fallbackCancelForQueuedItem(host, live, itemId, portId)
+  } else if (outcome === 'deferred' && live.turn && !live.turn.ended) {
+    ;(live.turn.deferredSteers ??= new Map()).set(itemId, {
+      ...(options ?? {}),
+      ...(portId ? { portId } : {}),
+    })
+  }
+}
+
+export function drainDeferredQueuedSteers(host: StepStopQueueHost, live: Live, turn: Turn): void {
+  const entries = [...(turn.deferredSteers?.entries() ?? [])]
+  turn.deferredSteers?.clear()
+  void (async () => {
+    for (const [itemId, options] of entries) {
+      if (live.turn !== turn || turn.ended) return
+      if (!live.thread.session.queue.some((item) => item.id === itemId)) continue
+      try {
+        await steerQueuedOrInterrupt(
+          host,
+          live,
+          itemId,
+          options.quickReply ? { quickReply: true } : undefined,
+          options.portId,
+        )
+        host.flushPatches(live)
+      } catch (error) {
+        host.logDeferredSteerWarn?.(live.id, itemId, error)
+      }
+    }
+  })()
 }
 
 /** Send now on a live session; `queued` when the turn was ending and the prompt stays first. */
@@ -114,20 +161,21 @@ export async function sendQueuedItemNow(
   host: StepStopQueueHost,
   live: Live,
   itemId: string,
+  portId?: string,
 ): Promise<'steered' | 'interrupted' | 'queued'> {
   if (live.applyingPendingSwitch) await live.applyingPendingSwitch.catch(() => {})
   const hasPendingSwitch = live.pendingModelSwitch !== null || live.pendingProviderSwitch !== null
   if (!hasPendingSwitch && host.supportsSteering(live)) {
-    const steerOutcome = await host.steerItemWithOutcome(live, itemId, true)
+    const steerOutcome = await host.steerItemWithOutcome(live, itemId, true, undefined, portId)
     if (steerOutcome === 'steered') return 'steered'
     if (steerOutcome === 'cancelled') return 'queued'
-    return fallbackCancelForQueuedItem(host, live, itemId)
+    return fallbackCancelForQueuedItem(host, live, itemId, portId)
   }
   const item = live.thread.session.queue.find((i) => i.id === itemId)
   if (!item) throw notQueued()
   if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
   host.prioritizeQueuedItem(live, item, itemId, false)
-  return cancelToSendNext(host, live)
+  return cancelToSendNext(host, live, false, item, portId)
 }
 
 /**

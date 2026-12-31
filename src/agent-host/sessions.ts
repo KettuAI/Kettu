@@ -688,12 +688,13 @@ import {
   userContentText,
 } from './sessions/step-user-text'
 import {
+  drainDeferredQueuedSteers,
   enqueueQueuedPrompt,
-  fallbackCancelForQueuedItem,
   isActiveStepStopPrompt,
   isPreemptedByStepStop,
   markStepStopTurn,
   sendQueuedItemNow,
+  steerQueuedOrInterrupt,
   type StepStopQueueHost,
 } from './sessions/step-stop-queue'
 import { createPortFocus, type PortFocus } from './sessions/port-focus'
@@ -14427,12 +14428,10 @@ export class SessionManager {
     for (const id of opened ?? [...next].filter((shown) => !previous?.has(shown))) {
       if (focused !== false) this.noteOpened(id)
     }
-    const wasPortFocused = !this.unfocusedPorts.has(portId)
     const nextPortFocused = focused !== false
     if (!nextPortFocused) this.unfocusedPorts.add(portId)
     else this.unfocusedPorts.delete(portId)
-    const refocused = !wasPortFocused && nextPortFocused && next.size > 0
-    this.portFocus.syncSessions(portId, next, focused, opened)
+    const refocused = this.portFocus.syncSessions(portId, next, focused, opened)
     const mayRead = (id: string, record?: SessionRecord): boolean => {
       const direct = !opened || opened.includes(id) || refocused
       if (
@@ -29102,10 +29101,15 @@ export class SessionManager {
   }
 
   /** Steers a queued prompt; falls back to cancel+sendNext on promptRequired or defers pre-dispatch. */
-  async steer(sessionId: string, itemId: string, options?: { quickReply?: true }): Promise<void> {
+  async steer(
+    sessionId: string,
+    itemId: string,
+    options?: { quickReply?: true },
+    portId?: string,
+  ): Promise<void> {
     this.assertRegistered(sessionId)
     const live = await this.revive(sessionId)
-    await this.steerOrInterrupt(live, itemId, options)
+    await steerQueuedOrInterrupt(this.stepStopQueueHost(), live, itemId, options, portId)
     this.flushPatches(live)
   }
 
@@ -29155,39 +29159,6 @@ export class SessionManager {
     this.persist(live)
   }
 
-  private async steerOrInterrupt(
-    live: Live,
-    itemId: string,
-    options?: { quickReply?: true },
-  ): Promise<void> {
-    const outcome = await this.steerItemWithOutcome(live, itemId, true, options)
-    if (outcome === 'promptRequired') {
-      await fallbackCancelForQueuedItem(this.stepStopQueueHost(), live, itemId)
-    } else if (outcome === 'deferred' && live.turn && !live.turn.ended) {
-      ;(live.turn.deferredSteers ??= new Map()).set(itemId, options ?? {})
-    }
-  }
-
-  private drainDeferredSteers(live: Live, turn: Turn): void {
-    const entries = [...(turn.deferredSteers?.entries() ?? [])]
-    turn.deferredSteers?.clear()
-    void (async () => {
-      for (const [itemId, options] of entries) {
-        if (live.turn !== turn || turn.ended) return
-        if (!live.thread.session.queue.some((item) => item.id === itemId)) continue
-        try {
-          await this.steerOrInterrupt(live, itemId, options.quickReply ? options : undefined)
-          this.flushPatches(live)
-        } catch (error) {
-          this.deps.diagnostics.log(
-            'warn',
-            `Deferred steer ${live.id}/${itemId}: ${logText(error)}`,
-          )
-        }
-      }
-    })()
-  }
-
   private prioritizeQueuedItem(live: Live, item: QueuedPrompt, itemId: string, drain = true): void {
     const { queue } = live.thread.session
     this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
@@ -29208,10 +29179,14 @@ export class SessionManager {
     itemId: string,
     byUser = false,
     options?: { quickReply?: true },
+    portId?: string,
   ): Promise<SteerOutcome> {
     const attempts = this.steeringInFlightOf(live)
     const existing = attempts.get(itemId)
-    if (existing && !existing.cancelled) return existing.promise
+    if (existing && !existing.cancelled) {
+      if (portId) existing.portId ??= portId
+      return existing.promise
+    }
 
     const item = live.thread.session.queue.find((i) => i.id === itemId)
     if (!item) throw notQueued()
@@ -29242,6 +29217,7 @@ export class SessionManager {
       item,
       phase: 'preparing',
       cancelled: false,
+      ...(portId ? { portId } : {}),
       promise: Promise.resolve('cancelled'),
     }
     attempts.set(itemId, attempt)
@@ -29402,7 +29378,8 @@ export class SessionManager {
         commentBatches.bindTurnCommentBatch(live, item.commentBatch, this.deps.commentBatches)
         this.commitAttachments(live, resolved)
         if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
-        if (isUserMessage) this.portFocus.activateSession(live.queuedBy.get(itemId), live.id)
+        if (isUserMessage)
+          this.portFocus.activateSession(attempt.portId ?? live.queuedBy.get(itemId), live.id)
         live.queuedBy.delete(itemId)
         live.queuedLanguages.delete(itemId)
         const deliveredMeta = live.kettuQueued.get(itemId)
@@ -29521,10 +29498,10 @@ export class SessionManager {
    * Sends a queued prompt now: into the running turn where the agent steers; otherwise as the next
    * turn, by moving it to the front of the queue and stopping this one.
    */
-  async sendNow(sessionId: string, itemId: string): Promise<void> {
+  async sendNow(sessionId: string, itemId: string, portId?: string): Promise<void> {
     this.assertRegistered(sessionId)
     const live = await this.revive(sessionId)
-    await this.sendItemNow(live, itemId)
+    await sendQueuedItemNow(this.stepStopQueueHost(), live, itemId, portId)
     this.flushPatches(live)
   }
 
@@ -29552,14 +29529,13 @@ export class SessionManager {
       drainNextAfterTurn: (target) => this.drainNextAfterTurn(target),
       supportsSteering: (target) =>
         this.deps.agents.status(target.record.agentId).capabilities.steering,
-      steerItemWithOutcome: (target, id, byUser) => this.steerItemWithOutcome(target, id, byUser),
+      activatePort: (port, id) => this.portFocus.activateSession(port, id),
+      logDeferredSteerWarn: (id, itemId, error) =>
+        this.deps.diagnostics.log('warn', `Deferred steer ${id}/${itemId}: ${logText(error)}`),
+      steerItemWithOutcome: (target, id, byUser, opts, port) =>
+        this.steerItemWithOutcome(target, id, byUser, opts, port),
       cancel: (id, opts) => this.cancel(id, opts),
     }
-  }
-
-  /** Send now on a live session; `queued` when the turn was ending and the prompt stays first. */
-  private sendItemNow(live: Live, itemId: string): Promise<'steered' | 'interrupted' | 'queued'> {
-    return sendQueuedItemNow(this.stepStopQueueHost(), live, itemId)
   }
 
   async resumeQueue(sessionId: string): Promise<void> {
@@ -31607,7 +31583,7 @@ export class SessionManager {
             if (live.unansweredCancel === turn) live.unansweredCancel = null
           })
         if (live.turn === turn && !turn.ended && turn.deferredSteers?.size) {
-          this.drainDeferredSteers(live, turn)
+          drainDeferredQueuedSteers(this.stepStopQueueHost(), live, turn)
         }
         if (
           live.turn === turn &&
@@ -32685,7 +32661,7 @@ export class SessionManager {
         return live.thread.session.queue.some((item) => item.id === itemId) ? 'queued' : 'sent'
       }
       if (steerOnly) return 'queued'
-      await this.sendItemNow(live, itemId)
+      await sendQueuedItemNow(this.stepStopQueueHost(), live, itemId)
       return live.thread.session.queue.some((item) => item.id === itemId) ? 'queued' : 'sent'
     } catch (error) {
       this.deps.diagnostics.log(

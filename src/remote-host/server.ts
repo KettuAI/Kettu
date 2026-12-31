@@ -2498,9 +2498,7 @@ class DeviceSession {
     this.devices?.setForeground(this.foreground)
     if (!this.port) return
     if (this.foreground) {
-      const replayEmptyBotFocus =
-        !this.hostShownBot && this.shownBot !== null && this.shownFocused !== undefined
-      if (!this.hostShown && (this.shown.size > 0 || replayEmptyBotFocus)) {
+      if (!this.hostShown && (this.shown.size > 0 || this.shownFocused !== undefined)) {
         this.hostShown = this.shown.size > 0
         void this.ask('sessions.show', {
           sessionIds: [...this.shown],

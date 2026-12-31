@@ -1043,15 +1043,36 @@ describe("a device's notifications", () => {
     expect(localWindow.summary(session.id)?.attention).toBe('none')
 
     // 5. Chatless Bot (`shown.size === 0`, `hostShownBot === true`) clears `bot.unread` when returning from background pace,
-    // but preserves `bot.unread` on passive transient network resume (`paceMs === 0`).
-    await resumedPrompt.port.request('sessions.show', { sessionIds: [], focused: true })
+    // including when backgrounded with no previously selected Bot (`shownBot === null`),
+    // while preserving `bot.unread` on passive transient network resume (`paceMs === 0`).
     const bot = await localWindow.request('bots.create', {
       name: 'Remote Chatless Bot',
       handle: 'remotechatless',
       agentId: 'fake-agent',
       grants: [{ kind: 'project', hostId: null, path: t.agent.project, level: 'commands' }],
     })
+    const job0 = await localWindow.request('bots.dispatch', {
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: t.agent.project,
+      worktree: false,
+      title: 'Unread before first Bot open',
+      prompt: 'Run job before device selects Bot',
+    })
+    await expect.poll(() => localWindow.summary(job0.sessionId!)?.status).toBe('ready')
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
+      .toBe(true)
+    await resumedPrompt.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    // Older client sends `sessions.show({ sessionIds: [] })` while backgrounded with `shownBot === null`.
+    await resumedPrompt.port.request('sessions.show', { sessionIds: [] })
+    await resumedPrompt.send({ type: 'pace', ms: 0 })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
     await resumedPrompt.port.request('bots.show', { botId: bot.id, opened: true })
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
+      .toBe(false)
     await resumedPrompt.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
     // Sending `sessions.show({ sessionIds: [], focused: true })` while backgrounded rewrites to `focused: false`,

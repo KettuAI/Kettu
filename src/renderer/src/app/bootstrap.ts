@@ -1051,21 +1051,22 @@ function showFront(again = false): void {
     force: again || (focused && flip && !botMainSessionId && activeBotId !== null),
     // `sessions.show` tells which chat was opened.
     send: (targetHost, params) => {
-      if (params.botId !== null) {
-        const hostSessionIds = sessionIds.filter((id) => sessionHost(id) === targetHost)
-        if (hostSessionIds.length === 0 || !sentSessions) {
-          void hostAt(targetHost, 'sessions.show', {
-            sessionIds: hostSessionIds,
-            ...(hostSessionIds.length > 0 ? { reminders: true, opened: [] } : {}),
-            focused,
-          })
-        }
-      }
-      return hostAt(
+      const hostSessionIds =
+        params.botId !== null ? sessionIds.filter((id) => sessionHost(id) === targetHost) : []
+      const focusPromise =
+        params.botId !== null && (hostSessionIds.length === 0 || !sentSessions)
+          ? hostAt(targetHost, 'sessions.show', {
+              sessionIds: hostSessionIds,
+              ...(hostSessionIds.length > 0 ? { reminders: true, opened: [] } : {}),
+              focused,
+            })
+          : null
+      const botPromise = hostAt(
         targetHost,
         'bots.show',
         params.botId !== null ? { ...params, opened: botOpen } : params,
       )
+      return focusPromise ? Promise.all([focusPromise, botPromise]) : botPromise
     },
     onClearUnread: () => {
       if (!mayClear()) return

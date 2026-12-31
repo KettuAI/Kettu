@@ -22,7 +22,7 @@ export interface PortFocus {
     next: ReadonlySet<string>,
     focused?: boolean,
     opened?: readonly string[],
-  ): void
+  ): boolean
   canReadSession(
     portId: string,
     sessionId: string,
@@ -72,15 +72,17 @@ export function createPortFocus(
     syncSessions(portId, next, focused, opened) {
       const state = stateOf(portId)
       const wasOff = !!state.off
+      const wasWoke = !!state.woke
       state.off = focused === false
       if (state.off && state.bot) state.bot = false
-      state.woke = !state.off && next.size === 0 && (wasOff || !!state.woke)
+      state.woke = !state.off && next.size === 0 && (wasOff || wasWoke)
       if (next.size === 0 || focused !== undefined || opened !== undefined) {
         state.modern = focused !== undefined || opened !== undefined
       }
       for (const id of state.on) {
         if (!next.has(id)) state.on.delete(id)
       }
+      return !state.off && next.size > 0 && (wasOff || wasWoke)
     },
     canReadSession(portId, sessionId, options) {
       const state = stateOf(portId)

@@ -4542,6 +4542,116 @@ describe('strict session host resolution and no silent local fallback (#11158)',
         'sessions.show:shared-id',
         'bots.show:null',
       ])
+
+      // A rejected show request cleans up `showQueues` without producing an unhandled rejection
+      // on the queue's internal tracking promise, and later blur (`focused: false`) downgrades
+      // queued foreground `sessions.show` / `bots.show` reports before they run.
+      const unhandled: unknown[] = []
+      const onUnhandled = (reason: unknown) => unhandled.push(reason)
+      process.on('unhandledRejection', onUnhandled)
+      try {
+        remoteReq.mockRejectedValueOnce(new Error('offline show failure'))
+        await expect(
+          hostAt(HOST_A, 'bots.show', { botId: 'bot-fail', opened: true }),
+        ).rejects.toThrow('offline show failure')
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(unhandled).toEqual([])
+
+        const payloadsA: Array<{ method: string; params: unknown }> = []
+        const payloadsLocal: Array<{ method: string; params: unknown }> = []
+        let releaseStallA!: () => void
+        const stallAGate = new Promise<void>((resolve) => {
+          releaseStallA = resolve
+        })
+        let releaseStallLocal!: () => void
+        const stallLocalGate = new Promise<void>((resolve) => {
+          releaseStallLocal = resolve
+        })
+        remoteReq.mockImplementation(
+          async (targetHost: string, method: string, params?: unknown) => {
+            if (targetHost === HOST_A) {
+              payloadsA.push({ method, params })
+              if (
+                method === 'bots.show' &&
+                (params as { botId?: string })?.botId === 'bot-stall-a'
+              ) {
+                await stallAGate
+              }
+            }
+            return { ok: true }
+          },
+        )
+        localReq.mockImplementation(async (method: string, params?: unknown) => {
+          if (method === 'sessions.show' || method === 'bots.show') {
+            payloadsLocal.push({ method, params })
+            if (method === 'bots.show' && (params as { botId?: string })?.botId === 'bot-stall-l') {
+              await stallLocalGate
+            }
+          }
+          return { ok: true }
+        })
+
+        const sA1 = hostAt(HOST_A, 'bots.show', { botId: 'bot-stall-a', opened: true })
+        const sL1 = hostAt(null, 'bots.show', { botId: 'bot-stall-l', opened: true })
+        await vi.waitFor(() => {
+          expect(payloadsA).toHaveLength(1)
+          expect(payloadsLocal).toHaveLength(1)
+        })
+        const sA2 = hostAt(HOST_A, 'bots.show', { botId: 'bot-before-blur', opened: true })
+        const sShowFg = host('sessions.show', {
+          sessionIds: ['known-local-1', scopedA],
+          focused: true,
+          opened: ['known-local-1', scopedA],
+        })
+        const sBlur = host('sessions.show', {
+          sessionIds: ['known-local-1', scopedA],
+          focused: false,
+          opened: [],
+        })
+        const sRefocus = host('sessions.show', {
+          sessionIds: ['known-local-1', scopedA],
+          focused: true,
+          opened: [],
+        })
+
+        releaseStallA()
+        releaseStallLocal()
+        await Promise.all([sA1, sL1, sA2, sShowFg, sBlur, sRefocus])
+
+        expect(payloadsA).toEqual([
+          { method: 'bots.show', params: { botId: 'bot-stall-a', opened: true } },
+          { method: 'bots.show', params: { botId: 'bot-before-blur', opened: false } },
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['shared-id'], reminders: true, focused: false, opened: [] },
+          },
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['shared-id'], reminders: true, focused: false, opened: [] },
+          },
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['shared-id'], reminders: true, focused: true, opened: [] },
+          },
+        ])
+        expect(payloadsLocal).toEqual([
+          { method: 'bots.show', params: { botId: 'bot-stall-l', opened: true } },
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: false, opened: [] },
+          },
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: false, opened: [] },
+          },
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: true, opened: [] },
+          },
+        ])
+      } finally {
+        process.off('unhandledRejection', onUnhandled)
+      }
     } finally {
       followRemoteHosts(() => true)
       followPairedRemoteHosts(() => false)

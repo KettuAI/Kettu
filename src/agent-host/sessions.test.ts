@@ -40676,6 +40676,54 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     expect(sessions.inFrontForUnread(s1.id)).toBe(true)
     await endActiveTurn(s1.id)
     expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // If `phone-port` queues a message, disconnects (`portClosed` clears `queuedBy`), and passively
+    // reconnects (`opened: []`), an explicit `sendNow` / `steer` passing `phone-port` still promotes it,
+    // whereas an automatic queue drain after disconnect does NOT promote the passive port.
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Phone turn before phone queues and drops' }],
+      'phone-port',
+      undefined,
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    const queuedBeforeDrop = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Queued before disconnect, sent now after reconnect' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(queuedBeforeDrop.itemId).not.toBeNull()
+    sessions.portClosed('phone-port')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await sessions.sendNow(s1.id, queuedBeforeDrop.itemId!, 'phone-port')
+    expect(sessions.inFrontForUnread(s1.id)).toBe(true)
+
+    // Automatic queue drain after disconnect + passive reconnect keeps `phone-port` passive.
+    const autoDrainQueue = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Queued before disconnect, auto-drained after passive reconnect' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(autoDrainQueue.itemId).not.toBeNull()
+    sessions.portClosed('phone-port')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    // Disconnect local window so `phone-port` is the sole viewer when the current and auto-drained turns end.
+    localConnected = false
+    const acpId = sessions.summary(s1.id).acpSessionId!
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    const finishFirst = finishTurn.get(acpId)!
+    finishTurn.delete(acpId)
+    finishFirst()
+    // Auto-drained follow-up turn is now running; `phone-port` must still be passive.
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
   })
 })
 
