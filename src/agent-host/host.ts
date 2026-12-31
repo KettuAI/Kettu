@@ -3148,9 +3148,8 @@ export class AgentHost {
         botFolderWorkLevel: (sessionId, botId) => this.bots.folderWorkLevel(sessionId, botId),
         botCanElevateWork: (...args) => this.bots.canElevateWorkPermission(...args),
         botWorkSwitchLevel: (...args) => this.bots.workSwitchLevel(...args),
-        startBotWorkRaise: (params) => this.bots.startWorkRaise(params),
         elevateBotWorkPermission: (params) => this.bots.elevateWorkPermission(params),
-        holdBotWork: (params) => this.bots.holdWorkPermission(params),
+        keepBotWorkToOrder: (...args) => this.bots.keepWorkToOrder(...args),
         botUserSessionLevel: (callerId, target) => {
           const botId =
             this.bots.botIdOfMainSession(callerId) ?? this.sessions.botIdOfSession(callerId)
@@ -4734,8 +4733,8 @@ export class AgentHost {
         botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
         isBotWorktreeMerged: (sessionId) => this.sessions.isBotWorktreeMerged(sessionId),
-        recheckExternallyRemovedBotWorktree: (...args) =>
-          this.sessions.recheckExternallyRemovedBotWorktree(...args),
+        recheckExternallyRemovedBotWorktree: (sessionId, options) =>
+          this.sessions.recheckExternallyRemovedBotWorktree(sessionId, options),
         hasRepository: (projectPath) => this.worktrees.hasRepository(projectPath),
         removeBotWorktree: (sessionId, why, options) =>
           this.sessions.removeBotWorktree(sessionId, why, options),

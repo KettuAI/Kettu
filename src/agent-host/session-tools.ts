@@ -4592,7 +4592,7 @@ export class SessionTools {
     }
 
     const crossAgent = targetAgentId !== session.agentId
-    const before = { agentId: session.agentId, mode: currentMode, rank: targetCurrentRank }
+    const before = { mode: currentMode, rank: targetCurrentRank }
     if (crossAgent && !targetRanked) {
       await this.readFreshOptions(targetAgentId)
       const offer = unrankedModesOf(this.deps.agentOptions(targetAgentId))
@@ -4666,11 +4666,11 @@ export class SessionTools {
         ...(resolvedRankedMode !== undefined ? { mode: resolvedRankedMode } : {}),
         maxRank: effectiveCeiling,
         ...(summarize ? { summarize: true } : {}),
-        ...(followUpText !== undefined ? { text: followUpText, ...raise.beforeSend() } : {}),
+        ...(followUpText !== undefined ? { text: followUpText } : {}),
+        ...(raise.wanted ? { beforeSend: () => raise.apply() } : {}),
         ...(from !== undefined ? { from } : {}),
         ...(botUserSession ? { botUserSession: true } : {}),
       })
-      await raise.apply()
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
       await raise.undo()
@@ -4927,11 +4927,7 @@ export class SessionTools {
     }
 
     const crossAgent = targetAgentId !== remoteSession.agentId
-    const before = {
-      agentId: remoteSession.agentId,
-      mode: inspected.mode,
-      rank: targetCurrentRank,
-    }
+    const before = { mode: inspected.mode, rank: targetCurrentRank }
     if (crossAgent && !targetRanked && params.rawWantedMode === undefined) {
       const kept = keptWidestMode(effectiveCeiling, before, chosenAgent.id, chosenAgent.modes)
       if (kept) options.mode = resolvedMode = kept

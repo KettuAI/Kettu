@@ -368,16 +368,18 @@ export interface SessionToolsDeps {
     targetHostId: string | null,
     sessionId: string,
   ): Promise<BotGrantLevel | null>
-  /** Readies a session to be switched for a raise; false when it must not be switched. */
-  startBotWorkRaise?(params: WorkRaise): Promise<boolean>
   /**
    * Elevates a Bot work order's recorded permission ceiling in place after
    * `switch_session_agent` switches its session mode under an existing `full` grant. False when
    * the order may not go that far any more; it has not changed then.
    */
   elevateBotWorkPermission?(params: WorkRaise): Promise<boolean> | boolean
-  /** Puts a session whose order was not raised back at its level; false when it cannot be. */
-  holdBotWork?(params: WorkRaise): Promise<boolean>
+  /**
+   * Readies a session to be switched for a raise (`start`), or puts one whose order was not raised
+   * back at its level (`undo`). False when it cannot be; after a `start` that failed, the session
+   * must not be switched.
+   */
+  keepBotWorkToOrder?(step: 'start' | 'undo', params: WorkRaise): Promise<boolean>
   /**
    * The level a Bot's session reaches the user's own sessions in a project at, from the Bot's
    * grants and where the caller's work came from; null when no grant covers the project.
@@ -544,7 +546,7 @@ export interface ToolSwitchAgentParams {
   text?: string
   from?: FromSession
   botUserSession?: boolean
-  /** Runs once the switch is made and before `text` goes, so its turn has the new permissions. */
+  /** Runs once the switch is made and before any message goes, so its turn has the new permissions. */
   beforeSend?: () => Promise<void>
 }
 

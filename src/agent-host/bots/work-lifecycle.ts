@@ -399,18 +399,23 @@ export async function canElevateWorkOrder(
 }
 
 /**
- * Has a session note what it goes back to before it is switched for a raise, so that it runs
- * nothing above its order whatever comes in between. False when it could not, and then the switch
- * must not be made.
+ * Keeps a session within its order around a raise. `start` has it note what it goes back to before
+ * it is switched, so that it runs nothing above its order whatever comes in between; false when it
+ * could not, and then the switch must not be made. `undo` puts one whose order was not raised for
+ * `mode` back at the order's level; false when it cannot be, and a session here then runs nothing
+ * until it is.
  */
-export async function startWorkRaise(
+export async function keepWorkToOrder(
   host: WorkLifecycleHost,
+  step: 'start' | 'undo',
   { targetHostId, sessionId, agentId, mode }: WorkRaise,
 ): Promise<boolean> {
   const request = host.findLatestRequestForSession(targetHostId, sessionId)
-  if (targetHostId !== null || !request || coversMode(request, agentId, mode)) return true
+  if (!request || coversMode(request, agentId, mode)) return true
+  // A session on another computer cannot be put back from here.
+  if (targetHostId !== null) return step === 'start'
   const level = workPermissionCeiling(request)
-  return (await host.deps.sessions.lowerBotWork?.(sessionId, level, 'start')) === true
+  return (await host.deps.sessions.lowerBotWork?.(sessionId, level, step)) === true
 }
 
 /**
@@ -459,21 +464,6 @@ export async function elevateWorkOrder(
   host.emitRequest(request)
   if (bot) await host.emitBotChanged(bot)
   return true
-}
-
-/**
- * Puts a session whose switch to `mode` did not raise its order back at the order's level. False
- * when it cannot be: a session here then runs nothing until it is.
- */
-export async function holdWorkToOrder(
-  host: WorkLifecycleHost,
-  { targetHostId, sessionId, agentId, mode }: WorkRaise,
-): Promise<boolean> {
-  const request = host.findLatestRequestForSession(targetHostId, sessionId)
-  if (!request || coversMode(request, agentId, mode)) return true
-  if (targetHostId !== null) return false
-  const level = workPermissionCeiling(request)
-  return (await host.deps.sessions.lowerBotWork?.(sessionId, level, 'undo')) === true
 }
 
 /** Settles pending permissions, escalation pointers, and waiting state for a detached work session. */

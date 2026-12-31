@@ -24,11 +24,10 @@ const ASK_WAIT_MS = 3_000
 /** The level a request was given, held to the mode it asked for. */
 export function workPermissionCeiling(request: BotRequest): BotGrantLevel {
   const base: BotGrantLevel = request.level ?? grantLevelOfScope(request.scope.level)
-  const modeLevel = requestedModeGrantLevel(request.agentId, request.requestedMode)
-  if (modeLevel !== null) return minGrantLevel(base, modeLevel)
   const mode = request.requestedMode?.trim()
-  if (!mode || base !== 'full') return base
-  return isFullAccessMode(mode) || isUnrankedWidestMode(mode, request.agentId) ? base : 'commands'
+  const modeLevel = mode ? levelForMode(request.agentId, mode) : null
+  if (modeLevel !== null) return minGrantLevel(base, modeLevel)
+  return mode && !isFullAccessMode(mode) && base === 'full' ? 'commands' : base
 }
 
 /** The level work needs for `mode`; null when Kettu cannot tell how far the mode goes. */

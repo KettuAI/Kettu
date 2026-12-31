@@ -654,12 +654,14 @@ import type {
 import { resumeFailure, sessionGone, type ResumeFailure } from './resume-failure'
 import { loadSessionQuietly, resumeOrAgyLoad } from './sessions/quiet-load'
 import { classifySessionFailure } from './session-failure'
+import { unrankedModesOf } from './started-options'
 import {
   defaultMode,
   FULL_ACCESS_RANK,
   inheritedMode,
   isRanked,
   isUnrankedFullAccessMode,
+  matchUnrankedMode,
   modeLabel,
   modeRank,
   normalizeModeAlias,
@@ -7290,6 +7292,15 @@ export class SessionManager {
         if (!isRanked(harness) && requestedMode !== null) {
           const modeOptId = Object.keys(extraOptions).find((k) => extraOptions[k] === requestedMode)
           if (modeOptId) live.startValues[modeOptId] = requestedMode
+          const offer = unrankedModesOf(this.deps.options?.get(params.agentId) ?? null)
+          if (
+            offer &&
+            level === 'full' &&
+            isUnrankedFullAccessMode(requestedMode, params.agentId)
+          ) {
+            const widest = matchUnrankedMode(params.agentId, offer.modes, requestedMode)
+            if (widest) live.startValues[offer.optionId] = widest.id
+          }
         }
       }
       if (level === 'read') live.startValues = readStartValues(params.agentId, live.startValues)
@@ -40452,7 +40463,7 @@ export class SessionManager {
     return resolveCachedModeIdOf(agentId, this.deps.options)
   }
 
-  /** Reads the saved mode rank from `record.config` and reports whether a mode key was persisted. */
+  /** Reads the saved mode rank of a session and reports whether a mode key was persisted. */
   private savedModeRankOfRecord(record: SessionRecord): {
     hasMode: boolean
     rank: ModeRank | null
@@ -40464,7 +40475,7 @@ export class SessionManager {
     )
   }
 
-  /** Restores permission mode rank from a persisted session record's `config` field. */
+  /** Restores permission mode rank from a persisted session record. */
   private starterRankFromRecord(record: SessionRecord): ModeRank | null {
     return this.savedModeRankOfRecord(record).rank
   }
@@ -43145,8 +43156,8 @@ export class SessionManager {
           switched = true
         }
       }
+      await params.beforeSend?.()
       if (params.text !== undefined) {
-        await params.beforeSend?.()
         if (params.botUserSession && params.from?.bot) {
           delivery = await this.sendFromBot(sessionId, params.text, params.from)
         } else {

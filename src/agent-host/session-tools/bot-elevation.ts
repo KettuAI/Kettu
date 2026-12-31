@@ -45,7 +45,6 @@ export function sessionModeRank(
 
 /** What a session runs with before a switch; no rank when its mode has none. */
 export interface SwitchedFrom {
-  agentId: AgentId
   mode: ToolMode | null
   rank: ModeRank | null
 }
@@ -136,11 +135,6 @@ export async function resolveBotSwitchElevation(params: {
   }
 }
 
-type RaiseDeps = Pick<
-  SessionToolsDeps,
-  'botCanElevateWork' | 'startBotWorkRaise' | 'elevateBotWorkPermission' | 'holdBotWork'
->
-
 /** Raises a Bot's own work along with a switch that names a wider mode, or leaves both as is. */
 export class BotWorkElevation {
   private raised = false
@@ -148,14 +142,14 @@ export class BotWorkElevation {
 
   /** `asked` has no mode when the switch names none, and then nothing is raised. */
   constructor(
-    private readonly deps: RaiseDeps,
+    private readonly deps: SessionToolsDeps,
     canElevate: boolean,
     asked: Omit<WorkRaise, 'mode'> & { mode: string | undefined },
   ) {
     this.raise = canElevate && asked.mode ? { ...asked, mode: asked.mode } : null
   }
 
-  /** Whether the switch is to raise the work too, which a follow-up then has to wait for. */
+  /** Whether the switch is to raise the work too, which any message then has to wait for. */
   get wanted(): boolean {
     return this.raise !== null
   }
@@ -172,13 +166,8 @@ export class BotWorkElevation {
 
   /** Readies the session for the switch, so it stays within its work until that is raised. */
   async start(): Promise<void> {
-    if (!this.raise || (await this.deps.startBotWorkRaise?.(this.raise)) !== false) return
+    if (!this.raise || (await this.deps.keepBotWorkToOrder?.('start', this.raise)) !== false) return
     throw notAllowed('The switch was not made: the session could not be readied for it.')
-  }
-
-  /** What a switch with a follow-up needs to raise the work before the message goes. */
-  beforeSend(): { beforeSend?: () => Promise<void> } {
-    return this.raise ? { beforeSend: () => this.apply() } : {}
   }
 
   /** Raises the order once the session has its new mode; fails when it may not go that far. */
@@ -186,7 +175,7 @@ export class BotWorkElevation {
     if (!this.raise || this.raised) return
     if ((await this.deps.elevateBotWorkPermission?.(this.raise)) === false) {
       throw notAllowed(
-        `The work was not raised to mode ${this.raise.mode}: the Bot's grant no longer allows it.`,
+        `The work was not raised to mode ${this.raise.mode}: the Bot's grant or its session no longer allows it.`,
       )
     }
     this.raised = true
@@ -195,8 +184,8 @@ export class BotWorkElevation {
   /** After a failed switch, puts a session it changed without its work back at the work's level. */
   async undo(): Promise<void> {
     if (!this.raise || this.raised) return
-    const held = await Promise.resolve(this.deps.holdBotWork?.(this.raise)).catch(() => false)
-    if (held !== false) return
+    const undone = this.deps.keepBotWorkToOrder?.('undo', this.raise)
+    if ((await Promise.resolve(undone).catch(() => false)) !== false) return
     throw notAllowed(
       'The session was switched, but its work could not be raised, nor the session put back at ' +
         'the level of its work. ' +

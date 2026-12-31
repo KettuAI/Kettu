@@ -504,8 +504,7 @@ import {
   finalizeStoppedWork,
   settleClosedOrArchivedWaitingState,
   settleDetachedWork,
-  holdWorkToOrder,
-  startWorkRaise,
+  keepWorkToOrder,
   workSwitchLevel,
   type WorkLifecycleHost,
   type RaiseMode,
@@ -3384,7 +3383,8 @@ export class BotManager {
       disposed: () => this.disposed,
       now: () => this.now(),
       load: () => this.load(),
-      findLatestRequestForSession: (...args) => this.findLatestRequestForSession(...args),
+      findLatestRequestForSession: (hostId, sessionId) =>
+        this.findLatestRequestForSession(hostId, sessionId),
       botIdOfChat: (sessionId) => this.botIdOfChat(sessionId),
       botIdOfMainSession: (sessionId) => this.botIdOfMainSession(sessionId),
       isOutsideChat: (bot, sessionId) => this.outsideChatOf(bot, sessionId) !== null,
@@ -3393,9 +3393,11 @@ export class BotManager {
       temporaryGrantsFor: (botId, sessionId) => this.getTemporaryGrants(botId, sessionId),
       chatSessionOfRequest: (bot, request) => this.chatSessionOfRequest(bot, request),
       releaseStopGuard: (stopId) => void this.releaseStopGuard(stopId),
-      collectStoppedRequests: (...args) => this.collectStoppedRequests(...args),
+      collectStoppedRequests: (hostId, ids, cascade) =>
+        this.collectStoppedRequests(hostId, ids, cascade),
       dropPendingReport: (botId, reqId) => this.dropPendingReport(botId, reqId),
-      dropQueuedMainReports: (...args) => this.dropQueuedMainReports(...args),
+      dropQueuedMainReports: (botId, mainId, ids, hostId) =>
+        this.dropQueuedMainReports(botId, mainId, ids, hostId),
       releaseStartupAutoResumeSlot: (reqId) => this.releaseStartupAutoResumeSlot(reqId),
       syncClock: (request) => this.syncClock(request),
       clearWorkStallMonitor: (reqId) => this.clearWorkStallMonitor(reqId),
@@ -3434,12 +3436,8 @@ export class BotManager {
     return elevateWorkOrder(this.workLifecycleHost(), params)
   }
 
-  startWorkRaise(params: WorkRaise): Promise<boolean> {
-    return startWorkRaise(this.workLifecycleHost(), params)
-  }
-
-  holdWorkPermission(params: WorkRaise): Promise<boolean> {
-    return holdWorkToOrder(this.workLifecycleHost(), params)
+  keepWorkToOrder(step: 'start' | 'undo', params: WorkRaise): Promise<boolean> {
+    return keepWorkToOrder(this.workLifecycleHost(), step, params)
   }
 
   /**

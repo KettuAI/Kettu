@@ -218,22 +218,6 @@ describe('an unranked agent on another computer', () => {
     expect(h.switched).toHaveBeenCalledWith(expect.objectContaining({ mode: 'default' }))
   })
 
-  it('says so when open work was switched there but may no longer be raised', async () => {
-    const h = far(4, 'claude-code', 'plan', {
-      botIdOfSession: () => 'bot-1',
-      isOwnerDirectBot: () => true,
-      botUserSessionLevel: () => 'full',
-      botWorkSwitchLevel: async () => 'read',
-      botCanElevateWork: async () => true,
-      elevateBotWorkPermission: async () => false,
-      holdBotWork: async () => false,
-    })
-    const input = { id: 'there', agent: 'opencode', mode: 'full-access' }
-    const out = await h.call('switch_session_agent', input)
-    expect(out.isError).toBe(true)
-    expect(JSON.stringify(out.content)).toContain('The session was switched')
-  })
-
   it('keeps full access of open work there, and says when it cannot', async () => {
     const work = (open: boolean) =>
       far(3, 'opencode', 'build', {
@@ -265,7 +249,7 @@ describe('an unranked agent on another computer', () => {
         steps.push('raise')
         return raises
       },
-      holdBotWork: async () => false,
+      keepBotWorkToOrder: async (step) => step === 'start',
       rearmBotWork: async () => ({ rollback }),
     })
     h.sent.mockImplementation(async () => {
@@ -273,7 +257,9 @@ describe('an unranked agent on another computer', () => {
       return { delivered: 'sent' }
     })
     const input = { id: 'there', agent: 'opencode', mode: 'full-access', text: 'Fix it' }
-    expect((await h.call('switch_session_agent', input)).isError).toBe(true)
+    const refused = await h.call('switch_session_agent', input)
+    expect(refused.isError).toBe(true)
+    expect(JSON.stringify(refused.content)).toContain('The session was switched')
     expect(h.switched).toHaveBeenCalledWith(expect.not.objectContaining({ text: 'Fix it' }))
     expect(steps).toEqual(['raise'])
     expect(rollback).toHaveBeenCalledOnce()

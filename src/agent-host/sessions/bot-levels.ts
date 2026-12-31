@@ -162,7 +162,7 @@ export class BotLevels {
   stepRaise(sessionId: string, level: BotGrantLevel, step: WorkRaiseStep): Promise<boolean> {
     if (step === 'start') return this.startRaise(sessionId, level)
     if (step === 'undo') return this.undoRaise(sessionId, level)
-    if (step === 'done') return this.raiseWork(sessionId, level)
+    if (step === 'done') return this.finishRaise(sessionId, level)
     // Such as after a stop that cut an earlier raise short once its order was saved.
     const { botWorkRaise, botWorkPermission: held } = this.host.recordOf(sessionId)
     const behind = held && grantLevelRank(held.level) < grantLevelRank(level)
@@ -178,6 +178,17 @@ export class BotLevels {
     const before = record.botWorkRaise ?? { agentId: record.agentId, mode: knownModeOf(live) }
     record.botWorkRaise = { ...before, level }
     return this.keep(live)
+  }
+
+  /** Raises the session with its order, unless a turn that came first has put it back already. */
+  private async finishRaise(sessionId: string, level: BotGrantLevel): Promise<boolean> {
+    const live = await this.host.revive(sessionId)
+    const { agentId, botWorkRaise, botWorkPermission: held } = live.record
+    const mode = knownModeOf(live)
+    if (!botWorkRaise && held && mode && botModeAllowedByCeiling(agentId, mode, held.level)) {
+      return false
+    }
+    return this.raiseWork(sessionId, level)
   }
 
   /**

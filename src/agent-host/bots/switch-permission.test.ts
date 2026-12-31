@@ -88,6 +88,7 @@ async function startHost() {
       isClosed: false,
       newSession: async () => {
         const sessionId = `${agentId}-${++acp}`
+        if (hooks.opensIn) modeOf.set(sessionId, hooks.opensIn)
         return { sessionId, config: config(agentId, sessionId) }
       },
       resumeSession: async (sessionId) => ({ sessionId, config: config(agentId, sessionId) }),
@@ -249,12 +250,12 @@ async function startHost() {
     botFolderWorkLevel: (id, botId) => bots.folderWorkLevel(id, botId),
     botCanElevateWork: (...args) => bots.canElevateWorkPermission(...args),
     botWorkSwitchLevel: (...args) => bots.workSwitchLevel(...args),
-    startBotWorkRaise: (params) => bots.startWorkRaise(params),
     elevateBotWorkPermission: async (params) => {
       await hooks.beforeRaise?.()
       return bots.elevateWorkPermission(params)
     },
-    holdBotWork: async (params) => !hooks.stopsHere && bots.holdWorkPermission(params),
+    keepBotWorkToOrder: async (step, params) =>
+      !(step === 'undo' && hooks.stopsHere) && bots.keepWorkToOrder(step, params),
     botUserSessionLevel: (callerId, target) =>
       bots.userSessionLevel(
         bots.botIdOfMainSession(callerId)!,
@@ -269,6 +270,8 @@ async function startHost() {
   let workId: string | null = null
   const hooks: {
     beforeRaise?: () => Promise<unknown>
+    /** The mode the agents open a session in, as their own settings may say. */
+    opensIn?: string
     /** The agents refuse to change their mode. */
     keepsMode?: boolean
     /** The host stops before a session whose raise was refused is put back. */
@@ -311,7 +314,6 @@ async function startHost() {
         tools.call({ sessionId: mainId, project: '' }, 'switch_session_agent', { id, ...args }),
     }
   }
-  /** Stops the host and starts another on the same files, with the same work. */
   const liveOf = (id: string) =>
     (sessions as unknown as { live: Map<string, Pick<Live, LiveField>> }).live.get(id)!
   /** Fails what hands the agent its message, once everything before it is done. */
@@ -333,25 +335,18 @@ async function restart(work: Awaited<ReturnType<Host['deliver']>>) {
   return { ...host, work: host.workIn(work.bot.id, work.orderId, work.mainId, work.id) }
 }
 
-/** The Bots' work orders as they are, which reading them through the manager would settle. */
-const requestsOf = (h: Host) =>
-  (h.bots as unknown as { requests: Map<string, BotRequest> }).requests
-
-/** Dispatches more work to the same folder. */
-const dispatchHere = (h: Host, work: Awaited<ReturnType<Host['deliver']>>, title: string) =>
-  h.bots.dispatch({
+/** Other work that changes the same folder; the answer sets whether it still does. */
+async function otherWork(h: Host, work: Awaited<ReturnType<Host['deliver']>>) {
+  const other = await h.bots.dispatch({
     botId: work.bot.id,
     targetHostId: null,
     projectPath: folder,
-    title,
+    title: 'Other',
     prompt: 'Start',
     source: { kind: 'main', sessionId: work.mainId, hostId: null },
   })
-
-/** Other work that changes the same folder; the answer sets whether it still does. */
-async function otherWork(h: Host, work: Awaited<ReturnType<Host['deliver']>>) {
-  const other = await dispatchHere(h, work, 'Other')
-  const requests = requestsOf(h)
+  // Reading the orders through the manager would settle them.
+  const { requests } = h.bots as unknown as { requests: Map<string, BotRequest> }
   await vi.waitFor(() => expect(requests.get(other.id)!.status).toBe('delivered'), 10_000)
   return (status: BotRequest['status']) => void (requests.get(other.id)!.status = status)
 }
@@ -394,19 +389,6 @@ it('keeps read-only work read-only unless the switch names a mode', async () => 
   expect(live.record).toMatchObject({ permissionPolicy: { level: 'full-access' } })
 })
 
-it('raises read-only work with the message that switches its agent', async () => {
-  const h = await startHost()
-  const work = await h.deliver('full', 'plan')
-  const out = await work.change({ agent: 'opencode', mode: 'full-access', text: 'Fix it there' })
-  expect(out.isError).toBeUndefined()
-  await vi.waitFor(() =>
-    expect(h.seen.find((item) => item.text.includes('Fix it there'))).toMatchObject({
-      mode: 'build',
-      level: 'full',
-    }),
-  )
-})
-
 it('keeps full access given after a restart', async () => {
   const first = await startHost()
   const { work, ...h } = await restart(await first.deliver('full', 'auto'))
@@ -438,6 +420,14 @@ it('keeps full access where the user last used the other agent in plan', async (
   expect(there.structuredContent).not.toHaveProperty('mode_lowered')
   // It was carried over, not chosen.
   expect(h.options.rememberedOf('opencode').mode).toBe('plan')
+})
+
+it('starts work with full access on an agent that opens in plan by itself', async () => {
+  const h = await startHost()
+  h.hooks.opensIn = 'plan'
+  const work = await h.deliver('full', 'full-access', 'opencode')
+  expect(h.seen[0]).toMatchObject({ mode: 'build' })
+  expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'build' })
 })
 
 it('does not go back to full access from a mode that asks', async () => {
@@ -528,6 +518,12 @@ it('does not raise work in a folder that other work is changing', async () => {
   setOther('delivered')
   expect((await work.change(asked)).isError).toBeUndefined()
   expect(await work.orderNow()).toMatchObject({ level: 'full', inPlace: true })
+  await vi.waitFor(() =>
+    expect(h.seen.find((item) => item.text.includes('Fix it'))).toMatchObject({
+      mode: 'build',
+      level: 'full',
+    }),
+  )
 })
 
 it.each([
@@ -587,6 +583,42 @@ it('does not run a raise that could not be saved in the end', async () => {
   )
   expect(h.liveOf(work.id).record).not.toHaveProperty('botWorkRaise')
   expect(h.seen.map((item) => item.text).join()).not.toMatch(/Fix it|Too early/)
+})
+
+it('runs a message that waits for the switch only once the work was raised', async () => {
+  const h = await startHost()
+  const work = await h.deliver('full', 'plan')
+  let sending: Promise<unknown> | undefined
+  h.hooks.beforeRaise = async () => {
+    sending = h.sessions.queue(work.id, [{ type: 'text', text: 'Meanwhile' }])
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  const out = await work.change({ agent: 'opencode', mode: 'full-access' })
+  expect(out.isError, JSON.stringify(out.content)).toBeUndefined()
+  await sending
+  await vi.waitFor(() =>
+    expect(h.seen.find((item) => item.text.includes('Meanwhile'))).toMatchObject({
+      mode: 'build',
+      level: 'full',
+    }),
+  )
+  expect(h.liveOf(work.id).record).toMatchObject({ botWorkPermission: { level: 'full' } })
+})
+
+it('does not raise the order of a session that a message has put back first', async () => {
+  const h = await startHost()
+  const work = await h.deliver('full', 'plan')
+  h.hooks.beforeRaise = async () => {
+    await h.sessions.queue(work.id, [{ type: 'text', text: 'Meanwhile' }])
+    await vi.waitFor(() =>
+      expect(h.seen.some((item) => item.text.includes('Meanwhile'))).toBe(true),
+    )
+  }
+  const out = await work.change({ mode: 'full-access' })
+  expect(out.isError).toBe(true)
+  expect(h.seen.at(-1)).toMatchObject({ mode: 'default', level: 'read' })
+  expect(await work.level()).toBe('read')
+  expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'default' })
 })
 
 it('holds a message back until the raise is saved, and runs it no wider when it cannot be', async () => {
