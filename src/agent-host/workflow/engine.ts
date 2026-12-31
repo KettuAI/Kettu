@@ -7394,7 +7394,7 @@ export class TaskEngine implements TaskSessionHooks {
             lane.id === id &&
             (lane.id === MAIN ||
               lane.state === 'open' ||
-              (lane.state === 'merged' && lane.worktree !== undefined && hasPendingJoin(lane.id))),
+              (lane.state === 'merged' && lane.worktree !== null && hasPendingJoin(lane.id))),
         )
       const prevRound = task.rounds.findLast((r) => r.stepId === step.id)
       const currentWaiting = task.waiting.find((w) => w.stepId === step.id)
