@@ -40554,8 +40554,8 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     sessions.show([s1.id], 'phone-port', true, [])
     sessions.show([], 'phone-port', true)
     expect(sessions.sees('phone-port', false, false)).toBe(false)
-    // Modern active blank Bot (`sees(port, true, false)`) loading its first unread chat with `opened: []` stays active and clears unread,
-    // whereas a brand-new split-pane `show([s1, s2], port, true, [s2])` does NOT clear passive `s1`.
+    // Modern active blank Bot (`sees(port, true, false)`) loading its first unread chat (`extraPorts`) with `opened: []` stays active and clears unread,
+    // whereas leaving that chatless Bot to regular sessions `[s1, s2]` (`s1` NOT in `extraPorts`) before `bots.show(null)` arrives does NOT clear `s1`.
     await sessions.prompt(
       s1.id,
       [{ type: 'text', text: 'Blank bot first chat unread' }],
@@ -40566,10 +40566,24 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     sessions.portClosed('phone-port')
     sessions.show([], 'phone-port', true)
     expect(sessions.sees('phone-port', true, false)).toBe(true)
+    // Switching from active chatless Bot to regular sessions before `bots.show({ botId: null })` arrives keeps non-opened `s1` unread.
+    sessions.show([s1.id, s2.id], 'phone-port', true, [s2.id])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.portClosed('phone-port')
+    sessions.show([], 'phone-port', true)
+    expect(sessions.sees('phone-port', true, false)).toBe(true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    // When `s1` actually belongs to the port's shown Bot (`extraPorts`), loading it with `opened: []` clears unread and activates `s1`.
+    sessions.portClosed('phone-port')
+    extraPorts.set(s1.id, ['phone-port'])
+    sessions.show([], 'phone-port', true)
+    expect(sessions.sees('phone-port', true, false)).toBe(true)
     sessions.show([s1.id], 'phone-port', true, [])
     expect(sessions.summary(s1.id).attention).toBe('none')
     expect(sessions.sees('phone-port', false, true)).toBe(true)
-    // Brand-new split-pane `[s1, s2]` with `opened: [s2]` keeps `s1` unread.
+    extraPorts.delete(s1.id)
+    // Brand-new split-pane `[s1, s2]` with `opened: [s2]` keeps `s1` unread AND does not mark passive `s1` active in `inFrontForUnread`.
     sessions.portClosed('phone-port')
     await sessions.prompt(
       s1.id,
@@ -40580,10 +40594,12 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     expect(sessions.summary(s1.id).attention).toBe('unread')
     sessions.show([s1.id, s2.id], 'phone-port', true, [s2.id])
     expect(sessions.summary(s1.id).attention).toBe('unread')
+    localConnected = false
+    expect(sessions.inFrontForUnread(s1.id, null)).toBe(false)
+    expect(sessions.inFrontForUnread(s2.id, null)).toBe(true)
 
     // (k) Headless cold Bot chat session supplied via `showingPorts` (`showingPortsForMainSession`)
-    // excludes passive Bot ports from `inFrontForUnread`, while preserving eligible direct session views.
-    localConnected = false
+    // excludes passive Bot ports from `inFrontForUnread`, while preserving eligible direct session views and `syncShown` on active headless ports.
     await sessions.close(s2.id)
     sessions.portClosed('phone-port')
     sessions.portClosed('mac-remote-port')
@@ -40598,6 +40614,13 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     expect(sessions.sees('phone-port', true, true)).toBe(true)
     sessions.show([], 'phone-port', true)
     expect(sessions.sees('phone-port', false, null)).toBe(true)
+    // Active headless Bot port clears unread via default `syncShown(id)`.
+    sessions.syncShown(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    extraPorts.set(s1.id, ['phone-port'])
+    sessions.syncShown(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('none')
+    extraPorts.delete(s1.id)
     // Reset phone-port back to passive for direct-view checks below.
     sessions.portClosed('phone-port')
     sessions.show([], 'phone-port', true)
@@ -40611,6 +40634,28 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     sessions.show([s2.id], 'phone-port', true, [s2.id])
     expect(sessions.inFrontForUnread(s2.id)).toBe(true)
     extraPorts.delete(s2.id)
+
+    // (l) After passive restore/reconnect (`opened: []`), actively submitting a prompt from that focused remote port
+    // promotes the shown session back to active so turn completion does not falsely mark it unread.
+    localConnected = true
+    sessions.show([], 'local-win-1', true, [])
+    sessions.portClosed('phone-port')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(
+      sessions.inFrontForUnread(s1.id, {
+        portId: 'phone-port',
+        device: devices.get('phone-port') as never,
+      }),
+    ).toBe(false)
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Prompt after passive restore' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(sessions.inFrontForUnread(s1.id)).toBe(true)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('none')
   })
 })
 

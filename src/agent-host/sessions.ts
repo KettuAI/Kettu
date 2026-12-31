@@ -1604,7 +1604,7 @@ export class SessionManager {
   private readonly subagentRecords: SubagentRecords
   /** Looks at the shown sessions for a program outside Kettu that holds or wrote to one. */
   private readonly unfocusedPorts = new Set<string>()
-  private readonly ports = new Map<string, { [k: string]: boolean | undefined }>()
+  private readonly ports = new Map<string, { modern?: boolean; bot?: boolean; on: Set<string> }>()
   private readonly outsideSyncing = new Map<string, Promise<Live | null>>()
   private readonly outsideTail = new OutsideTailTracker({
     outside: () => this.deps.outside,
@@ -14307,7 +14307,7 @@ export class SessionManager {
    * the local desktop window (or the sending device) is away.
    */
   inFrontForUnread(sessionId: string, sender = this.live.get(sessionId)?.sender): boolean {
-    const ports = this.showing(sessionId, true).filter((p) => this.ports.get(p)?.a !== false)
+    const ports = this.showing(sessionId, true).filter((p) => this.sees(p, false, sessionId))
     if (ports.length === 0) return false
     const portDevice = this.deps.portDevice
     if (!portDevice) return true
@@ -14324,14 +14324,17 @@ export class SessionManager {
     return true
   }
 
-  sees(p: string, o: boolean | null = false, b?: boolean | null): boolean {
-    const s = this.ports.get(p) ?? this.ports.set(p, {}).get(p)!
-    if (b != null) s.b = o !== null
-    if (b != null && !s.b && !this.shown.has(p)) s.a = undefined
+  sees(p: string, o: boolean | null = false, t?: boolean | string | null): boolean {
+    const s = this.ports.get(p) ?? this.ports.set(p, { on: new Set() }).get(p)!
+    const inBot = typeof t === 'string' && !!this.deps.showingPorts?.(t)?.includes(p)
+    if (t === false) s.bot = o === null ? undefined : this.unfocusedPorts.has(p) ? false : s.bot
+    if (typeof t === 'string' && o === null && this.showing(t, true).includes(p) && s.on.add(t))
+      this.noteSeen(((s.bot = inBot || s.bot), t))
     if (this.unfocusedPorts.has(p) || o === null) return false
-    const ok = !this.deps.portDevice?.(p) || !!o
-    if (b == null) return ok || !!(b === null && s.a && !this.deps.hasLocalPort?.())
-    return (s.a = ok || (s.m ? !!(s.a && (b || this.shown.has(p))) : s.a !== false))
+    const d = !this.deps.portDevice?.(p) || !!o
+    if (typeof t === 'string') return d || s.on.has(t) || !!((s.bot ?? !s.modern) && inBot)
+    if (t == null) return d || (t === null && !!(s.bot || s.on.size) && !this.deps.hasLocalPort?.())
+    return (s.bot = d || (s.modern ? !!((s.bot && t) || s.on.size) : s.bot !== false))
   }
 
   watch(sessionId: string, portId: string): void {
@@ -14437,13 +14440,12 @@ export class SessionManager {
     if (!nextPortFocused) this.unfocusedPorts.add(portId)
     else this.unfocusedPorts.delete(portId)
     const refocused = !wasPortFocused && nextPortFocused && next.size > 0
-    const s = this.ports.get(portId) ?? this.ports.set(portId, {}).get(portId)!
-    if (!next.size || focused !== undefined || opened) s.m = focused !== undefined || !!opened
-    const keep = !!(s.a && (s.b || [...next].some((id) => previous?.has(id))))
-    const open = !opened || opened.some((id) => next.has(id)) || refocused
-    s.a = next.size ? this.sees(portId, open) || keep : s.b ? s.a : undefined
+    const s = this.ports.get(portId) ?? this.ports.set(portId, { on: new Set() }).get(portId)!
+    if (!next.size || focused !== undefined || opened) s.modern = focused !== undefined || !!opened
+    for (const id of s.on) if (!next.has(id)) s.on.delete(id)
     const mayRead = (id: string, r?: SessionRecord, v = this.live.get(id), e = !v?.errorSeen) =>
-      this.sees(portId, !opened || opened.includes(id) || refocused || (!previous && keep)) &&
+      this.sees(portId, !opened || opened.includes(id) || refocused, r ? undefined : id) &&
+      !!s.on.add(id) &&
       !!(!r || refocused || this.persistedUnread(r) || v?.unread || (e && v?.thread.session.error))
 
     const sameShown =
@@ -14492,7 +14494,7 @@ export class SessionManager {
     const record = this.recordOf(sessionId)
     this.tellViewers(sessionId)
     // Mark viewed only when a client enters/stays in front (never when a stale port leaves/closes).
-    const shouldMarkViewed = options?.markRead ?? this.showing(sessionId).some((p) => this.sees(p))
+    const shouldMarkViewed = options?.markRead ?? this.inFrontForUnread(sessionId, null)
     if (shouldMarkViewed) {
       this.markViewed(sessionId, record)
     }
@@ -29816,6 +29818,7 @@ export class SessionManager {
     // A running turn has no ending, so a list never shows the last one's on it.
     delete live.record.lastTurn
     if (!byAgent && live.userTurn) {
+      if (portId) this.sees(portId, null, live.id)
       // 用户主动发起新一轮消息时清除此前取消自动继续的限额窗口签名。
       delete live.record.cancelledLimit
       delete live.record.manualContinue

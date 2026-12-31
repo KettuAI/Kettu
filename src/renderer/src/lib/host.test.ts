@@ -4452,6 +4452,12 @@ describe('strict session host resolution and no silent local fallback (#11158)',
       await host('sessions.show', { sessionIds: [], focused: true, opened: [] })
       expect(remoteReq).not.toHaveBeenCalled()
 
+      // Non-`sessions.show` remote RPCs carrying `focused: false` do not add the host to `showing`.
+      await hostAt(HOST_A, 'bots.show', { botId: null, focused: false } as never)
+      remoteReq.mockClear()
+      await host('sessions.show', { sessionIds: [], focused: true, opened: [] })
+      expect(remoteReq).not.toHaveBeenCalled()
+
       // Remote Bot workbench with no chat session (`bots.show`) stays tracked in `botShowing` across focused local `sessions.show`
       // updates until `bots.show({ botId: null })` or `forgetHostSessions`.
       await hostAt(HOST_A, 'bots.show', { botId: 'bot-blank-chat', opened: true })

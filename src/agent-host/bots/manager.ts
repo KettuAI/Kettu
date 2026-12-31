@@ -1875,14 +1875,14 @@ export class BotManager {
     const shown = this.shownSessionOf(portId)
     if (previous && previous !== shown) this.deps.sessions.shownChanged?.(previous)
     const bot = this.bots.get(botId)
-    if (!bot) return
-    if (mayRead && bot.unread) {
+    if (!bot || !mayRead || this.deps.sessions.sees?.(portId, true) === false) return
+    if (bot.unread) {
       await this.setBotUnread(botId, false)
     }
-    if (mayRead) await this.failures.botSeen(botId)
+    await this.failures.botSeen(botId)
     if (shown) {
-      if (mayRead && (opened ?? (!same || previous !== shown))) this.deps.sessions.opened?.(shown)
-      if (mayRead) this.deps.sessions.markRead?.(shown)
+      if (opened ?? previous !== shown) this.deps.sessions.opened?.(shown)
+      this.deps.sessions.markRead?.(shown)
       if (previous !== shown) this.deps.sessions.shownChanged?.(shown)
     }
     if (bot.external) this.external.shown(bot, shown)

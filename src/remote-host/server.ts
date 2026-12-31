@@ -2553,7 +2553,8 @@ class DeviceSession {
       this.server.setFocusedSessions(this.device.id, list)
       if (!this.foreground) {
         this.hostShown = false
-        if (list.length) outgoing = { ...request, params: { sessionIds: [], focused: false } }
+        if (Array.isArray(ids))
+          outgoing = { ...request, params: { sessionIds: [], focused: false } }
         this.server.options.notifications?.()?.deviceChanged()
       } else {
         this.hostShown = list.length > 0

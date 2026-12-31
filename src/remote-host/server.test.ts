@@ -999,26 +999,57 @@ describe("a device's notifications", () => {
     await expect.poll(() => t.server.showing(t.phone.id, session.id)).toBe(true)
     expect(localWindow.summary(session.id)?.attention).toBe('unread')
 
-    // 4. Malformed non-array `sessionIds` sent while backgrounded is still rejected by `agent-host`.
+    // 4. Malformed non-array `sessionIds` sent while backgrounded is still rejected by `agent-host`,
+    // and empty `sessionIds: []` with `focused: true` while backgrounded stays `focused: false` on `agent-host`.
     await resumed.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
     await expect(
       resumed.port.request('sessions.show', { sessionIds: 'invalid' as unknown as string[] }),
     ).rejects.toThrow()
+    await resumed.port.request('sessions.show', { sessionIds: [], focused: true })
+    await localWindow.request('sessions.prompt', {
+      sessionId: session.id,
+      content: [{ type: 'text', text: 'Turn while backgrounded on empty show' }],
+    })
+    await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('unread')
     await resumed.send({ type: 'pace', ms: 0 })
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
+    await resumed.port.request('sessions.show', {
+      sessionIds: [session.id],
+      focused: true,
+      opened: [],
+    })
+    await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('none')
+
+    // Submitting a prompt from a focused device after a passive network resume promotes it back to active for its own turn.
+    const receivedBeforePromptDrop = receivedBeforeDrop + resumed.received()
+    resumed.close()
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    const resumedPrompt = await t.connect(undefined, {
+      protocol: { min: 1, max: PROTOCOL_VERSION },
+      resume: { token: resumedWelcome.resume, received: receivedBeforePromptDrop },
+    })
+    const resumedPromptWelcome = (await resumedPrompt.first) as { resume: string; resumed?: object }
+    expect(resumedPromptWelcome.resumed).toBeDefined()
+    await expect.poll(() => t.server.showing(t.phone.id, session.id)).toBe(true)
+    await resumedPrompt.port.request('sessions.prompt', {
+      sessionId: session.id,
+      content: [{ type: 'text', text: 'Remote turn after passive resume' }],
+    })
+    await expect.poll(() => localWindow.summary(session.id)?.status).toBe('ready')
+    expect(localWindow.summary(session.id)?.attention).toBe('none')
 
     // 5. Chatless Bot (`shown.size === 0`, `hostShownBot === true`) clears `bot.unread` when returning from background pace,
     // but preserves `bot.unread` on passive transient network resume (`paceMs === 0`).
-    await resumed.port.request('sessions.show', { sessionIds: [], focused: true })
+    await resumedPrompt.port.request('sessions.show', { sessionIds: [], focused: true })
     const bot = await localWindow.request('bots.create', {
       name: 'Remote Chatless Bot',
       handle: 'remotechatless',
       agentId: 'fake-agent',
       grants: [{ kind: 'project', hostId: null, path: t.agent.project, level: 'commands' }],
     })
-    await resumed.port.request('bots.show', { botId: bot.id, opened: true })
-    await resumed.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await resumedPrompt.port.request('bots.show', { botId: bot.id, opened: true })
+    await resumedPrompt.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
     const job1 = await localWindow.request('bots.dispatch', {
       botId: bot.id,
@@ -1032,14 +1063,14 @@ describe("a device's notifications", () => {
     await expect
       .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
       .toBe(true)
-    await resumed.send({ type: 'pace', ms: 0 })
+    await resumedPrompt.send({ type: 'pace', ms: 0 })
     await expect
       .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
       .toBe(false)
 
     // Transient network drop (`paceMs === 0`) on the chatless Bot preserves `bot.unread` upon passive resume.
-    const receivedBeforeBotDrop = receivedBeforeDrop + resumed.received()
-    resumed.close()
+    const receivedBeforeBotDrop = receivedBeforePromptDrop + resumedPrompt.received()
+    resumedPrompt.close()
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
     const job2 = await localWindow.request('bots.dispatch', {
       botId: bot.id,
@@ -1055,7 +1086,7 @@ describe("a device's notifications", () => {
       .toBe(true)
     const resumed2 = await t.connect(undefined, {
       protocol: { min: 1, max: PROTOCOL_VERSION },
-      resume: { token: resumedWelcome.resume, received: receivedBeforeBotDrop },
+      resume: { token: resumedPromptWelcome.resume, received: receivedBeforeBotDrop },
     })
     const resumedWelcome2 = (await resumed2.first) as { resumed?: object }
     expect(resumedWelcome2.resumed).toBeDefined()

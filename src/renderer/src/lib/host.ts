@@ -581,8 +581,9 @@ export function hostAt<M extends HostMethod>(
     }, rethrowPortError)
     return noteHostRequest(method, given, request)
   }
-  if (method === 'bots.show') botShowing[(given as { botId?: 0 })?.botId ? 'add' : 'delete'](hostId)
-  if (!((given as { focused?: 0 })?.focused ?? 1) && knownRemoteHost(hostId)) showing.add(hostId)
+  const p = knownRemoteHost(hostId) && (given as { botId?: string | null; focused?: boolean })
+  if (method === 'bots.show') botShowing[p && p.botId ? 'add' : 'delete'](hostId)
+  if (method === 'sessions.show' && p && p.focused === false) showing.add(hostId)
   const request = window.kettu.hosts
     .request(hostId, method, toHost(method, params, 0))
     .then(
