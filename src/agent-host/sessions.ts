@@ -17898,16 +17898,20 @@ export class SessionManager {
       }
       if (gone()) throw removedWhileStarting()
       if (aborted()) throw routineStartCancelled()
-      if (this.stopped) break
-      try {
-        if (retriedAgy) {
-          throw new HostError(
+      // The discarded setup must never reach the shutdown checkpoint.
+      if (this.stopped || retriedAgy) {
+        throw this.failStart(
+          live,
+          new HostError(
             'agent_error',
             t('antigravity.model.notSpecified', {
               agent: this.deps.agents.name(live.record.agentId),
             }),
-          )
-        }
+          ),
+          { action: 'create' },
+        )
+      }
+      try {
         retriedAgy = true
         runtime = await this.deps.agents.ensureReady(live.record.agentId)
         if (gone()) throw removedWhileStarting()
