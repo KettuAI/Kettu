@@ -76,3 +76,27 @@ export async function usualCaretBlink(system: CaretSystem): Promise<number | nul
   if (system.platform === 'linux') return linuxBlink(system)
   return null
 }
+
+/**
+ * Answers what `read` last gave and has it read again behind that, as it starts a program for a
+ * setting that seldom changes. Only the first answer waits; `changed` gets a later one that differs.
+ */
+export function keptBlink(
+  read: () => Promise<number | null>,
+  changed: (ms: number | null) => void,
+): () => Promise<number | null> {
+  let last: number | null | undefined
+  let reading: Promise<number | null> | null = null
+  return async () => {
+    reading ??= read()
+      .catch(() => null)
+      .then((ms) => {
+        reading = null
+        const differs = last !== undefined && ms !== last
+        last = ms
+        if (differs) changed(ms)
+        return ms
+      })
+    return last === undefined ? reading : last
+  }
+}

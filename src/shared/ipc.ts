@@ -176,7 +176,7 @@ import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from '
 import type { PluginSlotKey } from './plugin-slot-key'
 import type { AgentId, HarnessId } from './thread'
 import type * as tray from './tray'
-import type { CaretPart } from './caret-blink'
+import type { CaretEvents, CaretPart } from './caret-blink'
 import type { CrashInvokes, CrashSends, GraphicsApi } from './crashes'
 import type { PerfEvents, PerfInvokes, PerfSends, RendererPerfRecord } from './perf'
 import type { WindowMainKind, WindowSideKind } from './window-content'
@@ -1168,7 +1168,11 @@ export type IpcInvokeResult<C extends IpcInvokeChannel> = IpcInvokeContract[C]['
 
 /** Events main sends to the renderer, keyed by channel name. */
 export interface IpcEventContract
-  extends screens.ScreenWindowEvents, sessionWindows.SessionWindowEvents, unread.UnreadFilesEvents {
+  extends
+    screens.ScreenWindowEvents,
+    sessionWindows.SessionWindowEvents,
+    unread.UnreadFilesEvents,
+    CaretEvents {
   'settings:changed': SettingsFile
   'themes:changed': ThemesState
   'power:changed': PowerState

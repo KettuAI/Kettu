@@ -848,7 +848,10 @@ const api: KettuApi = {
     archive: (subSessions) => send('session-window:archive', subSessions),
     showInMain: (view) => send('session-window:show-in-main', view),
   },
-  caret: { usualBlink: () => invoke('caret:usual-blink') },
+  caret: {
+    usualBlink: () => invoke('caret:usual-blink'),
+    onUsualBlinkChanged: subscribe('caret:usual-blink-changed'),
+  },
   unreadFiles: {
     list: () => invoke('unread-files:list'),
     retry: () => invoke('unread-files:retry'),
