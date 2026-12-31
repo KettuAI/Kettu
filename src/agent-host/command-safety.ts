@@ -1056,10 +1056,10 @@ function unsafeDeno(args: readonly string[], open: boolean): boolean {
 }
 
 const DOCKER_GROUP = /^(system|container|image|volume|network|builder|buildx|compose)$/
-const DOCKER_ADMIN = /^(context|stack|service|secret|config|node|plugin)$/
-const DOCKER_VALUE = /^(-[Hcl]|--(host|context|config|log-level|builder|tls(cacert|cert|key)))$/
-const COMPOSE_VALUE = /^(-[fp]|--(file|project-(name|directory)|env-file|profile|ansi|progress))$/
-const KUBE_VALUE = /^(-[nsv]|--(namespace|context|kubeconfig|server|cluster|user|as(-group)?))$/
+const DOCKER_ADMIN = /^(context|stack|service|secret|config|node|plugin|manifest|checkpoint|swarm)$/
+const DOCKER_OPT = /^(-[Hcl]|--(host|context|config|log-level|builder|tls(cacert|cert|key)))$/
+const COMPOSE_OPT = /^(-[fp]|--(file|project-(name|directory)|env-file|profile|ansi|progress))$/
+const KUBE_OPT = /^(-[nsv]|--(namespace|context|kubeconfig|server|cluster|user|as(-group)?))$/
 const INFRA_FLAGS = /^(-[DhVv]|--?(help|version)|--(debug|tls|tlsverify|compatibility))$/
 
 function unsafeInfra(head: string, args: readonly string[], open: boolean): boolean {
@@ -1067,11 +1067,10 @@ function unsafeInfra(head: string, args: readonly string[], open: boolean): bool
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!
     if (arg.startsWith('-')) {
-      let opt = group === 'terraform' ? null : DOCKER_VALUE
-      if (group === 'kubectl') opt = KUBE_VALUE
-      if (group === 'compose') opt = COMPOSE_VALUE
-      if (arg.includes('=') || (arg.length > 2 && opt?.test(arg.slice(0, 2)))) continue
-      if (opt?.test(arg)) i++
+      const opt = head === 'kubectl' ? KUBE_OPT : group === 'compose' ? COMPOSE_OPT : DOCKER_OPT
+      if (arg.includes('=')) continue
+      if (head !== 'terraform' && arg[2] && opt.test(arg.slice(0, 2))) continue
+      if (head !== 'terraform' && opt.test(arg)) i++
       else if (!INFRA_FLAGS.test(arg)) return true
       continue
     }
@@ -1083,7 +1082,8 @@ function unsafeInfra(head: string, args: readonly string[], open: boolean): bool
       return arg === 'destroy'
     }
     if (group === 'docker' && (DOCKER_GROUP.test(arg) || DOCKER_ADMIN.test(arg))) group = arg
-    else return /^(rm|rmi|remove|prune|stop|kill|down)$/.test(arg)
+    else if (group === 'buildx' && arg === 'history') group = arg
+    else return /^(rm|rmi|remove|prune|stop|kill|down|leave)$/.test(arg)
   }
   return open
 }

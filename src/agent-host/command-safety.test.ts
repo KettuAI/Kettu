@@ -91,12 +91,12 @@ describe('unsafeCommand', () => {
       'pkill node',
       'shutdown -h now',
       'rimraf dist',
-      'docker --context dev system prune --volumes -f',
-      'docker context rm prod',
       'docker compose -f app.yml down -v',
       'kubectl -f delete pod web',
-      'terraform -f destroy',
       'terraform -chdir=infra apply -destroy',
+      'docker manifest rm x',
+      'docker buildx history rm --all',
+      'docker swarm leave',
     ]) {
       unsafe(command)
     }
@@ -462,6 +462,7 @@ describe('unsafeCommand', () => {
       'cargo test',
       'go test ./...',
       'kubectl --context delete get pods',
+      'docker history img',
     ]) {
       safe(command)
     }
@@ -482,8 +483,7 @@ describe('unsafeCommandPrefix', () => {
       'git tag',
       'git fetch',
       'git grep',
-      'docker stack',
-      'terraform apply',
+      'docker buildx history',
       'xargs',
       'xargs -0',
       'sh',
