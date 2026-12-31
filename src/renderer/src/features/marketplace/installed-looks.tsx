@@ -51,18 +51,15 @@ import type { HereThing } from './installed-things'
 import { UseHereButton } from './installed-use-here'
 import type { InstalledWork } from './installed-work'
 import { CardGrid, MarketCard, type CardNote } from './market-cards'
-import { FacesPicture, ThemePicture } from './market-pictures'
+import { ThemePicture } from './market-pictures'
 import { CardButton, CardState, MarketButton, Shelf, Tray, TrayLine } from './market-ui'
 import { opens } from './market-rows'
-import { PackAvatarThumb } from './pack-faces'
+import { PackPicture } from './pack-faces'
 import { ComponentPackPreview, ThemeComponentsMix } from './theme-components'
 import { useFirstLoadable, useListingCover, useThemePreviewImages } from './theme-preview-image'
 
 type ThemeThing = Extract<HereThing, { is: 'theme' }>
 type PackThing = Extract<HereThing, { is: 'pack' }>
-
-/** Faces shown of a pack, as many as its card has room for. */
-const FACES = 5
 
 export function LooksList({ things, work }: { things: readonly HereThing[]; work: InstalledWork }) {
   const { t } = useTranslation('marketplace')
@@ -235,7 +232,6 @@ function LookCard({
 
 function PackCard({ thing }: { thing: PackThing }) {
   const { t } = useTranslation('marketplace')
-  const { hostId } = useHostScope()
   const { pack } = thing
   const bots = usePackUsers(pack)
   const characters = pack.avatars.length
@@ -246,21 +242,7 @@ function PackCard({ thing }: { thing: PackThing }) {
       description={thing.line}
       maker={null}
       tile={null}
-      picture={
-        <FacesPicture packKey={packKey(pack)}>
-          {pack.avatars.slice(0, FACES).map((avatar) => (
-            <PackAvatarThumb
-              key={avatar.id}
-              pack={pack}
-              avatar={avatar}
-              state="idle"
-              bare
-              size={40}
-              hostId={hostId}
-            />
-          ))}
-        </FacesPicture>
-      }
+      picture={<PackPicture item={{ id: packKey(pack) }} pack={pack} />}
       note={{
         tone: 'dim',
         text:

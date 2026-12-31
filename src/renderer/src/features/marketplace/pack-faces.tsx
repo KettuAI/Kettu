@@ -239,7 +239,7 @@ export function CommunitySampleThumb({
 export function PackPicture({
   item,
   pack,
-  count = 5,
+  count = 4,
   size = 40,
 }: {
   item: Pick<CommunityItem, 'id' | 'avatarPack' | 'avatarPackPreviews'>
