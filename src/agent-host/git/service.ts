@@ -1840,18 +1840,21 @@ export function createGitService(
     const work = (async (): Promise<{ status: GitStatus; value: T }> => {
       const before = (await invalidateRefresh(active)).status
       const current = resolveState(active)
-      try {
-        const value = await run(before, current)
+      const noteWrite = (): void => {
+        current.cache.untrackedOverflow = null
         bumpRefsEpoch(current)
         bumpWorktreeEpoch(current)
+      }
+      try {
+        const value = await run(before, current)
+        noteWrite()
         const after = await invalidateRefresh(current)
         const settled = resolveState(current)
         if (isLive(settled)) background(requestPoll(settled, true))
         return { status: statusFor(after.status, projectPath), value }
       } catch (error) {
         // What the failure left behind, such as a half-made remote, shows at once.
-        bumpRefsEpoch(current)
-        bumpWorktreeEpoch(current)
+        noteWrite()
         refreshInBackground(current)
         throw error
       } finally {
@@ -2296,12 +2299,12 @@ export function createGitService(
       } catch (error) {
         return Promise.reject(error instanceof Error ? error : new Error(String(error)))
       }
-      if (!needsRootVerification(initial, key)) {
-        return fetchProject(initial, projectPath)
+      const fetchNow = (state: ProjectState): Promise<GitOperation> => {
+        resolveState(state).cache.untrackedOverflow = null
+        return fetchProject(state, projectPath)
       }
-      return verifyAliasRoot(initial, projectPath, key).then((verified) =>
-        fetchProject(verified, projectPath),
-      )
+      if (!needsRootVerification(initial, key)) return fetchNow(initial)
+      return verifyAliasRoot(initial, projectPath, key).then(fetchNow)
     },
 
     pull(projectPath) {
