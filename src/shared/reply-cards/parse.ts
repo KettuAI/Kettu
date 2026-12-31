@@ -150,11 +150,17 @@ function readRaw(card: Draft, all: string[]): string[] {
 function readLines(card: Draft, lines: readonly string[]): void {
   // Whether the header is one the model wrote, rather than one put in for a list.
   let written = false
+  let ruled = false
   lines.forEach((line, i) => {
     const partial = !card.done && i === lines.length - 1
     if (/^\s*\|/.test(line) || (/\s\|\s/.test(line) && (card.head || !/^[a-z]+:/i.test(line)))) {
       if (partial) return
-      if (RULE_ROW.test(line)) return
+      if (RULE_ROW.test(line)) {
+        if (!card.head || !ruled || card.type !== 'choice' || card.set.literal !== 'true') {
+          if (card.head) ruled = true
+          return
+        }
+      }
       const cells = cellsOf(line)
       if (card.head) card.rows.push(cells)
       else {
@@ -197,6 +203,11 @@ const SAYS_RECOMMENDED = /^(?:我(?:的)?|最)?(?:推荐|建议)[：:，,]\s*/
 /** Brings the usual ways to say one thing to one. */
 function settle(card: Draft): void {
   const { rows, set } = card
+  if (card.type === 'choice' && set.literal === 'true') {
+    set.title ??= set.question ?? ''
+    if (set.title === '') delete set.title
+    return
+  }
   const numbered = (row: string[], i: number) =>
     new RegExp(`^${i + 1}[.、)]\\s*\\S`).test(row[0] ?? '')
   if (rows.length > 1 && rows.every(numbered)) {

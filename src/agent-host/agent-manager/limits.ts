@@ -2381,7 +2381,10 @@ export class UsageLimits {
         platform: this.host.deps.platform,
         now: Date.now(),
       })
-      if (id) account.id = id
+      if (id) {
+        account.id = id
+        account.nicknameLabel = true
+      }
       // `_codebuddy.ai/getUserInfo` reads cached local session metadata without validating the
       // cloud token; while 401 credential expiry is active, never flip back to `'signed-in'`.
       if (slot.credentialExpired) return
@@ -2650,6 +2653,10 @@ export class UsageLimits {
         slot.account && slot.account.kind !== 'none'
           ? { ...slot.account, label: usage.tier, email: slot.account.email ?? slot.agyEmail }
           : { kind: 'account', label: usage.tier, email: slot.agyEmail }
+      if (slot.def.id === 'codebuddy') {
+        delete slot.account.nicknameLabel
+        if (beforeAccount?.label !== usage.tier) delete slot.account.tier
+      }
     } else if (slot.account?.kind === 'none') {
       slot.account = null
     }

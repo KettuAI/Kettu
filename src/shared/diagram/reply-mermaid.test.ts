@@ -74,7 +74,7 @@ describe('renderReplyMermaid', () => {
     expect(result!.height).toBeGreaterThan(100)
   })
 
-  it('reflows wide horizontal flowcharts vertically when room is narrow', () => {
+  it('lays a flowchart out again to fit a narrow column', () => {
     const diagram: ParsedMermaidDiagram = {
       type: 'flowchart-v2',
       db: {
@@ -99,9 +99,50 @@ describe('renderReplyMermaid', () => {
     const theme = resolveReplyDiagramTheme(false)
     const wide = renderReplyMermaid(diagram, { theme, fontFamily: FONT, room: 1200 })!
     const narrow = renderReplyMermaid(diagram, { theme, fontFamily: FONT, room: 420 })!
-    expect(wide.width).toBeGreaterThan(wide.height)
-    expect(narrow.height).toBeGreaterThan(narrow.width)
-    expect(narrow.width).toBeLessThan(wide.width)
+    expect(wide.width).toBeGreaterThan(420)
+    expect(narrow.width).toBeLessThanOrEqual(420)
+    expect(narrow.height).toBeGreaterThan(wide.height)
+  })
+
+  it('draws groups written inside themselves or each other instead of walking them forever', () => {
+    const rings = [
+      [
+        ['G', 'G'],
+        ['G', undefined],
+      ],
+      [
+        ['G', 'H'],
+        ['H', 'G'],
+      ],
+      [
+        ['G', 'H'],
+        ['H', 'I'],
+        ['I', 'G'],
+      ],
+    ] as const
+    for (const type of ['flowchart-v2', 'stateDiagram']) {
+      for (const ring of rings) {
+        const result = renderReplyMermaid(
+          {
+            type,
+            db: {
+              getData: () => ({
+                direction: 'TB',
+                nodes: [
+                  ...ring.map(([id, parentId]) => ({ id, label: id, isGroup: true, parentId })),
+                  { id: 'A', label: 'Inside', shape: 'squareRect', parentId: 'G' },
+                  { id: 'B', label: 'Outside', shape: 'squareRect' },
+                ],
+                edges: [{ start: 'A', end: 'B', arrowTypeEnd: 'arrow_point' }],
+              }),
+            },
+          },
+          { theme: resolveReplyDiagramTheme(false), fontFamily: FONT, room: 728 },
+        )!
+        expect(result.svg).toContain('Inside')
+        expect(result.svg).toContain('Outside')
+      }
+    }
   })
 
   it('adapts author-specified light fill colors to dark mode hues and escapes XML safely', () => {
@@ -216,7 +257,9 @@ describe('renderReplyMermaid', () => {
     expect(seqOut.svg).toContain('Check token')
     expect(seqOut.svg).not.toContain('NaN')
 
-    const pie: ParsedMermaidDiagram = { type: 'pie', db: {} }
-    expect(renderReplyMermaid(pie, { theme, fontFamily: FONT })).toBeNull()
+    // What Kettu does not draw, or cannot read, is left to Mermaid.
+    for (const type of ['pie', 'gantt', 'mindmap', 'gitGraph']) {
+      expect(renderReplyMermaid({ type, db: {} }, { theme, fontFamily: FONT })).toBeNull()
+    }
   })
 })

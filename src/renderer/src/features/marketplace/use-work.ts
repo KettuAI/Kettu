@@ -49,7 +49,12 @@ export function useListingLooks(id: string): ListingLooks | null {
   return useMemo(
     () =>
       page?.state === 'listed'
-        ? { ...page.listing, icon: page.icon, avatarPackPreviews: page.avatarPackPreviews }
+        ? {
+            ...page.listing,
+            icon: page.icon,
+            iconImage: page.listing.icon,
+            avatarPackPreviews: page.avatarPackPreviews,
+          }
         : item,
     [page, item],
   )

@@ -57,6 +57,10 @@ export interface QuitDeps {
   captureUpdateResume?(timeoutMs: number): Promise<void>
   /** Clears any staged update-resume file when an update restart fails, cancels, or is skipped. */
   clearUpdateResume?(): Promise<void>
+  /** The user kept a window open that has unsaved edits. */
+  keptWindow?(window: BrowserWindow): void
+  /** Every window is about to close while the work goes on in the background. */
+  leavingWindows?(): void
   /** Runs right before exit hides every window, so main can snapshot final visible window bounds. */
   onBeforeHideWindows?(): void
   /**
@@ -602,6 +606,7 @@ export class QuitFlow {
     }
     const queued = this.queuedAfterClose
     this.queuedAfterClose = null
+    if (!answer) this.deps.keptWindow?.(window)
     if (answer && !window.isDestroyed()) {
       this.closing = window
       this.unsaved.delete(contentsId)
@@ -908,6 +913,7 @@ export class QuitFlow {
       return
     }
     this.background = true
+    this.deps.leavingWindows?.()
     for (const window of appWindows()) {
       window.close()
     }

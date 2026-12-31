@@ -2,6 +2,7 @@ import type { AgentId } from '@shared/thread'
 
 /** What `start_session` asks for. */
 export interface StartFromToolParams {
+  parentId?: string
   prompt: string
   title?: string
   agentId?: AgentId

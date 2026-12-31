@@ -11,6 +11,7 @@
 // was stopped (a row of its own, never folded),
 // i agent/extension info notice (folds alongside turn work, stays top-level when standalone),
 // b legacy background-ended notice (splits rounds in turnsOf, renders no divider row),
+// f card of a suggested or started workflow, drawn after the rest of its round,
 // o anything else (warnings, errors, Kettu notices, questions, cards -- never folded).
 
 const HIDDEN = /[nvxd]/g
@@ -325,13 +326,42 @@ export function buildItems(
   return buildSegmentItems(order, signature, live, autoCollapseAfterTurn, true)
 }
 
+/**
+ * The entries with each workflow card (`f`) after what else its round shows, so what the agent says
+ * and does stays above it, while it still writes as much as once it ended.
+ */
+function cardsLast(order: string[], signature: string): { order: string[]; signature: string } {
+  if (!signature.includes('f')) return { order, signature }
+  const ids: string[] = []
+  let chars = ''
+  let cards: string[] = []
+  const settle = (): void => {
+    ids.push(...cards)
+    chars += 'f'.repeat(cards.length)
+    cards = []
+  }
+  for (let i = 0; i < order.length; i++) {
+    const char = signature[i]!
+    if (char === 'f') {
+      cards.push(order[i]!)
+      continue
+    }
+    if ('usbeE'.includes(char)) settle()
+    ids.push(order[i]!)
+    chars += char
+  }
+  settle()
+  return { order: ids, signature: chars }
+}
+
 function buildSegmentItems(
-  order: string[],
-  signature: string,
+  given: string[],
+  givenSignature: string,
   live: boolean,
   autoCollapseAfterTurn: boolean,
   isTailSegment: boolean,
 ): Item[] {
+  const { order, signature } = cardsLast(given, givenSignature)
   const items: Item[] = []
   const ranged: RangedItem[] | null = autoCollapseAfterTurn ? [] : null
   const push = (item: Item, start: number, end: number): void => {

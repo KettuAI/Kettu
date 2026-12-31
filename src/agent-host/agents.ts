@@ -31,6 +31,7 @@ import type {
   ResetSpendCode,
   VersionMoveReason,
 } from '@shared/agent-host'
+import { hasCodebuddyPlanPrefix } from './vendor-usage/codebuddy'
 import { GROK_CACHED_SIGN_IN } from './vendor-usage/grok'
 import { inspectKiroTokenState, type KiroTokenState } from './vendor-usage/kiro'
 import { cursorPoolOf } from './vendor-usage/cursor'
@@ -267,6 +268,7 @@ import {
   openCodeClientFor,
   openCodeExecutable,
   openCodeInUse,
+  openCodeUpdateTarget,
   stopOpenCodeAccounts,
   waitForOpenCodeRelease,
   waitForOpenCodeUnlock,
@@ -296,6 +298,7 @@ import {
 } from './registry'
 import { allowedLimit, coverWithExtraUsage, endExtraUsage, planWindow } from './session-updates'
 import type { NodeProbe } from './shell-env'
+import { because } from './spawn-counts'
 import {
   isSpawnRetryAbortedError,
   sleepWithAbort,
@@ -650,7 +653,7 @@ export class AgentManager {
   async prepareRemove(agentId: AgentId, release = false): Promise<void> {
     const slot = this.slots.get(agentId)
     if (!slot) return
-    if (release) releaseSlotRemoval(slot)
+    if (release) await releaseSlotRemoval(slot)
     else await this.stopSlotForRemoval(slot)
   }
 
@@ -670,6 +673,7 @@ export class AgentManager {
     )
     if (waitForUnlock && !this.givenUpRuns(slot)) {
       await waitForOpenCodeUnlock(openCodeExecutable(slot.h), {
+        signal: this.accountAbort.signal,
         inUse: () => {
           const agents = this.agentsOf(slot.h)
           return (
@@ -1308,6 +1312,9 @@ export class AgentManager {
       // A newly added default instance shows at once; its slot already exists for the harness.
       else if (!before && after) {
         const home = this.home(h)
+        if (!this.has(home.id)) continue
+        await releaseSlotRemoval(home)
+        if (!this.has(home.id)) continue
         if (h.def.id === 'glm') await this.readGlmSignIn(home)
         if (h.def.id === 'zcode') await this.readZCodeSignIn(home)
         if (h.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(home)
@@ -1316,8 +1323,9 @@ export class AgentManager {
       }
     }
     const removedSlots = removed.map((id) => previousSlots.get(id)).filter((s): s is Slot => !!s)
-    await Promise.all(removedSlots.map((slot) => this.stopSlotForRemoval(slot)))
-    for (const agentId of removed) this.deps.removed?.(agentId)
+    const gone = (s: Slot) => this.slots.get(s.id) !== s || !this.has(s.id)
+    await Promise.all(removedSlots.map((s) => gone(s) && this.stopSlotForRemoval(s)))
+    for (const agentId of removed) if (!this.has(agentId)) this.deps.removed?.(agentId)
     // Refresh file-backed token state for newly added or reconfigured accounts.
     for (const added of next.addedAgents) {
       const slot = this.slots.get(added.id)
@@ -1339,8 +1347,11 @@ export class AgentManager {
       }
     }
     // Turning an agent off stops its process and deletes nothing.
+    const off = (id: AgentId) => this.deps.settings().disabledAgents.includes(id)
     const turnedOff = next.disabledAgents.filter((id) => !previous.disabledAgents.includes(id))
-    const offSlots = turnedOff.map((id) => this.slots.get(id)).filter((s): s is Slot => !!s)
+    for (const id of previous.disabledAgents)
+      if (!off(id) && this.has(id) && !this.slot(id).added) await releaseSlotRemoval(this.slot(id))
+    const offSlots = turnedOff.filter(off).flatMap((id) => this.slots.get(id) ?? [])
     await Promise.all(
       offSlots.map((s) =>
         Promise.all([this.stopProcess(s), this.usageLimits.cancelAntigravityUsage(s)]),
@@ -1394,7 +1405,7 @@ export class AgentManager {
     this.emitAll()
     if (this.configWatch.openCodeWatchEnabled && !this.stopped)
       this.configWatch.syncOpenCodeWatchers()
-    return removed
+    return removed.filter((id) => !this.has(id))
   }
 
   // Lifecycle.
@@ -3381,7 +3392,7 @@ export class AgentManager {
           this.usageLimits.deferAntigravityLimits(slot)
           continue
         }
-        this.usageLimits.refreshLimits(slot.id).catch((error: unknown) => {
+        because('timer', () => this.usageLimits.refreshLimits(slot.id)).catch((error: unknown) => {
           const message = (error as Error).message
           this.deps.diagnostics.log('warn', `${slot.name}: the plan limits read failed: ${message}`)
         })
@@ -4171,7 +4182,7 @@ export class AgentManager {
     const { h } = this.slot(agentId)
     await this.detectAll()
     // Detection can change while the plan is built or account processes are stopping.
-    const executable = openCodeExecutable(h)
+    const target = openCodeUpdateTarget(h)
     const plan = await this.cliUpdatePlan(h)
     if (!plan || (!plan.run && !plan.manifest)) {
       throw invalidParams(
@@ -4223,7 +4234,7 @@ export class AgentManager {
         plan.command,
         async (signal, onOutput) => {
           if (platform === 'win32') {
-            await this.stopRunningForWindowsCliUpdate(h, executable, signal)
+            await this.stopRunningForWindowsCliUpdate(h, target, signal)
             if (signal.aborted) return
           }
           diagnostics.event(h.def.id, 'update', plan.command)
@@ -4254,7 +4265,7 @@ export class AgentManager {
       plan.command,
       async (signal, onOutput) => {
         if (platform === 'win32') {
-          await this.stopRunningForWindowsCliUpdate(h, executable, signal)
+          await this.stopRunningForWindowsCliUpdate(h, target, signal)
           if (signal.aborted) return
         }
         diagnostics.event(h.def.id, 'update', plan.command)
@@ -4296,7 +4307,7 @@ export class AgentManager {
    */
   private async stopRunningForWindowsCliUpdate(
     h: Harness,
-    executable = openCodeExecutable(h),
+    target = openCodeUpdateTarget(h),
     signal?: AbortSignal,
   ): Promise<void> {
     const agents = this.agentsOf(h)
@@ -4336,7 +4347,7 @@ export class AgentManager {
     if (agents.some((slot) => this.givenUpRuns(slot))) {
       throw new HostError('busy', t('agent.stillRunning', { agent: h.def.name }))
     }
-    await waitForOpenCodeRelease(agents, this.deps.platform, executable, signal)
+    await waitForOpenCodeRelease(agents, this.deps.platform, target, signal)
   }
 
   /** The update the user's program takes, the way it was installed; null when that is unknown. */
@@ -5665,15 +5676,35 @@ export class AgentManager {
       (!agyPlanChanged && before?.kind === 'account' && account.kind === 'account'
         ? before.email
         : null)
-    const enriched =
+    let enriched =
       agyWithoutAuthStatus && knownAgyEmail ? { ...account, email: knownAgyEmail } : account
+    const idDiffers = Boolean(before?.id && enriched.id && before.id !== enriched.id)
+    // An unmarked legacy nickname with the billing prefix is indistinguishable from a plan.
+    if (
+      slot.def.id === 'codebuddy' &&
+      enriched.id &&
+      before?.id === enriched.id &&
+      before.kind === 'account' &&
+      enriched.kind === 'account' &&
+      (before.email === null || enriched.email === null || before.email === enriched.email)
+    ) {
+      const keepPlan =
+        enriched.nicknameLabel && !before.nicknameLabel && hasCodebuddyPlanPrefix(before.label)
+      enriched = { ...(keepPlan ? before : enriched), email: enriched.email ?? before.email }
+    }
     // Grok's sign-in names no plan: the one its billing gave the same account stays.
     const named =
-      enriched.label || before?.kind !== enriched.kind || before.email !== enriched.email
+      enriched.label ||
+      idDiffers ||
+      before?.kind !== enriched.kind ||
+      before.email !== enriched.email
         ? enriched
         : { ...enriched, label: before.label }
     const same =
-      before?.kind === named.kind && before.label === named.label && before.email === named.email
+      !idDiffers &&
+      before?.kind === named.kind &&
+      before.label === named.label &&
+      before.email === named.email
     slot.account =
       !agyPlanChanged && !options?.skipClaudeProfile && same && before.tier && !named.tier
         ? { ...named, tier: before.tier }
@@ -6825,9 +6856,9 @@ export class AgentManager {
           }
           if (kiroWillRetry) willRetry = true
 
-          // Signed out or offline, an agent nobody checked may list no models: what is kept stays.
+          // Signed out or offline, OMP and an agent nobody checked list no models: what is kept stays.
           const lostModels =
-            !checkedHidden(slot.def.id) &&
+            (!checkedHidden(slot.def.id) || slot.def.id === 'omp') &&
             !hasModelOption(effectiveConfig) &&
             this.hooks.optionsMeta?.(agentId)?.hasModelOption === true
 
@@ -9095,8 +9126,9 @@ export class AgentManager {
     }
     const terminalShell = this.terminalShellKind()
     if (slot.def.id === 'kimi' && method.id === 'login') {
+      const args = [...this.launchBaseArgs(slot, display), 'login']
       return formatCommand(
-        { command: display.command, args: [display.args[0], '--login'], env },
+        { command: display.command, args, env },
         this.deps.platform,
         terminalShell,
       )

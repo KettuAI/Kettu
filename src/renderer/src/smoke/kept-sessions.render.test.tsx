@@ -1,22 +1,43 @@
 // Kept-session slot isolation, LRU/lifecycle eviction, Composer preservation across visits,
 // rapid openSession ordering, and post-paint deferred file-index refreshes.
 
+import type { ReactElement } from 'react'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { EditorView } from '@codemirror/view'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PermissionOption, ThreadEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
+import { lazyPart, useReadyValue } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { useBotFirstSendHandoff } from '@renderer/features/bots/use-bot-first-send-handoff'
 import { clearDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
+import { loadMarkdown } from '@renderer/features/session/markdown/preload'
 import { MainArea } from '@renderer/features/shell/main-area'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { POST_PAINT_IDLE_DELAY_MS } from '@renderer/lib/idle-defer'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useFilesStore } from '@renderer/stores/files'
+import {
+  addPendingSession,
+  clearPendingSessions,
+  failPendingSession,
+  removePendingSession,
+} from '@renderer/stores/pending-sessions'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openSession, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
+import {
+  newSessionAt,
+  newSessionPanel,
+  openNewSession,
+  openSession,
+  showCreatedSession,
+  THIS_COMPUTER,
+  useViewStore,
+} from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 document.addEventListener('selectionchange', (event) => event.stopImmediatePropagation())
@@ -170,6 +191,7 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.restoreAllMocks()
+  clearPendingSessions()
   useThreadsStore.setState({ replicas: {} })
   Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
 })
@@ -411,5 +433,403 @@ describe('KeptSessions slot isolation, eviction, and deferred switching', () => 
       .filter((r) => r.method === 'files.list')
       .map((r) => (r.params as { projectPath?: string })?.projectPath)
     expect(listedProjects).toEqual([projects[4]])
+  })
+
+  it('hands off PendingSessionView to the created SessionView without flashing NewSessionView or dropping the floating board', async () => {
+    seedSession('created-1', PROJECT, { running: true })
+    const draftPanel = newSessionPanel(PROJECT)
+
+    act(() => {
+      openNewSession(PROJECT, 'claude-code')
+      useViewStore.setState((s) => ({
+        boardPlacement: 'floating',
+        floatingBoardOpen: { ...s.floatingBoardOpen, [draftPanel]: true },
+      }))
+    })
+    const paneId = newSessionAt()!
+    expect(paneId).toBeTruthy()
+
+    const { container } = render(
+      <TooltipProvider>
+        <MainArea />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    expect(container.querySelector('[data-kettu-region="new"]')).toBeTruthy()
+
+    let pendingId = ''
+    act(() => {
+      pendingId = addPendingSession({
+        messageId: 'msg-1',
+        paneId,
+        agentId: 'claude-code',
+        hostId: null,
+        projectPath: PROJECT,
+        parentId: null,
+        prompt: [{ type: 'text', text: 'First prompt' }],
+        options: null,
+        startedAt: Date.now(),
+        error: null,
+      })
+    })
+    await settle()
+
+    // PendingSessionView renders the ChatComposer-shaped starting frame (not an editable composer target)
+    // and keeps the floating board open.
+    expect(container.querySelector('[data-kettu-region="new"]')).toBeNull()
+    expect(container.querySelector('[data-after-sent]')).toBeTruthy()
+    const startingBox = container.querySelector<HTMLElement>('[data-starting]')
+    expect(startingBox).toBeTruthy()
+    expect(startingBox?.hasAttribute('data-composer')).toBe(false)
+    expect(startingBox?.querySelector('.ui-ccc__body')).toBeTruthy()
+    expect(startingBox?.querySelector('.kettu-prompt__editor')).toBeTruthy()
+    expect(startingBox?.querySelector('.ui-as-composer__tray.kettu-tray')).toBeTruthy()
+    expect(container.querySelector('.ks-session-stage[data-floating-board="true"]')).toBeTruthy()
+
+    // Inspect MutationRecords directly so any intermediate commit inside `act(...)` that mounts
+    // NewSessionView or clears data-floating-board before the deferred commit is caught.
+    let flashedNew = false
+    let droppedFloatingBoard = false
+    const hasRegionNew = (node: Node): boolean =>
+      node instanceof Element &&
+      (node.matches('[data-kettu-region="new"]') ||
+        Boolean(node.querySelector('[data-kettu-region="new"]')))
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === 'childList') {
+          for (const added of record.addedNodes) {
+            if (hasRegionNew(added)) flashedNew = true
+          }
+        } else if (
+          record.type === 'attributes' &&
+          record.attributeName === 'data-floating-board' &&
+          record.target instanceof Element &&
+          record.target.getAttribute('data-floating-board') !== 'true'
+        ) {
+          droppedFloatingBoard = true
+        }
+      }
+    })
+    observer.observe(container, { childList: true, subtree: true, attributes: true })
+
+    act(() => {
+      const shown = showCreatedSession(paneId, 'created-1', PROJECT, draftPanel)
+      expect(shown).toBe(true)
+      removePendingSession(pendingId)
+    })
+    await settle()
+    observer.disconnect()
+
+    expect(flashedNew).toBe(false)
+    expect(droppedFloatingBoard).toBe(false)
+    expect(container.querySelector('[data-kettu-region="new"]')).toBeNull()
+    expect(
+      container.querySelector('[data-kept-slot="active"] [data-thread-body="created-1"]'),
+    ).toBeTruthy()
+    expect(
+      container.querySelector(
+        '[data-kept-slot="active"] .ks-session-stage[data-floating-board="true"]',
+      ),
+    ).toBeTruthy()
+  })
+
+  it('keeps PendingSessionView stable when switching to another session and returns to NewSessionView when cancelled in place', async () => {
+    seedSession('existing-1', PROJECT)
+    act(() => openNewSession(PROJECT, 'claude-code'))
+    const paneId = newSessionAt()!
+
+    const { container } = render(
+      <TooltipProvider>
+        <MainArea />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    let pendingId = ''
+    act(() => {
+      pendingId = addPendingSession({
+        messageId: 'msg-2',
+        paneId,
+        agentId: 'claude-code',
+        hostId: null,
+        projectPath: PROJECT,
+        parentId: null,
+        prompt: [{ type: 'text', text: 'Starting prompt' }],
+        options: null,
+        startedAt: Date.now(),
+        error: null,
+      })
+    })
+    await settle()
+    expect(container.querySelector('[data-after-sent]')).toBeTruthy()
+
+    // Clicking another session while starting must never flash NewSessionView before switching.
+    let flashedNew = false
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const added of record.addedNodes) {
+          if (
+            added instanceof Element &&
+            (added.matches('[data-kettu-region="new"]') ||
+              Boolean(added.querySelector('[data-kettu-region="new"]')))
+          ) {
+            flashedNew = true
+          }
+        }
+      }
+    })
+    observer.observe(container, { childList: true, subtree: true })
+
+    act(() => openSession('existing-1', PROJECT))
+    await settle()
+    observer.disconnect()
+
+    expect(flashedNew).toBe(false)
+    expect(
+      container.querySelector('[data-kept-slot="active"] [data-thread-body="existing-1"]'),
+    ).toBeTruthy()
+
+    // Returning to New session, hitting a start error, and cancelling must show NewSessionView.
+    act(() => openNewSession(PROJECT, 'claude-code'))
+    await settle()
+    const nextPaneId = newSessionAt()!
+    act(() => {
+      pendingId = addPendingSession({
+        messageId: 'msg-3',
+        paneId: nextPaneId,
+        agentId: 'claude-code',
+        hostId: null,
+        projectPath: PROJECT,
+        parentId: null,
+        prompt: [{ type: 'text', text: 'Will fail' }],
+        options: null,
+        startedAt: Date.now(),
+        error: null,
+      })
+      failPendingSession(pendingId, { message: 'boom', code: null })
+    })
+    await settle()
+    expect(container.querySelector('[data-kettu-region="new"]')).toBeNull()
+
+    act(() => removePendingSession(pendingId))
+    await settle()
+    expect(container.querySelector('[data-kettu-region="new"]')).toBeTruthy()
+  })
+
+  it('holds the previous view in useReadyValue until a cold lazyPart finishes loading', async () => {
+    let resolvePageB!: (mod: { default: () => ReactElement }) => void
+    const PageB = lazyPart(
+      () =>
+        new Promise<{ default: () => ReactElement }>((resolve) => {
+          resolvePageB = resolve
+        }),
+    )
+    let rejectPageFail!: (error: Error) => void
+    let failAttempt = 0
+    const PageFail = lazyPart(() => {
+      failAttempt += 1
+      if (failAttempt > 1) return Promise.reject(new Error('chunk failed'))
+      return new Promise<{ default: () => ReactElement }>((_resolve, reject) => {
+        rejectPageFail = reject
+      })
+    })
+    const PageA = () => <div data-view="a">Page A</div>
+    const PageC = () => <div data-view="c">Page C</div>
+
+    function Harness({ route }: { route: 'a' | 'b' | 'c' | 'fail' }) {
+      const target = route === 'b' ? PageB : route === 'fail' ? PageFail : null
+      const shown = useReadyValue(route, target, { fallbackAfterMs: 5000 })
+      return (
+        <ErrorBoundary
+          label="lazy-test"
+          resetKey={shown}
+          fallback={() => <div data-view="error">Error</div>}
+        >
+          <PartBoundary fallback={<div data-view="blank">Blank</div>}>
+            {shown === 'a' ? (
+              <PageA />
+            ) : shown === 'b' ? (
+              <PageB />
+            ) : shown === 'c' ? (
+              <PageC />
+            ) : (
+              <PageFail />
+            )}
+          </PartBoundary>
+        </ErrorBoundary>
+      )
+    }
+
+    const { container, rerender } = render(<Harness route="a" />)
+    expect(container.querySelector('[data-view="a"]')).toBeTruthy()
+
+    let flashedBlank = false
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const added of record.addedNodes) {
+          if (
+            added instanceof Element &&
+            (added.matches('[data-view="blank"]') ||
+              Boolean(added.querySelector('[data-view="blank"]')))
+          ) {
+            flashedBlank = true
+          }
+        }
+      }
+    })
+    observer.observe(container, { childList: true, subtree: true })
+
+    // Switching to an unloaded lazyPart keeps Page A visible while preload runs.
+    rerender(<Harness route="b" />)
+    await settle()
+    expect(container.querySelector('[data-view="a"]')).toBeTruthy()
+    expect(container.querySelector('[data-view="blank"]')).toBeNull()
+
+    // Resolving Page B swaps directly from Page A to Page B with zero blank frame.
+    await act(async () => {
+      resolvePageB({ default: () => <div data-view="b">Page B</div> })
+      await PageB.preload()
+    })
+    await settle()
+    observer.disconnect()
+
+    expect(flashedBlank).toBe(false)
+    expect(container.querySelector('[data-view="b"]')).toBeTruthy()
+
+    // A rejected preload releases the hold so the ErrorBoundary surfaces the error.
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      rerender(<Harness route="fail" />)
+      await settle()
+      expect(container.querySelector('[data-view="b"]')).toBeTruthy()
+      await act(async () => {
+        rejectPageFail(new Error('chunk failed'))
+        await Promise.resolve()
+      })
+      await settle()
+      expect(container.querySelector('[data-view="error"]')).toBeTruthy()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('keeps Bot first-send pending view mounted until summary, thread replica, and renderers are ready', async () => {
+    await loadMarkdown()
+    const botId = 'bot-handoff'
+    const chatId = 'default'
+    const sessionId = 'bot-sess-1'
+
+    function Probe(props: {
+      chatSessionId: string | null
+      hasChatSummary: boolean
+      waitingSummary: boolean
+    }) {
+      const pending = useBotFirstSendHandoff({
+        botId,
+        chatId,
+        isDefaultMain: true,
+        chatSessionId: props.chatSessionId,
+        hasChatSummary: props.hasChatSummary,
+        waitingSummary: props.waitingSummary,
+        external: false,
+      })
+      return <div data-pending={pending ? 'yes' : 'no'} />
+    }
+
+    useBotsStore.setState({
+      pendingMain: {
+        [botId]: { content: [{ type: 'text', text: 'Hi bot' }], startedAt: 100 },
+      },
+      pendingChat: {},
+    })
+
+    const { container, rerender } = render(
+      <Probe chatSessionId={null} hasChatSummary={false} waitingSummary={false} />,
+    )
+    expect(container.querySelector('[data-pending="yes"]')).toBeTruthy()
+
+    // Host assigns chatSessionId first (`receiveBot`), then `finally` clears `pendingMain` before
+    // the session summary or thread replica arrives.
+    rerender(<Probe chatSessionId={sessionId} hasChatSummary={false} waitingSummary={true} />)
+    act(() => {
+      useBotsStore.setState({ pendingMain: {} })
+    })
+    expect(container.querySelector('[data-pending="yes"]')).toBeTruthy()
+
+    // Summary arrives before thread replica: still hold pending view so no ThreadSkeleton flashes.
+    rerender(<Probe chatSessionId={sessionId} hasChatSummary={true} waitingSummary={false} />)
+    expect(container.querySelector('[data-pending="yes"]')).toBeTruthy()
+
+    // Thread replica becomes ready: releases atomically into SessionView.
+    act(() => {
+      useThreadsStore.setState((s) => ({
+        replicas: { ...s.replicas, [sessionId]: makeReplica(sessionId, PROJECT) as never },
+      }))
+    })
+    await settle()
+    expect(container.querySelector('[data-pending="no"]')).toBeTruthy()
+
+    // A failed send that clears pendingMain while chatSessionId stays null releases immediately.
+    act(() => {
+      useBotsStore.setState({
+        pendingMain: {
+          [botId]: { content: [{ type: 'text', text: 'Retry' }], startedAt: 200 },
+        },
+      })
+    })
+    rerender(<Probe chatSessionId={null} hasChatSummary={false} waitingSummary={false} />)
+    expect(container.querySelector('[data-pending="yes"]')).toBeTruthy()
+    act(() => {
+      useBotsStore.setState({ pendingMain: {} })
+    })
+    expect(container.querySelector('[data-pending="no"]')).toBeTruthy()
+  })
+
+  it('renders BotWorkbench directly for an unarchived bot_main session without flashing SessionView', async () => {
+    const botSessionId = 'bot-main-sess-1'
+    const base = useSessionsStore.getState().byId['running']!
+    useSessionsStore.getState().upsertMany([
+      {
+        ...base,
+        id: botSessionId,
+        origin: 'bot_main',
+        archivedAt: null,
+        bot: { botId: 'bot-direct', botName: 'Direct Bot', role: 'main' },
+      },
+    ])
+    act(() => openNewSession(PROJECT, 'claude-code'))
+    const { container } = render(
+      <TooltipProvider>
+        <MainArea />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    let mountedStandaloneSession = false
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const added of record.addedNodes) {
+          if (
+            added instanceof Element &&
+            (added.matches(`[data-thread-body="${botSessionId}"]`) ||
+              Boolean(added.querySelector(`[data-thread-body="${botSessionId}"]`)))
+          ) {
+            // Standalone SplitView SessionView mounts inside [data-kept-slot], never inside BotWorkbench.
+            if (added.closest('[data-kept-slot]') || added.querySelector('[data-kept-slot]')) {
+              mountedStandaloneSession = true
+            }
+          }
+        }
+      }
+    })
+    observer.observe(container, { childList: true, subtree: true })
+
+    act(() => openSession(botSessionId, PROJECT))
+    await settle()
+    observer.disconnect()
+
+    expect(mountedStandaloneSession).toBe(false)
+    expect(useViewStore.getState().main).toEqual({ kind: 'bot', botId: 'bot-direct' })
   })
 })

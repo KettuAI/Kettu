@@ -4495,6 +4495,8 @@ export interface KettuTool {
 }
 
 export interface KettuToolCallOptions {
+  /** Start a child of an unarchived top-level user session (calling, started, or sessions.control). */
+  asChild?: boolean
   /**
    * The project the tool works in: the folder of one in Kettu, or its `projectKey`. Without one a
    * tool that needs a project fails and says so.

@@ -14,29 +14,22 @@ import {
 import { ArrowLeft01Icon, UserStar01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
-import { supportsModelProviders, type AgentProvidersConfig } from '@shared/agent-providers'
+import type { AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SettingsGlyph } from '@renderer/features/account/avatar'
 import { railKeyDown } from '@renderer/features/agents/picker-keys'
-import { usesModelProviders } from '@renderer/features/agents/readiness'
-import { agentPickerRow, type AgentTag } from '@renderer/features/session/new-session/agent-tag'
-import { agentNeed } from '@renderer/features/session/new-session/start-options'
+import {
+  ROLES_SLOT,
+  findRailTipButton,
+  railTooltipForTarget,
+  type RailSlot,
+  type TipTarget,
+} from '@renderer/features/agents/rail-tooltip'
+import type { AgentQuotaLine, AgentTag } from '@renderer/features/session/new-session/agent-tag'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { prefersReducedMotion } from '@renderer/stores/settings'
-import { usableBoundProvidersFor } from '@renderer/stores/agent-providers'
-
-export const ROLES_SLOT = '__roles__'
-export type RailSlot = AgentId | typeof ROLES_SLOT
-
-interface RailTooltipData {
-  key: string
-  l1: string
-  harness?: string
-  l2?: string
-  l3?: string
-}
 
 /** Left rail of roles (optional) + agent marks, with gliding hover wash, viewed fill, in-use bar, and one gliding tooltip. */
 export function UnifiedRail({
@@ -50,6 +43,7 @@ export function UnifiedRail({
   hasRoles,
   activeRoleTitle,
   tags,
+  quotas,
   hostId,
   hostProviders,
   hostProviderConfigs,
@@ -69,6 +63,7 @@ export function UnifiedRail({
   hasRoles: boolean
   activeRoleTitle: string | null
   tags: ReadonlyMap<AgentId, AgentTag | null>
+  quotas: ReadonlyMap<AgentId, AgentQuotaLine | null>
   hostId: string | null
   hostProviders: readonly ModelProvider[]
   hostProviderConfigs: Partial<Record<AgentId, AgentProvidersConfig>>
@@ -92,15 +87,20 @@ export function UnifiedRail({
   const barShownRef = useRef(false)
   const tipShownRef = useRef(false)
   const tipTimerRef = useRef(0)
+  const pendingTipTargetRef = useRef<TipTarget | null>(null)
 
-  const [tipData, setTipData] = useState<RailTooltipData | null>(null)
+  const [tipTarget, setTipTarget] = useState<TipTarget | null>(null)
   const [tipVisible, setTipVisible] = useState(false)
   const [tipGlide, setTipGlide] = useState(false)
   const [railFade, setRailFade] = useState<'top' | 'bottom' | 'both' | undefined>(undefined)
   const [prevOpen, setPrevOpen] = useState(open)
   if (prevOpen !== open) {
     setPrevOpen(open)
-    if (!open) setTipVisible(false)
+    if (!open) {
+      setTipVisible(false)
+      setTipTarget(null)
+      setTipGlide(false)
+    }
   }
   const tipTargetElRef = useRef<HTMLElement | null>(null)
 
@@ -154,25 +154,38 @@ export function UnifiedRail({
     hoverShownRef.current = true
   }, [])
 
-  const showTip = useCallback((btn: HTMLElement, data: RailTooltipData) => {
-    window.clearTimeout(tipTimerRef.current)
-    tipTargetElRef.current = btn
-    if (tipShownRef.current) {
-      setTipData(data)
-      setTipGlide(true)
-      setTipVisible(true)
-    } else {
-      tipTimerRef.current = window.setTimeout(() => {
-        tipShownRef.current = true
-        setTipData(data)
-        setTipGlide(false)
+  const showTip = useCallback(
+    (btn: HTMLElement, target: TipTarget) => {
+      window.clearTimeout(tipTimerRef.current)
+      tipTargetElRef.current = btn
+      if (tipShownRef.current) {
+        pendingTipTargetRef.current = null
+        setTipTarget(target)
+        setTipGlide(true)
         setTipVisible(true)
-      }, 350)
-    }
-  }, [])
+      } else {
+        pendingTipTargetRef.current = target
+        tipTimerRef.current = window.setTimeout(() => {
+          pendingTipTargetRef.current = null
+          const live = btn.isConnected ? btn : findRailTipButton(railRef.current, target)
+          if (!live || !live.isConnected) {
+            tipTargetElRef.current = null
+            return
+          }
+          tipTargetElRef.current = live
+          tipShownRef.current = true
+          setTipTarget(target)
+          setTipGlide(false)
+          setTipVisible(true)
+        }, 350)
+      }
+    },
+    [railRef],
+  )
 
   const hideTip = useCallback(() => {
     window.clearTimeout(tipTimerRef.current)
+    pendingTipTargetRef.current = null
     tipTimerRef.current = window.setTimeout(() => {
       tipShownRef.current = false
       setTipVisible(false)
@@ -181,6 +194,7 @@ export function UnifiedRail({
 
   const dismissTipNow = useCallback(() => {
     window.clearTimeout(tipTimerRef.current)
+    pendingTipTargetRef.current = null
     tipShownRef.current = false
     setTipVisible(false)
   }, [])
@@ -201,10 +215,12 @@ export function UnifiedRail({
   useEffect(() => {
     if (open) return
     window.clearTimeout(tipTimerRef.current)
+    pendingTipTargetRef.current = null
     selShownRef.current = false
     hoverShownRef.current = false
     barShownRef.current = false
     tipShownRef.current = false
+    tipTargetElRef.current = null
     hideHover()
   }, [open, hideHover])
 
@@ -247,19 +263,103 @@ export function UnifiedRail({
     barShownRef.current = true
   }, [open, current, hasRoles, agents.length])
 
-  // Position the single gliding rail tooltip beside the hovered slot (flipping right if near left edge).
+  const hasBack = Boolean(onBackToMenu)
+  const tipData = railTooltipForTarget(tipTarget, {
+    viewed,
+    switchLocked,
+    lockedAgentId,
+    hasBack,
+    hasRoles,
+    activeRoleTitle,
+    agents,
+    tags,
+    quotas,
+    hostProviders,
+    hostProviderConfigs,
+    t,
+    tSession,
+  })
+  const hasTipData = tipData !== null
+  if (tipTarget !== null && !hasTipData) {
+    setTipTarget(null)
+    setTipVisible(false)
+    setTipGlide(false)
+  }
+  const tipShown = tipVisible && hasTipData
+
+  // Position the single gliding rail tooltip beside the hovered slot (flipping right if near left edge),
+  // and clear stale refs/timers if the hovered slot unmounted so remounting never shows a ghost tooltip.
   useLayoutEffect(() => {
-    const tip = tipRef.current
+    if (!open) {
+      window.clearTimeout(tipTimerRef.current)
+      pendingTipTargetRef.current = null
+      tipShownRef.current = false
+      tipTargetElRef.current = null
+      return
+    }
     const rail = railRef.current
-    const btn = tipTargetElRef.current
-    if (!tip || !rail || !btn || !tipVisible || !open) return
+    if (pendingTipTargetRef.current !== null) {
+      const pendingBtn = findRailTipButton(rail, pendingTipTargetRef.current)
+      if (!pendingBtn || !pendingBtn.isConnected) {
+        window.clearTimeout(tipTimerRef.current)
+        pendingTipTargetRef.current = null
+        tipTargetElRef.current = null
+      } else {
+        tipTargetElRef.current = pendingBtn
+      }
+    }
+    if (tipTarget === null || !hasTipData) {
+      if (tipTarget === null && pendingTipTargetRef.current === null) {
+        tipShownRef.current = false
+        tipTargetElRef.current = null
+      }
+      return
+    }
+    if (!tipVisible) return
+    const tip = tipRef.current
+    if (!tip || !rail) return
+    let btn = tipTargetElRef.current
+    if (!btn || !btn.isConnected || !rail.contains(btn)) {
+      const found = findRailTipButton(rail, tipTarget)
+      if (!found || !found.isConnected) {
+        if (pendingTipTargetRef.current === null) {
+          tipShownRef.current = false
+          tipTargetElRef.current = null
+        }
+        const staleTarget = tipTarget
+        const resetId = window.setTimeout(() => {
+          if (pendingTipTargetRef.current !== null) return
+          setTipTarget((cur) => (cur === staleTarget ? null : cur))
+          setTipVisible((cur) => (tipShownRef.current ? cur : false))
+          setTipGlide((cur) => (tipShownRef.current ? cur : false))
+        }, 0)
+        return () => window.clearTimeout(resetId)
+      }
+      btn = found
+      tipTargetElRef.current = found
+    }
     const railBox = rail.getBoundingClientRect()
     const btnBox = btn.getBoundingClientRect()
     tip.setAttribute('data-side', railBox.left < 276 ? 'right' : 'left')
     tip.setAttribute('data-glide', String(tipGlide && !prefersReducedMotion()))
     const y = btnBox.top - railBox.top + btnBox.height / 2 - tip.offsetHeight / 2
     tip.style.transform = `translateY(${y}px)`
-  }, [tipData, tipVisible, tipGlide, open, railRef])
+  }, [
+    tipTarget,
+    hasTipData,
+    tipData?.key,
+    tipData?.l1,
+    tipData?.harness,
+    tipData?.l2,
+    tipData?.l3,
+    tipVisible,
+    tipGlide,
+    open,
+    agents,
+    hasRoles,
+    hasBack,
+    railRef,
+  ])
 
   const enabledSlots = useMemo<RailSlot[]>(() => {
     const list: RailSlot[] = []
@@ -281,42 +381,6 @@ export function UnifiedRail({
       onBack: onBackToMenu,
     })
 
-  const tooltipForAgent = (status: AgentStatus, disabled: boolean): RailTooltipData => {
-    if (disabled) {
-      return {
-        key: `disabled:${status.id}`,
-        l1: status.name,
-        ...(status.name !== status.harnessName ? { harness: status.harnessName } : {}),
-        l2: t('agentPicker.switchAfterTurn'),
-      }
-    }
-    const row = agentPickerRow(status)
-    const need = agentNeed(status)
-    const tag = tags.get(status.id) ?? null
-    const cfg = hostProviderConfigs[status.id]
-    const officialDisabled =
-      supportsModelProviders(status.harnessId) && cfg?.officialDisabled === true
-    const usable = usableBoundProvidersFor(status.harnessId, cfg, hostProviders)
-    const signedOut = need === 'sign-in' && usable.length === 0 && !officialDisabled
-    const l2 = officialDisabled
-      ? usable.length > 0
-        ? usable.map((u) => u.provider.name).join(' · ')
-        : (tag?.title ?? tag?.text)
-      : signedOut
-        ? usesModelProviders(status)
-          ? tSession('newSession.picker.noProvider')
-          : tSession('newSession.picker.notSignedIn')
-        : [row.tier, row.account].filter(Boolean).join(' · ') || undefined
-    const l3 = !signedOut && !officialDisabled && tag ? (tag.title ?? tag.text) : undefined
-    return {
-      key: `agent:${status.id}`,
-      l1: status.name,
-      ...(status.name !== status.harnessName ? { harness: status.harnessName } : {}),
-      ...(l2 ? { l2 } : {}),
-      ...(l3 ? { l3 } : {}),
-    }
-  }
-
   return (
     <div
       ref={railRef}
@@ -330,8 +394,8 @@ export function UnifiedRail({
         ref={tipRef}
         className="kettu-agent-picker__rtip"
         role="tooltip"
-        aria-hidden={!tipVisible}
-        data-shown={tipVisible ? '' : undefined}
+        aria-hidden={!tipShown}
+        data-shown={tipShown ? '' : undefined}
         data-side="left"
       >
         {tipData && (
@@ -343,7 +407,14 @@ export function UnifiedRail({
               )}
             </span>
             {tipData.l2 && <span className="kettu-agent-picker__tip-l2">{tipData.l2}</span>}
-            {tipData.l3 && <span className="kettu-agent-picker__tip-l3">{tipData.l3}</span>}
+            {tipData.l3 && (
+              <span
+                className="kettu-agent-picker__tip-l3"
+                data-tone={tipData.l3Tone === 'muted' ? 'muted' : undefined}
+              >
+                {tipData.l3}
+              </span>
+            )}
           </>
         )}
       </span>
@@ -373,16 +444,14 @@ export function UnifiedRail({
           <>
             <button
               type="button"
+              data-tip-target="__back__"
               aria-label={t('mentions.browseFilesBack')}
               title={t('mentions.browseFilesBack')}
               className="kettu-agent-picker__agent"
               onPointerEnter={(e) => {
                 if (e.pointerType !== 'mouse') return
                 showHover(e.currentTarget)
-                showTip(e.currentTarget, {
-                  key: '__back_to_at__',
-                  l1: t('mentions.browseFilesBack'),
-                })
+                showTip(e.currentTarget, '__back__')
               }}
               onClick={() => {
                 hideHover()
@@ -409,22 +478,7 @@ export function UnifiedRail({
                 if (e.pointerType !== 'mouse') return
                 if (!switchLocked && viewed !== ROLES_SLOT) showHover(e.currentTarget)
                 else hideHover()
-                showTip(
-                  e.currentTarget,
-                  switchLocked
-                    ? {
-                        key: `disabled:${ROLES_SLOT}`,
-                        l1: tSession('newSession.role.group'),
-                        l2: t('agentPicker.switchAfterTurn'),
-                      }
-                    : {
-                        key: ROLES_SLOT,
-                        l1: tSession('newSession.role.group'),
-                        ...(activeRoleTitle
-                          ? { l2: t('agentPicker.roleActiveTooltip', { role: activeRoleTitle }) }
-                          : {}),
-                      },
-                )
+                showTip(e.currentTarget, ROLES_SLOT)
               }}
               onClick={() => {
                 if (switchLocked) return
@@ -463,7 +517,7 @@ export function UnifiedRail({
                 if (e.pointerType !== 'mouse') return
                 if (!disabled && status.id !== viewed) showHover(e.currentTarget)
                 else hideHover()
-                showTip(e.currentTarget, tooltipForAgent(status, disabled))
+                showTip(e.currentTarget, status.id)
               }}
               onClick={() => {
                 if (disabled) return
@@ -481,15 +535,13 @@ export function UnifiedRail({
       </div>
       <button
         type="button"
+        data-tip-target="__manage__"
         aria-label={viewed === ROLES_SLOT ? t('agentPicker.manageRoles') : t('agentPicker.manage')}
         className="kettu-agent-picker__agent kettu-agent-picker__manage"
         onPointerEnter={(e) => {
           if (e.pointerType !== 'mouse') return
           hideHover()
-          showTip(e.currentTarget, {
-            key: viewed === ROLES_SLOT ? '__manage_roles__' : '__manage__',
-            l1: viewed === ROLES_SLOT ? t('agentPicker.manageRoles') : t('agentPicker.manage'),
-          })
+          showTip(e.currentTarget, '__manage__')
         }}
         onClick={onManage}
       >

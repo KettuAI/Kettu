@@ -61,7 +61,6 @@ import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { cn } from '@renderer/lib/utils'
 import { useBotGroupsStore } from '@renderer/stores/bot-groups'
 import {
   canReorderPinnedProjects,
@@ -382,83 +381,57 @@ export const PinnedSectionBody = memo(function PinnedSectionBody({
     () => (parentHover ? { ...parentHover, inPins: true } : null),
     [parentHover],
   )
-  const hasBotsBlock = model.botGroups.length > 0 || model.bots.length > 0
-  const hasProjectsBlock = model.projectGroups.length > 0 || model.folders.length > 0
   const hasSessionsBlock = model.rows.length > 0
 
   const body = (
     <div className="kettu-host-body kettu-pins-body">
-      {hasBotsBlock && (
+      {model.bots.length > 0 && (
         <div className="kettu-bot-list">
-          <div className="kettu-bot-rows kettu-pg-list flex shrink-0 flex-col">
-            {model.botGroups.map((row) => (
-              <PinnedBotGroupRow
-                key={row.id}
-                row={row}
-                entries={model.botGroupMembers.get(row.id) ?? []}
-                away={row.parts.every((part) => part.hostId !== null && awaySet.has(part.hostId))}
-              />
+          <SortableList
+            className="kettu-bot-rows"
+            onMove={handleBotMove}
+            onPress={(id) => openBot(id)}
+          >
+            {model.bots.map((entry, index) => (
+              <SortableGroup
+                key={entry.bot.id}
+                id={entry.bot.id}
+                index={index}
+                disabled={model.bots.length < 2}
+                host={hostGroup(entry.hostId)}
+              >
+                {(handleRef) => (
+                  <BotRow
+                    bot={entry.bot}
+                    hostId={entry.hostId}
+                    away={entry.away}
+                    handleRef={handleRef}
+                  />
+                )}
+              </SortableGroup>
             ))}
-            {model.bots.length > 0 && (
-              <div className={cn(model.botGroups.length > 0 && 'kettu-pg-ungrouped')}>
-                <SortableList
-                  className="kettu-bot-rows"
-                  onMove={handleBotMove}
-                  onPress={(id) => openBot(id)}
-                >
-                  {model.bots.map((entry, index) => (
-                    <SortableGroup
-                      key={entry.bot.id}
-                      id={entry.bot.id}
-                      index={index}
-                      disabled={model.bots.length < 2}
-                      host={hostGroup(entry.hostId)}
-                    >
-                      {(handleRef) => (
-                        <BotRow
-                          bot={entry.bot}
-                          hostId={entry.hostId}
-                          away={entry.away}
-                          handleRef={handleRef}
-                        />
-                      )}
-                    </SortableGroup>
-                  ))}
-                </SortableList>
-              </div>
-            )}
-          </div>
+          </SortableList>
         </div>
       )}
-      {hasProjectsBlock && (
+      {model.folders.length > 0 && (
         <div className="kettu-pins-block">
-          {model.projectGroups.map((pg) => (
-            <PinnedProjectGroupSection
-              key={pg.key}
-              row={pg}
-              awaySet={awaySet}
-              renderProject={renderProject}
-            />
-          ))}
-          {model.folders.length > 0 && (
-            <SortableList onMove={handleFolderMove} onPress={toggleGroup}>
-              {model.folders.map(({ project, hostId: folderHost }, index) => {
-                const folderKey = project?.path ?? noProjectGroup(folderHost)
-                const folderAway = folderHost !== null && awaySet.has(folderHost)
-                return (
-                  <SortableGroup
-                    key={folderKey}
-                    id={folderKey}
-                    index={index}
-                    disabled={!canReorderFolders}
-                    host={hostGroup(folderHost)}
-                  >
-                    {(handleRef) => renderProject(project, folderHost, folderAway, handleRef)}
-                  </SortableGroup>
-                )
-              })}
-            </SortableList>
-          )}
+          <SortableList onMove={handleFolderMove} onPress={toggleGroup}>
+            {model.folders.map(({ project, hostId: folderHost }, index) => {
+              const folderKey = project?.path ?? noProjectGroup(folderHost)
+              const folderAway = folderHost !== null && awaySet.has(folderHost)
+              return (
+                <SortableGroup
+                  key={folderKey}
+                  id={folderKey}
+                  index={index}
+                  disabled={!canReorderFolders}
+                  host={hostGroup(folderHost)}
+                >
+                  {(handleRef) => renderProject(project, folderHost, folderAway, handleRef)}
+                </SortableGroup>
+              )
+            })}
+          </SortableList>
         </div>
       )}
       {hasSessionsBlock && (
@@ -494,6 +467,31 @@ export const PinnedSectionBody = memo(function PinnedSectionBody({
           </RenameScope>
           <GroupRenameHints scope={PINNED_GROUP} />
         </ul>
+      )}
+      {/* The groups come last, so each row under a group's heading is one of its own. */}
+      {model.botGroups.length > 0 && (
+        <div className="kettu-bot-list kettu-pg-list">
+          {model.botGroups.map((row) => (
+            <PinnedBotGroupRow
+              key={row.id}
+              row={row}
+              entries={model.botGroupMembers.get(row.id) ?? []}
+              away={row.parts.every((part) => part.hostId !== null && awaySet.has(part.hostId))}
+            />
+          ))}
+        </div>
+      )}
+      {model.projectGroups.length > 0 && (
+        <div className="kettu-pg-list">
+          {model.projectGroups.map((pg) => (
+            <PinnedProjectGroupSection
+              key={pg.key}
+              row={pg}
+              awaySet={awaySet}
+              renderProject={renderProject}
+            />
+          ))}
+        </div>
       )}
     </div>
   )

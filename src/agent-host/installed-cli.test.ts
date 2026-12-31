@@ -9,6 +9,7 @@ import { CLAUDE_CODE } from './agents/claude-code'
 import { CLINE } from './agents/cline'
 import { CODEX } from './agents/codex'
 import { DEEPSEEK } from './agents/deepseek'
+import { KIMI } from './agents/kimi'
 import { MINIMAX } from './agents/minimax'
 import { OMP } from './agents/omp'
 import { OPENCODE } from './agents/opencode'
@@ -1932,6 +1933,18 @@ describe('a picked program that is no longer where it was (#9421)', () => {
       })
     },
   )
+})
+
+it('requires Node 24.15.0 for a fresh managed Kimi Code install (#14391)', async () => {
+  const ctx = winDetectContext({}, { versions: { wanted: '2.11.1' } })
+  const detect = (nodeVersion: string) =>
+    detectAgent(KIMI, { ...ctx, node: { ...ctx.node, nodeVersion } })
+
+  expect(await detect('24.14.0')).toMatchObject({
+    state: 'node-outdated',
+    reason: { kind: 'needs-node', minimum: '24.15.0', installed: '24.14.0' },
+  })
+  expect(await detect('24.15.0')).toMatchObject({ state: 'available' })
 })
 
 describe('MiniMax Code and Autohand Code detection after ACP Registry migration', () => {

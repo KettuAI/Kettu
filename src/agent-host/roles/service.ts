@@ -80,6 +80,8 @@ interface Entry {
   name: string
   origin: CommandOrigin
   definition: RoleDefinition
+  /** A Marketplace role's title and description by language. */
+  locales?: InstalledMarketRole['locales']
   /** 角色定义所在的绝对文件路径。 */
   file: string
   /** Enabled state for Marketplace-installed roles (always true for user/plugin roles). */
@@ -430,6 +432,7 @@ export class RolesService {
           needs: { skills: [...role.needs.skills], mcp: [...role.needs.mcp] },
           body: role.body,
         },
+        ...(role.locales ? { locales: role.locales } : {}),
         file: role.file,
         enabled: role.enabled,
       })
@@ -527,6 +530,7 @@ export class RolesService {
       ref: this.refOf(entry, all),
       title: entry.definition.title ?? entry.name,
       description: entry.definition.description,
+      ...(entry.locales ? { locales: entry.locales } : {}),
       suggests: entry.definition.suggests,
       origin: entry.origin,
     }
@@ -753,6 +757,7 @@ export class RolesService {
       slug: entry.name,
       title: entry.definition.title ?? entry.name,
       description: entry.definition.description,
+      ...(entry.locales ? { locales: entry.locales } : {}),
       suggests: entry.definition.suggests,
       needs: {
         skills: [...entry.definition.needs.skills],

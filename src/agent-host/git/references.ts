@@ -2,6 +2,7 @@
 // active board references refresh within 30s-60s, while non-board references stay heavily cached.
 
 import { classifyReferenceErrorMessage } from '@shared/git'
+import { because } from '../spawn-counts'
 
 /** How often an open reference pinned on the board is read again when checks are pending or just shown. */
 export const BOARD_REFERENCE_PENDING_MS = 30_000
@@ -208,7 +209,8 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
     timer = setTimeout(() => {
       timer = null
       timerAt = Infinity
-      queueSweep({ onShown: false, refresh: false, force: false, targets: null })
+      const sweep = { onShown: false, refresh: false, force: false, targets: null }
+      because('timer', () => queueSweep(sweep))
     }, delay)
     timer.unref()
   }

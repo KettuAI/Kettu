@@ -1,6 +1,6 @@
 declare module 'virtual:kettu-mermaid' {
   import type { MermaidConfig } from '@streamdown/mermaid'
-  import type { ParsedMermaidDiagram } from '@shared/diagram/reply-mermaid'
+  import type { ParsedMermaidDiagram } from '@shared/diagram/reply-data'
 
   export interface MermaidCore {
     initialize: (config: MermaidConfig) => void

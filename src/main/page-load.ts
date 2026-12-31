@@ -10,12 +10,17 @@ export function notePageLoad(contents: WebContents, load: PageLoad): void {
   loads.set(contents, { load, at: Date.now() })
 }
 
-/** The last load the page told, and how long ago, once: a page that loads again starts anew. */
-export function takePageLoad(
+/** The last load the page told, and how long ago. */
+export function lastPageLoad(
   contents: WebContents,
 ): (PageLoad & { secondsAgo: number }) | undefined {
   const last = loads.get(contents)
-  if (!last) return undefined
+  return last && { ...last.load, secondsAgo: Math.round((Date.now() - last.at) / 1000) }
+}
+
+/** The same, once: a page that loads again starts anew. */
+export function takePageLoad(contents: WebContents): ReturnType<typeof lastPageLoad> {
+  const last = lastPageLoad(contents)
   loads.delete(contents)
-  return { ...last.load, secondsAgo: Math.round((Date.now() - last.at) / 1000) }
+  return last
 }

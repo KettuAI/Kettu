@@ -19,6 +19,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
+import { archivedToast, countTitle } from '@renderer/features/sidebar/archive-toast'
 import { backToSession, openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { exactCount, money, shortAgo, tokens } from '@renderer/lib/format'
@@ -157,31 +158,35 @@ export function SessionFamilyPopoverContent({
         return
       }
       const archivedIds = archived.map((item) => item.id)
-      const message =
-        skippedForTerminals > 0
-          ? t('sessionFamily.finished.archivedWithSkipped', {
-              count: archivedIds.length,
-              skipped: skippedForTerminals,
-            })
-          : t('sessionFamily.finished.archived', { count: archivedIds.length })
+      const restore = async (): Promise<readonly unknown[]> => {
+        const results = await Promise.allSettled(archivedIds.map((id) => unarchiveSession(id)))
+        return results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
+      }
+      if (skippedForTerminals === 0) {
+        archivedToast({
+          title: countTitle(
+            (count) => t('sessionFamily.finished.archived', { count }),
+            archivedIds.length,
+          ),
+          sessions: archivedIds,
+          restore,
+        })
+        return
+      }
       toast(
-        message,
+        t('sessionFamily.finished.archivedWithSkipped', {
+          count: archivedIds.length,
+          skipped: skippedForTerminals,
+        }),
         {
           label: t('sessionFamily.finished.undo'),
           onClick: () => {
-            void Promise.allSettled(archivedIds.map((id) => unarchiveSession(id))).then(
-              (results) => {
-                const failed = results.find(
-                  (result): result is PromiseRejectedResult => result.status === 'rejected',
-                )
-                if (failed) toast(errorMessage(failed.reason), undefined, { tone: 'warning' })
-              },
-            )
+            void restore().then((failed) => {
+              if (failed.length > 0) toast(errorMessage(failed[0]), undefined, { tone: 'warning' })
+            })
           },
         },
-        skippedForTerminals > 0
-          ? { icon: Archive03Icon, tone: 'warning' }
-          : { icon: Archive03Icon },
+        { icon: Archive03Icon, tone: 'warning' },
       )
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })

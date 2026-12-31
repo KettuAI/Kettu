@@ -2179,7 +2179,7 @@
     "done": "{{title}} 做完了",
     "dropped": "{{title}} 结束了，没有做",
     "cancelled": "{{title}} 已取消",
-    "endedBody": "{{workflow}} · {{steps}} 步",
+    "endedBody_other": "{{workflow}} · {{count}} 步",
     "liveReviewing": "等待审阅",
     "livePerson": "等待你的回答",
     "liveAwaitingUser": "等待你的回复",
@@ -2196,7 +2196,15 @@
     "crossReviewSwitched": "交叉审查已自动切换为 {{agent}}，避免使用同一模型审查",
     "crossReviewSwitchedModel": "交叉审查已自动切换为 {{agent}}（{{model}}），避免使用同一模型审查",
     "crossReviewNoOtherInPool": "Auto 候选池中没有其他可用模型，继续由同一模型审查",
-    "crossReviewNoOtherInAuto": "Auto 允许的智能体中没有其他可用模型，继续由同一模型审查"
+    "crossReviewNoOtherInAuto": "Auto 允许的智能体中没有其他可用模型，继续由同一模型审查",
+    "cannotSkip": "“{{step}}”不能跳过",
+    "skipAlreadyDone": "“{{step}}”已经做完了，不能跳过",
+    "skipUncommitted": "这一步的文件夹里还有 {{count}} 个文件没有提交，跳过后下一步拿不到这些改动。请先提交，或保留这一步。",
+    "finishEarlyNoDone": "还没有做完的步骤，请改用停止。",
+    "changeOutcomeNotDone": "只有最近一轮已经做完的步骤才能改选结果",
+    "changeOutcomeSame": "结果已经是“{{outcome}}”，请选择另一个结果",
+    "changeOutcomeUncommitted": "这一步的文件夹里还有 {{count}} 个文件没有提交，改选后后面的步骤拿不到这些改动。请先提交，或保留原来的结果。",
+    "changeOutcomeCancelled": "已停止的需求不能改选步骤结果"
   },
   "marketPublish": {
     "writeNoAgent": "没有可用来写条目文字的智能体。请先开启可用智能体，或在「设置 › 通用 › 轻量任务的模型」中检查配置。",
@@ -3154,6 +3162,7 @@
       "targetNeedsUpdate": "请先把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本，再把 Bot 搬过去。两边都没有改动。",
       "unverifiedKept": "「{{name}}」已搬到 {{host}}，但对方未返回文件核对结果。本机原目录保留在 {{path}}。",
       "verifyFailedKept": "「{{name}}」已搬到 {{host}}，但文件核对不一致（{{detail}}）。本机原目录保留在 {{path}}。",
+      "fileChanged": "读取「{{path}}」时文件发生了变化，请重试。",
       "unsupportedEntry": "无法搬运不支持的文件类型「{{path}}」，已保留本机原目录。",
       "symlinkWindowsPermission": "无法在 Windows 上创建符号链接「{{path}}」：权限不足。请开启 Windows 开发者模式或以管理员身份运行后再试。",
       "symlinkFailed": "无法创建符号链接「{{path}}」：{{reason}}。"

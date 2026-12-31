@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { BrandFox } from '@renderer/components/brand'
 import { preloadWhenIdle } from '@renderer/features/session/markdown/preload'
+import { launchCoverLifted } from '@renderer/lib/launch-content'
 import { useLaunchCoverShown } from './use-launch-cover'
 
 // --duration-slow and --ease-out-quart.
@@ -46,6 +47,7 @@ function useLifted(shown: boolean) {
     if (shown || lifted.current) return
     lifted.current = true
     requestAnimationFrame(() => requestAnimationFrame(() => window.kettu.app.reportInteractive()))
+    launchCoverLifted()
     preloadWhenIdle()
   }, [shown])
 }

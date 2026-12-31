@@ -1854,20 +1854,15 @@ export class ClaudeConnection implements AgentConnection {
       ...settings.values,
       env: { ...baseSettingsEnv, ...flagEnv },
     }
+    const envOf = (name: string): string | null =>
+      effectiveClaudeEnv(env as Env, effectiveTitleSettings, name, cliPlatform)
     // Claude Code runs every request at this variable's level, whatever level the session picks, and
     // reads it again whenever its settings change. The session only starts at it.
-    const pinnedEffort = effectiveClaudeEnv(
-      env as Env,
-      effectiveTitleSettings,
-      EFFORT_ENV,
-      cliPlatform,
-    )?.toLowerCase()
+    const pinnedEffort = envOf(EFFORT_ENV)?.toLowerCase()
     if (pinnedEffort || !hidden) flags.env = { ...flagEnv, [EFFORT_ENV]: '' }
     session.inheritedEffort = { ...session.inheritedEffort, env: pinnedEffort }
     const startEffort = startingEffort(pinnedEffort, session.customEffortLevels)
-    session.provider = providerKey((name) =>
-      effectiveClaudeEnv(env as Env, effectiveTitleSettings, name, cliPlatform),
-    )
+    session.provider = providerKey(envOf)
     session.foregroundSteer.disabled = isBackgroundTasksDisabled(
       env as Env,
       effectiveTitleSettings,
@@ -2206,7 +2201,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     const gateway = (await gatewayModels) ?? null
     session.models = claudeModelsOn(
-      namedAsLaunched(init.models ?? [], settings.values.modelPicker, providerFlagEnv ?? {}),
+      namedAsLaunched(init.models ?? [], settings.values.modelPicker, providerFlagEnv ?? {}, envOf),
       // A folder's own settings may send its sessions elsewhere.
       gateway && claudeGoesTo(gateway.address, env as Env, effectiveSettings, cliPlatform)
         ? gateway

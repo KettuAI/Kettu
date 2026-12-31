@@ -1,6 +1,7 @@
 // What clients see of a task: its sidebar summary, its full view and what waits for the person.
 
 import {
+  doneSteps,
   isBackArrow,
   outcomeName,
   stepIndex,
@@ -24,8 +25,12 @@ import type { AgentId, TaskDeliveryEntry } from '@shared/thread'
 import { collectStepRoundSessions } from '@shared/workflow-step-rows'
 import { currentLocale } from '../i18n'
 import { keptWorktrees } from './branch-worktrees'
+import { didOf, resultOf } from './brought-about'
+import { begun, stoppedHalfway } from './cut-short'
 import { arrowKey, stepOf } from './graph'
+import { isLeftOut } from './left-out'
 import type { LaneRecord, RoundRecord, TaskRecord } from './model'
+import { hasHandedIn } from './round-state'
 
 /** Rounds that still belong to the flow: they can go on, so a join waits for them. */
 export const LIVE: ReadonlySet<RoundState> = new Set([
@@ -59,6 +64,9 @@ function stepState(task: TaskRecord, stepId: string): StepState {
   const waiting = task.waiting.find((w) => w.stepId === stepId)
   const round = latestRound(task, stepId)
   const breakerTripped = task.status === 'running' && task.circuitBreaker?.tripped != null
+  if (isLeftOut(task, stepId) && (!round || !LIVE.has(round.state))) {
+    return task.ending?.stepId === stepId ? 'error' : 'not_reached'
+  }
   if (waiting && (!round || !LIVE.has(round.state))) {
     if (breakerTripped) return 'needs_you'
     if (waiting.blocked && waiting.blocked.kind !== 'picking') return 'needs_you'
@@ -85,7 +93,7 @@ function stepState(task: TaskRecord, stepId: string): StepState {
     case 'stuck':
       return 'error'
     case 'done':
-      return 'done'
+      return round.notRedone ? 'not_reached' : 'done'
     case 'stopped':
       return 'not_reached'
   }
@@ -171,12 +179,24 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
     const round = task.rounds.find((r) => r.id === task.ending!.roundId)
     needs.push({
       kind: 'end_merge',
-      stepId: round?.stepId ?? '',
+      stepId: task.ending.stepId ?? round?.stepId ?? '',
       conflicts: [...task.ending.conflicts],
       error: task.ending.error,
     })
   }
   return needs
+}
+
+/**
+ * Whether ending the task early cut the step short. What it handed in before it was to be done
+ * again does not count then.
+ */
+function cutByEnd(task: TaskRecord, stepId: string): boolean {
+  return (
+    task.endedEarly === true &&
+    !isLeftOut(task, stepId) &&
+    stoppedHalfway(task.rounds.filter((round) => round.stepId === stepId))
+  )
 }
 
 export function summaryOf(task: TaskRecord): TaskSummary {
@@ -193,6 +213,9 @@ export function summaryOf(task: TaskRecord): TaskSummary {
       last?.projectPath !== undefined ? last.projectPath : latestWithSession?.projectPath
     const generatedTitle = last?.generatedTitle ?? latestWithSession?.generatedTitle ?? null
     const localizedName = stepName(task.workflow, step.id, locale)
+    const leftOut = isLeftOut(task, step.id)
+    const halfway = (leftOut || task.status !== 'running') && stoppedHalfway(rounds)
+    const did = cutByEnd(task, step.id) ? null : didOf(rounds)
     return {
       id: step.id,
       name: step.name,
@@ -205,7 +228,11 @@ export function summaryOf(task: TaskRecord): TaskSummary {
         ? { heldByUser: last.heldByUser }
         : {}),
       ...(task.status === 'running' && last?.question ? { question: last.question } : {}),
-      rounds: rounds.length,
+      ...(leftOut ? { skipped: true as const } : {}),
+      ...(halfway ? { stoppedHalfway: true as const } : {}),
+      ...(!leftOut && last && hasHandedIn(last) ? { handedIn: true as const } : {}),
+      ...(did ? { did } : {}),
+      rounds: (leftOut ? rounds.filter(begun) : rounds).length,
       agentId: last?.by?.agentId ?? latestWithSession?.agentId ?? null,
       sessionId: effectiveSessionId,
       ...(roundSessions.length > 0 ? { roundSessions } : {}),
@@ -242,6 +269,8 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     if (round.by && !agents.includes(round.by.agentId)) agents.push(round.by.agentId)
   }
   const main = laneOf(task, 'main')
+  const cutShort = task.workflow.steps.some((step) => cutByEnd(task, step.id))
+  const result = cutShort ? null : resultOf(task)
   return {
     id: task.id,
     projectPath: task.projectPath,
@@ -289,6 +318,8 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
     endedAt: task.endedAt,
+    ...(task.endedEarly ? { endedEarly: true as const } : {}),
+    ...(result ? { result } : {}),
     from: task.from ? { ...task.from } : null,
   }
 }
@@ -399,7 +430,7 @@ export function deliverablesOf(
   for (const url of pullRequests) add(`pr:${url}`, { kind: 'pull_request', url })
   const reported = task.workflow.steps.flatMap((step) => {
     const round = task.rounds.findLast((r) => r.stepId === step.id && r.outcome !== null)
-    return round ? [round] : []
+    return round && !cutByEnd(task, step.id) ? [round] : []
   })
   for (const round of reported) {
     for (const item of round.deliverables ?? []) {
@@ -484,25 +515,28 @@ export function canPinStep(task: TaskRecord, stepId: string): boolean {
 }
 
 /**
- * What the conversation a task started from is told when it ends: how, the steps that ran, how
- * long it took and what it delivered; `writtenBy` is the agent that wrote its workflow for it.
+ * What the conversation a task started from is told when it ends: how, the steps that ran (of one
+ * ended early, those that are done), how long it took and what it delivered; `writtenBy` is the
+ * agent that wrote its workflow for it.
  */
 export function deliveryOf(
   view: TaskView,
   writtenBy: AgentId | null,
   now: number,
 ): Omit<TaskDeliveryEntry, 'kind' | 'id' | 'after'> {
+  const leftOut = new Set(view.steps.filter((step) => step.skipped).map((step) => step.id))
   const ran = new Set(
-    view.rounds.filter((r) => r.startedAt !== null || r.outcome !== null).map((r) => r.stepId),
+    view.rounds.filter((r) => begun(r) && !leftOut.has(r.stepId)).map((r) => r.stepId),
   )
   const status = view.status === 'running' ? 'cancelled' : view.status
   return {
     taskId: view.id,
     title: view.title,
     status,
-    steps: ran.size,
+    steps: view.endedEarly ? doneSteps(view.steps) : ran.size,
     durationMs: Math.max(0, (view.endedAt ?? now) - view.createdAt),
     deliverables: (view.deliverables ?? []).map((item) => ({ ...item })),
+    ...(view.result ? { result: view.result } : {}),
     written: writtenBy && status === 'done' ? { agentId: writtenBy } : null,
   }
 }

@@ -3,6 +3,11 @@ import { holdBeat } from '@renderer/lib/beat'
 import { followCaret } from '@renderer/lib/caret-beat'
 
 const usualBlink = vi.fn<() => Promise<number | null>>()
+let tellChange: (ms: number | null) => void = () => {}
+const onUsualBlinkChanged = (listener: typeof tellChange): (() => void) => {
+  tellChange = listener
+  return () => {}
+}
 /** What the app animates of the focused field, by property. */
 const animated: string[] = []
 let release: (() => void) | undefined
@@ -12,7 +17,7 @@ let following = false
 Object.defineProperty(globalThis, 'CSS', { value: { supports: () => true } })
 
 beforeEach(() => {
-  Object.assign(window.kettu, { caret: { usualBlink } })
+  Object.assign(window.kettu, { caret: { usualBlink, onUsualBlinkChanged } })
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   const field = document.createElement('input')
   field.animate = (frames) => {
@@ -65,4 +70,18 @@ it('follows a change of the setting when the window gets the focus back', async 
   window.dispatchEvent(new Event('focus'))
   await settle()
   expect(animated).toEqual(['caretAnimation'])
+})
+
+it('follows a change main finds after it answered, for as long as something runs', async () => {
+  usualBlink.mockResolvedValue(500)
+  release = holdBeat()
+  await settle()
+  tellChange(null)
+  expect(animated).toEqual([])
+  tellChange(500)
+  expect(animated).toEqual(['caretAnimation'])
+  release()
+  expect(animated).toEqual([])
+  tellChange(500)
+  expect(animated).toEqual([])
 })

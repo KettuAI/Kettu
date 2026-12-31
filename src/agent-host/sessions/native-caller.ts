@@ -22,6 +22,7 @@ import type { Platform } from '@shared/platform'
 import type { PermissionScope } from '@shared/routines'
 import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import type { ConfigOption, ToolEntry } from '@shared/thread'
+import type { AgentOptionsStore } from '../agent-options'
 import { isInside, pathKey, samePath } from '../paths'
 import { withinResolvedScope } from '../routines/scope'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
@@ -32,6 +33,16 @@ import { isSyntheticOnlyConfig } from './config-values'
 import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from './deps'
 import type { Live } from './live'
 import { hasActiveWorktree, workDir } from './worktree-records'
+
+/** Looks up the cached permission mode option id for an unranked agent; null for ranked agents. */
+export function cachedModeIdOf(
+  agentId: AgentId,
+  options: Pick<AgentOptionsStore, 'get'> | undefined,
+): string | null | undefined {
+  return modeOptionIdFor(agentId) === null
+    ? options?.get(agentId)?.config.find((o) => o.category === 'mode')?.id
+    : null
+}
 
 /** Reads the permission mode string persisted in `record.config`, if any. */
 export function storedModeOfRecord(

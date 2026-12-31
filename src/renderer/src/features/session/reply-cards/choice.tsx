@@ -26,6 +26,7 @@ export function Choice({ card }: { card: ReplyCard }) {
   const { t } = useTranslation('session')
   const { sessionId, send, width, measure } = useCard()
   const many = manyOf(card)
+  const literal = card.set.literal === 'true'
   const names = card.rows.map((row) => row[0] ?? '')
   const best = namesOf(card.set.best, names)
   const [picked, pick] = usePicked(card)
@@ -38,7 +39,7 @@ export function Choice({ card }: { card: ReplyCard }) {
           ? picked.filter((other) => other !== name)
           : [...picked, name],
     )
-  const answer = picked.map(plainCell).join(t('cards.listSeparator'))
+  const answer = (literal ? picked : picked.map(plainCell)).join(t('cards.listSeparator'))
   return (
     <>
       <div className="rc-options" role={many ? 'group' : 'radiogroup'} aria-label={card.set.title}>
@@ -63,7 +64,7 @@ export function Choice({ card }: { card: ReplyCard }) {
               </span>
               <span className="rc-option-text">
                 <span className="rc-name">
-                  <CardText>{name}</CardText>
+                  {literal ? name : <CardText>{name}</CardText>}
                   {best.includes(name) && <Pill>{t('cards.suggested')}</Pill>}
                 </span>
                 {extra && (

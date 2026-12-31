@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
-import type { ThreadEntry, ToolEntry, TurnUsage } from '@shared/thread'
+import type { ConfigOption, ThreadEntry, ToolEntry, TurnUsage } from '@shared/thread'
+import type { AgentOptionsStore } from '../agent-options'
 import type { RenderedTurn } from '../carried-context'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
@@ -269,5 +270,96 @@ describe('what is read of a conversation', () => {
       cacheWriteTokens: 3,
       estUsd: null,
     })
+  })
+})
+
+describe('permission mode of a session', () => {
+  const modeOption = (id: string, value: string): ConfigOption => ({
+    id,
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    value,
+    choices: [{ value, name: value }],
+  })
+
+  const cachedOptions = (
+    byAgent: Record<string, readonly ConfigOption[]>,
+  ): Pick<AgentOptionsStore, 'get'> => ({
+    get: (agentId) =>
+      byAgent[agentId]
+        ? {
+            agentId,
+            config: [...byAgent[agentId]!],
+            levels: {},
+            remembered: {},
+            observedAt: 1,
+          }
+        : null,
+  })
+
+  it('prefers the live config option over saved config', () => {
+    const { sessions, records, run } = setup()
+    records.set('oc-live', record('oc-live', { agentId: 'opencode', config: { mode: 'plan' } }))
+    run('oc-live', {
+      thread: { session: { config: [modeOption('mode', 'build')] } },
+    })
+    expect(sessions.mode('oc-live')).toBe('build')
+  })
+
+  it('reads stored mode for closed unranked agents via cached mode option id', () => {
+    const { sessions, host, records } = setup()
+    host.deps.options = cachedOptions({
+      opencode: [modeOption('mode', 'build')],
+      cline: [modeOption('approval_mode', 'act')],
+    }) as AgentOptionsStore
+    records.set('oc-closed', record('oc-closed', { agentId: 'opencode', config: { mode: 'plan' } }))
+    records.set(
+      'cline-closed',
+      record('cline-closed', { agentId: 'cline', config: { approval_mode: 'plan' } }),
+    )
+    expect(sessions.mode('oc-closed')).toBe('plan')
+    expect(sessions.mode('cline-closed')).toBe('plan')
+  })
+
+  it('reads legacy synthetic __mode for closed ACP sessions without cached options', () => {
+    const { sessions, records } = setup()
+    records.set(
+      'acp-legacy',
+      record('acp-legacy', { agentId: 'zcode', config: { __mode: 'architect' } }),
+    )
+    expect(sessions.mode('acp-legacy')).toBe('architect')
+  })
+
+  it('keeps reading stored mode for ranked agents without cached options', () => {
+    const { sessions, records } = setup()
+    records.set(
+      'claude-closed',
+      record('claude-closed', { agentId: 'claude-code', config: { mode: 'acceptEdits' } }),
+    )
+    records.set(
+      'droid-closed',
+      record('droid-closed', { agentId: 'droid', config: { autonomy_level: 'auto-high' } }),
+    )
+    expect(sessions.mode('claude-closed')).toBe('acceptEdits')
+    expect(sessions.mode('droid-closed')).toBe('auto-high')
+  })
+
+  it('returns null when no session, stored config, or matching mode option exists', () => {
+    const { sessions, host, records } = setup()
+    records.set(
+      'oc-uncached',
+      record('oc-uncached', { agentId: 'opencode', config: { mode: 'plan' } }),
+    )
+    records.set('no-config', record('no-config', { agentId: 'opencode' }))
+    expect(sessions.mode('missing')).toBeNull()
+    expect(sessions.mode('no-config')).toBeNull()
+    expect(sessions.mode('oc-uncached')).toBeNull()
+
+    host.deps.options = cachedOptions({
+      opencode: [modeOption('mode', 'build')],
+    }) as AgentOptionsStore
+    records.set('non-string', record('non-string', { agentId: 'opencode', config: { mode: true } }))
+    expect(sessions.mode('non-string')).toBeNull()
   })
 })

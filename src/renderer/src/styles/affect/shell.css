@@ -274,7 +274,7 @@
   width: calc(2 * (var(--radius-card) + var(--border-width)));
   border-radius: var(--radius-card);
   box-shadow:
-    inset 0 0 0 var(--border-width) var(--border-subtle),
+    inset 0 0 0 var(--border-width) var(--sheet-edge),
     inset 0 0 0 var(--border-width) var(--bg-app);
   clip-path: inset(0 50% 0 0);
   pointer-events: none;
@@ -289,7 +289,7 @@
   position: absolute;
   inset-block: var(--title-row) 0;
   left: 0;
-  border-block: var(--border-width) solid var(--border-subtle);
+  border-block: var(--border-width) solid var(--sheet-edge);
   background: var(--bg-app);
 }
 .kettu-slide[data-sliding] > .kettu-slide__wing {
@@ -493,15 +493,67 @@
 .kettu-frame > .ui-as-resizer {
   -webkit-app-region: no-drag;
 }
-/* The line runs down the card, not through the title row above it. */
-.kettu-frame > .ui-as-resizer::after {
-  top: calc(var(--title-row) - var(--frame-gap));
+/* The grip on an edge that can be dragged: a short pill, shown while the pointer, the focus or a
+   drag is on it. Where the cards end is their outline's to show, at all times. */
+.kettu-grip,
+.kettu-frame > .ui-as-resizer[data-edge]::after,
+.kbp-divider-handle::before {
+  z-index: 1;
+  width: 3px;
+  height: 40px;
+  border-radius: var(--radius-xs);
+  background: var(--grip-fill);
+  opacity: 0;
+  pointer-events: none;
+  transform: scaleY(0.6);
+  transition:
+    opacity var(--duration-frame-rise) var(--ease-standard),
+    transform var(--duration-card-in) var(--ease-out-quint),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+.kettu-frame > .ui-as-resizer[data-edge]::after,
+.kbp-divider-handle::before {
+  content: '';
+  position: absolute;
+  inset: 50% auto auto 50%;
+  translate: -50% -50%;
+}
+/* Halfway down the cards, which start under the title row. */
+.kettu-frame > .ui-as-resizer[data-edge]::after {
+  top: calc(50% + (var(--title-row) - var(--frame-gap)) / 2);
+}
+[aria-orientation='vertical'] > .kettu-grip {
+  margin-top: var(--sheet-head);
+}
+/* A short wait before it shows, so a pointer only crossing the edge leaves no flicker. A click
+   leaves a handle focused and its state says so instead of hover, so hover is read from :hover. */
+[data-slot='resizable-handle']:hover > .kettu-grip,
+.kettu-frame > .ui-as-resizer[data-edge]:hover::after,
+.kbp-divider-handle:hover::before {
+  opacity: 1;
+  transform: none;
+  transition-delay: calc(90ms * var(--motion-scale));
+}
+[data-slot='resizable-handle']:focus-visible > .kettu-grip,
+.kettu-frame > .ui-as-resizer[data-edge]:focus-visible::after,
+.kbp-divider-handle:focus-visible::before {
+  opacity: 1;
+  transform: none;
+  transition-delay: 0ms;
+}
+[data-slot='resizable-handle']:is([data-separator='active'], [data-dragging]) > .kettu-grip,
+.kettu-frame > .ui-as-resizer[data-edge][data-dragging]::after,
+.kbp-divider-handle[data-separator='active']::before {
+  background: var(--grip-fill-active);
+  opacity: 1;
+  transform: scaleY(1.2);
+  transition-delay: 0ms;
 }
 /* A sheet: a card on the desk that starts under the title row, with the sheet's head on the desk
    above it. The card is drawn behind the sheet's content; the edge is a border of the sheet too, so
    its content stays inside. A sheet below another has its head on the card (--sheet-head: 0). */
 .kettu-sheet {
-  --sheet-line: var(--border-subtle);
+  --sheet-line: var(--sheet-edge);
   --agent-dot-ring: var(--sheet-head-fill);
   isolation: isolate;
   overflow: clip;
@@ -509,6 +561,9 @@
   border: var(--border-width) solid transparent;
   border-top: 0;
   border-radius: var(--radius-card);
+}
+.kettu-sheet-focused {
+  --sheet-line: var(--sheet-edge-focused);
 }
 .kettu-sheet::after {
   content: '';

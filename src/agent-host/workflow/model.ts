@@ -120,9 +120,13 @@ export interface RoundRecord {
   outcome: string | null
   note: string | null
   document: { artifactId: string; version: number; title: string } | null
+  /** The user chose its outcome anew once it was done: what its agent had reported, and why. */
+  changed?: { from: string; note: string | null }
   /** Files and links its report handed over; a record stored before them has none. */
   deliverables?: StepDeliverable[]
   sentBack: SentBack | null
+  /** Its work was sent back, and the task ended early before anyone began it again. */
+  notRedone?: true
   /** The person's note when they retried it. */
   retryNote: string | null
   stuck: { reason: StuckReason; detail: string | null } | null
@@ -182,6 +186,25 @@ export interface RoundRecord {
   limited?: Extract<BlockedReason, { kind: 'limit' }> | null
 }
 
+/** A round the user cut short by leaving its step out, as it was, to go back to it. */
+export interface CutRound {
+  roundId: string
+  state: Extract<RoundState, 'working' | 'picking' | 'reviewing' | 'person' | 'stuck'>
+  stuck: RoundRecord['stuck']
+}
+
+/** How a step the user left out was passed, to take that back; a pass is no round. */
+export interface PassedStep {
+  /** The lanes it was reached from. */
+  arrivals: string[]
+  /** The task's last round then: what came of the pass is after it. */
+  after: string | null
+  cut?: CutRound
+  sentBack: SentBack | null
+  retryNote: string | null
+  userInput?: StepUserInput | null
+}
+
 /** A step activated by an arrow that has not started: at a join, for a pick, or blocked. */
 export interface WaitingRecord {
   stepId: string
@@ -199,6 +222,8 @@ export interface WaitingRecord {
   launch?: RemoteLaunch
   /** The round whose agent picks who does it, while it has not. */
   picker: string | null
+  /** The step's round that leaving it out cut short, until the step is passed. */
+  cut?: CutRound
 }
 
 export interface TaskRecord {
@@ -245,6 +270,15 @@ export interface TaskRecord {
   heldSince?: number | null
   /** Remote step sessions whose stop failed while offline and wait to retry on reconnect. */
   pendingRemoteStops?: PendingRemoteStop[]
+  /**
+   * The steps the user left out, which the task passes through. Omitted while the user left none
+   * out, and empty once they took every one in again.
+   */
+  skipped?: string[]
+  /** The left out steps the task has passed by now, by step id. */
+  passed?: Record<string, PassedStep>
+  /** The user ended it as done before its last step; omitted otherwise. */
+  endedEarly?: true
   pins: Record<string, StepPick>
   status: TaskStatus
   end: TaskEnd | null
@@ -261,6 +295,8 @@ export interface TaskRecord {
   /** An end that waits on merging its branch into the task's folder. */
   ending: {
     roundId: string
+    /** The left out step whose arrow ends the task, in place of a round. */
+    stepId?: string
     end: TaskEnd
     lane: string
     conflicts: string[]
@@ -327,6 +363,13 @@ const SOURCES: ReadonlySet<unknown> = new Set<TaskRecord['workflowSource']>([
   ...WORKFLOW_SOURCES,
 ])
 const LANE_STATES: ReadonlySet<unknown> = new Set(['open', 'merged', 'abandoned', 'removed'])
+const CUT_STATES: ReadonlySet<unknown> = new Set<CutRound['state']>([
+  'working',
+  'picking',
+  'reviewing',
+  'person',
+  'stuck',
+])
 
 function isWorktree(value: unknown): value is WorktreeRecord {
   return (
@@ -449,7 +492,6 @@ export function isStepDeliverable(value: unknown): value is StepDeliverable {
 function isRound(value: unknown): value is RoundRecord {
   if (!isRecord(value)) return false
   const doc = value.document
-  const stuck = value.stuck
   const merge = value.merge
   const picks = value.picks
   return (
@@ -476,14 +518,18 @@ function isRound(value: unknown): value is RoundRecord {
         isString(doc.artifactId) &&
         Number.isSafeInteger(doc.version) &&
         isString(doc.title))) &&
+    (value.changed === undefined ||
+      (isRecord(value.changed) &&
+        isString(value.changed.from) &&
+        isNullableString(value.changed.note))) &&
     (value.deliverables === undefined ||
       (Array.isArray(value.deliverables) &&
         value.deliverables.length <= MAX_STEP_DELIVERABLES &&
         value.deliverables.every(isStepDeliverable))) &&
     (value.sentBack === null || isSentBack(value.sentBack)) &&
+    (value.notRedone === undefined || value.notRedone === true) &&
     isNullableString(value.retryNote) &&
-    (stuck === null ||
-      (isRecord(stuck) && isString(stuck.reason) && isNullableString(stuck.detail))) &&
+    isStuck(value.stuck) &&
     typeof value.asking === 'boolean' &&
     (value.awaitingUser === undefined || typeof value.awaitingUser === 'boolean') &&
     (value.heldByUser === undefined || isHeldByUser(value.heldByUser)) &&
@@ -527,6 +573,33 @@ function isRound(value: unknown): value is RoundRecord {
   )
 }
 
+function isStuck(value: unknown): value is RoundRecord['stuck'] {
+  return (
+    value === null || (isRecord(value) && isString(value.reason) && isNullableString(value.detail))
+  )
+}
+
+function isCutRound(value: unknown): value is CutRound {
+  return (
+    isRecord(value) &&
+    isString(value.roundId) &&
+    CUT_STATES.has(value.state) &&
+    isStuck(value.stuck)
+  )
+}
+
+function isPassedStep(value: unknown): value is PassedStep {
+  return (
+    isRecord(value) &&
+    isStringList(value.arrivals) &&
+    isNullableString(value.after) &&
+    (value.cut === undefined || isCutRound(value.cut)) &&
+    (value.sentBack === null || isSentBack(value.sentBack)) &&
+    isNullableString(value.retryNote) &&
+    (value.userInput === undefined || value.userInput === null || isStepUserInput(value.userInput))
+  )
+}
+
 function isWaiting(value: unknown): value is WaitingRecord {
   return (
     isRecord(value) &&
@@ -541,7 +614,8 @@ function isWaiting(value: unknown): value is WaitingRecord {
     (value.blocked === null || isBlocked(value.blocked)) &&
     (value.heldAtStart === undefined || typeof value.heldAtStart === 'boolean') &&
     (value.launch === undefined || isRemoteLaunch(value.launch)) &&
-    isNullableString(value.picker)
+    isNullableString(value.picker) &&
+    (value.cut === undefined || isCutRound(value.cut))
   )
 }
 
@@ -656,6 +730,10 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     (value.pendingRemoteStops === undefined ||
       (Array.isArray(value.pendingRemoteStops) &&
         value.pendingRemoteStops.every(isPendingRemoteStop))) &&
+    (value.skipped === undefined || isStringList(value.skipped)) &&
+    (value.passed === undefined ||
+      (isRecord(value.passed) && Object.values(value.passed).every(isPassedStep))) &&
+    (value.endedEarly === undefined || value.endedEarly === true) &&
     isRecord(value.pins) &&
     Object.values(value.pins).every(isStepPick) &&
     STATUSES.has(value.status) &&
@@ -676,6 +754,7 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     (ending === null ||
       (isRecord(ending) &&
         isString(ending.roundId) &&
+        (ending.stepId === undefined || isString(ending.stepId)) &&
         (ending.end === 'done' || ending.end === 'dropped') &&
         isString(ending.lane) &&
         isStringList(ending.conflicts) &&

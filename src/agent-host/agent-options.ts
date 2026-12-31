@@ -1831,5 +1831,6 @@ export function agentOptionsFile(userDataPath: string, log: LogFn): JsonFile<Age
     parse: parseAgentOptionsFile,
     empty: () => ({ version: 1, agents: {} }),
     log,
+    compact: true,
   })
 }

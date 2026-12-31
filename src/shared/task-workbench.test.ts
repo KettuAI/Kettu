@@ -121,6 +121,35 @@ describe('resolveTaskWorkbenchLayout', () => {
     expect(loadingWide.showNarrowInspector).toBe(false)
     expect(loadingNarrow.showInspector).toBe(false)
 
+    // Reserving the wide split inspector while `view` loads keeps two columns from frame 1 on
+    // desktop without flashing a full-bleed overlay skeleton on narrow viewports.
+    const reservedWide = resolveTaskWorkbenchLayout({
+      hasView: false,
+      inspectorOpen: true,
+      narrow: false,
+      reserveInspector: true,
+    })
+    const reservedNarrow = resolveTaskWorkbenchLayout({
+      hasView: false,
+      inspectorOpen: true,
+      narrow: true,
+      reserveInspector: true,
+    })
+    expect(reservedWide).toEqual({
+      showInspector: true,
+      showWideInspector: true,
+      showNarrowInspector: false,
+      panelIds: [TASK_MAIN_PANEL_ID, TASK_INSPECTOR_PANEL_ID],
+      mainMinSize: TASK_MAIN_MIN_WIDTH,
+    })
+    expect(reservedNarrow).toEqual({
+      showInspector: false,
+      showWideInspector: false,
+      showNarrowInspector: false,
+      panelIds: [TASK_MAIN_PANEL_ID],
+      mainMinSize: undefined,
+    })
+
     for (const hasView of [false, true]) {
       for (const inspectorOpen of [false, true]) {
         for (const narrow of [false, true]) {

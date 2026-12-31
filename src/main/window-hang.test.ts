@@ -24,6 +24,7 @@ function setup({ debugged = false, stack = async (): Promise<string | void> => S
       state.blocked ? new Promise<void>((resolve) => waiting.push(resolve)) : Promise.resolve(),
     stack,
     url: () => PAGE,
+    held: () => ({ processMb: 912, heapMb: 412 }),
   }
   watch.add(key, page)
   watch.setContent(key, windowContent('session', 'files')!)
@@ -52,6 +53,8 @@ it('logs a stall by kind with its call stack, then how long it took', async () =
         shows: 'session',
         side: 'files',
         since: '2026-01-01T00:00:02.000Z',
+        afterSwitchMs: 2_000,
+        held: { processMb: 912, heapMb: 412 },
         stack: ['blockPage (index-Bx1.js:12:345)', '<anonymous> (index-Bx1.js:1:2)'],
       },
     },
@@ -132,6 +135,7 @@ it('keeps only function names and bundle positions of a call stack', () => {
     `    at async Store.load [as /Users/ann/a.md] (${ASSETS}/index-Bx1.js:3:4)`,
     `    at Private plan/notes (${ASSETS}/index-Bx1.js:5:6)`,
     '    at Array.map (<anonymous>)',
+    '    at render (https://kettu.invalid/assets/thread-D4_-9k.js:11:12)',
     '    at run (https://example.com/private.js?q=secret:7:8)',
     '    at run (file:///Users/ann/private.js:9:10)',
     '    at eval (eval at run (file:///Users/ann/private.js:9:10), <anonymous>:1:1)',
@@ -140,6 +144,7 @@ it('keeps only function names and bundle positions of a call stack', () => {
     'async Store.load (index-Bx1.js:3:4)',
     '<unknown> (index-Bx1.js:5:6)',
     'Array.map (elsewhere)',
+    'render (thread-D4_-9k.js:11:12)',
     'run (elsewhere)',
     'run (elsewhere)',
     'eval (elsewhere)',

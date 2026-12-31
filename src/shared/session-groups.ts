@@ -35,6 +35,13 @@ export function listed(summary: SessionSummary): boolean {
   return summary.archivedAt === null && summary.origin !== 'subagent' && !summary.prepared
 }
 
+/** A Bot reports its work in its own chat, so the work session needs no separate unread signal. */
+export function hasUnreadReply(summary: Pick<SessionSummary, 'origin' | 'attention'>): boolean {
+  return (
+    summary.attention === 'unread' && summary.origin !== 'bot_work' && summary.origin !== 'subagent'
+  )
+}
+
 /**
  * 返回某会话需要直接呈现给用户的待处理请求数：
  * - 普通会话与 `bot_main` 直接使用 `permissionCount`；
@@ -160,7 +167,7 @@ export function groupSessions(
   const inBackground = new Set(background)
   const finished = shown
     .filter((s) => !needsYou(s) && !isRunning(s) && !inBackground.has(s))
-    .filter((s) => s.attention === 'unread' || s.attention === 'error')
+    .filter((s) => hasUnreadReply(s) || s.attention === 'error')
     .slice(0, rows.finished ?? FINISHED_ROWS)
   const busy = waiting.length + running.length + finished.length + background.length > 0
   return {

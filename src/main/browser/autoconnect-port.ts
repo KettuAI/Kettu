@@ -3,7 +3,10 @@
 
 import { access, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { DetectedDesktopBrowser, ExternalDesktopBrowserId } from '@shared/browser'
+import { runTool } from '../../agent-host/process-tree'
+import { createLogger } from '../log'
 
 export interface AutoConnectEnv {
   platform: NodeJS.Platform
@@ -11,6 +14,8 @@ export interface AutoConnectEnv {
   localAppData: string | null
   configHome: string | null
   programFiles: string[]
+  /** Only the desktop host opts in to inspecting a local Chrome listener. */
+  verifyChromeListener?: () => Promise<boolean>
 }
 
 export interface ParsedActivePort {
@@ -22,7 +27,7 @@ export interface ParsedActivePort {
 export interface DiscoveredActivePort extends ParsedActivePort {
   browserId: ExternalDesktopBrowserId
   browserName: string
-  portPath: string
+  portPath: string | null
 }
 
 interface ChromiumBrowserSpec {
@@ -268,6 +273,63 @@ export async function detectDesktopBrowsers(
   return results.filter((browser) => browser.installed || browser.id === 'chrome')
 }
 
+export const CHROME_APPROVAL_URL = 'ws://127.0.0.1:9222/devtools/browser'
+
+const log = createLogger('chrome-direct')
+const CHROME_REQUIREMENT =
+  'anchor apple generic and identifier "com.google.Chrome" and certificate leaf[subject.OU] = "EQHXZ8M8AV"'
+
+/** Resolve exactly one owner of the listener or the server end of this TCP connection. */
+export function createChromeSocketVerifier(
+  host: Pick<NodeJS.Process, 'platform' | 'getuid'>,
+  run: typeof runTool,
+): (peer?: number, stopped?: () => boolean) => Promise<boolean> {
+  return async (peer, stopped = () => false) => {
+    if (host.platform !== 'darwin' || typeof host.getuid !== 'function') return false
+    if (peer !== undefined && (!Number.isInteger(peer) || peer < 1 || peer > 65_535)) return false
+    const uid = host.getuid()
+    if (!Number.isSafeInteger(uid) || uid < 0) return false
+    const state = peer === undefined ? 'LISTEN' : 'ESTABLISHED'
+    const endpoint = 'n127.0.0.1:9222' + (peer === undefined ? '' : `->127.0.0.1:${peer}`)
+    const args = ['-nP', '-a', '-u', String(uid), '-i4TCP:9222', '-Fpn', '-sTCP:' + state]
+    for (let attempt = 0; !stopped(); attempt++) {
+      let list: string
+      try {
+        list = await run('/usr/sbin/lsof', args, 1500)
+      } catch (error) {
+        // lsof exits with 1 when no socket matches its filters.
+        if ((error as { code?: unknown })?.code !== 1) {
+          log.debug('Could not inspect Chrome sockets', { state })
+          return false
+        }
+        list = ''
+      }
+      if (stopped()) return false
+      const owners = list.split(/(?=^p)/m).filter((row) => row.split('\n').includes(endpoint))
+      // The loopback connect event may precede Chrome's accept() by a few ticks.
+      if (peer !== undefined && owners.length === 0 && attempt < 2) {
+        await delay(75)
+        continue
+      }
+      const pid = owners.length === 1 && /^p([1-9]\d*)\n/.exec(owners[0]!)?.[1]
+      if (!pid) {
+        log.debug('Could not identify a single Chrome socket owner', { state })
+        return false
+      }
+      try {
+        await run('/usr/bin/codesign', ['--verify', '-R=' + CHROME_REQUIREMENT, pid], 1500)
+        return !stopped()
+      } catch {
+        log.debug('Chrome signature verification failed', { state })
+        return false
+      }
+    }
+    return false
+  }
+}
+
+export const chromeOwnsSocket = createChromeSocketVerifier(process, runTool)
+
 /**
  * Finds the first valid `DevToolsActivePort` across installed Chromium user data directories,
  * preferring Google Chrome first.
@@ -284,6 +346,7 @@ export async function findActivePort(
       ]
     : specs
 
+  let chromeDenied = false
   for (const spec of ordered) {
     if (!spec.supportsAutoConnect) continue
     for (const dir of spec.userDataDirs) {
@@ -291,7 +354,9 @@ export async function findActivePort(
       let raw: string
       try {
         raw = await readFile(portPath, 'utf8')
-      } catch {
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (spec.id === 'chrome' && (code === 'EPERM' || code === 'EACCES')) chromeDenied = true
         continue
       }
       const parsed = parseDevToolsActivePort(raw)
@@ -303,6 +368,11 @@ export async function findActivePort(
         portPath,
       }
     }
+  }
+  // Chrome's approval-only server accepts this path without a browser GUID.
+  if (env.platform === 'darwin' && chromeDenied && (await env.verifyChromeListener?.())) {
+    const endpoint = { port: 9222, wsPath: '/devtools/browser', wsUrl: CHROME_APPROVAL_URL }
+    return { ...endpoint, browserId: 'chrome', browserName: 'Google Chrome', portPath: null }
   }
   return null
 }

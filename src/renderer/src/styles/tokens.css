@@ -303,15 +303,19 @@
   --media-shade: rgb(from var(--scrim) r g b / 55%);
   --media-badge: rgb(from var(--scrim) r g b / 65%);
   --media-overlay: rgb(from var(--scrim) r g b / 72%);
-  /* A toast, a card of the page: its surface, text and meaning colors in each theme. */
+  /* A toast: its surface and text, its icon by what it reports, and its quiet parts. */
   --toast: #ffffff;
-  --toast-foreground: #383838;
-  /* A toast's icon by what it reports, and its quiet dismiss button. */
+  --toast-foreground: #1f1f1f;
   --toast-success: #2e7550;
   --toast-warning: #936600;
   --toast-info: #48525f;
   --toast-muted: #686868;
-  --elevation-toast: 0 0 0 1px rgb(0 0 0 / 10%), 0 12px 32px rgb(0 0 0 / 14%);
+  --elevation-toast:
+    0 0 0 1px light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 10%)),
+    0 2px 5px -1px light-dark(rgb(0 0 0 / 7%), rgb(0 0 0 / 30%)),
+    0 12px 22px -8px light-dark(rgb(0 0 0 / 9%), rgb(0 0 0 / 50%)),
+    0 26px 40px -20px light-dark(rgb(0 0 0 / 16%), rgb(0 0 0 / 70%)),
+    inset 0 1px 0 light-dark(rgb(255 255 255 / 0%), rgb(255 255 255 / 4%));
   /* A deep ink that stays dark in both themes, for avatars, bots, media controls and the drawn
      menu bars, and the warning on a dark tooltip. */
   --night: color-mix(in srgb, var(--kettu-tile) 97.4%, var(--canvas));
@@ -1361,14 +1365,12 @@
     --tooltip-bg: #2c2c30;
     --tooltip-fg: #f4f4f5;
     --tooltip-border: rgb(255 255 255 / 14%);
-
-    --toast: #212124;
-    --toast-foreground: #d0d0d0;
+    --toast: #2a2a2d;
+    --toast-foreground: #eaeaea;
     --toast-success: #6fbf8f;
     --toast-warning: #d9b463;
     --toast-info: #aeb6c1;
-    --toast-muted: #98989b;
-    --elevation-toast: 0 0 0 1px rgb(255 255 255 / 12%), 0 12px 32px rgb(0 0 0 / 14%);
+    --toast-muted: #a9a9ab;
     --elevation-popover: 0 12px 28px -10px rgb(0 0 0 / 50%), 0 1px 2px rgb(0 0 0 / 40%);
     --elevation-tray-pop: 0 -14px 32px -12px rgb(0 0 0 / 60%);
     --elevation-control: 0 0 #0000;
@@ -2112,14 +2114,12 @@
   --tooltip-bg: #2c2c30;
   --tooltip-fg: #f4f4f5;
   --tooltip-border: rgb(255 255 255 / 14%);
-
-  --toast: #212124;
-  --toast-foreground: #d0d0d0;
+  --toast: #2a2a2d;
+  --toast-foreground: #eaeaea;
   --toast-success: #6fbf8f;
   --toast-warning: #d9b463;
   --toast-info: #aeb6c1;
-  --toast-muted: #98989b;
-  --elevation-toast: 0 0 0 1px rgb(255 255 255 / 12%), 0 12px 32px rgb(0 0 0 / 14%);
+  --toast-muted: #a9a9ab;
   --elevation-popover: 0 12px 28px -10px rgb(0 0 0 / 50%), 0 1px 2px rgb(0 0 0 / 40%);
   --elevation-tray-pop: 0 -14px 32px -12px rgb(0 0 0 / 60%);
   --elevation-control: 0 0 #0000;

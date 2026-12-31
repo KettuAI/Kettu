@@ -251,6 +251,34 @@ describe("a Bot's chat rows", () => {
     expect(row('Triage desk')).not.toBeNull()
   })
 
+  it('mark the chat that sent open work, also work a project lists (#11437)', async () => {
+    const send = (source: object, status = 'running') => {
+      const ids = { id: 'r', botId: BOT_ID, sessionId: 'Job', title: 'Job' }
+      const target = { targetHostId: null, targetPlatform: 'darwin' }
+      const request = { ...ids, ...target, status, source, archivedAt: null }
+      useBotsStore.setState({ requestsById: { r: request as unknown as BotRequest } })
+    }
+    setWork('Job', { status: 'running' })
+    const { container, row } = await mount()
+    const marked = () =>
+      [...container.querySelectorAll('[data-open-work]')].map((r) => r.getAttribute('title'))
+    act(() => send({ kind: 'main' }))
+    expect(marked()).toEqual(['Main chat'])
+    act(() => send({ kind: 'routine' }))
+    expect(marked()).toEqual([])
+    act(() => send({ kind: 'main', sessionId: 'other' }))
+    expect(marked()).toEqual(['second'])
+    const { bot } = useSessionsStore.getState().byId['Job']!
+    act(() => setWork('Job', { status: 'running', bot: { ...bot!, visibility: 'project' } }))
+    expect(row('Job')).toBeNull()
+    expect(marked()).toEqual(['second'])
+    act(() => {
+      send({ kind: 'main', sessionId: 'other' }, 'delivered')
+      setWork('Job', { status: 'ready' })
+    })
+    expect(marked()).toEqual([])
+  })
+
   const many = Array.from({ length: 9 }, (_, at) => ({ ...chat(`c${at}`, null), updatedAt: at }))
 
   it('list every chat in place, which the Bot remembers until it is deleted (#10224)', async () => {
