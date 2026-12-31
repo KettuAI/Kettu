@@ -559,16 +559,25 @@ function relationsOf(
   }
 }
 
+const PLUGIN_CARD_PATH = /^(?:sh\.kettu\/)?cards\/[^/.][^/]*$/
+
 function cardsOf(value: unknown): PluginCard[] {
   if (!Array.isArray(value)) return []
   return value.slice(0, PACKAGE_LIMITS.files).flatMap((raw: unknown): PluginCard[] => {
     if (!isRecord(raw) || typeof raw.name !== 'string' || !isCardId(raw.name)) return []
-    if (typeof raw.path !== 'string' || !safePackagePath(raw.path)) return []
+    if (
+      typeof raw.path !== 'string' ||
+      !safePackagePath(raw.path) ||
+      !PLUGIN_CARD_PATH.test(raw.path)
+    ) {
+      return []
+    }
     const locales = sanitizeCardLocales(raw.locales)
+    const title = typeof raw.title === 'string' ? raw.title.trim() : ''
     return [
       {
         name: raw.name,
-        ...(text(raw.title, CARD_LIMITS.nameChars) ? { title: raw.title } : {}),
+        ...(title.length > 0 && title.length <= CARD_LIMITS.nameChars ? { title } : {}),
         description: text(raw.description, CARD_LIMITS.descriptionChars) ? raw.description : '',
         ...(locales ? { locales } : {}),
         path: raw.path,

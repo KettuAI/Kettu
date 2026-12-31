@@ -10,7 +10,7 @@ import {
   type InstalledCard,
 } from '@shared/market-cards'
 import type { CommunityStanding } from '@shared/market-community'
-import type { MarketListing } from '@shared/market-publish'
+import { compareVersions, type MarketListing } from '@shared/market-publish'
 import { communityUpdateVersion } from '@shared/marketplace-updates'
 import type { DownloadedFile } from '../marketplace/community'
 import type { LogFn } from '../storage'
@@ -47,6 +47,7 @@ export interface CardUpdateRunResult {
 
 export class CardUpdates {
   private timers: ReturnType<typeof setTimeout>[] = []
+  private stopped = false
   private queue: Promise<unknown> = Promise.resolve()
   /** Versions already checked and left waiting for the user because their contract changed. */
   private readonly waiting = new Map<string, string>()
@@ -56,6 +57,7 @@ export class CardUpdates {
   /** Checks for drawing-only card updates a minute after startup, then every six hours. */
   start(): void {
     this.stop()
+    this.stopped = false
     const check = (): void => {
       void this.checkUpdates().catch((error: unknown) => {
         this.deps.log('warn', `Could not check reply cards for updates: ${String(error)}`)
@@ -69,6 +71,7 @@ export class CardUpdates {
   }
 
   stop(): void {
+    this.stopped = true
     for (const timer of this.timers) clearTimeout(timer)
     this.timers = []
   }
@@ -85,8 +88,8 @@ export class CardUpdates {
     return run
   }
 
-  private autoUpdateEnabled(): boolean {
-    return this.deps.autoUpdateSafeExtensions?.() !== false
+  private canContinue(): boolean {
+    return !this.stopped && this.deps.autoUpdateSafeExtensions?.() !== false
   }
 
   private async checkLocked(
@@ -94,12 +97,13 @@ export class CardUpdates {
   ): Promise<CardUpdateRunResult> {
     const updated: string[] = []
     const waiting: string[] = []
-    if (!this.autoUpdateEnabled()) return { updated, waiting }
+    if (!this.canContinue()) return { updated, waiting }
     const installed = (await this.deps.cards.list()).filter(isEnabledMarketplaceCard)
-    if (installed.length === 0) return { updated, waiting }
+    if (!this.canContinue() || installed.length === 0) return { updated, waiting }
     const standings = givenStandings ?? (await this.deps.standings())
+    if (!this.canContinue()) return { updated, waiting }
     for (const card of installed) {
-      if (!this.autoUpdateEnabled()) break
+      if (!this.canContinue()) break
       const { listingId } = card.source
       const nextVersion = communityUpdateVersion(standings[listingId], card.version)
       if (!nextVersion) {
@@ -112,9 +116,26 @@ export class CardUpdates {
       }
       try {
         const { listing, files } = await this.deps.download(listingId)
-        if (!this.autoUpdateEnabled()) break
+        if (!this.canContinue()) break
+        if (listing.id !== listingId) {
+          this.deps.log(
+            'warn',
+            `Skipped reply card update ${card.ref}: downloaded listing ${listing.id}, expected ${listingId}`,
+          )
+          continue
+        }
         if (listing.version === card.version) {
           this.waiting.delete(listingId)
+          continue
+        }
+        if (
+          listing.version !== nextVersion &&
+          compareVersions(listing.version, card.version) <= 0
+        ) {
+          this.deps.log(
+            'warn',
+            `Skipped reply card update ${card.ref}: downloaded stale version ${listing.version} (installed ${card.version}, expected ${nextVersion})`,
+          )
           continue
         }
         const entries = files.map(entryOf)
@@ -131,7 +152,7 @@ export class CardUpdates {
           waiting.push(card.ref)
           continue
         }
-        if (!this.autoUpdateEnabled()) break
+        if (!this.canContinue()) break
         const outcome = await this.deps.cards.updateMarketplaceCard(
           entries,
           {
@@ -143,19 +164,26 @@ export class CardUpdates {
           },
           card.version,
         )
-        if (outcome.status === 'skipped') continue
+        if (outcome.status === 'skipped') {
+          if (this.stopped) break
+          continue
+        }
         if (outcome.status === 'invalid') {
           this.deps.log(
             'warn',
             `Could not auto-update reply card ${card.ref} to ${listing.version}: ${outcome.problems[0]?.message ?? 'invalid card'}`,
           )
+          if (this.stopped) break
           continue
         }
         this.waiting.delete(listingId)
         updated.push(outcome.card.ref)
+        if (this.stopped) break
         await this.deps.count?.(listing.id, listing.version, 'update')
+        if (this.stopped) break
       } catch (error) {
         this.deps.log('warn', `Could not check update for reply card ${card.ref}: ${String(error)}`)
+        if (this.stopped) break
       }
     }
     return { updated, waiting }

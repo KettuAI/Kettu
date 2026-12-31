@@ -235,11 +235,28 @@ describe('the parts of a card', () => {
       expect(sanitizeCardLocales(valid.manifest.locales)).toEqual(valid.manifest.locales)
     }
 
-    const longTag = 'x'.repeat(CARD_LIMITS.localeTagChars + 1)
+    const longTag = `en-${'abcde-'.repeat(11)}ab`
+    expect(longTag.length).toBeGreaterThan(CARD_LIMITS.localeTagChars)
     expect(validateCardFiles(folder({ name: { en: 'Board', [longTag]: 'Board' } })).ok).toBe(false)
 
     const tooMany: Record<string, string> = { en: 'Board' }
-    for (let i = 0; i < CARD_LIMITS.locales; i++) tooMany[`l-${i}`] = `B ${i}`
+    for (let i = 0; i < CARD_LIMITS.locales; i++) tooMany[`la-${i}`] = `B ${i}`
     expect(validateCardFiles(folder({ name: tooMany })).ok).toBe(false)
+  })
+
+  it('rejects __proto__, constructor, prototype, toString, and non-BCP-47 locale tags without prototype tampering', () => {
+    for (const bad of ['__proto__', 'constructor', 'prototype', 'toString', 'x', 'en_US']) {
+      const nameObj = JSON.parse(`{"en":"Board",${JSON.stringify(bad)}:"Tampered"}`) as unknown
+      expect(validateCardFiles(folder({ name: nameObj })).ok).toBe(false)
+    }
+
+    const malicious = JSON.parse(
+      '{"en":{"name":"Board"},"__proto__":{"polluted":"yes","name":"Evil"},"constructor":{"name":"Bad"},"prototype":{"name":"Bad"},"toString":{"name":"Bad"}}',
+    ) as unknown
+    const sanitized = sanitizeCardLocales(malicious)
+    expect(sanitized).toEqual({ en: { name: 'Board' } })
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+    expect(Object.getPrototypeOf(sanitized)).toBe(Object.prototype)
+    expect(Object.prototype.hasOwnProperty.call(sanitized, '__proto__')).toBe(false)
   })
 })

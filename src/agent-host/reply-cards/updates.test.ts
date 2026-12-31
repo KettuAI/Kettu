@@ -263,4 +263,86 @@ describe('CardUpdates', () => {
     expect(await store.list()).toEqual([])
     expect(counted).toBe(0)
   })
+
+  it('rejects stale mirror downgrades or mismatched listing ids while allowing explicit withdrawn-version moves', async () => {
+    await store.install(
+      entries(cardFiles('radar', '1.2.0')),
+      sourceOf('cardlist23', 'radar', '1.2.0'),
+    )
+    let counted = 0
+    let returnedListing = listingOf('cardlist23', 'radar', '1.1.0')
+    let returnedFiles = cardFiles('radar', '1.1.0', {}, '<div>stale 1.1.0</div>')
+
+    const standingsUpgrade: Record<string, CommunityStanding> = {
+      cardlist23: { state: 'listed', current: '1.3.0', versions: ['1.0.0', '1.2.0', '1.3.0'] },
+    }
+    const updater = new CardUpdates({
+      cards: store,
+      standings: async () => standingsUpgrade,
+      download: async () => ({
+        listing: returnedListing,
+        files: downloaded(returnedFiles),
+      }),
+      count: () => {
+        counted++
+      },
+      log: () => {},
+    })
+
+    // Stale CDN returning 1.1.0 when standing promised 1.3.0 must NOT downgrade 1.2.0.
+    expect(await updater.checkUpdates(standingsUpgrade)).toEqual({ updated: [], waiting: [] })
+    expect((await store.list())[0]?.version).toBe('1.2.0')
+    expect(counted).toBe(0)
+
+    // Mismatched listing id is also rejected.
+    returnedListing = listingOf('otherlst23', 'radar', '1.3.0')
+    returnedFiles = cardFiles('radar', '1.3.0', {}, '<div>wrong id</div>')
+    expect(await updater.checkUpdates(standingsUpgrade)).toEqual({ updated: [], waiting: [] })
+    expect((await store.list())[0]?.version).toBe('1.2.0')
+    expect(counted).toBe(0)
+
+    // Explicit withdrawn-version move (1.2.0 withdrawn, current is 1.1.0 === nextVersion) succeeds.
+    const standingsWithdrawn: Record<string, CommunityStanding> = {
+      cardlist23: { state: 'listed', current: '1.1.0', versions: ['1.0.0', '1.1.0'] },
+    }
+    returnedListing = listingOf('cardlist23', 'radar', '1.1.0')
+    returnedFiles = cardFiles('radar', '1.1.0', {}, '<div>safe 1.1.0</div>')
+    expect(await updater.checkUpdates(standingsWithdrawn)).toEqual({
+      updated: ['kettu-labs/radar'],
+      waiting: [],
+    })
+    expect((await store.list())[0]?.version).toBe('1.1.0')
+    expect(counted).toBe(1)
+  })
+
+  it('aborts an in-flight update batch immediately when stop() is called during shutdown', async () => {
+    await store.install(entries(cardFiles('radar', '1.0.0')), sourceOf('cardlist23', 'radar'))
+    await store.install(entries(cardFiles('board', '1.0.0')), sourceOf('cardlist24', 'board'))
+
+    const downloads: string[] = []
+    const standings: Record<string, CommunityStanding> = {
+      cardlist23: { state: 'listed', current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
+      cardlist24: { state: 'listed', current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
+    }
+    const updater = new CardUpdates({
+      cards: store,
+      standings: async () => standings,
+      download: async (id) => {
+        downloads.push(id)
+        updater.stop()
+        return {
+          listing: listingOf(id, id === 'cardlist23' ? 'radar' : 'board', '1.0.1'),
+          files: downloaded(
+            cardFiles(id === 'cardlist23' ? 'radar' : 'board', '1.0.1', {}, '<div>v2</div>'),
+          ),
+        }
+      },
+      log: () => {},
+    })
+
+    updater.start()
+    expect(await updater.checkUpdates(standings)).toEqual({ updated: [], waiting: [] })
+    expect(downloads).toHaveLength(1)
+    expect((await store.list()).map((c) => c.version)).toEqual(['1.0.0', '1.0.0'])
+  })
 })

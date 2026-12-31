@@ -3,7 +3,6 @@
 // under `assets/`. What a card says about itself goes into agents' instructions, so its words are
 // held to a few plain ones here, before anything is installed or uploaded.
 
-import { readLocalizedLine } from './avatar-packs'
 import { isReadmeFile, LISTING_FILE } from './listing-manifest'
 import {
   isBuiltInReplyCardKind,
@@ -148,33 +147,81 @@ const line = (value: unknown, most: number): string | null => {
   return text === '' || text.length > most || /[\r\n\0]/.test(text) ? null : text
 }
 
-const isCardLocaleTag = (tag: string): boolean =>
-  tag.length > 0 &&
+const LOCALE_TAG = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/
+const FORBIDDEN_LOCALE_TAGS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'valueof',
+])
+
+export const isCardLocaleTag = (tag: string): boolean =>
   tag.length <= CARD_LIMITS.localeTagChars &&
-  tag.trim() === tag &&
-  !/[\r\n\0]/.test(tag)
+  LOCALE_TAG.test(tag) &&
+  !FORBIDDEN_LOCALE_TAGS.has(tag.toLowerCase())
+
+function definePlainProperty<T>(target: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  })
+}
+
+function readCardLocalizedField(
+  value: unknown,
+  most: number,
+): { text: string | null; locales: Map<string, string>; invalidTag: boolean } {
+  const locales = new Map<string, string>()
+  if (typeof value === 'string') {
+    return { text: line(value, most), locales, invalidTag: false }
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return { text: null, locales, invalidTag: false }
+  }
+  let primary: string | null = null
+  let invalidTag = false
+  for (const lang of Object.keys(value)) {
+    if (!isCardLocaleTag(lang)) {
+      invalidTag = true
+      continue
+    }
+    const raw = Object.getOwnPropertyDescriptor(value, lang)?.value
+    const clean = line(raw, most)
+    if (clean === null) continue
+    locales.set(lang, clean)
+    if (lang.toLowerCase() === 'en' && primary === null) primary = clean
+  }
+  if (primary === null) primary = locales.values().next().value ?? null
+  return { text: primary, locales, invalidTag }
+}
 
 /** Normalizes a card's `locales` map against `CARD_LIMITS` so discovery and restore share one rule. */
 export function sanitizeCardLocales(value: unknown): CardManifest['locales'] {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const cleaned: NonNullable<CardManifest['locales']> = {}
-  let count = 0
-  for (const [lang, raw] of Object.entries(value)) {
-    if (count >= CARD_LIMITS.locales) break
-    if (!isCardLocaleTag(lang) || typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-      continue
-    }
-    const entry = raw as Record<string, unknown>
-    const name = line(entry.name, CARD_LIMITS.nameChars)
-    const description = line(entry.description, CARD_LIMITS.descriptionChars)
+  const entries = new Map<string, { name?: string; description?: string }>()
+  for (const lang of Object.keys(value)) {
+    if (entries.size >= CARD_LIMITS.locales) break
+    if (!isCardLocaleTag(lang)) continue
+    const raw = Object.getOwnPropertyDescriptor(value, lang)?.value
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
+    const name = line(Object.getOwnPropertyDescriptor(raw, 'name')?.value, CARD_LIMITS.nameChars)
+    const description = line(
+      Object.getOwnPropertyDescriptor(raw, 'description')?.value,
+      CARD_LIMITS.descriptionChars,
+    )
     if (name === null && description === null) continue
-    cleaned[lang] = {
+    entries.set(lang, {
       ...(name !== null ? { name } : {}),
       ...(description !== null ? { description } : {}),
-    }
-    count++
+    })
   }
-  return count > 0 ? cleaned : undefined
+  if (entries.size === 0) return undefined
+  const cleaned: NonNullable<CardManifest['locales']> = {}
+  for (const [lang, entry] of entries) definePlainProperty(cleaned, lang, entry)
+  return cleaned
 }
 
 /** The text of the one `ui` block a sample holds, or null. */
@@ -204,10 +251,10 @@ function readManifest(source: string, problems: CardProblem[]): CardManifest | n
     wrong(`\`${id}\` is the name of a built-in card. Pick another id.`)
   const version = line(read.version, 64) ?? ''
   if (!VERSION.test(version)) wrong('`version` must be a version such as 1.0.0.')
-  const name = readLocalizedLine(read.name, CARD_LIMITS.nameChars)
+  const name = readCardLocalizedField(read.name, CARD_LIMITS.nameChars)
   if (!name.text)
     wrong(`card.json needs a \`name\` of at most ${CARD_LIMITS.nameChars} characters.`)
-  const description = readLocalizedLine(read.description, CARD_LIMITS.descriptionChars)
+  const description = readCardLocalizedField(read.description, CARD_LIMITS.descriptionChars)
   if (!description.text) {
     wrong(
       `card.json needs a \`description\` of at most ${CARD_LIMITS.descriptionChars} characters.`,
@@ -251,22 +298,26 @@ function readManifest(source: string, problems: CardProblem[]): CardManifest | n
     }
   }
   const license = line(read.license, 64)
-  const rawLocales: Record<string, { name?: string; description?: string }> = {}
-  for (const [language, text] of Object.entries(name.locales)) {
-    rawLocales[language] = { ...rawLocales[language], name: text }
+  const mergedLocales = new Map<string, { name?: string; description?: string }>()
+  for (const [language, text] of name.locales) {
+    mergedLocales.set(language, { ...mergedLocales.get(language), name: text })
   }
-  for (const [language, text] of Object.entries(description.locales)) {
-    rawLocales[language] = { ...rawLocales[language], description: text }
+  for (const [language, text] of description.locales) {
+    mergedLocales.set(language, { ...mergedLocales.get(language), description: text })
   }
-  const localeKeys = Object.keys(rawLocales)
-  if (localeKeys.some((tag) => !isCardLocaleTag(tag))) {
+  if (name.invalidTag || description.invalidTag) {
     wrong(
-      `Locale tags in \`name\` and \`description\` must be 1 to ${CARD_LIMITS.localeTagChars} plain characters.`,
+      `Locale tags in \`name\` and \`description\` must be valid BCP-47 tags of at most ${CARD_LIMITS.localeTagChars} characters.`,
     )
-  } else if (localeKeys.length > CARD_LIMITS.locales) {
+  } else if (mergedLocales.size > CARD_LIMITS.locales) {
     wrong(`A card may declare at most ${CARD_LIMITS.locales} locales.`)
   }
-  const locales = sanitizeCardLocales(rawLocales)
+  let locales: CardManifest['locales']
+  if (mergedLocales.size > 0) {
+    const built: NonNullable<CardManifest['locales']> = {}
+    for (const [language, entry] of mergedLocales) definePlainProperty(built, language, entry)
+    locales = sanitizeCardLocales(built)
+  }
   if (problems.length > 0) return null
   return {
     format: CARD_FORMAT,
@@ -417,9 +468,11 @@ export const cardOffer = (
   columns: card.columns,
 })
 
+const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+
 const sortOptions = (options: readonly CardOption[] | undefined): CardOption[] =>
   [...(options ?? [])].sort(
-    (a, b) => a.name.localeCompare(b.name) || a.about.localeCompare(b.about),
+    (a, b) => compareCodeUnits(a.name, b.name) || compareCodeUnits(a.about, b.about),
   )
 
 /**

@@ -1,10 +1,12 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { pluginCardAuthor } from '@shared/market-cards'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { applyListEdit } from '@shared/settings'
+import { createHostCards } from '../host/card-handlers'
+import type { MarketCommunityService } from '../marketplace/community'
 import { PluginsService } from '../plugins/service'
 import { emptyPluginsFile, parsePluginsFile } from '../plugins/store'
 import { pluginCardsOf } from './plugin-cards'
@@ -162,6 +164,13 @@ describe('plugin-bundled reply cards lifecycle', () => {
 
     // Disable the plugin, simulate a host restart, then permanently uninstall: persisted off/used
     // entries are still cleared even though the disabled plugin's cards were not active at startup.
+    await cards.page(boardRef)
+    const stateBefore = JSON.parse(
+      await readFile(path.join(root, 'reply-cards', 'state.json'), 'utf8'),
+    ) as { off: string[]; used: Record<string, number> }
+    expect(stateBefore.off).toContain(metricsRef)
+    expect(stateBefore.used[boardRef]).toEqual(expect.any(Number))
+
     await plugins.setEnabled(installed.id, false)
     await cards.syncPlugins()
     const restartedCards = new ReplyCardStore(root)
@@ -171,7 +180,13 @@ describe('plugin-bundled reply cards lifecycle', () => {
     await restartedCards.forgetPlugin(installed.id)
     expect(await restartedCards.list()).toEqual([])
 
-    // Verify state.json no longer holds stale entries for the uninstalled plugin's cards.
+    const stateAfter = JSON.parse(
+      await readFile(path.join(root, 'reply-cards', 'state.json'), 'utf8'),
+    ) as { off: string[]; used: Record<string, number> }
+    expect(stateAfter.off.some((ref) => ref.startsWith(`${author}/`))).toBe(false)
+    expect(Object.keys(stateAfter.used).some((ref) => ref.startsWith(`${author}/`))).toBe(false)
+
+    // Reinstalling starts fresh with all cards enabled.
     const plan2 = await plugins.inspect({ kind: 'local', path: sourceDir })
     const reinstalled = await plugins.install(plan2.token)
     const author2 = pluginCardAuthor(reinstalled.id)
@@ -180,5 +195,97 @@ describe('plugin-bundled reply cards lifecycle', () => {
       [`${author2}/board`, true],
       [`${author2}/metrics`, true],
     ])
+  })
+
+  it('excludes cards from plugins held back by an active recall', async () => {
+    const cardDir = path.join(root, 'recalled-pkg', 'cards', 'board')
+    await writeTree(cardDir, {
+      'card.json': JSON.stringify({
+        format: 1,
+        id: 'board',
+        version: '1.0.0',
+        name: 'Recalled board',
+        description: 'Should not appear while recalled.',
+        use: 'shows sprint tasks',
+        columns: ['Task'],
+      }),
+      'card.html': '<div>recalled</div>',
+      'sample.md': '```ui board\n| Task |\n|---|\n| A |\n```',
+    })
+    const fakePlugin = {
+      id: 'p0123456789ab',
+      enabled: true,
+      installedAt: 10,
+      updatedAt: 20,
+      contents: {
+        title: 'Recalled Kit',
+        cards: [{ name: 'board', description: 'desc', path: 'cards/board' }],
+      },
+      recall: {
+        id: 'rec-1',
+        reason: { en: 'Security issue' },
+        recalledAt: 15,
+        stopped: true,
+        accepted: false,
+      },
+    }
+    const sources = await pluginCardsOf({
+      list: async () => [fakePlugin as never],
+      packageDirOf: () => path.join(root, 'recalled-pkg'),
+    })
+    expect(sources).toEqual([])
+  })
+
+  it('defers plugin card attachment until HostCards.start() runs after startup recalls', async () => {
+    const cardDir = path.join(root, 'pkg', 'cards', 'board')
+    await writeTree(cardDir, {
+      'card.json': JSON.stringify({
+        format: 1,
+        id: 'board',
+        version: '1.0.0',
+        name: 'Board',
+        description: 'Sprint board.',
+        use: 'shows sprint tasks',
+        columns: ['Task'],
+      }),
+      'card.html': '<div>ok</div>',
+      'sample.md': '```ui board\n| Task |\n|---|\n| A |\n```',
+    })
+    const hostCards = createHostCards(root, () => {}, log)
+    const fakePlugin = {
+      id: 'p0123456789ab',
+      enabled: true,
+      installedAt: 10,
+      updatedAt: 20,
+      contents: {
+        title: 'Sprint Kit',
+        cards: [{ name: 'board', description: 'desc', path: 'cards/board' }],
+      },
+      recall: null,
+    }
+    hostCards.attach(
+      {
+        list: async () => [fakePlugin as never],
+        packageDirOf: () => path.join(root, 'pkg'),
+      },
+      {
+        installed: async () => ({ standings: {}, updatedAt: 0 }),
+        download: async () => {
+          throw new Error('unused')
+        },
+        count: async () => {},
+      } as unknown as MarketCommunityService,
+      () => ({ autoUpdateSafeExtensions: false }),
+    )
+
+    // Before start() (while recalls are still loading), neither list() nor syncPlugins() exposes plugin cards.
+    hostCards.syncPlugins()
+    expect(await hostCards.store.list()).toEqual([])
+
+    // Once start() runs in finishPlugins() after holdRecalled(), plugin cards become active.
+    hostCards.start()
+    hostCards.stop()
+    await hostCards.store.syncPlugins()
+    expect((await hostCards.store.list()).map((c) => c.ref)).toEqual(['plugin-p0123456789ab/board'])
   })
 })

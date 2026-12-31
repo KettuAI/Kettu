@@ -158,4 +158,48 @@ describe('the stored plugin cards', () => {
     expect(restored?.['zh-CN']).toEqual({ name: '冲刺看板', description: '按状态展示冲刺任务。' })
     expect(restored).toEqual(locales)
   })
+
+  it('enforces card folder path shapes, drops empty titles, and blocks __proto__ locale keys on restore', () => {
+    const raw = JSON.parse(
+      JSON.stringify({
+        plugins: {
+          p0123456789ab: {
+            source: { kind: 'github', url: 'https://github.com/example/sprint-kit' },
+            dir: 'v-0123456789ab',
+            installedAt: 1,
+            updatedAt: 1,
+            contents: {
+              name: 'sprint-kit',
+              cards: [
+                {
+                  name: 'board',
+                  title: '   ',
+                  description: 'Valid card.',
+                  path: 'sh.kettu/cards/board',
+                  locales: JSON.parse(
+                    '{"zh-CN":{"name":"看板"},"__proto__":{"name":"Evil"},"constructor":{"name":"Bad"}}',
+                  ),
+                },
+                { name: 'wrong-folder', description: 'not in cards/', path: 'skills/board' },
+                { name: 'nested-too-deep', description: 'nested', path: 'cards/a/b' },
+                { name: 'hidden', description: 'dot dir', path: 'cards/.board' },
+              ],
+            },
+          },
+        },
+      }),
+    ) as Record<string, unknown>
+    const parsed = parsePluginsFile(raw)
+    if (typeof parsed === 'string') throw new Error(parsed)
+    const cards = Object.values(parsed.plugins)[0]?.contents.cards
+    expect(cards).toEqual([
+      {
+        name: 'board',
+        description: 'Valid card.',
+        locales: { 'zh-CN': { name: '看板' } },
+        path: 'sh.kettu/cards/board',
+      },
+    ])
+    expect(Object.prototype.hasOwnProperty.call(cards?.[0]?.locales ?? {}, '__proto__')).toBe(false)
+  })
 })

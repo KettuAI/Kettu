@@ -232,4 +232,59 @@ describe('ReplyCardStore', () => {
     await Promise.all([store.setEnabled('me/board', false), store.syncPlugins()])
     expect((await store.list()).find((c) => c.ref === 'me/board')?.enabled).toBe(false)
   })
+
+  it('refuses remove() on disabled plugin refs without wiping their saved off state and rejects spoofed plugin handles', async () => {
+    const pluginFolder = path.join(data, 'plugin-pkg', 'cards', 'board')
+    for (const [name, text] of Object.entries(files('board'))) {
+      await mkdir(path.dirname(path.join(pluginFolder, name)), { recursive: true })
+      await writeFile(path.join(pluginFolder, name), text)
+    }
+    const pluginRef = 'plugin-p0123456789ab/board'
+    let enabled = true
+    store.setPluginCards(async () =>
+      enabled
+        ? [
+            {
+              pluginId: 'p0123456789ab',
+              pluginTitle: 'Sprint Kit',
+              cardId: 'board',
+              folder: pluginFolder,
+              installedAt: 100,
+            },
+          ]
+        : [],
+    )
+    await store.setEnabled(pluginRef, false)
+    enabled = false
+    await store.syncPlugins()
+
+    // Even while the plugin is disabled, remove() must refuse the plugin-namespaced ref and keep off.
+    await expect(store.remove(pluginRef)).rejects.toThrow(/plugin/)
+    enabled = true
+    await store.syncPlugins()
+    expect(await store.list()).toMatchObject([{ ref: pluginRef, enabled: false }])
+
+    // Standalone Marketplace install attempting to spoof a plugin-p<12hex> handle is rejected.
+    const spoofed = await store.install(entries(files('board')), {
+      kind: 'marketplace',
+      listingId: 'cardlist23',
+      handle: 'plugin-p0123456789ab',
+      slug: 'board',
+      version: '1.0.0',
+    })
+    expect(spoofed.ok).toBe(false)
+  })
+
+  it('keeps standalone cards working and logs a warning if the plugin card provider throws', async () => {
+    await store.install(entries(files('board')), { kind: 'local' })
+    const warnings: string[] = []
+    const logged = new ReplyCardStore(data, (level, msg) => {
+      if (level === 'warn') warnings.push(msg)
+    })
+    logged.setPluginCards(async () => {
+      throw new Error('corrupt plugins store')
+    })
+    expect((await logged.list()).map((c) => c.ref)).toEqual(['me/board'])
+    expect(warnings.some((m) => m.includes('corrupt plugins store'))).toBe(true)
+  })
 })

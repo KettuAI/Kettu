@@ -181,7 +181,10 @@ export class ReplyCardStore {
   private pluginCardsProvider: (() => Promise<PluginCardSource[]>) | null = null
   private pluginFolders = new Map<string, string>()
 
-  constructor(dataPath: string) {
+  constructor(
+    dataPath: string,
+    private readonly log?: LogFn,
+  ) {
     this.root = path.join(dataPath, 'reply-cards')
   }
 
@@ -236,7 +239,7 @@ export class ReplyCardStore {
 
   /** Reads the cards ahead of the first session, whose instructions name them. */
   static open(dataPath: string, log: LogFn): ReplyCardStore {
-    const store = new ReplyCardStore(dataPath)
+    const store = new ReplyCardStore(dataPath, log)
     void store
       .list()
       .catch((error: unknown) => log('warn', `Could not read the cards: ${String(error)}`))
@@ -280,7 +283,12 @@ export class ReplyCardStore {
     }
     const nextPluginFolders = new Map<string, string>()
     if (this.pluginCardsProvider) {
-      const entries = await this.pluginCardsProvider()
+      let entries: PluginCardSource[] = []
+      try {
+        entries = await this.pluginCardsProvider()
+      } catch (error) {
+        this.log?.('warn', `Could not read plugin reply cards: ${String(error)}`)
+      }
       for (const entry of entries) {
         const ref = `${pluginCardAuthor(entry.pluginId)}/${entry.cardId}`
         if (!isCardRef(ref) || taken.has(ref)) continue
@@ -322,12 +330,9 @@ export class ReplyCardStore {
   }
 
   private async writeStateLocked(state: CardsState): Promise<void> {
-    this.state = state
     await mkdir(this.root, { recursive: true })
-    await writeFileAtomic(
-      path.join(this.root, STATE_FILE),
-      `${JSON.stringify(this.state, null, 2)}\n`,
-    )
+    await writeFileAtomic(path.join(this.root, STATE_FILE), `${JSON.stringify(state, null, 2)}\n`)
+    this.state = state
   }
 
   /** The listings the installed cards came from, to learn of newer versions. */
@@ -439,7 +444,10 @@ export class ReplyCardStore {
   async remove(ref: string): Promise<void> {
     await this.run(async () => {
       await this.ensureLoadedLocked()
-      if (this.pluginFolders.has(ref)) {
+      const pluginScoped =
+        this.pluginFolders.has(ref) ||
+        (isCardRef(ref) && isPluginCardAuthor(ref.slice(0, ref.indexOf('/'))))
+      if (pluginScoped) {
         throw new HostError(
           'invalid_params',
           'A card bundled by a plugin is removed with its plugin.',

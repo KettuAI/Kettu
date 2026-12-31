@@ -167,7 +167,7 @@ export function OwnCardDialog({
   const shown = card ?? last
   return (
     <MarketDialog open={card !== null} onOpenChange={(open) => !open && onClose()} width="wide">
-      {shown && <OwnCard card={shown} onClose={onClose} />}
+      {shown && <OwnCard key={shown.ref} card={shown} onClose={onClose} />}
     </MarketDialog>
   )
 }
@@ -209,7 +209,7 @@ function OwnCard({ card, onClose }: { card: InstalledCard; onClose: () => void }
         ) : (
           <Sample name={card.ref} preview={page ? { page, sample: card.sample } : null} />
         )}
-        {asking && <p role="alert">{t('cards.removeOwnText')}</p>}
+        {asking && card.source.kind !== 'plugin' && <p role="alert">{t('cards.removeOwnText')}</p>}
       </MarketDialogBody>
       <MarketDialogFoot
         start={

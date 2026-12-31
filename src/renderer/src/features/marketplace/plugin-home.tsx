@@ -173,8 +173,8 @@ function PluginParts({
   const hasCards = Boolean(contents.cards?.length)
   const hostCards = useCards(scope.hostId)
   useEffect(() => {
-    if (hasCards) void loadCards(scope.hostId)
-  }, [hasCards, scope.hostId])
+    if (hasCards && !offline) void loadCards(scope.hostId)
+  }, [hasCards, offline, scope.hostId])
   const templateKey =
     plugin.enabled && contents.templates.length > 0
       ? `${scope.hostId ?? 'local'}:${plugin.id}:${plugin.updatedAt}`
