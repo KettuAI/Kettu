@@ -4,7 +4,7 @@ import type { CommunityItem } from '@shared/market-community'
 import type { PublishableKind } from '@shared/market-publish'
 
 export type SearchRiskSummary =
-  'theme' | 'content-only' | 'includes-mcp' | 'sandbox-script' | 'native-tier3' | 'unknown'
+  'theme' | 'card' | 'content-only' | 'includes-mcp' | 'sandbox-script' | 'native-tier3' | 'unknown'
 
 export interface SearchResultItem {
   id: string
@@ -15,6 +15,8 @@ export interface SearchResultItem {
   summary: string
   installed: boolean
   riskSummary: SearchRiskSummary
+  use?: string
+  columns?: string[]
   note?: string
 }
 
@@ -67,12 +69,8 @@ export function searchKindToCommunity(kind: SearchResultItem['kind']): Publishab
 /** The most a listing says it runs; one that says nothing either way is never content only. */
 export function communityRiskSummary(item: CommunityItem): SearchRiskSummary {
   if (item.kind === 'theme' || item.kind === 'avatar-pack') return 'theme'
-  if (
-    item.kind === 'skill' ||
-    item.kind === 'bot-template' ||
-    item.kind === 'role' ||
-    item.kind === 'card'
-  ) {
+  if (item.kind === 'card') return 'card'
+  if (item.kind === 'skill' || item.kind === 'bot-template' || item.kind === 'role') {
     return 'content-only'
   }
   if (item.kind === 'mcp-server') return 'includes-mcp'

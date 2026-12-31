@@ -71,14 +71,14 @@ export async function checkArguments(
       // Kettu asks the user about every one of these, and there is no session to ask them in.
       if (input.source === undefined || input.source === null || input.source === '') return input
       throw new Error(
-        'source is not for plugins: only the user adds a skill from outside the Marketplace. ' +
-          'extensions.addSkill adds one of your own.',
+        'source is not for plugins: only the user adds a skill or card from outside the ' +
+          'Marketplace. extensions.addSkill adds one of your own.',
       )
     }
     case 'switch_extension':
       for (const change of entries(input.changes)) {
         refuseKind(change.kind)
-        refuseItem(deps.kept().skills, change.id)
+        if (change.kind === 'skill') refuseItem(deps.kept().skills, change.id)
       }
       return input
     case 'switch_mcp_servers':
@@ -136,10 +136,10 @@ function refuseClosedSetting(id: unknown): void {
 }
 
 function refuseKind(kind: unknown): void {
-  if (kind === 'skill' || kind === 'theme') return
+  if (kind === 'skill' || kind === 'theme' || kind === 'card') return
   throw new Error(
-    `kind must be skill or theme: ${TOOL_CLOSED.plugins}, so only the user installs, removes ` +
-      'or switches plugins',
+    `kind must be skill, theme or card: ${TOOL_CLOSED.plugins}, so only the user installs, ` +
+      'removes or switches plugins',
   )
 }
 

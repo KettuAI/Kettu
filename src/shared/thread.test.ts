@@ -990,8 +990,47 @@ describe('isThreadEntry', () => {
           from: 'Kettu',
           to: 'Nord',
         },
+        {
+          kind: 'card',
+          id: 'kettu-labs/task-board',
+          title: 'Task Board',
+          field: 'enabled',
+          from: true,
+          to: false,
+        },
       ],
-      restore: [{ kind: 'theme_active', from: 'kettu', to: 'nord' }],
+      restore: [
+        { kind: 'theme_active', from: 'kettu', to: 'nord' },
+        {
+          kind: 'card_enabled',
+          cardRef: 'kettu-labs/task-board',
+          installedAt: 1_500,
+          from: true,
+          to: false,
+        },
+      ],
+      expiresAt: 0,
+      outcome: { kind: 'done' },
+      after: 'm:1',
+    },
+    {
+      kind: 'extension_change',
+      id: 'e:22d',
+      action: 'install',
+      install: {
+        kind: 'card',
+        installedId: 'kettu-labs/task-board',
+        listingId: 'defghjkm26',
+        name: 'task-board',
+        title: 'Task Board',
+        publisher: '@kettu-labs',
+        trust: 'official',
+        sourceKind: 'kettu',
+        sourceLabel: '@kettu-labs/task-board',
+        risk: 'low',
+      },
+      items: [],
+      restore: [{ kind: 'uninstall_card', cardRef: 'kettu-labs/task-board', installedAt: 1_500 }],
       expiresAt: 0,
       outcome: { kind: 'done' },
       after: 'm:1',
@@ -3282,6 +3321,71 @@ describe('PendingPermission mcpTool validation (#8541)', () => {
         },
       }),
     ).toBe(false)
+  })
+
+  it('rejects malformed uninstall_card and card_enabled restore records on extension_change entries', () => {
+    const baseExt = {
+      kind: 'extension_change' as const,
+      id: 'ext-card-1',
+      action: 'install' as const,
+      install: null,
+      items: [],
+      expiresAt: 0,
+      outcome: { kind: 'done' as const },
+      after: null,
+    }
+    expect(
+      isThreadEntry({
+        ...baseExt,
+        restore: [{ kind: 'uninstall_card', cardRef: 'kettu-labs/task-board', installedAt: 1_500 }],
+      }),
+    ).toBe(true)
+    expect(
+      isThreadEntry({
+        ...baseExt,
+        restore: [
+          {
+            kind: 'card_enabled',
+            cardRef: 'kettu-labs/task-board',
+            installedAt: 1_500,
+            from: true,
+            to: false,
+          },
+        ],
+      }),
+    ).toBe(true)
+
+    for (const bad of [
+      { kind: 'uninstall_card', cardRef: 'kettu-labs/task-board' },
+      { kind: 'uninstall_card', cardRef: '', installedAt: 1_500 },
+      { kind: 'uninstall_card', cardRef: 123, installedAt: 1_500 },
+      { kind: 'uninstall_card', cardRef: 'kettu-labs/task-board', installedAt: '1500' },
+      { kind: 'uninstall_card', cardRef: 'kettu-labs/task-board', installedAt: Number.NaN },
+      { kind: 'card_enabled', cardRef: 'kettu-labs/task-board', from: true, to: false },
+      {
+        kind: 'card_enabled',
+        cardRef: '',
+        installedAt: 1_500,
+        from: true,
+        to: false,
+      },
+      {
+        kind: 'card_enabled',
+        cardRef: 'kettu-labs/task-board',
+        installedAt: 1_500,
+        from: 'true',
+        to: false,
+      },
+      {
+        kind: 'card_enabled',
+        cardRef: 'kettu-labs/task-board',
+        installedAt: 1_500,
+        from: true,
+        to: null,
+      },
+    ]) {
+      expect(isThreadEntry({ ...baseExt, restore: [bad] })).toBe(false)
+    }
   })
 })
 

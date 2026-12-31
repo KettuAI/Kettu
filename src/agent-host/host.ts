@@ -443,6 +443,7 @@ import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
 import { PluginActivityStore } from './plugin-runtime/activity'
 import { botSshDeps, givenTools } from './host/bot-ssh'
 import { pluginCatalog } from './host/plugin-catalog'
+import { cardExtensionDeps } from './host/card-handlers'
 import {
   collectKeptMarketListingIds,
   marketArtifactHandlers,
@@ -1915,8 +1916,7 @@ export class AgentHost {
         const own = this.sessions.sessionFolder(sessionId)
         return own !== null && isInside(folder, own, this.options.platform ?? process.platform)
       },
-      searchCommunity: (query) => this.marketCommunity.directory(query, false, true),
-      getListing: (id) => this.marketCommunity.listing(id, true),
+      ...cardExtensionDeps(this.marketStores.replyCards, () => this.marketCommunity),
       skillCatalog: async () => {
         const res = await this.marketSkills.skills(false, true)
         return { catalog: res.catalog, error: res.error }

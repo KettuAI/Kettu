@@ -309,11 +309,14 @@ describe('what a tool may not be used for', () => {
       ['install_extension', { source: 'https://github.com/a/b' }],
       ['install_extension', { kind: 'skill', source: 'https://github.com/a/b' }],
       ['install_extension', { kind: 'skill', source: '/work/app/skill' }],
+      ['install_extension', { kind: 'card', source: 'https://github.com/a/b' }],
+      ['install_extension', { kind: 'card', source: '/work/app/card' }],
       ['switch_extension', { changes: [{ kind: 'plugin', id: 'x', on: true }] }],
       [
         'switch_extension',
         { changes: [{ kind: 'skill', id: 'plugin:pba9876543210:own', on: true }] },
       ],
+      ['switch_extension', { changes: [{ kind: 'skill', id: 'own', enabled: false }] }],
       ['switch_mcp_servers', { changes: [{ server: 'db', on: false }] }],
       ['switch_mcp_servers', { changes: [{ server: 'plugin:p0123456789ab:db', on: false }] }],
       ['change_settings', { changes: [{ id: 'plugins.text:p0123456789ab:token', value: 'x' }] }],
@@ -321,6 +324,20 @@ describe('what a tool may not be used for', () => {
       await expect(call(all, name, input), name).rejects.toThrow(/plugin/)
     }
     expect(runs).toHaveLength(0)
+
+    // Marketplace cards are allowed for plugins with extensions.register, even when a plugin skill shares the bare name
+    await call(['extensions.register'], 'install_extension', { kind: 'card', id: 'defghjkm26' })
+    await call(['extensions.register'], 'switch_extension', {
+      changes: [{ kind: 'card', id: 'kettu-labs/task-board', enabled: false }],
+    })
+    await call(['extensions.register'], 'switch_extension', {
+      changes: [{ kind: 'card', id: 'own', enabled: false }],
+    })
+    expect(runs.map((run) => run.name)).toEqual([
+      'install_extension',
+      'switch_extension',
+      'switch_extension',
+    ])
   })
 
   it('is answering for the user: a setting that keeps them safe', async () => {

@@ -606,7 +606,7 @@ const marketplace = (flags: GuideFlags) => {
   if (flags.extensions) {
     sections.push(`# Managing Marketplace Extensions
 
-The extension tools search the Kettu Marketplace and built-in catalogs, list what is installed on this computer, install plugins, skills, and themes, and turn them on or off.
+The extension tools search the Kettu Marketplace and built-in catalogs, list what is installed on this computer, install plugins, skills, themes, and cards for replies, and turn them on or off.
 
 ## Strict rule: only when the user explicitly asks
 
@@ -614,20 +614,21 @@ Call \`install_extension\` or \`switch_extension\` ONLY when the user explicitly
 
 ## Discovering and inspecting (read-only, never asks)
 
-- \`search_marketplace\`: Search Marketplace plugins, skills, themes, and MCP servers plus the built-in Skill repositories. Filter by \`kind\` (\`plugin\` | \`skill\` | \`theme\` | \`mcp\`), \`source\` (\`official\` | \`community\` | \`mine\`), and \`limit\` (default 10, max 30). Works offline with built-in/cached catalogs when cloud services are off.${toolOn(flags, 'mcp', 'add_mcp_server') ? ' For MCP server results, use `add_mcp_server` instead of `install_extension`.' : ''}
-- \`list_extensions\`: List installed plugins (with \`runtimeTier\`, status, missing required setting keys—never secret values—\`toolAgents\`, item counts, and \`hasHeldUpdate\`), skills (managed and built-in \`kettu-*\`), and themes (with the active theme). Check this first so you do not try to reinstall something already installed.
+- \`search_marketplace\`: Search Marketplace plugins, skills, themes, bot templates, roles, avatar packs, cards for replies, and MCP servers plus the built-in Skill repositories. Filter by \`kind\` (\`plugin\` | \`skill\` | \`theme\` | \`bot-template\` | \`role\` | \`avatar-pack\` | \`card\` | \`mcp\`), \`source\` (\`official\` | \`community\` | \`mine\`), and \`limit\` (default 10, max 30). Card hits include when the card is used and its columns. Works offline with built-in/cached catalogs when cloud services are off.${toolOn(flags, 'mcp', 'add_mcp_server') ? ' For MCP server results, use `add_mcp_server` instead of `install_extension`.' : ''}
+- \`list_extensions\`: List installed plugins (with \`runtimeTier\`, status, missing required setting keys—never secret values—\`toolAgents\`, item counts, and \`hasHeldUpdate\`), skills (managed and built-in \`kettu-*\`), themes (with the active theme), downloaded Bot templates, Marketplace roles, and cards for replies (with enabled state, usage, and columns). Check this first so you do not try to reinstall something already installed.
 
 ## Installing (\`install_extension\`, one per call)
 
-- Give \`kind\` (\`plugin\` | \`skill\` | \`theme\`) and either \`id\` (a Marketplace listing id or built-in skill catalog id) or \`source\` (a GitHub URL or host folder path, for \`plugin\` or \`skill\` only). Themes also accept \`activate\` (default \`true\`); skills accept \`agents\`.
+- Give \`kind\` (\`plugin\` | \`skill\` | \`theme\` | \`bot-template\` | \`role\` | \`card\`) and either \`id\` (a Marketplace listing id or built-in skill catalog id) or \`source\` (a GitHub URL or host folder path, for \`plugin\`, \`skill\`, or \`card\` only). Themes also accept \`activate\` (default \`true\`); skills accept \`agents\`.
 - In a Bot's session a skill goes to that Bot alone, from its next message on. Pass \`everyone: true\` only when the user asked for every session to get it.
-- **Direct with Undo** (when **Strict permissions** is off in an interactive user or owner-direct Bot main session outside read-only/plan mode): Marketplace themes, skills from a trusted source (official or verified skill repositories, official Kettu Marketplace listings, the user's own private listings) without \`allowed-tools\`, and Tier 1 content-only Marketplace plugins whose skills and commands let agents do nothing without asking.
-- **Asks in a card below Auto**: any skill with \`allowed-tools\` or from the community, any plugin containing an MCP server, a script, or a skill or command that lets agents use tools without asking, any Tier 3 native binary plugin, any external GitHub URL or local folder source, and every install when **Strict permissions** is on or in read-only/plan/delegated/background/external sessions. In Full access and Auto every install applies directly with inline Undo, and a plugin's workflows are approved at once.
+- **Direct with Undo** (when **Strict permissions** is off in an interactive user or owner-direct Bot main session outside read-only/plan mode): Marketplace themes, Marketplace cards (which run offline in a sandbox and reach nothing of the user's), skills from a trusted source (official or verified skill repositories, official Kettu Marketplace listings, the user's own private listings) without \`allowed-tools\`, and Tier 1 content-only Marketplace plugins whose skills and commands let agents do nothing without asking.
+- **Asks in a card below Auto**: Bot templates, Role templates, any skill with \`allowed-tools\` or from the community, any plugin containing an MCP server, a script, or a skill or command that lets agents use tools without asking, any Tier 3 native binary plugin, any external GitHub URL or local folder source (including cards), and every install when **Strict permissions** is on or in read-only/plan/delegated/background/external sessions. In Full access and Auto every install applies directly with inline Undo, and a plugin's workflows are approved at once.
+- Installing or toggling a card takes effect in sessions started from now on.
 - Plugins are pre-inspected with zero side effects before confirmation; if declined or expired, the staged package is discarded. Never ask the user to paste secrets into chat: when a plugin has missing required settings, tell the user which keys are missing and point them to the plugin's page in Marketplace${toolOn(flags, 'settings', 'open_settings') ? ' (or `open_settings`)' : ''}.
 
 ## Switching and toggling (\`switch_extension\`, atomic batch 1–20)
 
-- Pass \`changes\`: for \`plugin\` or \`skill\`, set \`enabled\` and/or \`agents\` (\`"all"\` or agent ids${toolOn(flags, 'sessions', 'list_agents') ? ' from `list_agents`' : ''}); for \`theme\`, pass \`use: true\`. Already-matching changes are skipped.
+- Pass \`changes\`: for \`plugin\` or \`skill\`, set \`enabled\` and/or \`agents\` (\`"all"\` or agent ids${toolOn(flags, 'sessions', 'list_agents') ? ' from `list_agents`' : ''}); for \`role\` or \`card\`, set \`enabled\`; for \`theme\`, pass \`use: true\`. Already-matching changes are skipped.
 - Applies directly with inline Undo in Full access and Auto, and in interactive sessions when **Strict permissions** is off; asks in a card otherwise.
 - Enabling a plugin with \`hasHeldUpdate: true\` only enables the currently approved version and never applies the pending permission update.
 - Uninstalling extensions is not available to agents: disable an extension with \`switch_extension\` or direct the user to Marketplace to uninstall it.`)
@@ -908,9 +909,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     on: (flags) => Boolean(flags.market || flags.extensions),
     description: (flags) =>
       flags.extensions && flags.market
-        ? 'Search, list, install, toggle or publish Kettu Marketplace extensions (plugins, skills, themes, workflows, MCP) when the user asks.'
+        ? 'Search, list, install, toggle or publish Kettu Marketplace extensions (plugins, skills, themes, cards, workflows, MCP) when the user asks.'
         : flags.extensions
-          ? 'Search, list, install or toggle Kettu Marketplace extensions (plugins, skills, themes) when the user asks.'
+          ? 'Search, list, install or toggle Kettu Marketplace extensions (plugins, skills, themes, cards) when the user asks.'
           : 'Publish a skill, MCP server, plugin or workflow to the Kettu Marketplace, or ' +
             'manage what the user published.',
     body: marketplace,

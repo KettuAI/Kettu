@@ -21,6 +21,7 @@ export const OWN_CARDS = 'me'
 
 export const CARD_LIMITS = {
   files: 60,
+  depth: 6,
   bytes: 1536 * 1024,
   manifestBytes: 32 * 1024,
   pageBytes: 512 * 1024,
@@ -58,6 +59,7 @@ export interface CardManifest {
 
 export type CardSource =
   | { kind: 'local'; path?: string }
+  | { kind: 'github'; url: string }
   | { kind: 'marketplace'; listingId: string; handle: string; slug: string; version: string }
 
 export interface InstalledCard extends Omit<CardManifest, 'format'> {
@@ -237,6 +239,54 @@ function readManifest(source: string, problems: CardProblem[]): CardManifest | n
   }
 }
 
+/**
+ * Validates top-level `card.json` bytes before enumerating any other files in a local folder.
+ * `isCardJson` is true only when the file parses as a JSON object declaring a `format` field.
+ */
+export function validateCardManifestBytes(
+  bytes: Uint8Array,
+):
+  | { ok: true; manifest: CardManifest }
+  | { ok: false; isCardJson: boolean; problems: CardProblem[] } {
+  if (bytes.byteLength > CARD_LIMITS.manifestBytes) {
+    return {
+      ok: false,
+      isCardJson: false,
+      problems: [
+        {
+          path: CARD_MANIFEST,
+          message: `${CARD_MANIFEST} is at most ${CARD_LIMITS.manifestBytes / 1024} KB.`,
+        },
+      ],
+    }
+  }
+  let source: string
+  try {
+    source = UTF8.decode(bytes)
+  } catch {
+    return {
+      ok: false,
+      isCardJson: false,
+      problems: [{ path: CARD_MANIFEST, message: `${CARD_MANIFEST} must be UTF-8 text.` }],
+    }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(source)
+  } catch {
+    return {
+      ok: false,
+      isCardJson: false,
+      problems: [{ path: CARD_MANIFEST, message: 'card.json must be valid JSON.' }],
+    }
+  }
+  const isCardJson =
+    typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) && 'format' in parsed
+  const problems: CardProblem[] = []
+  const manifest = readManifest(source, problems)
+  return manifest ? { ok: true, manifest } : { ok: false, isCardJson, problems }
+}
+
 /** What a listing says of its card, checked as a folder is. */
 export function readCardSummary(value: unknown): MarketCardSummary | null {
   const { use, columns } = (value ?? {}) as Record<string, unknown>
@@ -309,6 +359,15 @@ export function validateCardFiles(
     })
   }
   for (const [path, bytes] of byPath) {
+    const parts = path.split('/')
+    if (
+      path === '' ||
+      parts.length - 1 > CARD_LIMITS.depth ||
+      parts.some((part) => part === '' || part === '.' || part === '..')
+    ) {
+      problems.push({ path, message: 'The folders of a card are nested too deep.' })
+      continue
+    }
     if ([CARD_MANIFEST, CARD_PAGE, CARD_SAMPLE, LISTING_FILE].includes(path)) continue
     if (isReadmeFile(path) || /^licen[sc]e(?:\.(?:txt|md))?$/i.test(path)) continue
     if (!cardAssetType(path)) {
