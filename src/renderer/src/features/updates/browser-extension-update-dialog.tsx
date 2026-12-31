@@ -127,7 +127,9 @@ export function BrowserExtensionUpdateDialog() {
   const activeInstances = (completed ? initialInstances : instances).filter(
     (inst) => inst.target === activeTarget,
   )
-  const remainingBrowsers = new Set(offer?.instances.map((inst) => inst.browserName))
+  const remainingBrowsers = new Set(
+    offer?.instances.filter((inst) => inst.target !== activeTarget).map((inst) => inst.browserName),
+  )
   const fromVersion = activeInstances[0]?.extensionVersion
   const versionsTransition =
     fromVersion && displayVersion && fromVersion !== displayVersion
