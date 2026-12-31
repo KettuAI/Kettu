@@ -329,7 +329,7 @@ import { openIslandTarget, openTrayTarget, TrayPanel } from './tray-panel'
 import { TRAY_HOST_EVENTS } from '@shared/tray'
 import { Updater } from './updater'
 import { clearUpdateResume, saveUpdateResume } from './update-resume'
-import { devUserDataPath } from './user-data'
+import { appDataPath, devUserDataPath } from './user-data'
 import {
   applyVerbose,
   cancelPendingSessionEnd,
@@ -404,7 +404,7 @@ const userDataSwitch = app.commandLine.getSwitchValue('user-data-dir')
 const devUserData = devUserDataPath({
   isPackaged: app.isPackaged,
   switchValue: userDataSwitch,
-  appData: app.getPath('appData'),
+  appData: appDataPath(app, userDataSwitch),
   override: process.env['KETTU_USER_DATA'],
   cwd: process.cwd(),
 })
