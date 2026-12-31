@@ -349,8 +349,8 @@ export class ClaudeMapper {
   private lastSentAt: number | null = null
   /** The main thread's request streaming now, timed for its speed. */
   private timing: RequestTiming | null = null
-  /** How many requests the main thread sent, which numbers them. */
-  private requests = 0
+  /** The number of the main thread's latest request, from the time on, so none comes twice. */
+  private requests = Date.now()
   /** Artifact writes whose arguments stream now, by `<lane>:<block index>`. */
   private readonly writes = new Map<string, { call: string; tool: string; json: string }>()
   /** Artifact writes waiting for their results, by call, with what their arguments were. */

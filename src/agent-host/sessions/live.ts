@@ -316,8 +316,8 @@ export interface Turn {
   ranAgentId?: AgentId
   /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
   cacheCheck: TurnCacheCheck
-  /** What this turn's requests, and the latest alone, added to the session's tokens so far. */
-  counted?: { requests: TokenTotals; latest: TokenTotals }
+  /** The session's tokens before this turn's requests, before the latest, and with them all. */
+  counted?: { before: TokenTotals | null; base: TokenTotals | null; all: TokenTotals }
   /** Kettu-initiated automatic `/compact` turn triggered to recover from context overflow. */
   autoCompact?: {
     replay?: {
@@ -873,6 +873,8 @@ export interface Live {
   contextRevision: number
   contextFailures: number
   contextReadAt: number
+  /** The requests of a turn that ended before its own count, while that may come with the next's. */
+  openCount?: Turn['counted']
   /** Incremented whenever the agent directly reports usage or rewinds it; prevents stale context reads from reverting it. */
   usageVersion: number
   /** The usageVersion that the current `context.breakdown` was measured against. */

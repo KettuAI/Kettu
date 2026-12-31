@@ -530,6 +530,8 @@ export class ThreadMapper {
   private firstOutputAt: number | null = null
   /** Whether that request's reasoning reached Kettu, so its tokens came after its first output. */
   private reasoned = false
+  /** The number of the request reported last, which Codex may report again. */
+  private reported = 0
   /** Whether the last completed agent message was a final answer rather than commentary. */
   private answered = false
   /** Configured `model_auto_compact_token_limit` for this thread, or null when unset. */
@@ -1538,6 +1540,10 @@ export class ThreadMapper {
       }
       case 'thread/tokenUsage/updated': {
         const { last, total } = (p.tokenUsage ?? {}) as Partial<ThreadTokenUsage>
+        // Only a new request moves these. Not every provider sums them up.
+        const id = total ? total.inputTokens + total.outputTokens : 0
+        const again = id > 0 && id === this.reported
+        this.reported = id
         const firstOutputAt = this.firstOutputAt
         const sentAt = latestTime(this.sentAt, ctx.thread.session.turnStartedAt)
         const reasoned = this.reasoned
@@ -1545,15 +1551,15 @@ export class ThreadMapper {
         this.reasoned = false
         this.sentAt = ctx.now
         // A compaction reports a total with no input or output.
-        if (!last || ctx.cancelling || (last.inputTokens === 0 && last.outputTokens === 0)) return
+        if (!last || (last.inputTokens === 0 && last.outputTokens === 0)) return
+        if (again || ctx.cancelling) return
         const hidden = reasoned ? 0 : last.reasoningOutputTokens
         const sample = timeRequest(last.outputTokens, sentAt, firstOutputAt, ctx.now, hidden)
         const session = ctx.thread.session
         const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
         // Codex counts the cached and cache-written input in its input.
         const lastRequest = {
-          // Codex may report a request again; the thread's total only moves with a new one.
-          id: total?.totalTokens,
+          ...(id > 0 ? { id } : {}),
           at: sentAt ?? ctx.now,
           input: Math.max(
             0,

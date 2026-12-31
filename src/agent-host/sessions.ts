@@ -5476,11 +5476,7 @@ export class SessionManager {
     this.updateResume.syncRunningSnapshot()
   }
 
-  private emit(
-    live: Live,
-    patches: readonly Patch[],
-    options?: { deferTouch?: boolean; fromConnection?: boolean },
-  ): boolean {
+  private emit(live: Live, patches: readonly Patch[], options?: { deferTouch?: boolean }): boolean {
     let plan = false
     let activity = false
     let becameNonEmpty = false
@@ -5512,9 +5508,7 @@ export class SessionManager {
           }
         }
       }
-      if (options?.fromConnection && patch.op === 'session.update') {
-        patch = countRequest(live, patch)
-      }
+      if (patch.op === 'session.update') patch = countRequest(live, patch)
       if (
         patch.op === 'session.update' &&
         'lastRequest' in patch.changes &&
@@ -10145,7 +10139,7 @@ export class SessionManager {
       hadConfigPatch ||
       patches.some((patch) => patch.op !== 'entry.appendText' && patch.op !== 'entry.appendOutput')
     if (patches.length > 0) {
-      const emitTouched = this.emit(live, patches, { deferTouch: true, fromConnection: true })
+      const emitTouched = this.emit(live, patches, { deferTouch: true })
       if (emitTouched) summaryRelevant = true
       if (live.permissions.size > 0) {
         const touched = new Set<string>()
@@ -18079,6 +18073,7 @@ export class SessionManager {
     this.backgroundTasks.clearExtensionUi(live)
     this.backgroundTasks.clearPendingConfig(live)
     live.agentTurn = false
+    live.openCount = undefined
     live.agyPoisonedProcess = false
     live.agyCompletedSubagentIds.clear()
     this.libraryChanges.clearHint(live)
@@ -21047,6 +21042,8 @@ export class SessionManager {
   ): string | null {
     const first = !turn.ended
     turn.ended = true
+    // It came with a prompt that failed, unless that never went out.
+    if (stopReason === null && turn.promptDispatched) live.openCount = undefined
     // After the caller sets the session's status, which the plugins read with the summary.
     if (first && this.deps.plugins?.wants('session.turnEnded')) {
       const durationMs = Math.max(0, this.now() - turn.startedAt)
@@ -21338,6 +21335,10 @@ export class SessionManager {
       updatedAt: now,
     }
     const turnTokens = models.length > 0 ? sumModelTokens(models, tokens) : tokens
+    const counted = turn.counted ?? live.openCount
+    // Claude Code counts a turn that ended before its result with the next one.
+    const later = !turnTokens && live.connection && harnessOf(live.record.agentId) === 'claude-code'
+    live.openCount = later ? counted : undefined
     if (
       stopReason === 'end_turn' &&
       harnessOf(live.record.agentId) === 'codex' &&
@@ -21385,7 +21386,7 @@ export class SessionManager {
           ? { autoCompactWindow: usage.autoCompactWindow }
           : {}),
         cost: usage?.cost ?? null,
-        tokens: tokensAfterTurn(turn, usage?.tokens ?? null, turnTokens),
+        tokens: tokensAfterTurn(counted, usage?.tokens ?? null, turnTokens),
         ...(cache ? { cache } : {}),
         ...(pending ? { pending: true } : {}),
       }

@@ -1462,27 +1462,6 @@ describe('thought closing on content_block_stop', () => {
     }
   }
 
-  afterEach(() => vi.useRealTimers())
-
-  it('notes a request whose start names no counts with its own time and output', () => {
-    vi.useFakeTimers()
-    const s = stepper()
-    const event = (fields: object, now: number) => {
-      vi.setSystemTime(now)
-      s.feed({ type: 'stream_event', event: fields }, now)
-    }
-    const request = (message: object, output: number, now: number) => {
-      event({ type: 'message_start', message }, now)
-      event({ type: 'message_delta', delta: {}, usage: { output_tokens: output } }, now + 500)
-      event({ type: 'message_stop' }, now + 1_000)
-    }
-    request({ id: 'm1', usage: { input_tokens: 5_000 } }, 200, 1_000)
-    expect(s.thread().session.lastRequest).toMatchObject({ id: 1, at: 1_000, output: 200 })
-    // It went out as the one before it ended.
-    request({ id: 'm2' }, 30, 5_000)
-    expect(s.thread().session.lastRequest).toMatchObject({ id: 2, at: 2_000, output: 30 })
-  })
-
   it('closes a streamed thought at content_block_stop even when followed by a rowless tool', () => {
     const s = stepper()
     s.feed({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm1' } } }, 1_000)
@@ -1853,7 +1832,10 @@ describe('streaming context usage', () => {
     expect(result.effects.filter((effect) => effect.kind === 'request')).toHaveLength(1)
   })
 
+  afterEach(() => vi.useRealTimers())
+
   it('numbers each request, and a later count of one keeps its number', () => {
+    vi.useFakeTimers({ now: 7_000 })
     const event = (fields: object) => ({ type: 'stream_event', uuid: 'event', event: fields })
     const start = (usage?: object) =>
       event({ type: 'message_start', message: { id: 'msg', ...(usage ? { usage } : {}) } })
@@ -1874,15 +1856,16 @@ describe('streaming context usage', () => {
     const last = (...messages: Record<string, unknown>[]) =>
       run(messages).thread.session.lastRequest
     const first = [start({ input_tokens: 5_000, output_tokens: 1 }), ...end(200)]
-    expect(last(...first)).toMatchObject({ id: 1, output: 200 })
-    expect(last(...first, whole(5_100))).toMatchObject({ id: 1, input: 5_100, output: 200 })
+    expect(last(...first)).toMatchObject({ id: 7_001, at: 1_000, output: 200 })
+    expect(last(...first, whole(5_100))).toMatchObject({ id: 7_001, input: 5_100, output: 200 })
     const second = [start({ input_tokens: 5_300, output_tokens: 1 }), ...end(30)]
-    expect(last(...first, ...second)).toMatchObject({ id: 2, output: 30 })
-    expect(last(...first, ...second, whole(5_400))).toMatchObject({ id: 2, input: 5_400 })
-    // One whose start names no counts has them from its whole message, and an output of its own.
+    expect(last(...first, ...second)).toMatchObject({ id: 7_002, output: 30 })
+    expect(last(...first, ...second, whole(5_400))).toMatchObject({ id: 7_002, input: 5_400 })
+    // One whose start names no counts has them from its whole message, and a time and output of its own.
     const unnamed = [...first, start(), ...end(30)]
-    expect(last(...unnamed)).toMatchObject({ id: 2, input: null, output: 30 })
-    expect(last(...unnamed, whole(5_400))).toMatchObject({ id: 2, input: 5_400, output: 30 })
+    const noted = { id: 7_002, at: 7_000, output: 30 }
+    expect(last(...unnamed)).toMatchObject({ ...noted, input: null })
+    expect(last(...unnamed, whole(5_400))).toMatchObject({ ...noted, input: 5_400 })
   })
 
   it.each([

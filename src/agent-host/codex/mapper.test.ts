@@ -32,8 +32,9 @@ import {
   ThreadMapper,
 } from './mapper'
 
+/** Each notification with its time and whether the turn is being stopped then. */
 function run(
-  notifications: [string, unknown, number?][],
+  notifications: [string, unknown, number?, boolean?][],
   options: {
     replaying?: boolean
     title?: string
@@ -79,12 +80,12 @@ function run(
   let n = 0
   let now = 1_000
   const unknown: string[] = []
-  for (const [method, params, time] of notifications) {
+  for (const [method, params, time, cancelling = false] of notifications) {
     if (time !== undefined) now = time
     const ctx: MapperContext = {
       thread,
       replaying: options.replaying ?? false,
-      cancelling: false,
+      cancelling,
       scope,
       now,
       nextId: () => `e:${++n}`,
@@ -223,12 +224,32 @@ describe('output speed', () => {
       output: 610,
       ms: 6_000,
     })
-    // One that Codex reports again leaves the thread's total, and with it the number, as it was.
-    const next = { ...last, totalTokens: 82_420 }
-    const ids = [report(last, 7_100), report(next, 9_000)].map(
-      (again) => run([...sent, again]).thread.session.lastRequest?.id,
+    // Some providers leave out the sum of a request, and so of the thread.
+    const next = { ...last, inputTokens: 81_200, outputTokens: 1_220, totalTokens: 0 }
+    const none = { ...last, inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+    const ids = [next, none].map(
+      (total) => run([...sent, report(total, 9_000)]).thread.session.lastRequest?.id,
     )
-    expect(ids).toEqual([41_210, 82_420])
+    expect(ids).toEqual([82_420, undefined])
+
+    // Codex may report a request again: at once, after a compaction, or in the next turn when the
+    // first report came as the turn before was being stopped.
+    const first = thread.session.lastRequest
+    const compacted = { ...none, totalTokens: 9_000 }
+    const again = run([
+      ...sent,
+      report(last, 7_100),
+      [
+        'thread/tokenUsage/updated',
+        { ...at, tokenUsage: { total: last, last: compacted, modelContextWindow: 272_000 } },
+        8_000,
+      ],
+      report(last, 8_100),
+      [...report(next, 9_000), true],
+      report(next, 9_500),
+    ])
+    expect(again.thread.session.lastRequest).toEqual(first)
+    expect(again.thread.session.speed).toEqual(thread.session.speed)
   })
 
   it('ignores compaction tokenUsage reports without wiping pending usage or forging cache hits', () => {

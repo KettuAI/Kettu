@@ -59,65 +59,53 @@ export function sumModelTokens(models: ModelTokens[], usage: TokenTotals | null)
   return { ...sum!, thought: usage?.thought ?? null }
 }
 
-/** `sum` without `part`, which went into it. */
-function withoutTokens(sum: TokenTotals | null, part: TokenTotals): TokenTotals | null {
-  if (!sum) return null
-  const less = (of: number, what: number | null): number => Math.max(0, of - (what ?? 0))
-  return {
-    total: less(sum.total, part.total),
-    input: less(sum.input, part.input),
-    output: less(sum.output, part.output),
-    thought: sum.thought === null ? null : less(sum.thought, part.thought),
-    cacheRead: sum.cacheRead === null ? null : less(sum.cacheRead, part.cacheRead),
-    cacheWrite: sum.cacheWrite === null ? null : less(sum.cacheWrite, part.cacheWrite),
-  }
-}
-
 /**
- * Keeps the session's tokens up with the turn that runs, by what a connection sends. An agent counts
- * a turn only as it ends, so in a long one the session would show fewer tokens than its latest
- * request alone. Each request is added as it ends, and a new count of the same one replaces it.
+ * Keeps the session's tokens up with the turn that runs. An agent counts a turn only as it ends, so
+ * in a long one the session would show fewer tokens than its latest request alone. Each request is
+ * added as it ends, and a new count of the same one replaces it.
  */
 export function countRequest(live: Live, patch: SessionPatch): SessionPatch {
   const { turn } = live
   const { lastRequest: request, usage: update } = patch.changes
   // Tokens that are cleared take what was counted into them along.
-  if (turn && update === null) delete turn.counted
-  if (!turn || turn.ended || live.replaying || update === null) return patch
-  const { usage, lastRequest: shown } = live.thread.session
-  let tokens = usage?.tokens ?? null
-  const again = request?.id !== undefined && request.id === shown?.id && shown.output !== null
+  if (update === null) delete live.openCount
+  if (update === null && turn) delete turn.counted
+  // The host itself keeps up the tokens of a subagent.
+  const counts = turn && !turn.ended && !live.replaying && live.record.origin !== 'subagent'
+  if (!counts || update === null) return patch
+  const { usage, lastRequest: last } = live.thread.session
+  const tokens = usage?.tokens ?? null
+  let { counted = live.openCount } = turn
+  const again = request?.id !== undefined && request.id === last?.id && last.output !== null
   // One of the turn before is counted already, whether it comes late or once more.
-  const old = again ? !turn.counted : request && request.at < turn.startedAt
+  const old = again ? !counted : request && request.at < turn.startedAt
   if (typeof request?.output === 'number' && !old) {
     const { output, cacheRead, cacheWrite } = request
     const input = request.input ?? 0
-    const total = input + (cacheRead ?? 0) + (cacheWrite ?? 0) + output
+    // What is no count would stay in the session's tokens.
+    if ([input, output, cacheRead, cacheWrite].some((n) => !(Number(n) >= 0))) return patch
+    const total = input + output + (cacheRead ?? 0) + (cacheWrite ?? 0)
     const latest = { total, input, output, thought: null, cacheRead, cacheWrite }
-    let requests = turn.counted?.requests ?? null
-    if (again && turn.counted) {
-      tokens = withoutTokens(tokens, turn.counted.latest)
-      requests = withoutTokens(requests, turn.counted.latest)
-    }
-    tokens = addTokenTotals(tokens, latest)
-    turn.counted = { requests: addTokenTotals(requests, latest), latest }
-  } else if (!update || !turn.counted) {
+    const base = again && counted ? counted.base : tokens
+    counted = { before: counted ? counted.before : tokens, base, all: addTokenTotals(base, latest) }
+    turn.counted = counted
+  } else if (!update || !counted || update.tokens?.total !== counted.base?.total) {
+    // Only a usage from before the request was counted lacks it, as Codex sends one right after.
     return patch
   }
-  // The tokens in a connection's own update are those it last saw.
-  const next = { ...(update ?? usage ?? { used: 0, size: 0, cost: null }), tokens }
+  const next = { ...(update ?? usage ?? { used: 0, size: 0, cost: null }), tokens: counted.all }
   return { ...patch, changes: { ...patch.changes, usage: next } }
 }
 
 /** The session's tokens after a turn: the agent's own count, in place of the requests counted. */
 export function tokensAfterTurn(
-  { counted }: Pick<Turn, 'counted'>,
+  counted: Turn['counted'],
   shown: TokenTotals | null,
   own: TokenTotals,
 ): TokenTotals {
   // An agent that was stopped or failed may report zeros, though its requests went out.
   if (counted && shown && own.total === 0) return shown
-  return addTokenTotals(counted ? withoutTokens(shown, counted.requests) : shown, own)
+  return addTokenTotals(counted ? counted.before : shown, own)
 }
 
 /** The session's model option, for an agent that names no model per turn. */

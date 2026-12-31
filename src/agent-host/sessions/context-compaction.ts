@@ -243,6 +243,7 @@ export class ContextCompaction {
       this.startBackgroundCompact(live, 'idle', `Idle /compact (${usage.used}/${usage.size})`, {
         settled: (outcome, result) => {
           if (result) this.recordIdleCompactUsage(live, result)
+          if (result?.tokens) live.openCount = undefined // It came with this one's.
           if (outcome === 'succeeded') this.host.contextUsage.refreshContext(live, 0, true)
         },
       })
