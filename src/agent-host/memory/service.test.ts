@@ -924,15 +924,19 @@ describe('MemoryService store', () => {
     expect(await code(driver.removeEntry(driver.globalLayer(), 'memory'))).toBe('not_found')
     expect(await driver.delete({ layer: 'global' }, 'memory')).toBe(false)
 
-    // syncUpsert / syncDelete ignore reserved "memory" id without touching MEMORY.md.
-    await memory.syncUpsert(GLOBAL, {
-      id: 'memory',
-      title: 'Memory',
-      description: 'synced reserved',
-      body: 'should not touch index',
-      source: USER,
-      updatedAt: now + 1000,
-    })
+    // A rejected upsert and an idempotent delete must both leave MEMORY.md intact.
+    expect(
+      await code(
+        memory.syncUpsert(GLOBAL, {
+          id: 'memory',
+          title: 'Memory',
+          description: 'synced reserved',
+          body: 'should not touch index',
+          source: USER,
+          updatedAt: now + 1000,
+        }),
+      ),
+    ).toBe('invalid')
     await memory.syncDelete(GLOBAL, 'memory')
     expect(await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')).toBe(indexBefore)
     expect(await readFile(path.join(projectDir, 'MEMORY.md'), 'utf8')).toBe(projIndexBefore)
