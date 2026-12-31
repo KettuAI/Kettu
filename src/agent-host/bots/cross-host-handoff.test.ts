@@ -1097,11 +1097,11 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
       const workSessionB = sessionsB.createdWork[0]!.sessionId
       expect(sessionsB.createdWork[0]!.prompt).toContain('on "Host A"')
 
-      // 2b. Verify explicit ## Work Rules on Host B's non-worktree handoff workspace session (#11661).
+      // 2b. The job handed over runs as Host B's Bot, with its whole ROLE.md (#14778).
       const workRulesB = await mgrB.workContext(remoteHelper.id, workSessionB)
       expect(workRulesB).toContain('<kettu-bot-work-rules>')
       expect(workRulesB).toContain('Never drop error context when reporting back.')
-      expect(workRulesB).not.toContain('只负责统筹调度')
+      expect(workRulesB).toContain('只负责统筹调度')
       expect(workRulesB).not.toContain('report_delivery')
 
       // 3. Follow-up from Host A reaches Host B's handed-off session cleanly.
