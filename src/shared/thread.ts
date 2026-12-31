@@ -2135,6 +2135,8 @@ export interface TaskDeliveryEntry {
   steps: number
   durationMs: number
   deliverables: TaskDeliverable[]
+  /** What came out of it, in one or two sentences; absent without any and from older hosts. */
+  result?: string
   written: { agentId: AgentId } | null
   publishAsked?: number
   /** The agent's entry before it, to put it back after a replay. */
