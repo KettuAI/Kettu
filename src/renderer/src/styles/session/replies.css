@@ -86,6 +86,8 @@
   border-radius: calc(var(--radius) * 0.25);
   background: var(--thread-fox);
   vertical-align: 0.1em;
+  /* from its place behind the text to the edge of what has appeared (reveal-motion.ts) */
+  translate: var(--reveal-caret, none);
   animation: ks-caret calc(1s * var(--motion-scale)) steps(10, end) infinite;
   /* paused by globals.css while the window is hidden or without the focus */
   animation-play-state: var(--loop-play, running);

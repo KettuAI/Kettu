@@ -477,6 +477,11 @@ import type {
 import type { SessionEndedFailure, SessionFailureReason } from '@shared/session-failure'
 import { IdleReportController } from './sessions/idle-reports'
 import { hasOpenReportingChildSessions } from './sessions/routine-children'
+import {
+  delegatedWorkCallerOf,
+  shouldSuppressTurnEndedAttention,
+  type TurnEndAttentionHost,
+} from './sessions/turn-end-attention'
 import type {
   StoppedSessionRef,
   ToolChoices,
@@ -675,6 +680,7 @@ import {
   MAX_BOT_REPORT_SILENT_STALL_RETRIES,
   MAX_CONCURRENCY_LIMIT_RETRIES,
   DROPPED_CALLS_KEPT,
+  PAUSED,
 } from './sessions/constants'
 import {
   sanitizedTitle,
@@ -3271,6 +3277,8 @@ export class SessionManager {
       idleReports: this.idleReports,
       waitingCountOf: (live, now) => this.waitingCountOf(live, now),
       skipTurnEndUnread: (live, suppress) => this.skipTurnEndUnread(live, suppress),
+      shouldSuppressTurnEndedAttention: (live, turn, stopReason) =>
+        this.shouldSuppressTurnEndedAttention(live, turn, stopReason),
       updateResume: this.updateResume,
       shouldPrioritizeUserQueueOverInterSession: (live) =>
         this.interSession.shouldPrioritizeUserQueueOverInterSession(live),
@@ -5324,6 +5332,39 @@ export class SessionManager {
       clearTimeout(live.interSessionTimer)
       live.interSessionTimer = null
     }
+  }
+
+  /** Marks `sessionId`'s active turn as having handed reporting work out. */
+  noteTurnDelegatedWork(sessionId: string): void {
+    const live = this.live.get(sessionId)
+    if (!live?.turn || live.turn.ended || live.turn.delegatedWork) return
+    live.turn.delegatedWork = true
+    this.updateResume.syncRunningSnapshot()
+  }
+
+  private turnEndAttentionHost(): TurnEndAttentionHost {
+    return {
+      getLive: (id) => this.live.get(id),
+      allLive: () => this.live.values(),
+      allRecords: () => this.records.values(),
+      isArchived: (record) => this.isArchived(record),
+      hasOwedReports: (id) => (this.reportsOwed.get(id) ?? 0) > 0,
+      reportsPaused: (id) =>
+        this.reportsSent.get(id) === PAUSED &&
+        this.deps.settings().startedSessions.reports !== null,
+      workOpen: (live, ownTurn) => this.workOpen(live, ownTurn),
+      reportableCallerOf: (live, entryId) => this.workReports.reportableCallerOf(live, entryId),
+      hasOpenReportingDispatchFrom: this.deps.hasOpenReportingDispatchFrom,
+      hasOpenReportingBotWorkFrom: this.deps.hasOpenReportingBotWorkFrom,
+    }
+  }
+
+  private shouldSuppressTurnEndedAttention(
+    live: Live,
+    turn: Turn,
+    stopReason: StopReason,
+  ): boolean {
+    return shouldSuppressTurnEndedAttention(this.turnEndAttentionHost(), live, turn, stopReason)
   }
 
   /** Whether an `allowSubsessions` routine session still has open `report: true` local child work. */
@@ -18637,15 +18678,22 @@ export class SessionManager {
       commentBatch?: CommentBatchMessage
     },
   ): Promise<{ itemId: string | null }> {
-    this.atLimit.assertRegisteredOrPreSendRescuable(sessionId)
-    await this.swarmWorkers.assertSubagentCanPrompt(sessionId)
-    const itemId = await this.sends.once(
-      sessionId,
-      options?.requestId,
-      async () =>
-        (await this.queueOnce(sessionId, input, portId, device, comments, options)).itemId,
-    )
-    return { itemId }
+    const isAutoReport = options?.kettu === true && options?.from?.ended !== undefined
+    const settleOwed = isAutoReport ? this.workReports.oweReport(sessionId) : null
+    try {
+      this.atLimit.assertRegisteredOrPreSendRescuable(sessionId)
+      await this.swarmWorkers.assertSubagentCanPrompt(sessionId)
+      const itemId = await this.sends.once(
+        sessionId,
+        options?.requestId,
+        async () =>
+          (await this.queueOnce(sessionId, input, portId, device, comments, options, settleOwed))
+            .itemId,
+      )
+      return { itemId }
+    } finally {
+      settleOwed?.()
+    }
   }
 
   private async queueOnce(
@@ -18662,6 +18710,7 @@ export class SessionManager {
       requestId?: string
       commentBatch?: CommentBatchMessage
     },
+    settleOwed?: (() => void) | null,
   ): Promise<{ itemId: string | null }> {
     this.refuseIfCannotSend(sessionId, {
       allowRecoverGoneWorktree: isOwnPrompt(options),
@@ -18773,6 +18822,9 @@ export class SessionManager {
         !this.outsideTurns.waitsForHelpers(live, { from, channel, kettu })
       ) {
         this.refuseUnheld(live, { from, channel }, true)
+        // Release the owed-report hold right before `sendPrompt` synchronously opens the turn so
+        // this turn never counts its own report as still owed.
+        settleOwed?.()
         // At once: another prompt waiting on the same revive must see this turn running.
         this.sendPrompt(
           live,
@@ -18814,6 +18866,7 @@ export class SessionManager {
       // inter-session channel so they coalesce cleanly and never trap user prompts in FIFO order.
       if (isAutoReport) {
         this.interSession.enqueueInterSession(live, item)
+        settleOwed?.()
         this.interSession.scheduleInterSessionDelivery(live)
         return { itemId: null }
       }
@@ -19439,7 +19492,13 @@ export class SessionManager {
           const own = !item.approval && !item.kettu && !item.from
           this.noteTurnOrigin(live, [{ ...item, own }], { joins: true, content: item.content })
           applyMidTurnSteerAttendance(live, item, own)
-          if (own) this.stallWatch.disarmSilentStall(live.turn)
+          if (own) {
+            live.turn.userSteered = true
+            live.turn.delegatedWork = false
+            live.turn.resumedQuietWhileWaiting = false
+            this.updateResume.syncRunningSnapshot()
+            this.stallWatch.disarmSilentStall(live.turn)
+          }
         }
         const rest = queue.filter((i) => i.id !== itemId)
         this.suggestions.stopSuggesting(live.id)
@@ -21563,7 +21622,7 @@ export class SessionManager {
                 outcome,
                 inboxItemId,
               )
-          } else {
+          } else if (!this.shouldSuppressTurnEndedAttention(live, turn, stopReason)) {
             this.backgroundWaits.emitTurnEndedAttention(live, stopReason, reply, changed)
           }
         }
@@ -24993,6 +25052,7 @@ export class SessionManager {
       this.emit(live, [startedPatch(live.thread, summary.id, () => this.nextId(live))])
       live.used = true
     }
+    if (!detached && params.report) this.noteTurnDelegatedWork(callerId)
     return summary.id
   }
 
@@ -25223,6 +25283,10 @@ export class SessionManager {
     if (!canSend(status) && !working) {
       throw busyError(status, this.toolSessionsOf.sessionErrorForTool(live.record, live))
     }
+    const noteDelegated = (): void => {
+      const callerId = delegatedWorkCallerOf(effectiveFrom, sessionId)
+      if (callerId) this.noteTurnDelegatedWork(callerId)
+    }
     const busyTransition = this.hasActiveTransition(live) || this.isTeardownPending(sessionId)
     if (
       canSend(status) &&
@@ -25242,6 +25306,7 @@ export class SessionManager {
         undefined,
         'directive',
       )
+      noteDelegated()
       return { delivered: 'sent' }
     }
     const item: QueuedPrompt = {
@@ -25254,6 +25319,7 @@ export class SessionManager {
     }
     if (canSend(status) && !this.waitsForWorktree(live)) {
       this.interSession.enqueueInterSession(live, item, now)
+      noteDelegated()
       if (!busyTransition && this.interSession.drainInterSessionSync(live)) {
         const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
         return stillPending ? { delivered: 'queued' } : { delivered: 'sent' }
@@ -25265,6 +25331,7 @@ export class SessionManager {
     const steers = this.canSteerInterSession(live, now ? true : undefined)
     if (isNext && steers && this.outsideTurns.mayJoin(live, item)) {
       this.interSession.enqueueInterSession(live, item, now)
+      noteDelegated()
       live.deliveringInterSession = true
       let outcome: 'injected' | 'promptRequired' | 'error' = 'error'
       let steerReason: string | undefined
@@ -25308,6 +25375,7 @@ export class SessionManager {
       return this.interSession.interruptForInterSession(live, item, "a session's", steerReason)
     }
     this.interSession.enqueueInterSession(live, item, now)
+    noteDelegated()
     if (!now) {
       if (steers || live.deliveringInterSession || live.autoSteering || live.wakingInterruptible) {
         this.interSession.scheduleInterSessionDelivery(live)
@@ -25370,11 +25438,16 @@ export class SessionManager {
       interSessionKind: 'directive',
       ...(now ? { now } : {}),
     }
+    const noteDelegated = (): void => {
+      const callerId = delegatedWorkCallerOf(from, sessionId)
+      if (callerId) this.noteTurnDelegatedWork(callerId)
+    }
     if (now && working) {
       // Only steer directly when no mode lowering is needed; otherwise interrupt and run a fresh
       // lowered-mode Bot turn so the Bot never executes inside the user's wider permission mode.
       if (plan.mode === null && this.canSteerInterSession(live, true)) {
         this.interSession.enqueueInterSession(live, item, true)
+        noteDelegated()
         live.deliveringInterSession = true
         let outcome: 'injected' | 'promptRequired' | 'error' = 'error'
         let steerReason: string | undefined
@@ -25407,9 +25480,11 @@ export class SessionManager {
         return this.interSession.interruptForInterSession(live, item, "a Bot's", steerReason)
       }
       this.interSession.enqueueInterSession(live, item, true)
+      noteDelegated()
       return this.interSession.interruptForInterSession(live, item, "a Bot's")
     }
     this.interSession.enqueueInterSession(live, item, now)
+    noteDelegated()
     if (this.interSession.drainInterSessionSync(live)) {
       const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
       return stillPending ? { delivered: 'queued' } : { delivered: 'sent' }
@@ -25793,6 +25868,8 @@ export class SessionManager {
             undefined,
             'directive',
           )
+          const callerId = delegatedWorkCallerOf(effectiveFrom, sessionId)
+          if (callerId) this.noteTurnDelegatedWork(callerId)
           delivery = { delivered: 'sent' }
         }
       } finally {

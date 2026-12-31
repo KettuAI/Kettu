@@ -407,6 +407,7 @@ export class UpdateResume {
     const live = this.host.live.get(sessionId)
     const record = live?.record ?? this.host.records.get(sessionId)
     delete record?.unsureMessage
+    delete record?.interruptedQuietWhileWaiting
     if (!record || record.interrupted === undefined) return false
     delete record.interrupted
     this.host.dirtySerializedIds.add(sessionId)
@@ -466,6 +467,7 @@ export class UpdateResume {
         throw busyError(live.thread.session.status)
       }
       const promptText = interruptedResumePrompt(interrupted)
+      const resumeQuiet = live.record.interruptedQuietWhileWaiting === true
       delete live.record.cancelledLimit
       this.host.sendPrompt(
         live,
@@ -476,6 +478,11 @@ export class UpdateResume {
         undefined,
         true,
       )
+      const resumedLive = this.host.live.get(sessionId)
+      if (resumeQuiet && resumedLive?.turn && !resumedLive.turn.ended && !resumedLive.userTurn) {
+        resumedLive.turn.resumedQuietWhileWaiting = true
+        this.syncRunningSnapshot()
+      }
       return { resumed: true }
     } finally {
       this.resumingInterrupted.delete(sessionId)
@@ -776,6 +783,7 @@ export class UpdateResume {
       }
 
       this.host.reportsSent.delete(sessionId)
+      const resumeQuiet = live.record.interruptedQuietWhileWaiting === true
       delete live.record.cancelledLimit
       const promptText = interruptedResumePrompt(interrupted)
       this.host.sendPrompt(
@@ -787,6 +795,11 @@ export class UpdateResume {
         undefined,
         true,
       )
+      const resumedLive = this.host.live.get(sessionId)
+      if (resumeQuiet && resumedLive?.turn && !resumedLive.turn.ended && !resumedLive.userTurn) {
+        resumedLive.turn.resumedQuietWhileWaiting = true
+        this.syncRunningSnapshot()
+      }
       started = true
       this.host.deps.diagnostics.log(
         'info',

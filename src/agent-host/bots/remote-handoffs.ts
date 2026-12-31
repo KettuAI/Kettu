@@ -992,6 +992,7 @@ export class RemoteBotHandoffs {
       createdAt: this.host.now(),
     }
     this.outbound.set(record.id, record)
+    this.host.deps.sessions.noteWorkDelegated?.(params.sessionId)
     await this.persist()
     this.host.syncRemoteEventsNeeded()
     return {
@@ -1173,6 +1174,7 @@ export class RemoteBotHandoffs {
       },
     })
     if (!answer.ok) throw mapRemoteAnswerError(answer)
+    this.host.deps.sessions.noteWorkDelegated?.(callerSessionId)
     return (answer.data as RemoteAgentHandoffFollowUpResult) ?? { delivered: 'sent' }
   }
 

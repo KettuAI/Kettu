@@ -134,6 +134,9 @@ export function resetWaitSegment(
   if (options?.spontaneous !== true) {
     turn.userAttended = false
     turn.ownerReportTurn = options?.ownerReportTurn === true
+    turn.delegatedWork = false
+    turn.resumedQuietWhileWaiting = false
+    turn.userSteered = false
   }
   turn.waitSpontaneousWake =
     options?.spontaneous === true && (turn.waitReported?.size ?? 0) > 0 ? true : undefined
@@ -295,6 +298,12 @@ export interface Turn {
   hadOutput: boolean
   /** True once the human user directly steered a message in Kettu during this turn. */
   userAttended?: boolean
+  /** True once a direct user prompt steered into this running turn (clears report-turn suppression). */
+  userSteered?: boolean
+  /** True once this turn (or wait segment) started or messaged reporting work. */
+  delegatedWork?: boolean
+  /** True when this turn resumed an interrupted turn that was quiet while waiting on open work. */
+  resumedQuietWhileWaiting?: boolean
   /** True when this turn was woken by a completion report from the owner's own work/subsession. */
   ownerReportTurn?: boolean
   /** True once this turn explicitly posted a `failed` item via `post_inbox`. */

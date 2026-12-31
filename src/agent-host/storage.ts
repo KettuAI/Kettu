@@ -893,6 +893,8 @@ export interface SessionRecord {
   hasMessages?: true
   /** Set when an actively running turn was interrupted by a host restart, update, or crash. */
   interrupted?: SessionInterrupted
+  /** True when the interrupted turn was started by a report or had already handed reporting work out. */
+  interruptedQuietWhileWaiting?: true
   /** The interrupted turn's message when nothing tells whether the agent got it. */
   unsureMessage?: UserContent[]
   /** Who the last message that may not have got to the agent came from; kept while it goes on. */
@@ -2316,6 +2318,9 @@ export function parseSessionsFile(
       ...waitingDecisionsOf(item.waitingDecisions),
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
       ...interruptedOf(item.interrupted),
+      ...(item.interruptedQuietWhileWaiting === true
+        ? { interruptedQuietWhileWaiting: true as const }
+        : {}),
       ...(isMessageContent(item.unsureMessage) ? { unsureMessage: item.unsureMessage } : {}),
       ...unsureFromOf(item.unsureFrom),
       ...(isString(item.channelMessage) ? { channelMessage: item.channelMessage } : {}),
