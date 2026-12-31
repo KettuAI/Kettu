@@ -32371,8 +32371,11 @@ export class SessionManager {
   }
 
   /** Cancels an in-flight proactive `/compact` and waits (with bounded fallback) for it to settle. */
-  private abortProactiveCompact(live: Live): Promise<void> {
-    return abortProactiveCompactRun(live, this.timings.cancelFallbackMs)
+  private async abortProactiveCompact(live: Live): Promise<void> {
+    const run = live.proactiveCompact
+    await abortProactiveCompactRun(live, this.timings.cancelFallbackMs)
+    // One the agent did not stop in time must not show as running above what comes next.
+    if (run) this.endBackgroundCompactions(live, run, 'aborted')
   }
 
   /** Whether the session has active background commands, timers, or running subagents. */
