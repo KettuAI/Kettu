@@ -416,6 +416,8 @@ export interface SettingsFile {
     alwaysOpenIn: Record<string, LinkDestination>
     autoTranslateThoughts: boolean // translate each finished thought that is not in the app's language
     webLinkPreviews: boolean // automatically fetch Open Graph previews for public web links in replies
+    // Whole hosts whose pictures in replies load by themselves. Only the user adds one.
+    autoLoadImagesFrom: string[]
   }
   browser: {
     defaultEngine: BrowserEngineMode // built-in by default; sessions may switch on demand
@@ -1514,6 +1516,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     alwaysOpenIn: {},
     autoTranslateThoughts: false,
     webLinkPreviews: true,
+    autoLoadImagesFrom: [],
   },
   browser: {
     defaultEngine: 'builtin',

@@ -4447,6 +4447,27 @@ describe('web link previews setting', () => {
   })
 })
 
+describe('the sites whose pictures load by themselves', () => {
+  it('starts empty, replaces the list whole and takes nothing but hosts', async () => {
+    expect(DEFAULT_SETTINGS.thread.autoLoadImagesFrom).toEqual([])
+    const patch = validateSettingsPatch({ thread: { autoLoadImagesFrom: ['a.example.com'] } })
+    const next = mergeSettings(
+      {
+        ...DEFAULT_SETTINGS,
+        thread: { ...DEFAULT_SETTINGS.thread, autoLoadImagesFrom: ['b.com'] },
+      },
+      patch,
+    )
+    expect(next.thread.autoLoadImagesFrom).toEqual(['a.example.com'])
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    for (const bad of ['a.com', { 'a.com': true }, ['https://a.com'], ['*.a.com'], ['com'], [1]]) {
+      expect(() => validateSettingsPatch({ thread: { autoLoadImagesFrom: bad } })).toThrow()
+      await save({ version: 1, thread: { autoLoadImagesFrom: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.autoLoadImagesFrom).toEqual([])
+    }
+  })
+})
+
 describe('auto-collapse after turn setting (#3811)', () => {
   it('defaults to false, loads stored booleans, and falls back to false on invalid values', async () => {
     expect((await SettingsStore.load(dir)).get().thread.autoCollapseAfterTurn).toBe(false)

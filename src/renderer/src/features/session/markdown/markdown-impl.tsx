@@ -49,6 +49,7 @@ import {
 import { resolveMarkdownContainCutoff, syncMarkdownChunkAttributes } from '@shared/markdown-chunks'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import { remoteImageLabel } from '@shared/markdown-image-label'
+import { isWebImage, WEB_IMAGE_ATTR } from '@shared/markdown-web-images'
 import { shouldPreserveFileLinkLabel } from '@shared/reply-file-link'
 import { isBareThreadRefLabel, parseInlineThreadRef, parseThreadRefLink } from '@shared/thread-refs'
 import {
@@ -85,6 +86,7 @@ import {
   namedMedia,
   type MediaClaim,
 } from '@renderer/features/session/media/named'
+import { WebImage } from '@renderer/features/session/media/web-image'
 import { holdCutOffElement } from '@renderer/features/session/reading-position'
 import { HAN } from '@renderer/lib/han'
 import { cn } from '@renderer/lib/utils'
@@ -369,12 +371,13 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
 
 /**
  * An image: a local file from the media scheme, in the Files pane's preview a project file found
- * from the previewed file's folder, a remote one as a link to it named by its alt text, since the
- * CSP loads nothing remote, one written into the text (inline-images.ts), or a `blob:` picture as
+ * from the previewed file's folder, a remote one as a box to load it from, or among words as a link
+ * named by its alt text, since the CSP loads nothing remote, one written into the text (inline-images.ts), or a `blob:` picture as
  * it comes. Anything else, such as `//host/x.png`, would resolve against the page, so it stays text.
  */
 function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
   const preview = useContext(PreviewFileContext)
+  const session = useContext(SessionIdContext)
   const src = typeof props.src === 'string' ? props.src : ''
   const local = localImageTarget(src)
   const width = parseImageDimension(props.width)
@@ -405,7 +408,26 @@ function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
     )
   }
   const remote = remoteImageLabel(src, props.alt)
-  if (remote !== null) return <ConfirmedLink url={src}>{remote}</ConfirmedLink>
+  if (remote !== null) {
+    if (session !== null && WEB_IMAGE_ATTR in props) {
+      return (
+        <WebImage
+          key={src}
+          sessionId={session}
+          url={src}
+          alt={props.alt?.trim() ?? ''}
+          maxWidth={width}
+          maxHeight={heightPx?.value}
+        />
+      )
+    }
+    // No card of its page, since reading one asks the site for the picture.
+    return (
+      <ConfirmedLink url={src} preview={false}>
+        {remote}
+      </ConfirmedLink>
+    )
+  }
   if (src === TOO_LARGE_IMAGE || src.startsWith('data:')) {
     return (
       <InlineImage
@@ -569,10 +591,13 @@ function Paragraph(props: ComponentProps<'p'> & ExtraProps) {
       </div>
     )
   }
+  const { node, ...rest } = props
   return (
     <>
-      <DefaultParagraph {...props} />
-      <MediaUnder node={props.node} />
+      {/* Streamdown's own leaves out the paragraph around a single image, and one on the web may
+          be a line of text: the link to it, and why it did not load. */}
+      {node?.children.some(isWebImage) ? <p {...rest} /> : <DefaultParagraph {...props} />}
+      <MediaUnder node={node} />
     </>
   )
 }

@@ -633,6 +633,7 @@ import {
   type LogFn,
 } from './storage'
 import { sendsFile } from './sends'
+import { imageHandlers } from './host/image-handlers'
 import { sideHandlers } from './host/side-handlers'
 import { fromThere, startTaskOnce } from './host/sent-once'
 import { GitHubStar, gitHubStarFile } from './github-star'
@@ -12071,7 +12072,7 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return this.userSends.run(sessionId, () => sessions.resumeQueue(sessionId))
       },
-      'sessions.blob': ({ sessionId, hash }) => sessions.blob(sessionId, hash),
+      ...imageHandlers(this.pluginNet.binary, this.options.userDataPath, sessions),
       'sessions.setConfigOption': ({ sessionId, optionId, value, remember }) => {
         sessions.assertUserWritable(sessionId)
         if (remember !== false) sessions.pluginRouting.userPicked(sessionId)

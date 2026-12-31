@@ -3068,6 +3068,29 @@ describe('attachments', () => {
     rejects(() => posix['sessions.blob']({ sessionId: 's', hash: '../../etc/passwd' }))
     rejects(() => posix['sessions.blob']({ sessionId: 's', hash: hash.toUpperCase() }))
     rejects(() => posix['sessions.blob']({ hash }))
+    const url = 'https://example.com/a.png'
+    const image = (ask: unknown) => posix['links.image']({ sessionId: 's', url, ask })
+    expect(image({ how: 'click', sites: ['x.com'] })).toEqual({
+      sessionId: 's',
+      url,
+      ask: { how: 'click' },
+    })
+    expect(image({ how: 'trusted', sites: ['x.com'] }).ask).toEqual({
+      how: 'trusted',
+      sites: ['x.com'],
+    })
+    for (const ask of [
+      undefined,
+      {},
+      { how: 'any' },
+      { how: 'trusted' },
+      { how: 'trusted', sites: ['https://x.com'] },
+      { how: 'trusted', sites: ['*.x.com'] },
+      { how: 'trusted', sites: Array.from({ length: 501 }, (_, i) => `a${i}.com`) },
+    ]) {
+      rejects(() => image(ask))
+    }
+    rejects(() => posix['links.image']({ url, ask: { how: 'click' } }))
     expect(posix['sessions.entry']({ sessionId: 's', entryId: 'toolu_1', more: 1 })).toEqual({
       sessionId: 's',
       entryId: 'toolu_1',

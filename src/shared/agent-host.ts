@@ -541,6 +541,7 @@ import type {
 } from './git'
 import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion, PathPlaces } from './remote/host-admin'
+import type { RemoteImageAsk, RemoteImageResult } from './remote-images'
 import type { ReportOrigin } from './report'
 import type { RoutineChat, RoutineChats } from './routine-delivery'
 import type {
@@ -3463,6 +3464,13 @@ export interface HostContract
     params: { url: string }
     result: WebLinkPreviewResult
   }
+  // A picture of a reply that lies on the web, kept with the session once it was loaded; its bytes
+  // are read with `sessions.blob`.
+  'links.image': {
+    params: { sessionId: string; url: string; ask: RemoteImageAsk }
+    result: RemoteImageResult
+  }
+  'links.cancelImage': { params: { sessionId: string; url: string }; result: void }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   'commands.list': { params: void; result: { commands: KettuCommand[] } }
   // Kettu's roles that the plugins that are on and the user's own folder hold, for New session and sessions.
@@ -5697,6 +5705,8 @@ export const HOST_METHODS = [
   'bots.answerMemoryProposal',
   ...PLUGIN_METHODS,
   'links.preview',
+  'links.image',
+  'links.cancelImage',
   'commands.list',
   'roles.list',
   'roles.listEditable',

@@ -725,6 +725,8 @@ export const HOST_METHODS_CLOSED = {
     'plugins.mentionSearch',
     'plugins.linkCard',
     'links.preview',
+    'links.image',
+    'links.cancelImage',
     'git.unwatch',
     'git.cancelGraph',
     'git.watchReferences',

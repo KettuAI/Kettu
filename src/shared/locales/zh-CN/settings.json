@@ -1436,6 +1436,13 @@
       "remove": "移除",
       "removed": "已移除 {{site}}"
     },
+    "imageSites": {
+      "group": "回复里的图片",
+      "name": "自动加载图片的网站",
+      "description": "回复里来自这些网站的图片，滚到时自动加载。",
+      "keywords": "图片 外部图片 网站 自动 加载 始终 移除 image picture external site always load remove",
+      "empty": "还没有。在图片的「加载」菜单里可以添加。"
+    },
     "allowedSites": {
       "name": "始终允许的站点",
       "description": "各项目允许智能体无需询问即可打开的站点。",
@@ -6931,7 +6938,7 @@
       "none": "暂无",
       "sites": {
         "name": "网站",
-        "description": "智能体无需询问即可打开的网站，以及已记住的链接打开方式。"
+        "description": "智能体无需询问即可打开的网站、已记住的链接打开方式，以及自动加载图片的网站。"
       },
       "devices": {
         "name": "模拟器与设备",
