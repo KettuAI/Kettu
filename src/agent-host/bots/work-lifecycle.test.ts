@@ -644,6 +644,15 @@ describe('Permission of delivered work in a switch (#13887)', () => {
         source: { kind: 'main', sessionId: mainId, hostId: null },
       })
     const works = [await look('One'), await look('Two')]
+    // Both have found the folder free by the time either goes on.
+    let looking = 0
+    let bothLook!: () => void
+    const both = new Promise<void>((resolve) => (bothLook = resolve))
+    whileLooking = () => {
+      looking += 1
+      if (looking === works.length) bothLook()
+      return both
+    }
     const raises = works.map(({ sessionId }) =>
       manager.elevateWorkPermission({
         callerSessionId: mainId,
@@ -654,13 +663,14 @@ describe('Permission of delivered work in a switch (#13887)', () => {
       }),
     )
     const outcomes = await Promise.allSettled(raises)
-    expect(outcomes).toEqual([
-      { status: 'fulfilled', value: true },
-      { status: 'rejected', reason: expect.objectContaining({ code: 'busy' }) },
-    ])
+    expect(outcomes).toContainEqual({ status: 'fulfilled', value: true })
+    expect(outcomes).toContainEqual({
+      status: 'rejected',
+      reason: expect.objectContaining({ code: 'busy' }),
+    })
     const orders = await manager.workOf(bot.id)
     const levels = works.map(({ id }) => orders.find((order) => order.id === id)!.level)
-    expect(levels).toEqual(['full', 'read'])
+    expect(levels.sort()).toEqual(['full', 'read'])
   })
 
   it('does not take the wider grant of a project around the one the folder is in', async () => {
