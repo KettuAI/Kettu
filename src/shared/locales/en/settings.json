@@ -1323,7 +1323,7 @@
       "disconnect": "Disconnect",
       "recheck": "Re-check",
       "connectedSummary": "Connected to {{browser}} ({{version}}) · port {{port}}",
-      "readySummary": "Found DevToolsActivePort on port {{port}} · click Test connection to authorize",
+      "readySummary": "Found remote debugging on port {{port}} · click Test connection to authorize",
       "notReadySummary": "No active DevToolsActivePort found. Open Chrome 144+ and enable remote debugging above.",
       "errors": {
         "notConnected": "External Chrome is not connected. Open Chrome 144+ and enable remote debugging at chrome://inspect/#remote-debugging.",
