@@ -51,7 +51,6 @@ import type { DiagramRef } from '@shared/diagram-embed'
 import type { MenuItem } from '@renderer/components/affect/app-shell'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { ArtifactIframe } from './artifact-iframe'
 import { stepZoom } from './camera'
 import {
@@ -316,14 +315,7 @@ export function DeckSheet({
   useLayoutEffect(() => {
     const el = root.current
     if (!el) return
-    const resizeDefer = createShellResizeDeferrer(el, () => {
-      setRoom({
-        width: Math.round(el.clientWidth),
-        height: Math.round(el.clientHeight),
-      })
-    })
     const observer = new ResizeObserver(([entry]) => {
-      if (resizeDefer.defer()) return
       if (entry) {
         setRoom({
           width: Math.round(entry.contentRect.width),
@@ -332,10 +324,7 @@ export function DeckSheet({
       }
     })
     observer.observe(el)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [])
 
   // What changed, marked on the slides that changed.

@@ -1,13 +1,15 @@
 // The tile of a listing known by its looks: a theme by its two grounds and what it colors, a pack
 // of Bot avatars by its first face. Everything else has its own icon, or its kind's.
 
-import type { CSSProperties } from 'react'
+import { useMemo, type CSSProperties } from 'react'
 import type { InstalledAvatarPack } from '@shared/avatar-packs'
-import type { MarketBotTemplateAvatar } from '@shared/bot-templates'
+import type { BotTemplateAvatarSpec, MarketBotTemplateAvatar } from '@shared/bot-templates'
 import type { CommunityItem } from '@shared/market-community'
+import { templateAnimal } from '@shared/template-view'
 import type { ThemeColors } from '@shared/themes'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { previewColors } from '@renderer/features/settings/theme-colors'
+import { useMarketFace } from '@renderer/stores/market-pictures'
 import { packStage, themeAccent } from './look-colors'
 import { CommunitySampleThumb, PackAvatarThumb } from './pack-faces'
 import { useListingPack } from './use-listing-pack'
@@ -86,7 +88,7 @@ export function PackTile({
   )
 }
 
-/** A Bot template's tile: its preset/static Bot avatar cleanly framed at tile scale. */
+/** A Bot template's tile: its own picture or built-in animal, filling the tile. */
 export function BotTemplateTile({
   name,
   avatar,
@@ -94,35 +96,25 @@ export function BotTemplateTile({
   size = 'row',
 }: {
   name: string
-  avatar?: MarketBotTemplateAvatar | null
+  avatar?: MarketBotTemplateAvatar | BotTemplateAvatarSpec | null
   staticDataUrl?: string | null
   size?: TileSize
 }) {
   const px = size === 'big' ? 56 : size === 'small' ? 28 : size === 'compact' ? 32 : 40
-  if (staticDataUrl) {
-    return (
-      <span className="k-mkt-tile" data-size={sized(size)} data-filled="" aria-hidden>
-        <BotAvatar
-          avatar={{ kind: 'preset', preset: 'fox', palette: 'fox' }}
-          name={name}
-          imageDataUrl={staticDataUrl}
-          size={px}
-        />
-      </span>
-    )
-  }
-  if (avatar?.mode === 'preset') {
-    return (
-      <span className="k-mkt-tile" data-size={sized(size)} data-filled="" aria-hidden>
-        <BotAvatar
-          avatar={{ kind: 'preset', preset: avatar.preset, palette: avatar.palette }}
-          name={name}
-          size={px}
-        />
-      </span>
-    )
-  }
-  return <ItemTile subject={{ kind: 'bot-template', name }} size={size} />
+  const listed = avatar?.mode === 'static' && 'idleUrl' in avatar && !staticDataUrl ? avatar : null
+  const asset = useMemo(
+    () => listed && { url: listed.idleUrl, type: listed.idleType, sha256: listed.idleSha256 },
+    [listed],
+  )
+  const read = useMarketFace(asset)
+  const picture = staticDataUrl ?? read
+  const face = picture ? ({ kind: 'image', file: 'avatar.png' } as const) : templateAnimal(avatar)
+  if (!face) return <ItemTile subject={{ kind: 'bot-template', name }} size={size} />
+  return (
+    <span className="k-mkt-tile mkt-bot-tile" data-size={sized(size)} data-filled="" aria-hidden>
+      <BotAvatar avatar={face} name={name} imageDataUrl={picture} size={px} />
+    </span>
+  )
 }
 
 /** What of a listing its tile is drawn from. */

@@ -926,7 +926,7 @@ describe('resolveToastAnchorLayout', () => {
   })
 
   it('steps under a find bar it would overlap side by side and stays put when clear of it', () => {
-    // Toasts span [582, 938] around the area's center.
+    // Toasts span [560, 960] around the area's center.
     const overlapping = { left: 900, top: 112, right: 1236, bottom: 148, width: 336, height: 36 }
     const stepped = resolveToastAnchorLayout({
       area,
@@ -937,7 +937,7 @@ describe('resolveToastAnchorLayout', () => {
     expect(stepped.placement).toBe('top')
     expect(stepped.anchorTop).toBe(136)
 
-    const clear = { left: 960, top: 112, right: 1236, bottom: 148, width: 276, height: 36 }
+    const clear = { left: 980, top: 112, right: 1236, bottom: 148, width: 256, height: 36 }
     const kept = resolveToastAnchorLayout({
       area,
       floorTop: 680,

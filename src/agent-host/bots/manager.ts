@@ -290,6 +290,7 @@ import {
   refusalOf,
   deliveryStopped,
   isMissingWorktreeOrRepoError,
+  plainWorkContext,
   workRulesContext,
   type BotDeliveryReport,
 } from './delivery'
@@ -2611,6 +2612,7 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (bot.relocatedTo) return []
     return this.channels
       .listPairedTargets(bot.id, botChats(bot))
       .map((target) => ({ ...target, outboundFiles: this.channels.takesFiles(target.channelKey) }))
@@ -2664,7 +2666,7 @@ export class BotManager {
       )
     }
     const bot = this.bots.get(params.botId)
-    if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    if (!bot || bot.relocatedTo) throw notFound(`Bot ${params.botId} not found`)
 
     const files = await this.channelReplies.files.readPaths(
       { sessionId: params.callerSessionId, botId: bot.id, channelKey: params.channelKey },
@@ -3536,10 +3538,10 @@ export class BotManager {
   }
 
   /** Finds a Bot by its unique lowercase handle. */
-  findByHandle(handle: string): Bot | null {
+  findByHandle(handle: string, activeOnly = false): Bot | null {
     const clean = handle.trim().toLowerCase()
     for (const bot of this.bots.values()) {
-      if (bot.handle === clean) return bot
+      if ((!activeOnly || !bot.relocatedTo) && bot.handle === clean) return bot
     }
     return null
   }
@@ -3556,7 +3558,7 @@ export class BotManager {
     const seen = new Set<string>()
     const out: BotMentionTarget[] = []
     for (const handle of handles) {
-      const bot = this.findByHandle(handle)
+      const bot = this.findByHandle(handle, true)
       if (!bot || seen.has(bot.id) || !this.canSeeBot(sessionId, bot.id)) continue
       seen.add(bot.id)
       out.push({
@@ -8248,6 +8250,17 @@ export class BotManager {
     }
   }
 
+  private sendChatBlocks(
+    sessionId: string,
+    blocks: UserContent[],
+    sender?: { portId?: string; device?: FromDevice; language?: string },
+  ): Promise<void> {
+    const { portId, device, language } = sender ?? {}
+    return portId !== undefined || device !== undefined || language !== undefined
+      ? this.deps.sessions.sendMessage(sessionId, blocks, sender)
+      : this.deps.sessions.sendMessage(sessionId, blocks)
+  }
+
   /** Sends the user's message into one of the Bot's chats, opening its session on the first one. */
   async sendChat(
     params: {
@@ -8258,7 +8271,7 @@ export class BotManager {
       start?: BotChatStart
       preparedId?: string
     },
-    sender?: { portId?: string; device?: FromDevice },
+    sender?: { portId?: string; device?: FromDevice; language?: string },
   ): Promise<{ sessionId: string; bot: BotView }> {
     await this.load()
     const bot = this.bots.get(params.botId)
@@ -8293,11 +8306,7 @@ export class BotManager {
     this.siblingOpeningTurns.delete(sessionId)
     this.recordBotWork(bot.id)
     try {
-      if (sender && (sender.portId !== undefined || sender.device !== undefined)) {
-        await this.deps.sessions.sendMessage(sessionId, blocks, sender)
-      } else {
-        await this.deps.sessions.sendMessage(sessionId, blocks)
-      }
+      await this.sendChatBlocks(sessionId, blocks, sender)
     } catch (error) {
       if (!hadSession) {
         const latest = this.bots.get(bot.id)
@@ -9068,7 +9077,7 @@ export class BotManager {
       trackAsOther: boolean
       start?: BotChatStart
       preparedId?: string
-      sender?: { portId?: string; device?: FromDevice }
+      sender?: { portId?: string; device?: FromDevice; language?: string }
       /** The chat it goes to although another may be the main one by now. */
       into?: string
     },
@@ -9102,14 +9111,7 @@ export class BotManager {
     }
     this.mainTurns.arm(sessionId)
     try {
-      if (
-        options.sender &&
-        (options.sender.portId !== undefined || options.sender.device !== undefined)
-      ) {
-        await this.deps.sessions.sendMessage(sessionId, blocks, options.sender)
-      } else {
-        await this.deps.sessions.sendMessage(sessionId, blocks)
-      }
+      await this.sendChatBlocks(sessionId, blocks, options.sender)
     } catch (error) {
       if (!hadMain) {
         const latest = this.bots.get(bot.id)
@@ -9132,7 +9134,7 @@ export class BotManager {
     await this.load()
     await this.recallWorkOf(params.sessionId)
     const bot = this.bots.get(params.botId)
-    if (!bot || (!params.byUser && !this.canSeeBot(params.sessionId, bot.id))) {
+    if (!bot || bot.relocatedTo || (!params.byUser && !this.canSeeBot(params.sessionId, bot.id))) {
       throw notFound(`Bot ${params.botId} not found`)
     }
     const trail = this.handoffTrailOf(params.sessionId)
@@ -17598,7 +17600,8 @@ export class BotManager {
    * The worker context block a local Bot work session gets: for worktree sessions, executor
    * boundaries, read-only no-change guidance, explicit `ROLE.md` work rules, and conditional
    * code-change delivery rules; for non-worktree sessions, only explicit `ROLE.md` work rules
-   * (`null` when none are declared so orchestrator-only instructions stay isolated).
+   * (`null` when none are declared so orchestrator-only instructions stay isolated). A job handed
+   * over to the Bot gets the whole role, since that session acts as the Bot.
    */
   async workContext(botId: string, sessionId: string, rulesOnly = false): Promise<string | null> {
     await this.load()
@@ -17608,7 +17611,7 @@ export class BotManager {
     if (!bot || !request || request.botId !== botId || request.targetHostId !== null) return null
     const role = (await this.refreshRole(bot.id)).markdown.trim()
     if (rulesOnly || !this.hasActiveWorkWorktree(request, sessionId)) {
-      return workRulesContext({ botName: bot.name, botHandle: bot.handle, role })
+      return plainWorkContext(request, { botName: bot.name, botHandle: bot.handle, role })
     }
     return deliveryContext({
       botName: bot.name,

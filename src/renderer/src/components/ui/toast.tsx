@@ -9,7 +9,7 @@ import {
   type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { Alert02Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Archive03Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { DEFAULT_EVENT_TOAST_DURATION_MS } from '@shared/attention-toast'
@@ -18,6 +18,7 @@ import {
   toast as affectToast,
   type ToastId,
   type ToastOptions as AffectToastOptions,
+  type ToastTitleParts,
 } from '@renderer/components/affect/toaster'
 import { applyHostTopLayerWrapperStyle } from '@renderer/components/ui/top-layer'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
@@ -130,33 +131,65 @@ const actionOf = (action: ToastActionSpec) => ({
   },
 })
 
+/** A title around a name: the name stands out, and is what gets cut when they do not fit. */
+export interface NamedTitle {
+  parts: ToastTitleParts
+}
+
+export type ToastTitle = string | NamedTitle
+
+// Stands in for the name while the sentence around it is read, so a name that repeats a word of
+// the sentence is not taken for it.
+const NAME = '\uE000'
+
+/** The title that `say` makes of `name`, such as “Archived “Fix the login””. */
+export function namedTitle(say: (name: string) => string, name: string): NamedTitle {
+  const [before = '', after = ''] = say(NAME).split(NAME)
+  return { parts: [before, name, after] }
+}
+
+const wordsOf = (title: ToastTitle): { title: string; titleParts?: ToastTitleParts } =>
+  typeof title === 'string'
+    ? { title, titleParts: undefined }
+    : { title: title.parts.join(''), titleParts: title.parts }
+
+/** A toast's icon by its tone, or the one it was given; an archive box closes its lid. */
+function markOf(tone: ToastTone | undefined, icon: IconSvgElement | undefined) {
+  if (tone === 'warning') {
+    return (
+      <HugeiconsIcon
+        icon={Alert02Icon}
+        strokeWidth={1.9}
+        aria-hidden
+        className="size-4 text-toast-warning"
+      />
+    )
+  }
+  if (!icon) return undefined
+  return (
+    <HugeiconsIcon
+      icon={icon}
+      strokeWidth={1.9}
+      aria-hidden
+      data-lid={icon === Archive03Icon ? '' : undefined}
+      className="size-4 text-toast-muted"
+    />
+  )
+}
+
 /** 显示一条 Toast 并返回其 ID，供调用方按需调用 `dismissToast` 提前关闭。 */
 export function showToast(
-  title: string,
+  title: ToastTitle,
   action?: ToastActionSpec,
   options: ToastOptions = {},
 ): ToastId {
   const { tone, icon, duration, description, secondaryAction } = options
   const show =
     tone === 'success' ? affectToast.success : tone === 'info' ? affectToast.info : affectToast
-  const mark =
-    tone === 'warning' ? (
-      <HugeiconsIcon
-        icon={Alert02Icon}
-        strokeWidth={1.9}
-        aria-hidden
-        className="size-3.75 text-toast-warning"
-      />
-    ) : icon ? (
-      <HugeiconsIcon
-        icon={icon}
-        strokeWidth={1.9}
-        aria-hidden
-        className="size-3.75 text-toast-muted"
-      />
-    ) : undefined
-  return track((settings) => show(title, settings), {
-    icon: mark,
+  const words = wordsOf(title)
+  return track((settings) => show(words.title, settings), {
+    titleParts: words.titleParts,
+    icon: markOf(tone, icon),
     ...(tone === 'warning' && { tone }),
     ...(description !== undefined && { description }),
     ...(action && { action: actionOf(action) }),
@@ -169,7 +202,11 @@ export function showToast(
  * Confirms a finished action under the top bar, such as a removal whose row is gone. An
  * action, such as Undo, keeps the toast up longer and closes it when chosen.
  */
-export function toast(title: string, action?: ToastActionSpec, options: ToastOptions = {}): void {
+export function toast(
+  title: ToastTitle,
+  action?: ToastActionSpec,
+  options: ToastOptions = {},
+): void {
   void showToast(title, action, options)
 }
 
@@ -179,7 +216,7 @@ export function toast(title: string, action?: ToastActionSpec, options: ToastOpt
  * toast closes.
  */
 export function undoToast(
-  content: { title: string; description?: string },
+  content: { title: ToastTitle; description?: string },
   action: ToastActionSpec,
   options: {
     id?: ToastId
@@ -193,25 +230,11 @@ export function undoToast(
   const { tone } = options
   const show =
     tone === 'success' ? affectToast.success : tone === 'info' ? affectToast.info : affectToast
-  const icon =
-    tone === 'warning' ? (
-      <HugeiconsIcon
-        icon={Alert02Icon}
-        strokeWidth={1.9}
-        aria-hidden
-        className="size-3.75 text-toast-warning"
-      />
-    ) : options.icon ? (
-      <HugeiconsIcon
-        icon={options.icon}
-        strokeWidth={1.9}
-        aria-hidden
-        className="size-3.75 text-toast-muted"
-      />
-    ) : undefined
-  const id = show(content.title, {
+  const words = wordsOf(content.title)
+  const id = show(words.title, {
     ...(options.id !== undefined && { id: options.id }),
-    icon,
+    titleParts: words.titleParts,
+    icon: markOf(tone, options.icon),
     tone: tone === 'warning' ? tone : undefined,
     description: content.description,
     action: actionOf(action),
@@ -267,7 +290,7 @@ export function progressToast(title: string) {
             icon={Alert02Icon}
             strokeWidth={1.9}
             aria-hidden
-            className="size-3.75 text-toast-warning"
+            className="size-4 text-toast-warning"
           />
         ),
         tone: 'warning',
@@ -302,7 +325,7 @@ export function eventToast(
         icon={Alert02Icon}
         strokeWidth={1.9}
         aria-hidden
-        className="size-3.75 text-toast-warning"
+        className="size-4 text-toast-warning"
       />
     ) : undefined,
     tone: content.warning ? 'warning' : undefined,
@@ -332,7 +355,7 @@ export function noticeToast(
       icon={Alert02Icon}
       strokeWidth={1.9}
       aria-hidden
-      className="size-3.75 text-toast-warning"
+      className="size-4 text-toast-warning"
     />
   )
   const id = affectToast(title, {
@@ -551,7 +574,7 @@ function cssAnimationsIn(mount: HTMLElement): AnimationMark[] {
   })
 }
 
-// Moving the toaster restarts its CSS animations, such as the hairline that counts a toast's time
+// Moving the toaster restarts its CSS animations, such as the ring that counts a toast's time
 // down, and drops the focus, so both carry on from where they were.
 function moveToastMount(record: ToastHostRecord, parent: HTMLElement, show: () => void): void {
   const { mount } = record
@@ -851,6 +874,9 @@ export function Toaster() {
         position={`${placement}-${spot.side}`}
         label={t('toasts.region')}
         closeLabel={t('actions.dismiss')}
+        gap={12}
+        peek={8}
+        ring
         overlayLayer={shown}
         draw={
           themed && !isolated ? (toast) => <ThemedToast of={themed} toast={toast} /> : undefined

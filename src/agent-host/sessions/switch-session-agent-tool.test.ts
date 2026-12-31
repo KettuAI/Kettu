@@ -432,7 +432,7 @@ describe('SessionManager.switchAgentFromTool + switch_session_agent integration 
         } as unknown as ThreadStore
         const live = await sessions['revive'](id)
         expect(live.thread.session.usage?.cost).toBeNull()
-        sessions['checkpoint'](live, { final: true })
+        sessions['checkpoints'].checkpoint(live, { final: true })
         await live.lastWrite
       } finally {
         sessions['deps'].threads = null

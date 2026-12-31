@@ -8,6 +8,7 @@ import { isPluginToolName } from '@shared/plugins'
 import type { ToolEntry } from '@shared/thread'
 import { relativePath } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
+import { useTasksStore } from '@renderer/stores/tasks'
 
 type KettuTool = keyof (typeof session)['kettuTool']
 
@@ -142,6 +143,7 @@ const TARGETS = {
   get_workflow: ['workflow_id'],
   list_tasks: ['status', 'workflow_id'],
   get_task: ['task_id'],
+  manage_task: [],
   suggest_workflow: ['title'],
   revoke_workflow_suggestion: ['suggestion_id'],
   create_workflow: [],
@@ -267,6 +269,46 @@ function nameOf(call: McpCall, names: CallNames | undefined): string {
 }
 
 /**
+ * What `manage_task` changes, as the user would say it: the step or the task by its name where the
+ * window knows it. Null for a call that does not say it yet.
+ */
+function taskChange(args: Args): { verb: string; target: string | null } | null {
+  const task = useTasksStore.getState().summaries[words(args.task_id) ?? '']
+  const stepId = words(args.step_id)
+  const known = task?.steps.find((one) => one.id === stepId)
+  const step = known?.displayName ?? known?.name ?? stepId
+  const text = words(args.text)
+  const title = task?.title ?? null
+  switch (args.action) {
+    case 'skip_step':
+    case 'restore_step':
+      if (!step) return null
+      return { verb: i18n.t(`session:manageTask.${args.action}`, { step }), target: null }
+    case 'redo_step': {
+      if (!step) return null
+      const key = text ? 'redo_step_with' : 'redo_step'
+      return { verb: i18n.t(`session:manageTask.${key}`, { step }), target: text }
+    }
+    case 'change_outcome': {
+      const wanted = words(args.outcome)
+      if (!step || !wanted) return null
+      const edge = task?.edges?.find(
+        (one) => one.from === stepId && one.outcome.toLowerCase() === wanted.toLowerCase(),
+      )
+      const outcome = edge?.label ?? edge?.outcome ?? wanted
+      return { verb: i18n.t('session:manageTask.change_outcome', { step, outcome }), target: text }
+    }
+    case 'add_requirement':
+      return { verb: i18n.t('session:manageTask.add_requirement'), target: text }
+    case 'finish_early':
+    case 'stop':
+      return { verb: i18n.t(`session:manageTask.${args.action}`), target: title }
+    default:
+      return null
+  }
+}
+
+/**
  * The label of a call of an MCP tool, null for any other call: Kettu's tool named with its target,
  * or with none when the call gives none; another server's tool as its name alone.
  */
@@ -325,6 +367,8 @@ export function mcpLabel(
       ? { verb: plugin[0], target: plugin[1], kind: 'tool' }
       : { verb: tool, target: null, kind: 'tool' }
   }
+  const change = tool === 'manage_task' ? taskChange(args) : null
+  if (change) return { ...change, kind: 'tool' }
   let target: string | null = null
   for (const spec of TARGETS[tool] as readonly Target[]) {
     target = targetOf(spec, args, projectPath, names)

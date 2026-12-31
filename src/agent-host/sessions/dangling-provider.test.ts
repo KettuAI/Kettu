@@ -485,7 +485,7 @@ describe('dangling deleted-provider recovery across harnesses (#12785)', () => {
       expect
         .soft(cleared.entries)
         .toContainEqual(expect.objectContaining({ kind: 'notice', runsOn: { providerId: null } }))
-      await h.sessions['flushed'](h.sessions['live'].get(id)!)
+      await h.sessions['checkpoints'].flushed(h.sessions['live'].get(id)!)
       expect(h.writes.some((change) => change.session?.usage?.cost === null)).toBe(true)
       expect(
         h.writes

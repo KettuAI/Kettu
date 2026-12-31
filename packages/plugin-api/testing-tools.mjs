@@ -4,6 +4,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { flag } from './checks.mjs'
 
 const PART_BYTES = 600_000
 const PART_CHARS = 150_000
@@ -59,8 +60,9 @@ function frontmatter(text) {
  * @param {string[]} permissions
  * @param {import('./testing.d.ts').PluginHarnessOptions} options
  * @param {Map<string, any>} [declared] The plugin's settings, by key.
+ * @param {Set<string>} [started] Session IDs started by this plugin.
  */
-export function toolCalls(permissions, options, declared = new Map()) {
+export function toolCalls(permissions, options, declared = new Map(), started = new Set()) {
   /** @type {import('./testing.d.ts').RecordedToolCall[]} */
   const calls = []
   /** @type {Map<string, { kind: string, mimeType: string, body: Buffer | string }>} */
@@ -70,6 +72,7 @@ export function toolCalls(permissions, options, declared = new Map()) {
   /** The sessions whose agent called one of the plugin's tools that still runs. */
   /** @type {string[]} */
   const working = []
+  const children = new Set((options.sessions ?? []).filter((s) => s.parentId).map((s) => s.id))
 
   /**
    * @param {string} permission
@@ -137,15 +140,27 @@ export function toolCalls(permissions, options, declared = new Map()) {
           throw new Error(`"${name}" is closed to plugins: ${rule.closed}.${instead}`)
         }
         need(rule.permission, `"${name}"`)
-        if (session !== undefined && !working.includes(session)) {
+        const asChild = flag(how, 'asChild')
+        const ctrl = permissions.includes('sessions.control')
+        if (asChild && (name !== 'start_session' || typeof session !== 'string' || !session.trim()))
+          throw new Error('asChild applies only to "start_session" and requires { session }')
+        if (asChild && !ctrl && !working.includes(session) && !started.has(session))
+          throw new Error('With asChild, session must name an allowed parent')
+        if (!asChild && session !== undefined && !working.includes(session))
           throw new Error('session may name only the session whose agent called this plugin’s tool')
-        }
         if (rule.session && session === undefined) {
           throw new Error(`"${name}" shows something in a session, so its call has to name one`)
         }
+        if (asChild && children.has(session))
+          return { text: 'Only a top-level session can nest', data: null, failed: true, parts: [] }
         const call = { name, input, options: how }
         calls.push(call)
         const answer = (await options.toolsCall?.(call)) ?? {}
+        const id = /** @type {{ id?: string } | null} */ (answer.data)?.id
+        if (name === 'start_session' && !answer.failed && typeof id === 'string' && id) {
+          started.add(id)
+          if (asChild) children.add(id)
+        }
         const parts = (answer.parts ?? []).map(({ kind, mimeType, body }) => {
           const id = randomUUID()
           held.set(id, { kind, mimeType, body })

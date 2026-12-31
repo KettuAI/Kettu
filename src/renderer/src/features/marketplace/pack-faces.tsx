@@ -15,11 +15,12 @@ import { BotRig } from '@renderer/features/bots/bot-rig'
 import {
   avatarPackHostKey,
   retainAvatarPackAssets,
-  retainAvatarPackPreviewAssets,
   useAvatarPacksStore,
 } from '@renderer/stores/avatar-packs'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useMarketFace } from '@renderer/stores/market-pictures'
 import { FacesPicture } from './market-pictures'
+import { useNear } from './use-near'
 import './avatar-packs.css'
 
 const TINTED_STYLE: Record<BotAvatarPalette, CSSProperties> = {
@@ -173,7 +174,6 @@ export function CommunitySampleThumb({
   previews,
   state,
   size = 46,
-  hostId = null,
   showMark = true,
   bare = false,
 }: {
@@ -181,31 +181,17 @@ export function CommunitySampleThumb({
   previews: Partial<Record<AvatarPackState, string>> | undefined
   state: AvatarPackState
   size?: number
-  hostId?: string | null
   showMark?: boolean
   /** The face alone, for a picture that already has a ground of its own. */
   bare?: boolean
 }) {
-  const hKey = avatarPackHostKey(hostId)
   const targetAsset = sample.states[state] ?? sample.states.idle
-  const cacheKey = targetAsset ? `${hKey}:${targetAsset.sha256.toLowerCase()}` : null
-  const cached = useAvatarPacksStore((s) => (cacheKey ? s.previewAssets[cacheKey] : undefined))
-  const ensurePreviewAsset = useAvatarPacksStore((s) => s.ensurePreviewAsset)
-
   const preloaded =
     previews?.[state] ?? (targetAsset === sample.states.idle ? previews?.idle : undefined)
 
-  useEffect(() => {
-    if (!cacheKey || preloaded) return
-    return retainAvatarPackPreviewAssets([cacheKey])
-  }, [cacheKey, preloaded])
-
-  useEffect(() => {
-    if (!targetAsset || preloaded || cached) return
-    void ensurePreviewAsset(targetAsset, hostId)
-  }, [targetAsset, preloaded, cached, ensurePreviewAsset, hostId])
-
-  const src = preloaded ?? cached ?? previews?.idle
+  const { ref, near } = useNear(!preloaded)
+  const read = useMarketFace(preloaded ? null : targetAsset, near)
+  const src = preloaded ?? read ?? previews?.idle
   const style: CSSProperties = {
     ...(sample.mode === 'tinted' ? TINTED_STYLE[sample.palette ?? 'indigo'] : TINTED_STYLE.slate),
     ...(bare && { backgroundColor: 'transparent' }),
@@ -214,6 +200,7 @@ export function CommunitySampleThumb({
 
   return (
     <span
+      ref={ref}
       className="mx-ap-tile"
       data-mode={sample.mode}
       style={style}
@@ -239,7 +226,7 @@ export function CommunitySampleThumb({
 export function PackPicture({
   item,
   pack,
-  count = 5,
+  count = 4,
   size = 40,
 }: {
   item: Pick<CommunityItem, 'id' | 'avatarPack' | 'avatarPackPreviews'>
@@ -274,7 +261,6 @@ export function PackPicture({
                 state="idle"
                 bare
                 size={size}
-                hostId={hostId}
               />
             ))}
     </FacesPicture>

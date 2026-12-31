@@ -15,6 +15,7 @@ import {
 } from '../fields'
 import { marketPeopleCallOf } from '@shared/market-people'
 import { marketplaceAddress } from '@shared/marketplace-links'
+import { COMMUNITY_TEXTS_MAX } from '@shared/market-community'
 import { PLUGIN_FRAME_LIMITS } from '@shared/plugin-frame/policy'
 import {
   marketRead,
@@ -112,6 +113,15 @@ const MARKET_QUERY_MAX = 100
 const BUNDLE_VALUES = 64
 const BUNDLE_KEY = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
 const BUNDLE_VALUE_CHARS = 16_384
+
+/** A version's icon or preview image, in full or, with a name after it, in a smaller size. */
+const LISTING_IMAGE =
+  /^\/api\/v1\/marketplace\/listings\/[A-Za-z0-9_-]+\/versions\/[A-Za-z0-9][A-Za-z0-9._~-]*\/(?:icon|preview)(?:\/[a-z]+)?$/
+
+/** Whether a list or listing is wanted at once, with its pictures only named. */
+function textOnly(o: Record<string, unknown>): { textOnly?: true } {
+  return optionalFlag(o, 'textOnly') === true ? { textOnly: true } : {}
+}
 
 /** The changed tools a review window showed, each with the digest the host gave it. */
 function cardRef(o: Record<string, unknown>): string {
@@ -506,13 +516,30 @@ export function marketValidators(
         ...(runtimeTier !== undefined ? { runtimeTier: runtimeTier as MarketRuntimeTier } : {}),
         ...(cursor ? { cursor } : {}),
         ...(refresh !== undefined ? { refresh } : {}),
+        ...textOnly(o),
       }
     },
-    'market.communityListing': (params) => ({ id: listingId(fields(params)) }),
+    'market.communityListing': (params) => {
+      const o = fields(params)
+      return { id: listingId(o), ...textOnly(o) }
+    },
+    'market.communityTexts': (params) => {
+      const { items } = fields(params)
+      if (!Array.isArray(items) || items.length > COMMUNITY_TEXTS_MAX) {
+        throw invalidParams(`items must be at most ${COMMUNITY_TEXTS_MAX} listings`)
+      }
+      return {
+        items: items.map((item: unknown) => {
+          const o = fields(item)
+          return { id: listingId(o), version: listingVersion(o) }
+        }),
+      }
+    },
     'market.people': (params) => {
-      const call = marketPeopleCallOf(fields(params).call)
+      const o = fields(params)
+      const call = marketPeopleCallOf(o.call)
       if (call === null) throw invalidParams('call must be one the Marketplace knows')
-      return { call }
+      return { call, ...textOnly(o) }
     },
     'market.sharedListing': (params) => {
       const address = marketplaceAddress(fields(params).address)
@@ -522,7 +549,10 @@ export function marketValidators(
     'market.communityNeeds': (params) => ({ id: listingId(fields(params)) }),
     'market.communityFeatured': (params) => {
       const { refresh } = marketRead(params)
-      return refresh === undefined ? {} : { refresh }
+      return {
+        ...(refresh === undefined ? {} : { refresh }),
+        ...textOnly(params === undefined || params === null ? {} : fields(params)),
+      }
     },
     'market.communityWorkflow': (params) => ({ id: listingId(fields(params)) }),
     'market.communityInstalled': (params) => {
@@ -603,9 +633,12 @@ export function marketValidators(
       const shot = fields(fields(params).shot)
       const url = string(shot, 'url', 1024)
       if (
-        !/^\/api\/v1\/marketplace\/listings\/[A-Za-z0-9_-]+\/screenshots\/[0-9a-f]{64}$/.test(url)
+        !/^\/api\/v1\/marketplace\/listings\/[A-Za-z0-9_-]+\/screenshots\/[0-9a-f]{64}$/.test(
+          url,
+        ) &&
+        !LISTING_IMAGE.test(url)
       ) {
-        throw invalidParams('shot.url is not a listing screenshot')
+        throw invalidParams('shot.url is not a picture of a listing')
       }
       const sha256 = string(shot, 'sha256', 64)
       if (!/^[0-9a-f]{64}$/.test(sha256)) throw invalidParams('shot.sha256 is not a SHA-256')

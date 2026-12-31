@@ -116,8 +116,10 @@ import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
+import { chromeOwnsSocket } from './browser/autoconnect-port'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
+import { browserWindowClosed, followBrowserWindow } from './browser/follow-window'
 import { BrowserViews } from './browser/views'
 import { BrowserExtensionUpdater } from './browser/extension-updates'
 import { ExternalBrowserManager } from './browser/external'
@@ -235,6 +237,7 @@ import { restrictPermissions } from './permissions'
 import { QuitFlow } from './quit'
 import { loadStoredDevices } from './remote-devices'
 import { ScreenWindows } from './remote-desktop/screen-windows'
+import { sessionWindows } from './session-windows'
 import { watchWindowDrag } from './remote-desktop/window-drag'
 import { RemoteHost } from './remote-host'
 import { RemoteOffers } from './remote-offer'
@@ -328,7 +331,7 @@ import { openIslandTarget, openTrayTarget, TrayPanel } from './tray-panel'
 import { TRAY_HOST_EVENTS } from '@shared/tray'
 import { Updater } from './updater'
 import { clearUpdateResume, saveUpdateResume } from './update-resume'
-import { devUserDataPath } from './user-data'
+import { appDataPath, devUserDataPath } from './user-data'
 import {
   applyVerbose,
   cancelPendingSessionEnd,
@@ -365,13 +368,16 @@ import {
   isHiddenOnClose,
   isOverlayWindow,
   isPanelWindow,
+  isSessionWindow,
   reloadMainWindow,
   setBeforeShowWindow,
   setWindowHistoryHandler,
   setTrayIcon,
   showMainWindow,
+  showOnActivate,
   watchTheme,
   watchWindowVisibility,
+  windowForSession,
   WindowStateStore,
 } from './window'
 import { allowCallStacks, createWindowHangWatch, watchWindowHangs } from './window-hang'
@@ -403,7 +409,7 @@ const userDataSwitch = app.commandLine.getSwitchValue('user-data-dir')
 const devUserData = devUserDataPath({
   isPackaged: app.isPackaged,
   switchValue: userDataSwitch,
-  appData: app.getPath('appData'),
+  appData: appDataPath(app, userDataSwitch),
   override: process.env['KETTU_USER_DATA'],
   cwd: process.cwd(),
 })
@@ -968,7 +974,7 @@ async function start(): Promise<void> {
       }) ?? false,
   })
   const browserViews = new BrowserViews({
-    window: currentWindow,
+    window: windowForSession,
     ensureWindow: () => (isAppQuitting() ? null : createHiddenBrowserHostWindow()),
     canEnsureWindow: () => !isAppQuitting(),
     send: (state) => {
@@ -1032,6 +1038,7 @@ async function start(): Promise<void> {
   let browserExtensionUpdater: BrowserExtensionUpdater | null = null
   const externalBrowser = new ExternalBrowserManager({
     env: {
+      verifyChromeListener: chromeOwnsSocket,
       platform: process.platform,
       home: app.getPath('home'),
       localAppData: process.env.LOCALAPPDATA ?? null,
@@ -3035,6 +3042,7 @@ async function start(): Promise<void> {
         [
           { name: 'settings', flush: () => settings.flush(EXIT_FLUSH_OPTIONS) },
           { name: 'window-state', flush: () => windowState.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'session-windows', flush: () => sessionWindows.flush(EXIT_FLUSH_OPTIONS) },
           { name: 'app-state', flush: () => appState.flush(EXIT_FLUSH_OPTIONS) },
           { name: 'updater', flush: () => updater.flush() },
           { name: 'sharing', flush: () => sharing.flush(EXIT_FLUSH_OPTIONS) },
@@ -3049,6 +3057,8 @@ async function start(): Promise<void> {
       )
     },
     onBeforeHideWindows: () => windowState.captureAll(),
+    keptWindow: (window) => sessionWindows.kept(window),
+    leavingWindows: () => sessionWindows.putAside(),
     onExitCommitted: () => {
       clearThemeStabilityTimer()
       themeSafeGuard.markCleanExit()
@@ -3076,7 +3086,11 @@ async function start(): Promise<void> {
     updateVersion: () => updater.targetVersion(),
     onUpdateConfirmation: (confirmation) => updater.handleUpdateConfirmation(confirmation),
     onUpdateCancelled: (info) => updater.handleUpdateCancelled(info),
-    onUpdateRestarting: (info) => updater.prepareRestartForInstall(info),
+    onUpdateRestarting: async (info) => {
+      // An installer on Windows may end this process before `shutDown` saves anything.
+      await appState.flush().catch(() => {})
+      return updater.prepareRestartForInstall(info)
+    },
   })
   const quitFlow = quit
   isAppQuitting = () => quitFlow.quitting
@@ -3318,8 +3332,11 @@ async function start(): Promise<void> {
       settings.update({ appearance: { zoom } })
       return zoom
     },
-    alwaysOnTop: () => settings.get().appearance.alwaysOnTop,
+    alwaysOnTop: () =>
+      sessionWindows.pinOf(BrowserWindow.getFocusedWindow()) ??
+      settings.get().appearance.alwaysOnTop,
     toggleAlwaysOnTop: () => {
+      if (sessionWindows.togglePin(BrowserWindow.getFocusedWindow())) return
       settings.update({ appearance: { alwaysOnTop: !settings.get().appearance.alwaysOnTop } })
     },
     shortcuts: () => settings.get().shortcuts.overrides,
@@ -3498,7 +3515,7 @@ async function start(): Promise<void> {
       applyTheme(next.appearance.theme)
       applyZoom(next.appearance.zoom)
       applyAlwaysOnTop(next.appearance.alwaysOnTop)
-      syncAlwaysOnTopMenu(next.appearance.alwaysOnTop)
+      syncAlwaysOnTopMenu(menuDeps.alwaysOnTop())
       themes.choose(next.appearance.colorTheme)
       syncThemeDesktopIcons()
     }
@@ -3641,9 +3658,11 @@ async function start(): Promise<void> {
   if (trayPanel && trayHostAgents) registerTrayIpc(trayPanel, trayHostAgents)
   ipcReady = true
   installMenu(menuDeps)
+  sessionWindows.followPins(() => syncAlwaysOnTopMenu(menuDeps.alwaysOnTop()))
 
   const handleQuerySessionEnd = (reasons?: readonly string[]): void => {
     markPendingSessionEnd(reasons)
+    void appState.flush().catch(() => {})
   }
   const handleSessionEndCancelled = (): void => {
     cancelPendingSessionEnd()
@@ -3663,6 +3682,7 @@ async function start(): Promise<void> {
       reasons && reasons.length > 0 ? { reasons: [...reasons] } : undefined,
     )
     flushLogSync()
+    void appState.flush().catch(() => {})
   }
   windowsSessionEnd = new WindowsSessionEndWatcher({
     onQuerySessionEnd: handleQuerySessionEnd,
@@ -3740,11 +3760,6 @@ async function start(): Promise<void> {
     if (isAuxiliaryWindow(window)) {
       return
     }
-    // 真实主窗口打开后，将后台隐藏宿主窗口中存活的内置浏览器视图平滑迁回可见窗口
-    browserViews.attachWindow(window)
-    // 主窗口进入/退出 HTML 全屏（如视频全屏）时暂隐并无损恢复内置浏览器视图，防止原生子视图压盖全屏内容。
-    window.on('enter-html-full-screen', () => browserViews.setHtmlFullscreen(window, true))
-    window.on('leave-html-full-screen', () => browserViews.setHtmlFullscreen(window, false))
     watchWindowDisplay(window, (id) => island.windowDisplayChanged(id))
     // A real app window receives Windows session-end directly, so the tray-only fallback is not needed.
     windowsSessionEnd?.dispose()
@@ -3764,15 +3779,8 @@ async function start(): Promise<void> {
     })
     watchConsole(contents, 'renderer')
     quitFlow.watchWindow(window)
-    // 在 quitFlow 之后监听 close：若最后一个主窗口真实关闭且应用留在后台，则先将活跃 Agent 浏览器迁入隐藏宿主
-    window.on('close', (event) => {
-      if (event.defaultPrevented) return
-      const staysAlive =
-        !quitFlow.quitting && (process.platform === 'darwin' || quitFlow.staysInBackground)
-      if (staysAlive && appWindows().filter((w) => w !== window).length === 0) {
-        browserViews.parkDrivingViews(window)
-      }
-    })
+    followBrowserWindow(window, { views: browserViews, quit: quitFlow })
+    if (!isSessionWindow(window)) sessionWindows.restoreBeside(window)
     watchSubframes(contents, {
       isOpenedArtifact: (url) => artifacts.origins.isOpenedIn(contents, url),
       isOpenedIsolatedFrame: (url) => genUiFrames.isOpenedIn(contents, url),
@@ -3800,18 +3808,11 @@ async function start(): Promise<void> {
     // 初始以隐藏或最小化方式启动时立即写入节拍，防止窗口首连期间全速推流。
     syncWindowPace(window, isAppHidden())
     window.on('closed', () => {
-      browserViews.setHtmlFullscreen(window, false)
+      browserWindowClosed(window, { views: browserViews, quit: quitFlow })
       pageHiddenByWindow.delete(window.id)
       agentHost.forgetWindowPace(window.id)
       remoteHost.forgetWindowPace(window.id)
       if (appWindows().length === 0) {
-        const shouldCloseAll =
-          quitFlow.quitting || (process.platform !== 'darwin' && !quitFlow.staysInBackground)
-        if (shouldCloseAll) {
-          browserViews.closeAll()
-        } else {
-          browserViews.detachWindow(window)
-        }
         browserTabsReporter.windowDetached()
         if (process.platform === 'win32' && quitFlow.staysInBackground && !quitFlow.quitting) {
           windowsSessionEnd?.ensureHiddenWatcher()
@@ -3883,6 +3884,10 @@ async function start(): Promise<void> {
   // After the paired devices are read, which an offer depends on.
   void remoteHost.setEnabled(settings.get().remote.enabled).finally(() => remoteOffers.start())
   watchPresence((present) => remoteHost.setPresent(present))
+  await sessionWindows.load(app.getPath('userData'), {
+    leaving: () => quitFlow.quitting,
+    restore: settings.get().general.restoreLastSession,
+  })
   await windowPageReady
   const window = createMainWindow(start)
   let shortcutSyncScheduled = false
@@ -3951,7 +3956,7 @@ async function start(): Promise<void> {
   deepLinks.markReady()
 
   app.on('activate', () => {
-    if (!quitFlow.quitting) showMainWindow()
+    if (!quitFlow.quitting) showOnActivate()
   })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin' && !quitFlow.staysInBackground) {

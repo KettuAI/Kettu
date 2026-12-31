@@ -126,3 +126,10 @@
   syntax: '*';
   inherits: false;
 }
+
+/* How much of a table's right edge fades: what is left to slide, up to 40 px. */
+@property --table-fade {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}

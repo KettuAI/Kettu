@@ -548,7 +548,7 @@ function BotTemplateRow({ template, ...row }: RowOf & { template: InstalledBotTe
         <MarketButton
           deed="own"
           disabled={row.work.offline}
-          onClick={() => openNewBotFromTemplate(template, hostId, fallbackAgent)}
+          onClick={() => void openNewBotFromTemplate(template, hostId, fallbackAgent)}
         >
           {t('templates.createBotShort')}
         </MarketButton>

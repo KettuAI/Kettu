@@ -17,10 +17,17 @@ import {
   isConfirmationOutcomeSatisfied,
   isFleetChannelCompatible,
   isStaleRemoteUpdateStatus,
+  isTrackedFleetClientNode,
   needsRemoteUpdateCheck,
   shouldAutoConfirmRemote,
   type FleetNodeInput,
 } from './fleet-updates'
+import {
+  deriveFleetCombinedView,
+  deriveFleetHarnessSummary,
+  fleetHarnessKey,
+  type FleetHarnessBatchEntry,
+} from './fleet-harness-updates'
 
 const NOW = 1_700_000_000_000
 
@@ -1436,5 +1443,168 @@ describe('mutually paired restart ordering: non-batch vs batch (#6738)', () => {
       selfHoldHosts: [],
       selfRestartBatchCompleted: false,
     })
+  })
+})
+
+describe('a client that is checking (#13794)', () => {
+  const node = (id: string | null, status: Partial<UpdateStatus>, more?: Partial<FleetNodeInput>) =>
+    deriveFleetNode(
+      makeRemoteInput({
+        id,
+        isSelf: id === null,
+        inBatch: true,
+        status: makeStatus(status),
+        ...more,
+      }),
+    )
+  const check: Partial<UpdateStatus> = { state: { kind: 'checking', manual: true } }
+  const offer: Partial<UpdateStatus> = {
+    state: { kind: 'available', version: '0.1.67', mode: 'install' },
+  }
+  const ready = node('ready', { state: { kind: 'ready', version: '0.1.67' } })
+  const downloading = node('downloading', {
+    state: { kind: 'downloading', version: '0.1.67', percent: 50, manual: true },
+  })
+  const updated = deriveFleetNode(
+    makeRemoteInput({ currentVersion: '0.1.67', completedToVersion: '0.1.67', inBatch: true }),
+  )
+  const summarize = (nodes: ReturnType<typeof node>[], checkingAll = false, batchActive = true) =>
+    deriveFleetSummary(nodes, { checkingAll, batchActive })
+  const noHarnesses = deriveFleetHarnessSummary({
+    hosts: [],
+    waiting: [],
+    queued: [],
+    installing: [],
+    batch: [],
+  })
+  const view = (summary: ReturnType<typeof summarize>, batchActive = true) =>
+    deriveFleetCombinedView(summary, noHarnesses, { dismissedKey: null, batchActive })
+
+  it('is neither active nor part of the progress, here or remote', () => {
+    for (const checking of [node(null, check), node('remote', check)]) {
+      expect(isTrackedFleetClientNode(checking)).toBe(false)
+      expect(summarize([checking]).counts.active).toBe(0)
+      expect(summarize([checking]).overallPhase).toBe('idle')
+      expect(view(summarize([checking])).overallPhase).toBe('idle')
+      expect(summarize([checking, updated]).progressPercent).toBe(100)
+      expect(summarize([checking, ready]).progressPercent).toBe(85)
+      expect(summarize([checking, downloading]).progressPercent).toBe(40)
+    }
+  })
+
+  it('leaves a finished batch finished while an updated host is checked', () => {
+    const summary = summarize([node('remote', check, { completedToVersion: '0.1.67' }), updated])
+    expect(summary.overallPhase).toBe('done')
+    expect(view(summary)).toMatchObject({ overallPhase: 'done', canSettle: true })
+  })
+
+  it('does not count a client as updated because it is being checked', () => {
+    const summary = summarize([node('remote', check), updated])
+    expect(summary.overallPhase).toBe('idle')
+    expect(view(summary)).toMatchObject({ overallPhase: 'idle', canSettle: false })
+  })
+
+  it('does not finish a batch with an updated program while its client is checked', () => {
+    const program: FleetHarnessBatchEntry = {
+      key: fleetHarnessKey('remote', 'codex'),
+      hostId: 'remote',
+      hostName: 'Remote',
+      agentId: 'codex',
+      harnessId: 'codex',
+      name: 'Codex',
+      from: '0.1.0',
+      to: '0.2.0',
+      command: null,
+      ended: 'updated',
+    }
+    const host = { hostId: 'remote', hostName: 'Remote', platform: 'linux' as const }
+    const harnesses = deriveFleetHarnessSummary({
+      hosts: [{ ...host, isSelf: false, online: true, statuses: [] }],
+      waiting: [],
+      queued: [],
+      installing: [],
+      batch: [program],
+    })
+    expect(harnesses.counts.updated).toBe(1)
+    const combined = (summary: ReturnType<typeof summarize>) =>
+      deriveFleetCombinedView(summary, harnesses, { dismissedKey: null, batchActive: true })
+    expect(combined(summarize([updated])).overallPhase).toBe('done')
+    expect(combined(summarize([node('remote', check)]))).toMatchObject({
+      overallPhase: 'idle',
+      canSettle: false,
+    })
+  })
+
+  it('does not settle while a client outside the batch, or every client, is checked', () => {
+    const outside = summarize([node('remote', check, { inBatch: false }), updated])
+    expect(outside.primaryNodes).toHaveLength(1)
+    expect(view(outside)).toMatchObject({ overallPhase: 'done', canSettle: false })
+    expect(view(summarize([updated])).canSettle).toBe(true)
+    expect(view(summarize([updated], true)).canSettle).toBe(false)
+  })
+
+  it('holds the local restart while an update of another computer starts', () => {
+    const self = node(null, { state: { kind: 'ready', version: '0.1.67' } })
+    for (const [status, more] of [
+      [check, { updating: true }],
+      [offer, { updating: true }],
+      [{ ...check, phase: 'accepted' }, {}],
+    ] as const) {
+      const starting = summarize([self, node('remote', status, more)])
+      expect(starting).toMatchObject({ overallPhase: 'running', shouldHoldSelfRestart: true })
+      expect(starting.selfRestartHoldHosts).toHaveLength(1)
+    }
+    expect(summarize([self, node('remote', check)]).overallPhase).toBe('self_ready')
+  })
+
+  it('leaves a ready restart task up during a check', () => {
+    const summary = summarize([node('remote', check), ready], true)
+    const plan = deriveFleetRestartTaskPlan({
+      summary,
+      batchActive: true,
+      hasActiveWork: summary.counts.active > 0,
+      hasPriorTasks: false,
+      remainingAutoTriggerable: 0,
+    })
+    expect(plan.remoteRestartHostIds).toEqual(['ready'])
+  })
+
+  it('offers no second update of a client whose update is starting', () => {
+    expect(summarize([node('remote', offer)]).counts.triggerable).toBe(1)
+    expect(summarize([node('remote', offer, { updating: true })]).counts.triggerable).toBe(0)
+  })
+
+  it('is running while the check is a step of an update, up to the download', () => {
+    for (const [id, status] of [
+      [null, check],
+      ['remote', check],
+      ['remote', offer],
+    ] as const) {
+      const summary = summarize([node(id, status, { updating: true }), updated])
+      expect(summary).toMatchObject({ overallPhase: 'running', progressPercent: 50 })
+      expect(summary.counts.active).toBe(1)
+      expect(view(summary)).toMatchObject({
+        overallPhase: 'running',
+        progressPercent: 50,
+        shouldShowSidebar: true,
+      })
+    }
+  })
+
+  it('is running while a host still looks up the release of a download it accepted', () => {
+    const summary = summarize([node('remote', { ...check, phase: 'accepted' }), updated])
+    expect(summary).toMatchObject({ overallPhase: 'running', progressPercent: 50 })
+    expect(summary.counts.active).toBe(1)
+    expect(view(summary)).toMatchObject({ overallPhase: 'running', progressPercent: 50 })
+  })
+
+  it('lists and counts an update of one host outside a batch from its check on', () => {
+    const single = node('remote', check, { inBatch: false, updating: true })
+    const summary = summarize([single], false, false)
+    expect(summary.primaryNodes).toHaveLength(1)
+    expect(summary).toMatchObject({ overallPhase: 'running', progressPercent: 0 })
+    expect(view(summary, false).overallPhase).toBe('running')
+    const passive = node('remote', check, { inBatch: false })
+    expect(summarize([passive], false, false).primaryNodes).toEqual([])
   })
 })

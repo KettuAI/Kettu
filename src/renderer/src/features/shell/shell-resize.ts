@@ -113,7 +113,9 @@ export interface ShellResizeDeferrer {
 
 /**
  * Defers expensive resize work while `.ui-as-app[data-resizing]` is active and flushes `onSettle`
- * once when the drag finishes if any resize occurred in between.
+ * once when the drag finishes if any resize occurred in between. For the conversation, whose long
+ * threads are costly to measure and whose text wraps without it. What a pane shows follows the drag
+ * instead: it resizes at once, or through `createShellResizeThrottle` where one resize is slow.
  */
 export function createShellResizeDeferrer(
   element: Element | null | undefined,
@@ -138,6 +140,58 @@ export function createShellResizeDeferrer(
       disposed = true
       pending = false
       stop()
+    },
+  }
+}
+
+export interface ShellResizeThrottle {
+  /** Returns true while the enclosing AppShell is being dragged, when it takes care of the resize. */
+  step(): boolean
+  /** Cancels what is still to come and stops observing the AppShell. */
+  dispose(): void
+}
+
+/** How long the page is left alone after a resize, in multiples of the time that resize took. */
+const REST_PER_RESIZE = 3
+
+/**
+ * Follows a drag of `.ui-as-app[data-resizing]` with resizes that take long, such as laying out a
+ * whole document again: `follow` runs at most every `minGapMs`, less often when it is slow, and
+ * `onSettle` once when the drag finishes.
+ */
+export function createShellResizeThrottle(
+  element: Element | null | undefined,
+  { minGapMs = 0, follow, onSettle }: { minGapMs?: number; follow(): void; onSettle(): void },
+): ShellResizeThrottle {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let nextAt = 0
+  const run = (): void => {
+    timer = undefined
+    const start = performance.now()
+    follow()
+    const end = performance.now()
+    nextAt = end + Math.max(minGapMs, (end - start) * REST_PER_RESIZE)
+  }
+  const cancel = (): void => {
+    clearTimeout(timer)
+    timer = undefined
+  }
+  const deferrer = createShellResizeDeferrer(element, () => {
+    cancel()
+    onSettle()
+  })
+  return {
+    step(): boolean {
+      if (!deferrer.defer()) return false
+      if (timer !== undefined) return true
+      const wait = nextAt - performance.now()
+      if (wait <= 0) run()
+      else timer = setTimeout(run, wait)
+      return true
+    },
+    dispose(): void {
+      cancel()
+      deferrer.dispose()
     },
   }
 }

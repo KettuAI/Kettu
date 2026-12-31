@@ -1,0 +1,511 @@
+/* The card of a workflow in the conversation it started from (entries/workflow-run-view.tsx): one
+   line around, one rule inside, and one grid for the marks, names and times of every row. */
+.ks-flow {
+  --flow-u: var(--ui-scale);
+  --flow-move: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --button-radius: calc(var(--radius) * 4 / 3);
+  container: ks-flow / inline-size;
+  width: 100%;
+  min-width: 0;
+  border-radius: calc(var(--radius) * 8 / 3);
+  background: var(--bg-surface-opaque);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  font-size: calc(13px * var(--flow-u));
+  line-height: calc(20px * var(--flow-u));
+  color: var(--text-primary);
+}
+.ks-flow ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ks-flow svg {
+  flex: none;
+}
+
+/* The card's outline button keeps its line inside, so it is as high as the quiet ones beside it. */
+.ks-flow [data-slot='button'][data-variant='outline'] {
+  background: transparent;
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+}
+.ks-flow [data-slot='button'][data-variant='outline']:hover {
+  background: var(--bg-hover);
+  color: var(--thread-ink);
+}
+
+/* Under a line's text: the whole line is its button, and the text lets the pointer through. */
+.ks-flow__hit {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  cursor: pointer;
+}
+.ks-flow__hit:focus-visible {
+  outline: var(--border-width-strong) solid var(--focus);
+  outline-offset: calc(var(--border-width-strong) * -1);
+}
+:is(.ks-flow__head, .ks-flow__row) > :not(.ks-flow__hit) {
+  position: relative;
+  pointer-events: none;
+}
+.ks-flow :is(.ks-flow__head, .ks-flow__row) [data-slot='button'] {
+  pointer-events: auto;
+}
+
+.ks-flow__head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: calc(11px * var(--flow-u));
+  min-height: calc(52px * var(--flow-u));
+  padding: calc(10px * var(--flow-u)) calc(12px * var(--flow-u)) calc(10px * var(--flow-u))
+    calc(16px * var(--flow-u));
+  border-radius: inherit;
+}
+.ks-flow__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: calc(18px * var(--flow-u));
+  height: calc(18px * var(--flow-u));
+  color: var(--text-tertiary);
+}
+.ks-flow__ok {
+  color: var(--thread-done);
+}
+.ks-flow__title {
+  display: flex;
+  flex: 1 1 0;
+  align-items: baseline;
+  gap: calc(9px * var(--flow-u));
+  min-width: 0;
+  white-space: nowrap;
+}
+.ks-flow__title b {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: calc(14px * var(--flow-u));
+  font-weight: 550;
+  letter-spacing: -0.01em;
+  color: var(--thread-ink);
+}
+/* Both lines a title can say lie in one place, so folding passes from the one to the other. */
+.ks-flow__sub {
+  display: grid;
+  flex: 1 1 0;
+  /* However long the title is, what is going on still shows. */
+  min-width: calc(160px * var(--flow-u));
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+.ks-flow__sub > span {
+  grid-area: 1 / 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    opacity calc(200ms * var(--motion-scale)),
+    translate calc(260ms * var(--motion-scale)) var(--flow-move);
+}
+.ks-flow[data-shut='false'] .ks-flow__sub > [data-for='shut'] {
+  opacity: 0;
+  translate: 0 5px;
+}
+.ks-flow[data-shut='true'] .ks-flow__sub > [data-for='shut'] {
+  color: var(--text-secondary);
+}
+.ks-flow[data-shut='true'] .ks-flow__sub > [data-for='open'] {
+  opacity: 0;
+  translate: 0 -5px;
+}
+.ks-flow__acts {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(4px * var(--flow-u));
+}
+.ks-flow__late {
+  display: grid;
+}
+.ks-flow[data-shut='false'] .ks-flow__late {
+  display: none;
+}
+.ks-flow__chevron {
+  display: grid;
+  place-items: center;
+  width: calc(28px * var(--flow-u));
+  height: calc(28px * var(--flow-u));
+  border-radius: var(--button-radius);
+  color: var(--text-tertiary);
+}
+.ks-flow__chevron svg {
+  transition: rotate calc(260ms * var(--motion-scale)) var(--flow-move);
+}
+.ks-flow[data-shut='false'] .ks-flow__chevron svg {
+  rotate: 180deg;
+}
+.ks-flow__hit:hover ~ .ks-flow__acts .ks-flow__chevron {
+  background: var(--bg-hover);
+  color: var(--thread-ink);
+}
+
+.ks-flow__fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows calc(280ms * var(--motion-scale)) var(--flow-move);
+}
+.ks-flow__fold > * {
+  min-height: 0;
+  overflow: hidden;
+  transition: opacity calc(200ms * var(--motion-scale));
+}
+.ks-flow__fold[data-open='false'] {
+  grid-template-rows: 0fr;
+}
+.ks-flow__fold[data-open='false'] > * {
+  opacity: 0;
+}
+
+.ks-flow__steps {
+  --glide-fill-bg: var(--bg-hover);
+  position: relative;
+  display: grid;
+  grid-template-columns: calc(28px * var(--flow-u)) fit-content(38%) minmax(0, 1fr) auto;
+  column-gap: calc(11px * var(--flow-u));
+  isolation: isolate;
+}
+.ks-flow .ks-flow__steps {
+  margin: 0 calc(6px * var(--flow-u));
+  padding: calc(6px * var(--flow-u)) 0;
+}
+.ks-flow__steps::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: calc(10px * var(--flow-u));
+  left: calc(10px * var(--flow-u));
+  height: var(--hairline);
+  background: var(--thread-line);
+}
+.ks-flow__row {
+  position: relative;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-height: calc(34px * var(--flow-u));
+  padding: 0 calc(10px * var(--flow-u));
+  border-radius: calc(var(--radius) * 5 / 3);
+}
+/* Folded rows lie on the list's own grid, so they open in line with the rest. */
+.ks-flow__rows,
+.ks-flow__rows > ol {
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+.ks-flow__rows > ol {
+  display: grid;
+}
+.ks-flow__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--weight-medium);
+}
+.ks-flow__did {
+  min-width: 0;
+  overflow: hidden;
+  padding-left: calc(7px * var(--flow-u));
+  color: var(--text-secondary);
+}
+.ks-flow__did > span {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation: ks-flow-in calc(240ms * var(--motion-scale)) ease-out;
+}
+@keyframes ks-flow-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.ks-flow__end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: calc(9px * var(--flow-u));
+  min-width: calc(40px * var(--flow-u));
+  font-size: calc(12px * var(--flow-u));
+  color: var(--text-tertiary);
+}
+.ks-flow__end [data-slot='button'] {
+  font-size: inherit;
+}
+.ks-flow__end time {
+  min-width: calc(44px * var(--flow-u));
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ks-flow__row:is([data-look='run'], [data-look='ask'], [data-look='held'], [data-look='bad'])
+  .ks-flow__name {
+  font-weight: var(--weight-semibold);
+  color: var(--thread-ink);
+}
+.ks-flow__row:is([data-look='run'], [data-look='ask'], [data-look='held'], [data-look='bad'])
+  .ks-flow__did {
+  color: var(--text-primary);
+}
+.ks-flow__row[data-look='bad'] .ks-flow__icon {
+  color: var(--danger);
+}
+.ks-flow__row[data-look='held'] .ks-flow__icon {
+  color: var(--text-secondary);
+}
+.ks-flow__row:is([data-look='wait'], [data-look='cut'], [data-look='fold'])
+  :is(.ks-flow__name, .ks-flow__did) {
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+.ks-flow__row[data-look='cut'] .ks-flow__name {
+  text-decoration: line-through;
+  text-decoration-color: var(--border-strong);
+}
+.ks-flow__row[data-look='fold'] .ks-flow__name {
+  grid-column: 2 / 4;
+}
+/* A question and what went wrong are read here, so they may take a few lines. */
+.ks-flow__row:is([data-look='ask'], [data-look='bad']) {
+  padding-block: calc(3px * var(--flow-u));
+}
+.ks-flow__row:is([data-look='ask'], [data-look='bad']) .ks-flow__did > span {
+  display: -webkit-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+.ks-flow__dot {
+  width: calc(8px * var(--flow-u));
+  height: calc(8px * var(--flow-u));
+  border-radius: 50%;
+  background: var(--thread-fox);
+}
+.ks-flow__ahead {
+  width: calc(7px * var(--flow-u));
+  height: calc(7px * var(--flow-u));
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.4px var(--text-disabled);
+}
+.ks-flow__arrow {
+  transition: rotate calc(180ms * var(--motion-scale)) var(--flow-move);
+}
+[aria-expanded='true'] > .ks-flow__arrow,
+[aria-expanded='true'] ~ .ks-flow__icon .ks-flow__arrow {
+  rotate: 90deg;
+}
+
+/* The answer to a step's question, under its row and in line with the names. */
+.ks-flow__reply {
+  grid-column: 1 / -1;
+}
+.ks-flow__reply-body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--flow-u));
+  padding: calc(4px * var(--flow-u)) calc(10px * var(--flow-u)) calc(10px * var(--flow-u))
+    calc(39px * var(--flow-u));
+}
+.ks-flow__reply textarea {
+  display: block;
+  width: 100%;
+  min-height: calc(38px * var(--flow-u));
+  max-height: calc(158px * var(--flow-u));
+  padding: calc(8px * var(--flow-u)) calc(12px * var(--flow-u));
+  border: 0;
+  border-radius: calc(var(--radius) * 5 / 3);
+  outline: none;
+  resize: none;
+  field-sizing: content;
+  background: color-mix(in srgb, var(--bg-code-block) 42%, var(--bg-surface));
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  font-size: calc(13.5px * var(--flow-u));
+  line-height: calc(22px * var(--flow-u));
+  color: var(--thread-ink);
+  caret-color: var(--control-on);
+  transition: box-shadow var(--duration-sm);
+}
+.ks-flow__reply textarea::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+.ks-flow__reply textarea:focus {
+  background: light-dark(var(--bg-surface), var(--bg-app));
+  box-shadow: inset 0 0 0 var(--border-width-strong) var(--control-on);
+}
+.ks-flow__reply-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: calc(4px * var(--flow-u));
+}
+
+/* The result. */
+.ks-flow__result {
+  position: relative;
+  margin: 0 calc(16px * var(--flow-u));
+  padding: calc(12px * var(--flow-u)) 0 calc(13px * var(--flow-u)) calc(29px * var(--flow-u));
+}
+.ks-flow__result::before,
+.ks-flow__foot::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: var(--hairline);
+  background: var(--thread-line);
+}
+.ks-flow__result p {
+  margin: 0;
+  font-size: calc(14px * var(--flow-u));
+  line-height: calc(22px * var(--flow-u));
+  overflow-wrap: anywhere;
+}
+.ks-flow__result > :not(:first-child) {
+  margin-top: calc(9px * var(--flow-u));
+}
+.ks-flow__files {
+  --glide-fill-bg: var(--bg-hover);
+  position: relative;
+  margin-inline: calc(-9px * var(--flow-u)) calc(-10px * var(--flow-u));
+  isolation: isolate;
+}
+.ks-flow__file {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--flow-u));
+  width: 100%;
+  height: calc(30px * var(--flow-u));
+  padding: 0 calc(10px * var(--flow-u)) 0 calc(9px * var(--flow-u));
+  border-radius: calc(var(--radius) * 5 / 3);
+  text-align: left;
+}
+.ks-flow__file:focus-visible {
+  outline: var(--border-width-strong) solid var(--focus);
+  outline-offset: calc(var(--border-width-strong) * -1);
+}
+.ks-flow__file > svg {
+  color: var(--text-tertiary);
+}
+.ks-flow__path {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: nowrap;
+  font-weight: var(--weight-medium);
+}
+.ks-flow__path i {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-style: normal;
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+.ks-flow__counts {
+  display: flex;
+  flex: none;
+  gap: calc(7px * var(--flow-u));
+  font-size: calc(12px * var(--flow-u));
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--thread-add);
+}
+.ks-flow__counts > b + b {
+  color: var(--thread-del);
+}
+.ks-flow__counts > b {
+  font-weight: inherit;
+}
+.ks-flow__foot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(10px * var(--flow-u));
+  min-height: calc(45px * var(--flow-u));
+  margin: 0 calc(12px * var(--flow-u)) 0 calc(16px * var(--flow-u));
+}
+.ks-flow__foot::before {
+  right: calc(4px * var(--flow-u));
+}
+.ks-flow__more {
+  display: flex;
+  align-items: center;
+  gap: calc(13px * var(--flow-u));
+  height: calc(28px * var(--flow-u));
+  padding: 0 calc(8px * var(--flow-u)) 0 calc(3px * var(--flow-u));
+  border-radius: var(--button-radius);
+  white-space: nowrap;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.ks-flow__more:hover {
+  color: var(--thread-ink);
+}
+.ks-flow__more:focus-visible {
+  outline: var(--border-width-strong) solid var(--focus);
+  outline-offset: calc(var(--border-width-strong) * -1);
+}
+.ks-flow :is(.ks-flow__error, .ks-flow__note) {
+  margin: 0;
+  padding: 0 calc(16px * var(--flow-u)) calc(11px * var(--flow-u)) calc(45px * var(--flow-u));
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
+.ks-flow .ks-flow__error {
+  color: var(--danger);
+}
+
+/* A narrow pane: what a step did goes under its name, and so does what the title says. */
+@container ks-flow (width < 520px) {
+  .ks-flow__steps {
+    grid-template-columns: calc(28px * var(--flow-u)) minmax(0, 1fr) auto;
+  }
+  .ks-flow__steps .ks-flow__row {
+    padding-block: calc(7px * var(--flow-u));
+  }
+  .ks-flow__did {
+    grid-row: 2;
+    grid-column: 2 / 4;
+    padding-left: 0;
+  }
+  .ks-flow__did:empty {
+    display: none;
+  }
+  .ks-flow__row[data-look='fold'] .ks-flow__name {
+    grid-column: 2;
+  }
+  .ks-flow__head {
+    align-items: flex-start;
+    padding-top: calc(12px * var(--flow-u));
+    padding-bottom: calc(11px * var(--flow-u));
+  }
+  .ks-flow__head > .ks-flow__icon {
+    margin-top: 1px;
+  }
+  .ks-flow__title {
+    display: grid;
+    gap: 0;
+  }
+  .ks-flow__sub {
+    min-width: 0;
+  }
+}

@@ -257,11 +257,7 @@ export function guidePrompt(
     uses.push(['hand work to another session or agent', ['sessions']])
   }
   if (flags.suggest && !disabledTools?.has('suggest_workflow') && topicVisible('workflows')) {
-    uses.push([
-      'take on work across several platforms or modules, or work the user wants carried ' +
-        'through stages, even stages they spell out',
-      ['workflows'],
-    ])
+    uses.push(['suggest a Kettu workflow', ['workflows']])
   }
   // 浏览器 / 移动设备 / 终端 / 桌面操作合并为同一紧凑子句，动态剔除已关闭或环境不可用项。
   const surfacePairs: [string, GuideTopic][] = [
@@ -319,6 +315,14 @@ export function guidePrompt(
     ? 'Use your own shell for ordinary one-shot commands (such as git log or rg); they do not ' +
       `need ${skills ? `the ${skillName('terminals')} skill` : `the terminals topic of ${GUIDE_TOOL}`}.`
     : ''
+  const workflowNote =
+    flags.suggest && !disabledTools?.has('suggest_workflow') && topicVisible('workflows')
+      ? 'When the user asks for a workflow, stage approval or different agents per stage, or ' +
+        'gives very large work split into parts accepted on their own, ' +
+        `${skills ? `load ${skillName('workflows')}` : `read ${GUIDE_TOOL} topic workflows`} ` +
+        'first — before asking scoping questions or using another workflow runner; otherwise ' +
+        'do the work directly.'
+      : ''
   const diagrams =
     'Kettu draws mermaid and svg code blocks in replies as diagrams: draw a flowchart or any other ' +
     'diagram with one of them, never as ASCII art or box-drawing characters. For svg blocks, ' +
@@ -350,7 +354,7 @@ export function guidePrompt(
     : list
       ? `${intro}, and its ${GUIDE_TOOL} tool says when and how to use them. Read the matching topic with it before you ${list}.${skillsHint}`
       : `${intro}.${skillsHint}`
-  return `${[head, terminalNote, reach, check, diagrams].filter(Boolean).join(' ')}${cards}`
+  return `${[head, workflowNote, terminalNote, reach, check, diagrams].filter(Boolean).join(' ')}${cards}`
 }
 
 /** 分级列表折叠在网关后面的能力组清单（仅包含当前有效启用的分组）。 */
@@ -523,14 +527,15 @@ export function serviceInstructions(
   const workflowLine = (): string => {
     const suggestPart =
       flags.suggest && hasTool('suggest_workflow')
-        ? 'for work that needs stages or spans platforms or modules, use list_workflows to find ' +
-          'a workflow in the library or the Kettu Marketplace and use suggest_workflow. '
+        ? 'only when asked for a workflow, stage approval or multi-agent stages, or for very ' +
+          'large multi-part work, use list_workflows and suggest_workflow. '
         : ''
     const createPart = hasTool('create_workflow')
       ? 'Use create_workflow when the user asks for a workflow to keep. '
       : ''
+    const managePart = hasTool('manage_task') ? 'manage_task changes a task. ' : ''
     return (
-      `Workflows: ${suggestPart}${createPart}A step's session follows its ` +
+      `Workflows: ${suggestPart}${createPart}${managePart}A step's session follows its ` +
       `first message and reports with report_step.${topicSuffix('workflows')}`
     )
   }

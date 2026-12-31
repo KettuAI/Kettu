@@ -31,6 +31,7 @@ import { communitySubject } from './tile-art'
 import { ItemTile } from './tiles'
 import { runsFact } from './plugin-facts'
 import { usePluginComputers } from './plugin-computers'
+import { useListedScreenshots } from './use-listed-pictures'
 
 /** A chat with a Bot, for a plugin that adds a place to talk to one. */
 function ChatPicture() {
@@ -61,7 +62,7 @@ export function PluginPicture({
   const page = useMarketplaceStore((s) =>
     listing ? s.communityListings[listing.id]?.listing : undefined,
   )
-  const images = page?.state === 'listed' ? (page.screenshots ?? []) : []
+  const images = useListedScreenshots(page?.state === 'listed' ? page : null)
   if (images.length > 0) {
     return (
       <ShotsShelf

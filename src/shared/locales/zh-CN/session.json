@@ -113,7 +113,9 @@
       "edit": "编辑",
       "delete": "删除",
       "move": "移动",
-      "run": "运行"
+      "run": "运行",
+      "search": "搜索",
+      "fetch": "获取"
     },
     "verbDone": {
       "read": "读取了",
@@ -252,6 +254,7 @@
     "get_workflow": "查看工作流详情",
     "list_tasks": "列出工作流任务",
     "get_task": "查看工作流任务",
+    "manage_task": "调整工作流任务",
     "suggest_workflow": "推荐工作流",
     "revoke_workflow_suggestion": "作废工作流建议卡片",
     "create_workflow": "创建工作流",
@@ -290,6 +293,16 @@
     "open_bot_chat": "打开 Bot 对话",
     "register_project": "将文件夹添加为项目",
     "unregister_project": "从侧边栏移除项目"
+  },
+  "manageTask": {
+    "skip_step": "不做「{{step}}」",
+    "restore_step": "重新加上「{{step}}」",
+    "redo_step": "回到「{{step}}」",
+    "redo_step_with": "回到「{{step}}」，带上新要求",
+    "add_requirement": "补充要求",
+    "change_outcome": "把「{{step}}」的结果改成「{{outcome}}」",
+    "finish_early": "到这里就好，提前完成",
+    "stop": "停止工作流"
   },
   "agyTool": {
     "invoke_subagent": "启动子智能体",
@@ -1639,7 +1652,9 @@
       "balanceUsedUp": "余额已用完",
       "limit": {
         "used": "{{limit}}限额已用 {{percent}}%",
-        "left": "{{limit}}限额剩 {{percent}}%"
+        "left": "{{limit}}限额剩 {{percent}}%",
+        "amountUsed": "{{limit}}限额已用 {{amount}}",
+        "amountLeft": "{{limit}}限额剩 {{amount}}"
       },
       "tag": {
         "unsupported": "版本不支持",
@@ -2245,9 +2260,11 @@
     "copyMarkdown": "复制为 Markdown",
     "downloadCsv": "下载 CSV",
     "expandTable": "放大查看表格",
-    "foldedColumns": "已折叠到每行下方",
+    "pinColumn": "固定这一列",
+    "unpinColumn": "取消固定",
+    "copyLongId": "点一下复制",
     "tableDialogTitle": "表格",
-    "filterTable": "筛选行内容…",
+    "filterTable": "筛选",
     "tableFilteredCount": "{{shown}} / {{total}}",
     "noMatchingRows": "没有匹配的行",
     "tableSize": "{{rows}} · {{columns}}",
@@ -2314,6 +2331,29 @@
     "saveAs": "另存为…",
     "sound": "音频",
     "video": "视频"
+  },
+  "webImage": {
+    "load": "加载",
+    "more": "更多加载方式",
+    "loadAll_other": "加载这条回复里的全部 {{count}} 张",
+    "always": "始终加载 {{site}} 的图片",
+    "stopAlways": "不再自动加载 {{site}} 的图片",
+    "openLink": "打开链接",
+    "copyAddress": "复制图片地址",
+    "loading": "正在加载…",
+    "trusted": "以后自动加载 {{site}} 的图片",
+    "untrusted": "{{site}} 的图片改为点了才加载",
+    "failed": {
+      "gone": "没能加载：图片已不存在（{{code}}）",
+      "denied": "没能加载：网站不允许查看（{{code}}）",
+      "status": "没能加载：网站出错了（{{code}}）",
+      "timeout": "没能加载：等了 15 秒没有回应",
+      "too_large": "没能加载：图片太大",
+      "unsupported": "没能加载：这不是能显示的图片",
+      "unreachable": "没能加载：连不上这个网站",
+      "refused": "没能加载：这个地址不在公网上",
+      "storage": "没能加载：存不到磁盘上"
+    }
   },
   "viewer": {
     "image": "图片",
@@ -2867,23 +2907,42 @@
       "showDetails": "Kettu 的回复",
       "hideDetails": "收起"
     },
-    "origin": {
-      "title": "工作流",
-      "stoppedTitle": "工作流已停止",
-      "running": "正在做第 {{at}} 步，共 {{total}} 步：{{step}}",
-      "held": "第 {{at}} 步「{{step}}」已停下",
-      "stoppedDone": "做完了{{steps}}",
-      "stoppedDoneChanges_other": "做完了{{steps}}，改了 {{count}} 个文件，还没提交",
-      "stoppedChanges_other": "改了 {{count}} 个文件，还没提交",
-      "openStep": "打开这一步",
-      "viewChanges": "看改动"
+    "run": {
+      "at": "第 {{at}} 步，共 {{total}} 步",
+      "askAt": "第 {{at}} 步在等你",
+      "heldAt": "停在第 {{at}} 步",
+      "badAt": "第 {{at}} 步卡住了",
+      "done_other": "{{count}} 步都做完了",
+      "doneEarly": "做到「{{step}}」为止",
+      "stopped_other": "已停止 · 做完了 {{count}} 步",
+      "dropped": "不值得做",
+      "asks": "「{{step}}」在问你：{{question}}",
+      "heldIn": "停在「{{step}}」",
+      "doing": "{{step}}：{{text}}",
+      "doingSeveral": "正在做 {{steps}}",
+      "openStep": "打开「{{step}}」",
+      "openThis": "打开这一步",
+      "answer": "去回答",
+      "skipped": "你说不用做",
+      "youStopped": "你让它停下了",
+      "unfinished": "没做完",
+      "notRun": "没做",
+      "foldedDone_other": "前 {{count}} 步做完了",
+      "foldedNext_other": "后面还有 {{count}} 步",
+      "kept": "改好的文件都留着。",
+      "keptUncommitted": "改好的文件都留着，还没提交。",
+      "halfway_other": "「{{step}}」做到一半，改好的文件都留着。",
+      "halfwayUncommitted_other": "「{{step}}」做到一半，改好的文件都留着，还没提交。",
+      "uncommitted_other": "{{count}} 个文件还没提交",
+      "moreFiles_other": "还有 {{count}} 个",
+      "seeSteps": "看每一步",
+      "viewChanges": "看改动",
+      "more": "更多",
+      "answerField": "回答「{{step}}」…",
+      "send": "发送"
     },
     "delivery": {
-      "done_other": "需求完成 · {{count}} 步 · {{time}}",
-      "dropped_other": "需求结束：不值得做 · {{count}} 步 · {{time}}",
-      "cancelled_other": "工作流已停止 · {{count}} 步 · {{time}}",
       "openTask": "打开需求",
-      "written": "这个工作流是 {{agent}} 为这次需求写的，已经跑通：",
       "save": "存为我的工作流",
       "saved": "已在我的工作流中",
       "publish": "发布到市场",

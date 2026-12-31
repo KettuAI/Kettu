@@ -52,7 +52,6 @@ export const ICONS_ONLY_BOT_PANEL_WIDTH = 360
 export const BOT_PANEL_WIDTH_KEY_STEP = 32
 
 export {
-  DEFAULT_BOT_BROWSER_WIDTH,
   MAX_BOT_BROWSER_WIDTH,
   MIN_BOT_BROWSER_CHAT_WIDTH,
   MIN_BOT_BROWSER_WIDTH,
@@ -125,6 +124,17 @@ export function sameBotSheetLayout(a: BotSheetLayout, b: BotSheetLayout): boolea
   )
 }
 
+/** The drawers that open over a Bot's column. */
+export type BotDrawer = 'browser' | 'swarm'
+
+type BotDrawerWidths = Partial<Record<BotDrawer, number>>
+
+/** The width in px each drawer opens at until the user drags it. */
+const DEFAULT_BOT_DRAWER_WIDTH: Record<BotDrawer, number> = {
+  browser: DEFAULT_BOT_BROWSER_WIDTH,
+  swarm: 640,
+}
+
 interface BotPanelState {
   /** Bots whose column the user closed on this device; open is the default. */
   closed: Record<string, true>
@@ -134,6 +144,8 @@ interface BotPanelState {
   widths: Record<string, number>
   /** Fallback width migrated from older single-width saves. */
   width: number
+  /** Width in px the user dragged each right-side drawer to, for every Bot on this device. */
+  drawerWidths: BotDrawerWidths
   /** The Bot whose column currently floats over its chat in a narrow window; not kept. */
   overlay: string | null
   /** A task the column opens once it renders (work request or workflow); not kept. */
@@ -247,6 +259,7 @@ interface PersistedBotPanel {
   view?: Record<string, BotPanelView>
   widths?: Record<string, number>
   width?: number
+  drawerWidths?: BotDrawerWidths
 }
 
 function read(): BotPanelState {
@@ -254,6 +267,7 @@ function read(): BotPanelState {
   const closed: Record<string, true> = {}
   const view: Record<string, BotPanelView> = {}
   const widths: Record<string, number> = {}
+  const drawerWidths: BotDrawerWidths = {}
   let width = DEFAULT_BOT_PANEL_WIDTH
   if (saved && typeof saved === 'object') {
     for (const [botId, value] of Object.entries(saved.closed ?? {})) {
@@ -268,12 +282,19 @@ function read(): BotPanelState {
       }
     }
     if (typeof saved.width === 'number') width = sanitizeWidth(saved.width)
+    for (const drawer of ['browser', 'swarm'] as const) {
+      const value = saved.drawerWidths?.[drawer]
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        drawerWidths[drawer] = Math.round(value)
+      }
+    }
   }
   return {
     closed,
     view,
     widths,
     width,
+    drawerWidths,
     overlay: null,
     focus: null,
     fileFocus: null,
@@ -287,10 +308,11 @@ function read(): BotPanelState {
 export const useBotPanelStore = create<BotPanelState>(() => read())
 
 function save(): void {
-  const { closed, view, widths, width } = useBotPanelStore.getState()
+  const { closed, view, widths, width, drawerWidths } = useBotPanelStore.getState()
   const payload: PersistedBotPanel = { closed, view }
   if (Object.keys(widths).length > 0) payload.widths = widths
   if (width !== DEFAULT_BOT_PANEL_WIDTH) payload.width = width
+  if (Object.keys(drawerWidths).length > 0) payload.drawerWidths = drawerWidths
   writeJson(KEY, payload)
 }
 
@@ -306,6 +328,25 @@ export function setBotPanelWidth(botId: string, width: number): void {
 /** Resets `botId`'s column width back to the default (400 px). */
 export function resetBotPanelWidth(botId: string): void {
   setBotPanelWidth(botId, DEFAULT_BOT_PANEL_WIDTH)
+}
+
+/** The width in px the user prefers for `drawer`, which the room beside the chat may still cut. */
+export function botDrawerWidth(
+  state: Pick<BotPanelState, 'drawerWidths'>,
+  drawer: BotDrawer,
+): number {
+  return state.drawerWidths[drawer] ?? DEFAULT_BOT_DRAWER_WIDTH[drawer]
+}
+
+/** Keeps the width in px the user dragged `drawer` to on this device; null is the default again. */
+export function setBotDrawerWidth(drawer: BotDrawer, width: number | null): void {
+  useBotPanelStore.setState((s) => {
+    const drawerWidths = { ...s.drawerWidths }
+    if (width === null) delete drawerWidths[drawer]
+    else drawerWidths[drawer] = Math.round(width)
+    return { drawerWidths }
+  })
+  save()
 }
 
 /** Opens or closes `botId`'s docked right column and persists the choice on this device. */

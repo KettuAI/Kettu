@@ -52,6 +52,7 @@ import {
   type DownloadedPackage,
   type DownloadPackageOptions,
 } from './package-download'
+import { readLogTail } from './update-log'
 import { SYSTEMD_UNIT } from './service'
 import type { SignedRelease } from './signed-release'
 import {
@@ -104,8 +105,6 @@ export const UPDATE_WORK_DIR_PREFIX = 'kettu-daemon-update-'
 const PROGRESS_EMIT_INTERVAL_MS = 250
 /** 探测 `systemd-run --user` 可用性的超时时间。 */
 const SYSTEMD_RUN_PROBE_TIMEOUT_MS = 3_000
-/** 失败汇报中保留的安装日志尾部上限（字节）。 */
-const MAX_LOG_TAIL_BYTES = 4_096
 
 const PROXY_ENV_KEYS = [
   'HTTP_PROXY',
@@ -385,24 +384,6 @@ async function moveFileIntoDirectory(sourcePath: string, destDir: string): Promi
     await rm(sourceDir, { recursive: true, force: true }).catch(() => {})
   }
   return targetPath
-}
-
-/** 读取安装日志文件尾部用于日志记录与失败摘要。 */
-async function readLogTail(logFile: string | undefined): Promise<string> {
-  if (!logFile) return ''
-  try {
-    const raw = await readFile(logFile, 'utf8')
-    const trimmed = raw.trim()
-    if (!trimmed) return ''
-    const tail = trimmed.length > MAX_LOG_TAIL_BYTES ? trimmed.slice(-MAX_LOG_TAIL_BYTES) : trimmed
-    const lines = tail
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-    return lines.slice(-8).join('\n')
-  } catch {
-    return ''
-  }
 }
 
 function summarizeLogTail(logTail: string): string {

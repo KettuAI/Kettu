@@ -14,6 +14,7 @@ import { onTextLayoutChange } from '@renderer/features/session/thread-item-heigh
 import { hasVisibleOverlay } from '@renderer/lib/overlay-layers'
 import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
+import { inOwnWindow, useSessionWindows } from '@renderer/stores/session-windows'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { ONLINE_HOSTS, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
@@ -77,7 +78,7 @@ export function KeptSessions({
       const { projects } = useProjectsStore.getState()
       drop((id) => {
         const summary = byId[id]
-        if (!summary) return true
+        if (!summary || inOwnWindow(id)) return true
         return sessionArchived(byId, id) || isSessionInArchivedProject(summary, projects)
       })
     }
@@ -103,6 +104,8 @@ export function KeptSessions({
       // Deleted or archived sessions must release their offscreen DOM immediately.
       useSessionsStore.subscribe(dropInactiveSessions),
       useProjectsStore.subscribe(dropInactiveSessions),
+      // One that moved to a window of its own is drawn there alone.
+      useSessionWindows.subscribe(dropInactiveSessions),
       // Remote hosts going away/removed or switching connected web host evicts hidden slots.
       useHostsStore.subscribe(dropUnavailableHostSessions),
       useWebHostStore.subscribe(({ host }) => {

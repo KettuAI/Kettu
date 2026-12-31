@@ -239,7 +239,7 @@ button.mkt-tip-sum:hover {
   border-radius: 7px;
   box-shadow: 0 0 0 2.5px var(--bg-raised, var(--bg-surface));
 }
-.mkt-box .mkt-tip-face > .k-mkt-tile svg {
+.mkt-box .mkt-tip-face > .k-mkt-tile > svg {
   width: 15px;
   height: 15px;
 }

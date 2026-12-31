@@ -47,10 +47,13 @@ let lastSplitSize: Size | null = null
 export const SplitView = memo(function SplitView({
   layout: passedLayout,
   visiblePanes: passedVisiblePanes,
+  selected: passedSelected,
 }: {
   /** Optional deferred layout supplied by MainArea so session switches yield the click frame. */
   layout?: Layout
   visiblePanes?: string[]
+  /** Optional deferred project path matching `layout`. */
+  selected?: string | null
 } = {}) {
   const storeLayout = useViewStore((s) => (passedLayout === undefined ? s.layout : undefined))
   const storeVisiblePanes = useViewStore((s) =>
@@ -148,11 +151,12 @@ export const SplitView = memo(function SplitView({
           split={split}
           corner={cornerPane(visible.root)}
           panes={paneCount}
+          selected={passedSelected}
         />
         <DropHint />
       </>
     ),
-    [visible, layout.focus, split, paneCount],
+    [visible, layout.focus, split, paneCount, passedSelected],
   )
 
   return (
@@ -169,6 +173,7 @@ function Part({
   split,
   corner,
   panes,
+  selected,
 }: {
   node: ShownNode
   focus: string
@@ -176,6 +181,7 @@ function Part({
   /** The pane at the top left, which leaves room for the traffic lights. */
   corner: string
   panes: number
+  selected?: string | null
 }) {
   const end = useContext(RowEndContext)
   if (node.kind === 'pane') {
@@ -187,6 +193,7 @@ function Part({
         split={split}
         cornered={node.pane.id === corner}
         panes={panes}
+        selected={selected}
       />
     )
   }
@@ -219,7 +226,14 @@ function Part({
             className={cn('min-w-0', !row && index > 0 && SHEET_BELOW)}
           >
             <RowEndContext value={end && (row ? index === node.children.length - 1 : index === 0)}>
-              <Part node={child} focus={focus} split={split} corner={corner} panes={panes} />
+              <Part
+                node={child}
+                focus={focus}
+                split={split}
+                corner={corner}
+                panes={panes}
+                selected={selected}
+              />
             </RowEndContext>
           </ResizablePanel>
         </Fragment>
@@ -235,6 +249,7 @@ const Frame = memo(function Frame({
   split,
   cornered,
   panes,
+  selected,
 }: {
   paneId: string
   view: PaneView
@@ -242,6 +257,7 @@ const Frame = memo(function Frame({
   split: boolean
   cornered: boolean
   panes: number
+  selected?: string | null
 }) {
   const name = usePaneName(view)
   return (
@@ -253,7 +269,7 @@ const Frame = memo(function Frame({
       split={split}
       cornered={cornered}
     >
-      <PaneContent paneId={paneId} view={view} panes={panes} />
+      <PaneContent paneId={paneId} view={view} panes={panes} selected={selected} />
     </PaneFrame>
   )
 })

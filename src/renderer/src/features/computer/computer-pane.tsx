@@ -46,7 +46,6 @@ import {
   PaneSpinner,
   PanelButton,
 } from '@renderer/features/shell/panel-button'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useAppIcon } from '@renderer/features/session/app-icon'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -208,16 +207,13 @@ function WindowVideo({
           : { width, height, radius },
       )
     }
-    const resizeDefer = createShellResizeDeferrer(frame, measure)
     const observer = new ResizeObserver(() => {
-      if (resizeDefer.defer()) return
       measure()
     })
     observer.observe(frame)
     element.addEventListener('loadedmetadata', measure)
     element.addEventListener('resize', measure)
     return () => {
-      resizeDefer.dispose()
       observer.disconnect()
       element.removeEventListener('loadedmetadata', measure)
       element.removeEventListener('resize', measure)
@@ -478,16 +474,11 @@ function RemoteScreenWatch({
       )
     }
     measure()
-    const resizeDefer = createShellResizeDeferrer(frame, measure)
     const observer = new ResizeObserver(() => {
-      if (resizeDefer.defer()) return
       measure()
     })
     observer.observe(frame)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [resolutionWidth, resolutionHeight])
 
   const flushPendingMove = useCallback(() => {

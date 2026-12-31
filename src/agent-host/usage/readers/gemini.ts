@@ -38,6 +38,7 @@ interface CandidateFile {
 interface PendingFile extends CandidateFile {
   size: number
   mtimeNs: bigint
+  insertOnly: boolean
 }
 
 function pathApi(platform: Platform): path.PlatformPath {
@@ -244,14 +245,18 @@ export function parseGeminiSessionDocument(
   const trimmed = raw.trim()
   if (!trimmed) return null
 
+  let single: JsonRecord | null = null
   try {
     const whole = asObject(JSON.parse(trimmed))
-    if (whole) {
+    const set = asObject(whole?.$set)
+    const snapshot = nonEmpty(set?.sessionId) && Array.isArray(set?.messages)
+    if (whole && (!snapshot || Array.isArray(whole.messages) || nonEmpty(whole.id))) {
       const messages = Array.isArray(whole.messages)
         ? whole.messages.map(asObject).filter((item): item is JsonRecord => item !== null)
         : []
       return { sessionId: nonEmpty(whole.sessionId), messages }
     }
+    single = whole
   } catch {
     // Fall through to JSONL replay.
   }
@@ -296,12 +301,12 @@ export function parseGeminiSessionDocument(
     }
   }
 
-  for (const line of raw.split('\n')) {
+  for (const line of single ? [trimmed] : raw.split('\n')) {
     const text = line.trim()
     if (!text) continue
     let record: JsonRecord | null
     try {
-      record = asObject(JSON.parse(text))
+      record = single ?? asObject(JSON.parse(text))
     } catch {
       continue
     }
@@ -376,6 +381,7 @@ async function readSessionFile(
 
       rows.push({
         key: `gemini:${recordSession}:${msgId}`,
+        ...(item.insertOnly ? { insertOnly: true } : {}),
         source: 'log',
         agentId,
         sessionId,
@@ -402,7 +408,7 @@ async function readSessionFile(
       mtimeNs: item.mtimeNs,
       offset: item.size,
       tail: null,
-      state: null,
+      state: item.parentSession ? 'gemini-subagent-v1' : null,
     },
   }
 }
@@ -460,9 +466,11 @@ export function createGeminiReader(agentId: AgentId = AGENT_ID): LogReader {
           }
           const rawCursor = context.cursor(item.file)
           const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
-          if (unchanged(cursor, size, info.mtimeNs)) return
+          // Recheck unmarked subagent logs once without reclaiming another instance's rows.
+          const same = unchanged(cursor, size, info.mtimeNs)
+          if (same && (!item.parentSession || cursor?.state !== null)) return
           if (failed.waits(item.file, info)) return
-          pending.push({ ...item, size, mtimeNs: info.mtimeNs })
+          pending.push({ ...item, size, mtimeNs: info.mtimeNs, insertOnly: same })
         }),
       )
 
@@ -475,6 +483,7 @@ export function createGeminiReader(agentId: AgentId = AGENT_ID): LogReader {
         context.signal.throwIfAborted()
         try {
           const parsed = await readSessionFile(item, agentId)
+          context.signal.throwIfAborted()
           context.commit(parsed.rows, parsed.cursor)
         } catch (error) {
           if (context.signal.aborted) throw error
