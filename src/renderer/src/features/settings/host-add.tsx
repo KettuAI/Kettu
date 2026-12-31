@@ -1,3 +1,6 @@
+import '@renderer/styles/affect/settings-appearance.css'
+import '@renderer/styles/affect/settings-harnesses.css'
+import '@renderer/styles/affect/settings-ssh.css'
 import {
   useEffect,
   useId,

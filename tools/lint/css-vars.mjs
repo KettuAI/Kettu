@@ -1,8 +1,8 @@
 // @ts-check
 // 扫描渲染器样式与组件源码中无回退值的未定义 CSS 自定义属性，防止拼写错误或失效 token 导致样式透明/失效。
 // 零外部依赖；发现违规项时输出 file:line:col 详情并以退出码 1 结束。
-import { readdirSync, readFileSync } from 'node:fs'
-import { join, relative, sep } from 'node:path'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
@@ -218,11 +218,131 @@ export function listFiles(root) {
     .sort()
 }
 
+const RENDERER_SRC = 'src/renderer/src'
+const CSS_IMPORT_RE = /@import\s+(?:url\()?['"]([^'"]+)['"]\)?/g
+const SIDE_EFFECT_IMPORT_RE = /(?:^|\n)\s*import\s+['"]([^'"]+)['"]/g
+const FROM_IMPORT_RE =
+  /(?:^|\n)\s*(?:import\s+(?!type\b)[^;\n]*(?:\n[^;\n]*)*?|export\s+(?:\*(?:\s+as\s+[\w$]+)?|\{[^}]*\}))\s+from\s+['"]([^'"]+)['"]/g
+
+/**
+ * 解析渲染器内的静态模块或样式表引用路径。
+ * @param {string} root
+ * @param {string} fromRel
+ * @param {string} specifier
+ * @returns {string | null}
+ */
+function resolveRendererImport(root, fromRel, specifier) {
+  const srcAbs = join(root, RENDERER_SRC)
+  let base
+  if (specifier.startsWith('@renderer/')) {
+    base = join(srcAbs, specifier.slice('@renderer/'.length))
+  } else if (specifier.startsWith('.')) {
+    base = resolve(dirname(join(root, fromRel)), specifier)
+  } else {
+    return null
+  }
+  const candidates = [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}.js`,
+    `${base}.css`,
+    join(base, 'index.ts'),
+    join(base, 'index.tsx'),
+  ]
+  for (const candidate of candidates) {
+    if (existsSync(candidate) && statSync(candidate).isFile()) {
+      return relative(root, candidate).split(sep).join('/')
+    }
+  }
+  return null
+}
+
+/**
+ * 检查冷启动 CSS 是否无回退地引用了仅在延迟加载 CSS 中定义的变量，防止按需拆包后首屏样式透明或失效。
+ * @param {string} root
+ * @param {Array<{ path: string, text: string }>} entries
+ * @returns {string[]}
+ */
+export function checkColdBootCssVars(root, entries) {
+  const mainPath = `${RENDERER_SRC}/main.tsx`
+  const byPath = new Map(entries.map((entry) => [entry.path, entry]))
+  if (!byPath.has(mainPath)) return []
+
+  /** @type {Set<string>} */
+  const coldBoot = new Set()
+  const queue = [mainPath]
+  while (queue.length > 0) {
+    const current = queue.pop()
+    if (!current || coldBoot.has(current)) continue
+    const entry = byPath.get(current)
+    if (!entry) continue
+    coldBoot.add(current)
+
+    if (current.toLowerCase().endsWith('.css')) {
+      const stripped = stripCssComments(entry.text)
+      for (const match of stripped.matchAll(CSS_IMPORT_RE)) {
+        const target = resolveRendererImport(root, current, match[1])
+        if (target) queue.push(target)
+      }
+    } else {
+      const stripped = stripScriptComments(entry.text)
+      for (const match of stripped.matchAll(SIDE_EFFECT_IMPORT_RE)) {
+        const target = resolveRendererImport(root, current, match[1])
+        if (target) queue.push(target)
+      }
+      for (const match of stripped.matchAll(FROM_IMPORT_RE)) {
+        const target = resolveRendererImport(root, current, match[1])
+        if (target) queue.push(target)
+      }
+    }
+  }
+
+  const coldBootEntries = entries.filter((entry) => coldBoot.has(entry.path))
+  const coldDefined = collectDefinedVars(coldBootEntries)
+  const deferredCssOnly = new Map()
+  for (const entry of entries) {
+    if (coldBoot.has(entry.path) || !entry.path.toLowerCase().endsWith('.css')) continue
+    const stripped = stripCssComments(entry.text)
+    for (const match of stripped.matchAll(CSS_DEF_RE)) {
+      if (!coldDefined.has(match[1]) && !deferredCssOnly.has(match[1])) {
+        deferredCssOnly.set(match[1], entry.path)
+      }
+    }
+    for (const match of stripped.matchAll(CSS_PROPERTY_RE)) {
+      if (!coldDefined.has(match[1]) && !deferredCssOnly.has(match[1])) {
+        deferredCssOnly.set(match[1], entry.path)
+      }
+    }
+  }
+
+  /** @type {string[]} */
+  const problems = []
+  for (const entry of coldBootEntries) {
+    if (!entry.path.toLowerCase().endsWith('.css')) continue
+    const stripped = stripCssComments(entry.text)
+    for (const match of stripped.matchAll(VAR_CALL_NO_FALLBACK_RE)) {
+      const name = match[1]
+      const owner = deferredCssOnly.get(name)
+      if (!owner || isExternalVar(name)) continue
+      const varOffset = match.index + match[0].indexOf(name)
+      const { line, column } = locate(entry.text, varOffset)
+      problems.push(
+        `${entry.path}:${line}:${column} cold-boot CSS variable var(${name}) is only defined in lazy stylesheet ${owner}`,
+      )
+    }
+  }
+  return problems
+}
+
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const paths = listFiles(ROOT)
   const entries = paths.map((path) => ({ path, text: readFileSync(join(ROOT, path), 'utf8') }))
   const defined = collectDefinedVars(entries)
-  const problems = entries.flatMap(({ path, text }) => checkFile(path, text, defined))
+  const problems = [
+    ...entries.flatMap(({ path, text }) => checkFile(path, text, defined)),
+    ...checkColdBootCssVars(ROOT, entries),
+  ]
   for (const problem of problems) console.log(problem)
   if (problems.length > 0) process.exitCode = 1
 }

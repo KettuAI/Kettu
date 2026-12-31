@@ -98,11 +98,6 @@
   }
 }
 
-/* 下拉选择器未命中具体选项时的占位提示文案 */
-.ui-ss-select.k-select > .k-select__value--placeholder {
-  color: var(--muted);
-}
-
 .ks-mono-chip {
   font-family: var(--font-mono);
   font-size: var(--text-small);
