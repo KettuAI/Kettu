@@ -168,12 +168,9 @@ body[data-sidebar-sorting]
   flex: none;
   flex-direction: column;
 }
-.kettu-pg-section + .kettu-pg-section {
-  margin-top: 4px;
-}
-.kettu-pg-list[data-sort='activity'] > .kettu-pg-section:not(:first-child),
-.kettu-pg-list[data-sort='activity'] > .kettu-pg-section + .kettu-pg-project-slot {
-  margin-top: 4px;
+.kettu-pg-list > .kettu-pg-section:not(:first-child),
+.kettu-pg-list > [data-pin-key]:not(:first-child) > .kettu-pg-section {
+  margin-top: 8px;
 }
 .kettu-pg-section[data-dragging] {
   opacity: 0.45;
@@ -313,16 +310,18 @@ body[data-sidebar-sorting]
   color: var(--ink);
   outline: none;
 }
+/* A group's rows keep the column of the rows in no group, as a section's rows do under its title:
+   the groups come last in every list, so a heading alone tells whose rows are below it. */
 .kettu-pg-body {
   display: flex;
   flex-direction: column;
-  padding-left: 10px;
 }
 .kettu-pg-empty {
   display: flex;
   align-items: center;
   min-height: calc(28px * var(--ui-scale));
-  padding: 5px 8px;
+  /* The text starts under the group's name: the heading's padding, its arrow and the gap. */
+  padding: 5px 8px 5px calc(18px + 5px * var(--spacing-scale));
   border-radius: var(--radius-sm);
   font-size: var(--text-small);
   line-height: 1.45;
@@ -336,7 +335,6 @@ body[data-sidebar-sorting]
 .kettu-pg-ungrouped {
   display: flex;
   flex-direction: column;
-  margin-top: 6px;
 }
 .kettu-pg-ungroup-drop {
   display: flex;
