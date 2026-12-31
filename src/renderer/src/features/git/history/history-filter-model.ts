@@ -319,9 +319,7 @@ function parsePrefixedDraft(trimmed: string, draft = trimmed): PrefixedDraft | n
     return { kind: 'message', value }
   }
   // Read the pickaxe value from the original draft before tabs become spaces.
-  const text = sanitizeFilterText(draft, true)
-    .slice(prefix.length + 1)
-    .trim()
+  const text = sanitizeFilterText(draft.slice(draft.search(/[:：]/) + 1), true)
   return text ? { kind: 'text', value: text } : null
 }
 
