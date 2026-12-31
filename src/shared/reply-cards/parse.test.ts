@@ -343,3 +343,31 @@ describe('moved cards: Marketplace resolution and legacy fallback', () => {
     expect(marketDraft.rows).toEqual([['Shipping today.']])
   })
 })
+
+describe('literal choice cards', () => {
+  it('keeps URLs, colons, numbering, recommendation suffixes, and rule-like rows intact', () => {
+    const card = parseReplyCard(
+      'choice',
+      [
+        'literal: true',
+        '| Option |',
+        '| --- |',
+        '| https://one.example |',
+        '| https://two.example |',
+        '| 1. First (recommended) |',
+        '| 2. Second |',
+        '| --- |',
+      ].join('\n'),
+      true,
+    )
+    expect(card.type).toBe('choice')
+    expect(card.set.best).toBeUndefined()
+    expect(card.rows).toEqual([
+      ['https://one.example'],
+      ['https://two.example'],
+      ['1. First (recommended)'],
+      ['2. Second'],
+      ['---'],
+    ])
+  })
+})

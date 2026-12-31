@@ -16,6 +16,7 @@ import {
   LISTING_ID,
   type ListingVisibility,
   type MarketListing,
+  type MarketIcon,
   type MarketLocaleText,
   type MarketRuntimeTier,
   type MarketThemeSummary,
@@ -347,6 +348,8 @@ export interface CommunityItem {
   native?: ListedNative
   /** A plugin's icon as a data URL, the host's checked copy of the one its version stores. */
   icon?: string | null
+  /** Where a plugin's icon is, for `market.screenshot`; absent from older hosts. */
+  iconImage?: MarketIcon | null
   /** Summary for theme listings so cards draw without downloading the package. */
   theme?: MarketThemeSummary
   /** A theme's preview image as a data URL, checked by the host. */
@@ -364,6 +367,9 @@ export interface CommunityItem {
   /** Summary for Role template listings. */
   role?: MarketRoleSummary
 }
+
+/** The most listings `market.communityTexts` reads at once: a page of the directory. */
+export const COMMUNITY_TEXTS_MAX = 50
 
 export interface CommunityDirectory {
   /** False while the host is not signed in to a Kettu account with Kettu's services on. */

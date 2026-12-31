@@ -414,6 +414,31 @@ describe('live external log watcher and turn-end log sync (#8436)', () => {
 })
 
 describe('Gemini CLI reader (#8436)', () => {
+  it('counts a lone $set once, even with an old subagent cursor (#12434)', async () => {
+    const home = tempDir()
+    const dir = path.join(home, '.gemini', 'tmp', 'proj', 'chats', 'parent')
+    mkdirSync(dir, { recursive: true })
+    const message = { id: 'm1', type: 'gemini', tokens: { input: 1000, output: 100 } }
+    const line = JSON.stringify({ $set: { sessionId: 'child', messages: [message] } })
+    const file = path.join(dir, 'snapshot.jsonl')
+    writeFileSync(file, `${line}\n`)
+    writeFileSync(path.join(dir, 'pending.jsonl'), JSON.stringify(message))
+
+    const expected = { key: 'gemini:child:m1', sessionId: 'parent', input: 1000, output: 100 }
+    const scan = createScanContext(home)
+    expect(await geminiReader.scan(scan.ctx)).toBe(true)
+    expect(scan.rows).toMatchObject([expected])
+
+    // The old reader saved the full cursor without the row.
+    const cursor = scan.cursors.get(file)!
+    expect(cursor.offset).toBe(Buffer.byteLength(line) + 1)
+    const recovery = createScanContext(home)
+    recovery.cursors.set(file, { ...cursor, state: null })
+    await geminiReader.scan(recovery.ctx)
+    await geminiReader.scan(recovery.ctx)
+    expect(recovery.rows).toMatchObject([{ ...expected, insertOnly: true }])
+  })
+
   it('replays JSONL ($set, $rewindTo, upsert), skips migrated .json, subtracts cached from input, and preserves thoughts', async () => {
     const home = tempDir()
     const projDir = path.join(home, '.gemini', 'tmp', 'proj-hash')
@@ -476,6 +501,7 @@ describe('Gemini CLI reader (#8436)', () => {
     writeFileSync(
       path.join(chatsDir, 'session-2026-12-19-old.json'),
       JSON.stringify({
+        id: 'legacy-document',
         sessionId: 'gem-old',
         messages: [
           {

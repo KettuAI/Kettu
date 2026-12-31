@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Platform } from '@shared/platform'
 import type { AgentConnection, AgentInit, ListedSession } from '../connection'
 import { withSessionImportBatch } from './batch-cache'
+import { DEFAULT_HEAD_BYTES } from './bounded-io'
 import {
   SessionImportDiscoveryService,
   type DiscoveryAgentInfo,
@@ -238,6 +239,72 @@ describe('SessionImportDiscoveryService', () => {
       tier: 'native',
     })
     expect(preview?.recentTurns).toHaveLength(2)
+  })
+
+  it('discovers Claude forks separately when their copied history has the original session ID', async () => {
+    const home = await realpath(root)
+    const configDir = path.join(home, '.claude')
+    const projectDir = path.join(configDir, 'projects', 'example')
+    await mkdir(projectDir, { recursive: true })
+
+    const mainId = '11111111-1111-4111-8111-111111111111'
+    const forkId = '22222222-2222-4222-8222-222222222222'
+    const copiedHistory = [
+      {
+        type: 'user',
+        uuid: '33333333-3333-4333-8333-333333333333',
+        sessionId: mainId,
+        cwd: home,
+        message: { role: 'user', content: 'Review the example project' },
+      },
+      {
+        type: 'assistant',
+        sessionId: mainId,
+        message: { role: 'assistant', content: 'x'.repeat(DEFAULT_HEAD_BYTES) },
+      },
+    ]
+    for (const [sessionId, title, reply] of [
+      [mainId, 'Main session', 'Main reply'],
+      [forkId, 'Forked session', 'Fork reply'],
+    ] as const) {
+      const lines = [
+        ...copiedHistory,
+        { type: 'custom-title', sessionId, customTitle: title },
+        { type: 'assistant', sessionId, message: { role: 'assistant', content: reply } },
+      ]
+      await writeFile(
+        path.join(projectDir, `${sessionId}.jsonl`),
+        lines.map((line) => JSON.stringify(line) + '\n').join(''),
+      )
+    }
+
+    const service = new SessionImportDiscoveryService({
+      platform: process.platform as Platform,
+      home,
+      env: async () => ({}),
+      settings: () => ({ agents: {}, addedAgents: [] }),
+      listAgents: () => [],
+      runningRuntime: () => null,
+      isProjectRegistered: () => false,
+      findImported: () => null,
+    })
+    const result = await service.discover({ harnessIds: ['claude-code'], includeProtocol: false })
+    expect(result.sessions).toHaveLength(2)
+    const byId = new Map(result.sessions.map((session) => [session.acpSessionId, session]))
+    expect(byId.get(mainId)?.title).toBe('Main session')
+    expect(byId.get(forkId)?.title).toBe('Forked session')
+
+    for (const [nativeSessionId, latestReply] of [
+      [mainId, 'Main reply'],
+      [forkId, 'Fork reply'],
+    ] as const) {
+      const preview = await service.preview({
+        harnessId: 'claude-code',
+        configDir,
+        nativeSessionId,
+      })
+      expect(preview).toMatchObject({ nativeSessionId, latestReply })
+    }
   })
 
   it('reads and offers to register only config directories the host knows (#8692)', async () => {

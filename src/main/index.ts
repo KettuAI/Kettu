@@ -116,6 +116,7 @@ import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
+import { chromeOwnsSocket } from './browser/autoconnect-port'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
 import { BrowserViews } from './browser/views'
@@ -1032,6 +1033,7 @@ async function start(): Promise<void> {
   let browserExtensionUpdater: BrowserExtensionUpdater | null = null
   const externalBrowser = new ExternalBrowserManager({
     env: {
+      verifyChromeListener: chromeOwnsSocket,
       platform: process.platform,
       home: app.getPath('home'),
       localAppData: process.env.LOCALAPPDATA ?? null,

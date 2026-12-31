@@ -18,7 +18,7 @@
 .mkt-av[data-org] {
   border-radius: 26%;
 }
-.mkt .mkt-need .mkt-av .k-mkt-tile svg {
+.mkt .mkt-need .mkt-av .k-mkt-tile > svg {
   width: 66%;
   height: 66%;
 }
@@ -338,7 +338,7 @@ button.mkt-by:hover > span:last-child {
   height: calc(20px * var(--ui-scale));
   border-radius: 5px;
 }
-.mkt .mkt-of .k-mkt-tile svg {
+.mkt .mkt-of .k-mkt-tile > svg {
   width: 12px;
   height: 12px;
 }

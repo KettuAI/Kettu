@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -12,6 +12,7 @@ import {
   runsFromDockerImage,
   type DaemonBusyWork,
 } from './remote-updater'
+import { readLogTail } from './update-log'
 import { collectDaemonBusyWork } from './daemon'
 import { keyPair, releasesFetch, signedFiles } from './testing/releases'
 import { daemonPackageFile, DOWNLOADS, RELEASES, RELEASES_ENV } from './update'
@@ -34,6 +35,27 @@ async function makeTempDir(prefix: string): Promise<string> {
   cleanupDirs.push(dir)
   return dir
 }
+
+describe('readLogTail', () => {
+  it('limits a long line to the last 4096 bytes without splitting UTF-8 characters', async () => {
+    const file = path.join(await makeTempDir('kettu-update-log-'), 'install.log')
+    await writeFile(file, '界'.repeat(3000) + 'end')
+    expect(await readLogTail(file)).toBe('界'.repeat(1364) + 'end')
+  })
+
+  it('returns the last eight nonempty lines including the final error', async () => {
+    const file = path.join(await makeTempDir('kettu-update-log-'), 'install.log')
+    await writeFile(file, 'x'.repeat(8192) + '\r\n1\n 2 \n3\n4\n5\n6\n7\n\n8\n failed \n')
+    expect(await readLogTail(file)).toBe('2\n3\n4\n5\n6\n7\n8\nfailed')
+  })
+
+  it('returns an empty tail for missing and empty logs', async () => {
+    const file = path.join(await makeTempDir('kettu-update-log-'), 'install.log')
+    expect(await readLogTail(file)).toBe('')
+    await writeFile(file, '')
+    expect(await readLogTail(file)).toBe('')
+  })
+})
 
 async function makeInstalledBundle(version: string): Promise<string> {
   const root = await makeTempDir('kettu-daemon-updater-bundle-')

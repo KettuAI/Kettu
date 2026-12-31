@@ -26,6 +26,8 @@ export interface TaskWorkbenchLayoutInput {
   readonly hasView: boolean
   readonly inspectorOpen: boolean
   readonly narrow: boolean
+  /** Reserve the wide split inspector slot while `view` loads so the main sheet does not jump horizontally. */
+  readonly reserveInspector?: boolean
 }
 
 export interface TaskWorkbenchLayout {
@@ -46,9 +48,10 @@ export interface TaskWorkbenchLayout {
  * ResizablePanelGroup slot across wide toggles, narrow overlays, and breakpoint changes.
  */
 export function resolveTaskWorkbenchLayout(input: TaskWorkbenchLayoutInput): TaskWorkbenchLayout {
-  const showInspector = input.hasView && input.inspectorOpen
-  const showWideInspector = showInspector && !input.narrow
-  const showNarrowInspector = showInspector && input.narrow
+  const showWideInspector =
+    (input.hasView || Boolean(input.reserveInspector)) && input.inspectorOpen && !input.narrow
+  const showNarrowInspector = input.hasView && input.inspectorOpen && input.narrow
+  const showInspector = showWideInspector || showNarrowInspector
   return {
     showInspector,
     showWideInspector,

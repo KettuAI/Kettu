@@ -2,6 +2,7 @@
 // narrow-window Inbox list). Lazy-loaded by `request-bar.tsx` only when a request is waiting
 // or the Request Card / Undo bar is open, so the first frame pays nothing when idle.
 
+import './inbox.css'
 import { useCallback, useMemo, useRef } from 'react'
 import { ArrowUp01Icon, FlowIcon, TimeScheduleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'

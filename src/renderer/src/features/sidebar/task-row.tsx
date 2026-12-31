@@ -103,7 +103,7 @@ import { SessionCard } from './session-card'
 import { SessionRow } from './session-row'
 import { cacheGone, useGoneLabel, useSessionCache, type SessionCache } from './session-cache'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
-import { DeleteSessionDialog, SessionMenuItems } from './session-menu'
+import { DeleteSessionDialog, SessionMenuItems } from './session-menu-lazy'
 import { MenuWhat } from './sidebar-menu-parts'
 import { runSessionMenuAccelerator } from './session-menu-model'
 import { sessionPullRequests } from './session-prs'
@@ -1501,17 +1501,19 @@ function NestedSessionRow({
   const menuItems =
     menuMounted || moreMounted ? (
       summary ? (
-        <SessionMenuItems
-          summary={summary}
-          what
-          onNewSubSession={NOOP}
-          onDelete={() => setDeleting(true)}
-          onClose={() => {
-            setMenuOpen(false)
-            setMoreOpen(false)
-          }}
-          subagents={subagents}
-        />
+        <PartBoundary>
+          <SessionMenuItems
+            summary={summary}
+            what
+            onNewSubSession={NOOP}
+            onDelete={() => setDeleting(true)}
+            onClose={() => {
+              setMenuOpen(false)
+              setMoreOpen(false)
+            }}
+            subagents={subagents}
+          />
+        </PartBoundary>
       ) : (
         <RemoteStepMenuItems sessionId={sessionId} onOpen={onOpen} />
       )
@@ -1590,13 +1592,15 @@ function NestedSessionRow({
           </DropdownMenu>
         </span>
       </div>
-      {summary && (
-        <DeleteSessionDialog
-          sessionId={summary.id}
-          title={sessionTitle(summary)}
-          open={deleting}
-          onOpenChange={setDeleting}
-        />
+      {summary && deleting && (
+        <PartBoundary>
+          <DeleteSessionDialog
+            sessionId={summary.id}
+            title={sessionTitle(summary)}
+            open={deleting}
+            onOpenChange={setDeleting}
+          />
+        </PartBoundary>
       )}
     </>
   )

@@ -35,6 +35,7 @@ import { StepsRow, ThemeWindow } from './market-pictures'
 import { useReaderSteps } from './listing-flow'
 import { Shelf } from './market-ui'
 import { MarketSponsors } from './market-sponsors'
+import { ListingTile } from './market-tiles'
 import { opens } from './market-rows'
 import { NativePluginIcon } from './native-plugin-icon'
 import { CommunitySampleThumb } from './pack-faces'
@@ -231,7 +232,11 @@ function TemplatesArt({ entries, here }: { entries: readonly DiscoverEntry[]; he
       <Art>
         {entries.map((entry, index) => (
           <ArtItem key={entry.key} entry={entry} here={here} tab="templates" index={index}>
-            <ItemTile subject={entry.subject} />
+            {entry.kind === 'community' ? (
+              <ListingTile item={entry.item} />
+            ) : (
+              <ItemTile subject={entry.subject} />
+            )}
           </ArtItem>
         ))}
       </Art>

@@ -12,7 +12,7 @@ import type { PairedDevice } from '@shared/remote/device'
 import { SystemLogo } from '@renderer/components/system-logo'
 import { cn } from '@renderer/lib/utils'
 import { useWebHostStore } from '@renderer/stores/web-host'
-import { Pill } from './controls'
+import { Pill } from './basic-controls'
 import { deviceShape, systemLogoOf } from './remote-text'
 
 function Glyph({ icon, className }: { icon: IconSvgElement; className?: string }) {

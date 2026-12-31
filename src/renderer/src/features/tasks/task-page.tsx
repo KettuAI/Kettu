@@ -177,13 +177,16 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const [focusNeed, setFocusNeed] = useState<{ key: string; nonce: number } | null>(null)
   const [restartingStep, setRestartingStep] = useState(false)
 
-  const hasNeeds = !!view && view.status === 'running' && view.needs.length > 0
+  const hasNeeds = view
+    ? view.status === 'running' && view.needs.length > 0
+    : task?.status === 'running' && task.needsYou
   const inspectorOpen = inspectorPref ?? (narrow ? false : hasNeeds ? true : readInspectorOpen())
   const inspectorTab: TaskInspectorTab = userTab ?? 'step'
   const workbenchLayout = resolveTaskWorkbenchLayout({
     hasView: !!view,
     inspectorOpen,
     narrow,
+    reserveInspector: !view && !error && !away,
   })
 
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
@@ -402,6 +405,20 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
             writeInspectorOpen(false)
           }}
         />
+      </div>
+    ) : workbenchLayout.showWideInspector ? (
+      <div
+        data-task-inspector-loading=""
+        className={cn(SHEET, 'flex h-full min-h-0 min-w-0 flex-1 flex-col')}
+      >
+        <TopBar cornered={false}>
+          <Skeleton className="h-4 w-28" />
+        </TopBar>
+        <div className="flex flex-1 flex-col gap-3 px-4 pt-4">
+          <Skeleton className="h-4 w-3/4" />
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-4 w-1/2" />
+        </div>
       </div>
     ) : null
 
