@@ -925,6 +925,8 @@ export class MarketKeys {
     mcpOauth?: Record<string, string | null>
     agentEnv?: Record<string, Record<string, string> | null>
     pluginSecrets?: Record<string, Record<string, string> | null>
+    /** Checked in the same queue as setPluginSecret, after any local edits ahead of this write. */
+    acceptPluginSecret?: (id: string, current: Record<string, string> | null) => boolean
     botWebhookSecrets?: Record<string, string | null>
     botChannelSecrets?: Record<string, Record<string, string> | null>
   }): Promise<void> {
@@ -1069,10 +1071,18 @@ export class MarketKeys {
         false,
       )
       applyNested('agentEnv', agentEnv, patch.agentEnv, isServerId, MAX_MARKET_SERVERS, MAX_INPUTS)
+      const { acceptPluginSecret } = patch
+      const updates = Object.entries(patch.pluginSecrets ?? {}).filter(([id]) => {
+        const current = pluginSecrets.get(id)
+        return (
+          !acceptPluginSecret ||
+          acceptPluginSecret(id, current ? Object.fromEntries(current) : null)
+        )
+      })
       applyNested(
         'pluginSecrets',
         pluginSecrets,
-        patch.pluginSecrets,
+        Object.fromEntries(updates),
         (id) => PLUGIN_ID.test(id),
         MAX_SECRET_PLUGINS,
         MAX_INPUTS,

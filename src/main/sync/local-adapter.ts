@@ -1011,13 +1011,21 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
     let hasMarketSecretsChange = false
     const marketSecretsUpsertIds: string[] = []
+    const expectedPlugins = new Map<string, SyncApplyBatch['deletes'][number]>()
     const marketSecretsDeleteIds: string[] = []
-    const acceptPluginSecret = (id: string, itemId: string, outcomes: SyncApplyItemOutcome[]) => {
+    const acceptPluginSecret = (
+      id: string,
+      item: SyncApplyBatch['deletes'][number],
+      outcomes: SyncApplyItemOutcome[],
+    ) => {
       if (localOnly.has(id)) return false
-      if (!pluginsUnavailable) return true
+      if (!pluginsUnavailable) {
+        if (item.expectedPluginChecksum !== undefined) expectedPlugins.set(id, item)
+        return true
+      }
       outcomes.push({
         domain: 'secrets',
-        itemId,
+        itemId: item.itemId,
         status: 'deferred',
         reason: 'plugins_unavailable',
       })
@@ -1284,7 +1292,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
         } else if (sec.kind === 'plugin_secret') {
-          if (!acceptPluginSecret(sec.pluginId, upsert.itemId, upsertOutcomes)) continue
+          if (!acceptPluginSecret(sec.pluginId, upsert, upsertOutcomes)) continue
           marketSecretsPatch.pluginSecrets[sec.pluginId] = { ...sec.values }
           marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
@@ -1601,7 +1609,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           hasMarketSecretsChange = true
         } else if (itemId.startsWith('plugin-secret:')) {
           const id = itemId.slice('plugin-secret:'.length)
-          if (!acceptPluginSecret(id, del.itemId, deleteOutcomes)) continue
+          if (!acceptPluginSecret(id, del, deleteOutcomes)) continue
           marketSecretsPatch.pluginSecrets[id] = null
           marketSecretsDeleteIds.push(del.itemId)
           hasMarketSecretsChange = true
@@ -2150,8 +2158,29 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
       } else {
         try {
-          await this.deps.marketKeys.applySyncSecrets(marketSecretsPatch)
+          const heldDeletes = new Set<string>()
+          await this.deps.marketKeys.applySyncSecrets({
+            ...marketSecretsPatch,
+            acceptPluginSecret: (pluginId, values) => {
+              const expected = expectedPlugins.get(pluginId)
+              if (!expected) return true
+              const checksum =
+                values && computeSyncChecksum({ kind: 'plugin_secret', pluginId, values })
+              if (expected.expectedPluginChecksum === checksum) return true
+              const deleting = marketSecretsPatch.pluginSecrets[pluginId] === null
+              if (deleting) heldDeletes.add(expected.itemId)
+              const outcomes = deleting ? deleteOutcomes : upsertOutcomes
+              outcomes.push({
+                domain: 'secrets',
+                itemId: expected.itemId,
+                status: 'failed',
+                reason: 'local_edit',
+              })
+              return false
+            },
+          })
           for (const itemId of marketSecretsDeleteIds) {
+            if (heldDeletes.has(itemId)) continue
             deleteOutcomes.push({ domain: 'secrets', itemId, status: 'applied' })
           }
         } catch (error: unknown) {

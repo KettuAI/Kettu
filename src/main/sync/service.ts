@@ -311,7 +311,8 @@ function enabledDomainsFromConfig(config: PersistedSyncConfig): ConfigSyncDomain
   return out
 }
 
-function extractConflictPreview(value: unknown): string {
+function extractConflictPreview(domain: ConfigSyncDomain, value: unknown): string {
+  if (domain === 'secrets') return value == null ? '—' : '••••'
   if (typeof value === 'string') return value
   if (value && typeof value === 'object') {
     const rec = value as Record<string, unknown>
@@ -1720,20 +1721,20 @@ export class ConfigSyncService {
     }))
 
     const conflicts: ConfigSyncConflictItem[] = rawConflicts.map((c) => ({
-      ...hostKeysOf(c),
+      ...(c.domain === 'secrets' ? {} : hostKeysOf(c)),
       id: c.id,
       domain: c.domain,
       itemId: c.itemId,
       ...(c.entry ? { entry: c.entry } : {}),
       canKeepBoth: canKeepBoth(c),
-      title: conflictTitleOf(c),
+      title: c.domain === 'secrets' ? c.itemId : conflictTitleOf(c),
       detectedAt: c.detectedAt,
       localUpdatedAt: c.localUpdatedAt,
       remoteUpdatedAt: c.remoteUpdatedAt,
       localDeviceName,
       remoteDeviceName: deviceNames[c.remoteDeviceId ?? ''] ?? '',
-      localPreview: extractConflictPreview(c.localValue),
-      remotePreview: extractConflictPreview(c.remoteValue),
+      localPreview: extractConflictPreview(c.domain, c.localValue),
+      remotePreview: extractConflictPreview(c.domain, c.remoteValue),
     }))
 
     const quotaBytes =

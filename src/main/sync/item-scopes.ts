@@ -79,6 +79,10 @@ function hasSyncPrefixToken(itemId: string, prefixWithColon: string): boolean {
   return false
 }
 
+export function isPluginSecret(domain: ConfigSyncDomain, itemId: string): boolean {
+  return domain === 'secrets' && hasSyncPrefixToken(itemId, 'plugin-secret:')
+}
+
 /** Resolves which optional domain toggle an `optional` item belongs to, or null when unrecognized. */
 export function optionalDomainKeyOf(
   itemId: string,
@@ -139,7 +143,7 @@ export function isScopeUnavailable(
   }
   if (domain === 'tasks-board') return scopes.has('tasksBoard')
   if (domain === 'secrets') {
-    if (scopes.has('secrets.plugins') && hasSyncPrefixToken(itemId, 'plugin-secret:')) return true
+    if (scopes.has('secrets.plugins') && isPluginSecret(domain, itemId)) return true
     if (hasSyncPrefixToken(itemId, 'ssh-secret:')) return scopes.has('secrets.ssh')
     const decodedSecretId = decodeSyncItemId(itemId) ?? itemId
     if (decodedSecretId === 'service:cloudflare-token') {

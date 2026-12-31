@@ -630,6 +630,18 @@ describe('the secrets of plugins in the key store', () => {
   const OTHER = 'pba9876543210'
   const SECRET = 'sk-plugin-SECRET-value'
 
+  it('checks a pending plugin sync after queued local clears without blocking other plugins', async () => {
+    const keys = await load()
+    await keys.setPluginSecret(PLUGIN, 'token', SECRET)
+    const clear = keys.setPluginSecret(PLUGIN, 'token', null)
+    const sync = keys.applySyncSecrets({
+      pluginSecrets: { [PLUGIN]: { token: 'remote' }, [OTHER]: { token: 'other' } },
+      acceptPluginSecret: (id, current) => id !== PLUGIN || current?.token === SECRET,
+    })
+    await Promise.all([clear, sync])
+    expect((await load()).contentsForHost().pluginSecrets).toEqual({ [OTHER]: { token: 'other' } })
+  })
+
   it('keeps a secret encrypted by plugin and key, and gives it to the agent host alone', async () => {
     const keys = await load()
     await keys.setPluginSecret(PLUGIN, 'token', SECRET)

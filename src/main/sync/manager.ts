@@ -74,6 +74,7 @@ import { noteLocalChoices, settleLocalChoices, type LocalAgentChoices } from './
 import { deletedChecksum, isProjectLeft, mayStillExist, projectsLeft } from './deletions'
 import {
   buildUnavailableFilter,
+  isPluginSecret,
   isScopeUnavailable,
   optionalDomainKeyOf,
   type SyncUnavailableFilter,
@@ -157,17 +158,23 @@ const PREFERENCE_ITEM_IDS: ReadonlySet<string> = new Set([
   'prefs:default',
 ])
 
+interface SyncApplyTarget {
+  domain: Exclude<ConfigSyncDomain, 'settings'>
+  itemId: string
+  expectedPluginChecksum?: string | null
+}
+
 /** 应用到本机的增量变更批次（经脱敏、合并与可执行门禁过滤）。 */
 export interface SyncApplyBatch {
   settings: Record<string, unknown>
-  upserts: Array<{
-    domain: Exclude<ConfigSyncDomain, 'settings'>
-    itemId: string
-    value: unknown
-    /** The user chose this version, so nothing of the one here is kept beside it. */
-    replaces?: boolean
-  }>
-  deletes: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }>
+  upserts: Array<
+    SyncApplyTarget & {
+      value: unknown
+      /** The user chose this version, so nothing of the one here is kept beside it. */
+      replaces?: boolean
+    }
+  >
+  deletes: SyncApplyTarget[]
 }
 
 /** Per-item apply status returned by a local sync adapter after applying remote changes. */
@@ -540,20 +547,11 @@ interface PersistedItemState {
   remoteItemId?: string
   /** 为 true 时表示远端条目被门禁挂起/拒绝，未落盘到本机，绝不视为本机删除反向删云端。 */
   gated?: boolean
-  /**
-   * Set when a remote item could not be applied locally yet (`'deferred'` e.g. unmapped project,
-   * `'failed'` for transient write failure). Never tombstoned as a local deletion; retried on
-   * subsequent syncs until applied.
-   */
+  /** Retry a deferred or failed write without treating an absent item as a local deletion. */
   pendingApply?: 'deferred' | 'failed'
   /** Machine-readable reason recorded alongside `pendingApply` (e.g. `single_host_remote_owner`). */
   pendingApplyReason?: string
-  /**
-   * Set when a remote deletion tombstone could not be applied locally yet (`'deferred'` e.g.
-   * external memory backend or unmapped project, `'failed'` for transient delete failure).
-   * Retried on subsequent syncs and prevents `reconcileLocalCollections()` from resurrecting the
-   * undeleted local item.
-   */
+  /** Retry a remote deletion without uploading the copy still present on this device. */
   pendingDeleteApply?: 'deferred' | 'failed'
   /** Machine-readable reason recorded alongside `pendingDeleteApply`. */
   pendingDeleteApplyReason?: string
@@ -1600,9 +1598,12 @@ export class ConfigSyncManager {
       }
 
       const effectiveChoice = choice === 'both' ? 'local' : choice
+      const plugin = isPluginSecret(conflict.domain, conflict.itemId)
+      const local =
+        plugin || effectiveChoice === 'local' ? await this.currentLocalValue(conflict) : undefined
       const chosenValue =
         effectiveChoice === 'local'
-          ? await this.currentLocalValue(conflict)
+          ? local
           : effectiveChoice === 'remote'
             ? conflict.remoteValue
             : customValue
@@ -1613,6 +1614,12 @@ export class ConfigSyncManager {
       } else {
         const key = itemKey(conflict.domain, conflict.itemId)
         const now = this.now()
+        const target: SyncApplyTarget = { domain: conflict.domain, itemId: conflict.itemId }
+        if (plugin)
+          target.expectedPluginChecksum = local === null ? null : computeSyncChecksum(local)
+        const remote = plugin && effectiveChoice === 'remote'
+        const deviceId = remote ? conflict.remoteDeviceId || 'remote' : this.options.deviceId
+        const updatedAt = remote ? conflict.remoteUpdatedAt : now
         const nextLamport = this.state.lamport + 1
         let finalLamport = nextLamport
         const stillConflicted = this.state.conflicts.some(
@@ -1686,7 +1693,7 @@ export class ConfigSyncManager {
               conflict.remoteChecksum && conflict.remoteChecksum !== 'deleted'
                 ? conflict.remoteChecksum
                 : (prev?.record.checksum ?? null)
-            batch.deletes.push({ domain: conflict.domain, itemId: conflict.itemId })
+            batch.deletes.push(target)
             nextItemState = {
               etag: prev?.etag ?? null,
               revision: prev?.revision ?? 0,
@@ -1694,13 +1701,13 @@ export class ConfigSyncManager {
               ...(stillConflicted ? { conflictHold: true } : {}),
               ...(needsUpload ? { pendingUpload: true } : {}),
               pendingDeleteApply: 'failed',
-              pendingLocalChecksum: conflict.localChecksum,
+              pendingLocalChecksum: plugin ? target.expectedPluginChecksum : conflict.localChecksum,
               record: createTombstoneRecord({
                 domain: conflict.domain,
                 itemId: conflict.itemId,
                 lamport: nextLamport,
-                deletedAt: now,
-                deviceId: this.options.deviceId,
+                deletedAt: updatedAt,
+                deviceId,
                 baseChecksum: effectiveChoice === 'remote' ? null : remoteBaseChecksum,
               }),
             }
@@ -1730,8 +1737,8 @@ export class ConfigSyncManager {
             itemId: conflict.itemId,
             value: effectiveValue,
             lamport: nextLamport,
-            updatedAt: now,
-            deviceId: this.options.deviceId,
+            updatedAt,
+            deviceId,
             baseChecksum: upload ? (prev?.record.baseChecksum ?? null) : chosenChecksum,
           })
           const gateAllowed =
@@ -1756,8 +1763,7 @@ export class ConfigSyncManager {
             }
           } else {
             batch.upserts.push({
-              domain: conflict.domain,
-              itemId: conflict.itemId,
+              ...target,
               value: structuredClone(effectiveValue),
               replaces: true,
             })
@@ -1767,6 +1773,7 @@ export class ConfigSyncManager {
               ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
               ...(stillConflicted ? { conflictHold: true } : {}),
               ...(upload ? { pendingUpload: true } : {}),
+              pendingLocalChecksum: target.expectedPluginChecksum,
               gated: false,
               record: nextRecord,
             }
@@ -1847,11 +1854,8 @@ export class ConfigSyncManager {
   }
 
   /** This device's side of a conflict as it is now: the user may have changed it since. */
-  private async currentLocalValue({
-    domain,
-    itemId,
-    localValue,
-  }: SyncConflictCopy): Promise<unknown> {
+  private async currentLocalValue(conflict: SyncConflictCopy): Promise<unknown> {
+    const { domain, itemId, localValue } = conflict
     if (domain === 'settings') return localValue
     const local = exportPortableWorkspace(await this.options.adapter.readLocalInput(), {
       ...this.providerOptions,
@@ -1864,6 +1868,7 @@ export class ConfigSyncManager {
       throw new Error('The version on this computer cannot be synced as it is now')
     }
     const items = local[domain] as Record<string, unknown>
+    if (isPluginSecret(domain, itemId)) return items[itemId] ?? null
     return Object.hasOwn(items, itemId) ? items[itemId] : localValue
   }
 
@@ -3034,7 +3039,7 @@ export class ConfigSyncManager {
         this.recordApplyOutcomes(retryBatch.upserts, applyResult, draftState)
         await this.compareWritten(retryBatch.upserts, draftState)
         const deleteOutcomeSummary = this.recordDeleteOutcomes(
-          pendingRetryDeletes,
+          retryBatch.deletes,
           applyResult,
           draftState,
           preDeleteEntries,
@@ -3765,7 +3770,7 @@ export class ConfigSyncManager {
         )
           continue
         if (entry.pendingApply) {
-          if (entry.pendingApplyReason === 'plugins_unavailable' && entry.pendingLocalChecksum)
+          if (isPluginSecret(domain, entry.record.itemId) && entry.pendingLocalChecksum)
             this.holdUnsyncedLocal(state, key, null, now)
           continue
         }
@@ -4281,10 +4286,7 @@ export class ConfigSyncManager {
     })
   }
 
-  /**
-   * Takes out of the batch what the user changed since `exported` was read. It stays waiting to be
-   * applied, so that the next sync merges it with the change like any other.
-   */
+  /** Leave edits since the first read pending for conflict handling on the next sync. */
   private async leaveChangedLocals(
     batch: SyncApplyBatch,
     exported: ExportedSyncItems,
@@ -4313,10 +4315,13 @@ export class ConfigSyncManager {
       }
       delete batch.settings[key]
     }
-    const unchanged = (item: { domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }) => {
+    const unchanged = (item: SyncApplyTarget) => {
       const checksum = exportedChecksum(current, item.domain, item.itemId)
       const before = exportedChecksum(exported, item.domain, item.itemId)
-      if (checksum === null || checksum === before) return true
+      if (isPluginSecret(item.domain, item.itemId)) {
+        item.expectedPluginChecksum = before
+      } else if (checksum === null) return true
+      if (checksum === before) return true
       const entry = state.items[itemKey(item.domain, item.itemId)]
       if (entry) entry.pendingLocalChecksum = before
       return false
@@ -4337,21 +4342,16 @@ export class ConfigSyncManager {
     return memories.settle(batch, state, memory, this.options.deviceId, this.now())
   }
 
-  /**
-   * Whether the local item, if there is one, still is what the sync read. One changed since then
-   * stays, and the next sync reports it as a conflict with what waits to be applied.
-   */
-  private async isLocalChecksum(
-    domain: Exclude<ConfigSyncDomain, 'settings'>,
-    itemId: string,
-    expected: string | null,
-  ): Promise<boolean> {
+  /** A change since the first read waits for the next sync to report a conflict. */
+  private async isLocalChecksum(item: SyncApplyTarget, expected: string | null): Promise<boolean> {
+    const { domain, itemId } = item
+    if (isPluginSecret(domain, itemId)) item.expectedPluginChecksum = expected
     const local = exportPortableWorkspace(await this.options.adapter.readLocalInput(), {
       ...this.providerOptions,
       enabledDomains: [domain],
     })
     const checksum = exportedChecksum(local, domain, itemId)
-    return checksum === null || checksum === expected
+    return checksum === expected || (checksum === null && !isPluginSecret(domain, itemId))
   }
 
   private applyQuotaExceededResult(
@@ -4823,7 +4823,9 @@ export class ConfigSyncManager {
           if (contentChanged) {
             workingEntry.pendingApply = 'failed'
             workingEntry.pendingLocalChecksum = initialEntry.record.checksum
-            if (!(await this.isLocalChecksum(domain, itemId, initialEntry.record.checksum))) {
+            if (
+              !(await this.isLocalChecksum(remoteBatch.upserts[0]!, initialEntry.record.checksum))
+            ) {
               return { status: 'skipped', backupCreated }
             }
             const applyResult = await this.options.adapter.applyRemoteChanges(remoteBatch)
@@ -4918,7 +4920,7 @@ export class ConfigSyncManager {
     }
     await this.gate.remove(domain, itemId)
     delete this.state.stagedExecutables[`${domain}:${itemId}`]
-    if (await this.isLocalChecksum(domain, itemId, entry.record.checksum)) {
+    if (await this.isLocalChecksum(batch.deletes[0]!, entry.record.checksum)) {
       const applyResult = await this.options.adapter.applyRemoteChanges(batch)
       this.recordDeleteOutcomes(batch.deletes, applyResult, this.state, new Map([[key, entry]]))
     }

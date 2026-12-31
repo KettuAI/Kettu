@@ -673,6 +673,8 @@ async function createDesktopDevice(params: {
         else providerKeys[id] = key
       }
       for (const [id, vals] of Object.entries(patch.pluginSecrets ?? {})) {
+        if (patch.acceptPluginSecret && !patch.acceptPluginSecret(id, pluginSecrets[id] ?? null))
+          continue
         if (vals === null || Object.keys(vals).length === 0) delete pluginSecrets[id]
         else pluginSecrets[id] = { ...vals }
       }
@@ -893,62 +895,183 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
     },
   )
 
-  it.each(['changed', 'cleared', 'unchanged'])(
-    'checks local edits before retrying a deferred plugin secret: %s',
-    async (edit) => {
-      const shared = {
-        vault: new FakeSyncVaultServer(),
-        marketPackages: makeStandardPackages(),
-        enableNewDomains: true,
-      }
-      const a = await createDesktopDevice({ ...shared, deviceId: 'source', deviceName: 'Source' })
-      const b = await createDesktopDevice({
-        ...shared,
-        deviceId: 'receiver',
-        deviceName: 'Receiver',
-      })
-      const id = 'p123456789abc'
-      const itemId = `plugin-secret:${id}`
-      try {
-        a.pluginSecrets[id] = { token: 'initial' }
-        const { recovery } = await a.service.enableFresh()
-        await b.service.restoreWithRecoveryCode(recovery.recoveryCode)
-        expect(b.pluginSecrets[id]).toEqual({ token: 'initial' })
-        a.pluginSecrets[id] = { token: 'remote' }
-        await a.service.syncNow()
-        const apply = b.adapter.applyRemoteChanges.bind(b.adapter)
-        const spy = vi.spyOn(b.adapter, 'applyRemoteChanges').mockImplementation(async (batch) => {
-          if (batch.upserts.some((item) => item.itemId === itemId)) b.setAgentHostOnline(false)
+  it('keeps a new local secret when a chosen remote deletion retries during an edit', async () => {
+    const shared = {
+      vault: new FakeSyncVaultServer(),
+      marketPackages: makeStandardPackages(),
+      enableNewDomains: true,
+    }
+    const a = await createDesktopDevice({ ...shared, deviceId: 'source', deviceName: 'Source' })
+    const b = await createDesktopDevice({ ...shared, deviceId: 'receiver', deviceName: 'Receiver' })
+    const id = 'p123456789abc'
+    const itemId = `plugin-secret:${id}`
+    try {
+      a.pluginSecrets[id] = { token: 'initial' }
+      const { recovery } = await a.service.enableFresh()
+      await b.service.restoreWithRecoveryCode(recovery.recoveryCode)
+      delete a.pluginSecrets[id]
+      await a.service.syncNow()
+      b.pluginSecrets[id] = { token: 'mine' }
+      const conflict = (await b.service.syncNow()).conflicts.find((c) => c.itemId === itemId)!
+      expect(conflict.remotePreview).toBe('—')
+      const apply = b.adapter.applyRemoteChanges.bind(b.adapter)
+      const spy = vi
+        .spyOn(b.adapter, 'applyRemoteChanges')
+        .mockImplementationOnce(async (batch) => {
+          b.setAgentHostOnline(false)
           try {
             return await apply(batch)
           } finally {
             b.setAgentHostOnline(true)
           }
         })
-        await b.service.syncNow()
-        expect(
-          spy.mock.calls.some(([batch]) => batch.upserts.some((item) => item.itemId === itemId)),
-        ).toBe(true)
-        spy.mockRestore()
-        expect(b.pluginSecrets[id]).toEqual({ token: 'initial' })
-        if (edit === 'changed') b.pluginSecrets[id] = { token: 'mine' }
-        if (edit === 'cleared') delete b.pluginSecrets[id]
-        const next = await b.service.syncNow()
-        const expected = edit === 'unchanged' ? 'remote' : edit === 'changed' ? 'mine' : undefined
-        expect(b.pluginSecrets[id]?.token).toBe(expected)
-        expect(
-          next.conflicts.some(
-            (conflict) => conflict.domain === 'secrets' && conflict.itemId === itemId,
-          ),
-        ).toBe(edit !== 'unchanged')
-        await b.service.syncNow()
-        expect(b.pluginSecrets[id]?.token).toBe(expected)
-      } finally {
-        await b.dispose()
-        await a.dispose()
+      await b.service.resolveConflict({ id: conflict.id, strategy: 'remote' })
+      expect(b.pluginSecrets[id]).toEqual({ token: 'mine' })
+      spy.mockImplementationOnce(async (batch) => {
+        expect(batch.deletes.some((item) => item.itemId === itemId)).toBe(true)
+        b.pluginSecrets[id] = { token: 'new' }
+        return apply(batch)
+      })
+      await b.service.syncNow()
+      expect(b.pluginSecrets[id]).toEqual({ token: 'new' })
+      const next = await b.service.syncNow()
+      expect(next.conflicts.find((c) => c.itemId === itemId)).toMatchObject({
+        remoteUpdatedAt: conflict.remoteUpdatedAt,
+        remoteDeviceName: conflict.remoteDeviceName,
+      })
+      expect(b.pluginSecrets[id]).toEqual({ token: 'new' })
+    } finally {
+      await b.dispose()
+      await a.dispose()
+    }
+  })
+
+  it.each([
+    'changed',
+    'cleared',
+    'unchanged',
+    'clear during retry',
+    'clear at write',
+    'preview',
+    'edit after choice',
+    'clear after choice',
+    'unchanged after choice',
+    'restored before choice',
+  ])('checks local edits before retrying a deferred plugin secret: %s', async (edit) => {
+    const shared = {
+      vault: new FakeSyncVaultServer(),
+      marketPackages: makeStandardPackages(),
+      enableNewDomains: true,
+    }
+    const a = await createDesktopDevice({ ...shared, deviceId: 'source', deviceName: 'Source' })
+    const b = await createDesktopDevice({
+      ...shared,
+      deviceId: 'receiver',
+      deviceName: 'Receiver',
+    })
+    const id = 'p123456789abc'
+    const itemId = `plugin-secret:${id}`
+    try {
+      a.pluginSecrets[id] = { token: 'initial' }
+      const { recovery } = await a.service.enableFresh()
+      await b.service.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(b.pluginSecrets[id]).toEqual({ token: 'initial' })
+      const remote = 'remote-test-value-14336'
+      const mine = 'local-test-value-14336'
+      a.pluginSecrets[id] = { token: remote }
+      await a.service.syncNow()
+      const apply = b.adapter.applyRemoteChanges.bind(b.adapter)
+      const defer: typeof apply = async (batch) => {
+        if (batch.upserts.some((item) => item.itemId === itemId)) b.setAgentHostOnline(false)
+        try {
+          return await apply(batch)
+        } finally {
+          b.setAgentHostOnline(true)
+        }
       }
-    },
-  )
+      const spy = vi.spyOn(b.adapter, 'applyRemoteChanges').mockImplementationOnce(defer)
+      await b.service.syncNow()
+      expect(
+        spy.mock.calls.some(([batch]) => batch.upserts.some((item) => item.itemId === itemId)),
+      ).toBe(true)
+      expect(b.pluginSecrets[id]).toEqual({ token: 'initial' })
+      if (edit === 'clear at write') {
+        spy.mockImplementationOnce(async (batch) => {
+          delete b.pluginSecrets[id]
+          return apply(batch)
+        })
+        await b.service.syncNow()
+        expect(b.pluginSecrets[id]).toBeUndefined()
+      }
+      if (edit === 'clear during retry') {
+        const read = b.adapter.readLocalInput.bind(b.adapter)
+        vi.spyOn(b.adapter, 'readLocalInput').mockImplementationOnce(async () => {
+          const snapshot = await read()
+          delete b.pluginSecrets[id]
+          return snapshot
+        })
+        await b.service.syncNow()
+        expect(b.pluginSecrets[id]).toBeUndefined()
+      }
+      const chooseRemote = edit.endsWith('choice')
+      if (edit === 'changed' || edit === 'preview' || chooseRemote)
+        b.pluginSecrets[id] = { token: mine }
+      if (edit === 'cleared' || edit === 'restored before choice') delete b.pluginSecrets[id]
+      const broadcasts: string[] = []
+      const off = b.service.onChange((state) => broadcasts.push(JSON.stringify(state)))
+      let next = await b.service.syncNow()
+      off()
+      const conflict = next.conflicts.find((c) => c.domain === 'secrets' && c.itemId === itemId)
+      if (edit === 'preview') {
+        expect(broadcasts.some((text) => text.includes(conflict!.id))).toBe(true)
+        for (const payload of [JSON.stringify(next), ...broadcasts]) {
+          expect(payload.includes(mine)).toBe(false)
+          expect(payload.includes(remote)).toBe(false)
+        }
+        expect(conflict).toMatchObject({ localPreview: '••••', remotePreview: '••••' })
+        await b.service.resolveConflict({ id: conflict!.id, strategy: 'remote' })
+        expect(b.pluginSecrets[id]?.token).toBe(remote)
+        return
+      }
+      if (chooseRemote) {
+        if (edit === 'restored before choice') {
+          expect(conflict?.localPreview).toBe('—')
+          b.pluginSecrets[id] = { token: mine }
+        }
+        spy.mockImplementationOnce(defer)
+        await b.service.resolveConflict({ id: conflict!.id, strategy: 'remote' })
+        expect(b.pluginSecrets[id]?.token).toBe(mine)
+        if (edit === 'edit after choice') b.pluginSecrets[id] = { token: 'new' }
+        if (edit === 'clear after choice') delete b.pluginSecrets[id]
+        next = await b.service.syncNow()
+        if (edit === 'edit after choice' || edit === 'clear after choice') {
+          expect(next.conflicts.find((c) => c.itemId === itemId)).toMatchObject({
+            remoteUpdatedAt: conflict!.remoteUpdatedAt,
+            remoteDeviceName: conflict!.remoteDeviceName,
+          })
+        }
+      }
+      const unchanged = edit.startsWith('unchanged') || edit === 'restored before choice'
+      const expected = unchanged
+        ? remote
+        : edit === 'changed'
+          ? mine
+          : edit === 'edit after choice'
+            ? 'new'
+            : undefined
+      expect(b.pluginSecrets[id]?.token).toBe(expected)
+      expect(
+        next.conflicts.some(
+          (conflict) => conflict.domain === 'secrets' && conflict.itemId === itemId,
+        ),
+      ).toBe(!unchanged)
+      await b.service.syncNow()
+      expect(b.pluginSecrets[id]?.token).toBe(expected)
+    } finally {
+      await b.dispose()
+      await a.dispose()
+    }
+  })
 
   it('leaves legacy local plugin secrets untouched across devices, including cloud deletions', async () => {
     const shared = {
