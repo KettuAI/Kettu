@@ -193,6 +193,7 @@ export function indexSendersAndFailures(
   inboxById: Readonly<Record<string, AgentInboxItem>>,
   sessionsById: Readonly<Record<string, SessionSummary>>,
   taskIdByStepSession: ReadonlyMap<string, string>,
+  inboxHosts?: Readonly<Record<string, string | null>>,
 ) {
   const senderBySession = new Map<string, InboxSenderRow>()
   const senderByTask = new Map<string, InboxSenderRow>()
@@ -235,8 +236,11 @@ export function indexSendersAndFailures(
   const failedInboxByRoutine = new Map<string, AgentInboxItem>()
   for (const msg of Object.values(inboxById)) {
     if (msg.kind !== 'failed' || !msg.routineId || msg.status !== 'open') continue
-    const prev = failedInboxByRoutine.get(msg.routineId)
-    if (!prev || msg.createdAt > prev.createdAt) failedInboxByRoutine.set(msg.routineId, msg)
+    const hostId = inboxHosts?.[msg.id] ?? null
+    // Only qualify when hostId is known: routineKey(null, ...) strips an existing host prefix.
+    const key = hostId !== null ? routineKey(hostId, msg.routineId) : msg.routineId
+    const prev = failedInboxByRoutine.get(key)
+    if (!prev || msg.createdAt > prev.createdAt) failedInboxByRoutine.set(key, msg)
   }
 
   return { senderBySession, senderByTask, senderByRoutine, senderByBot, failedInboxByRoutine }
@@ -269,6 +273,7 @@ export function collectOverviewWaitingTargets(input: {
   routines: readonly RoutineView[]
   inboxSenders: readonly InboxSenderRow[]
   inboxById: Readonly<Record<string, AgentInboxItem>>
+  inboxHosts?: Readonly<Record<string, string | null>>
   sessionsById: Readonly<Record<string, SessionSummary>>
   tasksById: Readonly<Record<string, TaskSummary>>
   projects: ReturnType<typeof useProjectsStore.getState>['projects']
@@ -281,6 +286,7 @@ export function collectOverviewWaitingTargets(input: {
     routines,
     inboxSenders,
     inboxById,
+    inboxHosts,
     sessionsById,
     tasksById,
     projects,
@@ -292,7 +298,7 @@ export function collectOverviewWaitingTargets(input: {
   const taskIdByStepSession = buildTaskStepSessionMap(tasksById)
   const allTaskIdByStepSession = buildTaskStepSessionMap(tasksById, { includeArchived: true })
   const { senderBySession, senderByTask, senderByRoutine, senderByBot, failedInboxByRoutine } =
-    indexSendersAndFailures(inboxSenders, inboxById, sessionsById, taskIdByStepSession)
+    indexSendersAndFailures(inboxSenders, inboxById, sessionsById, taskIdByStepSession, inboxHosts)
 
   const byKey = new Map<string, OverviewWaitingTarget>()
   const activeSessionIds = new Set<string>()
@@ -456,6 +462,7 @@ export function useOverviewWaitingTargets(): OverviewWaitingTarget[] {
   const routines = useShownRoutines()
   const { senders: inboxSenders } = useInboxSenders()
   const inboxById = useAgentInboxStore((s) => s.byId)
+  const inboxHosts = useAgentInboxStore((s) => s.hosts)
   const sessionsById = useSessionsStore((s) => s.byId)
   const tasksById = useTasksStore((s) => s.summaries)
   const projects = useProjectsStore((s) => s.projects)
@@ -486,6 +493,7 @@ export function useOverviewWaitingTargets(): OverviewWaitingTarget[] {
         routines,
         inboxSenders,
         inboxById,
+        inboxHosts,
         sessionsById,
         tasksById,
         projects,
@@ -498,6 +506,7 @@ export function useOverviewWaitingTargets(): OverviewWaitingTarget[] {
       routines,
       inboxSenders,
       inboxById,
+      inboxHosts,
       sessionsById,
       tasksById,
       projects,

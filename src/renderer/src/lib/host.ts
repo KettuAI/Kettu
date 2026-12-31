@@ -1715,6 +1715,7 @@ function qualifyAgentInboxItem(hostId: string, value: unknown): void {
   if (typeof record.botId === 'string' && record.botId.length > 0) {
     record.botId = botKey(hostId, record.botId)
   }
+  qualifyRoutineId(hostId, record)
   if (typeof record.projectPath === 'string' && hostOfPath(record.projectPath) === null) {
     record.projectPath = onHost(hostId, record.projectPath)
   }
