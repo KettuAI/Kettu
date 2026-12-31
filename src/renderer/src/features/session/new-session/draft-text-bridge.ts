@@ -30,6 +30,7 @@ function draftHoldsMessage(key: string): boolean {
 export class DraftTextBridge {
   private draftKey: string | null = null
   private source: BoxText | null = null
+  private submitting = false
   private detach: (() => void) | null = null
   private readonly listeners = new Set<() => void>()
 
@@ -43,6 +44,17 @@ export class DraftTextBridge {
       this.detach = source.subscribe(() => this.emit())
     }
     this.emit()
+  }
+
+  /** Keeps start-screen lists hidden while a submit hands off to another view (e.g. Bot chat). */
+  setSubmitting(value: boolean): void {
+    if (this.submitting === value) return
+    this.submitting = value
+    this.emit()
+  }
+
+  isSubmitting(): boolean {
+    return this.submitting
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -64,6 +76,7 @@ export function useDraftHoldsMessage(bridge: DraftTextBridge, draftKey: string):
   const artifacts = useDraftArtifactAttachments(draftKey)
   const browserAnnotations = useDraftBrowserAnnotations(draftKey)
   const read = () => {
+    if (bridge.isSubmitting()) return true
     const live = bridge.liveText(draftKey)
     if (live === null) return draftHoldsMessage(draftKey)
     return hasMessage(live, attachments, artifacts, browserAnnotations)

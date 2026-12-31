@@ -13,10 +13,24 @@ import { MainArea } from '@renderer/features/shell/main-area'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { POST_PAINT_IDLE_DELAY_MS } from '@renderer/lib/idle-defer'
 import { useFilesStore } from '@renderer/stores/files'
+import {
+  addPendingSession,
+  clearPendingSessions,
+  failPendingSession,
+  removePendingSession,
+} from '@renderer/stores/pending-sessions'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openSession, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
+import {
+  newSessionAt,
+  newSessionPanel,
+  openNewSession,
+  openSession,
+  showCreatedSession,
+  THIS_COMPUTER,
+  useViewStore,
+} from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 document.addEventListener('selectionchange', (event) => event.stopImmediatePropagation())
@@ -170,6 +184,7 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.restoreAllMocks()
+  clearPendingSessions()
   useThreadsStore.setState({ replicas: {} })
   Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
 })
@@ -411,5 +426,187 @@ describe('KeptSessions slot isolation, eviction, and deferred switching', () => 
       .filter((r) => r.method === 'files.list')
       .map((r) => (r.params as { projectPath?: string })?.projectPath)
     expect(listedProjects).toEqual([projects[4]])
+  })
+
+  it('hands off PendingSessionView to the created SessionView without flashing NewSessionView or dropping the floating board', async () => {
+    seedSession('created-1', PROJECT, { running: true })
+    const draftPanel = newSessionPanel(PROJECT)
+
+    act(() => {
+      openNewSession(PROJECT, 'claude-code')
+      useViewStore.setState((s) => ({
+        boardPlacement: 'floating',
+        floatingBoardOpen: { ...s.floatingBoardOpen, [draftPanel]: true },
+      }))
+    })
+    const paneId = newSessionAt()!
+    expect(paneId).toBeTruthy()
+
+    const { container } = render(
+      <TooltipProvider>
+        <MainArea />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    expect(container.querySelector('[data-kettu-region="new"]')).toBeTruthy()
+
+    let pendingId = ''
+    act(() => {
+      pendingId = addPendingSession({
+        messageId: 'msg-1',
+        paneId,
+        agentId: 'claude-code',
+        hostId: null,
+        projectPath: PROJECT,
+        parentId: null,
+        prompt: [{ type: 'text', text: 'First prompt' }],
+        options: null,
+        startedAt: Date.now(),
+        error: null,
+      })
+    })
+    await settle()
+
+    // PendingSessionView renders the ChatComposer-shaped starting frame (not an editable composer target)
+    // and keeps the floating board open.
+    expect(container.querySelector('[data-kettu-region="new"]')).toBeNull()
+    expect(container.querySelector('[data-after-sent]')).toBeTruthy()
+    const startingBox = container.querySelector<HTMLElement>('[data-starting]')
+    expect(startingBox).toBeTruthy()
+    expect(startingBox?.hasAttribute('data-composer')).toBe(false)
+    expect(startingBox?.querySelector('.ui-ccc__body')).toBeTruthy()
+    expect(startingBox?.querySelector('.kettu-prompt__editor')).toBeTruthy()
+    expect(startingBox?.querySelector('.ui-as-composer__tray.kettu-tray')).toBeTruthy()
+    expect(container.querySelector('.ks-session-stage[data-floating-board="true"]')).toBeTruthy()
+
+    // Inspect MutationRecords directly so any intermediate commit inside `act(...)` that mounts
+    // NewSessionView or clears data-floating-board before the deferred commit is caught.
+    let flashedNew = false
+    let droppedFloatingBoard = false
+    const hasRegionNew = (node: Node): boolean =>
+      node instanceof Element &&
+      (node.matches('[data-kettu-region="new"]') ||
+        Boolean(node.querySelector('[data-kettu-region="new"]')))
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === 'childList') {
+          for (const added of record.addedNodes) {
+            if (hasRegionNew(added)) flashedNew = true
+          }
+        } else if (
+          record.type === 'attributes' &&
+          record.attributeName === 'data-floating-board' &&
+          record.target instanceof Element &&
+          record.target.getAttribute('data-floating-board') !== 'true'
+        ) {
+          droppedFloatingBoard = true
+        }
+      }
+    })
+    observer.observe(container, { childList: true, subtree: true, attributes: true })
+
+    act(() => {
+      const shown = showCreatedSession(paneId, 'created-1', PROJECT, draftPanel)
+      expect(shown).toBe(true)
+      removePendingSession(pendingId)
+    })
+    await settle()
+    observer.disconnect()
+
+    expect(flashedNew).toBe(false)
+    expect(droppedFloatingBoard).toBe(false)
+    expect(container.querySelector('[data-kettu-region="new"]')).toBeNull()
+    expect(
+      container.querySelector('[data-kept-slot="active"] [data-thread-body="created-1"]'),
+    ).toBeTruthy()
+    expect(
+      container.querySelector(
+        '[data-kept-slot="active"] .ks-session-stage[data-floating-board="true"]',
+      ),
+    ).toBeTruthy()
+  })
+
+  it('keeps PendingSessionView stable when switching to another session and returns to NewSessionView when cancelled in place', async () => {
+    seedSession('existing-1', PROJECT)
+    act(() => openNewSession(PROJECT, 'claude-code'))
+    const paneId = newSessionAt()!
+
+    const { container } = render(
+      <TooltipProvider>
+        <MainArea />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    let pendingId = ''
+    act(() => {
+      pendingId = addPendingSession({
+        messageId: 'msg-2',
+        paneId,
+        agentId: 'claude-code',
+        hostId: null,
+        projectPath: PROJECT,
+        parentId: null,
+        prompt: [{ type: 'text', text: 'Starting prompt' }],
+        options: null,
+        startedAt: Date.now(),
+        error: null,
+      })
+    })
+    await settle()
+    expect(container.querySelector('[data-after-sent]')).toBeTruthy()
+
+    // Clicking another session while starting must never flash NewSessionView before switching.
+    let flashedNew = false
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const added of record.addedNodes) {
+          if (
+            added instanceof Element &&
+            (added.matches('[data-kettu-region="new"]') ||
+              Boolean(added.querySelector('[data-kettu-region="new"]')))
+          ) {
+            flashedNew = true
+          }
+        }
+      }
+    })
+    observer.observe(container, { childList: true, subtree: true })
+
+    act(() => openSession('existing-1', PROJECT))
+    await settle()
+    observer.disconnect()
+
+    expect(flashedNew).toBe(false)
+    expect(
+      container.querySelector('[data-kept-slot="active"] [data-thread-body="existing-1"]'),
+    ).toBeTruthy()
+
+    // Returning to New session, hitting a start error, and cancelling must show NewSessionView.
+    act(() => openNewSession(PROJECT, 'claude-code'))
+    await settle()
+    const nextPaneId = newSessionAt()!
+    act(() => {
+      pendingId = addPendingSession({
+        messageId: 'msg-3',
+        paneId: nextPaneId,
+        agentId: 'claude-code',
+        hostId: null,
+        projectPath: PROJECT,
+        parentId: null,
+        prompt: [{ type: 'text', text: 'Will fail' }],
+        options: null,
+        startedAt: Date.now(),
+        error: null,
+      })
+      failPendingSession(pendingId, { message: 'boom', code: null })
+    })
+    await settle()
+    expect(container.querySelector('[data-kettu-region="new"]')).toBeNull()
+
+    act(() => removePendingSession(pendingId))
+    await settle()
+    expect(container.querySelector('[data-kettu-region="new"]')).toBeTruthy()
   })
 })

@@ -440,10 +440,20 @@ export function NewSessionView({
   const taskProject =
     !parent && !inBotMode && !noProject && project && !folderMissing ? project : null
   const taskPathForMode = taskProject ? (startPath ?? taskProject.path) : null
-  const sessionMode = useWorkflowChoice((s) =>
+  const liveSessionMode = useWorkflowChoice((s) =>
     taskPathForMode ? (s.modes[taskPathForMode] ?? 'chat') : 'chat',
   )
-  const inWorkflowMode = workflowEnabled && !!taskPathForMode && sessionMode === 'workflow'
+  // Keep workflow mode stable during the deferred urgent frame after startTask opens TaskPage
+  // and resets workflow mode back to chat, avoiding a one-frame flash of the chat start screen.
+  const leavingForTask = useViewStore((s) => s.main.kind === 'task')
+  const [heldWorkflowMode, setHeldWorkflowMode] = useState(
+    () => workflowEnabled && !!taskPathForMode && liveSessionMode === 'workflow',
+  )
+  const liveWorkflowMode = workflowEnabled && !!taskPathForMode && liveSessionMode === 'workflow'
+  if (liveWorkflowMode !== heldWorkflowMode && !leavingForTask) {
+    setHeldWorkflowMode(liveWorkflowMode)
+  }
+  const inWorkflowMode = leavingForTask ? heldWorkflowMode : liveWorkflowMode
 
   const drop = useFileDrop(draftKey, false, {
     disabled: inWorkflowMode,
@@ -502,6 +512,8 @@ export function NewSessionView({
                   scratchFolder={scratchFolder}
                   parent={parent}
                   selectedBot={selectedBot}
+                  workflowEnabled={workflowEnabled}
+                  inWorkflowMode={inWorkflowMode}
                   draftBridge={draftBridge}
                   heading={<WelcomeHeading />}
                 >
@@ -585,6 +597,8 @@ function DraftComposer({
   scratchFolder,
   parent,
   selectedBot,
+  workflowEnabled,
+  inWorkflowMode,
   draftBridge,
   heading,
   children,
@@ -601,6 +615,8 @@ function DraftComposer({
   scratchFolder: string | null
   parent: SessionSummary | undefined
   selectedBot: BotView | null
+  workflowEnabled: boolean
+  inWorkflowMode: boolean
   /** Shared live text bridge so Pick up / StarLine hide in the same commit without re-rendering NewSessionView. */
   draftBridge: DraftTextBridge
   /** What stands over the composer, in the room above it. */
@@ -679,9 +695,8 @@ function DraftComposer({
   const taskProject =
     !parent && !inBotMode && !inScratch && project && !folderMissing ? project : null
   const taskPath = taskProject ? (workingPath ?? taskProject.path) : null
-  const workflowEnabled = useSettingsStore((s) => s.settings.workflow.enabled !== false)
-  const sessionMode = useWorkflowChoice((s) => (taskPath ? (s.modes[taskPath] ?? 'chat') : 'chat'))
-  const workflowMode = workflowEnabled && !!taskPath && sessionMode === 'workflow'
+  const workflowMode = workflowEnabled && !!taskPath && inWorkflowMode
+  const sessionMode = workflowMode ? 'workflow' : 'chat'
   const sending = useRef(false)
   const [submitting, setSubmitting] = useState(false)
   const box = usePromptBox({
@@ -1251,6 +1266,11 @@ function DraftComposer({
     draftBridge.attach(draftKey, box.source)
     return () => draftBridge.attach(null, null)
   }, [draftBridge, draftKey, box.source])
+
+  useEffect(() => {
+    draftBridge.setSubmitting(submitting)
+    return () => draftBridge.setSubmitting(false)
+  }, [draftBridge, submitting])
 
   // 选中工作流后，按用户当前所选模型（及单步 Pin 覆盖）直接启动任务，关闭前台自动选模型。
   const startTask = async (

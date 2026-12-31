@@ -110,13 +110,17 @@ export function MainArea() {
       visiblePanes: s.visiblePanes,
       retainedSidePanel: s.retainedSidePanel,
       settingsOpen: s.settings.open,
+      createdHandoffSeq: s.createdHandoffSeq,
     })),
   )
   const deferred = useDeferredValue(live)
+  // Created-session handoff moves panels, floating board state, and pending bindings atomically;
+  // commit it immediately instead of rendering a stale New session frame while layout catches up.
+  const active = live.createdHandoffSeq !== deferred.createdHandoffSeq ? live : deferred
   return (
     <ErrorBoundary
       label="main-area"
-      resetKey={mainResetKey(deferred.main)}
+      resetKey={mainResetKey(active.main)}
       fallback={({ error, reset }) => (
         <PageSheet>
           <div className="flex h-full min-h-0 flex-col">
@@ -132,12 +136,12 @@ export function MainArea() {
       )}
     >
       <MainAreaContent
-        main={deferred.main}
-        layout={deferred.layout}
-        selected={deferred.projectPath}
-        visiblePanes={deferred.visiblePanes}
-        retainedSidePanel={deferred.retainedSidePanel}
-        settingsOpen={deferred.settingsOpen}
+        main={active.main}
+        layout={active.layout}
+        selected={active.projectPath}
+        visiblePanes={active.visiblePanes}
+        retainedSidePanel={active.retainedSidePanel}
+        settingsOpen={active.settingsOpen}
       />
     </ErrorBoundary>
   )
@@ -526,7 +530,7 @@ const MainAreaContent = memo(function MainAreaContent({
       focusedProjectPath={focusedPanelPath}
       focusedPanel={focusedPanel}
     >
-      <SplitView layout={layout} visiblePanes={visiblePanes} />
+      <SplitView layout={layout} visiblePanes={visiblePanes} selected={selected} />
     </SidePanelArea>
   )
 })

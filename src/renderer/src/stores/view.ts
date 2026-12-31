@@ -473,6 +473,8 @@ interface ViewStore {
   lastViewedSession: LastViewedSessionTarget | null
   /** Columns of panes, and the pane in focus; the pane's view mirrors `main`. */
   layout: Layout
+  /** Monotonic sequence incremented on atomic created-session handoffs so MainArea commits without a stale New session frame. */
+  createdHandoffSeq: number
   /** The panes the split has room to show, as it measures its box. */
   visiblePanes: string[]
   /**
@@ -749,6 +751,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   sideArtifactPage: {},
   sidePaneMaximized: false,
   retainedSidePanel: null,
+  createdHandoffSeq: 0,
   artifactsView: { arrange: savedArrange(saved.artifactsDisplay) },
 }))
 
@@ -2172,6 +2175,7 @@ export function showCreatedSession(
         ...(clearDraft ? { newSessionDraft: null } : {}),
         ...(handedPanels ?? {}),
         retainedSidePanel,
+        createdHandoffSeq: s.createdHandoffSeq + 1,
       }
     }),
   )
