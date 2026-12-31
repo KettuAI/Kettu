@@ -7723,19 +7723,21 @@ export class AgentHost {
     keys: ReadonlyMap<string, string>,
     project?: string,
   ): Promise<McpCheck> {
-    const going = this.mcpChecking.get(server.id)
-    if (going) return going
     const changed = (check: McpCheck): McpCheck => {
       this.mcpCheckStates.set(server.id, check)
       this.hub.broadcast({ type: 'market.mcpCheckChanged', serverId: server.id, check })
       if (check.state === 'connected') this.namedCounts.answered(server.id)
       return check
     }
+    if (this.missingGit.blocks(server.id)) {
+      const detail = t('plugins.notFound')
+      return Promise.resolve(changed({ state: 'error', reason: 'cannot-connect', detail }))
+    }
+    const going = this.mcpChecking.get(server.id)
+    if (going) return going
     changed({ state: 'checking' })
-    const token =
-      server.spec.type === 'http' && server.spec.oauth
-        ? this.marketConnections.token(server.id)
-        : null
+    const oauth = server.spec.type === 'http' && server.spec.oauth
+    const token = oauth ? this.marketConnections.token(server.id) : null
     const checked = Promise.all([token, import('./marketplace/mcp-check'), this.env.ready()])
       .then(([bearer, { checkMcp }]) =>
         checkMcp(server, keys, {

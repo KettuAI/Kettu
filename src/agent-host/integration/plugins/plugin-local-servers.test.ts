@@ -3,13 +3,17 @@
 
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
-import { applyListEdit, type HostSettings } from '@shared/settings'
+import { pluginItemId } from '@shared/plugins'
+import { applyListEdit, DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { hostSettings } from '../../../main/settings-schema'
+import * as checks from '../../marketplace/mcp-check'
+import { CHECK_MCP_SERVER, type McpTools } from '../../marketplace/mcp-tools'
 import {
   ALL_TRANSPORTS,
   libraryServers,
@@ -194,6 +198,55 @@ describe('a plugin’s MCP server on this computer', () => {
       },
     }
   }
+
+  it('blocks both Marketplace and agent checks of an orphaned Git program before starting it', async () => {
+    const dir = await tempFolder('kettu-git-check-')
+    const id = 'p123456789abc'
+    const folder = path.join(dir, 'marketplace', 'kettu-plugins', id, 'v-git-0123456789ab')
+    await mkdir(folder, { recursive: true })
+    const server: MarketServer = {
+      id: pluginItemId(id, 'review'),
+      name: 'review',
+      title: 'Review',
+      source: 'plugin',
+      version: '1.0.0',
+      spec: { type: 'stdio', command: path.join(folder, 'server'), args: [], env: [] },
+      agents: 'all',
+      on: true,
+    }
+    const other = {
+      ...server,
+      id: pluginItemId('p111111111111', 'other'),
+      name: 'other',
+      on: false,
+    }
+    const settings = hostSettings(DEFAULT_SETTINGS, 'en')
+    settings.marketplace = { skills: [], mcp: [server, other] }
+    const check = vi
+      .spyOn(checks, 'checkMcp')
+      .mockResolvedValue({ state: 'connected', tools: 0, startMs: 0, initializeMs: 0, toolsMs: 0 })
+    onTestFinished(() => {
+      check.mockRestore()
+    })
+    const host = await startTestHost({
+      userDataPath: dir,
+      settings: { ...settings, downloadService: false, checkAgentUpdates: false },
+    })
+    hosts.push(host)
+    const window = host.connect()
+    await window.request('market.checkMcp', { serverId: server.id })
+    const blocked = (await window.request('market.mcpChecks', undefined))[server.id]
+    expect(blocked).toMatchObject({ state: 'error', reason: 'cannot-connect' })
+    const { mcpTools } = host.host as unknown as { mcpTools: McpTools }
+    const caller = { sessionId: 'session', project: host.project }
+    const result = await mcpTools.call(caller, CHECK_MCP_SERVER, { server: server.id })
+    expect(result.structuredContent).toMatchObject({
+      check: { state: 'error', reason: 'cannot-connect' },
+    })
+    expect(check).not.toHaveBeenCalled()
+    await mcpTools.call(caller, CHECK_MCP_SERVER, { server: other.id })
+    expect(check).toHaveBeenCalledOnce()
+  })
 
   it('is reached where its package or its script says it is, by Check and by agents', async () => {
     const [first, second] = [await web(), await web(undefined, 'localhost')]

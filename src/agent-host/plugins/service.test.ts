@@ -720,6 +720,10 @@ it.each(['inventory', 'record'])(
   'protects data and reconciles Marketplace items when recovering a Git %s',
   async (damage) => {
     const { h, source, repo, run, commit } = await gitFixture()
+    const extra = 'kit/skills/second/SKILL.md'
+    const second = '---\nname: second\ndescription: Another skill.\n---\nOriginal.\n'
+    await writeTree(repo, { [extra]: second })
+    await commit('1.0.1')
     const { id } = await h.plugins.install((await h.plugins.inspect(source)).token)
     const data = path.join(h.plugins.dataDir(id), 'mine')
     await writeFile(data, 'keep')
@@ -749,20 +753,24 @@ it.each(['inventory', 'record'])(
     })
     await guard.load(active.plugins, settings())
     expect(guard.protect(settings()).marketplace).toMatchObject({
-      skills: [{ on: false }],
+      skills: [{ on: false }, { on: false }],
       mcp: [{ on: false }],
     })
-    const skill = h.skillFile(h.settings.skills[0]!.id, 'review')
+    const skill = h.skillFile(pluginItemId(id, 'review'), 'review')
+    const another = h.skillFile(pluginItemId(id, 'second'), 'second')
     const previous = await readFile(skill, 'utf8')
     await writeTree(repo, {
       'kit/sh.kettu/workflows/quick.yaml': WORKFLOW,
       'kit/skills/review/SKILL.md': `${previous}\nChanged.\n`,
+      [extra]: `${second}\nChanged too.\n`,
     })
     await commit('1.1.0', true, ['extensions.register'])
     const install = async () => active.plugins.install((await active.plugins.inspect(source)).token)
     vi.spyOn(active.library, 'installPlugin').mockRejectedValueOnce(new Error('disk full'))
     await expect(install()).rejects.toThrow('disk full')
     expect(await readFile(skill, 'utf8')).toBe(previous)
+    expect(await readFile(another, 'utf8')).toBe(second)
+    expect(guard.blocks(h.settings.servers[0]!.id)).toBe(true)
     expect(guard.restored(active.plugins)).toBeUndefined()
     expect(await readFile(data, 'utf8')).toBe('keep')
     expect(existsSync(old)).toBe(true)
@@ -770,11 +778,12 @@ it.each(['inventory', 'record'])(
     expect(
       (await readdir(active.plugins.folderOf(id))).filter((dir) => dir.startsWith('v-')),
     ).toHaveLength(1)
-    await run('rm', '--', 'kit/skills/review/SKILL.md')
+    await run('rm', '--', 'kit/skills/review/SKILL.md', extra)
     await commit('1.2.0', true, ['extensions.register'])
     expect((await install()).undoInstall).toBeUndefined()
     expect(guard.protect(settings()).marketplace.mcp[0]?.on).toBe(false)
     expect(guard.restored(active.plugins)?.marketplace).toMatchObject({ skills: [], mcp: [access] })
+    expect(guard.blocks(h.settings.servers[0]!.id)).toBe(false)
     expect(active.settings.skills).toEqual([])
     expect(active.settings.servers).toMatchObject([access])
     expect(await readFile(data, 'utf8')).toBe('keep')

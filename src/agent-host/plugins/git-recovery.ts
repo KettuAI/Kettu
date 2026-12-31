@@ -46,13 +46,16 @@ export class MissingGitPlugins {
     }
   }
 
+  blocks(itemId: string): boolean {
+    const owner = pluginItem(itemId)
+    return owner !== null && this.missing.has(owner.pluginId)
+  }
+
   protect(settings: HostSettings): HostSettings {
     if (!this.missing.size) return settings
     this.original = settings
-    const off = <T extends { id: string }>(item: T) => {
-      const owner = pluginItem(item.id)
-      return owner && this.missing.has(owner.pluginId) ? { ...item, on: false } : item
-    }
+    const off = <T extends { id: string }>(item: T) =>
+      this.blocks(item.id) ? { ...item, on: false } : item
     const { marketplace } = settings
     return {
       ...settings,
