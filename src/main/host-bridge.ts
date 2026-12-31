@@ -436,7 +436,14 @@ export async function handleHostBridgeCall(params: {
     }
     if (!woke) {
       const label = known ? hostDisplayName(known) : call.hostId
-      return { ok: false, code: 'offline', message: `Host "${label}" is offline.` }
+      return {
+        ok: false,
+        code: 'offline',
+        message: `Host "${label}" is offline.`,
+        ...(call.kind === 'create_session' || call.kind === 'send_session'
+          ? { data: { unsent: true } }
+          : {}),
+      }
     }
   }
   try {

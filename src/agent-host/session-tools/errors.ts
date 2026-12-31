@@ -1,6 +1,7 @@
 // The tools' errors, and the host's errors as theirs.
 
 import type { RunningWork } from '@shared/agent-host'
+import { mayHaveArrived } from '@shared/pending-send'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import { HostError } from '../errors'
 import type { ToolSession, StartLimitInfo } from './types'
@@ -24,6 +25,14 @@ export class SessionToolError extends Error {
 
 export function invalid(message: string): SessionToolError {
   return new SessionToolError('invalid', message)
+}
+
+/** After dispatch, a lost acknowledgement leaves the peer free to consume the uploads. */
+export function deliveryUncertain(error: unknown): boolean {
+  if (error instanceof SessionToolError && error.details?.unsent === true) return false
+  if (typeof error !== 'object' || !error || !('code' in error)) return true
+  if ('unsent' in error && error.unsent === true) return false
+  return mayHaveArrived(error) || error.code === 'offline' || error.code === 'unsure'
 }
 
 export function notFound(sessionId: string): SessionToolError {
@@ -179,6 +188,7 @@ export function mapHostError(
         : combinedMessage
     const reason = extraError ?? (hostId !== null ? baseMessage : null)
     const details: Record<string, unknown> = {
+      ...(data?.unsent === true ? { unsent: true } : {}),
       ...(reason ? { reason } : {}),
       ...(hostId ? { host_id: hostId } : {}),
       ...(hostName ? { host_name: hostName } : {}),

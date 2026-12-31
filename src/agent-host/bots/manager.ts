@@ -267,7 +267,7 @@ import { startModeIn } from '../agent-options'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { ToolDelivery } from '../session-tools/types'
 import { HostError, invalidParams, isHostError, notFound } from '../errors'
-import { SessionToolError } from '../session-tools/errors'
+import { deliveryUncertain, SessionToolError } from '../session-tools/errors'
 import { checkWorktreeBase } from '../worktrees/names'
 import { validateTargetWorktreeRepositories } from '../worktrees/task-folder'
 import { t } from '../i18n'
@@ -7767,9 +7767,10 @@ export class BotManager {
     try {
       return await this.deps.remote(call)
     } catch (error) {
+      const delivering = call.kind === 'dispatch_session' || call.kind === 'agent_handoff_follow_up'
       return {
         ok: false,
-        code: 'failed',
+        code: delivering && deliveryUncertain(error) ? 'unsure' : 'failed',
         message: error instanceof Error ? error.message : String(error),
       }
     }
@@ -11839,8 +11840,7 @@ export class BotManager {
         const observed = this.observedRemoteDispatches.get(request.id)
         this.observedRemoteDispatches.delete(request.id)
         if (!remoteRes.ok) {
-          // A timed-out dispatch may already own the uploads on the other host.
-          if (remoteRes.code === 'timeout' && !remoteRes.unsent) copies.length = 0
+          if (deliveryUncertain(remoteRes)) copies.length = 0
           let adopted = false
           if (observed) {
             adopted = await this.adoptRemoteSession(bot, request, observed, {
@@ -11918,7 +11918,8 @@ export class BotManager {
       if (this.launching.get(request.id) === attempt) {
         this.launching.delete(request.id)
         if (writer) this.noteFolderKind(request)
-        if (skipped && !this.disposed) this.wakeAfterLaunch(request, writer, true)
+        if (!this.disposed && (skipped || request.status !== 'running')) this.drainAfter(request)
+        if (skipped && !this.disposed) this.webhookSessions.wake(request)
       }
       if (copies.length && (skipped || !request.sessionId))
         await files?.releaseCopies(copies, targetHostId)
@@ -11963,15 +11964,11 @@ export class BotManager {
       // Catch fast local failures/completions that fired while createWorkSession was still awaiting.
       await this.reconcileLocalRequestState(request, { treatMissingAsFailed: false })
     }
-    this.wakeAfterLaunch(request, writer, false)
-    return request
-  }
-
-  private wakeAfterLaunch(request: BotRequest, writer: boolean, skipped: boolean): void {
-    // A skipped launch frees a concurrency slot as well as any folder waiters.
-    if (skipped) this.drainAfter(request)
-    else if (writer && !this.holdsFolder(request)) this.drainAfter(request, { waitersOnly: true })
+    if (launchedAsRunning && writer && !this.holdsFolder(request)) {
+      this.drainAfter(request, { waitersOnly: true })
+    }
     this.webhookSessions.wake(request)
+    return request
   }
 
   /** 重试或恢复任务：支持失败/过期/已停止/等待中重跑，以及审批超时与无审批卡中断态的恢复。 */
@@ -18516,7 +18513,10 @@ export class BotManager {
       .filter((r) => activeBotIds.has(r.botId) && r.status === 'queued')
       .sort((a, b) => compareBotQueue(a, b) || a.id.localeCompare(b.id))
     if (queued.length === 0) return
-    const { targets: allTargets, remoteOk } = await this.targets.discoverAllTargetsWithStatus()
+    // Filling a slot must not immediately retry the dispatch that just timed out.
+    const { targets: allTargets, remoteOk } = await this.targets.discoverAllTargetsWithStatus({
+      skipWaitingTrigger: true,
+    })
     if (this.disposed) return
     const blockedBots = new Set<string>()
     for (const next of queued) {

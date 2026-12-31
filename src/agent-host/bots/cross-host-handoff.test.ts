@@ -501,6 +501,7 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
       log: () => {},
     })
 
+    let followUpFailure: BotRemoteAnswer | undefined
     const remoteBridgeA = async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
       if (call.kind === 'list_remote_bots') {
         const list = await mgrB.list()
@@ -524,6 +525,7 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
         return { ok: true, data: await mgrB.readRemoteAgentHandoffResult(call.handoffId) }
       }
       if (call.kind === 'agent_handoff_follow_up' && call.hostId === 'host-b') {
+        if (followUpFailure) return followUpFailure
         const params = validate['bots.agentHandoffFollowUp'](call.payload)
         return { ok: true, data: await mgrB.followUpRemoteAgentHandoff(params) }
       }
@@ -537,6 +539,10 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
         'darwin',
         () => null,
         async (call) => {
+          if (call.kind === 'remove_attachments') {
+            await filesB.release(call.ids)
+            return { ok: true, data: null }
+          }
           if (call.kind !== 'upload_attachment' || call.hostId !== 'host-b')
             throw new Error(call.kind)
           const { name, mimeType, dataBase64 } = call.source
@@ -672,6 +678,15 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
       }
       expect(file.ref.attachment.id).not.toBe(id)
       expect(await filesB.read(file.ref.attachment.id)).toMatchObject({ bytes: source.bytes })
+
+      for (const code of ['offline', 'timeout', 'not_found'] as const) {
+        followUpFailure = { ok: false, code, message: 'Follow-up failed' }
+        await expect(followWithFile('user-sess-1')).rejects.toThrow()
+        const copy = await upload.mock.results.at(-1)!.value
+        if (code === 'not_found') expect(() => filesB.get(copy.id)).toThrow()
+        else expect(await filesB.read(copy.id)).toMatchObject({ bytes: source.bytes })
+      }
+      followUpFailure = undefined
 
       // 4. Chain cycle rejection: passing helper-bot in chain back to Host B is forbidden.
       await expect(

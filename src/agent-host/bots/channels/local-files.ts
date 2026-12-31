@@ -10,7 +10,6 @@ import type { Platform } from '@shared/platform'
 import { inferStepAttachmentMimeType } from '@shared/workflow-step-attachments'
 import {
   canonicalizePath,
-  canonicalPath,
   isAbsolutePath,
   isInside,
   normalizeLocalPath,
@@ -97,17 +96,21 @@ export async function findLocalFile(
   const full = isAbsolutePath(local, platform) ? local : api.resolve(place.folder, local)
   const outside = () =>
     new Error(`"${shown}" is outside this session's working folder and granted read folders.`)
-  if (
-    ![place.folder, ...place.granted].some(
-      (root) => isInside(full, root, platform) || samePath(full, root, platform),
-    )
-  ) {
-    throw outside()
-  }
   const real = await realOf(full, platform)
   if (real === null) {
-    if (!(await mayLeave(await canonicalPath(full), place, platform))) throw outside()
-    throw new Error(`"${shown}" was not found.`)
+    // Only disclose a missing file if its nearest existing ancestor resolves inside a grant.
+    let parent = api.dirname(full)
+    for (;;) {
+      const resolved = await realOf(parent, platform)
+      if (resolved !== null) {
+        const target = api.join(resolved, api.relative(parent, full))
+        if (!(await mayLeave(target, place, platform))) throw outside()
+        throw new Error(`"${shown}" was not found.`)
+      }
+      const next = api.dirname(parent)
+      if (next === parent) throw outside()
+      parent = next
+    }
   }
   if (!(await mayLeave(real, place, platform))) throw outside()
   const info = await stat(real)

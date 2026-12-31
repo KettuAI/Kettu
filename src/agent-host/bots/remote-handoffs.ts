@@ -5,7 +5,7 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { SessionToolError } from '../session-tools/errors'
+import { deliveryUncertain, SessionToolError } from '../session-tools/errors'
 import type {
   BotHandoffParams,
   BotHandoffStarted,
@@ -1179,7 +1179,7 @@ export class RemoteBotHandoffs {
         payload: { handoffId: active.id, sourceSessionId: callerSessionId, text: body, now },
       })
       if (!answer.ok) {
-        if (answer.code === 'timeout' && !answer.unsent) copies.length = 0
+        if (deliveryUncertain(answer)) copies.length = 0
         throw mapRemoteAnswerError(answer)
       }
       return (answer.data as RemoteAgentHandoffFollowUpResult) ?? { delivered: 'sent' }

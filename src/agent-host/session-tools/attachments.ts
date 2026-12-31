@@ -5,7 +5,7 @@ import type { Attachment, UserContent } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { attachmentMimeType, type Attachments, toArrayBuffer } from '../attachments'
 import { findLocalFile, readLocalFile, type FilePlace } from '../bots/channels/local-files'
-import { invalid, notAllowed, SessionToolError } from './errors'
+import { deliveryUncertain, invalid, notAllowed, SessionToolError } from './errors'
 import { text, type Args } from './args'
 import type { SessionToolsDeps } from './types'
 
@@ -35,18 +35,29 @@ export async function withAttachments<T>(
   const ids = async () => (staged ??= await files.stage(caller, paths, body))
   let remote: string | null = null
   const uploaded: string[] = []
+  let prepared = false
   let adopted = false
   try {
     return await run(caller, args, {
       ids,
       async message(hostId) {
         remote = hostId ?? null
-        return files.message(body, await ids(), remote, remote ? uploaded : undefined)
+        const content = await files.message(
+          body,
+          await ids(),
+          remote,
+          remote ? uploaded : undefined,
+        )
+        prepared = true
+        return content
       },
       adopt() {
         adopted = true
       },
     })
+  } catch (error) {
+    if (remote && prepared && deliveryUncertain(error)) adopted = true
+    throw error
   } finally {
     if (staged && (!adopted || remote)) await files.store.release(staged)
     if (!adopted && remote) await files.releaseCopies(uploaded, remote)

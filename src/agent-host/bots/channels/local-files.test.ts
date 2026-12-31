@@ -44,6 +44,24 @@ describe('files a Bot may send to a channel', () => {
     })
   })
 
+  it('matches aliases in either direction for working and granted folders', async () => {
+    const alias = path.join(root, 'alias')
+    await symlink(root, alias, platform === 'win32' ? 'junction' : 'dir')
+    for (const [allowed, supplied] of [
+      [alias, root],
+      [root, alias],
+    ] as const) {
+      place = { folder: path.join(allowed, 'work'), granted: [path.join(allowed, 'granted')] }
+      for (const relative of ['work/chart.png', 'granted/report.pdf']) {
+        const file = await find(path.join(supplied, relative))
+        expect(file.path).toBe(path.join(root, relative))
+        expect(await readLocalFile(file, place, platform)).not.toBeNull()
+      }
+      await expect(find(path.join(supplied, 'work/no/such/file'))).rejects.toThrow('was not found')
+      await expect(find(path.join(supplied, 'secret/no/such/file'))).rejects.toThrow('is outside')
+    }
+  })
+
   it('refuses files elsewhere, however the path gets there', async () => {
     await symlink(path.join(root, 'secret/id_rsa'), path.join(root, 'work/link.txt'))
     await symlink(path.join(root, 'secret'), path.join(root, 'work/folder'))
@@ -55,6 +73,7 @@ describe('files a Bot may send to a channel', () => {
       path.join(root, 'work-other/notes.txt'),
       'link.txt',
       'folder/id_rsa',
+      'folder/no/such/file',
     ]) {
       await expect(find(given), given).rejects.toThrow('outside')
     }

@@ -9028,7 +9028,11 @@ function makeToolDeps(overrides: {
 }
 
 describe('session tool attachments', () => {
-  async function setup(cleanup: (fn: () => Promise<void>) => void, jsonIpc = false) {
+  async function setup(
+    cleanup: (fn: () => Promise<void>) => void,
+    jsonIpc = false,
+    deliveryFailure?: HostBridgeAnswer,
+  ) {
     const root = await mkdtemp(path.join(tmpdir(), 'session-files-'))
     const folder = path.join(root, 'work')
     const granted = path.join(root, 'extra')
@@ -9067,6 +9071,9 @@ describe('session tool attachments', () => {
       throw new Error(method)
     })
     const bridge = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
+      if (deliveryFailure && (call.kind === 'create_session' || call.kind === 'send_session')) {
+        return deliveryFailure
+      }
       if (call.kind === 'list_targets') return { ok: true, data: [target] }
       if (call.kind === 'list_agents')
         return {
@@ -9217,12 +9224,48 @@ describe('session tool attachments', () => {
     expect(stage).not.toHaveBeenCalled()
   })
 
+  it.each(['start_session', 'send_message'] as const)(
+    '%s keeps remote attachments after lost acknowledgements and removes rejected uploads',
+    async (tool) => {
+      for (const failure of [
+        { code: 'offline', remoteCode: 'timeout' },
+        { code: 'offline', remoteCode: 'host_restarted' },
+        { code: 'offline' },
+        { code: 'offline', data: { unsent: true } },
+        { code: 'invalid' },
+      ] as const) {
+        const h = await setup(onTestFinished, false, {
+          ok: false,
+          message: 'Delivery failed',
+          ...failure,
+        })
+        const remove = vi.spyOn(h.remote, 'remove')
+        const release = vi.spyOn(h.local, 'release')
+        const args =
+          tool === 'start_session' ? { prompt: 'Go', agent: 'codex' } : { id: 'child', text: 'Go' }
+        const result = await h.tools.call(caller, tool, {
+          ...args,
+          host: 'other-host',
+          attachments: ['photo.png'],
+          report: false,
+        })
+        expect(result.isError).toBe(true)
+        expect(release).toHaveBeenCalledOnce()
+        expect(remove).toHaveBeenCalledTimes(
+          failure.code === 'invalid' || 'data' in failure ? 1 : 0,
+        )
+      }
+    },
+  )
+
   it('removes a partial remote upload and releases local records once', async () => {
     const h = await setup(onTestFinished)
     const release = vi.spyOn(h.local, 'release')
     const remove = vi.spyOn(h.remote, 'remove')
     const add = h.remote.add.bind(h.remote)
-    vi.spyOn(h.remote, 'add').mockImplementationOnce(add).mockRejectedValueOnce(new Error('full'))
+    vi.spyOn(h.remote, 'add')
+      .mockImplementationOnce(add)
+      .mockRejectedValueOnce(new Error('disconnected'))
     const result = await h.tools.call(caller, 'send_message', {
       id: 'child',
       host: 'other-host',

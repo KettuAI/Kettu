@@ -5909,7 +5909,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
   let remoteCalls: BotRemoteCall[] = []
 
   const stores: Attachments[] = []
-  let rejectDispatch = false
+  let dispatchFailure: Extract<BotRemoteAnswer, { ok: false }> | undefined
   function makeManager(
     options: { waitHostMs?: number; toolFiles?: SessionToolFiles } = {},
   ): BotManager {
@@ -5942,7 +5942,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         }
         if (!online) return { ok: false, code: 'offline', message: 'DevBox is offline.' }
         if (call.kind === 'dispatch_session') {
-          if (rejectDispatch) return { ok: false, code: 'failed', message: 'Launch failed' }
+          if (dispatchFailure) return dispatchFailure
           return { ok: true, data: { sessionId: `remote-${remoteSeq++}`, branch: null } }
         }
         if (call.kind === 'session_state') {
@@ -5965,7 +5965,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
 
   beforeEach(async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3695-'))
-    rejectDispatch = false
+    dispatchFailure = undefined
     sessions = makeFakeSessionBridge()
     clock = 1_000_000
     online = false
@@ -6278,6 +6278,59 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     for (const file of files) expect(() => store.get(file.id)).toThrow()
   })
 
+  it.each(['offline', 'timeout'] as const)(
+    'keeps uploaded files on ambiguous %s but removes them if the dispatch never left',
+    async (code) => {
+      online = true
+      const { manager, params, files, bridge } = await setupAttachments()
+      for (const unsent of [false, true]) {
+        for (const file of files) bridge.mockResolvedValueOnce({ ok: true, data: file })
+        dispatchFailure = {
+          ok: false,
+          code,
+          message: 'No reply',
+          ...(unsent ? { unsent: true } : {}),
+        }
+        const result = await manager.dispatch({ ...params, ...devbox })
+        expect(result.status).toBe('waiting_host')
+        const removals = bridge.mock.calls.filter(([call]) => call.kind === 'remove_attachments')
+        expect(removals).toHaveLength(unsent ? 1 : 0)
+      }
+    },
+  )
+
+  it.each(['offline', 'failed'] as const)(
+    'wakes queued work when a read-only upload fails (%s) and releases the only slot',
+    async (code) => {
+      online = true
+      const { manager, params, bridge, files } = await setupAttachments()
+      let finish!: (answer: HostBridgeAnswer) => void
+      const upload = new Promise<HostBridgeAnswer>((resolve) => {
+        finish = resolve
+      })
+      bridge.mockResolvedValueOnce({ ok: true, data: files[0] }).mockReturnValueOnce(upload)
+      const first = manager.dispatch({ ...params, ...devbox, level: 'read' })
+      await vi.waitFor(() => expect(bridge).toHaveBeenCalledTimes(2))
+      const next = await dispatchRemote(manager, params.botId, 'Next')
+      expect(next.status).toBe('queued')
+      finish({ ok: false, code, message: 'Upload failed' })
+      expect(await first).toMatchObject({
+        level: 'read',
+        status: code === 'offline' ? 'waiting_host' : 'failed',
+      })
+      expect(bridge).toHaveBeenCalledWith({
+        kind: 'remove_attachments',
+        hostId: 'devbox',
+        ids: [files[0]!.id],
+      })
+      await vi.waitFor(() => {
+        expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toMatchObject([
+          { title: 'Next' },
+        ])
+      })
+    },
+  )
+
   it('reuploads all attachments on retry after remote dispatch fails', async () => {
     online = true
     const { manager, params, bridge, files, store } = await setupAttachments()
@@ -6287,7 +6340,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       }
       if (attempt === 1) bridge.mockResolvedValueOnce({ ok: true, data: null })
     }
-    rejectDispatch = true
+    dispatchFailure = { ok: false, code: 'failed', message: 'Launch failed' }
     const failed = await manager.dispatch({ ...params, ...devbox })
     expect(failed.status).toBe('failed')
     expect(failed.attachmentIds).toEqual(params.attachmentIds)
@@ -6298,7 +6351,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     })
     for (const file of files)
       expect(await store.bytes(store.get(file.id))).toEqual(Buffer.from(file.name))
-    rejectDispatch = false
+    dispatchFailure = undefined
     expect((await manager.retryPending(failed.id)).status).toBe('running')
     const calls = remoteCalls.filter((call) => call.kind === 'dispatch_session')
     expect(calls).toHaveLength(2)
