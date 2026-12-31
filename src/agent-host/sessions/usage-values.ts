@@ -62,8 +62,9 @@ export function sumModelTokens(models: ModelTokens[], usage: TokenTotals | null)
 /**
  * Keeps the session's tokens up with the turn that runs. An agent counts a turn only as it ends, so
  * in a long one the session would show fewer tokens than its latest request alone. Each request is
- * added as it ends, and a newer count of the same one, sent at the same time, replaces it. The
- * tokens in a connection's own usage update are those it last saw, so the count goes over them.
+ * added as it ends. A newer count of the same one replaces it: only its input is ever counted
+ * again, so when it went out and its output tell it from another. The tokens in a connection's own
+ * usage update are those it last saw, so the count goes over them.
  */
 export function countRequest(live: Live, patch: SessionPatch): SessionPatch {
   const { turn } = live
@@ -78,9 +79,10 @@ export function countRequest(live: Live, patch: SessionPatch): SessionPatch {
     const tokens = { total, input, output, thought: null, cacheRead, cacheWrite }
     const { counted } = turn
     const shown = live.thread.session.usage?.tokens ?? null
-    const before = counted?.at === at ? counted.before : (counted?.now ?? shown)
+    const again = counted?.at === at && counted.output === output
+    const before = again ? counted.before : (counted?.now ?? shown)
     const base = counted ? counted.base : shown
-    turn.counted = { at, base, before, now: addTokenTotals(before, tokens) }
+    turn.counted = { at, output, base, before, now: addTokenTotals(before, tokens) }
   } else if (!update) {
     return patch
   }

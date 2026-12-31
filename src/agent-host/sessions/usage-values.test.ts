@@ -45,6 +45,8 @@ describe("the running turn's requests in the session's tokens", () => {
     expect(apply(request(1_000, 50))).toBe(150)
     expect(apply(request(1_000, 60))).toBe(160)
     expect(apply(request(2_000, 7))).toBe(167)
+    // Two that an agent reports at once can share the time.
+    expect(apply(request(2_000, 5, 3))).toBe(175)
     // What the turn's own count is added to as it ends.
     expect(live.turn?.counted?.base).toEqual(totals(100))
   })

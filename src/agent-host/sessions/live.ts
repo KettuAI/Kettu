@@ -318,11 +318,13 @@ export interface Turn {
   cacheCheck: TurnCacheCheck
   /**
    * The session's tokens with this turn's requests, which the agent's own count of the turn
-   * replaces as it ends: `now`, before the latest request, sent at `at`, and before the turn.
+   * replaces as it ends: `now`, before the latest request, which `at` and `output` name, and before
+   * the turn.
    */
   counted?: {
     now: TokenTotals
     at: number
+    output: number
     before: TokenTotals | null
     base: TokenTotals | null
   }
