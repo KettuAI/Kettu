@@ -17,7 +17,6 @@ function run(
   messages: Record<string, unknown>[],
   usage: ThreadState['session']['usage'] = null,
   initialEntries: ThreadEntry[] = [],
-  plans: string | null = null,
 ) {
   let thread: ThreadState = threadFromSnapshot({
     session: {
@@ -45,7 +44,7 @@ function run(
     entries: initialEntries,
     seq: initialEntries.length,
   })
-  const mapper = new ClaudeMapper('claude-1', os.tmpdir(), undefined, plans)
+  const mapper = new ClaudeMapper('claude-1', os.tmpdir())
   const scope = newTurnScope()
   let n = 0
   const patches: unknown[] = []
@@ -886,30 +885,22 @@ describe('hook lifecycle events (#7029)', () => {
     expect(rows('PreToolUse:LS', 'PreToolUse:mcp__kettu__remember', 'UserPromptSubmit')).toEqual([])
     expect(rows('PreToolUse:TaskCreate', 'PreToolUse:mcp__kettu__set_plan')).toHaveLength(2)
     expect(rows('Stop', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest')).toHaveLength(4)
-  })
-
-  it.each([
-    ['PreToolUse:Edit|Write', 'TodoWrite', 'tool_use', 'denied', {}],
-    ['PreToolUse:Bash|Task', 'TaskCreate', 'tool_use', 'denied', {}],
-    ['PreToolUse:mcp__kettu__.*', 'mcp__kettu__set_plan', 'tool_use', 'denied', {}],
-    ['PreToolUse:*', 'Write', 'tool_use', 'denied', { file_path: '/plans/p.md' }],
-    ['PreToolUse:*', 'web_search', 'server_tool_use', 'denied', {}],
-    ['PreToolUse:*', 'mcp__kettu__remember', 'tool_use', 'blocked', {}],
-    ['PreToolUse', 'Bash', 'tool_use', 'blocked', {}],
-    ['PreToolUse:Bash', 'Bash', 'tool_use', 'blocked', {}, 'TaskCreate'],
-  ])('%s shows one failure for %s (#14462)', (hook_name, name, type, text, input, pending = '') => {
-    const content = [{ type, id: 't', name, input }]
-    if (pending) content.push({ type, id: 'u', name: pending, input: {} })
-    const hook = { type: 'system', subtype: 'hook_response', hook_name, command: 'node policy.js' }
-    const result = { type: 'tool_result', tool_use_id: 't', is_error: true, content: 'blocked' }
-    const messages: Record<string, unknown>[] = [
-      { type: 'assistant', message: { content } },
-      { ...hook, exit_code: 2, stderr: 'denied' },
-    ]
-    if (type === 'tool_use') messages.push({ type: 'user', message: { content: [result] } })
-    const { entries } = run(messages, null, [], '/plans')
-    const failed = entries.filter((e) => e.kind === 'tool' && e.status === 'failed')
-    expect(failed).toMatchObject([{ content: [{ markdown: expect.stringContaining(text) }] }])
+    expect(rows('PreToolUse:Task', 'PreToolUse:Write', 'PreToolUse:mcp__kettu__')).toHaveLength(3)
+    const hook = (hook_name: string) => ({ ...failed, hook_event: 'PreToolUse', hook_name })
+    const send = (...content: object[]) => ({ type: 'assistant', message: { content } })
+    const bash = { type: 'tool_use', id: 'b', name: 'Bash' }
+    const web = { type: 'server_tool_use', id: 'w', name: 'web_search' }
+    const done = send({ type: 'web_search_tool_result', tool_use_id: 'w' })
+    const star = hook('PreToolUse:*')
+    expect(run([send({ ...bash, name: 'TaskCreate' }), star]).entries).toHaveLength(1)
+    expect(run([send(web, bash), star, hook('PreToolUse:web_search')]).entries).toHaveLength(4)
+    expect(run([send(web, bash), done, star]).entries).toHaveLength(2)
+    const inline = hook(`PreToolUse: ${fullPsCommand}`)
+    expect(run([send(bash), inline, hook(fullPsCommand)]).entries).toHaveLength(3)
+    const agent = { ...bash, id: 'a', name: 'Agent' }
+    const task = { type: 'system', subtype: 'task_started', task_id: 's', tool_use_id: 'a' }
+    const started = { ...task, task_type: 'local_agent' }
+    expect(run([send(agent, bash), started, star]).entries).toHaveLength(1)
   })
 
   it('preserves full PowerShell command, exit code, stderr, and stdout on failed hook_response', () => {
