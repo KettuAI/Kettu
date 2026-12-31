@@ -4523,7 +4523,6 @@ export class SessionManager {
     if (live.replaying) this.replays.note(live, patches)
     for (const rawPatch of patches) {
       let patch = endThinking(live.thread.session, rawPatch)
-      // After a handover even a resumed agent's total covers only its own turns.
       const partialCost = live.hasTakeover || live.leftClaudeProvider
       if (patch.op === 'session.update' && patch.changes.usage?.cost && partialCost) {
         const usage = { ...patch.changes.usage, cost: null }
@@ -10267,6 +10266,9 @@ export class SessionManager {
       case 'thread.truncate':
         trackTruncate(live, patch.id)
         live.hasTakeover = live.thread.order.some((id) => live.thread.byId[id]?.kind === 'takeover')
+        if (!live.partial && !live.replaying && !this.userMessages(live)) {
+          live.leftClaudeProvider = false
+        }
         break
     }
   }
@@ -23728,7 +23730,10 @@ export class SessionManager {
       subagent,
       swarm,
     } = stored.session ?? {}
-    if (usage?.cost && (live.hasTakeover || live.leftClaudeProvider)) usage.cost = null
+    if (usage && (live.hasTakeover || live.leftClaudeProvider)) {
+      live.sessionDirty ||= Boolean(usage.cost || stored.session.costCleared)
+      usage.cost = null
+    }
     const isSubagent = live.record.origin === 'subagent'
     const staleSubagent = !isSubagent && subagent != null
     const restoredConfig = this.deps.agents.restoreConfig(live.record.agentId, config, live.record)
@@ -27488,7 +27493,6 @@ export class SessionManager {
         provider: record.provider ? { ...record.provider } : null,
         config: this.previewTakeoverConfig(agentId, cached, record.carry),
         commands: [],
-        // Keep cumulative tokens and let the cost be estimated from all agents' turns.
         usage: usage ? { used: 0, size: 0, cost: null, tokens: usage.tokens } : null,
         context: undefined,
         // The new agent says whether it reports background tasks once it attaches.

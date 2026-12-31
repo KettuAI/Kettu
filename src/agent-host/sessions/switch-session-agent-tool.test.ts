@@ -4,6 +4,7 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import { pluginCallerId } from '@shared/plugin-caller'
@@ -21,6 +22,9 @@ import { SessionManager } from '../sessions'
 import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 import { priceFor } from '../usage/model'
+import { ThreadDb } from '../threads/db'
+import { EMPTY_SESSION, type ThreadWrite } from '../threads/model'
+import type { ThreadStore } from '../threads/store'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -368,6 +372,107 @@ async function waitForStatus(
 }
 
 describe('SessionManager.switchAgentFromTool + switch_session_agent integration (#7573)', () => {
+  it.each(['notice', 'takeover'] as const)(
+    'persists a cleared legacy cost on reopen after %s (#13097)',
+    async (kind) => {
+      const { sessions, repoDir } = await createSwitchToolHarness()
+      const id = 'legacy'
+      const head = { agentId: 'claude-code', acpSessionId: 'native' } as const
+      const file = path.join(repoDir, 'threads.db')
+      const db = ThreadDb.open(file, () => {})
+      const usage = { used: 42, size: 100_000, tokens: null, cost: { amount: 8, currency: 'USD' } }
+      try {
+        db.write(id, {
+          head,
+          session: { ...EMPTY_SESSION, usage },
+          entries: [
+            {
+              pos: 0,
+              entry: { kind: 'user', id: 'u', content: [{ type: 'text', text: 'Start' }] },
+            },
+            {
+              pos: 1,
+              entry:
+                kind === 'notice'
+                  ? {
+                      kind,
+                      id: 'n',
+                      title: 'Switch',
+                      severity: 'info',
+                      runsOn: { providerId: 'managed' },
+                    }
+                  : {
+                      kind,
+                      id: 't',
+                      agentId: 'claude-code',
+                      turns: 1,
+                      omitted: 0,
+                      carried: '',
+                      after: null,
+                    },
+            },
+          ],
+        })
+        sessions['records'].set(id, {
+          ...head,
+          id,
+          projectPath: repoDir,
+          title: 'History',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        })
+        sessions['deps'].threads = {
+          load: async (key: string) => db.load(key),
+          write: async (key: string, change: ThreadWrite) => db.write(key, change),
+        } as unknown as ThreadStore
+        const live = await sessions['revive'](id)
+        expect(live.thread.session.usage?.cost).toBeNull()
+        sessions['checkpoint'](live, { final: true })
+        await live.lastWrite
+      } finally {
+        sessions['deps'].threads = null
+        db.close()
+      }
+      const raw = new DatabaseSync(file)
+      try {
+        const row = raw.prepare('SELECT session_json FROM threads WHERE session_id = ?').get(id)
+        expect(JSON.parse(String(row?.session_json)).usage).toEqual({ ...usage, cost: null })
+      } finally {
+        raw.close()
+      }
+    },
+  )
+
+  it('accepts new totals only after a full truncate removes every user turn (#13097)', async () => {
+    const { sessions, repoDir } = await createUsageHarness()
+    const { id } = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repoDir,
+      prompt: [{ type: 'text', text: 'first' }],
+    })
+    await waitForStatus(sessions, id, 'ready')
+    const live = sessions['live'].get(id)!
+    live.leftClaudeProvider = true
+    const usage = { used: 10, size: 100_000, tokens: null, cost: { amount: 2, currency: 'USD' } }
+    const truncate = (entryId: string) =>
+      live.target.apply({
+        patches: [
+          { op: 'thread.truncate', id: entryId },
+          { op: 'session.update', changes: { usage } },
+        ],
+        effects: [],
+      })
+    truncate(live.thread.order.at(-1)!)
+    expect(live.thread.session.usage?.cost).toBeNull()
+    truncate(live.thread.order[0]!)
+    expect(live.thread.session.usage?.cost).toEqual(usage.cost)
+  })
+
   it('ignores an agent total during takeover replay (#13097)', async () => {
     const h = await createUsageHarness()
     const { id } = await h.sessions.create({

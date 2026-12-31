@@ -49,6 +49,7 @@ export type StoredSession = Pick<
   SessionView,
   'title' | 'config' | 'commands' | 'usage' | 'subagent'
 > & {
+  costCleared?: true
   /** The last context breakdown read, so a closed session shows it without asking its agent. */
   context: ContextBreakdown | null
   /** The questions asked beside the session, never part of its conversation. */

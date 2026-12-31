@@ -3531,6 +3531,38 @@ describe("the thread database's token counts", () => {
       source: 'estimated',
     })
 
+    for (const agentId of ['claude-code', 'claude-code~2', 'codex'] as const) {
+      const notice: ThreadEntry = {
+        kind: 'notice',
+        id: 'switch',
+        severity: 'info',
+        title: 'Provider switched',
+        runsOn: { providerId: agentId === 'claude-code' ? null : 'managed' },
+      }
+      db.write(agentId, {
+        head: { ...head, agentId },
+        session: {
+          ...tokensOnly,
+          usage: { ...tokensOnly.usage!, cost: { amount: 8, currency: 'USD' } },
+        },
+        entries: [
+          { pos: 0, entry: user('u0') },
+          { pos: 1, entry: makeTurnEnd('e0', 0.5) },
+          { pos: 2, entry: notice },
+          { pos: 3, entry: user('u1') },
+          { pos: 4, entry: makeTurnEnd('e1', 0.25) },
+        ],
+      })
+      expect(db.usages([agentId])[agentId]?.cost).toEqual(
+        agentId === 'codex'
+          ? { amount: 8, currency: 'USD', source: 'reported' }
+          : { amount: 0.75, currency: 'USD', source: 'estimated' },
+      )
+      expect(db.page(agentId, null)?.session.usage?.cost?.amount ?? null).toBe(
+        agentId === 'codex' ? 8 : null,
+      )
+    }
+
     // 2. 缺失协议 cost 时累加多轮估算费用（同时忽略无 usage 的空取消轮次）
     db.write('s-estimated', {
       head,
@@ -4659,9 +4691,14 @@ describe('entries_by_kind query plans', () => {
     ] as const
 
     const assertPlans = (conn: ThreadDb, label: string) => {
-      expect(conn.explainQueryPlan('hasTakeover').join(' '), label).toContain(
+      const costs = conn.explainQueryPlan('hasTakeover')
+      expect(costs.join(' '), label).toContain(
         'USING COVERING INDEX entries_by_kind (session_id=? AND kind=?)',
       )
+      expect(costs.join(' '), label).toContain(
+        'USING INDEX entries_by_kind (session_id=? AND kind=?)',
+      )
+      expect(costs.join(' '), label).not.toMatch(/SCAN entries|USING PRIMARY KEY/)
       for (const name of indexedStatements) {
         const plan = conn.explainQueryPlan(name)
         expect(plan.length, `${label}:${name} plan`).toBeGreaterThan(0)

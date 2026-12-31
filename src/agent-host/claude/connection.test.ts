@@ -55,7 +55,7 @@ import {
   type ClaudeConnectionOptions,
 } from './connection'
 import { claudeSdkDriver } from './driver'
-import { ignoreSdkCostOnOpen } from './result-usage'
+import { ignoreSdkCostOnOpen, isNonClaudeModel } from './result-usage'
 import {
   ANSWER_IN_REPLY,
   CANCELLED,
@@ -2514,6 +2514,12 @@ describe('a turn', () => {
   it('does not treat a blank base URL as a gateway (#13097)', () => {
     expect(ignoreSdkCostOnOpen('  ')).toBe(false)
     expect(ignoreSdkCostOnOpen('  ', true)).toBe(true)
+  })
+
+  it('ignores whitespace and padded synthetic model ids (#13097)', () => {
+    expect(isNonClaudeModel('   ')).toBe(false)
+    expect(isNonClaudeModel(' <synthetic> ')).toBe(false)
+    expect(isNonClaudeModel(' glm-5 ')).toBe(true)
   })
 
   it('keeps official cost when the SDK also counts a synthetic model (#13097)', async () => {

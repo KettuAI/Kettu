@@ -6,8 +6,8 @@ export function ignoreSdkCostOnOpen(url: string | null, previous = false): boole
   return previous || (url !== null && url.trim() !== '' && !isOfficialAnthropicEndpoint(url))
 }
 
-/** Bedrock model ids and inference profile ARNs can prefix Claude with e.g. us.anthropic. */
-export function isNonClaudeModel(model: string | null): boolean {
+export function isNonClaudeModel(name: string | null): boolean {
+  const model = name?.trim()
   if (!model || model === SYNTHETIC_MODEL) return false
   return !/^(?:(?:[\w-]+\.)?anthropic\.)?claude-/.test(normalizeModel(model))
 }
