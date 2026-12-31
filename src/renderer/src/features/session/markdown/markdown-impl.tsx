@@ -112,7 +112,9 @@ import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
 import { MarkdownTable } from './markdown-table'
 import { SessionRef } from './session-ref'
-import { InsideLink, LiveContext, WritingContext } from './live'
+import { InsideLink, InTable, LiveContext, WritingContext } from './live'
+import { LongId, CellCode } from './long-id'
+import { LONG_ID_TAG } from './table-ids'
 import type { MarkdownProps } from './index'
 
 // KaTeX, its styles and fonts load with the first formula, not with every reply.
@@ -460,6 +462,15 @@ function canBeInlineCodeRef(text: string): boolean {
   return !/\s/.test(trimmed) || SPACED_PATH.test(trimmed)
 }
 
+function PlainCode({ raw, className }: { raw: string; className?: string }) {
+  const inTable = useContext(InTable)
+  return (
+    <code className={className} data-streamdown="inline-code">
+      {inTable ? <CellCode text={raw} /> : raw}
+    </code>
+  )
+}
+
 function renderPlainInlineCode(raw: string, className?: string) {
   const webUrl = parseInlineCodeWebUrl(raw)
   if (webUrl !== null) {
@@ -469,11 +480,7 @@ function renderPlainInlineCode(raw: string, className?: string) {
       </ConfirmedLink>
     )
   }
-  const code = (
-    <code className={className} data-streamdown="inline-code">
-      {raw}
-    </code>
-  )
+  const code = <PlainCode raw={raw} className={className} />
   const threadRef = parseInlineThreadRef(raw)
   return threadRef ? <SessionRef target={threadRef} fallback={code} /> : code
 }
@@ -661,6 +668,10 @@ function Key({ children }: ComponentProps<'kbd'> & ExtraProps) {
   )
 }
 
+function MarkedLongId({ children }: Record<string, unknown>) {
+  return <LongId id={textOf(children as ReactNode)} />
+}
+
 const components: Components = {
   a: Link,
   img: MarkdownImage,
@@ -673,6 +684,7 @@ const components: Components = {
   input: TaskCheckbox,
   em: Emphasis,
   kbd: Key,
+  [LONG_ID_TAG]: MarkedLongId,
 }
 
 // Sentinel masking `[` inside an unclosed streaming `\[...` tail while remend's link handler runs,
