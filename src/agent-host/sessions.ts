@@ -6996,6 +6996,7 @@ export class SessionManager {
     if (!agents.has(params.bot.agentId)) {
       throw invalidParams(t('agent.unknown', { agent: params.bot.agentId }), {
         reason: 'agent_unknown',
+        agentId: params.bot.agentId,
       })
     }
     agents.assertEnabled(params.bot.agentId)

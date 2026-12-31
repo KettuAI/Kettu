@@ -1,6 +1,7 @@
 // Where a channel's messages go: the Bot's chat that holds what they are about, or for an app many
 // Bots share, a work session of their own. Each carries who wrote it and what they may do.
 
+import { pluginAgent } from '@shared/agents'
 import { BOT_OWNER_ROLE } from '@shared/bot-channel-roles'
 import {
   BOT_CHAT_TITLE_CHARS,
@@ -147,10 +148,15 @@ const TOLD_OR_MEANT = new Set([
   'paused',
   'private',
 ])
-const PERMANENT_REASONS = new Set(['agent_gone', 'agent_unknown'])
 function permanentTag(error: unknown): { permanent?: true } {
-  const reason = error instanceof HostError ? (error.data as { reason?: unknown })?.reason : null
-  return typeof reason === 'string' && PERMANENT_REASONS.has(reason) ? { permanent: true } : {}
+  if (!(error instanceof HostError) || !error.data || typeof error.data !== 'object') return {}
+  const { reason, agentId } = error.data as { reason?: unknown; agentId?: unknown }
+  const permanent =
+    (error.code === 'agent_unavailable' && reason === 'agent_gone') ||
+    (error.code === 'invalid_params' && reason === 'agent_unknown')
+  if (!permanent) return {}
+  if (typeof agentId !== 'string' || pluginAgent(agentId) !== null) return {}
+  return { permanent: true }
 }
 
 function firstWords(text: string): string {
@@ -701,10 +707,12 @@ export class ChannelInbound {
         await host.noteNotSent(bot, request, error as Error)
         return { accepted: false, reply: outsideReason(error), reason: cause }
       }
+      const reason = cause ?? (error instanceof Error ? error.message : String(error))
+      if (!TOLD_OR_MEANT.has(reason)) host.noteUnanswered(bot, message, reason)
       return {
         accepted: false,
         ...(turn.later ? {} : { reply: outsideReason(error) }),
-        reason: cause ?? (error instanceof Error ? error.message : String(error)),
+        reason,
         ...permanentTag(error),
       }
     }

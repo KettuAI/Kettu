@@ -53409,6 +53409,52 @@ describe('remote Bot work session create deduplication (#7705)', () => {
   })
 })
 
+describe('SessionManager.createBotMainSession', () => {
+  it('throws invalid_params with agent_unknown and agentId data for an unknown agentId', async () => {
+    const { sessions } = manager({}, { agents: { has: () => false } })
+    await sessions.load()
+    try {
+      const error = await sessions
+        .createBotMainSession({
+          bot: {
+            id: 'bot-unknown',
+            name: 'Dev Bot',
+            handle: 'devbot',
+            description: '',
+            avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+            agentId: 'missing-agent' as AgentId,
+            model: null,
+            effort: null,
+            grants: [],
+            limits: {
+              maxConcurrent: 3,
+              maxDaily: 50,
+              timeLimitMinutes: 60,
+              maxUnattendedRounds: 10,
+            },
+            paused: false,
+            mainSessionId: null,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+          workspaceDir: path.join(dir, 'bot-unknown-ws'),
+          workspaceScoped: false,
+          title: 'Main',
+          mode: 'default',
+        })
+        .catch((err: unknown) => err)
+      expect(error).toBeInstanceOf(HostError)
+      expect(error).toMatchObject({
+        code: 'invalid_params',
+        data: { reason: 'agent_unknown', agentId: 'missing-agent' },
+      })
+    } finally {
+      await sessions.flush()
+      sessions.shutdown()
+    }
+  })
+})
+
 describe('Codex compaction failure model switch recovery (#7200)', () => {
   it('renews the Codex thread with carried history when switching models after a stopped or failed compaction', async () => {
     const server = new FakeAppServer()
@@ -54204,44 +54250,5 @@ describe('creating new top-level sessions on an existing worktree (#5763)', () =
       sessions.create({ agentId: 'claude-code', projectPath: repo, worktree: { path: wtPath } }),
     ).rejects.toMatchObject({ code: 'restricted' })
     await sessions.flush()
-  })
-
-  it('throws invalid_params with agent_unknown data when createBotMainSession receives an unknown agentId', async () => {
-    const { sessions } = manager({}, { agents: { has: () => false } })
-    await sessions.load()
-    const error = await sessions
-      .createBotMainSession({
-        bot: {
-          id: 'bot-unknown',
-          name: 'Dev Bot',
-          handle: 'devbot',
-          description: '',
-          avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
-          agentId: 'missing-agent' as AgentId,
-          model: null,
-          effort: null,
-          grants: [],
-          limits: {
-            maxConcurrent: 3,
-            maxDaily: 50,
-            timeLimitMinutes: 60,
-            maxUnattendedRounds: 10,
-          },
-          paused: false,
-          mainSessionId: null,
-          createdAt: 1,
-          updatedAt: 1,
-        },
-        workspaceDir: path.join(dir, 'bot-unknown-ws'),
-        workspaceScoped: false,
-        title: 'Main',
-        mode: 'default',
-      })
-      .catch((err: unknown) => err)
-    expect(error).toBeInstanceOf(HostError)
-    expect(error).toMatchObject({
-      code: 'invalid_params',
-      data: { reason: 'agent_unknown' },
-    })
   })
 })
