@@ -210,25 +210,14 @@ function mapEntriesToCommits(
 
 function mergeClauseEntries(
   lists: readonly (readonly FilteredGraphLogEntry[])[],
-  need: number,
-): FilteredGraphLogEntry[] {
-  // Git can visit a child before a parent with the same or a later timestamp. Compare only
-  // the first unseen entry of each clause so fetching a longer prefix cannot reorder a page.
-  const cursors = lists.map((list) => ({ list, index: 0 }))
-  const compare = (a: FilteredGraphLogEntry, b: FilteredGraphLogEntry) =>
-    b.commitTime - a.commitTime || b.time - a.time || a.oid.localeCompare(b.oid)
+): Map<string, FilteredGraphLogEntry> {
   const byOid = new Map<string, FilteredGraphLogEntry>()
-  while (byOid.size < need) {
-    let next: FilteredGraphLogEntry | undefined
-    for (const cursor of cursors) {
-      let entry = cursor.list[cursor.index]
-      while (entry && byOid.has(entry.oid)) entry = cursor.list[++cursor.index]
-      if (entry && (!next || compare(entry, next) < 0)) next = entry
+  for (const list of lists) {
+    for (const entry of list) {
+      if (!byOid.has(entry.oid)) byOid.set(entry.oid, entry)
     }
-    if (!next) break
-    byOid.set(next.oid, next)
   }
-  return [...byOid.values()]
+  return byOid
 }
 
 async function runLogClause(
@@ -417,6 +406,8 @@ export async function readBranchGraph(
   }
 
   // Author (including co-author trailer) and/or multi-path AND filtered history.
+  // A parent can be a branch tip. Only the first-parent walk from HEAD is already linear.
+  if (!head) revArgs.push('--date-order')
   const clauses = buildAuthorQueryClauses(filter.authors)
   const need = skip + limit + 1
   const clauseLists: FilteredGraphLogEntry[][] = []
@@ -448,7 +439,38 @@ export async function readBranchGraph(
     for (const list of settled) clauseLists.push(list!)
   }
 
-  const merged = mergeClauseEntries(clauseLists, need)
+  const byOid = mergeClauseEntries(clauseLists)
+  let merged: FilteredGraphLogEntry[]
+  if (clauseLists.filter((list) => list.length > 0).length < 2) {
+    merged = [...byOid.values()]
+  } else {
+    // A child can be hidden behind an unrelated clause head. Replay the common walk in
+    // bounded OID batches. The first N matches can only come from the first N of each clause.
+    merged = []
+    let offset = 0
+    while (byOid.size > 0 && merged.length < need) {
+      const count = Math.min(65_536, Math.max(512, need, offset))
+      const args = buildBranchGraphLogArgs({
+        revArgs,
+        skip: offset,
+        maxCount: count,
+        filter: { ...filter, messages: [], text: null },
+        stats,
+        includeChangedPaths: filter.paths.length > 1,
+        oidOnly: true,
+      })
+      const order = await git(exec, root, args, timeoutMs, signal)
+      if (signal?.aborted) return cancelled(snapshot)
+      const ids = parseOidLines(expectOk('git log', order).stdout)
+      for (const oid of ids) {
+        const entry = byOid.get(oid)
+        if (entry) merged.push(entry)
+        byOid.delete(oid)
+      }
+      if (ids.length < count && byOid.size > 0) throw new Error('Incomplete git log order')
+      offset += count
+    }
+  }
   const hasMore = merged.length > skip + limit
   const pageEntries = merged.slice(skip, skip + limit)
   const commits = mapEntriesToCommits(pageEntries, refsByOid, localOnlyOids)

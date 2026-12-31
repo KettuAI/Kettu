@@ -172,6 +172,7 @@ export interface BuildBranchGraphLogArgsOptions {
   includeChangedPaths?: boolean
   /** Includes committer timestamp `%ct` right after `%at` for deterministic author-clause merging. */
   includeCommitTime?: boolean
+  oidOnly?: boolean
 }
 
 /**
@@ -199,9 +200,7 @@ export function buildBranchGraphLogArgs(options: BuildBranchGraphLogArgsOptions)
 
   args.push('log', ...revArgs)
 
-  // A parent can be a separate branch tip. The first-parent walk from HEAD is already linear.
-  const orderClause = options.authorClause !== undefined && !revArgs.includes('--first-parent')
-  if (filter === null || orderClause) {
+  if (filter === null) {
     args.push('--date-order')
   }
 
@@ -246,6 +245,14 @@ export function buildBranchGraphLogArgs(options: BuildBranchGraphLogArgsOptions)
     if (filter.until !== null) {
       args.push(`--until=${new Date(filter.until).toISOString()}`)
     }
+  }
+
+  if (options.oidOnly) {
+    if (stats || includeChangedPaths) args.push('--diff-merges=first-parent')
+    args.push('--no-patch', '--format=%H', '--')
+    const path = pickPrimaryPath(filter?.paths ?? [])
+    if (path !== null) args.push(buildPathspecArg(path))
+    return args
   }
 
   const timeFields = includeCommitTime ? '%at%x00%ct' : '%at'
