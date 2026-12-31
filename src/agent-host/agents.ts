@@ -8298,6 +8298,7 @@ export class AgentManager {
     slot.account = null
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false
+    slot.droidAuthEpoch++
     slot.droidNoPlanConfirmed = false
     slot.droidConfirmedNoPlanKey = null
     slot.grokIdentityCache = null
@@ -9011,10 +9012,12 @@ export class AgentManager {
     slot.account = null
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false
+    slot.droidAuthEpoch++
     slot.droidNoPlanConfirmed = false
     slot.droidConfirmedNoPlanKey = null
     slot.providersReadAt = 0
     slot.providersNextReadAt = 0
+    slot.balances = []
     slot.limits.clear()
     slot.limitsReadAt = 0
     this.usageLimits.resetLimitsBackoff(slot)

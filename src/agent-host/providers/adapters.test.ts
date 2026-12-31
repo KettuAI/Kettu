@@ -3144,5 +3144,85 @@ describe('Factory Droid customModels discovery', () => {
       'https://endpoint-a.example.com/v1',
       'https://endpoint-b.example.com/v1',
     ])
+
+    // Explicit `custom:m#2` colliding with generated `#suffix`, case-insensitive custom header
+    // grouping, invalid whitespace apiKey, invalid model ID, and `${UNSET}` apiKey + header token.
+    await writeFile(
+      path.join(factoryDir, 'settings.json'),
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:m#2',
+            model: 'm',
+            baseUrl: 'https://ep-explicit.example.com/v1',
+            apiKey: 'sk-ep-explicit-1111',
+            provider: 'generic-chat-completion-api',
+          },
+          {
+            model: 'm',
+            baseUrl: 'https://ep-first.example.com/v1',
+            apiKey: 'sk-ep-first-2222',
+            provider: 'generic-chat-completion-api',
+          },
+          {
+            model: 'm',
+            baseUrl: 'https://ep-second.example.com/v1',
+            apiKey: 'sk-ep-second-3333',
+            provider: 'generic-chat-completion-api',
+          },
+          {
+            model: 'tenant-m1',
+            baseUrl: 'https://ep-tenant.example.com/v1',
+            apiKey: 'sk-tenant-4444',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { 'X-Tenant': 'alpha' },
+          },
+          {
+            model: 'tenant-m2',
+            baseUrl: 'https://ep-tenant.example.com/v1',
+            apiKey: 'sk-tenant-4444',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { 'x-tenant': 'alpha' },
+          },
+          {
+            model: 'bad-space-key',
+            baseUrl: 'https://ep-bad-key.example.com/v1',
+            apiKey: 'sk invalid space',
+            provider: 'generic-chat-completion-api',
+          },
+          {
+            model: 'unset-with-header',
+            baseUrl: 'https://ep-unset-hdr.example.com/v1',
+            apiKey: '${UNSET_PRIMARY_API_KEY}',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { Authorization: 'Bearer sk-secondary-9999' },
+          },
+          {
+            model: 'bad\u0007control-model',
+            baseUrl: 'https://ep-bad-model.example.com/v1',
+            apiKey: 'sk-valid-key-7777',
+            provider: 'generic-chat-completion-api',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const collisionScanned = await scanDiscoveredProvidersWithSecrets({
+      agentId: 'droid',
+      harnessId: 'droid',
+      env: {},
+      platform: process.platform as 'win32' | 'darwin' | 'linux',
+      home: root,
+      presets: [],
+      existingProviders: [],
+    })
+    expect(collisionScanned).toHaveLength(4)
+    expect(collisionScanned.map((s) => s.discovered.id)).toEqual([
+      'droid:custom:m#2',
+      'droid:custom:m',
+      'droid:custom:m#3',
+      'droid:custom:tenant-m1',
+    ])
+    expect(collisionScanned[3]?.discovered.modelIds).toEqual(['tenant-m1', 'tenant-m2'])
   })
 })

@@ -19,10 +19,12 @@ import type { DiscoverContext, DiscoveredSecret } from './adapters'
 import {
   canReuseProviderForMerge,
   hostLabelOf,
+  isValidModelId,
   matchExistingProvider,
   matchPresetByEndpoint,
   redactKeyLast4,
   sanitizeCustomHeaders,
+  validateSecretToken,
 } from './backup'
 import { withoutSensitiveHeaders } from './library'
 import type { ImportProviderPayload } from './port'
@@ -61,6 +63,15 @@ function defaultDroidAuthKind(
   return protocol === 'anthropic' ? 'x-api-key' : 'bearer'
 }
 
+function validTokenOrNull(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  try {
+    return validateSecretToken(raw)
+  } catch {
+    return null
+  }
+}
+
 function resolveDroidEntryAuth(
   entry: DroidDiscoveredModelEntry,
   protocol: ProviderProtocol,
@@ -75,16 +86,18 @@ function resolveDroidEntryAuth(
   const unresolvedCount = entry.unresolvedAuthHeaders.length
 
   if (entry.apiKey !== null) {
+    const validApiKey = validTokenOrNull(entry.apiKey)
+    if (!validApiKey) return null
     if (unresolvedCount > 0 || (authHeader !== null && xApiKeyHeader !== null)) return null
     if (authHeader !== null) {
       const bearerMatch = /^Bearer\s+(\S+)$/i.exec(authHeader.value.trim())
-      if (!bearerMatch || bearerMatch[1] !== entry.apiKey || entry.authMode === 'x-api-key') {
+      if (!bearerMatch || bearerMatch[1] !== validApiKey || entry.authMode === 'x-api-key') {
         return null
       }
     }
     if (xApiKeyHeader !== null) {
-      const token = xApiKeyHeader.value.trim()
-      if (!token || !/^\S+$/.test(token) || token !== entry.apiKey || entry.authMode === 'bearer') {
+      const token = validTokenOrNull(xApiKeyHeader.value)
+      if (!token || token !== validApiKey || entry.authMode === 'bearer') {
         return null
       }
     }
@@ -104,17 +117,28 @@ function resolveDroidEntryAuth(
       : `${fieldPrefix}.apiKey`
     return {
       authKind,
-      apiKey: entry.apiKey,
+      apiKey: validApiKey,
       keyField,
       headers: safeHeaders,
-      keyDiscriminator: entry.apiKey,
+      keyDiscriminator: validApiKey,
+    }
+  }
+
+  if (entry.apiKeyEnvVar !== null) {
+    if (droppedCount > 0 || unresolvedCount > 0) return null
+    return {
+      authKind: defaultDroidAuthKind(entry, protocol),
+      apiKey: null,
+      keyField: `${entry.apiKeyEnvVar} (${fieldPrefix}.apiKey)`,
+      headers: safeHeaders,
+      keyDiscriminator: `$${entry.apiKeyEnvVar}`,
     }
   }
 
   if (authHeader) {
     const trimmed = authHeader.value.trim()
     const bearerMatch = /^Bearer\s+(\S+)$/i.exec(trimmed)
-    const token = bearerMatch?.[1] ?? null
+    const token = validTokenOrNull(bearerMatch?.[1])
     // Skip non-Bearer Authorization headers or entries with secondary sensitive/unresolved headers
     // (e.g. `x-api-key` or `Cookie`) that would be dropped without a host-only storage path.
     if (!token || droppedCount + unresolvedCount > 1) return null
@@ -128,8 +152,8 @@ function resolveDroidEntryAuth(
   }
 
   if (xApiKeyHeader) {
-    const token = xApiKeyHeader.value.trim()
-    if (token === '' || !/^\S+$/.test(token) || droppedCount + unresolvedCount > 1) return null
+    const token = validTokenOrNull(xApiKeyHeader.value)
+    if (!token || droppedCount + unresolvedCount > 1) return null
     return {
       authKind: 'x-api-key',
       apiKey: token,
@@ -140,7 +164,7 @@ function resolveDroidEntryAuth(
   }
 
   if (unresolvedCount > 0) {
-    if (droppedCount > 0 || unresolvedCount > 1 || entry.apiKeyEnvVar !== null) return null
+    if (droppedCount > 0 || unresolvedCount > 1) return null
     const { authKind, envVar, headerName } = entry.unresolvedAuthHeaders[0]!
     return {
       authKind,
@@ -154,16 +178,6 @@ function resolveDroidEntryAuth(
   // Do not silently downgrade an entry that relied on stripped sensitive headers (e.g. Cookie /
   // X-Auth-Token) to `authKind: 'none'`.
   if (droppedCount > 0) return null
-
-  if (entry.apiKeyEnvVar) {
-    return {
-      authKind: defaultDroidAuthKind(entry, protocol),
-      apiKey: null,
-      keyField: `${entry.apiKeyEnvVar} (${fieldPrefix}.apiKey)`,
-      headers: safeHeaders,
-      keyDiscriminator: `$${entry.apiKeyEnvVar}`,
-    }
-  }
 
   return {
     authKind: 'none',
@@ -239,7 +253,9 @@ export async function scanDroidDiscoveredProviders(
     if (!auth) continue
 
     const headerSignature = JSON.stringify(
-      Object.entries(auth.headers).sort(([a], [b]) => a.localeCompare(b)),
+      Object.entries(auth.headers)
+        .map(([k, v]) => [k.toLowerCase(), v] as const)
+        .sort(([a], [b]) => a.localeCompare(b)),
     )
     const endpointKey = `${parsedUrl.origin.toLowerCase()}${parsedUrl.pathname.replace(/\/+$/, '')}${parsedUrl.search}`
     const groupKey = `${protocol}|${endpointKey}|${auth.authKind}|${auth.keyDiscriminator}|${headerSignature}`
@@ -280,7 +296,7 @@ export async function scanDroidDiscoveredProviders(
     const seenModels = new Set<string>()
     const models: NonNullable<ImportProviderPayload['models']>[number][] = []
     for (const item of orderedEntries) {
-      if (seenModels.has(item.model)) continue
+      if (!isValidModelId(item.model) || seenModels.has(item.model)) continue
       seenModels.add(item.model)
       const hasReasoning =
         item.reasoningEffort !== null &&
@@ -294,11 +310,15 @@ export async function scanDroidDiscoveredProviders(
         protocols: [group.protocol],
       })
     }
+    if (models.length === 0) continue
 
     const primary = orderedEntries[0]!
-    const configKey = usedConfigKeys.has(group.configKey)
-      ? `${group.configKey}#${group.entries[0]!.rawIndex}`
-      : group.configKey
+    let configKey = group.configKey
+    let suffix = group.entries[0]!.rawIndex
+    while (usedConfigKeys.has(configKey)) {
+      configKey = `${group.configKey}#${suffix}`
+      suffix++
+    }
     usedConfigKeys.add(configKey)
     const primaryFieldPrefix = `customModels[${primary.rawIndex}]`
     const primaryAuth = resolveDroidEntryAuth(primary, group.protocol, primaryFieldPrefix)

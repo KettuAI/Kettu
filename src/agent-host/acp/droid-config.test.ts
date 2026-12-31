@@ -1455,8 +1455,157 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
       expect(lateConfig.find((o) => o.category === 'model')?.value).toBe('custom:d'),
     )
 
+    // 5b. `onTargetRegistered` fired while `target.context().thread.session.config` is still empty
+    //     (matching host `attach` before `setup.config` is stored) keeps `needsTargetReconcile`
+    //     pending and reconciles once `setup.config` is installed.
+    const delayedHolder: { target?: typeof target } = {}
+    let delayedTargetConfig: ConfigOption[] = []
+    const delayedTarget = {
+      context: () => ({
+        thread: { session: { status: 'idle', config: delayedTargetConfig } },
+      }),
+      apply: (out: { patches: { op: string; changes?: { config?: ConfigOption[] } }[] }) => {
+        for (const p of out.patches) {
+          if (p.op === 'session.update' && p.changes?.config) delayedTargetConfig = p.changes.config
+        }
+      },
+    }
+    const initialDelayedOpenConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'custom:c',
+        choices: [{ value: 'custom:c', name: 'c' }],
+      },
+    ]
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [{ id: 'custom:c', model: 'c', baseUrl: 'https://relay.example.com/v1' }],
+      }),
+      'utf8',
+    )
+    const openedDelayed = await sessionCfg.onSessionOpened(
+      's-delayed-target',
+      initialDelayedOpenConfig,
+      {},
+      setModel,
+      () => delayedHolder.target as never,
+    )
+    activeSettings = parseDroidSettingsContent(
+      JSON.stringify({
+        customModels: [{ id: 'custom:e', model: 'e', baseUrl: 'https://relay.example.com/v1' }],
+      }),
+    )
+    await reconciler!()
+    // Host attaches target first while `thread.session.config` is still `[]`.
+    delayedHolder.target = delayedTarget
+    sessionCfg.onTargetRegistered('s-delayed-target')
+    expect(delayedTargetConfig).toEqual([])
+    // Host installs `setup.config` on a subsequent microtask turn.
+    await Promise.resolve()
+    delayedTargetConfig = openedDelayed
+    await vi.waitFor(() =>
+      expect(delayedTargetConfig.find((o) => o.category === 'model')?.value).toBe('custom:e'),
+    )
+
+    // 5c. On a plan-backed session, deleting the last custom model still prunes stale `custom:*`
+    //     and previously known non-`custom:` custom models on subsequent `filter()` updates.
+    planFlag = true
+    activeSettings = parseDroidSettingsContent(
+      JSON.stringify({
+        customModels: [
+          { id: 'local-non-prefixed', model: 'qwen', baseUrl: 'https://relay.example.com/v1' },
+        ],
+      }),
+    )
+    const withCustom = sessionCfg.filter(
+      [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'claude-opus-4-6',
+          choices: [{ value: 'claude-opus-4-6', name: 'Claude Opus 4.6' }],
+        },
+      ],
+      's-plan-filter',
+    )
+    expect(withCustom.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual([
+      'claude-opus-4-6',
+      'local-non-prefixed',
+    ])
+    // User deletes all customModels; Droid's running process sends a stale `config_option_update`
+    // that still includes `local-non-prefixed` and `custom:stale`.
+    activeSettings = parseDroidSettingsContent(JSON.stringify({ customModels: [] }))
+    const afterDelete = sessionCfg.filter(
+      [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'claude-opus-4-6',
+          choices: [
+            { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+            { value: 'local-non-prefixed', name: 'Qwen' },
+            { value: 'custom:stale', name: 'Stale' },
+          ],
+        },
+      ],
+      's-plan-filter',
+    )
+    expect(afterDelete.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual([
+      'claude-opus-4-6',
+    ])
+
     // 6. `clear()` unregisters the slot reconciler (as invoked on transport `connection.closed`).
     sessionCfg.clear()
     expect(reconciler).toBeNull()
+  })
+
+  it('rejects oversized settings.json files (>2 MiB) and scrubs credentials from malformed baseUrls', async () => {
+    const root = await makeTempDir()
+    const factoryDir = path.join(root, '.factory')
+    await mkdir(factoryDir, { recursive: true })
+    const settingsFile = path.join(factoryDir, 'settings.json')
+
+    // Malformed URL containing userinfo credentials never retains the raw unsanitized string
+    // and registers the embedded password for log redaction.
+    const malformed = parseDroidSettingsContent(
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:malformed-url',
+            model: 'qwen',
+            baseUrl: 'https://user:malformed-url-secret-xyz987@bad host/v1',
+          },
+        ],
+      }),
+    )
+    expect(malformed.customModels[0]?.baseUrl).toBeNull()
+    expect(JSON.stringify(malformed)).not.toContain('malformed-url-secret-xyz987')
+    expect(redactLogText('url leak malformed-url-secret-xyz987')).not.toContain(
+      'malformed-url-secret-xyz987',
+    )
+
+    // Oversized `.factory/settings.json` (> 2 MiB) returns `{ error: true }` without parsing.
+    const padding = 'x'.repeat(2 * 1024 * 1024 + 128)
+    await writeFile(
+      settingsFile,
+      `{"customModels":[{"id":"custom:huge","model":"m","displayName":"${padding}"}]}`,
+      'utf8',
+    )
+    const oversized = await readDroidSettings({
+      env: { [HOST_HOME_VAR]: root },
+      home: root,
+      platform: HOST_PLATFORM,
+    })
+    expect(oversized.error).toBe(true)
+    expect(oversized.exists).toBe(true)
+    expect(oversized.settings.customModels).toEqual([])
   })
 })

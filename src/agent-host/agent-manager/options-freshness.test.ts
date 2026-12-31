@@ -5,7 +5,7 @@
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { AcpConnection, inProcessTransport } from '../acp/connection'
@@ -741,5 +741,131 @@ describe('generic options freshness path', () => {
     ).slots.get('droid')!
     uSlot.account = { kind: 'account', label: 'Factory Pro', email: 'pro@example.com' }
     expect(await unsupported.agents.refreshOptions('droid')).toBe('unread')
+  })
+
+  it('reconciles open sessions on applyVendorUsage plan promotion, prunes removed non-custom: models after probe, and clears balances on env credential change', async () => {
+    const h = await setupHarness({
+      def: DROID,
+      beforeDetect: async (dir) => {
+        const factoryDir = path.join(dir, '.factory')
+        await mkdir(factoryDir, { recursive: true })
+        await writeFile(
+          path.join(factoryDir, 'settings.json'),
+          JSON.stringify({
+            customModels: [
+              {
+                id: 'local-qwen',
+                model: 'qwen-2.5-coder',
+                displayName: 'Local Qwen',
+                baseUrl: 'https://relay.example.com/v1',
+                provider: 'generic-chat-completion-api',
+              },
+            ],
+          }),
+          'utf8',
+        )
+      },
+    })
+    h.vendor.models = ['claude-opus-4-6', 'gpt-5.4']
+
+    const internal = h.agents as unknown as {
+      slots: Map<
+        string,
+        {
+          signIn: string
+          account: unknown
+          droidConfigFingerprint: string | null
+          droidNoPlanConfirmed: boolean
+          droidAuthEpoch: number
+          balances: unknown[]
+          limits: Map<string, unknown>
+          droidReconcilers: Set<() => Promise<void>>
+        }
+      >
+      usageLimits: {
+        applyVendorUsage: (
+          slot: unknown,
+          usage: unknown,
+          now: number,
+          options?: { skipOptionsRefresh?: boolean },
+        ) => void
+        syncDroidLocalConfig: (slot: unknown) => Promise<unknown>
+      }
+    }
+    const slot = internal.slots.get('droid')!
+
+    // 1. Must-Fix 1: When a slot starts in confirmed no-plan mode without a `droid:custom:*` cached
+    //    fingerprint (e.g. cleared cache) and `applyVendorUsage` populates `slot.balances` / `slot.limits`,
+    //    `prevPlanFlag` is captured BEFORE mutation so registered open-session reconcilers fire.
+    h.store.clearCachedConfig('droid')
+    slot.droidConfigFingerprint = null
+    slot.account = null
+    slot.signIn = 'required'
+    slot.droidNoPlanConfirmed = true
+    let reconcileCalls = 0
+    const reconciler = async () => {
+      reconcileCalls++
+    }
+    slot.droidReconcilers.add(reconciler)
+
+    ;(
+      h.settings.agents as Record<string, { enabled: boolean; env?: Record<string, string> }>
+    ).droid = {
+      enabled: true,
+      env: { FACTORY_API_KEY: 'fk-subscribed-test-key' },
+    }
+    internal.usageLimits.applyVendorUsage(
+      slot,
+      {
+        account: { kind: 'api_key', label: 'API key', email: null },
+        limits: [],
+        balances: [{ label: 'Extra usage', remaining: 25, total: 50, unit: 'USD' }],
+        billingQueried: true,
+      },
+      Date.now(),
+      { skipOptionsRefresh: true },
+    )
+    await vi.waitFor(() => expect(reconcileCalls).toBe(1))
+    expect(slot.balances).toHaveLength(1)
+    slot.droidReconcilers.delete(reconciler)
+
+    // 2. Must-Fix 2: Probe live options via `refreshOptions('droid')` without manually touching
+    //    `slot.droidAppliedCustomIds`, then remove `local-qwen` from `.factory/settings.json`.
+    //    `syncDroidLocalConfig` must prune `local-qwen` from cached options while keeping official models.
+    expect(await h.agents.refreshOptions('droid')).toBe('read')
+    expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'local-qwen'])
+
+    await writeFile(
+      path.join(h.dir, '.factory', 'settings.json'),
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:fallback-only',
+            model: 'deepseek-v3',
+            displayName: 'Fallback DeepSeek',
+            baseUrl: 'https://relay.example.com/v1',
+            provider: 'generic-chat-completion-api',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    await internal.usageLimits.syncDroidLocalConfig(slot)
+    expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'custom:fallback-only'])
+
+    // 3. Must-Fix 4: Removing `FACTORY_API_KEY` via `agentEnvChanged('droid')` clears `slot.balances`,
+    //    increments `slot.droidAuthEpoch`, and falls back to `customModels` instead of remaining stuck
+    //    in `hasDroidPlan(slot) === true` from stale Extra usage balances.
+    h.store.clearCachedConfig('droid')
+    slot.droidConfigFingerprint = null
+    expect(slot.balances).toHaveLength(1)
+    const prevAuthEpoch = slot.droidAuthEpoch
+    ;(
+      h.settings.agents as Record<string, { enabled: boolean; env?: Record<string, string> }>
+    ).droid = { enabled: true }
+    await h.agents.agentEnvChanged('droid')
+    expect(slot.balances).toEqual([])
+    expect(slot.droidAuthEpoch).toBeGreaterThan(prevAuthEpoch)
+    expect(h.models()).toEqual(['custom:fallback-only'])
   })
 })

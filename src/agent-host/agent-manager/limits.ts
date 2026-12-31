@@ -60,7 +60,6 @@ import {
   antigravityTierMultiple,
 } from '../vendor-usage/antigravity'
 import { parseCursorModelList, type CursorCliModel } from '../acp/cursor-config'
-import type { DroidConfigLocateOptions } from '../acp/droid-config'
 import { hermesConfigState, readHermesConfigOption } from '../acp/hermes-config'
 import { hasEmptyAgyModelTable, validAgyModelChoices } from '../acp/agy-model'
 import {
@@ -135,24 +134,7 @@ import {
   readGrokCliUsage as readGrokCliUsageHelper,
   type GrokCliHost,
 } from './harness-auth-sync'
-import {
-  captureDroidLimitsRead,
-  droidConfigOptions as resolveDroidConfigOptions,
-  droidConnectionHooks,
-  droidKeyChangedSince,
-  droidPlanFlag as resolveDroidPlanFlag,
-  hasCachedOfficialDroidModels,
-  hasDroidFactoryEnvKey,
-  hasDroidPlan as slotHasDroidPlan,
-  importDroidCustomModels as runImportDroidCustomModels,
-  inspectDroidConfig as runInspectDroidConfig,
-  noteDroidRuntimeAuthState,
-  noteDroidUsageApplied,
-  probeDroidRuntimeOptions,
-  syncDroidLocalConfig as runSyncDroidLocalConfig,
-  type DroidConfigSyncHost,
-  type DroidLimitsReadGuard,
-} from './droid-config-sync'
+import * as droidSync from './droid-config-sync'
 import { liveSessionCount, runInHiddenSession, withHiddenSession } from './hidden-activity'
 import {
   accountMoved,
@@ -947,7 +929,7 @@ export class UsageLimits {
     const now = Date.now()
     const epoch = slot.accountEpoch
     const isDroid = slot.def.id === 'droid'
-    const droidRead = captureDroidLimitsRead(this.host, slot)
+    const droidRead = droidSync.captureDroidLimitsRead(this.host, slot)
     const agentEnv = isDroid ? this.host.openCodeEnv(slot) : this.host.deps.env.agentEnv(slot.id)
     let usage: VendorUsage
     try {
@@ -959,7 +941,9 @@ export class UsageLimits {
         now,
         ...(isDroid
           ? {
-              hasKnownPlan: slotHasDroidPlan(slot) || hasCachedOfficialDroidModels(this.host, slot),
+              hasKnownPlan:
+                droidSync.hasDroidPlan(slot) ||
+                droidSync.hasCachedOfficialDroidModels(this.host, slot),
               chosenConfigDir: this.host.chosenFolder(slot),
             }
           : {}),
@@ -972,7 +956,8 @@ export class UsageLimits {
           : {}),
       })
     } catch (error) {
-      if (readForOther(slot, epoch) || droidKeyChangedSince(this.host, slot, droidRead)) return
+      if (readForOther(slot, epoch) || droidSync.droidKeyChangedSince(this.host, slot, droidRead))
+        return
       if (awaitsRun(slot, error, now)) return this.host.emit(slot)
       if (error instanceof KeychainRefused) {
         throw new HostError('agent_error', t('agent.keychainRefused', { agent: slot.name }))
@@ -985,7 +970,8 @@ export class UsageLimits {
       }
       throw this.limitsError(slot, error)
     }
-    if (readForOther(slot, epoch) || droidKeyChangedSince(this.host, slot, droidRead)) return
+    if (readForOther(slot, epoch) || droidSync.droidKeyChangedSince(this.host, slot, droidRead))
+      return
     this.applyVendorUsage(slot, usage, now, droidRead ? { droidRead } : undefined)
   }
 
@@ -1143,8 +1129,10 @@ export class UsageLimits {
   }
 
   private droidSyncHost(
-    computeRuntimeFingerprint?: DroidConfigSyncHost['computeRuntimeFingerprint'],
-  ): DroidConfigSyncHost & { readInHiddenSession: UsageLimitsHost['readInHiddenSession'] } {
+    computeRuntimeFingerprint?: droidSync.DroidConfigSyncHost['computeRuntimeFingerprint'],
+  ): droidSync.DroidConfigSyncHost & {
+    readInHiddenSession: UsageLimitsHost['readInHiddenSession']
+  } {
     return {
       ...this.host,
       signedOut: (s, opts) => this.signedOut(s, opts),
@@ -1157,34 +1145,37 @@ export class UsageLimits {
     }
   }
 
-  hasDroidPlan = (slot: Slot): boolean => slotHasDroidPlan(slot)
-  hasDroidFactoryKey = (slot: Slot): boolean => hasDroidFactoryEnvKey(this.host, slot)
-  droidPlanFlag = (slot: Slot): boolean | null => resolveDroidPlanFlag(this.host, slot)
-  droidConfigOptions = (slot: Slot): DroidConfigLocateOptions =>
-    resolveDroidConfigOptions(this.host, slot)
-  droidHooks = (slot: Slot) => droidConnectionHooks(this.host, slot)
+  hasDroidPlan = (slot: Slot): boolean => droidSync.hasDroidPlan(slot)
+  hasDroidFactoryKey = (slot: Slot): boolean => droidSync.hasDroidFactoryEnvKey(this.host, slot)
+  droidPlanFlag = (slot: Slot): boolean | null => droidSync.droidPlanFlag(this.host, slot)
+  droidConfigOptions = (slot: Slot) => droidSync.droidConfigOptions(this.host, slot)
+  droidHooks = (slot: Slot) => droidSync.droidConnectionHooks(this.host, slot)
   onDroidEnvChanged = async (slot: Slot): Promise<void> => {
     await this.syncDroidLocalConfig(slot)
     if (this.hasDroidFactoryKey(slot))
       void this.refreshLimits(slot.id, { force: true }).catch(() => {})
   }
-  noteDroidAuthState = (slot: Slot, state: Parameters<typeof noteDroidRuntimeAuthState>[2]) =>
-    noteDroidRuntimeAuthState(this.droidSyncHost(), slot, state)
-  inspectDroidConfig = (slot: Slot, compute?: DroidConfigSyncHost['computeRuntimeFingerprint']) =>
-    runInspectDroidConfig(this.droidSyncHost(compute), slot)
+  noteDroidAuthState = (
+    slot: Slot,
+    state: Parameters<typeof droidSync.noteDroidRuntimeAuthState>[2],
+  ) => droidSync.noteDroidRuntimeAuthState(this.droidSyncHost(), slot, state)
+  inspectDroidConfig = (
+    slot: Slot,
+    compute?: droidSync.DroidConfigSyncHost['computeRuntimeFingerprint'],
+  ) => droidSync.inspectDroidConfig(this.droidSyncHost(compute), slot)
   importDroidCustomModels = (slot: Slot, log: (message: string) => void) =>
-    runImportDroidCustomModels(this.droidSyncHost(), slot, log)
+    droidSync.importDroidCustomModels(this.droidSyncHost(), slot, log)
   syncDroidLocalConfig = (slot: Slot, options?: { stopIdleOnChange?: boolean }) =>
-    runSyncDroidLocalConfig(this.droidSyncHost(), slot, options)
+    droidSync.syncDroidLocalConfig(this.droidSyncHost(), slot, options)
   probeDroidOptions = (
     slot: Slot,
     runtime: AgentRuntime,
     log: (message: string) => void,
     externalChanged: boolean,
-    compute?: DroidConfigSyncHost['computeRuntimeFingerprint'],
+    compute?: droidSync.DroidConfigSyncHost['computeRuntimeFingerprint'],
     options?: { strict?: boolean },
   ) =>
-    probeDroidRuntimeOptions(
+    droidSync.probeDroidRuntimeOptions(
       this.droidSyncHost(compute),
       slot,
       runtime,
@@ -2708,12 +2699,13 @@ export class UsageLimits {
     options?: {
       skipOptionsRefresh?: boolean
       dropLimits?: boolean
-      droidRead?: DroidLimitsReadGuard
+      droidRead?: droidSync.DroidLimitsReadGuard
     },
   ): void {
     if (this.host.isOfficialDisabled(slot.id)) return
     const wasRequired = slot.signIn === 'required'
     const beforeAccount = slot.account
+    const prevDroidFlag = slot.def.id === 'droid' ? droidSync.droidPlanFlag(this.host, slot) : null
     const beforeLimits = [...slot.limits.values()]
     if (usage.limits.length > 0 || usage.balances.length > 0) {
       slot.agyLimitsReason = null
@@ -2778,7 +2770,14 @@ export class UsageLimits {
     if (slot.def.id === 'cursor') this.syncCursorExtraUsage(slot, usage, now)
     if (slot.def.id === 'droid') {
       const hasUsage = nextLimits.length > 0 || slot.balances.length > 0
-      void noteDroidUsageApplied(this.droidSyncHost(), slot, usage, hasUsage, options?.droidRead)
+      void droidSync.noteDroidUsageApplied(
+        this.droidSyncHost(),
+        slot,
+        usage,
+        hasUsage,
+        options?.droidRead,
+        prevDroidFlag,
+      )
     }
     this.host.emit(slot)
     if (wasRequired) this.host.hooks().signedIn(slot.id)

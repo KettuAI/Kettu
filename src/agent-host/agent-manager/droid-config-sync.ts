@@ -261,6 +261,12 @@ export function droidConnectionHooks(
     noteDroidSettings: (settings, fingerprint) => {
       slot.droidParsedSettings = settings
       slot.droidCustomModelsCount = settings.customModels.length
+      if (settings.customModels.length > 0) {
+        slot.droidAppliedCustomIds = new Set([
+          ...slot.droidAppliedCustomIds,
+          ...settings.customModels.map((m) => m.id),
+        ])
+      }
       if (fingerprint !== undefined) slot.droidObservedSettingsFp = fingerprint
     },
     registerDroidReconciler: (reconcile) => {
@@ -279,6 +285,7 @@ export function noteDroidUsageApplied(
   usage: Pick<VendorUsage, 'authoritativeEmpty' | 'billingQueried'>,
   hasActiveUsage: boolean,
   guard?: DroidLimitsReadGuard | string | null,
+  previousPlanFlag?: boolean | null,
 ): Promise<void> {
   if (slot.def.id !== 'droid') return Promise.resolve()
   const requestKeyToken = typeof guard === 'string' ? guard : guard?.keyToken
@@ -296,7 +303,7 @@ export function noteDroidUsageApplied(
     ) {
       return
     }
-    const prevFlag = droidPlanFlag(host, slot)
+    const prevFlag = previousPlanFlag !== undefined ? previousPlanFlag : droidPlanFlag(host, slot)
     if (hasActiveUsage) {
       slot.droidNoPlanConfirmed = false
       slot.droidConfirmedNoPlanKey = null
@@ -363,6 +370,9 @@ export async function inspectDroidConfig(
   if (read && !read.error) {
     if (slot.droidParsedSettings === null) slot.droidParsedSettings = read.settings
     slot.droidCustomModelsCount = read.settings.customModels.length
+    if (slot.droidAppliedCustomIds.size === 0 && read.settings.customModels.length > 0) {
+      slot.droidAppliedCustomIds = new Set(read.settings.customModels.map((m) => m.id))
+    }
   } else if (!available || !state.exists) {
     slot.droidCustomModelsCount = 0
   }
@@ -531,14 +541,18 @@ export async function inspectDroidConfig(
 function markCustomModelsReady(host: DroidConfigSyncHost, slot: Slot): void {
   if (host.isOfficialDisabled(slot.id) || !isDroidAvailable(slot)) return
   slot.storedSignInMissing = false
+  let clearedError = false
   if (slot.limitsError !== null && !hasDroidPlan(slot)) {
     slot.limitsError = null
     slot.limitsErrorAction = null
+    clearedError = true
   }
   if (!slot.account || slot.account.kind === 'none') {
     host.setAccount(slot, { kind: 'api_key', label: CUSTOM_MODELS_ACCOUNT_LABEL, email: null })
   } else if (slot.signIn === 'required') {
     host.signedIn(slot.id)
+  } else if (clearedError) {
+    host.emit(slot)
   }
 }
 
@@ -689,6 +703,8 @@ async function runSyncDroidLocalConfigSerial(
         slot.droidAppliedCustomIds = new Set(read.settings.customModels.map((m) => m.id))
         updateLiveDroidSettingsFp(host, slot, prevFp, read.fingerprint)
       }
+    } else if (read.settings.customModels.length > 0 && slot.droidAppliedCustomIds.size === 0) {
+      slot.droidAppliedCustomIds = new Set(read.settings.customModels.map((m) => m.id))
     }
     await stopIdleDroidIfChanged(
       host,
@@ -719,6 +735,8 @@ async function runSyncDroidLocalConfigSerial(
         slot.droidAppliedCustomIds = new Set(read.settings.customModels.map((m) => m.id))
         updateLiveDroidSettingsFp(host, slot, prevFp, read.fingerprint)
       }
+    } else if (read.settings.customModels.length > 0 && slot.droidAppliedCustomIds.size === 0) {
+      slot.droidAppliedCustomIds = new Set(read.settings.customModels.map((m) => m.id))
     }
     await stopIdleDroidIfChanged(host, slot, Boolean(options?.stopIdleOnChange && settingsChanged))
     if (parsedChanged || settingsChanged) notifyDroidReconcilers(slot)
@@ -898,11 +916,23 @@ export async function probeDroidRuntimeOptions(
       const [settingsFp, runtimeInfo] = await Promise.all([
         slot.droidObservedSettingsFp !== null
           ? Promise.resolve(slot.droidObservedSettingsFp)
-          : droidSettingsState(droidConfigOptions(host, slot)).then((s) => s.fingerprint),
+          : readDroidSettings(droidConfigOptions(host, slot)).then((r) => {
+              if (!r.error) {
+                slot.droidParsedSettings = r.settings
+                slot.droidCustomModelsCount = r.settings.customModels.length
+              }
+              return r.fingerprint
+            }),
         host.computeRuntimeFingerprint
           ? host.computeRuntimeFingerprint(slot)
           : Promise.resolve({ fingerprint: null, binaryMtimeMs: 0 }),
       ])
+      if (slot.droidParsedSettings && slot.droidParsedSettings.customModels.length > 0) {
+        slot.droidAppliedCustomIds = new Set([
+          ...slot.droidAppliedCustomIds,
+          ...slot.droidParsedSettings.customModels.map((m) => m.id),
+        ])
+      }
       const fp =
         droidPlanFlag(host, slot) === false && slot.droidCustomModelsCount > 0
           ? formatDroidCustomFingerprint(settingsFp)

@@ -4,7 +4,7 @@
 
 import type { ConfigOption } from '@shared/thread'
 import { validAgyModelChoices } from '../acp/agy-model'
-import { droidSettingsState } from '../acp/droid-config'
+import { readDroidSettings } from '../acp/droid-config'
 import { fingerprintHermesConfig } from '../acp/hermes-config'
 import { hasModelOption } from '../agent-options'
 import type { AgentDefinition } from '../catalog'
@@ -623,9 +623,21 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     const [settingsFp, runtimeInfo] = await Promise.all([
       slot.droidObservedSettingsFp !== null
         ? Promise.resolve(slot.droidObservedSettingsFp)
-        : droidSettingsState(host.usageLimits.droidConfigOptions(slot)).then((s) => s.fingerprint),
+        : readDroidSettings(host.usageLimits.droidConfigOptions(slot)).then((r) => {
+            if (!r.error) {
+              slot.droidParsedSettings = r.settings
+              slot.droidCustomModelsCount = r.settings.customModels.length
+            }
+            return r.fingerprint
+          }),
       watch.computeGenericOptionsFingerprint(slot),
     ])
+    if (slot.droidParsedSettings && slot.droidParsedSettings.customModels.length > 0) {
+      slot.droidAppliedCustomIds = new Set([
+        ...slot.droidAppliedCustomIds,
+        ...slot.droidParsedSettings.customModels.map((m) => m.id),
+      ])
+    }
     const fingerprint =
       host.usageLimits.droidPlanFlag(slot) === false && slot.droidCustomModelsCount > 0
         ? formatDroidCustomFingerprint(settingsFp)

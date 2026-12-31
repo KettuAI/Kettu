@@ -43,6 +43,11 @@ const SENSITIVE_AUTH_HEADER_RE =
 const SENSITIVE_QUERY_PARAM_RE =
   /^(?:api[_-]?key|apikey|key|token|access[_-]?token|auth[_-]?token|secret|password|passwd|client[_-]?secret|jwt|sig|signature)$/i
 
+/** Maximum `.factory/settings.json` byte size read into memory before rejecting as malformed. */
+const MAX_DROID_SETTINGS_BYTES = 2 * 1024 * 1024
+
+const TARGET_RECONCILE_DELAYS_MS = [0, 5, 15, 50, 150, 500] as const
+
 type ConfigChoice = NonNullable<ConfigOption['choices']>[number]
 
 export interface DroidConfigLocateOptions {
@@ -297,7 +302,15 @@ function sanitizeBaseUrl(rawUrl: string | null): {
   try {
     parsed = new URL(rawUrl)
   } catch {
-    return { baseUrl: rawUrl, hostLabel: null, hasUrlCredentials: false }
+    const userinfoMatch = /^[a-z][a-z0-9+.-]*:\/\/([^/@\s]+)@/i.exec(rawUrl.trim())
+    if (userinfoMatch?.[1]) {
+      const colon = userinfoMatch[1].indexOf(':')
+      const user = colon >= 0 ? userinfoMatch[1].slice(0, colon) : userinfoMatch[1]
+      const pass = colon >= 0 ? userinfoMatch[1].slice(colon + 1) : ''
+      if (pass) registerDroidUrlSecret(pass)
+      if (user && isSecretLikeUrlUsername(user, pass)) registerDroidUrlSecret(user)
+    }
+    return { baseUrl: null, hostLabel: null, hasUrlCredentials: false }
   }
 
   let hasUrlCredentials = parsed.username !== '' || parsed.password !== ''
@@ -698,6 +711,17 @@ export async function readDroidSettingsWithSecrets(
     try {
       const info = await stat(candidate)
       if (!info.isFile()) continue
+      if (info.size > MAX_DROID_SETTINGS_BYTES) {
+        return {
+          settings: emptyParsedDroidSettings(),
+          entries: [],
+          path: candidate,
+          fingerprint: `droid:oversize:${candidate}:${info.mtimeMs}:${info.size}`,
+          exists: true,
+          mtimeMs: info.mtimeMs,
+          error: true,
+        }
+      }
       const content = await readFile(candidate, 'utf8')
       const { settings, entries, parseError } = parseDroidSettingsInternal(content, options)
       if (parseError) {
@@ -1104,6 +1128,7 @@ interface TrackedDroidSession {
   setModel: DroidSetModelFn
   deferredSwitchPending?: boolean
   needsTargetReconcile?: boolean
+  targetReconcileAttempts?: number
 }
 
 function findSelectModelOption(config: readonly ConfigOption[]): ConfigOption | undefined {
@@ -1169,6 +1194,7 @@ export class DroidSessionConfig {
   private readonly liveSessions = new Map<string, TrackedDroidSession>()
   private readonly rawModelOptions = new Map<string, ConfigOption>()
   private readonly promptEndTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly targetReconcileTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private unregisterReconciler: (() => void) | null = null
   private reconcileGeneration = 0
   private reconcileQueued = false
@@ -1212,12 +1238,33 @@ export class DroidSessionConfig {
     }
   }
 
-  private cancelPromptEndTimer(sessionId: string): void {
-    const timer = this.promptEndTimers.get(sessionId)
-    if (timer) {
-      clearTimeout(timer)
+  private cancelSessionTimers(sessionId: string): void {
+    const promptTimer = this.promptEndTimers.get(sessionId)
+    if (promptTimer) {
+      clearTimeout(promptTimer)
       this.promptEndTimers.delete(sessionId)
     }
+    const targetTimer = this.targetReconcileTimers.get(sessionId)
+    if (targetTimer) {
+      clearTimeout(targetTimer)
+      this.targetReconcileTimers.delete(sessionId)
+    }
+  }
+
+  private scheduleTargetReconcile(sessionId: string): void {
+    const tracked = this.liveSessions.get(sessionId)
+    if (!tracked?.needsTargetReconcile || this.targetReconcileTimers.has(sessionId)) return
+    const attempt = tracked.targetReconcileAttempts ?? 0
+    if (attempt >= TARGET_RECONCILE_DELAYS_MS.length) return
+    tracked.targetReconcileAttempts = attempt + 1
+    const timer = setTimeout(() => {
+      this.targetReconcileTimers.delete(sessionId)
+      if (this.liveSessions.get(sessionId)?.needsTargetReconcile) {
+        void this.reconcileOpenSessions()
+      }
+    }, TARGET_RECONCILE_DELAYS_MS[attempt])
+    timer.unref?.()
+    this.targetReconcileTimers.set(sessionId, timer)
   }
 
   private isSessionBusy(tracked: TrackedDroidSession, target: SessionTarget): boolean {
@@ -1229,7 +1276,7 @@ export class DroidSessionConfig {
       this.providerSessionIds.add(sessionId)
       this.liveSessions.delete(sessionId)
       this.rawModelOptions.delete(sessionId)
-      this.cancelPromptEndTimer(sessionId)
+      this.cancelSessionTimers(sessionId)
     } else {
       this.providerSessionIds.delete(sessionId)
     }
@@ -1239,20 +1286,26 @@ export class DroidSessionConfig {
     this.providerSessionIds.delete(sessionId)
     this.liveSessions.delete(sessionId)
     this.rawModelOptions.delete(sessionId)
-    this.cancelPromptEndTimer(sessionId)
+    this.cancelSessionTimers(sessionId)
   }
 
   onTargetRegistered(sessionId: string): void {
     const tracked = this.liveSessions.get(sessionId)
     if (!tracked?.needsTargetReconcile) return
-    tracked.needsTargetReconcile = false
-    void this.reconcileOpenSessions()
+    tracked.targetReconcileAttempts = 0
+    const target = tracked.getTarget?.()
+    if (target && target.context().thread.session.config.length > 0) {
+      void this.reconcileOpenSessions()
+      return
+    }
+    this.scheduleTargetReconcile(sessionId)
   }
 
   onPromptEnd(sessionId: string): void {
     const tracked = this.liveSessions.get(sessionId)
     if (!tracked?.deferredSwitchPending) return
-    this.cancelPromptEndTimer(sessionId)
+    const prev = this.promptEndTimers.get(sessionId)
+    if (prev) clearTimeout(prev)
     const timer = setTimeout(() => {
       this.promptEndTimers.delete(sessionId)
       if (this.liveSessions.get(sessionId)?.deferredSwitchPending) {
@@ -1266,6 +1319,8 @@ export class DroidSessionConfig {
   clear(): void {
     for (const timer of this.promptEndTimers.values()) clearTimeout(timer)
     this.promptEndTimers.clear()
+    for (const timer of this.targetReconcileTimers.values()) clearTimeout(timer)
+    this.targetReconcileTimers.clear()
     this.providerSessionIds.clear()
     this.liveSessions.clear()
     this.rawModelOptions.clear()
@@ -1279,6 +1334,15 @@ export class DroidSessionConfig {
 
   filter(mapped: ConfigOption[], sessionId?: string): ConfigOption[] {
     if (sessionId && this.providerSessionIds.has(sessionId)) return mapped
+    if (sessionId) {
+      const tracked = this.liveSessions.get(sessionId)
+      if (
+        tracked?.needsTargetReconcile &&
+        (tracked.getTarget?.()?.context().thread.session.config.length ?? 0) > 0
+      ) {
+        void this.reconcileOpenSessions()
+      }
+    }
     this.recordRawModelOption(sessionId, mapped, true)
     const settings = this.activeSettings()
     if (!settings) return mapped
@@ -1291,7 +1355,7 @@ export class DroidSessionConfig {
       }).config
     }
     const planFlag = this.getHooks().hasDroidPlan?.()
-    if (planFlag === true && settings.customModels.length > 0) {
+    if (planFlag === true) {
       return mergeDroidCustomModelsIntoConfig(mapped, settings, {
         preserveUnmatchedValue: true,
         previousCustomIds: this.knownCustomIds,
@@ -1359,12 +1423,10 @@ export class DroidSessionConfig {
       const latestLive = readLatestLiveConfig ? readLatestLiveConfig() : preserved
       if (!latestLive) return null
       const latestModel = findSelectModelOption(latestLive)?.value
-      const base =
-        latestModel !== undefined && latestModel !== preSwitchModel ? latestLive : latestLive
       let merged =
         latestModel !== undefined && latestModel !== preSwitchModel && latestModel !== switchToModel
-          ? base
-          : mergeConfig(base, updated)
+          ? latestLive
+          : mergeConfig(latestLive, updated)
       if (
         (latestModel === undefined ||
           latestModel === preSwitchModel ||
@@ -1433,11 +1495,16 @@ export class DroidSessionConfig {
       const target = tracked.getTarget?.()
       if (!target) {
         tracked.needsTargetReconcile = true
+        tracked.targetReconcileAttempts = 0
+        continue
+      }
+      const current = [...target.context().thread.session.config]
+      if (current.length === 0) {
+        if (tracked.needsTargetReconcile) this.scheduleTargetReconcile(sessionId)
         continue
       }
       tracked.needsTargetReconcile = false
-      const current = [...target.context().thread.session.config]
-      if (current.length === 0) continue
+      tracked.targetReconcileAttempts = 0
 
       let next: ConfigOption[] | null
       if (planFlag === true) {
@@ -1556,8 +1623,10 @@ export class DroidSessionConfig {
     this.rememberKnownCustomModels(settings)
 
     const markIfChangedDuringOpen = (res: ConfigOption[]): ConfigOption[] => {
-      if (tracked && this.reconcileGeneration !== openGen && !tracked.getTarget?.()) {
+      if (tracked && this.reconcileGeneration !== openGen) {
         tracked.needsTargetReconcile = true
+        tracked.targetReconcileAttempts = 0
+        if (tracked.getTarget?.()) this.onTargetRegistered(sessionId)
       }
       return res
     }
