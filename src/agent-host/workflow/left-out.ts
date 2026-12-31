@@ -1,7 +1,7 @@
 // The steps the user left out of a task: a task that comes to one passes it, and goes on along its
 // one way forward. What starts next, what is refused and what agents are told all look past them.
 
-import { canSkipStep, isBackArrow, wayForward } from '@shared/workflow'
+import { wayForward } from '@shared/workflow'
 import type { Workflow, WorkflowOutcome } from '@shared/workflow'
 import { stepOf } from './graph'
 import type { TaskRecord } from './model'
@@ -34,34 +34,6 @@ export function splitsNext(task: TaskRecord, outcome: WorkflowOutcome | undefine
   const [next] = outcome.to
   if (next === undefined || !isLeftOut(task, next)) return false
   return splitsNext(task, wayForward(task.workflow, next) ?? undefined)
-}
-
-/**
- * Whether parallel branches may come together at a step, or before it at steps nobody works in:
- * only the next step that does work can merge them, so nothing may split in between.
- */
-function bringsTogether(workflow: Workflow, stepId: string, skipped: ReadonlySet<string>): boolean {
-  const from = workflow.steps.filter((step) =>
-    step.outcomes.some((o) => o.to.includes(stepId) && !isBackArrow(workflow, step.id, o)),
-  )
-  if (from.length > 1) return true
-  return from.some(
-    (step) =>
-      (skipped.has(step.id) || step.by === 'you') && bringsTogether(workflow, step.id, skipped),
-  )
-}
-
-/** Whether a step can be left out together with the ones that are already. */
-export function canLeaveOut(
-  workflow: Workflow,
-  stepId: string,
-  skipped: readonly string[],
-): boolean {
-  if (!canSkipStep(workflow, stepId, skipped)) return false
-  const out = new Set(skipped).add(stepId)
-  return ![...out].some(
-    (id) => (wayForward(workflow, id)?.to.length ?? 0) > 1 && bringsTogether(workflow, id, out),
-  )
 }
 
 /** Forgets that the task passed these steps, since it is before them again. */

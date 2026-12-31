@@ -16,6 +16,7 @@ import {
   Archive03Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
+  LinkSquare02Icon,
   MoreHorizontalIcon,
   PinIcon,
 } from '@hugeicons/core-free-icons'
@@ -72,6 +73,7 @@ import {
   toggleSelected,
   useSessionSelection,
 } from '@renderer/stores/session-selection'
+import { useInOwnWindow } from '@renderer/stores/session-windows'
 import {
   hostOfSession,
   sessionTitle,
@@ -173,6 +175,22 @@ export const SessionRowTime = memo(function SessionRowTime({ updatedAt }: { upda
     </span>
   )
 })
+
+/** The session shows in a window of its own, which a click on its row brings forward. */
+function OwnWindowMark() {
+  const { t } = useTranslation('sidebar')
+  return (
+    <span
+      data-own-window-mark=""
+      role="img"
+      aria-label={t('row.inOwnWindow')}
+      title={t('row.inOwnWindow')}
+      className="kettu-project-pin-mark grid size-3.5 shrink-0 place-items-center"
+    >
+      <Glyph icon={LinkSquare02Icon} size={12} />
+    </span>
+  )
+}
 
 export const SessionRow = memo(function SessionRow({
   node,
@@ -312,6 +330,7 @@ export const SessionRow = memo(function SessionRow({
           pane.view.sessionId === summary.id,
       ),
   )
+  const inWindow = useInOwnWindow(summary.id)
   const tabStop = useIsSessionTabStop(summary.id, !tabStopDisabled)
   const picked = useSessionSelection((s) => selectionFor(summary.id, s.ids))
   // A row picked alone shows it, though its menu still acts on it alone.
@@ -670,6 +689,7 @@ export const SessionRow = memo(function SessionRow({
     Boolean(dirTag) ||
     Boolean(remoteHostPill) ||
     showProjectPinMark ||
+    inWindow ||
     archivePending ||
     hasIndicator ||
     showActivityTime
@@ -915,6 +935,7 @@ export const SessionRow = memo(function SessionRow({
             <Glyph icon={PinIcon} size={11.5} />
           </span>
         )}
+        {inWindow && <OwnWindowMark />}
         {archivePending ? (
           <span
             data-archive-pending=""

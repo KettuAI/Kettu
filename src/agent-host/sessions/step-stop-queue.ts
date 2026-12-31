@@ -90,6 +90,7 @@ async function cancelToSendNext(
   portId?: string,
   activate = true,
 ): Promise<'interrupted'> {
+  const actingPort = portId ?? (item ? live.queuedBy.get(item.id) : undefined)
   live.sendNext = true
   try {
     await host.cancel(live.id, { byUser })
@@ -98,7 +99,7 @@ async function cancelToSendNext(
     throw error
   }
   if (activate && item && !item.approval && !item.kettu && !item.from) {
-    host.activatePort?.(portId ?? live.queuedBy.get(item.id), live.id)
+    host.activatePort?.(actingPort, live.id)
   }
   return 'interrupted'
 }

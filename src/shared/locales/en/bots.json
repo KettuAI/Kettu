@@ -1493,7 +1493,6 @@
     "deletedDefaultToast": "Deleted “{{title}}”; “{{next}}” is now the default chat",
     "archivedToast": "Archived “{{title}}”",
     "archivedDefaultToast": "Archived “{{title}}”; “{{next}}” is now the default chat",
-    "archivedUndo": "Undo",
     "archiveOthers": "Archive other idle chats ({{count}})",
     "archivedOthersToast_one": "Archived {{count}} idle chat",
     "archivedOthersToast_other": "Archived {{count}} idle chats",

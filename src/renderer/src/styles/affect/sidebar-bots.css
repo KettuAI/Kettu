@@ -200,6 +200,10 @@
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
+/* The paused Bots may be of any group, so the line keeps off the last one. */
+.kettu-pg-list + .kettu-bot-hidden-paused {
+  margin-top: 8px;
+}
 .kettu-bot-hidden-paused:hover,
 .kettu-bot-hidden-paused:focus-visible {
   background: var(--hover);

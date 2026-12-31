@@ -9,11 +9,14 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { StepState, TaskStart, TaskView, WorkflowDefaultStepAgent } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
+import { endedBody } from './brought-about'
+import { formatWorkflowCompletionReport, selectFinalTaskRounds } from './completion-report'
 import { TaskEngine, type TaskEngineDeps, type TaskStepStart } from './engine'
 import type { MergeResult } from './git'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
 import { taskRecordOf, type TaskRecord } from './model'
 import type { WorkflowAgent } from './picks'
+import { WorkflowTools, type WorkflowToolsDeps } from './tools'
 import { deliveryOf } from './views'
 
 const dirs: string[] = []
@@ -149,6 +152,7 @@ async function open(options: Options) {
   const merging = new Set<string>()
   const conflicts = new Map<string, string[]>()
   const ended: TaskView[] = []
+  const answered: boolean[] = []
   const sessions = new Set(
     [...store.values()].flatMap((task) => task.rounds.flatMap((r) => r.sessionId ?? [])),
   )
@@ -256,7 +260,10 @@ async function open(options: Options) {
       changed: () => {},
       removed: () => {},
       attention: () => {},
-      ended: (view) => ended.push(view),
+      ended: (view, _written, told) => {
+        ended.push(view)
+        answered.push(told)
+      },
     },
     ...(options.remoteCall
       ? {
@@ -309,6 +316,7 @@ async function open(options: Options) {
     merging,
     conflicts,
     ended,
+    answered,
     view,
     round,
     step,
@@ -333,6 +341,32 @@ async function open(options: Options) {
     },
     skip: (stepId: string, skip = true) => settled(engine.skipStep(taskId, stepId, skip)),
     finishEarly: () => settled(engine.finishEarly(taskId)),
+    /** What a tool tells the agent of the conversation the task started from, asked by the user. */
+    tool: async (name: string, input: object = {}) => {
+      const tools = new WorkflowTools({
+        library,
+        tasks: {
+          list: () => engine.list(),
+          get: (id: string) => engine.get(id),
+          manage: { startedByUser: () => true, engine: () => engine },
+        },
+        isStep: () => false,
+      } as unknown as WorkflowToolsDeps)
+      const caller = { sessionId: 'source', project: '/repo' }
+      const out = await settled(tools.call(caller, name, { task_id: taskId, ...input }))
+      return out.content.map((block) => (block.type === 'text' ? block.text : '')).join('\n')
+    },
+    /** What its agent is told once it ended. */
+    told: () => {
+      const view = ended.at(-1)!
+      const last = selectFinalTaskRounds(view).map((r) => ({
+        round: r,
+        stepName: r.stepId,
+        agentName: null,
+        latestReply: null,
+      }))
+      return formatWorkflowCompletionReport(view, last)
+    },
     change: (stepId: string, outcome: string, note: string | null = null) =>
       settled(engine.changeOutcome(taskId, stepId, outcome, note)),
     record: () => store.get(taskId)!,
@@ -396,6 +430,7 @@ describe('leaving a step out', () => {
     expect(h.ran()).toEqual(['plan', 'ship'])
     await h.report('ship')
     expect(h.view().status).toBe('done')
+    expect(endedBody('Line', h.view().steps)).toBe('Line · 2 steps')
   })
 
   it('stops a step at work and goes on in its folder', async () => {
@@ -933,12 +968,7 @@ describe('ending a task early', () => {
     await h.report('plan', null, 'Wrote **the plan**. It has two parts. They are small.')
     const session = h.round('build')!.sessionId!
     const view = await h.finishEarly()
-    expect(view).toMatchObject({
-      status: 'done',
-      end: 'done',
-      endedEarly: true,
-      result: 'Wrote the plan. It has two parts.',
-    })
+    expect(view).toMatchObject({ status: 'done', end: 'done', endedEarly: true })
     expect(h.cancelled).toEqual([session])
     expect(h.states()).toEqual({
       plan: 'done',
@@ -947,11 +977,8 @@ describe('ending a task early', () => {
       ship: 'not_reached',
     })
     expect(h.ended).toHaveLength(1)
-    expect(deliveryOf(h.ended[0]!, null, 5_000)).toMatchObject({
-      status: 'done',
-      steps: 2,
-      result: 'Wrote the plan. It has two parts.',
-    })
+    expect(deliveryOf(h.ended[0]!, null, 5_000)).toMatchObject({ status: 'done', steps: 1 })
+    expect(endedBody('Line', view.steps)).toBe('Line · 1 step')
     // How long the workflow takes is not told by a task that was cut short.
     expect(h.engine.pastRuns(view.workflowId).runs).toBe(0)
     await expect(h.finishEarly()).rejects.toMatchObject({ code: 'conflict' })
@@ -1005,6 +1032,156 @@ describe('ending a task early', () => {
     expect(h.aborted).toEqual(['/wt/main', '/wt/main'])
     expect(h.merges.at(-1)).toBe('task-back into /wt/main')
     expect(h.view().keptWorktrees?.map((kept) => kept.branch)).toContain('task-front')
+  })
+})
+
+describe('a step stopped before it was done', () => {
+  const HALFWAY =
+    '"BUILD" was stopped halfway, before it handed anything in. What it had changed by then ' +
+    "stayed in the task's folder (/wt/main), uncommitted."
+
+  it.each(['at work', 'held by the user', 'stuck'])(
+    'is told as halfway when the task is ended early with it %s',
+    async (how) => {
+      const h = await open({ workflow: LINE })
+      await h.start({}, { sessionId: 'source' })
+      await h.report('plan', null, 'Wrote the plan.')
+      const session = h.round('build')!.sessionId!
+      if (how === 'held by the user') {
+        h.engine.turnEnded(session, { byUser: true, cancelled: true, cancelledByUser: true })
+      } else if (how === 'stuck') {
+        h.engine.turnEnded(session, { byUser: false, error: 'stream disconnected' })
+      }
+      await h.settle()
+      expect(h.step('build').stoppedHalfway).toBeUndefined()
+      await h.finishEarly()
+
+      expect(h.step('build')).toMatchObject({ state: 'not_reached', stoppedHalfway: true })
+      expect(h.step('check').stoppedHalfway).toBeUndefined()
+      // What the plan said is not what came of the task.
+      expect(h.view().result).toBeUndefined()
+      expect(deliveryOf(h.ended[0]!, null, 5_000).result).toBeUndefined()
+
+      const told = h.told()
+      expect(told).toContain('after 1 finished step.')
+      expect(told).toContain('(build: state=stopped halfway,')
+      expect(told).toContain('(check: state=not_reached,')
+      expect(told).toContain(HALFWAY)
+      expect(told).toContain('Last finished step:\n- plan')
+      const task = await h.tool('get_task')
+      expect(task).toContain('(build: state=stopped_halfway,')
+      expect(task).toContain(HALFWAY)
+      expect((await h.again()).step('build').stoppedHalfway).toBe(true)
+    },
+  )
+
+  it('is halfway on a branch that got stuck before the other one was done', async () => {
+    const h = await open({ workflow: BRANCHES })
+    await h.start()
+    await h.report('split')
+    h.engine.turnEnded(h.round('front')!.sessionId!, { byUser: false, error: 'disconnected' })
+    await h.settle()
+    await h.report('back')
+    await h.finishEarly()
+    expect(h.step('front').stoppedHalfway).toBe(true)
+    expect(h.view().result).toBeUndefined()
+  })
+
+  it('was not begun by an agent that only waited for its turn', async () => {
+    let missing = false
+    const h = await open({
+      workflow: LINE,
+      agents: () => [agent('claude-code'), agent('codex', { missing })],
+    })
+    await h.start(
+      { pins: { build: { agentId: 'codex', model: 'opus', effort: null } } },
+      { sessionId: 'source' },
+    )
+    missing = true
+    await h.report('plan', null, 'Wrote the plan.')
+    expect(h.round('build')).toBeUndefined()
+    await h.finishEarly()
+    expect(h.step('build').stoppedHalfway).toBeUndefined()
+    expect(h.view().result).toBe('Wrote the plan.')
+    expect(h.told()).not.toContain('halfway')
+
+    const queued = await open({ workflow: BRANCHES, workingLimit: 1 })
+    await queued.start()
+    await queued.report('split')
+    expect(queued.round('back')!.state).toBe('queued')
+    await queued.finishEarly()
+    expect(queued.step('front').stoppedHalfway).toBe(true)
+    expect(queued.step('back').stoppedHalfway).toBeUndefined()
+  })
+
+  it('is told as halfway when the user leaves it out, until it is taken in again', async () => {
+    const h = await open({ workflow: LINE })
+    await h.start({}, { sessionId: 'source' })
+    await h.report('plan')
+    const said = await h.tool('manage_task', { action: 'skip_step', step_id: 'build' })
+    expect(said).toContain('- BUILD (build): left out by the user, stopped halfway')
+    expect(said).toContain(HALFWAY)
+    await h.skip('build', false)
+    expect(h.step('build').stoppedHalfway).toBeUndefined()
+    await h.skip('build')
+    await h.report('check', 'Pass')
+    await h.report('ship', null, 'Shipped it.')
+    // The task went on to its end without it.
+    expect(h.view().result).toBe('Shipped it.')
+    expect(h.told()).toContain('(build: state=left out by the user, stopped halfway,')
+    expect(h.told()).toContain('Final step result:\n- ship')
+  })
+
+  it('is told as halfway when the workflow is stopped', async () => {
+    const h = await open({ workflow: LINE })
+    await h.start({}, { sessionId: 'source' })
+    await h.report('plan')
+    const said = await h.tool('manage_task', { action: 'stop' })
+    expect(said).toContain('- BUILD (build): stopped halfway')
+    expect(said).toContain('- CHECK (check): not done')
+    expect(said).toContain(HALFWAY)
+  })
+})
+
+describe('who is told that a task ended', () => {
+  const begin = async (): Promise<Harness> => {
+    const h = await open({ workflow: LINE })
+    await h.start({}, { sessionId: 'source' })
+    await h.report('plan', null, 'Wrote the plan.')
+    return h
+  }
+
+  it('answers an agent that ended it itself, which needs no report then', async () => {
+    const early = await begin()
+    const said = await early.tool('manage_task', { action: 'finish_early' })
+    expect(early.answered).toEqual([true])
+    expect(said).toContain('Kettu sends no report of it here')
+    expect(said).toContain('is done, ended early by the user')
+    expect(said).toContain('- PLAN (plan): done')
+    expect(said).toContain('- BUILD (build): stopped halfway')
+
+    const last = await begin()
+    await last.report('build')
+    await last.report('check', 'Pass', 'It works.')
+    const left = await last.tool('manage_task', { action: 'skip_step', step_id: 'ship' })
+    expect(last.view().status).toBe('done')
+    expect(last.answered).toEqual([true])
+    expect(left).toContain('Kettu sends no report of it here')
+    expect(left).toContain('Result: It works.')
+  })
+
+  it('reports an end the user made on their own, and one that comes later', async () => {
+    const menu = await begin()
+    await menu.finishEarly()
+    expect(menu.answered).toEqual([false])
+
+    const later = await begin()
+    const said = await later.tool('manage_task', { action: 'skip_step', step_id: 'ship' })
+    expect(said).not.toContain('Kettu sends no report')
+    await later.report('build')
+    await later.report('check', 'Pass')
+    expect(later.view().status).toBe('done')
+    expect(later.answered).toEqual([false])
   })
 })
 
@@ -1090,6 +1267,70 @@ describe("changing a finished step's outcome", () => {
     expect(h.round('ship')!.state).toBe('working')
   })
 
+  it('refuses a split while files are not committed, with nothing stopped', async () => {
+    const h = await open({
+      workflow: flow({
+        plan: {
+          arrows: [
+            ['Small', 'build'],
+            ['Large', 'gate'],
+          ],
+        },
+        build: { arrows: [['Done', 'ship']] },
+        gate: { arrows: [['Done', ['front', 'back']]] },
+        front: { arrows: [['Done', 'ship']] },
+        back: { arrows: [['Done', 'ship']] },
+        ship: { arrows: [['Done', '!done']] },
+      }),
+    })
+    await h.start()
+    await h.report('plan', 'Small')
+    h.uncommitted.set('/wt/main', ['a.ts', 'b.ts', 'c.ts'])
+    // One step alone goes on in the same folder; past it when it is left out, two do not.
+    await h.skip('gate')
+    const refused = h.change('plan', 'Large')
+    await expect(refused).rejects.toMatchObject({ code: 'conflict' })
+    await expect(refused).rejects.toThrow(/3/)
+    expect(h.cancelled).toEqual([])
+    expect(h.round('build')!.state).toBe('working')
+    expect(h.round('plan')).toMatchObject({ state: 'done', outcome: 'Small' })
+
+    h.uncommitted.delete('/wt/main')
+    await h.change('plan', 'Large')
+    expect(h.round('build')!.state).toBe('stopped')
+    expect([h.round('front')!.state, h.round('back')!.state]).toEqual(['working', 'working'])
+  })
+
+  it('refuses while a branch to be merged once more has files not committed', async () => {
+    const h = await open({
+      workflow: flow({
+        split: { arrows: [['Done', ['front', 'back']]] },
+        front: {
+          arrows: [
+            ['Done', 'join'],
+            ['Rough', 'join'],
+            ['More', 'polish'],
+          ],
+        },
+        polish: { arrows: [['Done', 'join']] },
+        back: { arrows: [['Done', 'join']] },
+        join: { arrows: [['Done', 'ship']] },
+        ship: { arrows: [['Done', '!done']] },
+      }),
+    })
+    await h.start()
+    await h.report('split')
+    await h.report('front', 'Done')
+    await h.report('back')
+    await h.report('join')
+    h.uncommitted.set('/wt/task-front', ['a.ts'])
+    await expect(h.change('front', 'Rough')).rejects.toMatchObject({ code: 'conflict' })
+    expect(h.round('ship')!.state).toBe('working')
+    // The step in between works in the same folder and can still commit them.
+    await h.change('front', 'More')
+    expect(h.round('polish')).toMatchObject({ state: 'working', branch: 'task-front' })
+  })
+
   it('leaves a branch beside it alone and joins again', async () => {
     const h = await open({
       workflow: flow({
@@ -1162,14 +1403,28 @@ describe('what a step and a task brought about, in one line', () => {
     const h = await open({ workflow: LINE })
     await h.start()
     await h.report('plan', null, '## Summary\n\n- Moved `app.config.ts` to **v0.2.3**. Then more.')
-    expect(h.step('plan').did).toBe('Moved app.config.ts to v0.2.3.')
+    expect(h.step('plan').did).toBe('Moved app.config.ts to v0.2.3')
     await h.report('build', null, `${'word '.repeat(40)}end.`)
     expect(h.step('build').did!.length).toBeLessThanOrEqual(80)
     await h.report('check', 'Pass', '把导出按钮做成了蓝色。顺手改了样式。')
-    expect(h.step('check').did).toBe('把导出按钮做成了蓝色。')
+    expect(h.step('check').did).toBe('把导出按钮做成了蓝色')
     expect(h.view().result).toBeUndefined()
     await h.report('ship', null, '发出去了！[看这里](https://example.com/a.b)。别的没动。')
     expect(h.view().result).toBe('发出去了！看这里。')
     expect(h.view().endedEarly).toBeUndefined()
+  })
+
+  it('leaves out the full stop of a step alone', async () => {
+    const h = await open({ workflow: LINE })
+    await h.start()
+    await h.report('plan', null, 'Which one do we keep?')
+    expect(h.step('plan').did).toBe('Which one do we keep?')
+    await h.report('build', null, 'Still looking...')
+    expect(h.step('build').did).toBe('Still looking...')
+    await h.report('check', 'Pass', '全都过了！')
+    expect(h.step('check').did).toBe('全都过了！')
+    await h.report('ship', null, '发出去了。')
+    expect(h.step('ship').did).toBe('发出去了')
+    expect(h.view().result).toBe('发出去了。')
   })
 })

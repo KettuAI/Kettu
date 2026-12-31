@@ -9,7 +9,9 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  /* As a sheet clips; `hidden` would also cut the outline of the card, on its border. */
+  overflow: clip;
+  overflow-clip-margin: border-box;
   font-size: var(--ui-size);
   color: var(--text-secondary);
 }
@@ -95,7 +97,7 @@
   display: block;
   width: 100%;
   height: 100%;
-  border: var(--border-width) solid var(--border-subtle);
+  border: var(--border-width) solid var(--sheet-edge);
   border-left: 0;
   border-radius: 0 var(--radius-card) var(--radius-card) 0;
   background: var(--bg-app);
@@ -151,7 +153,7 @@
   width: calc(2 * (var(--radius-card) + var(--border-width)));
   border-radius: var(--radius-card);
   box-shadow:
-    inset 0 0 0 var(--border-width) var(--border-subtle),
+    inset 0 0 0 var(--border-width) var(--sheet-edge),
     inset 0 0 0 var(--border-width) var(--bg-app);
   clip-path: inset(0 0 0 50%);
   pointer-events: none;
@@ -374,6 +376,16 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
+}
+/* Dragged out of view by the divider, or back into it (features/shell/side-panel-fold.ts), it keeps
+   its width and moves with its right edge, cut where the sidebar starts. */
+.kettu-pane-area[data-folding] > #content {
+  position: relative;
+  clip-path: inset(0 0 0 0);
+}
+.kettu-pane-area[data-folding] .kp-main-col {
+  position: absolute;
+  inset: 0 0 0 auto;
 }
 .kp-main-col__body {
   position: relative;

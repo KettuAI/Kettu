@@ -10,7 +10,6 @@ import {
   Delete02Icon,
   Home01Icon,
   PencilEdit01Icon,
-  Undo02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -53,6 +52,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
+import { archivedChatToast } from '@renderer/features/sidebar/archive-toast'
 import { BotChatDeleteDialog, BotChatRenameDialog } from './bot-chat-dialogs'
 import { LoadOlder } from './load-older'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -167,15 +167,12 @@ export function TopBarHistoryMenu({
     try {
       await archiveChat(bot.id, target.id)
       if (target.sessionId === null) return
-      toast(
-        t('chats.archivedToast', { title }),
-        {
-          label: t('chats.archivedUndo'),
-          icon: Undo02Icon,
-          onClick: () => void restoreChat(bot.id, target.id).catch(fail),
-        },
-        { icon: Archive03Icon },
-      )
+      archivedChatToast({
+        sessionId: target.sessionId,
+        name: title,
+        next: null,
+        restore: () => restoreChat(bot.id, target.id),
+      })
     } catch (error) {
       fail(error)
     }
@@ -295,26 +292,18 @@ function ChatStripRow({
 
   const handleArchive = async (target: BotChat) => {
     const wasDefault = isBotDefaultChat(bot, target)
-    const isEmpty = target.sessionId === null
     const title = titleOf(target)
     try {
       const updated = await archiveChat(bot.id, target.id)
       // 空对话直接静默关闭，避免多余弹窗干扰。
-      if (isEmpty) return
+      if (target.sessionId === null) return
       const nextDefault = wasDefault ? botDefaultChat(updated) : null
-      const message =
-        wasDefault && nextDefault && nextDefault.sessionId !== null
-          ? t('chats.archivedDefaultToast', { title, next: titleOf(nextDefault) })
-          : t('chats.archivedToast', { title })
-      toast(
-        message,
-        {
-          label: t('chats.archivedUndo'),
-          icon: Undo02Icon,
-          onClick: () => void restoreChat(bot.id, target.id).catch(fail),
-        },
-        { icon: Archive03Icon },
-      )
+      archivedChatToast({
+        sessionId: target.sessionId,
+        name: title,
+        next: nextDefault && nextDefault.sessionId !== null ? titleOf(nextDefault) : null,
+        restore: () => restoreChat(bot.id, target.id),
+      })
     } catch (error) {
       fail(error)
     }

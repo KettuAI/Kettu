@@ -8,7 +8,9 @@ interface PortState {
   off?: boolean
   modern?: boolean
   bot?: boolean
-  woke?: boolean
+  botId?: string
+  blurredBotId?: string
+  wokeBotId?: string
   on: Set<string>
 }
 
@@ -28,7 +30,13 @@ export interface PortFocus {
     sessionId: string,
     options?: { direct?: boolean; entering?: boolean; markActive?: boolean },
   ): boolean
-  showBot(portId: string, open: boolean, sameBot: boolean, chatSessionId?: string | null): boolean
+  showBot(
+    portId: string,
+    open: boolean,
+    sameBot: boolean,
+    chatSessionId?: string | null,
+    botId?: string,
+  ): boolean
   isBotInFront(portId: string): boolean
 }
 
@@ -58,8 +66,13 @@ export function createPortFocus(
     delete: (portId) => {
       ports.delete(portId)
     },
-    clearBot: (portId) => {
-      stateOf(portId).bot = undefined
+    clearBot(portId) {
+      const state = ports.get(portId)
+      if (!state) return
+      state.bot = undefined
+      state.botId = undefined
+      state.wokeBotId = undefined
+      if (!state.off) state.blurredBotId = undefined
     },
     activateSession(portId, sessionId) {
       if (!portId || ports.get(portId)?.off) return
@@ -72,38 +85,53 @@ export function createPortFocus(
     syncSessions(portId, next, focused, opened) {
       const state = stateOf(portId)
       const wasOff = !!state.off
-      const wasWoke = !!state.woke
       state.off = focused === false
-      if (state.off && state.bot) state.bot = false
-      state.woke = !state.off && next.size === 0 && (wasOff || wasWoke)
+      if (state.off) {
+        if (!wasOff) state.blurredBotId = state.bot ? (state.botId ?? '') : undefined
+        if (state.bot) state.bot = false
+        state.wokeBotId = undefined
+      } else if (next.size > 0) {
+        state.blurredBotId = undefined
+        state.wokeBotId = undefined
+      } else if (wasOff && state.blurredBotId !== undefined) {
+        state.wokeBotId = state.blurredBotId
+        state.blurredBotId = undefined
+      }
       if (next.size === 0 || focused !== undefined || opened !== undefined) {
         state.modern = focused !== undefined || opened !== undefined
       }
       for (const id of state.on) {
         if (!next.has(id)) state.on.delete(id)
       }
-      return !state.off && next.size > 0 && (wasOff || wasWoke)
+      return !state.off && next.size > 0 && wasOff
     },
     canReadSession(portId, sessionId, options) {
-      const state = stateOf(portId)
-      if (state.off) return false
+      const state = ports.get(portId)
+      if (state?.off) return false
       const direct = options?.direct ?? false
       const entering = options?.entering ?? true
       const markActive = options?.markActive ?? false
-      const viaBot = entering && !!(state.bot ?? !state.modern) && isInShownBot(portId, sessionId)
+      const inBot = isInShownBot(portId, sessionId)
+      const viaBot = entering && !!(state?.bot ?? !state?.modern) && inBot
       const eligible =
-        isLocal(portId) || direct || (!markActive && state.on.has(sessionId)) || viaBot
-      if (eligible && markActive) state.on.add(sessionId)
+        isLocal(portId) || direct || (!markActive && !!state?.on.has(sessionId)) || viaBot
+      if (eligible && markActive) {
+        const target = state ?? stateOf(portId)
+        target.on.add(sessionId)
+        if (inBot) target.bot = true
+      }
       return eligible
     },
-    showBot(portId, open, sameBot, chatSessionId) {
+    showBot(portId, open, sameBot, chatSessionId, botId) {
       const state = stateOf(portId)
-      const woke = !!state.woke
-      state.woke = false
+      const wokeId = state.wokeBotId
+      state.wokeBotId = undefined
+      if (botId !== undefined) state.botId = botId
       if (state.off) {
         state.bot = false
         return false
       }
+      const woke = wokeId !== undefined && (wokeId === '' || !botId || wokeId === botId)
       const hasActiveChat = !!(chatSessionId && state.on.has(chatSessionId))
       const modernActive = !!(state.bot && sameBot) || hasActiveChat
       state.bot =

@@ -449,7 +449,7 @@ describe("a host client's port to main", () => {
         server.accept(hostEnd, 'direct')
         return deviceEnd
       },
-      retryDelay: (failures) => failures * 10_000,
+      retryDelay: (failures) => (failures === 1 ? 10_000 : 60_000),
       networkCheckMs: null,
       log,
     })
@@ -461,7 +461,7 @@ describe("a host client's port to main", () => {
       expect(opens).toBe(1)
     })
 
-    // Main port dies; two failed reopen tries push its backoff to 20s.
+    // Main port dies; two failed reopen tries push its backoff to a minute.
     first.emitClose()
     await vi.advanceTimersByTimeAsync(0)
     expect(opens).toBe(2)
@@ -469,13 +469,17 @@ describe("a host client's port to main", () => {
     expect(opens).toBe(3)
 
     // Message arrives while main port is closed, then transport drops and resumes at 10s
-    // (well before main port's 20s backoff expires); resume must reopen main port at once.
+    // (well before main port's own backoff expires); resume must reopen main port at once.
     agent.send(other(7))
     await vi.advanceTimersByTimeAsync(20)
     reopenReady = true
     activeHostEnd!.close()
+    // The client first reads what came before the end, which takes real time; its 10s start then.
+    await vi.waitFor(() => {
+      expect(client.statusOf(host.id)?.connection.state).toBe('connecting')
+    })
 
-    await vi.advanceTimersByTimeAsync(10_500)
+    await vi.advanceTimersByTimeAsync(10_000)
     await vi.waitFor(() => {
       expect(client.statusOf(host.id)?.connection.state).toBe('online')
       expect(opens).toBe(4)

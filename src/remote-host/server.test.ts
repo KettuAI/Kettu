@@ -999,8 +999,9 @@ describe("a device's notifications", () => {
     await expect.poll(() => t.server.showing(t.phone.id, session.id)).toBe(true)
     expect(localWindow.summary(session.id)?.attention).toBe('unread')
 
-    // 4. Malformed non-array `sessionIds` sent while backgrounded is still rejected by `agent-host`,
-    // and empty `sessionIds: []` with `focused: true` while backgrounded stays `focused: false` on `agent-host`.
+    // 4. Malformed non-array `sessionIds` sent while backgrounded is still rejected by `agent-host`
+    // without wiping `DeviceSession`'s saved `shown` set, and empty `sessionIds: []` with `focused: true`
+    // while backgrounded stays `focused: false` on `agent-host`.
     await resumed.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
     await expect(
@@ -1009,6 +1010,10 @@ describe("a device's notifications", () => {
     await expect(
       resumed.port.request('sessions.show', { sessionIds: [123 as unknown as string] }),
     ).rejects.toThrow()
+    await resumed.send({ type: 'pace', ms: 0 })
+    await expect.poll(() => t.server.showing(t.phone.id, session.id)).toBe(true)
+    await resumed.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
     await resumed.port.request('sessions.show', { sessionIds: [], focused: true })
     await localWindow.request('sessions.prompt', {
       sessionId: session.id,
@@ -1017,10 +1022,18 @@ describe("a device's notifications", () => {
     await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('unread')
     await resumed.send({ type: 'pace', ms: 0 })
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
+    // Refocusing on an empty page does not allow a later passive `opened: []` restore to clear unread;
+    // explicitly opening `session.id` (`opened: [session.id]`) clears it.
     await resumed.port.request('sessions.show', {
       sessionIds: [session.id],
       focused: true,
       opened: [],
+    })
+    expect(localWindow.summary(session.id)?.attention).toBe('unread')
+    await resumed.port.request('sessions.show', {
+      sessionIds: [session.id],
+      focused: true,
+      opened: [session.id],
     })
     await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('none')
 
@@ -1145,6 +1158,46 @@ describe("a device's notifications", () => {
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect((await localWindow.request('bots.get', { botId: bot2.id })).unread).toBe(true)
+
+    // 6. Legacy `0.2.1` client compatibility: a `0.2.1` client omits `focused`/`opened` on empty
+    // `sessions.show({ sessionIds: [] })` and always sends `bots.show({ ..., opened: false })`.
+    // After a background/foreground `pace` round-trip, opening two unread chatless Bots (`bot3`, `bot2`)
+    // with `opened: false` clears unread on both.
+    const bot3 = await localWindow.request('bots.create', {
+      name: 'Remote Legacy First Bot',
+      handle: 'remotelegacyfirst',
+      agentId: 'fake-agent',
+      grants: [{ kind: 'project', hostId: null, path: t.agent.project, level: 'commands' }],
+    })
+    const job3 = await localWindow.request('bots.dispatch', {
+      botId: bot3.id,
+      targetHostId: null,
+      projectPath: t.agent.project,
+      worktree: false,
+      title: 'Legacy first chatless job',
+      prompt: 'Run job for legacy first Bot',
+    })
+    await expect.poll(() => localWindow.summary(job3.sessionId!)?.status).toBe('ready')
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot3.id })).unread)
+      .toBe(true)
+    resumed2.close()
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    const legacy = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
+    await legacy.first
+    await legacy.port.request('sessions.show', { sessionIds: [] })
+    await legacy.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    await legacy.send({ type: 'pace', ms: 0 })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
+    await legacy.port.request('bots.show', { botId: bot3.id, opened: false })
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot3.id })).unread)
+      .toBe(false)
+    await legacy.port.request('bots.show', { botId: bot2.id, opened: false })
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot2.id })).unread)
+      .toBe(false)
   })
 })
 

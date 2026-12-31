@@ -919,6 +919,11 @@ export interface TaskStepSummary {
   question?: string
   /** The user left this step out: the task passes through it. Omitted otherwise. */
   skipped?: true
+  /**
+   * Its agent was stopped before it handed anything in, as the task ended or the user left the step
+   * out: what it changed is still in its folder. Omitted otherwise.
+   */
+  stoppedHalfway?: true
   /** What its latest finished round brought about, in one short line; absent without one. */
   did?: string
   rounds: number
@@ -938,6 +943,10 @@ export interface TaskStepSummary {
   roundStartedAt?: number | null
   endedAt: number | null
 }
+
+/** How many of these steps are done; one the user left out is not. */
+export const doneSteps = (steps: readonly Pick<TaskStepSummary, 'state' | 'skipped'>[]): number =>
+  steps.filter((step) => step.state === 'done' && !step.skipped).length
 
 /** A task as the sidebar row and its hover card show it. */
 export interface TaskSummary {
@@ -980,7 +989,10 @@ export interface TaskSummary {
   endedAt?: number | null
   /** The user ended it as done before its last step ("good as it is"); omitted otherwise. */
   endedEarly?: true
-  /** What came out of a task that ended done, in one or two sentences; absent without any. */
+  /**
+   * What came out of a task that ended done, in one or two sentences; absent without any, and when
+   * it was ended early with a step halfway.
+   */
   result?: string
   /**
    * The session whose suggestion card started it, whose row it takes in the sidebar; absent from
@@ -1439,23 +1451,36 @@ export function wayForward(workflow: Workflow, stepId: string): WorkflowOutcome 
 }
 
 /**
+ * Whether parallel branches may come together at a step, or before it at steps nobody works in:
+ * only the next step that does work can merge them, so nothing may split in between.
+ */
+function bringsTogether(workflow: Workflow, stepId: string, skipped: ReadonlySet<string>): boolean {
+  const from = workflow.steps.filter((step) =>
+    step.outcomes.some((o) => o.to.includes(stepId) && !isBackArrow(workflow, step.id, o)),
+  )
+  if (from.length > 1) return true
+  return from.some(
+    (step) =>
+      (skipped.has(step.id) || step.by === 'you') && bringsTogether(workflow, step.id, skipped),
+  )
+}
+
+/**
  * Whether the user can leave a step out, with `skipped` left out already: it has one way forward,
- * another step remains, and it does not bring parallel branches together only to split them again.
+ * another step remains, and no parallel branches come together only to split again before a step
+ * that works. The host refuses exactly what this does; workflow-skip.test.ts has its cases.
  */
 export function canSkipStep(
   workflow: Workflow,
   stepId: string,
   skipped: Iterable<string> = [],
 ): boolean {
-  const forward = wayForward(workflow, stepId)
-  if (!forward) return false
+  if (!wayForward(workflow, stepId)) return false
   const out = new Set(skipped).add(stepId)
   if (workflow.steps.every((step) => out.has(step.id))) return false
-  if (forward.to.length < 2) return true
-  const from = workflow.steps.filter((step) =>
-    step.outcomes.some((o) => o.to.includes(stepId) && !isBackArrow(workflow, step.id, o)),
+  return ![...out].some(
+    (id) => (wayForward(workflow, id)?.to.length ?? 0) > 1 && bringsTogether(workflow, id, out),
   )
-  return from.length < 2
 }
 
 /** Every arrow back the workflow draws, with how often it may be taken. */

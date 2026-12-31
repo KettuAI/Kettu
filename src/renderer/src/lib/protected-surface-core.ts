@@ -1020,7 +1020,7 @@ export function resolveToastAnchorLayout({
   toastInset = 20,
   ceilingGap = 8,
   bottomReserve = 128,
-  toastWidth = 356,
+  toastWidth = 400,
   safetyGap = 24,
   prefer = 'top',
   align = 'center',

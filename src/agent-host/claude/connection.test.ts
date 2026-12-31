@@ -10531,6 +10531,41 @@ describe('the connection', () => {
     expect(await shown(gateway)).toBe('DeepSeek V4.1 Flash (Opus)')
   })
 
+  it('names the model an alias runs on a provider when a variable in the settings names it', async () => {
+    const s = await setup()
+    const own = 'deepseek-v4.1-flash'
+    const label = 'DeepSeek V4.1 Flash (Opus)'
+    s.sdk.settings = {
+      env: {
+        ANTHROPIC_BASE_URL: 'https://gw.example',
+        ANTHROPIC_DEFAULT_OPUS_MODEL: own,
+        ANTHROPIC_DEFAULT_OPUS_MODEL_NAME: label,
+      },
+    }
+    const shown = async (resolvedModel: string, options: SessionOptions = {}) => {
+      s.sdk.init = {
+        ...s.sdk.init,
+        // Claude Code keeps the variable's name wherever the environment points the alias.
+        models: [
+          { value: 'opus', resolvedModel, displayName: label, description: 'Custom Opus model' },
+        ],
+      }
+      const { config } = await s.connection.newSession('/repo', options)
+      const model = config.find((option) => option.id === 'model')
+      return model?.choices?.find((choice) => choice.value === 'opus')?.name
+    }
+    const env = {
+      ANTHROPIC_BASE_URL: 'https://provider.example',
+      ANTHROPIC_AUTH_TOKEN: 'provider-key',
+      ANTHROPIC_MODEL: 'kimi-k3.2-flash',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'kimi-k3.2-flash',
+    }
+    const providerLaunch = { env, claudeFlagEnv: env }
+    expect(await shown('kimi-k3.2-flash', { providerLaunch })).toBe('kimi-k3.2-flash')
+    expect(await shown('claude-opus-5-6', { officialProviderIsolation: true })).toBe('Opus 5.6')
+    expect(await shown(own)).toBe(label)
+  })
+
   it('reads the plan limits and account away from a session on a model provider', async () => {
     const s = await setup()
     const env = {

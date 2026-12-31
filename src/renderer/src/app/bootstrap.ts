@@ -8,6 +8,7 @@ import {
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { consumePageRecoveryHash } from '@shared/page-recovery'
 import { explicitHostOfProjectPath, hostOfSessionKey } from '@shared/session-keys'
+import type { SessionWindowTarget } from '@shared/session-window'
 import {
   closeUnlistedPanes,
   followShownSession,
@@ -19,6 +20,11 @@ import {
 import { hasPendingSessions } from '@renderer/stores/pending-sessions'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { launchTarget } from '@renderer/app/restore'
+import {
+  followSessionWindows,
+  holdOwnSession,
+  leaveSessionsElsewhere,
+} from '@renderer/app/session-window'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, MAX_PANES, readLayout } from '@renderer/features/split/layout'
 import { pluginForgotMemory } from '@renderer/features/marketplace/plugin-forgot-memory'
@@ -37,6 +43,7 @@ import {
   hostAt,
   learnSessionHosts,
   probeLocalSession,
+  resolveSessionHost,
   reloadAppWindow,
   sessionHost,
 } from '@renderer/lib/host'
@@ -237,6 +244,8 @@ import {
   registerRoutineNameReader,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+import { closeOwnWindow } from '@renderer/stores/session-windows'
+import { ownSession } from '@renderer/lib/window-role'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
 import {
   agentProvidersHostOpened,
@@ -815,6 +824,13 @@ const waitingSessions = new Set<string>()
 /** Hydrates local saved split/last sessions that are absent from `byId` (e.g. archived sessions). */
 async function hydrateSavedLaunchSessions(): Promise<void> {
   if (recoveredFromPageCrash) return
+  const own = ownSession()
+  if (own) {
+    const known = hostOfSessionKey(own.sessionId) !== null || hostOfPath(own.projectPath) !== null
+    if (known || useSessionsStore.getState().byId[own.sessionId]) return
+    await hydrateSessionSummary(own.sessionId, null, { includeFamily: true })
+    return
+  }
   if (!useSettingsStore.getState().settings.general.restoreLastSession) return
   if (!hostSupportsArchivedLazy(null)) return
   const { byId } = useSessionsStore.getState()
@@ -847,6 +863,8 @@ async function hydrateSavedLaunchSessions(): Promise<void> {
 function finishLaunch(): void {
   launched = true
   if (hasPendingSessions()) return
+  const own = ownSession()
+  if (own) return showOwnSession(own)
   const { main } = useViewStore.getState()
   // A viewer opened while launch was restoring would go back to the launch view, which nothing
   // leaves again: what launch shows goes beneath it, and the viewer opens over that.
@@ -892,6 +910,23 @@ function finishLaunch(): void {
     }
     if (over) openArtifact(over.id, over.history ? { history: true } : {})
   })
+}
+
+/** Shows the session this window is for, or closes the window when the session is gone. */
+function showOwnSession({ sessionId, projectPath }: SessionWindowTarget): void {
+  if (useViewStore.getState().main.kind !== 'launch') return
+  const { byId, loaded, error } = useSessionsStore.getState()
+  const hostId = hostOfSessionKey(sessionId) ?? hostOfPath(projectPath)
+  const summary = byId[sessionId]
+  if (!summary && hostId === null && loaded && error === null) {
+    closeOwnWindow()
+    return
+  }
+  if (!summary && hostId !== null) {
+    learnSessionHosts(hostId, [sessionId])
+    waitingSessions.add(sessionId)
+  }
+  withAutomaticNavigation(() => openSession(sessionId, summary?.projectPath ?? projectPath))
 }
 
 const frontSessions = new FrontSessionsTracker()
@@ -1052,7 +1087,9 @@ function showFront(again = false): void {
     // `sessions.show` tells which chat was opened.
     send: (targetHost, params) => {
       const hostSessionIds =
-        params.botId !== null ? sessionIds.filter((id) => sessionHost(id) === targetHost) : []
+        params.botId !== null
+          ? sessionIds.filter((id) => resolveSessionHost(id) === targetHost)
+          : []
       const focusPromise =
         params.botId !== null && (hostSessionIds.length === 0 || !sentSessions)
           ? hostAt(targetHost, 'sessions.show', {
@@ -1099,6 +1136,11 @@ let wasDisconnected = false
  * failed to load.
  */
 export function bootstrap(): Promise<unknown> {
+  const own = ownSession()
+  if (own) {
+    holdOwnSession(own.sessionId)
+    document.documentElement.dataset.ownWindow = ''
+  }
   recoveredFromPageCrash = consumePageRecoveryHash(window.location, window.history)
   if (recoveredFromPageCrash) clearLayoutForPageRecovery()
   document.documentElement.dataset.platform = platform
@@ -1213,7 +1255,7 @@ export function bootstrap(): Promise<unknown> {
     if (state.status === null) return
     const prevState = seenAccountState
     seenAccountState = state.status.state
-    if (prevState === 'signing-in' && state.status.state === 'signed-in') {
+    if (!own && prevState === 'signing-in' && state.status.state === 'signed-in') {
       const hidden = useSettingsStore.getState().settings.privacy.hideAccount
       const displayName = hidden ? '•'.repeat(8) : identityOf(state.status).name
       if (displayName) {
@@ -1263,8 +1305,10 @@ export function bootstrap(): Promise<unknown> {
     window.kettu.app.onFullScreen?.(setWindowFullScreen)
     initScreenWindows()
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
-    initFleetUpdates()
-    initBrowserExtensionUpdates()
+    if (!own) {
+      initFleetUpdates()
+      initBrowserExtensionUpdates()
+    }
   }
   // The computers shown beside the window's own.
   if (multiHost) {
@@ -1405,12 +1449,13 @@ export function bootstrap(): Promise<unknown> {
   })
   // Before any composer shows, so each finds its draft's attachments.
   void restoreDraftAttachments()
-  void takeReturnedMessages()
+  if (!own) void takeReturnedMessages()
   // Asked first, so the host reads the threads before the ones the launch opens.
-  void removeEmptySessions()
+  if (!own) void removeEmptySessions()
   draftReportHostOpened(null)
   refreshLocalArtifacts()
   const sessionState = loadSessionState()
+  const sessionWindows = followSessionWindows()
   void loadAgents()
   void loadGitTools()
   void loadAutoFixSnapshot(null)
@@ -1418,9 +1463,14 @@ export function bootstrap(): Promise<unknown> {
   void loadPendingPluginProjectAdds(null)
   // Leaving the launch view waits for the session list, not for the agents or git tools, whose
   // detection and `gh auth status` can take seconds.
-  void Promise.allSettled([settingsReady, sessionState]).then(() =>
+  void Promise.allSettled([settingsReady, sessionState, sessionWindows]).then(() =>
     hydrateSavedLaunchSessions().finally(() => {
       finishLaunch()
+      if (own) {
+        loadRestWhenIdle()
+        return
+      }
+      leaveSessionsElsewhere()
       void showUnreadableNotices(null)
       void watchUnreadFiles()
       scheduleMarketplaceWarmup()

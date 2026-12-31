@@ -179,6 +179,15 @@ describe('FrontSessionsTracker', () => {
     await Promise.resolve()
 
     expect(tracker.sync({ sessionIds: ['a'], key: '1\n\0a', send })).toBe(false)
+
+    // When a later switch `A -> B` fails on `B`, `acknowledgedKey` resets to `null` so returning to `A` re-sends `A`.
+    const failedB = deferred()
+    send.mockReturnValueOnce(failedB.promise).mockResolvedValueOnce(undefined)
+    expect(tracker.sync({ sessionIds: ['b'], key: '1\n\0b', send })).toBe(true)
+    failedB.reject(new Error('partial host failure'))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(tracker.sync({ sessionIds: ['a'], key: '1\n\0a', send })).toBe(true)
   })
 })
 
@@ -341,6 +350,15 @@ describe('FrontBotTracker (#7064)', () => {
     expect(tracker.sync({ hostId: 'host-a', botId: 'bot-a', chatSessionId: null, send })).toBe(
       false,
     )
+
+    // Failing switch `bot-a -> bot-b` clears `acknowledgedKey` so returning to `bot-a` re-sends `bot-a`.
+    const failedB = deferred()
+    send.mockReturnValueOnce(failedB.promise).mockResolvedValueOnce(undefined)
+    expect(tracker.sync({ hostId: 'host-a', botId: 'bot-b', chatSessionId: null, send })).toBe(true)
+    failedB.reject(new Error('focus or bot RPC rejected'))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(tracker.sync({ hostId: 'host-a', botId: 'bot-a', chatSessionId: null, send })).toBe(true)
   })
 })
 

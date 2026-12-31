@@ -1,7 +1,31 @@
 import { join, resolve } from 'node:path'
+import type { App } from 'electron'
 
 /** The folder beside the installed app's own that unpackaged runs use. */
 export const DEV_DATA_FOLDER = 'Kettu Dev'
+
+/**
+ * `app.getPath('appData')`, and on Windows where the folder usually is when Electron cannot name
+ * it, as with damaged shell folder entries. The app's data then goes to its usual folder there,
+ * unless `--user-data-dir` gave it another.
+ */
+export function appDataPath(
+  app: Pick<App, 'getPath' | 'setPath' | 'getName'>,
+  switchValue: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  try {
+    return app.getPath('appData')
+  } catch (error) {
+    const profile = env['USERPROFILE']?.trim()
+    const folder = env['APPDATA']?.trim() || (profile && join(profile, 'AppData', 'Roaming'))
+    if (platform !== 'win32' || !folder) throw error
+    app.setPath('appData', folder)
+    if (!switchValue.trim()) app.setPath('userData', join(folder, app.getName()))
+    return folder
+  }
+}
 
 export interface UserDataInput {
   isPackaged: boolean

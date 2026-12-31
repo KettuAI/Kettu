@@ -11,6 +11,10 @@
   padding: 5px;
   scrollbar-width: none;
 }
+/* An item that says what it does beside its name keeps to one line. */
+[data-menu-look='kettu']:has([data-explained]) {
+  max-width: calc(400px * var(--ui-scale));
+}
 [data-menu-look='kettu']::-webkit-scrollbar {
   display: none;
   width: 0;

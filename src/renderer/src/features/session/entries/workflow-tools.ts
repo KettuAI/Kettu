@@ -3,21 +3,9 @@
 
 import type { SessionSummary } from '@shared/agent-host'
 import { isWorktreeUnreadable, type SessionWorktree } from '@shared/git'
-import type {
-  CheckLine,
-  CheckNext,
-  PickCheck,
-  ReportCheck,
-  WorkflowSuggestion,
-} from '@shared/workflow'
+import type { CheckLine, CheckNext, PickCheck, ReportCheck } from '@shared/workflow'
 import { kettuGatewayCallOf, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
-import {
-  hasToolDigest,
-  toolContentItems,
-  type TaskDeliveryEntry,
-  type ThreadState,
-  type ToolEntry,
-} from '@shared/thread'
+import { hasToolDigest, toolContentItems, type ThreadState, type ToolEntry } from '@shared/thread'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 
 export type WorkflowTool = WorkflowCardTool
@@ -234,6 +222,21 @@ export function workflowCardOf(entry: ToolEntry): WorkflowTool | null {
   return entry.status === 'completed' || entry.status === 'failed' ? tool : null
 }
 
+/** The card that a suggestion, and later the workflow it started, shows as. */
+export function isWorkflowRunCard(entry: ToolEntry): boolean {
+  const tool = workflowCardOf(entry)
+  return (tool === 'start' || tool === 'create') && cardIdOf(entry) !== null
+}
+
+/** Whether the call wrote a workflow for a suggestion to follow, which then stands for it. */
+export function isWorkflowDraft(entry: ToolEntry): boolean {
+  return (
+    entry.status === 'completed' &&
+    entry.structured?.draft === true &&
+    workflowToolOf(entry) === 'create'
+  )
+}
+
 /**
  * The card that waits for the user's answer: one waiting, or stopped on a failure for Retry, that
  * no message of theirs has come after, since a message moves the conversation on.
@@ -272,42 +275,4 @@ export function canEditSuggestion({
 }): boolean {
   const unreadableWorktree = worktree?.state === 'gone' && isWorktreeUnreadable(worktree)
   return waiting && !away && !archived && origin !== 'subagent' && !unreadableWorktree
-}
-
-/**
- * Hides a cancelled `task_delivery` record when the same session already renders a started
- * workflow card (`StartedWorkflowLine`) for that task AND the delivery has neither deliverables
- * nor a written workflow, avoiding two "Workflow stopped" rows while preserving delivered files or
- * authored workflows. Done/dropped records and cancelled tasks without a start card stay visible.
- */
-export function shouldHideCancelledTaskDelivery(input: {
-  status: TaskDeliveryEntry['status'] | undefined
-  taskId: string | undefined
-  deliverables?: TaskDeliveryEntry['deliverables']
-  written?: TaskDeliveryEntry['written']
-  sessionId: string
-  thread: ThreadState | null | undefined
-  suggestionsById: Readonly<Record<string, WorkflowSuggestion>>
-}): boolean {
-  if (input.status !== 'cancelled' || !input.taskId || !input.thread) return false
-  if ((input.deliverables?.length ?? 0) > 0 || input.written != null) return false
-  const { thread, suggestionsById, sessionId, taskId } = input
-  for (const id of thread.order) {
-    const item = thread.byId[id]
-    if (!item || item.kind !== 'tool') continue
-    const tool = workflowCardOf(item)
-    if (tool !== 'start' && tool !== 'create') continue
-    const cardId = cardIdOf(item)
-    if (!cardId) continue
-    const card = suggestionsById[cardId]
-    if (
-      card &&
-      card.sessionId === sessionId &&
-      card.answer.kind === 'started' &&
-      card.answer.taskId === taskId
-    ) {
-      return true
-    }
-  }
-  return false
 }

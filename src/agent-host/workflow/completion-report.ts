@@ -5,6 +5,7 @@ import { narrowTaskPermissionPolicy, type TaskPermissionPolicy } from '@shared/p
 import type { FromSession } from '@shared/thread'
 import { cutText } from '@shared/whole-text'
 import {
+  doneSteps,
   stepName,
   stepPermissionCapMode,
   type RoundView,
@@ -13,6 +14,7 @@ import {
   type TaskView,
   type WorkflowStep,
 } from '@shared/workflow'
+import { begun, cutShortState, halfwayLines } from './cut-short'
 
 /** Maximum characters included from a single final step's latest assistant reply. */
 export const MAX_WORKFLOW_REPORT_REPLY_CHARS = 8_000
@@ -62,7 +64,7 @@ export function selectFinalTaskRounds(view: TaskView): RoundView[] {
   return [doneRounds.at(-1)!]
 }
 
-function formatDeliverableLine(item: TaskDeliverable): string {
+export function formatDeliverableLine(item: TaskDeliverable): string {
   switch (item.kind) {
     case 'pull_request':
       return `- Pull request: ${item.url}`
@@ -133,13 +135,12 @@ export function formatWorkflowCompletionReport(
     : view.status === 'done'
       ? 'completed'
       : view.status
-  const ranSteps = new Set(
-    view.rounds
-      .filter((round) => round.startedAt !== null || round.outcome !== null)
-      .map((round) => round.stepId),
-  ).size
+  const ranSteps = view.endedEarly
+    ? doneSteps(view.steps)
+    : new Set(view.rounds.filter(begun).map((round) => round.stepId)).size
+  const steps = `${ranSteps} ${view.endedEarly ? 'finished ' : ''}step${ranSteps === 1 ? '' : 's'}`
   const lines: string[] = [
-    `Kettu: Workflow "${view.workflowName}" (task "${view.title}", id: ${view.id}) ${statusLabel} after ${ranSteps} step${ranSteps === 1 ? '' : 's'}.`,
+    `Kettu: Workflow "${view.workflowName}" (task "${view.title}", id: ${view.id}) ${statusLabel} after ${steps}.`,
   ]
 
   if (view.permission !== undefined && view.permission !== null) {
@@ -154,7 +155,7 @@ export function formatWorkflowCompletionReport(
       const summary = stepSummaryById.get(step.id)
       const pin = view.pins[step.id]
       const perm = effectiveStepPermissionLabel(step, view.permission, pin)
-      const state = summary?.skipped ? 'left out by the user' : (summary?.state ?? 'not_reached')
+      const state = (summary && cutShortState(summary)) ?? summary?.state ?? 'not_reached'
       const meta: string[] = [`state=${state}`, `permission=${perm}`]
       if (step.role) meta.push(`role=${step.role}`)
       const agentId = summary?.agentId ?? pin?.agentId ?? null
@@ -164,11 +165,13 @@ export function formatWorkflowCompletionReport(
       }
       lines.push(`- ${stepName(view.workflow, step.id)} (${step.id}: ${meta.join(', ')})`)
     }
+    lines.push(...halfwayLines(view, (step) => stepName(view.workflow, step.id)))
   }
 
   if (finalSteps.length > 0) {
     lines.push('')
-    lines.push(finalSteps.length === 1 ? 'Final step result:' : 'Final step results:')
+    const which = view.endedEarly ? 'Last finished step' : 'Final step result'
+    lines.push(`${which}${finalSteps.length === 1 ? '' : 's'}:`)
     for (const item of finalSteps) {
       const { round } = item
       const meta: string[] = []

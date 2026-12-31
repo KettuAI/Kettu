@@ -6855,9 +6855,9 @@ export class AgentManager {
           }
           if (kiroWillRetry) willRetry = true
 
-          // Signed out or offline, an agent nobody checked may list no models: what is kept stays.
+          // Signed out or offline, OMP and an agent nobody checked list no models: what is kept stays.
           const lostModels =
-            !checkedHidden(slot.def.id) &&
+            (!checkedHidden(slot.def.id) || slot.def.id === 'omp') &&
             !hasModelOption(effectiveConfig) &&
             this.hooks.optionsMeta?.(agentId)?.hasModelOption === true
 

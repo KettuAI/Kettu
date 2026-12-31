@@ -172,6 +172,7 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+import { closeOwnWindow } from '@renderer/stores/session-windows'
 import {
   activeWorkspaceNewSessionScope,
   allowsTerminal,
@@ -357,6 +358,7 @@ export function newSessionInPlace(
   noProject = false,
   hostId?: string | null,
 ): void {
+  if (closeOwnWindow()) return
   placeNewSession(...newSessionStart(projectPath, noProject, hostId))
 }
 

@@ -18,14 +18,12 @@ import { SegmentedControl } from '@renderer/components/segmented-control'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { cn } from '@renderer/lib/utils'
 import {
-  computeBreakout,
-  findBreakoutViewport,
+  findPictureViewport,
+  hasControlsRoom,
   MIN_PICTURE_SCALE,
   observePictureElements,
   pictureInlineSizes,
-  retainWidePicture,
-  sameBreakout,
-  type BreakoutLayout,
+  retainPictureControls,
 } from './picture-layout'
 
 const DRAG_THRESHOLD_PX = 3
@@ -71,16 +69,17 @@ export function BlockFrame({
 
 /**
  * A picture drawn from a block, an SVG or a diagram: transparent and borderless in the prose,
- * centered at natural width and breaking out past the reading column in session replies up to
- * 24 px from the pane edges. Hover controls float in a frosted top-right pill. Wide pictures clamp
- * at a 75% scale floor and scroll horizontally across the full pane width with edge fades and
- * mouse drag-pan support.
+ * centered at its own width and never wider than the text around it. One that is wider shrinks
+ * down to `minScale`, then scrolls inside the column with edge fades and mouse drag-pan support.
+ * The hover controls stand beside the column where the page has room, else in a frosted pill at
+ * the picture's top right corner.
  */
 export function BlockPicture({
   actions,
   open,
   paper,
   naturalWidth,
+  minScale = MIN_PICTURE_SCALE,
   width,
   style,
   onLoad,
@@ -91,15 +90,17 @@ export function BlockPicture({
   actions: ReactNode
   open?: { label: string; onOpen: (picture: HTMLImageElement) => void }
   paper?: boolean
-  /** Intrinsic CSS pixel width of the diagram or SVG, used for breakout and scale floor math. */
+  /** Intrinsic CSS pixel width of the diagram or SVG. */
   naturalWidth?: number
+  /** The smallest share of that width it is shown at. */
+  minScale?: number
 }) {
   const root = useRef<HTMLDivElement>(null)
   const picture = useRef<HTMLImageElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const scrolledRef = useRef(false)
   const [loaded, setLoaded] = useState<{ src: string | undefined; width: number } | null>(null)
-  const [breakout, setBreakout] = useState<BreakoutLayout | null>(null)
+  const [beside, setBeside] = useState(false)
   const [overflow, setOverflow] = useState<PictureOverflow>({ left: false, right: false })
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<{
@@ -114,16 +115,11 @@ export function BlockPicture({
     positiveWidth(width) ??
     (loaded !== null && loaded.src === props.src ? loaded.width : null)
 
-  const updateBreakout = useCallback(() => {
+  const updateBeside = useCallback(() => {
     const el = root.current
-    if (!el || intrinsicWidth === null) {
-      setBreakout((prev) => (prev === null ? prev : null))
-      return
-    }
-    const viewport = findBreakoutViewport(el)
-    const next = viewport ? computeBreakout(el, viewport, intrinsicWidth) : null
-    setBreakout((prev) => (sameBreakout(prev, next) ? prev : next))
-  }, [intrinsicWidth])
+    const viewport = el && findPictureViewport(el)
+    setBeside(viewport ? hasControlsRoom(el, viewport) : false)
+  }, [])
 
   const updateOverflow = useCallback((forceDomRead = false) => {
     const el = stage.current
@@ -150,22 +146,20 @@ export function BlockPicture({
   }, [])
 
   useLayoutEffect(() => {
-    updateBreakout()
-  }, [updateBreakout])
+    updateBeside()
+  }, [updateBeside])
 
-  const hasBreakout = breakout !== null
   useLayoutEffect(() => {
     const el = root.current
-    if (!el || !hasBreakout) return
-    const cleanups: (() => void)[] = []
-    const item = el.closest('[data-slot="message-scroller-item"]')
-    if (item) cleanups.push(retainWidePicture(item))
-    const chunk = el.closest('.markdown-chunk')
-    if (chunk) cleanups.push(retainWidePicture(chunk))
+    if (!el || !beside) return
+    const around = [
+      el.closest('[data-slot="message-scroller-item"]'),
+      el.closest('.markdown-chunk'),
+    ].flatMap((part) => (part ? [retainPictureControls(part)] : []))
     return () => {
-      for (const cleanup of cleanups) cleanup()
+      for (const release of around) release()
     }
-  }, [hasBreakout])
+  }, [beside])
 
   useEffect(() => {
     const el = stage.current
@@ -173,7 +167,7 @@ export function BlockPicture({
     if (!el || !host) return
     let frame = 0
     const onResize = () => {
-      updateBreakout()
+      updateBeside()
       updateOverflow(false)
     }
     const onScroll = () => {
@@ -187,7 +181,7 @@ export function BlockPicture({
     const targets: Element[] = [el]
     if (picture.current) targets.push(picture.current)
     if (host.parentElement) targets.push(host.parentElement)
-    const viewport = findBreakoutViewport(host)
+    const viewport = findPictureViewport(host)
     if (viewport) targets.push(viewport)
     const stopObserving = observePictureElements(targets, onResize)
     el.addEventListener('scroll', onScroll, { passive: true })
@@ -196,12 +190,12 @@ export function BlockPicture({
       stopObserving()
       el.removeEventListener('scroll', onScroll)
     }
-  }, [updateBreakout, updateOverflow, intrinsicWidth, props.src])
+  }, [updateBeside, updateOverflow, intrinsicWidth, props.src])
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => updateOverflow(true))
     return () => cancelAnimationFrame(frame)
-  }, [breakout, updateOverflow])
+  }, [updateOverflow])
 
   const scrollable = overflow.left || overflow.right
   const opened = () => picture.current && open?.onOpen(picture.current)
@@ -219,10 +213,7 @@ export function BlockPicture({
           : { src: props.src, width: measured },
       )
     }
-    requestAnimationFrame(() => {
-      updateBreakout()
-      updateOverflow(true)
-    })
+    requestAnimationFrame(() => updateOverflow(true))
     onLoad?.(event)
   }
 
@@ -274,16 +265,12 @@ export function BlockPicture({
     dragRef.current = null
   }
 
-  const rootStyle: CSSProperties | undefined = breakout
-    ? { width: `${breakout.width}px`, marginLeft: `${breakout.marginLeft}px` }
-    : undefined
-
   const pictureStyle: CSSProperties | undefined =
     intrinsicWidth !== null
       ? ({
           ...style,
-          '--picture-width': `${Math.round(breakout ? breakout.displayWidth : intrinsicWidth)}px`,
-          '--picture-min-width': `${Math.round(breakout ? breakout.displayWidth : intrinsicWidth * MIN_PICTURE_SCALE)}px`,
+          '--picture-width': `${Math.round(intrinsicWidth)}px`,
+          '--picture-min-width': `${Math.round(intrinsicWidth * minScale)}px`,
         } as CSSProperties)
       : style
 
@@ -292,11 +279,9 @@ export function BlockPicture({
       ref={root}
       data-block-frame=""
       data-paper={paper || undefined}
-      data-breakout={breakout ? '' : undefined}
-      data-bleed={breakout?.bleed ? '' : undefined}
+      data-beside={beside || undefined}
       data-scrollable={scrollable || undefined}
       className="block-picture"
-      style={rootStyle}
     >
       <div className="block-picture-actions">
         {open && (

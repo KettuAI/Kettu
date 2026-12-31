@@ -555,6 +555,7 @@ import { approveForAgent, saveForAgent } from './workflow/agent-approval'
 import { WorkflowLibrary, workflowsFile } from './workflow/library'
 import { WorkflowSuggestions, suggestionsFile } from './workflow/suggestions'
 import { needsYouBody } from './workflow/ask-user'
+import { endedBody } from './workflow/brought-about'
 import { publishWorkflowPrompt } from './workflow/prompts'
 import {
   finalStepDisplayName,
@@ -637,6 +638,7 @@ import { imageHandlers } from './host/image-handlers'
 import { sideHandlers } from './host/side-handlers'
 import { fromThere, startTaskOnce } from './host/sent-once'
 import { taskStepHandlers } from './host/task-step-handlers'
+import { workflowTaskTools } from './host/workflow-task-tools'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { ThreadStore } from './threads/store'
 import { UsageManager } from './usage/manager'
@@ -2745,6 +2747,7 @@ export class AgentHost {
       },
       sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Session',
       turnFromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
+      onWorkDelegated: (sessionId) => this.sessions.noteTurnDelegatedWork(sessionId),
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
       createLocalSession: (params) => this.sessions.create(params),
@@ -2792,39 +2795,12 @@ export class AgentHost {
           inspectDraft: (sessionId, draftId, options) =>
             this.workflowSuggestions.inspectDraft(sessionId, draftId, options),
         },
-        tasks: {
-          list: () => this.tasks.list(),
-          get: (taskId) => this.tasks.get(taskId),
-          syncBreakers: () => this.tasks.syncCircuitBreakers(),
-          canAccess: (caller, task) => {
-            if (caller.external) return false
-            const callerBotId =
-              this.bots.botIdOfMainSession(caller.sessionId) ??
-              this.sessions.botIdOfSession(caller.sessionId)
-            if (callerBotId) {
-              if (task.from?.sessionId) {
-                const taskBotId =
-                  this.bots.botIdOfMainSession(task.from.sessionId) ??
-                  this.sessions.botIdOfSession(task.from.sessionId)
-                if (taskBotId === callerBotId) return true
-                if (taskBotId !== null) return false
-              }
-              if (caller.project !== '' && samePath(task.projectPath, caller.project, platform)) {
-                return true
-              }
-              return (
-                this.bots.userSessionLevel(
-                  callerBotId,
-                  caller.sessionId,
-                  this.sessions.botRefOf(caller.sessionId),
-                  { hostId: null, projectPath: task.projectPath, platform },
-                ) !== null
-              )
-            }
-            if (task.from?.sessionId === caller.sessionId) return true
-            return caller.project !== '' && samePath(task.projectPath, caller.project, platform)
-          },
-        },
+        tasks: workflowTaskTools({
+          tasks: () => this.tasks,
+          sessions: () => this.sessions,
+          bots: () => this.bots,
+          platform,
+        }),
         isStep: (sessionId) =>
           (this.tasks?.refOf(sessionId) ?? null) !== null ||
           this.sessions.isTaskStepSession(sessionId),
@@ -3143,6 +3119,7 @@ export class AgentHost {
           this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
         isOwnerDirectBot: (sessionId) => this.sessions.isOwnerDirectBotMain(sessionId),
         isDirectUserTurn: (sessionId) => this.sessions.isDirectUserSessionTurn(sessionId),
+        stepAsksUser: (sessionId, hostId) => this.tasks.asksUser(sessionId, hostId),
         setBotWorkVisibility: (sessionId, visibility) => {
           this.sessions.setBotWorkVisibility(sessionId, visibility)
         },
@@ -3185,6 +3162,7 @@ export class AgentHost {
           this.bots.reportsWorkSessionTo(targetHostId, sessionId, callerSessionId),
         botFollowUpReport: (targetHostId, sessionId, options) =>
           this.bots.keepFollowUpReport(targetHostId, sessionId, options),
+        noteWorkDelegated: (sessionId) => this.sessions.noteTurnDelegatedWork(sessionId),
         canHandOff: (sessionId) =>
           this.settings.bots?.allowAgentHandoff !== false &&
           this.artifactService.offersTool(sessionId, HANDOFF_TO_BOT),
@@ -4162,6 +4140,10 @@ export class AgentHost {
         this.tasks.hasOpenTaskOf(sessionId) ||
         this.bots.hasOpenWorkFrom(sessionId) ||
         this.reminders.hasOpenFor(sessionId),
+      hasOpenReportingDispatchFrom: (sessionId) =>
+        this.dispatcher.hasOpenDispatchFrom(sessionId, { reportingOnly: true }),
+      hasOpenReportingBotWorkFrom: (sessionId) =>
+        this.bots?.hasOpenWorkFrom(sessionId, { reportingOnly: true }) ?? false,
       terminalsOpen: (sessionId) => this.terminalsOpen(sessionId),
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
@@ -4543,6 +4525,7 @@ export class AgentHost {
         },
         workAsked: (requestId, sessionId) =>
           this.sessions.followedBrowser.workStarted(requestId, { sessionId }),
+        noteWorkDelegated: (sessionId) => this.sessions.noteTurnDelegatedWork(sessionId),
         sendMessage: async (sessionId, content, options) => {
           const { portId, device, ...queueOptions } = options ?? {}
           await this.sessions.queue(
@@ -4722,7 +4705,7 @@ export class AgentHost {
         },
         isSessionInFront: (sessionId) => this.sessions.inFrontForUnread(sessionId),
         portFocus: this.sessions.portFocus,
-        shownChanged: (sessionId) => this.sessions.syncShown(sessionId),
+        shownChanged: (sessionId, options) => this.sessions.syncShown(sessionId, options),
         markRead: (sessionId) => this.sessions.noteSeen(sessionId),
         opened: (sessionId) => this.sessions.noteOpened(sessionId),
         messaged: (sessionId) => this.sessions.dropUnreadMark(sessionId),
@@ -5049,9 +5032,9 @@ export class AgentHost {
             .taskEvent({ id, title, workflow, project }, project)
             .then(({ task, extra }) => this.pluginHooks.emit(name, null, { task, step }, {}, extra))
         },
-        ended: (view, written) => {
+        ended: (view, written, answered) => {
           this.scheduleActivity()
-          void this.taskEnded(view, written)
+          void this.taskEnded(view, written, answered)
         },
         sessionBound: (sessionId) => {
           this.scheduleActivity()
@@ -5796,9 +5779,7 @@ export class AgentHost {
             ? t('tasks.done', { title: task.title })
             : t('tasks.dropped', { title: task.title })
     const body =
-      kind === 'needs-you'
-        ? needsYouBody(task, step)
-        : t('tasks.endedBody', { workflow: task.workflowName, steps: task.steps.length })
+      kind === 'needs-you' ? needsYouBody(task, step) : endedBody(task.workflowName, task.steps)
     this.attend({
       type: 'host:attention',
       kind: kind === 'needs-you' ? 'task-needs-you' : 'task-ended',
@@ -5906,8 +5887,11 @@ export class AgentHost {
     })
   }
 
-  /** A task that ended tells the conversation it started from what it delivered. */
-  private async taskEnded(view: TaskView, written: boolean): Promise<void> {
+  /**
+   * A task that ended tells the conversation it started from what it delivered, and its agent, but
+   * for one that ended the task itself and was answered with how it stands.
+   */
+  private async taskEnded(view: TaskView, written: boolean, answered: boolean): Promise<void> {
     const from = view.from
     if (!from) return
     const writtenBy = written
@@ -5919,7 +5903,7 @@ export class AgentHost {
     } catch (error) {
       this.diagnostics.log('warn', `Could not deliver task ${view.id}: ${(error as Error).message}`)
     }
-    if (view.status !== 'done' && view.status !== 'dropped') return
+    if (answered || (view.status !== 'done' && view.status !== 'dropped')) return
     try {
       const finalRounds = selectFinalTaskRounds(view)
       const finalSteps: FinalStepOutcome[] = await Promise.all(

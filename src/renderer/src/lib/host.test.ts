@@ -4488,7 +4488,7 @@ describe('strict session host resolution and no silent local fallback (#11158)',
       await host('sessions.show', { sessionIds: [], focused: false, opened: [] })
       expect(remoteReq).not.toHaveBeenCalled()
 
-      // Per-host `enqueueHostShow` serializes `host('sessions.show')` and `hostAt(..., 'bots.show' / 'sessions.show')`
+      // Per-host `dispatchHostShow` serializes `host('sessions.show')` and `hostAt(..., 'bots.show' / 'sessions.show')`
       // on the same host without blocking local or other remote hosts.
       const orderA: string[] = []
       const orderOther: string[] = []
@@ -4651,6 +4651,42 @@ describe('strict session host resolution and no silent local fallback (#11158)',
             params: { sessionIds: ['known-local-1'], reminders: true, focused: true, opened: [] },
           },
         ])
+
+        // Blurring while `sendLocal` is mid-`probeLocalSession` preempts the in-flight foreground
+        // report so its late probe completion does not send stale `focused: true` after the blur.
+        payloadsLocal.length = 0
+        let releaseBareProbe!: (value: { summary: null }) => void
+        const bareProbeGate = new Promise<{ summary: null }>((resolve) => {
+          releaseBareProbe = resolve
+        })
+        localReq.mockImplementation(async (method: string, params?: unknown) => {
+          if (method === 'sessions.summary') return bareProbeGate
+          if (method === 'sessions.show' || method === 'bots.show') {
+            payloadsLocal.push({ method, params })
+          }
+          return { ok: true }
+        })
+        const fgDuringProbe = host('sessions.show', {
+          sessionIds: ['unprobed-bare-before-blur'],
+          focused: true,
+          opened: ['unprobed-bare-before-blur'],
+        })
+        const blurDuringProbe = host('sessions.show', {
+          sessionIds: ['known-local-1'],
+          focused: false,
+          opened: [],
+        })
+        await blurDuringProbe
+        expect(payloadsLocal).toEqual([
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: false, opened: [] },
+          },
+        ])
+        releaseBareProbe({ summary: { id: 'unprobed-bare-before-blur' } as unknown as null })
+        await fgDuringProbe
+        expect(payloadsLocal).toHaveLength(1)
+        forgetSessionHost('unprobed-bare-before-blur')
       } finally {
         process.off('unhandledRejection', onUnhandled)
       }

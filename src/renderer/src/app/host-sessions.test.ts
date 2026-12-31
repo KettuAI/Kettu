@@ -1326,3 +1326,76 @@ describe("another host's model providers (#9267)", () => {
     expect(env.state()?.configs['claude-code']).toEqual(theirs['claude-code'])
   })
 })
+
+describe('web page-visibility focus guards and bootstrap Bot focus sync (#14144)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('ignores programmatic focus/focusin while document.hidden is true and clears blur only when visible', async () => {
+    vi.resetModules()
+    const winListeners = new Map<string, Set<() => void>>()
+    const docListeners = new Map<string, Set<() => void>>()
+    const attrs = new Set<string>()
+    let hidden = false
+    let focused = true
+
+    vi.stubGlobal('window', {
+      addEventListener: (type: string, fn: () => void) => {
+        if (!winListeners.has(type)) winListeners.set(type, new Set())
+        winListeners.get(type)!.add(fn)
+      },
+      removeEventListener: (type: string, fn: () => void) => winListeners.get(type)?.delete(fn),
+    })
+    vi.stubGlobal('document', {
+      get hidden() {
+        return hidden
+      },
+      activeElement: { tagName: 'DIV' },
+      hasFocus: () => focused,
+      documentElement: {
+        dataset: {},
+        hasAttribute: (name: string) => attrs.has(name),
+        toggleAttribute: (name: string, force?: boolean) => {
+          const on = force ?? !attrs.has(name)
+          if (on) attrs.add(name)
+          else attrs.delete(name)
+          return on
+        },
+      },
+      addEventListener: (type: string, fn: () => void) => {
+        if (!docListeners.has(type)) docListeners.set(type, new Set())
+        docListeners.get(type)!.add(fn)
+      },
+      removeEventListener: (type: string, fn: () => void) => docListeners.get(type)?.delete(fn),
+    })
+
+    const pv = await import('@renderer/lib/page-visibility')
+    const stop = pv.followWindowFocus()
+    try {
+      expect(pv.isWindowUnfocused()).toBe(false)
+
+      // Tab hides while a blur timer is queued -> immediately reports unfocused and timer cannot clear it.
+      for (const fn of winListeners.get('blur') ?? []) fn()
+      hidden = true
+      for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+      expect(pv.isWindowUnfocused()).toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(pv.isWindowUnfocused()).toBe(true)
+
+      // Programmatic `.focus()` (`focusin` / `focus`) while `document.hidden === true` must NOT flip unfocused to false.
+      for (const fn of docListeners.get('focusin') ?? []) fn()
+      for (const fn of winListeners.get('focus') ?? []) fn()
+      expect(pv.isWindowUnfocused()).toBe(true)
+
+      // Becoming visible again with document focus clears unfocused state.
+      hidden = false
+      focused = true
+      for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+      expect(pv.isWindowUnfocused()).toBe(false)
+    } finally {
+      stop()
+    }
+  })
+})

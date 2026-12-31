@@ -7,7 +7,6 @@ import { TerminalInputQueue, TerminalReplayGate } from '@shared/terminal-input'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { openSessionLink } from '@renderer/features/session/open-link'
-import { isShellResizing } from '@renderer/features/shell/shell-resize'
 import { copyOrTell, tellPasteBlocked } from '@renderer/lib/clipboard'
 import { ClipboardBlocked, readClipboardText } from '@renderer/lib/clipboard-access'
 import { createCssColorResolver } from '@renderer/lib/css-color'
@@ -794,12 +793,7 @@ function isGlidingClosed(instance: Instance): boolean {
 }
 
 export function fitNow(instance: Instance): boolean {
-  if (
-    !instance.visible ||
-    !instance.element.isConnected ||
-    isGlidingClosed(instance) ||
-    isShellResizing(instance.element)
-  ) {
+  if (!instance.visible || !instance.element.isConnected || isGlidingClosed(instance)) {
     return false
   }
   const dims = instance.fit.proposeDimensions()

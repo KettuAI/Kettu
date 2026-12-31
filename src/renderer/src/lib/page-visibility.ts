@@ -198,7 +198,7 @@ export function followWindowFocus(
   }
   const onFocus = (): void => {
     clearBlurTimer()
-    setWindowBlurred(false)
+    if (!isPageHidden()) setWindowBlurred(false)
   }
   const onBlur = (): void => {
     clearBlurTimer()

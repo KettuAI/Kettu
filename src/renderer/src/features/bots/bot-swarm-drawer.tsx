@@ -7,18 +7,19 @@ import { onAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { cn } from '@renderer/lib/utils'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import {
+  botDrawerWidth,
   MAX_BOT_BROWSER_WIDTH,
   MIN_BOT_BROWSER_CHAT_WIDTH,
   MIN_BOT_BROWSER_WIDTH,
   resolveBotBrowserLayout,
+  setBotDrawerWidth,
+  useBotPanelStore,
 } from '@renderer/stores/bot-panel'
 
-const DEFAULT_BOT_SWARM_WIDTH = 640
 import { useOverlayStore } from '@renderer/stores/overlays'
 
 const SwarmPane = lazyPart(() =>
@@ -42,7 +43,7 @@ export function BotSwarmDrawer({
   onClose: () => void
 }) {
   const { t } = useTranslation('bots')
-  const [preferredWidth, setPreferredWidth] = useState(DEFAULT_BOT_SWARM_WIDTH)
+  const preferredWidth = useBotPanelStore((s) => botDrawerWidth(s, 'swarm'))
   const [sheetWidth, setSheetWidth] = useState(0)
   const [maximized, setMaximized] = useState(false)
   const [resizing, setResizing] = useState(false)
@@ -59,16 +60,11 @@ export function BotSwarmDrawer({
     }
     sync(el.clientWidth)
     if (typeof ResizeObserver === 'undefined') return
-    const resizeDefer = createShellResizeDeferrer(el, () => sync(el.clientWidth))
     const observer = new ResizeObserver(([entry]) => {
-      if (resizeDefer.defer()) return
       if (entry) sync(entry.contentRect.width)
     })
     observer.observe(el)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [containerRef])
 
   const layout = resolveBotBrowserLayout(sheetWidth, preferredWidth)
@@ -161,7 +157,7 @@ export function BotSwarmDrawer({
 
       if (commit && moved) {
         drawerEl.style.setProperty('--kbp-browser-w', `${lastAppliedWidth}px`)
-        setPreferredWidth(lastAppliedWidth)
+        setBotDrawerWidth('swarm', lastAppliedWidth)
       } else if (!commit && moved) {
         drawerEl.style.setProperty('--kbp-browser-w', `${startWidth}px`)
       }
@@ -290,7 +286,7 @@ export function BotSwarmDrawer({
             className="kbp-divider-handle app-region-no-drag"
             data-separator={resizing ? 'active' : undefined}
             onPointerDown={handleResizePointerDown}
-            onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_SWARM_WIDTH)}
+            onDoubleClick={() => setBotDrawerWidth('swarm', null)}
           />
         )}
       </section>

@@ -196,6 +196,8 @@ export interface BotSessionBridge {
   }>
   /** Work was asked for in `sessionId`, whose desktop app its session opens pages in. */
   workAsked?(requestId: string, sessionId: string): void
+  /** Notes that `sessionId`'s active turn handed reporting work out. */
+  noteWorkDelegated?(sessionId: string): void
   /** A Bot's own skills and servers, or its switch, changed: its open sessions take the new set. */
   botToolsChanged?(): void
   /** Sends user or Kettu system content to a local session. */
@@ -440,7 +442,7 @@ export interface BotSessionBridge {
   isSessionInFront?(sessionId: string): boolean
   portFocus?: import('../sessions/port-focus').PortFocus
   /** Notifies SessionManager when the set of client ports showing a Bot main session changes. */
-  shownChanged?(sessionId: string): void
+  shownChanged?(sessionId: string, options?: { markRead?: boolean }): void
   /** Marks a local session as read (clears unread attention). */
   markRead?(sessionId: string): void
   /** The user opened this chat, which ends their own unread mark on it. */
