@@ -891,16 +891,17 @@ describe('hook lifecycle events (#7029)', () => {
     const bash = { type: 'tool_use', id: 'b', name: 'Bash' }
     const web = { type: 'server_tool_use', id: 'w', name: 'web_search' }
     const done = send({ type: 'web_search_tool_result', tool_use_id: 'w' })
-    const star = hook('PreToolUse:*')
-    expect(run([send({ ...bash, name: 'TaskCreate' }), star]).entries).toHaveLength(1)
+    const star = { ...hook('PreToolUse:*'), stderr: 'denied' }
+    expect(run([send({ ...bash, name: 'TaskCreate' }), star]).entries).toMatchObject([
+      { status: 'failed', content: [{ markdown: expect.stringContaining(star.stderr) }] },
+    ])
     expect(run([send(web, bash), star, hook('PreToolUse:web_search')]).entries).toHaveLength(4)
     expect(run([send(web, bash), done, star]).entries).toHaveLength(2)
     const inline = hook(`PreToolUse: ${fullPsCommand}`)
     expect(run([send(bash), inline, hook(fullPsCommand)]).entries).toHaveLength(3)
     const agent = { ...bash, id: 'a', name: 'Agent' }
-    const task = { type: 'system', subtype: 'task_started', task_id: 's', tool_use_id: 'a' }
-    const started = { ...task, task_type: 'local_agent' }
-    expect(run([send(agent, bash), started, star]).entries).toHaveLength(1)
+    const task = { type: 'system', subtype: 'task_started', task_id: 's', task_type: 'local_agent' }
+    expect(run([send(agent, bash), { ...task, tool_use_id: 'a' }, star]).entries).toHaveLength(1)
   })
 
   it('preserves full PowerShell command, exit code, stderr, and stdout on failed hook_response', () => {

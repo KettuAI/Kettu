@@ -981,10 +981,8 @@ export class ClaudeMapper {
     const out = output()
     const { name } = block
     if (!preview) this.tools.set(block.id, { name, input: block.input, sessionId })
-    if (!preview && !ctx.replaying) {
-      const pending = this.pendingTools.get(ctx.scope) ?? new Map<string, ToolUseBlock>()
-      this.pendingTools.set(ctx.scope, pending.set(block.id, block))
-    }
+    const pending = !preview && !ctx.replaying && (this.pendingTools.get(ctx.scope) ?? new Map())
+    if (pending) this.pendingTools.set(ctx.scope, pending.set(block.id, block))
     // The host wrote the plan or the report from the call itself; a call that waits for an answer keeps its row.
     if (isClaudeRowlessCall(name) && !asked) return out
     if (name === 'TodoWrite') {
@@ -1770,9 +1768,10 @@ export class ClaudeMapper {
             if (hookEvent !== 'PreToolUse') return out
             const inline = !hook.hookMatcher && hookName && hookName.replace(/:$/, '') !== hookEvent
             const part = hook.hookMatcher?.match(/^[\w-]+$/)?.[0] ?? ''
-            const calls = [...(this.pendingTools.get(ctx.scope)?.values() ?? [])].filter(
-              ({ id, name }) => !this.subagents.has(id) && name.includes(part),
-            )
+            const matches = ({ id, name }: ToolUseBlock) =>
+              !this.subagents.has(id) &&
+              (name.includes(part) || (part === 'Task' && name === 'Agent'))
+            const calls = [...(this.pendingTools.get(ctx.scope)?.values() ?? [])].filter(matches)
             const visible = ({ type, name: n, id }: ToolUseBlock) =>
               type === 'tool_use' &&
               !PLAN_TOOLS.has(n) &&
