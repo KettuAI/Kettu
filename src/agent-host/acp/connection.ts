@@ -1181,7 +1181,9 @@ export class AcpConnection implements AgentConnection {
   private readonly agyTurnNotice = new Map<string, { id: string | null; message: string }>()
   /** agy sessions whose current prompt or steered segment is a `/compact` awaiting completion. */
   private readonly agyPendingCompact = new AgyRunningCompacts((id) =>
-    compactsAgy(this.version) ? this.targets.get(id) : undefined,
+    this.prompting.has(id) && !this.isClosed && compactsAgy(this.version)
+      ? this.targets.get(id)
+      : undefined,
   )
   /** Replayed `/compact` tracking during `session/load` for Antigravity. */
   private readonly agyReplayCompaction = new AgyReplayCompactionState()
@@ -6030,7 +6032,7 @@ export class AcpConnection implements AgentConnection {
         this.agyStreamRetry?.onActivity(sessionId)
         const state = this.agySuggestions.get(sessionId)
         if (isCompact) {
-          this.agyPendingCompact.add(sessionId)
+          if (this.prompting.has(sessionId)) this.agyPendingCompact.add(sessionId)
           if (state) state.isCompact = true
         } else {
           if (this.agyPendingCompact.delete(sessionId) && compactsAgy(this.version)) {
@@ -6149,7 +6151,6 @@ export class AcpConnection implements AgentConnection {
     if (collector) collector.cancelled = true
     const startedAt = performance.now()
     if (this.agy) {
-      this.agyPendingCompact.delete(sessionId)
       this.agyNotFoundRetry.get(sessionId)?.cancel()
       this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
     }

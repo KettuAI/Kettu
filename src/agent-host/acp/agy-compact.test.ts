@@ -5,6 +5,7 @@ import {
   AGY_AUTO_COMPACT_RETRY_MIN_GROWTH_PERCENT,
   AGY_AUTO_COMPACT_RETRY_MIN_TURNS,
   AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
+  AgyRunningCompacts,
   classifyAgyCompactText,
   compactsAgy,
   createAgyAutoCompactState,
@@ -15,7 +16,31 @@ import {
   sentCompact,
   shouldTriggerAgyAutoCompact,
 } from './agy-compact'
+import type { SessionTarget } from '../connection'
+import { newTurnScope } from '../session-updates'
 import { isKnownContextUsage } from '../sessions/compact-usage'
+
+describe('AgyRunningCompacts', () => {
+  it('shows each command once, and none that was taken back, ended or closed by then', async () => {
+    const shown: string[] = []
+    const thread = { order: [], byId: {} }
+    const context = () => ({ thread, scope: newTurnScope(), now: 0, nextId: () => 'e:1' })
+    const targetOf = (id: string) =>
+      ({ context, apply: () => shown.push(id) }) as unknown as SessionTarget
+    const compacts = new AgyRunningCompacts((id) => (id === 'ended' ? undefined : targetOf(id)))
+    const later = () => new Promise((resolve) => setTimeout(resolve, 5))
+    for (const id of ['twice', 'twice', 'taken back', 'ended']) compacts.add(id)
+    expect(compacts.delete('taken back')).toBe(true)
+    await later()
+    expect(shown).toEqual(['twice'])
+
+    compacts.add('closed')
+    compacts.clear()
+    await later()
+    expect(shown).toEqual(['twice'])
+    expect(compacts.delete('closed')).toBe(false)
+  })
+})
 
 describe('agy-compact helpers', () => {
   it('checks agy version support and /compact prompt prefix', () => {

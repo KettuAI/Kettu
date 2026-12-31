@@ -64,7 +64,7 @@ function connect(
   turn?: (client: AgentContext, sessionId: string) => Promise<void>,
   tiers: (typeof TIER | null)[] = [],
   declared = true,
-  stopReason: 'end_turn' | 'cancelled' = 'end_turn',
+  stopReason: 'end_turn' | 'cancelled' | 'refusal' = 'end_turn',
   extra: Partial<AcpHooks> = {},
 ) {
   const prompted: string[] = []
@@ -257,6 +257,60 @@ describe("agy's /compact", () => {
     // The host ends the divider of a turn that was stopped, which shows as cancelled.
     const stopped = await compactTurn('1.5.9', '/compact', 'cancelled')
     expect(dividers(stopped.entries()).filter((e) => e.status === 'completed')).toEqual([])
+  })
+
+  /** Sends `/compact` to an agy that is silent until `finish`, once its divider shows as running. */
+  async function runningCompact(stopReason?: 'end_turn' | 'refusal') {
+    let finish!: () => void
+    const silent = new Promise<void>((resolve) => (finish = resolve))
+    const { connection } = connect('1.5.9', () => silent, [], true, stopReason)
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/tmp/agy-probe')
+    const thread = threadTarget()
+    connection.register(sessionId, thread.target)
+    const turn = connection.prompt(sessionId, [{ type: 'text', text: '/compact' }])
+    const shown = () => dividers(thread.entries())
+    await vi.waitFor(() => expect(shown()).toMatchObject([{ status: 'in_progress' }]))
+    const usage = thread.usage()
+    const end = async () => {
+      finish()
+      await turn
+      return shown()
+    }
+    return { connection, sessionId, thread, usage, end }
+  }
+
+  it('shows it as running from the start, and as failed when agy ends it for another reason', async () => {
+    expect(await (await runningCompact()).end()).toMatchObject([{ status: 'completed' }])
+    const refused = await runningCompact('refusal')
+    expect(await refused.end()).toMatchObject([{ status: 'failed' }])
+    expect(refused.thread.usage()).toEqual(refused.usage)
+  })
+
+  it('leaves none running when the turn ends just as agy takes the command', async () => {
+    let answer!: () => void
+    const first = new Promise<void>((resolve) => (answer = resolve))
+    let prompts = 0
+    const { connection } = connect('1.5.18', async () => {
+      if (++prompts === 1) await first
+      else answer()
+    })
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/tmp/agy-probe')
+    const thread = threadTarget()
+    connection.register(sessionId, thread.target)
+    const turn = connection.prompt(sessionId, [{ type: 'text', text: 'go on' }])
+    await vi.waitFor(() => expect(prompts).toBe(1))
+    await connection.steer(sessionId, [{ type: 'text', text: '/compact' }])
+    await turn
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(dividers(thread.entries()).filter((e) => e.status === 'in_progress')).toEqual([])
+  })
+
+  it('ends it when agy was done just before it was stopped', async () => {
+    const late = await runningCompact()
+    await late.connection.cancel(late.sessionId)
+    expect(await late.end()).toMatchObject([{ status: 'completed' }])
   })
 
   it('adds none on a version it was not checked on', async () => {

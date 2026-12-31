@@ -107,15 +107,17 @@ function runningCompaction(thread: ThreadState): string | null {
  * so the divider shows as running from when agy took the command until it ends.
  */
 export class AgyRunningCompacts {
-  private readonly sessions = new Set<string>()
+  /** Each with the timer that shows its divider. */
+  private readonly sessions = new Map<string, ReturnType<typeof setTimeout>>()
 
+  /** `targetOf` gives a session's target only while a prompt of it runs. */
   constructor(private readonly targetOf: (sessionId: string) => SessionTarget | undefined) {}
 
   add(sessionId: string): void {
-    this.sessions.add(sessionId)
+    this.delete(sessionId)
     // A steered command joins the thread right after this, and its divider goes below it.
-    setTimeout(() => {
-      const target = this.sessions.has(sessionId) ? this.targetOf(sessionId) : undefined
+    const timer = setTimeout(() => {
+      const target = this.targetOf(sessionId)
       const ctx = target?.context()
       if (!target || !ctx || runningCompaction(ctx.thread) !== null) return
       const out: MapperOutput = { patches: [], effects: [] }
@@ -123,14 +125,16 @@ export class AgyRunningCompacts {
       addEntry(ctx, out, { kind: 'compaction', id, status: 'in_progress', summary: '' })
       target.apply(out)
     }, 0)
+    this.sessions.set(sessionId, timer)
   }
 
   delete(sessionId: string): boolean {
+    clearTimeout(this.sessions.get(sessionId))
     return this.sessions.delete(sessionId)
   }
 
   clear(): void {
-    this.sessions.clear()
+    for (const sessionId of [...this.sessions.keys()]) this.delete(sessionId)
   }
 }
 
