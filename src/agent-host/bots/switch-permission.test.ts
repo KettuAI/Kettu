@@ -422,34 +422,37 @@ it('keeps full access where the user last used the other agent in plan', async (
   expect(h.options.rememberedOf('opencode').mode).toBe('plan')
 })
 
-it('starts work with full access on an agent that opens in plan by itself', async () => {
-  const h = await startHost()
-  h.hooks.opensIn = 'plan'
-  const work = await h.deliver('full', 'full-access', 'opencode')
-  expect(h.seen[0]).toMatchObject({ mode: 'build' })
-  expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'build' })
-  // As another computer asks for it.
-  const far = await h.sessions.create({
-    agentId: 'opencode',
-    projectPath: folder,
-    prompt: [{ type: 'text', text: 'From afar' }],
-    title: 'Far job',
-    scope: { level: 'commands', web: true },
-    permissionMode: 'full-access',
-    options: { mode: 'full-access' },
-    registerProject: false,
-    bot: {
-      botId: 'far-bot',
-      role: 'work',
-      requestId: 'far-1',
-      homeHostId: 'far',
-      sourceKind: 'main',
-    },
-  } as Parameters<typeof h.sessions.create>[0])
-  await vi.waitFor(async () =>
-    expect(await h.sessions.toolMode(far.id)).toMatchObject({ id: 'build' }),
-  )
-})
+it.each(['full-access', 'build'])(
+  'starts work in %s on an agent that opens in plan',
+  async (mode) => {
+    const h = await startHost()
+    h.hooks.opensIn = 'plan'
+    const work = await h.deliver('full', mode, 'opencode')
+    expect(h.seen[0]).toMatchObject({ mode: 'build' })
+    expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'build' })
+    // As another computer asks for it.
+    const far = await h.sessions.create({
+      agentId: 'opencode',
+      projectPath: folder,
+      prompt: [{ type: 'text', text: 'From afar' }],
+      title: 'Far job',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'full-access',
+      options: { mode },
+      registerProject: false,
+      bot: {
+        botId: 'far-bot',
+        role: 'work',
+        requestId: 'far-1',
+        homeHostId: 'far',
+        sourceKind: 'main',
+      },
+    } as Parameters<typeof h.sessions.create>[0])
+    await vi.waitFor(async () =>
+      expect(await h.sessions.toolMode(far.id)).toMatchObject({ id: 'build' }),
+    )
+  },
+)
 
 it('does not go back to full access from a mode that asks', async () => {
   const h = await startHost()

@@ -661,6 +661,7 @@ import {
   inheritedMode,
   isRanked,
   isUnrankedFullAccessMode,
+  isUnrankedWidestMode,
   matchUnrankedMode,
   modeLabel,
   modeRank,
@@ -21055,12 +21056,12 @@ export class SessionManager {
     return harnessOf(agentId) === 'claude-code' ? allowsClaudeBypass() : true
   }
 
-  /** Has a session on an unranked agent open in its widest mode when `mode` asks for full access. */
+  /** Has a session on an unranked agent open in its widest mode when `mode` names that. */
   private startInWidestMode(live: Live, agentId: AgentId, mode: string): void {
     const offer = unrankedModesOf(this.deps.options?.get(agentId) ?? null)
-    if (!offer || !isUnrankedFullAccessMode(mode, agentId)) return
-    const widest = matchUnrankedMode(agentId, offer.modes, mode)
-    if (widest) live.startValues[offer.optionId] = widest.id
+    const named = offer && matchUnrankedMode(agentId, offer.modes, mode)
+    if (named && isUnrankedWidestMode(named.id, agentId))
+      live.startValues[offer.optionId] = named.id
   }
 
   /** Strips any permission mode option so scoped sessions never start in a broader mode. */
