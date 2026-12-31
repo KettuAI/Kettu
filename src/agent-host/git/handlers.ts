@@ -149,7 +149,10 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
     'git.pullRequestFiles': ({ projectPath, url }) =>
       gitProjectCall(projectPath, (g, p) => g.pullRequestFiles(p, url)),
     'git.pullRequestDiscussions': ({ projectPath, url }) =>
-      gitProjectCall(projectPath, (g, p) => g.pullRequestDiscussions(p, url)),
+      gitProjectCall(projectPath, (g, p) => {
+        g.pullRequestOpened(url)
+        return g.pullRequestDiscussions(p, url)
+      }),
     'git.replyPullRequestDiscussion': ({ projectPath, ...request }, { portId }) => {
       if (!isUserPort(portId)) {
         throw new HostError('forbidden', t('git.discussions.notUser'))
@@ -298,7 +301,11 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       gitProjectCall(projectPath, (g, p) => g.compareWorkingTree(p, oid)),
     'git.compareCommits': ({ projectPath, base, head }) =>
       gitProjectCall(projectPath, (g, p) => g.compareCommits(p, base, head)),
-    'git.pullRequest': ({ url, fresh }) => gitCall((g) => g.pullRequest(url, fresh)),
+    'git.pullRequest': ({ url, fresh }) =>
+      gitCall((g) => {
+        g.pullRequestOpened(url)
+        return g.pullRequest(url, fresh)
+      }),
     'git.issue': ({ url, fresh }) => gitCall((g) => g.issue(url, fresh)),
     'git.stack': ({ url, fresh }) => gitCall((g) => g.stack(url, fresh)),
     'git.searchReferences': ({ owner, repo, query }) =>
@@ -314,7 +321,11 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
     'git.commitAuthorAvatars': ({ projectPath, commits }) =>
       gitProjectCall(projectPath, (g, p) => g.commitAuthorAvatars(p, commits)),
     'git.currentPullRequest': ({ projectPath }) =>
-      gitProjectCall(projectPath, (g, p) => g.currentPullRequest(p)),
+      gitProjectCall(projectPath, async (g, p) => {
+        const pr = await g.currentPullRequest(p)
+        if (pr) g.pullRequestOpened(pr.url)
+        return pr
+      }),
     'git.tools': () => gitCall((g) => g.tools()),
   }
 }

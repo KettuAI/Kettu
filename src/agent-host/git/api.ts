@@ -351,7 +351,10 @@ export interface GitServiceApi {
   cachedPullRequest(url: string): PullRequest | null
   /** Collects failed CI logs and unresolved review context for PR AutoFix. */
   fetchAutoFixContext(projectPath: string, pr: PullRequest): Promise<AutoFixContext>
-  /** Independent background poll pool for PRs with AutoFix enabled. */
+  /**
+   * Independent background poll pool for PRs with AutoFix enabled: asked about often while checks
+   * run and after a change, less and less while nothing happens.
+   */
   watchAutoFixPullRequest(
     url: string,
     projectPath: string,
@@ -359,6 +362,8 @@ export interface GitServiceApi {
   ): void
   unwatchAutoFixPullRequest(url: string): void
   setAutoFixWatches(watches: ReadonlyArray<{ url: string; projectPath: string }>): void
+  /** The user looks at the pull request at `url`, so AutoFix asks about it often again. */
+  pullRequestOpened(url: string): void
   onAutoFixPullRequest(listener: (pr: PullRequest, projectPath: string) => void): () => void
   /**
    * Replaces the pull request and issue URLs a subscriber shows. The open ones are read again

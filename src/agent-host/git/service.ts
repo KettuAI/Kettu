@@ -5,7 +5,6 @@ import { join, posix, win32 } from 'node:path'
 import type { AutoFixContext } from '@shared/autofix'
 import {
   estimateFileDiffBytes,
-  GITHUB_PULL_REQUEST_URL,
   gitlabHostKey,
   pullRequestTargetOf,
   sameGithubRepository,
@@ -37,6 +36,8 @@ import type {
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
+import { samePath } from '../paths'
+import { createAutoFixWatches } from './autofix-watch'
 import {
   readBranches,
   readRemoteBranches,
@@ -128,6 +129,7 @@ import {
   committedBranch,
   createEmitter,
   hasObservedRefsChange,
+  hasReachedUpstream,
   lruGet,
   lruSet,
   lruSetWithByteBudget,
@@ -168,8 +170,6 @@ const EDIT_TOOL_REFRESH_DEBOUNCE_MS = 1_500
 const IDLE_PROJECT_EVICT_MS = 5 * 60_000
 export const TOOLS_TRANSIENT_CACHE_MS = 5_000
 const BACKGROUND_FETCH_INTERVAL_MS = 5 * 60_000
-const AUTOFIX_POLL_MIN_MS = 10_000
-const AUTOFIX_POLL_MAX_MS = 20_000
 const AUTOFIX_MAX_FAILED_LOG_RUNS = 5
 /** Baseline freshness reuse window for fast repos when watcher is alive and epochs match. */
 const STATUS_FRESH_MS = 800
@@ -439,7 +439,10 @@ export function createGitService(
     invalidateTransientTools() {
       if (toolsTransient) toolsProbedAt = 0
     },
-    emitReferenceChanged: (url, value) => referenceChanged.emit(url, value),
+    emitReferenceChanged(url, value) {
+      referenceChanged.emit(url, value)
+      if (value.kind === 'pull') autoFixWatches.seen(value.pullRequest)
+    },
     syncWatchedPullRequestStates,
     knownProjectPullRequests() {
       const seen = new Set<ProjectState>()
@@ -462,28 +465,26 @@ export function createGitService(
     },
   })
 
-  interface AutoFixWatchEntry {
-    projectPath: string
-    timer: ReturnType<typeof setTimeout> | null
-    inflight: boolean
-    failures: number
-    resetRequested: boolean
-  }
-  const autoFixWatches = new Map<string, AutoFixWatchEntry>()
+  const autoFixWatches = createAutoFixWatches({
+    now,
+    async read(url) {
+      const outcome = await track(viewPullRequestByUrl(exec, url, homedir()))
+      return outcome.ok ? outcome.value : null
+    },
+    found(pr, projectPath) {
+      references.recordPullRequest(pr)
+      autoFixPullRequestChanged.emit(pr, projectPath)
+    },
+  })
 
-  function autoFixDelayMs(pr: PullRequest | null, failures = 0): number {
-    if (failures > 0) {
-      return Math.min(AUTOFIX_POLL_MIN_MS * 2 ** (failures - 1), AUTOFIX_POLL_MAX_MS * 6)
-    }
-    if (!pr || pr.checks.state === 'pending') return AUTOFIX_POLL_MIN_MS
-    return AUTOFIX_POLL_MAX_MS
-  }
-
-  function clearAutoFixTimer(entry: AutoFixWatchEntry): void {
-    if (entry.timer !== null) {
-      clearTimeout(entry.timer)
-      entry.timer = null
-    }
+  /** Has AutoFix ask soon about the pull request of the branch that `folder` has checked out. */
+  function startOverAutoFix(folder: string, status: GitStatus | null): void {
+    const target = status && pullRequestTargetOf(status)
+    autoFixWatches.startOver(({ projectPath, pr }) =>
+      target && pr
+        ? target.branch === pr.head && sameGithubRepository(target.repository, pr)
+        : samePath(projectPath, folder, process.platform),
+    )
   }
 
   function syncWatchedPullRequestStates(nextPr: PullRequest): void {
@@ -522,54 +523,6 @@ export function createGitService(
         changed = true
       }
       if (changed) setBranchPullRequests(state, nextMap)
-    }
-  }
-
-  function scheduleAutoFixWatch(url: string, delayMs: number): void {
-    if (disposed) return
-    const entry = autoFixWatches.get(url)
-    if (!entry) return
-    clearAutoFixTimer(entry)
-    entry.timer = setTimeout(() => {
-      entry.timer = null
-      void because('timer', () => track(pollAutoFixWatch(url)))
-    }, delayMs)
-    entry.timer.unref()
-  }
-
-  async function pollAutoFixWatch(url: string): Promise<void> {
-    if (disposed) return
-    const entry = autoFixWatches.get(url)
-    if (!entry || entry.inflight) return
-    entry.inflight = true
-    let nextPr: PullRequest | null = null
-    try {
-      const outcome = await viewPullRequestByUrl(exec, url, homedir())
-      if (disposed || !autoFixWatches.has(url)) return
-      if (outcome.ok) {
-        entry.failures = 0
-        nextPr = outcome.value
-        references.recordPullRequest(nextPr)
-        autoFixPullRequestChanged.emit(nextPr, entry.projectPath)
-        if (nextPr.state !== 'open') {
-          clearAutoFixTimer(entry)
-          autoFixWatches.delete(url)
-          return
-        }
-      } else {
-        entry.failures += 1
-      }
-    } catch {
-      entry.failures += 1
-    } finally {
-      entry.inflight = false
-    }
-    if (!disposed && autoFixWatches.has(url)) {
-      const delay = entry.resetRequested
-        ? AUTOFIX_POLL_MIN_MS
-        : autoFixDelayMs(nextPr, entry.failures)
-      entry.resetRequested = false
-      scheduleAutoFixWatch(url, delay)
     }
   }
 
@@ -1199,6 +1152,9 @@ export function createGitService(
       emitStatus(target, normalized)
     } else if (addedAliases.length > 0) {
       emitStatus(target, normalized, addedAliases)
+    }
+    if (hasReachedUpstream(previous, normalized)) {
+      startOverAutoFix(target.projectPath, normalized)
     }
     if (isLive(target)) {
       ensureWatcher(target, normalized)
@@ -2219,53 +2175,14 @@ export function createGitService(
       }
     },
 
-    watchAutoFixPullRequest(url, projectPath, watchOptions) {
-      if (disposed || !GITHUB_PULL_REQUEST_URL.test(url)) return
-      const existing = autoFixWatches.get(url)
-      if (existing) {
-        existing.projectPath = projectPath
-        existing.failures = 0
-        if (watchOptions?.resetDelay) {
-          existing.resetRequested = true
-          if (!existing.inflight) {
-            existing.resetRequested = false
-            clearAutoFixTimer(existing)
-            scheduleAutoFixWatch(url, AUTOFIX_POLL_MIN_MS)
-          }
-          return
-        }
-        if (existing.timer === null && !existing.inflight) {
-          scheduleAutoFixWatch(url, AUTOFIX_POLL_MIN_MS)
-        }
-        return
-      }
-      autoFixWatches.set(url, {
-        projectPath,
-        timer: null,
-        inflight: false,
-        failures: 0,
-        resetRequested: false,
-      })
-      scheduleAutoFixWatch(url, AUTOFIX_POLL_MIN_MS)
-    },
+    watchAutoFixPullRequest: autoFixWatches.watch,
 
-    unwatchAutoFixPullRequest(url) {
-      const entry = autoFixWatches.get(url)
-      if (!entry) return
-      clearAutoFixTimer(entry)
-      autoFixWatches.delete(url)
-    },
+    unwatchAutoFixPullRequest: autoFixWatches.unwatch,
 
-    setAutoFixWatches(watches) {
-      const nextUrls = new Set<string>()
-      for (const item of watches) {
-        if (!GITHUB_PULL_REQUEST_URL.test(item.url)) continue
-        nextUrls.add(item.url)
-        api.watchAutoFixPullRequest(item.url, item.projectPath)
-      }
-      for (const url of [...autoFixWatches.keys()]) {
-        if (!nextUrls.has(url)) api.unwatchAutoFixPullRequest(url)
-      }
+    setAutoFixWatches: autoFixWatches.set,
+
+    pullRequestOpened(url) {
+      autoFixWatches.startOver((watch) => watch.url === url)
     },
 
     onAutoFixPullRequest: autoFixPullRequestChanged.on,
@@ -3104,6 +3021,7 @@ export function createGitService(
 
     turnEnded(projectPath, sessionId) {
       const state = lookup(projectPath)
+      startOverAutoFix(projectPath, state?.status ?? null)
       if (!state || disposed) return
       for (const [key, call] of state.calls) {
         if (call.sessionId === sessionId) state.calls.delete(key)
@@ -3136,8 +3054,7 @@ export function createGitService(
       graphRequests.abortAll()
       revertUndoStore.clear()
       references.stop()
-      for (const entry of autoFixWatches.values()) clearAutoFixTimer(entry)
-      autoFixWatches.clear()
+      autoFixWatches.stop()
       if (backgroundFetch !== null) clearInterval(backgroundFetch)
       backgroundFetch = null
       for (const state of uniqueStates()) {
