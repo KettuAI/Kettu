@@ -42,6 +42,7 @@ import { queuePendingProviderImport } from '@renderer/stores/providers'
 import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
 import { revealMessage } from '@renderer/stores/reveal'
+import { queueScreenHandover } from '@renderer/stores/screen-windows-init'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { checkForUpdates } from '@renderer/stores/updates'
@@ -417,9 +418,7 @@ export function useAppCommands(): void {
           break
         case 'show-screen':
           coordinator.cancel()
-          void import('@renderer/stores/screen-windows').then((m) =>
-            m.takeScreenBack(command.handover),
-          )
+          queueScreenHandover(command.handover)
           break
         // The menu and native swipe/app-command events share these commands; keep Settings openable.
         case 'go-back':
