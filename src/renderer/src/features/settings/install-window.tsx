@@ -2,6 +2,8 @@
 // picked what it installs, which version, where it comes from, the folder it goes into, its size
 // when known and what it needs, before anything runs.
 
+import '@renderer/styles/affect/settings-appearance.css'
+import '@renderer/styles/affect/settings-harnesses.css'
 import { useEffect, useState, type ReactNode } from 'react'
 import { ArrowUpRight01Icon, Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'

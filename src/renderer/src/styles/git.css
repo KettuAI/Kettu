@@ -1,34 +1,7 @@
 /* The parts the Git pane, the branch popover and the history share (features/git/parts). Two
    surfaces only: the page, and the window gray of a toolbar or a docked bar, with one line where
-   they meet. */
-
-/* Built from the theme's tokens, on every theme scope, so an installed theme colors them too. */
-:root,
-[data-theme] {
-  --git-bar: light-dark(var(--bg-subtle), color-mix(in srgb, var(--bg-surface) 77%, var(--bg-app)));
-  /* What a field or an outlined button is filled with on the gray. */
-  --git-well: var(--bg-raised);
-  --git-line: rgb(from var(--fill-ink) r g b / 9%);
-  --git-button-line: rgb(from var(--fill-ink) r g b / 15%);
-  /* The selected row while its list has the focus, and while it has not. */
-  --git-select: light-dark(
-    rgb(from var(--control-on) r g b / 14%),
-    rgb(from var(--control-on) r g b / 24%)
-  );
-  --git-select-idle: light-dark(
-    rgb(from var(--fill-ink) r g b / 7.5%),
-    rgb(from var(--fill-ink) r g b / 10%)
-  );
-  --git-zebra: light-dark(
-    rgb(from var(--fill-ink) r g b / 1.7%),
-    rgb(from var(--fill-ink) r g b / 2.9%)
-  );
-  --git-pop-bg: light-dark(var(--bg-raised), var(--bg-surface));
-  --git-pop-head: light-dark(
-    var(--git-bar),
-    color-mix(in srgb, var(--fill-ink) 3.5%, var(--bg-surface))
-  );
-}
+   they meet. Shared --git-* color tokens live in styles/theme.css; split buttons and compact Git
+   menus live in styles/git-controls.css. */
 
 .kg-bar {
   flex: none;
@@ -523,39 +496,6 @@
   height: calc(9.5px * var(--ui-scale));
   background: var(--git-pop-bg);
   box-shadow: inset 0 0 0 1.75px var(--git-graph-lane-0);
-}
-
-/* Split button in commit dock and popover section titles: action and method menu share one outline. */
-.kg-split {
-  display: inline-flex;
-  flex: none;
-  align-items: stretch;
-}
-.kg-split__caret {
-  position: relative;
-}
-.kg-split__caret::before {
-  content: '';
-  position: absolute;
-  inset-block: 0;
-  inset-inline-start: 0;
-  width: var(--git-line-width);
-  background: color-mix(in srgb, currentColor 22%, transparent);
-  pointer-events: none;
-}
-.kg-split__main {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-  border-inline-end-width: 0;
-}
-.kg-split__menu {
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  border-inline-start-width: var(--git-line-width);
-  padding-inline: calc(5px * var(--spacing-scale));
-}
-.kg-split__menu[data-primary] {
-  border-inline-start-color: color-mix(in srgb, currentColor 22%, transparent);
 }
 
 /* Commit author & co-author avatar stack: overlapping circles that spread rightward in 0.22 s
@@ -1567,62 +1507,6 @@
 .kg-det__preview {
   background: var(--bg-app);
   padding-block: calc(4px * var(--spacing-scale));
-}
-/* Compact 26 px menus for Git dropdowns, submenus, selects, and context menus only. */
-.kg-menu {
-  --row-height: var(--git-row-height);
-  border-radius: calc(9px * var(--ui-scale));
-  padding: calc(4px * var(--spacing-scale));
-}
-.kg-menu [data-slot='select-group'] {
-  padding: 0;
-}
-.kg-menu
-  :is(
-    [data-slot$='menu-item'],
-    [data-slot$='sub-trigger'],
-    [data-slot$='checkbox-item'],
-    [data-slot$='radio-item'],
-    [data-slot='select-item']
-  ) {
-  min-height: var(--git-row-height);
-  gap: calc(8px * var(--spacing-scale));
-  padding-block: calc(3px * var(--spacing-scale));
-  border-radius: var(--git-row-radius);
-}
-/* Disabled items with a second reason line and multi-line merge options keep natural height. */
-.kg-menu
-  :is(
-    [data-slot$='menu-item'],
-    [data-slot$='sub-trigger'],
-    [data-slot$='checkbox-item'],
-    [data-slot$='radio-item']
-  )[data-multiline] {
-  padding-block: calc(5px * var(--spacing-scale));
-}
-.kg-menu
-  :is(
-    [data-slot$='menu-item'],
-    [data-slot$='sub-trigger'],
-    [data-slot$='checkbox-item'],
-    [data-slot$='radio-item']
-  )
-  > svg:not([class*='size-']) {
-  width: calc(14px * var(--ui-scale));
-  height: calc(14px * var(--ui-scale));
-}
-.kg-menu > span[aria-hidden]:not([data-menu-thumb]) {
-  border-radius: var(--git-row-radius);
-}
-.kg-menu [data-slot$='menu-separator'] {
-  margin-block: calc(4px * var(--spacing-scale));
-  margin-inline: calc(8px * var(--spacing-scale));
-  background: var(--git-line);
-}
-.kg-menu [data-slot$='menu-label'] {
-  height: calc(24px * var(--ui-scale));
-  font-size: var(--text-caption);
-  font-weight: var(--weight-semibold);
 }
 
 /* The preview under a changed file and the one beside a commit share the content surface. */
