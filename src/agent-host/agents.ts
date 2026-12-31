@@ -5667,13 +5667,31 @@ export class AgentManager {
         : null)
     const enriched =
       agyWithoutAuthStatus && knownAgyEmail ? { ...account, email: knownAgyEmail } : account
+    const idDiffers = Boolean(before?.id && enriched.id && before.id !== enriched.id)
+    const sameId = Boolean(before?.id && enriched.id && before.id === enriched.id)
+    // CodeBuddy's `_codebuddy.ai/getUserInfo` returns a display name without plan metadata;
+    // preserve the billing plan label already stored for the same account so `label` does not
+    // oscillate between plan tier and nickname across cold starts.
+    const preserveCodebuddyPlanLabel =
+      slot.def.id === 'codebuddy' &&
+      sameId &&
+      before?.kind === 'account' &&
+      enriched.kind === 'account' &&
+      /^codebuddy\s+\S/i.test(before.label.trim()) &&
+      !/^codebuddy\s+\S/i.test(enriched.label.trim())
     // Grok's sign-in names no plan: the one its billing gave the same account stays.
-    const named =
-      enriched.label || before?.kind !== enriched.kind || before.email !== enriched.email
+    const named = preserveCodebuddyPlanLabel
+      ? { ...enriched, label: before.label }
+      : enriched.label ||
+          idDiffers ||
+          before?.kind !== enriched.kind ||
+          before.email !== enriched.email
         ? enriched
         : { ...enriched, label: before.label }
     const same =
-      before?.kind === named.kind && before.label === named.label && before.email === named.email
+      !idDiffers &&
+      before?.kind === named.kind &&
+      (sameId || (before.label === named.label && before.email === named.email))
     slot.account =
       !agyPlanChanged && !options?.skipClaudeProfile && same && before.tier && !named.tier
         ? { ...named, tier: before.tier }

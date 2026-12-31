@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { planTier } from '../../renderer/src/lib/plan-tier'
 import { AgentManager } from '../agents'
 import { CODEBUDDY } from '../agents/codebuddy'
 import { codebuddyCredentialFile } from '../codebuddy/credentials'
@@ -78,6 +79,150 @@ function makeSettings(agents: HostSettings['agents']): HostSettings {
   }
 }
 
+async function createCodebuddyHarness(userNickname: string) {
+  const root = await tempFolder('kettu-codebuddy-account-label-')
+  const platform: Platform = process.platform === 'win32' ? 'win32' : process.platform
+  const nodeRuntime = { command: process.execPath, env: {} }
+  const env = new EnvironmentService({
+    platform,
+    nodeRuntime,
+    baseEnv: { PATH: '', HOME: root, USERPROFILE: root },
+    resolve: async ({ baseEnv }) => ({
+      env: baseEnv,
+      source: 'inherited',
+      shell: null,
+      durationMs: 0,
+      warning: null,
+    }),
+    probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+  })
+
+  const writeCreds = async (uid: string) => {
+    const authFile = codebuddyCredentialFile({}, root, platform)
+    await mkdir(path.dirname(authFile), { recursive: true })
+    await writeFile(
+      authFile,
+      JSON.stringify({
+        auth: {
+          accessToken: 'fake-access-token',
+          domain: 'www.codebuddy.cn',
+        },
+        account: { uid },
+      }),
+      'utf8',
+    )
+    return createHash('sha256')
+      .update(['codebuddy', 'https://www.codebuddy.cn', '', uid].join('\0'))
+      .digest('hex')
+  }
+
+  let currentNickname = userNickname
+  const driver: ProcessDriver = {
+    kind: 'process',
+    connect: () =>
+      ({
+        closed: new Promise<void>(() => {}),
+        isClosed: false,
+        initialize: async () => ({
+          name: 'Codebuddy Code',
+          version: '2.192.0',
+          capabilities: BASE_CAPS,
+          authMethods: [],
+          raw: {},
+        }),
+        authenticate: async () => {},
+        logout: async () => {},
+        close: () => {},
+        request: async <T>(method: string): Promise<T> => {
+          if (method === '_codebuddy.ai/getUserInfo') {
+            return { userInfo: { userId: 'u-123', userNickname: currentNickname } } as T
+          }
+          throw new Error(`unexpected ${method}`)
+        },
+      }) as unknown as AgentConnection,
+  }
+
+  const agents = new AgentManager({
+    catalog: [CODEBUDDY],
+    platform,
+    nodeRuntime,
+    appVersion: '0.2.1',
+    homeDir: root,
+    env,
+    diagnostics: new Diagnostics(),
+    detect: async () => ({
+      state: 'available',
+      spec: {
+        command: '/usr/local/bin/codebuddy',
+        args: ['--acp'],
+        env: {},
+        shell: false,
+        display: { command: '/usr/local/bin/codebuddy', args: ['--acp'], env: {} },
+      },
+      adapter: null,
+      cli: {
+        path: '/usr/local/bin/codebuddy',
+        version: '2.192.0',
+        variable: null,
+        problem: null,
+      },
+    }),
+    launcher: {
+      launch: () => ({
+        stdin: null as never,
+        stdout: null as never,
+        stderr: null as never,
+        exited: new Promise(() => {}),
+        hasExited: false,
+        stop: async () => ({ code: 0, signal: null, closed: true }),
+      }),
+    } as never,
+    drivers: { 'acp-providers': driver },
+    settings: () => makeSettings({ codebuddy: { enabled: true } }),
+    reportsDir: path.join(root, 'reports'),
+    adaptersDir: root,
+    isDesktopApp: async () => false,
+    status: () => {},
+    processes: () => {},
+    authCommands: () => {},
+  })
+
+  const accountChanged = vi.fn()
+  agents.hooks = {
+    liveSessions: () => 1,
+    activeSessions: () => 0,
+    busySessions: () => 0,
+    agentExited: () => {},
+    signedIn: () => {},
+    accountChanged,
+    optionsKnown: () => true,
+    optionsMeta: () => null,
+    optionsFingerprintSeen: () => {},
+    optionsSeen: () => {},
+    configChanged: () => {},
+  }
+
+  const internal = agents as unknown as {
+    slots: Map<string, Slot>
+    setAccount(slot: Slot, account: AgentAccount): void
+    usageLimits: { applyVendorUsage(slot: Slot, usage: VendorUsage, now: number): void }
+  }
+
+  return {
+    agents,
+    slot: internal.slots.get('codebuddy')!,
+    accountChanged,
+    writeCreds,
+    setNickname: (name: string) => {
+      currentNickname = name
+    },
+    setAccount: (account: AgentAccount) =>
+      internal.setAccount(internal.slots.get('codebuddy')!, account),
+    applyVendorUsage: (usage: VendorUsage) =>
+      internal.usageLimits.applyVendorUsage(internal.slots.get('codebuddy')!, usage, Date.now()),
+  }
+}
+
 const managers: AgentManager[] = []
 
 afterEach(async () => {
@@ -87,13 +232,13 @@ afterEach(async () => {
 })
 
 describe('accountIdentityChanged', () => {
-  it('ignores label differences when both accounts share the same non-null id', () => {
+  it('ignores label differences when both accounts share the same non-empty id', () => {
     const before = makeSnapshot({ id: 'same-id', label: 'Codebuddy Standard', email: null })
     const after = makeSnapshot({ id: 'same-id', label: 'Alice', email: null })
     expect(accountIdentityChanged(before, after)).toBe(false)
   })
 
-  it('detects switches when ids differ or when id is missing and label differs', () => {
+  it('detects switches when ids differ or when id is missing/empty and label differs', () => {
     expect(
       accountIdentityChanged(
         makeSnapshot({ id: 'id-a', label: 'Alice', email: null }),
@@ -108,6 +253,12 @@ describe('accountIdentityChanged', () => {
     ).toBe(true)
     expect(
       accountIdentityChanged(
+        makeSnapshot({ id: '', label: 'Alice', email: null }),
+        makeSnapshot({ id: '', label: 'Bob', email: null }),
+      ),
+    ).toBe(true)
+    expect(
+      accountIdentityChanged(
         makeSnapshot({ id: 'id-a', label: 'Alice', email: null }),
         makeSnapshot({ id: null, label: 'Bob', email: null }),
       ),
@@ -118,193 +269,80 @@ describe('accountIdentityChanged', () => {
 describe('accountModelsMayHaveChanged', () => {
   const codebuddySlot = { def: CODEBUDDY } as Slot
 
-  it('treats CodeBuddy same-id label changes without a tier change as unchanged', () => {
-    const before: AgentAccount = {
+  it('detects CodeBuddy plan label upgrades and id switches', () => {
+    const base: AgentAccount = {
       kind: 'account',
       id: 'same-id',
       label: 'Codebuddy Standard',
       email: null,
     }
-    const after: AgentAccount = {
-      kind: 'account',
-      id: 'same-id',
-      label: 'Alice',
-      email: null,
-    }
-    expect(accountModelsMayHaveChanged(codebuddySlot, before, after)).toBe(false)
-  })
-
-  it('detects CodeBuddy tier or id changes', () => {
-    const base: AgentAccount = {
-      kind: 'account',
-      id: 'same-id',
-      label: 'Alice',
-      email: null,
-      tier: 'Codebuddy Standard',
-    }
     expect(
-      accountModelsMayHaveChanged(codebuddySlot, base, { ...base, tier: 'Codebuddy Pro' }),
+      accountModelsMayHaveChanged(codebuddySlot, base, { ...base, label: 'Codebuddy Pro' }),
     ).toBe(true)
     expect(accountModelsMayHaveChanged(codebuddySlot, base, { ...base, id: 'other-id' })).toBe(true)
+    expect(accountModelsMayHaveChanged(codebuddySlot, base, base)).toBe(false)
   })
 })
 
 describe('CodeBuddy cold-start account reconciliation (#14552)', () => {
-  it('preserves user label on applyVendorUsage and avoids accountChanged on cold start', async () => {
-    const root = await tempFolder('kettu-codebuddy-account-label-')
-    const platform: Platform = process.platform === 'win32' ? 'win32' : process.platform
-    const nodeRuntime = { command: process.execPath, env: {} }
-    const env = new EnvironmentService({
-      platform,
-      nodeRuntime,
-      baseEnv: { PATH: '', HOME: root, USERPROFILE: root },
-      resolve: async ({ baseEnv }) => ({
-        env: baseEnv,
-        source: 'inherited',
-        shell: null,
-        durationMs: 0,
-        warning: null,
-      }),
-      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
-    })
+  it('preserves plan label on same-id cold start and avoids false accountChanged', async () => {
+    const h = await createCodebuddyHarness('Alice')
+    managers.push(h.agents)
+    const accountId = await h.writeCreds('u-123')
 
-    const authFile = codebuddyCredentialFile({}, root, platform)
-    await mkdir(path.dirname(authFile), { recursive: true })
-    await writeFile(
-      authFile,
-      JSON.stringify({
-        auth: {
-          accessToken: 'fake-access-token',
-          domain: 'www.codebuddy.cn',
-        },
-        account: {
-          uid: 'u-123',
-        },
-      }),
-      'utf8',
-    )
-    const expectedAccountId = createHash('sha256')
-      .update(['codebuddy', 'https://www.codebuddy.cn', '', 'u-123'].join('\0'))
-      .digest('hex')
-
-    const driver: ProcessDriver = {
-      kind: 'process',
-      connect: () =>
-        ({
-          closed: new Promise<void>(() => {}),
-          isClosed: false,
-          initialize: async () => ({
-            name: 'Codebuddy Code',
-            version: '2.192.0',
-            capabilities: BASE_CAPS,
-            authMethods: [],
-            raw: {},
-          }),
-          authenticate: async () => {},
-          logout: async () => {},
-          close: () => {},
-          request: async <T>(method: string): Promise<T> => {
-            if (method === '_codebuddy.ai/getUserInfo') {
-              return { userInfo: { userId: 'u-123', userNickname: 'Alice' } } as T
-            }
-            throw new Error(`unexpected ${method}`)
-          },
-        }) as unknown as AgentConnection,
-    }
-
-    const agents = new AgentManager({
-      catalog: [CODEBUDDY],
-      platform,
-      nodeRuntime,
-      appVersion: '0.2.1',
-      homeDir: root,
-      env,
-      diagnostics: new Diagnostics(),
-      detect: async () => ({
-        state: 'available',
-        spec: {
-          command: '/usr/local/bin/codebuddy',
-          args: ['--acp'],
-          env: {},
-          shell: false,
-          display: { command: '/usr/local/bin/codebuddy', args: ['--acp'], env: {} },
-        },
-        adapter: null,
-        cli: {
-          path: '/usr/local/bin/codebuddy',
-          version: '2.192.0',
-          variable: null,
-          problem: null,
-        },
-      }),
-      launcher: {
-        launch: () => ({
-          stdin: null as never,
-          stdout: null as never,
-          stderr: null as never,
-          exited: new Promise(() => {}),
-          hasExited: false,
-          stop: async () => ({ code: 0, signal: null, closed: true }),
-        }),
-      } as never,
-      drivers: { 'acp-providers': driver },
-      settings: () => makeSettings({ codebuddy: { enabled: true } }),
-      reportsDir: path.join(root, 'reports'),
-      adaptersDir: root,
-      isDesktopApp: async () => false,
-      status: () => {},
-      processes: () => {},
-      authCommands: () => {},
-    })
-    managers.push(agents)
-
-    const accountChanged = vi.fn()
-    agents.hooks = {
-      liveSessions: () => 1,
-      activeSessions: () => 0,
-      busySessions: () => 0,
-      agentExited: () => {},
-      signedIn: () => {},
-      accountChanged,
-      optionsKnown: () => true,
-      optionsMeta: () => null,
-      optionsFingerprintSeen: () => {},
-      optionsSeen: () => {},
-      configChanged: () => {},
-    }
-
-    const internal = agents as unknown as {
-      slots: Map<string, Slot>
-      usageLimits: { applyVendorUsage(slot: Slot, usage: VendorUsage, now: number): void }
-    }
-    const slot = internal.slots.get('codebuddy')!
-    slot.signIn = 'signed-in'
-    // Simulate legacy persisted state where limits refresh overwrote `label` with the plan tier.
-    slot.account = {
+    h.slot.signIn = 'signed-in'
+    // Legacy persisted state has plan label with no separate `tier`.
+    h.slot.account = {
       kind: 'account',
       label: 'Codebuddy Standard',
       email: null,
-      id: expectedAccountId,
+      id: accountId,
     }
 
-    await agents.ensureReady('codebuddy')
-    expect(accountChanged).not.toHaveBeenCalled()
-    expect(slot.optionsRefreshPending).toBe(false)
-    expect(slot.account?.label).toBe('Alice')
-    expect(slot.account?.id).toBe(expectedAccountId)
+    await h.agents.ensureReady('codebuddy')
+    expect(h.accountChanged).not.toHaveBeenCalled()
+    expect(h.slot.optionsRefreshPending).toBe(false)
+    expect(h.slot.account?.label).toBe('Codebuddy Standard')
+    expect(h.slot.account?.id).toBe(accountId)
+    expect(planTier(h.slot.account)).toBe('Standard')
 
-    internal.usageLimits.applyVendorUsage(
-      slot,
-      {
-        tier: 'Codebuddy Standard',
-        accountId: expectedAccountId,
-        limits: [],
-        balances: [],
-      },
-      Date.now(),
-    )
-    expect(slot.account?.label).toBe('Alice')
-    expect(slot.account?.tier).toBe('Codebuddy Standard')
-    expect(accountChanged).not.toHaveBeenCalled()
+    // Plan upgrade via applyVendorUsage updates label cleanly and triggers model refresh detection.
+    const beforeUpgrade = h.slot.account
+    h.applyVendorUsage({
+      tier: 'Codebuddy Pro',
+      accountId,
+      limits: [],
+      balances: [],
+    })
+    expect(h.slot.account?.label).toBe('Codebuddy Pro')
+    expect(planTier(h.slot.account)).toBe('Pro')
+    expect(accountModelsMayHaveChanged(h.slot, beforeUpgrade, h.slot.account)).toBe(true)
+  })
+
+  it('retains tier on same-id update and never carries label or tier to a different id', async () => {
+    const h = await createCodebuddyHarness('Alice')
+    managers.push(h.agents)
+
+    h.slot.signIn = 'signed-in'
+    h.slot.account = {
+      kind: 'account',
+      label: 'Codebuddy Standard',
+      email: null,
+      id: 'id-1',
+      tier: 'Standard',
+    }
+
+    // Same id with nickname update preserves both plan label and tier without accountChanged.
+    h.setAccount({ kind: 'account', label: 'Alice', email: null, id: 'id-1' })
+    expect(h.accountChanged).not.toHaveBeenCalled()
+    expect(h.slot.account?.label).toBe('Codebuddy Standard')
+    expect(h.slot.account?.tier).toBe('Standard')
+
+    // Different id with empty label must not inherit the previous account's label or tier.
+    h.setAccount({ kind: 'account', label: '', email: null, id: 'id-2' })
+    expect(h.accountChanged).toHaveBeenCalledWith('codebuddy')
+    expect(h.slot.account?.id).toBe('id-2')
+    expect(h.slot.account?.label).toBe('')
+    expect(h.slot.account?.tier).toBeUndefined()
   })
 })
