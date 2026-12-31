@@ -1,6 +1,6 @@
 import { memo, useDeferredValue, useEffect, useMemo, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { lazyPart } from '@renderer/components/lazy-part'
+import { lazyPart, useReadyValue, type LazyPartHandle } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import { LaunchState } from '@renderer/features/shell/launch-state'
@@ -25,7 +25,7 @@ import {
   sameRepoPath,
 } from '@renderer/stores/project-repos'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
-import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { botOfChatSession, openBotChat } from '@renderer/features/bots/open-bot-chat'
 import {
   openNewSession,
   paneProjectPath,
@@ -94,6 +94,42 @@ function mainResetKey(main: MainView): string {
   }
 }
 
+function mainLazyPart(main: MainView, redirectedBotId: string | null): LazyPartHandle | null {
+  if (redirectedBotId !== null) return BotWorkbench
+  switch (main.kind) {
+    case 'overview':
+      return OverviewPage
+    case 'usage':
+      return UsagePage
+    case 'routines':
+      return RoutinesPage
+    case 'routine':
+      return RoutinePage
+    case 'bot':
+      return BotWorkbench
+    case 'bot-edit':
+      return main.botId !== null ? BotWorkbench : NewBotPage
+    case 'artifacts':
+      return ArtifactsPage
+    case 'artifact':
+      return ArtifactViewer
+    case 'marketplace':
+      return MarketplacePage
+    case 'task':
+      return TaskPage
+    case 'workflow-editor':
+      return WorkflowEditorPage
+    case 'remote-desktop-hub':
+      return RemoteDesktopHub
+    case 'remote-desktop':
+      return RemoteDesktopPage
+    case 'plugin-page':
+      return PluginPage
+    default:
+      return null
+  }
+}
+
 /**
  * What the main area shows: the split of sessions and New session, Inbox, the usage page, the routines
  * pages, the Artifacts page, an artifact, the Marketplace or a task. A page shows alone, and the
@@ -117,10 +153,20 @@ export function MainArea() {
   // Created-session handoff moves panels, floating board state, and pending bindings atomically;
   // commit it immediately instead of rendering a stale New session frame while layout catches up.
   const active = live.createdHandoffSeq !== deferred.createdHandoffSeq ? live : deferred
+  const activeSessionId = active.main.kind === 'session' ? active.main.sessionId : null
+  const activeBotOfShown = useSessionsStore((s) => {
+    if (!activeSessionId) return null
+    const summary = s.byId[activeSessionId]
+    return summary ? botOfChatSession(summary) : null
+  })
+  // Hold the previous page while a lazy target page chunk loads so cold switches never flash blank.
+  const shown = useReadyValue(active, mainLazyPart(active.main, activeBotOfShown), {
+    canHold: (previous) => previous.main.kind !== 'launch',
+  })
   return (
     <ErrorBoundary
       label="main-area"
-      resetKey={mainResetKey(active.main)}
+      resetKey={mainResetKey(shown.main)}
       fallback={({ error, reset }) => (
         <PageSheet>
           <div className="flex h-full min-h-0 flex-col">
@@ -136,12 +182,12 @@ export function MainArea() {
       )}
     >
       <MainAreaContent
-        main={active.main}
-        layout={active.layout}
-        selected={active.projectPath}
-        visiblePanes={active.visiblePanes}
-        retainedSidePanel={active.retainedSidePanel}
-        settingsOpen={active.settingsOpen}
+        main={shown.main}
+        layout={shown.layout}
+        selected={shown.projectPath}
+        visiblePanes={shown.visiblePanes}
+        retainedSidePanel={shown.retainedSidePanel}
+        settingsOpen={shown.settingsOpen}
       />
     </ErrorBoundary>
   )
@@ -261,14 +307,13 @@ const MainAreaContent = memo(function MainAreaContent({
   const panelView = resolvedPanel.pane.view
   const panelFolder = useSessionFolder(panelView.kind === 'session' ? panelView.sessionId : null)
   const repositories = useGitStore((s) => s.repositories)
-  // Bot 的未归档主对话常驻于 Bot 独立页面：无论从何处打开都同步切换到对应对话。
+  // Unarchived Bot main chats live in BotWorkbench: render it immediately and replace the route
+  // in place so opening a bot_main session never flashes a standalone SessionView frame.
   const shownSessionId = main.kind === 'session' ? main.sessionId : null
   const botOfShown = useSessionsStore((s) => {
     if (!shownSessionId) return null
     const summary = s.byId[shownSessionId]
-    return summary?.origin === 'bot_main' && !summary.archivedAt
-      ? (summary.bot?.botId ?? null)
-      : null
+    return summary ? botOfChatSession(summary) : null
   })
   useEffect(() => {
     if (botOfShown && shownSessionId) {
@@ -491,19 +536,22 @@ const MainAreaContent = memo(function MainAreaContent({
     )
   }
   if (main.kind === 'task') {
-    const page = (
-      <PartBoundary fallback={<EmptySheet />}>
-        {/* view.ts 通过省略 flow 字段表示时间线视图，因此仅在显式 flow === true 时进入流程图。 */}
-        <TaskPage key={main.taskId} taskId={main.taskId} flow={main.flow === true} />
-      </PartBoundary>
-    )
-    // The documents its steps hand in open beside it, in a side panel of its own.
-    return taskFolder ? (
-      <SidePanelArea projectPath={taskFolder} panel={taskPanel(main.taskId)}>
-        {page}
+    // Keep SidePanelArea mounted around TaskPage even before taskFolder resolves so cold restores
+    // and deep links never remount TaskPage when task summaries arrive.
+    return (
+      <SidePanelArea projectPath={taskFolder} panel={taskFolder ? taskPanel(main.taskId) : null}>
+        <PartBoundary fallback={<EmptySheet />}>
+          {/* view.ts omits `flow` for the timeline view, so only explicit `flow === true` shows the flowchart. */}
+          <TaskPage key={main.taskId} taskId={main.taskId} flow={main.flow === true} />
+        </PartBoundary>
       </SidePanelArea>
-    ) : (
-      page
+    )
+  }
+  if (botOfShown) {
+    return (
+      <PartBoundary fallback={<EmptySheet />}>
+        <BotWorkbench key={botOfShown} botId={botOfShown} />
+      </PartBoundary>
     )
   }
   if (main.kind === 'launch') {

@@ -18,7 +18,12 @@ import {
   type Layout,
   type LayoutChangedMeta,
 } from 'react-resizable-panels'
-import { lazyPart, lazySoon } from '@renderer/components/lazy-part'
+import {
+  lazyPart,
+  lazySoon,
+  useReadyValue,
+  type LazyPartHandle,
+} from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { onAppEvent } from '@renderer/app/events'
 import {
@@ -131,6 +136,50 @@ const BrowserPane = lazyPart(() =>
     default: module.BrowserPane,
   })),
 )
+
+function sidePaneLazyPart(
+  pane: SidePane | undefined,
+  panel: string | null,
+  projectPath: string | null,
+): LazyPartHandle | null {
+  if (!pane || !panel) return null
+  const hasSession = panelSession(panel) !== null
+  switch (pane) {
+    case 'terminal':
+      return projectPath ? TerminalPanel : null
+    case 'files':
+    case 'file':
+      return projectPath ? FilesPanel : null
+    case 'diff':
+      return projectPath ? DocPane : null
+    case 'git':
+      return projectPath ? GitPane : null
+    case 'browser':
+      return BrowserPane
+    case 'devices':
+      return hasSession ? DevicesPane : null
+    case 'surfaces':
+      return SurfacesPane
+    case 'computer':
+      return hasSession ? ComputerPane : null
+    case 'requests':
+      return hasSession ? RequestsPane : null
+    case 'board':
+      return hasSession || projectPath ? BoardPane : null
+    case 'swarm':
+      return hasSession ? SwarmPane : null
+    case 'artifacts':
+      return ArtifactsListPane
+    case 'plugin':
+      return PluginPane
+    case 'side':
+      return hasSession ? SideChatPane : null
+    case 'artifact':
+      return ArtifactViewer
+    default:
+      return null
+  }
+}
 
 // Stable kebab-case `data-kettu-pane` value for every side-panel pane kind.
 const SIDE_PANE_ATTR: Record<SidePane, string> = {
@@ -308,9 +357,16 @@ export function SidePanelArea({
   )
   // Another host's project has its files, its artifacts and this computer's browser through its
   // connection, and its terminal while the host allows it.
-  const pane = useViewStore((s) =>
+  const rawPane = useViewStore((s) =>
     visibleSidePane(s, panel, { remote, terminalAllowed: terminal, phone, botMain: panelBotMain }),
   )
+  // Hold the previous tab on the same open panel while a lazy pane chunk loads so first tab
+  // switches never flash a blank panel body; opening from closed still starts its glide at once.
+  const paneTarget = useMemo(() => ({ panel, pane: rawPane }), [panel, rawPane])
+  const readyPaneTarget = useReadyValue(paneTarget, sidePaneLazyPart(rawPane, panel, projectPath), {
+    canHold: (previous, next) => previous.panel === next.panel && previous.pane !== undefined,
+  })
+  const pane = readyPaneTarget.pane
   const bottomOpen = useViewStore(
     (s) =>
       placement === 'bottom' &&
