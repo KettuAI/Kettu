@@ -447,7 +447,10 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         {workbenchLayout.showWideInspector && rightSheet && (
           <>
             {/* Keep app-region-no-drag so the task workbench divider stays draggable across the title bar (#4110). */}
-            <ResizableHandle className="app-region-no-drag w-2 bg-transparent after:hidden" />
+            <ResizableHandle
+              withHandle
+              className="app-region-no-drag w-(--sheet-gap) after:hidden"
+            />
             <ResizablePanel
               id={TASK_INSPECTOR_PANEL_ID}
               defaultSize={TASK_INSPECTOR_DEFAULT_SIZE}

@@ -55,7 +55,6 @@ import {
 import type { MediaGrant } from '@shared/media'
 import { firstLineSelectionRect } from '@shared/selection-anchor'
 import { MarkdownTocPanel } from '@renderer/components/markdown-toc'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
 import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
 import { copyFormulas, formulaSource } from '@renderer/features/session/markdown/formula-copy'
@@ -319,7 +318,8 @@ export default function MarkdownReader({
   const doc = useRef<HTMLElement>(null)
   const tocResizerRef = useRef<HTMLDivElement>(null)
   const tocDragCleanupRef = useRef<(() => void) | null>(null)
-  const [shellWidth, setShellWidth] = useState(0)
+  // Kept instead of the width, so a drag of the pane renders the page again only as this changes.
+  const [tocPopped, setTocPopped] = useState(true)
   const tocWidth = useTocWidth((s) => s.width)
   const read = useMemo(() => codec.readForView(text, hasHtmlImages), [text])
   const spans = useMemo(() => blockSpans(text), [text])
@@ -330,7 +330,6 @@ export default function MarkdownReader({
     [tocHeadings, text],
   )
   const hasToc = parsedHeadings.length >= MIN_TOC_HEADINGS
-  const tocPopped = shellWidth < TOC_DOCK_WIDTH
   const blockIndexByOffset = useMemo(() => {
     const map = new Map<number, number>()
     spans.forEach(([from], index) => map.set(from, index))
@@ -595,18 +594,13 @@ export default function MarkdownReader({
   useLayoutEffect(() => {
     const el = shell.current
     if (!el) return
-    const syncWidth = () => setShellWidth(Math.round(el.clientWidth))
-    syncWidth()
-    const resizeDefer = createShellResizeDeferrer(el, syncWidth)
+    const sync = (width: number) => setTocPopped(Math.round(width) < TOC_DOCK_WIDTH)
+    sync(el.clientWidth)
     const observer = new ResizeObserver(([entry]) => {
-      if (resizeDefer.defer()) return
-      if (entry) setShellWidth(Math.round(entry.contentRect.width))
+      if (entry) sync(entry.contentRect.width)
     })
     observer.observe(el)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [])
 
   const resolveHeadingElement = useCallback(

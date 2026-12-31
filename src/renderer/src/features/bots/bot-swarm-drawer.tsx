@@ -7,7 +7,6 @@ import { onAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { cn } from '@renderer/lib/utils'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
@@ -61,16 +60,11 @@ export function BotSwarmDrawer({
     }
     sync(el.clientWidth)
     if (typeof ResizeObserver === 'undefined') return
-    const resizeDefer = createShellResizeDeferrer(el, () => sync(el.clientWidth))
     const observer = new ResizeObserver(([entry]) => {
-      if (resizeDefer.defer()) return
       if (entry) sync(entry.contentRect.width)
     })
     observer.observe(el)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [containerRef])
 
   const layout = resolveBotBrowserLayout(sheetWidth, preferredWidth)

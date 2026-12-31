@@ -13,7 +13,6 @@ import { useTranslation } from 'react-i18next'
 import type { BoardSectionId } from '@shared/board'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { rowGlide } from '@renderer/lib/row-glide'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { SortableGroup } from '@renderer/features/sidebar/sortable-list'
 import { opens, type ThemedTrigger } from '@renderer/features/theme-components/active'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
@@ -124,17 +123,12 @@ export function BoardSection({
     if (!bodyScrollable) return
     const el = bodyScrollRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
-    const resizeDefer = createShellResizeDeferrer(el, syncBodyHasMore)
     const observer = new ResizeObserver(() => {
-      if (resizeDefer.defer()) return
       syncBodyHasMore()
     })
     observer.observe(el)
     if (el.firstElementChild) observer.observe(el.firstElementChild)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [bodyScrollable, overlayMaxHeight, syncBodyHasMore, drawn])
 
   const drawerTitle = remainingHasFailure
