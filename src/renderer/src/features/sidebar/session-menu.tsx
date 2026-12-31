@@ -1,6 +1,6 @@
 import { ReminderMenu } from '@renderer/features/reminders/reminder-menu'
 import { useRemindable } from '@renderer/features/reminders/use-remindable'
-import { type CSSProperties, Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import {
   Add01Icon,
   Archive03Icon,
@@ -44,7 +44,6 @@ import {
   markSessionUnread,
   openNewSessionInWorktree,
   regenerateSessionTitle,
-  renameSession,
   retrySession,
   treeIds,
 } from '@renderer/app/actions'
@@ -103,7 +102,6 @@ import { basename, tokens } from '@renderer/lib/format'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
-import { useRenameSelection } from '@renderer/lib/rename-selection'
 import { cn } from '@renderer/lib/utils'
 import {
   agentName,
@@ -134,8 +132,7 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { resolveInlineRenameValue } from '@shared/inline-rename'
-import { extractEditableStepSuffix } from '@shared/workflow-step-title'
+export { SessionTitleField } from './session-title-field'
 import {
   allPanes,
   canSplit,
@@ -1515,77 +1512,6 @@ function OpenInSplitItem({
  * returns to the agent's. The field stays until the host has the new title, so the old one never
  * flashes back.
  */
-export function SessionTitleField({
-  summary,
-  onDone,
-  className,
-  style,
-}: {
-  summary: SessionSummary
-  onDone: (restoreFocus: boolean) => void
-  className?: string
-  style?: CSSProperties
-}) {
-  const { t } = useTranslation(['sidebar', 'tasks'])
-  const current = summary.task ? extractEditableStepSuffix(summary) : sessionTitle(summary)
-  const [openedWith] = useState(current)
-  const [error, setError] = useState<string | null>(null)
-  const field = useRef<HTMLInputElement>(null)
-  useRenameSelection(field)
-  // Enter, Esc and the blur that follows can all land on one edit; only the first counts.
-  const settled = useRef(false)
-
-  const finish = async (value: string | null, restoreFocus: boolean) => {
-    if (settled.current) return
-    settled.current = true
-    const resolved = resolveInlineRenameValue({
-      value,
-      openedWith,
-      current,
-      allowEmpty: true,
-    })
-    if (!resolved.commit) return onDone(restoreFocus)
-    try {
-      await renameSession(summary.id, resolved.value || null)
-      onDone(restoreFocus)
-    } catch (err) {
-      settled.current = false
-      setError(errorMessage(err))
-      field.current?.focus()
-    }
-  }
-
-  return (
-    <input
-      ref={field}
-      autoFocus
-      aria-label={t('row.renameTitle')}
-      aria-invalid={error !== null}
-      title={error ?? (summary.task ? t('tasks:stepTitle.renameSuffixHint') : undefined)}
-      placeholder={summary.task ? t('tasks:stepTitle.renameSuffixHint') : undefined}
-      defaultValue={openedWith}
-      maxLength={200}
-      autoComplete="off"
-      spellCheck={false}
-      className={cn('min-w-0 outline-none', className)}
-      style={style}
-      onChange={() => setError(null)}
-      // Leaving a field that failed to save gives up instead of trying again.
-      onBlur={(event) => void finish(error ? null : event.currentTarget.value, false)}
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return
-        if (event.key === 'Enter') {
-          event.preventDefault()
-          void finish(event.currentTarget.value, true)
-        } else if (event.key === 'Escape') {
-          event.preventDefault()
-          void finish(null, true)
-        }
-      }}
-    />
-  )
-}
-
 /** Uncommitted work in a session's folder, and whether that folder is a linked git worktree. */
 interface AtStake {
   /** Null when the host could not read the folder. */
