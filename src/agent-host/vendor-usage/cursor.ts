@@ -22,8 +22,9 @@ import {
 const VENDOR = 'Cursor'
 const ORIGIN = 'https://api2.cursor.sh'
 const WEBSITE = 'https://cursor.com'
-/** Bearer token origins. The website cookie has its own, separate allowlist. */
+/** Keep the API bearer token and the website session cookie on separate origins. */
 export const CURSOR_ORIGINS = [ORIGIN] as const
+export const CURSOR_WEBSITE_ORIGINS = [WEBSITE] as const
 
 /** The keychain item the CLI keeps its access token in: `<app>-access-token` for `<app>-user`. */
 const KEYCHAIN = { service: 'cursor-access-token', account: 'cursor-user' }
@@ -265,23 +266,26 @@ function budgetLeft(limit: number, used: number | null, remaining: number | null
   return Math.max(0, Math.min(remaining ?? limit, inferred ?? limit))
 }
 
-/** The web summary uses JSON numbers. Only an explicit null limit means unlimited spending. */
-function summaryLeft(spend: Record<string, unknown> | null): number | null {
+/** A website budget must be enabled to grant spending, even when it has no cap. */
+function summaryLeft(value: unknown): number | null {
+  const spend = object(value)
   if (!spend) return null
   if (spend.enabled === false || spend.limit === 0) return 0
   const remaining = typeof spend.remaining === 'number' ? number(spend.remaining) : null
-  if (remaining !== null && remaining < 0) return 0
-  if (spend.limit === null) return Infinity
+  if (remaining !== null && remaining <= 0) return 0
+  if (spend.enabled !== true) return null
+  if (spend.limit === null) return spend.remaining == null ? Infinity : remaining
   const limit = cents(spend.limit)
   return limit === null ? null : budgetLeft(limit, cents(spend.used), remaining)
 }
 
 /** Team funds can cover a spent allowance only up to the member's own spending cap. */
 function enterpriseLeft(data: Record<string, unknown>, spend: unknown): number | null {
-  const team = object(object(data.teamUsage)?.onDemand)
-  const member = object(object(data.individualUsage)?.onDemand)
-  const teamLeft = typeof team?.enabled === 'boolean' ? summaryLeft(team) : null
-  return onDemandLeft(spend, teamLeft, member ? summaryLeft(member) : Infinity)
+  const teamLeft = summaryLeft(object(data.teamUsage)?.onDemand)
+  const member = object(data.individualUsage)?.onDemand
+  // A team-only response omits the member budget. An unreadable one is still a constraint.
+  const memberLeft = member === undefined ? Infinity : summaryLeft(member)
+  return onDemandLeft(spend, teamLeft, memberLeft)
 }
 
 /** Enterprise can return only the billing cycle. The web dashboard has the member's allowance. */
@@ -299,7 +303,7 @@ async function enterpriseUsage(
   const summary = await askVendor(
     {
       vendor: VENDOR,
-      origins: [WEBSITE],
+      origins: CURSOR_WEBSITE_ORIGINS,
       url: `${WEBSITE}/api/usage-summary`,
       headers: { origin: WEBSITE, cookie },
     },

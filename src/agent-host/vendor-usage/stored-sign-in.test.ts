@@ -177,8 +177,11 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
         }
         return Response.json(options.period ?? period)
       }
-      if (url === web)
+      if (url === web) {
+        if (options.status === 302)
+          return Response.redirect('https://www.cursor.com/api/usage-summary')
         return Response.json(options.summary ?? summary, { status: options.status ?? 200 })
+      }
       throw new Error('Unexpected endpoint')
     })
     const usage = readCursorUsage({
@@ -271,7 +274,15 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
 
   it.each([
     [undefined, 300],
+    [null, undefined],
+    ['invalid', undefined],
     [{}, undefined],
+    [{ limit: null }, undefined],
+    [{ limit: 500, used: 100 }, undefined],
+    [{ enabled: 'true', limit: null, remaining: 125 }, undefined],
+    [{ enabled: true, limit: null, remaining: 125 }, 125],
+    [{ enabled: true, limit: null, remaining: 0 }, 0],
+    [{ limit: null, remaining: 0 }, 0],
     [{ enabled: false, limit: null, used: 0, remaining: null }, 0],
   ] as const)(
     'distinguishes missing, unknown and disabled member spending (%j)',
@@ -304,15 +315,21 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
   })
 
   it.each([
-    [500, 300],
-    [null, Infinity],
-    [200, 0],
-  ] as const)('handles a team on-demand limit of %s cents', async (limit, left) => {
+    [team, 300],
+    [{ ...team, limit: 200 }, 0],
+    [{ enabled: true, limit: null }, Infinity],
+    [{ enabled: true, limit: null, remaining: null }, Infinity],
+    [{ enabled: true, limit: null, remaining: 125 }, 125],
+    [{ enabled: true, limit: null, remaining: 0 }, 0],
+    [{ enabled: true, limit: null, remaining: '0' }, undefined],
+    [{ enabled: 'true', limit: null }, undefined],
+    [{ limit: null, remaining: 0 }, 0],
+  ] as const)('checks the team on-demand budget (%j)', async (onDemand, left) => {
     const { usage } = read({
       summary: {
         ...summary,
         individualUsage: { overall: exhausted },
-        teamUsage: { onDemand: { ...team, limit } },
+        teamUsage: { onDemand },
       },
     })
     const result = await usage
@@ -399,12 +416,13 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
     },
   )
 
-  it.each([401, 403, 500])(
+  it.each([302, 401, 403, 500])(
     'does not renew or reject a valid CLI sign-in on web HTTP %i',
     async (status) => {
       const { usage, fetch, renew } = read({ status })
       await expect(usage).rejects.toThrow('Cursor sent no plan usage')
       expect(fetch).toHaveBeenCalledTimes(3)
+      expect(fetch).toHaveBeenCalledWith(web, expect.objectContaining({ redirect: 'error' }))
       expect(renew).not.toHaveBeenCalled()
     },
   )
