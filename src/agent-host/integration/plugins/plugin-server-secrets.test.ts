@@ -17,6 +17,7 @@ import { ALL_TRANSPORTS, libraryServers, type MarketKeys } from '../../marketpla
 import type { RouterAccess } from '../../marketplace/servers'
 import type { McpTools } from '../../marketplace/mcp-tools'
 import type { PluginHostClient } from '../../plugin-runtime/client'
+import type { PluginsService } from '../../plugins/service'
 import { startTestHost, type TestHost } from '../../testing/harness'
 import { tempFolder } from '../../testing/temp'
 
@@ -62,6 +63,7 @@ interface Inside {
   mcpTools: McpTools
   diagnostics: object
   pluginHost: PluginHostClient
+  plugins: PluginsService
   publicNet: typeof fetch
   mcpRouter: { deps: { publicFetch: typeof fetch } }
   checkMcpServer(server: MarketServer, keys: ReadonlyMap<string, string>): Promise<unknown>
@@ -99,7 +101,7 @@ describe('a plugin’s MCP server that names its secret', () => {
     for (const web of webs.splice(0)) web.close()
   })
 
-  async function installed() {
+  async function installed(git = false) {
     // As the app logs, with the detailed records on, into a folder the test can search.
     openProcessLog({ dir: logs, name: 'agent-host', level: 'debug', verbose: true })
     const seen: (string | undefined)[] = []
@@ -199,7 +201,43 @@ describe('a plugin’s MCP server that names its secret', () => {
         },
       }),
     )
-    const plan = await window.request('plugins.inspect', { source: { kind: 'local', path: dir } })
+    const url = 'https://forge.example.org/team/plugin.git'
+    if (git) {
+      const deps = inside.plugins['deps']
+      const exec = deps.exec!
+      for (const args of [
+        ['init', '--template='],
+        ['add', '--', '.'],
+        [
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@example.org',
+          'commit',
+          '--no-gpg-sign',
+          '-m',
+          'fixture',
+        ],
+      ]) {
+        const result = await exec('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+          cwd: dir,
+          timeoutMs: 10000,
+        })
+        expect(result.code, result.stderr).toBe(0)
+      }
+      // Only replace the Git transport. The host still inspects and installs a real archive.
+      deps.exec = (file, args, options) =>
+        args.includes('clone')
+          ? exec(
+              file,
+              args.map((arg) => (arg === url ? dir : arg)),
+              { ...options, env: { ...options.env, GIT_ALLOW_PROTOCOL: 'file' } },
+            )
+          : exec(file, args, options)
+    }
+    const plan = await window.request('plugins.inspect', {
+      source: git ? { kind: 'git', url, ref: '', path: '' } : { kind: 'local', path: dir },
+    })
     const { id } = await window.request('plugins.install', { token: plan.token })
     await inside.pluginHost.activate(id, 'action:go')
     const api = (name: string, ...args: unknown[]) =>
@@ -255,6 +293,26 @@ describe('a plugin’s MCP server that names its secret', () => {
       },
     }
   }
+
+  it('delivers a Git plugin secret from its local key to both script and MCP', async () => {
+    const h = await installed(true)
+    await h.secret(FIRST)
+    expect(h.host.sent).toContainEqual(
+      expect.objectContaining({
+        type: 'host:plugin-secret',
+        pluginId: `git:${h.id}`,
+        key: 'token',
+      }),
+    )
+    expect(await h.api('settings.secret', 'token')).toBe(FIRST)
+    expect(await h.call('program')).toMatchObject({ content: [{ text: FIRST.slice(-10) }] })
+    expect(JSON.stringify(h.handed())).not.toContain(FIRST)
+    h.inside.plugins['deps'].file.readOnly = true
+    await expect(h.host.host.setPluginSecret(h.id, 'token', SECOND)).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+    expect(await h.api('settings.secret', 'token')).toBe(FIRST)
+  })
 
   it('gets it from the key store alone, waits without it, and follows a change', async () => {
     const h = await installed()

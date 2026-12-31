@@ -918,7 +918,13 @@ export class WorkflowLibrary {
         } catch (error) {
           for (const id of owned()) {
             if (before.has(id)) continue
-            copies.set(this.fileOf(id), null)
+            try {
+              await this.removeWorkflowFiles(id)
+            } catch {
+              // Sync must still recognize the leftover file as plugin-owned.
+              keep = true
+              continue
+            }
             delete this.data.entries[id]
             delete this.data.pins[id]
           }

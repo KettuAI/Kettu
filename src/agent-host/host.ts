@@ -349,6 +349,7 @@ import { RolesService } from './roles/service'
 import { PluginRecalls, recallsFile } from './plugins/recalls'
 import { pluginReportCall } from './plugins/report'
 import { PluginsService } from './plugins/service'
+import { pluginMarketplace } from './plugins/marketplace'
 import { MissingGitPlugins } from './plugins/git-recovery'
 import { PluginThemeIndex } from './plugins/theme-index'
 import { pluginsFile as kettuPluginsFile } from './plugins/store'
@@ -2644,24 +2645,11 @@ export class AgentHost {
       log,
       appVersion: options.appVersion,
       platform,
-      settings: async () => {
-        const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
-        return { skills: marketplace.skills, servers: marketplace.mcp }
-      },
-      editSettings: async ({ skills, servers }) => {
-        const marketplace = {
-          ...(skills ? { skillsEdit: skills } : {}),
-          ...(servers ? { mcpEdit: servers } : {}),
-        }
-        await this.settingsCall({ kind: 'change', plugins: true, patch: { marketplace } })
-      },
-      keepSkill: (id, name, files) => this.marketSkills.keepFiles(id, name, files),
-      recovery: { skills: this.marketSkills, workflows: this.workflowLibrary },
-      workflows: {
-        install: (text, origin) => this.workflowLibrary.installPlugin(text, origin),
-        remove: (pluginId, keep) => this.workflowLibrary.removePlugin(pluginId, keep),
-        changed: () => this.workflowLibrary.pluginChanged(),
-      },
+      ...pluginMarketplace(
+        (call) => this.settingsCall(call),
+        this.marketSkills,
+        this.workflowLibrary,
+      ),
       kettu: (id) => this.marketCommunity.downloadPlugin(id, (e) => this.hub.broadcast(e)),
       listing: (id) => this.marketCommunity.listing(id),
       listingNamed: (publisher, name) =>
@@ -8584,6 +8572,7 @@ export class AgentHost {
     key: string,
     value: string | null,
   ): Promise<InstalledKettuPlugin> {
+    this.plugins.requireWritable()
     if (!this.plugins.declaresSecret(pluginId, key)) {
       throw new HostError('invalid_params', t('plugins.noSecret', { key }))
     }

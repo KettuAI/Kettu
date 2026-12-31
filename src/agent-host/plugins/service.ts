@@ -28,7 +28,6 @@ import {
   type PluginResource,
   type PluginSetting,
   type PluginSettingValue,
-  type PluginSkippedSkill,
   type PluginSource,
   type PluginTool,
 } from '@shared/plugins'
@@ -94,6 +93,7 @@ import {
   refreshStaleManifests,
 } from './manifest-refresh'
 import { declaresLocalServer } from './local-servers'
+import { taken } from './marketplace'
 import { serverSpec } from './mcp'
 import { addressOf, requiredPlans, requirementsOf } from './requirements'
 import {
@@ -287,23 +287,6 @@ interface Plan extends Fetched {
   of: string | null
 }
 
-/**
- * The plugin's skills whose name a skill Kettu keeps from elsewhere has, which are left out:
- * agents would keep only one of two skills of a name.
- */
-function taken(
-  id: string,
-  own: readonly { name: string }[],
-  kept: readonly MarketSkill[],
-): PluginSkippedSkill[] {
-  return own.flatMap((skill) => {
-    const other = kept.find(
-      (item) => item.name === skill.name && item.id !== pluginItemId(id, skill.name),
-    )
-    return other ? [{ name: skill.name, from: other.origin }] : []
-  })
-}
-
 /** What a plugin was before a change, which goes back when the change fails. */
 interface PluginSnapshot extends Pick<
   PluginRecord,
@@ -467,7 +450,9 @@ export class PluginsService {
 
   /** One installed plugin as `list` shows it. */
   async view(id: string): Promise<InstalledKettuPlugin> {
-    return this.installed(await this.record(id))
+    const record = (await this.load()).plugins[id]
+    if (!record) throw notFound(t('plugins.notFound'))
+    return this.installed(record)
   }
 
   /** A plugin's title for the thread's lines; null when it is not installed. */
@@ -630,6 +615,7 @@ export class PluginsService {
   }
 
   programRan(id: string): void {
+    if (this.deps.file.readOnly) return
     const program = this.data?.plugins[id]?.program
     if (!program?.firstStart) return
     program.firstStart = null
@@ -754,6 +740,7 @@ export class PluginsService {
    * plugin's state never reads it. Throws for a text that is not one line of plain text.
    */
   setStatus(id: string, value: unknown): void {
+    this.requireWritable()
     const status = pluginStatusText(value)
     const record = this.data?.plugins[id]
     if (!record) throw new Error('The plugin is not installed')
@@ -1072,7 +1059,7 @@ export class PluginsService {
   secretChanged(id: string): Promise<InstalledKettuPlugin | null> {
     return this.queued(async () => {
       const record = (await this.load()).plugins[id]
-      if (!record) return null
+      if (!record || this.deps.file.readOnly) return null
       this.touch(record)
       this.save()
       return this.installed(record)
@@ -1367,6 +1354,7 @@ export class PluginsService {
   cleanupPendingRemovals(): Promise<void> {
     return this.queued(async () => {
       const file = await this.load()
+      if (this.deps.file.readOnly) return
       const pending = file.pendingRemovals
       if (!pending || pending.length === 0) {
         this.pendingRemovalAttempts = 0
@@ -1615,6 +1603,7 @@ export class PluginsService {
    * and one it no longer names goes back to what it was.
    */
   applyRecalls(): Promise<void> {
+    if (this.deps.file.readOnly) return this.holdRecalled()
     return this.queued(async () => {
       const file = await this.load()
       let changed = false
@@ -1678,8 +1667,10 @@ export class PluginsService {
     const waiting: { id: string; needed: ProgramNeeded }[] = []
     const git: PluginRecord[] = []
     await this.queued(async () => {
-      const file = await this.load()
-      const all = only === undefined ? Object.values(file.plugins) : [await this.record(only)]
+      const all =
+        only === undefined
+          ? Object.values((await this.inventory()).plugins)
+          : [await this.record(only)]
       const records = all.filter((record) => shouldCheckPluginUpdate(record, only))
       for (const record of records) {
         if (record.source.kind === 'git') {
@@ -2356,13 +2347,18 @@ export class PluginsService {
   }
 
   private save(): void {
-    if (this.data) this.deps.file.save(this.data)
+    if (this.data && !this.deps.file.readOnly) this.deps.file.save(this.data)
     this.deps.changed()
+  }
+
+  requireWritable(): void {
+    if (!this.data || this.deps.file.readOnly)
+      throw new HostError('unavailable', t('plugins.inventoryUnavailable'))
   }
 
   private async inventory(): Promise<PluginsFile> {
     const file = await this.load()
-    if (file !== this.data) throw new HostError('unavailable', t('plugins.inventoryUnavailable'))
+    this.requireWritable()
     return file
   }
 
@@ -2375,11 +2371,12 @@ export class PluginsService {
         return null
       })
       .then(async (file) => {
-        if (!file || this.deps.file.readOnly) {
+        if (!file) {
           this.loading = null
           return emptyPluginsFile()
         }
         await readAllowances(Object.values(file.plugins), (record) => this.packageDir(record))
+        if (this.deps.file.readOnly) return (this.data = file)
         const refreshed = await refreshStaleManifests(Object.values(file.plugins), {
           appVersion: this.deps.appVersion,
           packageDir: (record) => this.packageDir(record),

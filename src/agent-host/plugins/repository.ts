@@ -8,6 +8,7 @@ import type { MarketListing } from '@shared/market-publish'
 import type { PluginSource } from '@shared/plugins'
 import { HostError, notFound } from '../errors'
 import { execBaseEnv, type Exec } from '../git/exec'
+import { appendGitConfig } from '../git/safe-config'
 import { t } from '../i18n'
 import { LocalizedError } from '../localized-error'
 import {
@@ -134,6 +135,8 @@ export async function readGit(
     const https = source.url.startsWith('https://')
     const command = https ? undefined : await sshCommand(exec, cwd)
     const git = async (args: string[], bytes = false, signal?: AbortSignal) => {
+      const local = args[0] !== 'clone' && args[0] !== 'ls-remote'
+      const archive = args[0] === 'archive'
       const result = await exec(
         'git',
         [
@@ -149,6 +152,21 @@ export async function readGit(
           'http.followRedirects=false',
           '-c',
           'fetch.unpackLimit=1',
+          ...(local ? ['--git-dir=.'] : []),
+          ...(archive
+            ? [
+                '-c',
+                'core.autocrlf=false',
+                '-c',
+                'core.attributesFile=/dev/null',
+                '-c',
+                'filter.lfs.process=',
+                '-c',
+                'filter.lfs.smudge=',
+                '-c',
+                'filter.lfs.required=false',
+              ]
+            : []),
           ...args,
         ],
         {
@@ -158,7 +176,25 @@ export async function readGit(
           maxBuffer: TAR_LIMITS.downloadBytes,
           timeoutMs: args[0] === 'ls-remote' ? 15000 : TAR_LIMITS.timeoutMs,
           env: {
-            GIT_ALLOW_PROTOCOL: https ? 'https' : 'https:ssh',
+            GIT_ALLOW_PROTOCOL: local ? 'none' : https ? 'https' : 'https:ssh',
+            GIT_TERMINAL_PROMPT: '0',
+            // A URL-specific setting takes precedence over http.sslVerify. URLs may contain '='.
+            ...(https && !local
+              ? appendGitConfig({ GIT_CONFIG_COUNT: execBaseEnv(exec)?.GIT_CONFIG_COUNT }, [
+                  [`http.${source.url}.sslVerify`, 'true'],
+                ])
+              : {}),
+            // Only the transport needs user credentials. Archive must not run installed filters.
+            ...(archive
+              ? {
+                  GIT_CONFIG_GLOBAL: '/dev/null',
+                  GIT_CONFIG_NOSYSTEM: '1',
+                  GIT_CONFIG_COUNT: '0',
+                  GIT_CONFIG_PARAMETERS: undefined,
+                  GIT_ATTR_NOSYSTEM: '1',
+                  GIT_LFS_SKIP_SMUDGE: '1',
+                }
+              : {}),
             GIT_SSL_NO_VERIFY: undefined,
             GIT_ASKPASS: '',
             SSH_ASKPASS: '',
@@ -228,6 +264,8 @@ export async function readGit(
     await checkPackSize(cwd)
     const commit = (await git(['rev-parse', '--verify', 'HEAD^{commit}'])).stdout.trim()
     const tree = (await git(['rev-parse', '--verify', `${commit}:${source.path}`])).stdout.trim()
+    if ((await git(['cat-file', '-t', tree])).stdout.trim() !== 'tree')
+      throw new HostError('unavailable', t('plugins.gitFolder'))
     const archive = await git(['archive', '--format=tar.gz', '--prefix=plugin/', tree, '--'], true)
     const tarball = await readTarball(archive.stdoutBytes!, TAR_LIMITS)
     const files = folderFiles(tarball, '', PACKAGE_LIMITS)

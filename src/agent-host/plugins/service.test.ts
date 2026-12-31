@@ -23,6 +23,7 @@ import { hostSettings } from '../../main/settings-schema'
 import { usableWorkflow } from '@shared/workflow'
 import { MarketSkillsService, skillFolder, skillsCatalogFile } from '../marketplace/skills'
 import { createExec, type Exec } from '../git/exec'
+import { t } from '../i18n'
 import { checkFolder } from '../marketplace/publish-check'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../workflow/library'
 import { claudePluginFiles } from './claude-plugin-fixture'
@@ -927,16 +928,59 @@ it('refuses uninstall, edits and installs while the inventory is read-only', asy
   const first = await host()
   const {
     plugin: { id },
-  } = await installFolder(first)
+  } = await installFolder(
+    first,
+    packageFiles({ 'sh.kettu/main.js': 'export {}' }, { script: './sh.kettu/main.js', api: 1 }),
+  )
   const dir = first.plugins.packageDirOf(id)!
-  const h = await host(first.saved(), { readOnly: true })
+  const file = pluginsFile(root, log)
+  await mkdir(path.dirname(file.file), { recursive: true })
+  const newer = JSON.stringify({ ...first.saved(), version: 999 })
+  await writeFile(file.file, newer)
+  expect((await file.load()).plugins).toEqual({})
+  expect(file.readOnly).toBe(true)
+  expect(await readFile(file.file, 'utf8')).toBe(newer)
+  // A compatible copy can be restored while this instance still refuses writes.
+  await writeFile(file.file, JSON.stringify(first.saved()))
+  const restored = await file.load()
+  const h = await host(restored, { readOnly: file.readOnly })
+  expect(await h.plugins.list()).toMatchObject([{ id, enabled: true }])
+  expect(h.plugins.scripts()).toMatchObject([{ id }])
+  expect((await h.plugins.view(id)).id).toBe(id)
+  expect(h.plugins.packageDirOf(id)).toBe(dir)
+  await expect(h.plugins.checkUpdates(id)).rejects.toMatchObject({ code: 'unavailable' })
+  await expect(h.plugins.checkUpdates()).rejects.toMatchObject({ code: 'unavailable' })
   await expect(h.plugins.uninstall(id)).rejects.toMatchObject({ code: 'unavailable' })
   await expect(h.plugins.setEnabled(id, false)).rejects.toMatchObject({ code: 'unavailable' })
   await expect(h.plugins.inspect(fromMarket)).rejects.toMatchObject({ code: 'unavailable' })
-  expect(h.saved()).toEqual(first.saved())
+  expect(h.saved()).toEqual(restored)
   expect(h.told.removed).toEqual([])
   expect(existsSync(dir)).toBe(true)
 })
+
+it('distinguishes a Git file from a folder and ignores global archive filters', async () => {
+  const { h, repo, source, commit } = await gitFixture()
+  const config = path.join(root, 'gitconfig')
+  await writeTree(repo, { 'kit/.gitattributes': 'plugin.json filter=fixture\n' })
+  await commit('1.0.1')
+  await writeFile(
+    config,
+    '[safe]\n bareRepository = explicit\n[filter "fixture"]\n required = true\n smudge = false\n',
+  )
+  const active = await host(undefined, {
+    exec: (file, args, options) =>
+      h.exec!(file, args, {
+        ...options,
+        env: { GIT_CONFIG_GLOBAL: config, ...options.env },
+      }),
+  })
+  expect((await active.plugins.inspect(source)).contents.version).toBe('1.0.1')
+  await expect(
+    active.plugins.inspect({ ...source, path: 'kit/plugin.json' }),
+  ).rejects.toMatchObject({
+    message: t('plugins.gitFolder'),
+  })
+}, 30000)
 
 it('keeps valid records writable and syncing after dropping an unreadable plugin', async () => {
   const first = await host()

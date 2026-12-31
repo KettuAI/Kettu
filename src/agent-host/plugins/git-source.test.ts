@@ -130,17 +130,40 @@ it.each([0, 128])('does not replace a Git probe result with a cleanup error: %s'
 })
 
 it('does not consult SSH for HTTPS or report an archive failure as an invalid folder', async () => {
+  let archived = false
   const exec: Exec = async (_, args, { env }) => {
     expect(args).not.toContain('config')
-    expect(env?.GIT_ALLOW_PROTOCOL).toBe('https')
-    if (args.includes('archive'))
+    expect(env?.GIT_TERMINAL_PROMPT).toBe('0')
+    if (args.includes('archive')) {
+      expect(args).toContain('--git-dir=.')
+      expect(env).toMatchObject({
+        GIT_LFS_SKIP_SMUDGE: '1',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_ALLOW_PROTOCOL: 'none',
+      })
+      archived = true
       return { code: null, failure: 'max-buffer', stdout: '', stderr: source.url, message: '' }
-    return { code: 0, failure: null, stdout: 'abc', stderr: '', message: '' }
+    }
+    if (args.includes('clone')) {
+      expect(env?.GIT_ALLOW_PROTOCOL).toBe('https')
+      expect(env).toMatchObject({
+        GIT_CONFIG_KEY_0: `http.${source.url}.sslVerify`,
+        GIT_CONFIG_VALUE_0: 'true',
+      })
+    }
+    return {
+      code: 0,
+      failure: null,
+      stdout: args.includes('cat-file') ? 'tree' : 'abc',
+      stderr: '',
+      message: '',
+    }
   }
   await expect(readGit(source, { ...deps, exec })).rejects.toMatchObject({
     code: 'unavailable',
     message: t('plugins.gitUnavailable'),
   })
+  expect(archived).toBe(true)
 })
 
 it.each([undefined, 'wrapper -i custom'])(
