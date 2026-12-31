@@ -744,7 +744,7 @@ export function setOption(
   const config = preparedFor(state, hostId, agentId)?.summary?.prepared?.config ?? entry?.config
   const isModel = config?.some((o) => o.id === optionId && o.category === 'model')
   if (isModel && activeModel(hostId, agentId) === value) {
-    clearOptionRefused(hostId, agentId, optionId)
+    refused.delete(optKey)
     if (!preparedFor(state, hostId, agentId)?.summary) pickOption(hostId, agentId, optionId, value)
     return
   }

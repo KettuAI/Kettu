@@ -4668,6 +4668,32 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')).toBeUndefined()
       })
 
+      it('keeps a queued model switch when reselecting the pending model', async () => {
+        const { useAgentOptionsStore } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        useAgentOptionsStore.setState({ byId: { codebuddy: entry }, picks: {}, prepared: null })
+        const rpc = deferred<void>()
+        hostMock
+          .mockResolvedValueOnce(makePreparedSummary('live', 'codebuddy', entry.config))
+          .mockReturnValueOnce(rpc.promise)
+        await mod.prepare(target)
+        mod.setOption(null, 'codebuddy', 'model', 'deepseek-v4.1-flash')
+        expect(hostMock).toHaveBeenCalledWith('sessions.setConfigOption', {
+          sessionId: 'live',
+          optionId: 'model',
+          value: 'deepseek-v4.1-flash',
+        })
+        mod.setOption(null, 'codebuddy', 'model', picks.model)
+        mod.setOption(null, 'codebuddy', 'model', picks.model)
+        rpc.resolve(undefined)
+        await mod.settleOptions(null, 'codebuddy')
+        expect(hostMock).toHaveBeenCalledWith('sessions.setConfigOption', {
+          sessionId: 'live',
+          optionId: 'model',
+          value: picks.model,
+        })
+      })
+
       it('clears a rejected model switch when reselecting the current model', async () => {
         const { useAgentOptionsStore, picksOf } = await import('./agent-options')
         const mod = await import('@renderer/features/session/new-session/prepared')
