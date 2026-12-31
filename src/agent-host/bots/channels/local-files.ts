@@ -85,6 +85,7 @@ export async function findLocalFile(
   given: string,
   place: FilePlace,
   platform: Platform,
+  maxBytes = CHANNEL_INBOUND_FILE_MAX_BYTES,
 ): Promise<LocalFile> {
   const shown = given.slice(0, 200)
   if (given.trim() === '' || given.length > PATH_CHARS || given.includes('\0')) {
@@ -104,10 +105,9 @@ export async function findLocalFile(
   const info = await stat(real)
   if (!info.isFile()) throw new Error(`"${shown}" is not a file.`)
   if (info.size === 0) throw new Error(`"${shown}" is empty.`)
-  if (info.size > CHANNEL_INBOUND_FILE_MAX_BYTES) {
+  if (info.size > maxBytes) {
     throw new Error(
-      `"${shown}" is larger than ${CHANNEL_INBOUND_FILE_MAX_BYTES / 1024 / 1024} MB, the most one ` +
-        'file may have.',
+      `"${shown}" is larger than ${maxBytes / 1024 / 1024} MB, the most one file may have.`,
     )
   }
   const name =
@@ -133,6 +133,7 @@ export async function readLocalFile(
   file: Pick<LocalFile, 'path'>,
   place: FilePlace,
   platform: Platform,
+  maxBytes = CHANNEL_INBOUND_FILE_MAX_BYTES,
 ): Promise<Uint8Array | null> {
   try {
     // Never blocks on a pipe put in the file's place, and never follows a link put there.
@@ -141,7 +142,7 @@ export async function readLocalFile(
     try {
       const opened = await handle.stat()
       if (!opened.isFile() || opened.size === 0) return null
-      if (opened.size > CHANNEL_INBOUND_FILE_MAX_BYTES) return null
+      if (opened.size > maxBytes) return null
       // Looked up once more now that it is open, in case a folder on the way became a link.
       const real = await realOf(file.path, platform)
       if (real === null || !samePath(real, file.path, platform)) return null
@@ -149,9 +150,7 @@ export async function readLocalFile(
       const there = await stat(real)
       if (there.ino !== opened.ino || there.dev !== opened.dev) return null
       const bytes = await handle.readFile()
-      return bytes.byteLength > 0 && bytes.byteLength <= CHANNEL_INBOUND_FILE_MAX_BYTES
-        ? new Uint8Array(bytes)
-        : null
+      return bytes.byteLength > 0 && bytes.byteLength <= maxBytes ? new Uint8Array(bytes) : null
     } finally {
       await handle.close()
     }

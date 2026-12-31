@@ -167,7 +167,7 @@ async function start(over: { remote?: (call: BotRemoteCall) => unknown } = {}) {
       const { id } = await sessions.create({
         agentId,
         projectPath: path.join(dir, 'app'),
-        prompt: [{ type: 'text', text: prompt }],
+        prompt: typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
         options: { ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
       })
       return { sessionId: id, branch: null }

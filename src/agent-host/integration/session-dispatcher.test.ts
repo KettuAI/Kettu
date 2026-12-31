@@ -6,7 +6,7 @@
 // 4. 目标会话完成后自动通过事件向源会话写入回报卡片并唤醒源会话；
 // 5. 主机侧 sessions.dispatchRemote（收编 #2581 手动跨机委派）带 Full access 全流程与断线重连对账。
 
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -561,6 +561,63 @@ describe('unified cross-host session dispatch (end-to-end two hosts)', () => {
         e.kind === 'user' && e.from?.sessionId === remoteChildId && e.from?.ended !== undefined,
     )
     expect(wakeReports).toEqual([])
+  })
+
+  it('delivers local and paired-host file copies through MCP on both turns', async () => {
+    const { hostA, hostB, portA, portB } = await setupTwoHosts()
+    const origin = await portA.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: hostA.project,
+    })
+    await portA.open(origin.id)
+    await portA.untilStatus(origin.id, 'ready')
+    const file = path.join(hostA.project, 'sample.zip')
+    const data = Buffer.from([0, 2, 4, 6])
+    await writeFile(file, data)
+    await writeFile(path.join(hostB.project, 'private.zip'), data)
+    for (const remote of [false, true]) {
+      const port = remote ? portB : portA
+      const target = remote ? { host: REMOTE_HOST_ID } : {}
+      const options = { ...target, attachments: ['sample.zip'], report: false }
+      const started = await callSessionMcpTool(hostA, origin.id, hostA.project, 'start_session', {
+        ...options,
+        project: remote ? hostB.project : hostA.project,
+        prompt: 'Check this archive',
+        agent: 'fake-agent',
+      })
+      expect(started.isError, JSON.stringify(started.content)).toBeUndefined()
+      const id = (started.structuredContent as { id: string }).id
+      const copies = async () =>
+        (await snapshotEntries(port, id)).flatMap((entry) =>
+          entry.kind === 'user'
+            ? entry.content.flatMap((part) =>
+                part.type === 'ref' && part.ref.kind === 'attachment' && part.ref.attachment.uri
+                  ? [part.ref.attachment.uri]
+                  : [],
+              )
+            : [],
+        )
+      await waitFor(async () => ((await copies()).length === 1 ? true : null))
+      const denied = await callSessionMcpTool(hostA, origin.id, hostA.project, 'send_message', {
+        ...options,
+        id,
+        text: 'Do not send',
+        attachments: [path.join(hostB.project, 'private.zip')],
+      })
+      expect(denied.isError).toBe(true)
+      const sent = await callSessionMcpTool(hostA, origin.id, hostA.project, 'send_message', {
+        ...options,
+        id,
+        text: 'Check again',
+      })
+      expect(sent.isError, JSON.stringify(sent.content)).toBeUndefined()
+      await waitFor(async () => ((await copies()).length === 2 ? true : null))
+      for (const uri of await copies()) {
+        expect(uri).toContain('/attachments/sent/')
+        expect(await readFile(new URL(uri))).toEqual(data)
+      }
+      expect(JSON.stringify(await snapshotEntries(port, id))).not.toContain('Do not send')
+    }
   })
 
   it('keeps distinct report cards and monotonic rounds across 4 consecutive cross-host follow-up rounds (#7594)', async () => {

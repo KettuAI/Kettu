@@ -47,6 +47,7 @@ import {
   configValues,
   stepAllowedPaths,
   promptContent,
+  toolMessage,
   validateImportReplica,
   optionalSwitchRole,
   sideImages,
@@ -1141,7 +1142,7 @@ export function sessionsValidators(
     'sessions.toolHistory': session,
     'sessions.toolSend': (params) => {
       const o = fields(params)
-      const text = string(o, 'text', PROMPT_BYTES)
+      const text = toolMessage(o, PROMPT_BYTES)
       let from: FromSession | undefined
       if (o.from !== undefined) {
         const parsed = parseFromSession(o.from)
@@ -1168,7 +1169,7 @@ export function sessionsValidators(
       }
       return {
         sessionId: sessionId(o),
-        text: string(o, 'text', PROMPT_BYTES),
+        text: toolMessage(o, PROMPT_BYTES),
         from,
         ...(o.now !== undefined ? { now: o.now } : {}),
         ...optionalRequestId(o),

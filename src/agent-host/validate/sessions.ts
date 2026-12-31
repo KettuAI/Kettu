@@ -495,6 +495,20 @@ export function promptContent(value: unknown): UserContent[] {
   return out
 }
 
+export function toolMessage(o: Fields, max: number) {
+  if (!Array.isArray(o.text)) return string(o, 'text', max)
+  const [first, ...files] = promptContent(o.text)
+  if (
+    first?.type !== 'text' ||
+    !first.text.trim() ||
+    first.text.length > max ||
+    files.some((item) => item.type !== 'ref' || item.ref.kind !== 'attachment')
+  ) {
+    throw invalidParams('Expected a message followed by attachments')
+  }
+  return [first, ...files]
+}
+
 export function optionalSwitchRole(o: Record<string, unknown>): string | null | undefined {
   if (o.role === undefined) return undefined
   if (o.role === null) return null

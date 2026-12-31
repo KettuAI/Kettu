@@ -1,9 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type {
   AgentOptions,
   AgentStatus,
@@ -15,7 +15,17 @@ import type {
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { BotHostTarget } from '@shared/bots'
 import type { ModelProvider } from '@shared/providers'
-import type { HostBridgeTarget } from '@shared/host-dispatch'
+import type {
+  HostBridgeCall,
+  HostBridgeAnswer,
+  HostBridgeTarget,
+  ToolMessage,
+} from '@shared/host-dispatch'
+import { ATTACHMENT_BYTES, ATTACHMENT_LIMIT } from '@shared/attachments'
+import { handleHostBridgeCall } from '../main/host-bridge'
+import { Attachments, sendAttachment } from './attachments'
+import { SessionToolFiles } from './session-tools/attachments'
+import { createValidators } from './validate'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from '@shared/started-sessions'
 import type { AgentId, ConfigOption, SessionUsage, ThreadEntry } from '@shared/thread'
 import type { CachedAgentUsageSnapshot } from './agent-manager/deps'
@@ -8943,6 +8953,8 @@ describe('start_session replaces and archive_completed_subsessions (#5825)', () 
 
 function makeToolDeps(overrides: {
   sessions: ToolSession[]
+  toolFiles?: SessionToolFiles
+  send?: SessionToolsDeps['send']
   limits?: StartedSessionLimits
   agents?: AgentStatus[]
   agentOptions?: (agentId: AgentStatus['id']) => AgentOptions | null
@@ -8968,6 +8980,7 @@ function makeToolDeps(overrides: {
   ]
   const roles = overrides.roles ?? []
   return new SessionTools({
+    toolFiles: overrides.toolFiles,
     info: (id: string) => list.find((item) => item.id === id) ?? null,
     list: () => list,
     started: (id: string) => list.filter((item) => item.startedBy === id),
@@ -8991,7 +9004,7 @@ function makeToolDeps(overrides: {
     history: async () => ({ total: 0, turns: [] }),
     work: () => [],
     start: overrides.start ?? (async () => 'started-1'),
-    send: async () => ({ delivered: 'sent' }),
+    send: overrides.send ?? (async () => ({ delivered: 'sent' })),
     stop: async () => ({
       stoppedTurn: false,
       clearedQueue: 0,
@@ -9012,11 +9025,337 @@ function makeToolDeps(overrides: {
   } as unknown as SessionToolsDeps)
 }
 
+describe('session tool attachments', () => {
+  async function setup(cleanup: (fn: () => Promise<void>) => void, jsonIpc = false) {
+    const root = await mkdtemp(path.join(tmpdir(), 'session-files-'))
+    const folder = path.join(root, 'work')
+    const granted = path.join(root, 'extra')
+    await mkdir(folder)
+    await mkdir(granted)
+    const local = new Attachments({ userDataPath: root, log: () => {} })
+    const remote = new Attachments({ userDataPath: path.join(root, 'remote'), log: () => {} })
+    const target: HostBridgeTarget = {
+      hostId: 'other-host',
+      name: 'Other',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/app', name: 'app' }],
+      agents: [],
+      load: null,
+    }
+    const validate = createValidators('linux')
+    const received: ToolMessage[] = []
+    const callHost = vi.fn(async (host: string, method: string, payload: unknown) => {
+      expect(host).toBe(target.hostId)
+      if (method === 'attachments.add') {
+        const { source } = validate[method](payload)
+        if (!('bytes' in source)) throw new Error('Expected uploaded bytes')
+        return remote.add(source, null)
+      }
+      if (method === 'sessions.create') {
+        received.push(validate[method](payload).prompt!)
+        return { ...session('child', null), projectPath: '/srv/app' }
+      }
+      if (method === 'sessions.toolSend' || method === 'sessions.botSend') {
+        received.push(validate[method](payload).text)
+        return { delivered: 'queued' }
+      }
+      throw new Error(method)
+    })
+    const bridge = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
+      if (call.kind === 'list_targets') return { ok: true, data: [target] }
+      if (call.kind === 'list_agents')
+        return {
+          ok: true,
+          data: {
+            agents: [
+              {
+                id: 'codex',
+                name: 'Codex',
+                harnessId: 'codex',
+                harnessName: 'Codex',
+                status: 'ready',
+                offersFullAccess: true,
+                models: null,
+                efforts: null,
+              },
+            ],
+            roles: [],
+          },
+        }
+      return handleHostBridgeCall({
+        call: jsonIpc ? JSON.parse(JSON.stringify(call)) : call,
+        hosts: [],
+        openHostIds: new Set(['other-host']),
+        callHost,
+      })
+    }
+    const dispatcher = new SessionDispatcher({
+      userDataPath: root,
+      platform: process.platform,
+      hostId: () => 'home',
+      hostName: () => 'Home',
+      agents: () => [],
+      projects: () => [],
+      localWorkingSessions: () => 0,
+      bridge,
+      sessionTitle: () => 'Parent',
+      recordDelegation: async () => ({ entryId: 'event' }),
+      deliverRemoteReport: async () => {},
+      createLocalSession: async () => {
+        throw new Error('unexpected')
+      },
+      log: () => {},
+    })
+    cleanup(async () => {
+      await Promise.all([dispatcher.flush(), local.flush(), remote.flush()])
+      await rm(root, { recursive: true, force: true })
+    })
+    const toolFiles = new SessionToolFiles(
+      local,
+      process.platform,
+      (id) => (id === caller.sessionId ? { folder, granted: [granted] } : null),
+      bridge,
+    )
+    const start = vi.fn<SessionToolsDeps['start']>(async () => 'child')
+    const send = vi.fn<SessionToolsDeps['send']>(async () => ({ delivered: 'sent' }))
+    const tools = makeToolDeps({
+      sessions: [session('starter', null), session('child', 'starter')],
+      toolFiles,
+      start,
+      send,
+      dispatcher,
+      inheritanceScope: () => 'same-scope',
+    })
+    const image = Buffer.from('89504e470d0a1a0a', 'hex')
+    const audio = Buffer.from([0, 1, 2])
+    const doc = Buffer.from('%PDF-1.7')
+    const files = ['photo.png', path.join(granted, 'voice.wav'), 'paper.pdf']
+    await writeFile(path.join(folder, files[0]!), image)
+    await writeFile(files[1]!, audio)
+    await writeFile(path.join(folder, files[2]!), doc)
+    return {
+      root,
+      folder,
+      local,
+      remote,
+      tools,
+      toolFiles,
+      start,
+      send,
+      callHost,
+      received,
+      files,
+      image,
+      audio,
+      doc,
+      dispatcher,
+    }
+  }
+
+  it('preserves binary uploads across the daemon JSON IPC boundary', async () => {
+    const h = await setup(onTestFinished, true)
+    const bytes = Buffer.from([0, 255, 128, 1, 0])
+    await writeFile(path.join(h.folder, 'raw.bin'), bytes)
+    const result = await h.tools.call(caller, 'send_message', {
+      id: 'child',
+      host: 'other-host',
+      report: false,
+      text: 'Read this',
+      attachments: ['raw.bin'],
+    })
+    expect(result.isError, text(result)).toBeUndefined()
+    const part = h.received[0]?.[1]
+    if (typeof part === 'string' || part?.type !== 'ref' || part.ref.kind !== 'attachment') {
+      throw new Error('Missing uploaded file')
+    }
+    expect(await h.remote.bytes(h.remote.get(part.ref.attachment.id))).toEqual(bytes)
+  })
+
+  it('queues only local ids for Bot work and loads the original bytes at dispatch', async () => {
+    const h = await setup(onTestFinished)
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async () => ({
+      requestId: 'work',
+      sessionId: null,
+      status: 'queued',
+      targetHostName: 'Home',
+      projectName: 'Workspace',
+      branch: null,
+      error: null,
+    }))
+    const bot = makeToolDeps({
+      sessions: [{ ...session('starter', null), origin: 'bot_main', botId: 'bot' }],
+      botIdOfSession: () => 'bot',
+      botDispatch,
+      dispatcher: h.dispatcher,
+      toolFiles: h.toolFiles,
+    })
+    const result = await bot.call(caller, 'start_session', {
+      prompt: 'Process',
+      attachments: [h.files[1]],
+    })
+    expect(result.isError, text(result)).toBeUndefined()
+    expect(h.callHost).not.toHaveBeenCalled()
+    const request = botDispatch.mock.calls[0]![0]
+    expect(request.attachmentIds).toHaveLength(1)
+    expect(JSON.stringify(request)).not.toContain(h.root)
+    await rm(h.files[1]!)
+    const message = await h.toolFiles.message(request.prompt, request.attachmentIds!, 'other-host')
+    expect(message).toMatchObject([{ type: 'text' }, { ref: { kind: 'attachment' } }])
+    const part = message[1]
+    if (typeof part === 'string' || part?.type !== 'ref' || part.ref.kind !== 'attachment') {
+      throw new Error('Expected audio')
+    }
+    expect(await h.remote.bytes(h.remote.get(part.ref.attachment.id))).toEqual(h.audio)
+  })
+
+  it('rejects malformed or unrelated refs on the follow-up RPC', () => {
+    const validate = createValidators('linux')
+    for (const ref of [
+      { kind: 'attachment', attachment: { path: '/etc/hosts' } },
+      { kind: 'device', deviceId: 'device', name: 'Phone' },
+    ]) {
+      expect(() =>
+        validate['sessions.toolSend']({
+          sessionId: 'child',
+          text: [
+            { type: 'text', text: 'Hello' },
+            { type: 'ref', ref },
+          ],
+        }),
+      ).toThrow()
+    }
+  })
+
+  it('counts inline images against the shared prompt budget before sending', async () => {
+    const h = await setup(onTestFinished)
+    await truncate(path.join(h.folder, 'photo.png'), ATTACHMENT_BYTES / 2)
+    const out = await h.tools.call(caller, 'send_message', {
+      id: 'child',
+      text: 'Too large',
+      attachments: ['photo.png', 'photo.png'],
+    })
+    expect(out.isError).toBe(true)
+    expect(text(out)).toMatch(/too large/)
+    expect(h.send).not.toHaveBeenCalled()
+  })
+
+  for (const name of ['start_session', 'send_message'] as const) {
+    const args =
+      name === 'start_session'
+        ? { prompt: 'Process', agent: 'codex' }
+        : { id: 'child', text: 'Process' }
+    it.each([false, true])(
+      `${name} snapshots media with destination attachment ids (remote %s)`,
+      async (paired) => {
+        const h = await setup(onTestFinished)
+        const result = await h.tools.call(caller, name, {
+          ...args,
+          attachments: h.files,
+          ...(paired ? { host: 'other-host', report: false } : {}),
+        })
+        expect(result.isError, text(result)).toBeUndefined()
+        const content = paired
+          ? h.received[0]
+          : name === 'start_session'
+            ? h.start.mock.calls[0]?.[1].prompt
+            : h.send.mock.calls[0]?.[1]
+        if (!Array.isArray(content)) throw new Error('Missing attachment refs')
+        expect(content[0]).toEqual({ type: 'text', text: 'Process' })
+        expect(content).toHaveLength(4)
+        const store = paired ? h.remote : h.local
+        await writeFile(path.join(h.folder, 'photo.png'), 'changed')
+        const blocks = []
+        for (const part of content.slice(1)) {
+          if (part.type !== 'ref' || part.ref.kind !== 'attachment')
+            throw new Error('Expected attachment')
+          const record = store.get(part.ref.attachment.id)
+          expect(record.path).toBeNull()
+          blocks.push(
+            (
+              await sendAttachment(store, record, {
+                image: true,
+                audio: true,
+                embeddedContext: true,
+                embeddedMedia: true,
+              })
+            ).block,
+          )
+          expect((await sendAttachment(store, record, null)).block.type).toBe('resource_link')
+        }
+        expect(blocks).toMatchObject([
+          { type: 'image', mimeType: 'image/png', data: h.image.toString('base64') },
+          { type: 'audio', mimeType: 'audio/wav', data: h.audio.toString('base64') },
+          {
+            type: 'resource',
+            resource: { mimeType: 'application/pdf', blob: h.doc.toString('base64') },
+          },
+        ])
+        expect(h.callHost).toHaveBeenCalledTimes(paired ? 4 : 0)
+      },
+    )
+
+    it(`${name} refuses the whole batch before any send or upload`, async ({ onTestFinished }) => {
+      const h = await setup(onTestFinished)
+      const secret = path.join(h.root, 'private')
+      await writeFile(secret, 'secret')
+      await mkdir(path.join(h.folder, 'directory'))
+      if (process.platform !== 'win32') await symlink(secret, path.join(h.folder, 'escape'))
+      const big = path.join(h.folder, 'large.zip')
+      await writeFile(big, '')
+      await truncate(big, ATTACHMENT_BYTES + 1)
+      for (const [attachments, error] of [
+        [[secret], /outside/],
+        [['..' + path.sep + 'private'], /outside/],
+        [['photo.png', 'missing'], /not found/],
+        [['directory'], /not a file/],
+        [[big], /larger/],
+        [[false], /file path/],
+        ['bad', /array/],
+        [Array(ATTACHMENT_LIMIT + 1).fill('photo.png'), /at most/],
+        ...(process.platform === 'win32' ? [] : ([[['escape'], /outside/]] as const)),
+      ] as const) {
+        const out = await h.tools.call(caller, name, { ...args, attachments, host: 'other-host' })
+        expect(out.isError).toBe(true)
+        expect(text(out)).toMatch(error)
+      }
+      for (const transport of ['http', 'plugin'] as const) {
+        const external = { starterId: 'external', label: 'client', transport }
+        const out = await h.tools.call({ ...caller, external }, name, {
+          ...args,
+          attachments: h.files,
+        })
+        expect(out.structuredContent).toMatchObject({ code: 'not_allowed' })
+      }
+      expect(h.start).not.toHaveBeenCalled()
+      expect(h.send).not.toHaveBeenCalled()
+      expect(h.callHost).not.toHaveBeenCalled()
+    })
+
+    it(`${name} does not fall back to text after a remote upload failure`, async ({
+      onTestFinished,
+    }) => {
+      const h = await setup(onTestFinished)
+      h.callHost.mockRejectedValueOnce(new Error('disk full'))
+      const out = await h.tools.call(caller, name, {
+        ...args,
+        host: 'other-host',
+        attachments: h.files,
+      })
+      expect(out.isError).toBe(true)
+      expect(text(out)).toContain('disk full')
+      expect(h.received).toEqual([])
+    })
+  }
+})
+
 describe('parallel start_session child limits (#5966)', () => {
   function setupParallelQuota(limits: { working: number | null; unarchived: number | null }) {
     const records: ToolSession[] = [session('starter', null)]
     let seq = 0
-    const startMock = vi.fn(async (ownerId: string, params: { prompt: string }) => {
+    const startMock = vi.fn<SessionToolsDeps['start']>(async (ownerId, params) => {
+      if (typeof params.prompt !== 'string') throw new Error('Expected a text-only prompt')
       await Promise.resolve()
       const id = `child-${++seq}`
       records.push({

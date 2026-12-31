@@ -17,6 +17,7 @@ import { harnessOf, isExternalAgent, type AgentId } from '@shared/agents'
 import { countHostWorkingSessions, type BotWorkVisibility } from '@shared/bots'
 import {
   ACTIVE_DISPATCH_STATUSES,
+  messageContent,
   resolveToolAgentStatus,
   summarizeReportPendingWork,
   toHostTargetProject,
@@ -796,6 +797,7 @@ export class SessionDispatcher {
     agentId: AgentId
     agentName: string
     prompt: string
+    content?: import('@shared/host-dispatch').ToolMessage
     title?: string
     options?: Record<string, string | boolean>
     permissionMode?: WorkflowPermissionMode
@@ -840,7 +842,7 @@ export class SessionDispatcher {
     const createParams: HostBridgeCreateSessionParams = {
       agentId: params.agentId,
       projectPath: params.targetProjectPath,
-      prompt: [{ type: 'text', text: params.prompt }],
+      prompt: messageContent(params.content ?? params.prompt),
       ...(params.options && Object.keys(params.options).length > 0
         ? { options: params.options }
         : {}),
@@ -1007,7 +1009,7 @@ export class SessionDispatcher {
     originSessionId: string
     targetHost: HostBridgeRef
     targetSessionId: string
-    text: string
+    text: import('@shared/host-dispatch').ToolMessage
     now: boolean
     report: boolean
     /** Set when a Bot writes into one of the user's sessions there, at most at its level. */

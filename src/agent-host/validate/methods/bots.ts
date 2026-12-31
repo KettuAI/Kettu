@@ -37,7 +37,7 @@ import {
   webhookId,
 } from '../bots'
 import { botGroupId, botGroupName, botIdList } from '../bot-groups'
-import { promptContent, botChannelKeyField } from '../sessions'
+import { promptContent, botChannelKeyField, toolMessage } from '../sessions'
 import { t } from '../../i18n'
 import {
   BOT_CHAT_TITLE_CHARS,
@@ -776,8 +776,8 @@ export function botsValidators(
     },
     'bots.agentHandoffFollowUp': (params) => {
       const o = fields(params)
-      const text = boundedText(o, 'text', TEXT_CHARS)
-      if (text.trim() === '') throw invalidParams(t('validate.promptEmpty'))
+      const text = toolMessage(o, TEXT_CHARS)
+      if (typeof text === 'string' && !text.trim()) throw invalidParams(t('validate.promptEmpty'))
       const now = optionalFlag(o, 'now')
       return {
         handoffId: string(o, 'handoffId', ID_CHARS),

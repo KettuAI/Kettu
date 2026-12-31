@@ -2,7 +2,7 @@ import type { AgentId } from '@shared/thread'
 
 /** What `start_session` asks for. */
 export interface StartFromToolParams {
-  prompt: string
+  prompt: import('@shared/host-dispatch').ToolMessage
   title?: string
   agentId?: AgentId
   mode?: string

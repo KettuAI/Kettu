@@ -44,7 +44,11 @@ import {
 } from '@shared/bot-grants'
 import { workerOfSummary } from '@shared/bot-worker'
 import { EMPTY_TURN, endedEmpty } from '@shared/empty-reply'
-import { resolveRemoteHostTargetProjects, resolveToolAgentStatus } from '@shared/host-dispatch'
+import {
+  messageContent,
+  resolveRemoteHostTargetProjects,
+  resolveToolAgentStatus,
+} from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import { isBotWorkRulesContext } from '@shared/prompt-headers'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
@@ -383,7 +387,7 @@ export async function dispatchRemoteBotSession(params: {
   const createPayload: Record<string, unknown> = {
     agentId: call.agentId,
     projectPath: call.projectPath,
-    prompt: [{ type: 'text', text: call.prompt }],
+    prompt: messageContent(call.prompt),
     title: call.title,
     scope: effectiveScope,
     ...(ownerTier ? { permissionMode: ownerTier } : {}),

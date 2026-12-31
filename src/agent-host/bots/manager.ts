@@ -257,11 +257,13 @@ import type {
 } from '@shared/thread'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { FROM_HANDOFF_MAX_FILES } from '@shared/thread'
+import { messageContent, type ToolMessage } from '@shared/host-dispatch'
 import { cutText } from '@shared/whole-text'
 import { startModeIn } from '../agent-options'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { ToolDelivery } from '../session-tools/types'
 import { HostError, invalidParams, isHostError, notFound } from '../errors'
+import { SessionToolError } from '../session-tools/errors'
 import { checkWorktreeBase } from '../worktrees/names'
 import { validateTargetWorktreeRepositories } from '../worktrees/task-folder'
 import { t } from '../i18n'
@@ -9580,7 +9582,7 @@ export class BotManager {
   async handoffFollowUp(
     callerSessionId: string,
     targetSessionId: string,
-    text: string,
+    text: ToolMessage,
     now = false,
   ): Promise<ToolDelivery | null> {
     await this.load()
@@ -10367,6 +10369,7 @@ export class BotManager {
       botId: bot.id,
       title,
       prompt,
+      ...(params.attachmentIds ? { attachmentIds: params.attachmentIds } : {}),
       source: source ?? { kind: 'main' },
       ...this.channelMark(source?.sessionId ?? (fromMainChat ? bot.mainSessionId : null)),
       ...(parent ? { parentRequestId: parent.id } : {}),
@@ -10845,6 +10848,7 @@ export class BotManager {
       botId: bot.id,
       title,
       prompt,
+      ...(params.attachmentIds?.length ? { attachmentIds: params.attachmentIds } : {}),
       source: params.source ?? { kind: 'main' },
       ...this.channelMark(params.source?.sessionId ?? (fromMainChat ? bot.mainSessionId : null)),
       ...(parent ? { parentRequestId: parent.id } : {}),
@@ -11726,8 +11730,10 @@ export class BotManager {
       state: BotWorkSessionState
       deliveryAt?: number | null
     } | null = null
+    const { attachmentIds: ids, targetHostId, prompt: body } = request
     try {
       if (fromOutside && level === 'read') this.assertReadHeld(request)
+      const prompt = ids ? await this.deps.toolFiles!.message(body, ids, targetHostId) : body
       if (request.targetHostId === null) {
         const extraOptions: Record<string, string | boolean> = {}
         if (request.serviceTier) {
@@ -11750,7 +11756,7 @@ export class BotManager {
           agentId: request.agentId,
           model: request.model,
           ...(request.effort ? { effort: request.effort } : {}),
-          prompt: request.prompt,
+          prompt,
           title: request.title,
           level,
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
@@ -11807,7 +11813,7 @@ export class BotManager {
             agentId: request.agentId,
             model: request.model,
             ...(request.effort ? { effort: request.effort } : {}),
-            prompt: request.prompt,
+            prompt,
             title: request.title,
             scope: launchScope,
             ...(remotePermissionMode ? { permissionMode: remotePermissionMode } : {}),
@@ -11869,13 +11875,9 @@ export class BotManager {
             }
           }
           if (!adopted) {
-            if (remoteRes.code === 'offline' || remoteRes.code === 'timeout') {
-              this.holdForHost(request)
-            } else {
-              request.status = 'failed'
-              setWorkError(request, remoteError(remoteRes))
-              request.endedAt = this.now()
-            }
+            if (remoteRes.code !== 'offline' && remoteRes.code !== 'timeout')
+              throw remoteError(remoteRes)
+            this.holdForHost(request)
           }
         } else {
           const data = remoteRes.data as {
@@ -11913,12 +11915,20 @@ export class BotManager {
           }
         }
       }
-    } catch (error) {
-      request.status = 'failed'
-      setWorkError(request, error)
-      request.endedAt = this.now()
+    } catch (err) {
+      if (ids && targetHostId && err instanceof SessionToolError && err.code === 'unavailable') {
+        this.holdForHost(request)
+      } else {
+        request.status = 'failed'
+        setWorkError(request, err)
+        request.endedAt = this.now()
+      }
     }
     const launchedAsRunning = request.status === 'running'
+    if (ids && (launchedAsRunning || request.status === 'failed')) {
+      if (targetHostId || !launchedAsRunning) await this.deps.toolFiles!.store.release(ids)
+      delete request.attachmentIds
+    }
     this.launching.delete(request.id)
     if (writer) {
       this.launchingWriters.delete(request.id)
@@ -12871,7 +12881,7 @@ export class BotManager {
 
   private async deliverToWorkSession(
     requestId: string,
-    text: string,
+    text: ToolMessage,
     options: { from?: FromSession; now?: boolean; useToolChannel?: boolean } = {},
   ): Promise<{ request: BotRequest; delivery: ToolDelivery }> {
     await this.load()
@@ -12894,20 +12904,13 @@ export class BotManager {
     let delivery: ToolDelivery
     try {
       if (request.targetHostId === null) {
-        if ((options.useToolChannel || options.now) && this.deps.sessions.sendFromTool) {
-          delivery = await this.deps.sessions.sendFromTool(
-            request.sessionId,
-            text,
-            options.from,
-            options.now === true,
-          )
+        const sessions = this.deps.sessions
+        const { from, now = false } = options
+        if ((options.useToolChannel || now) && sessions.sendFromTool) {
+          delivery = await sessions.sendFromTool(request.sessionId, text, from, now)
         } else {
-          await this.deps.sessions.sendMessage(
-            request.sessionId,
-            [{ type: 'text', text }],
-            options.from ? { from: options.from } : undefined,
-          )
-          delivery = options.now
+          await sessions.sendMessage(request.sessionId, messageContent(text), from && { from })
+          delivery = now
             ? { delivered: 'queued', reason: 'immediate delivery is unavailable on this host' }
             : { delivered: 'queued' }
         }

@@ -637,6 +637,7 @@ import { sideHandlers } from './host/side-handlers'
 import { fromThere, startTaskOnce } from './host/sent-once'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { ThreadStore } from './threads/store'
+import { SessionToolFiles } from './session-tools/attachments'
 import { UsageManager } from './usage/manager'
 import { recordHidden } from './usage/record'
 import type { SessionStart } from './turn-origin'
@@ -2441,6 +2442,12 @@ export class AgentHost {
       changed: () => this.hub.broadcast({ type: 'market.skillTerminalChanged' }),
     })
     this.attachments = new Attachments({ userDataPath: options.userDataPath, log })
+    const toolFiles = new SessionToolFiles(
+      this.attachments,
+      options.platform,
+      (id) => this.sessions.attachmentPlace(id),
+      (call) => this.hostBridgeCall(call),
+    )
     const contentDir = path.join(options.userDataPath, 'artifacts', 'content')
     this.threads = options.threadWorker
       ? new ThreadStore({
@@ -3054,6 +3061,7 @@ export class AgentHost {
         },
       },
       sessions: {
+        toolFiles,
         info: (sessionId) => this.sessions.sessionInfo(sessionId),
         looksOnly: (sessionId) => this.sessions.sides.ofId(sessionId)?.access === 'read',
         list: (projectPath) => this.sessions.toolSessions(projectPath),
@@ -3175,8 +3183,7 @@ export class AgentHost {
           this.sessions.sendFromBot(sessionId, text, from, options),
         handoffFollowUp: (callerSessionId, targetSessionId, text, now) =>
           this.bots.handoffFollowUp(callerSessionId, targetSessionId, text, now),
-        remoteHandoffFollowUp: (callerId, hostId, targetId, text, now) =>
-          this.bots.remoteHandoffs.followUpOutbound(callerId, hostId, targetId, text, now),
+        remoteHandoffFollowUp: (...args) => this.bots.remoteHandoffs.followUpOutbound(...args),
         rearmBotWork: (targetHostId, sessionId) =>
           this.bots.rearmForRework(targetHostId, sessionId),
         botReportsWorkTo: (targetHostId, sessionId, callerSessionId) =>
@@ -3198,6 +3205,7 @@ export class AgentHost {
               ...(params.workspace ? { workspace: true as const } : {}),
               title: params.title,
               prompt: params.prompt,
+              attachmentIds: params.attachmentIds,
               ...(params.agentId ? { agentId: params.agentId } : {}),
               ...(params.model !== undefined ? { model: params.model } : {}),
               ...(params.effort !== undefined ? { effort: params.effort } : {}),
@@ -4481,6 +4489,7 @@ export class AgentHost {
     })
     const botRecords = this.threads
     this.bots = new BotManager({
+      toolFiles,
       runsHeld: () => this.folderChange.held,
       userDataPath: options.userDataPath,
       sshAccessChanged: () => this.sshTools.botAccess.changed(),

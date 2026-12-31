@@ -539,6 +539,15 @@ export async function handleHostBridgeCall(params: {
           return { ok: true, data: historyFromSnapshot(snap) }
         }
       }
+      case 'upload_attachment': {
+        const { name, mimeType, dataBase64 } = call.source
+        const bytes = Uint8Array.from(Buffer.from(dataBase64, 'base64')).buffer
+        const data = await callHost(call.hostId, 'attachments.add', {
+          source: { name, mimeType, bytes },
+          thumb: null,
+        })
+        return { ok: true, data }
+      }
       case 'create_session': {
         const params = { ...call.params, requestId: call.requestId ?? randomUUID() }
         try {
@@ -635,7 +644,7 @@ export async function handleHostBridgeCall(params: {
           return { ok: true, data: delivery }
         } catch (error) {
           if (isSessionMissing(error) || !isUnsupportedMethodError(error)) throw error
-          if (call.from) {
+          if (call.from || typeof call.text !== 'string') {
             // The plain queue would take another session's text as the user's own.
             return {
               ok: false,

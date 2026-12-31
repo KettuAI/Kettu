@@ -183,7 +183,7 @@ export interface RemoteBotHandoffsHost {
     requestId: string,
     sourceSessionId: string,
     title: string,
-    text: string,
+    text: RemoteAgentHandoffFollowUpParams['text'],
     now: boolean,
   ): Promise<ToolDelivery>
   assertExternalTakes(bot: Bot): void
@@ -1142,6 +1142,7 @@ export class RemoteBotHandoffs {
     targetSessionId: string,
     text: string,
     now = false,
+    ids?: string[],
   ): Promise<ToolDelivery | null> {
     await this.load()
     const active = [...this.outbound.values()].find(
@@ -1168,7 +1169,7 @@ export class RemoteBotHandoffs {
       payload: {
         handoffId: active.id,
         sourceSessionId: callerSessionId,
-        text,
+        text: ids ? await this.host.deps.toolFiles!.message(text, ids, hostId) : text,
         now,
       },
     })

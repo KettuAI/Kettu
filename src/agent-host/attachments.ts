@@ -197,6 +197,11 @@ const OTHER_TYPES: Record<string, string> = {
   '.wasm': 'application/wasm',
 }
 
+export function attachmentMimeType(name: string, fallback: string): string {
+  const extension = path.extname(name).toLowerCase()
+  return TEXT_TYPES[extension] ?? OTHER_TYPES[extension] ?? fallback
+}
+
 const INLINE_AUDIO_TYPES: ReadonlySet<string> = new Set([
   'audio/mpeg',
   'audio/mp3',

@@ -2230,6 +2230,7 @@ export interface BotRequest {
   botId: string
   title: string
   prompt: string
+  attachmentIds?: string[]
   source: BotRequestSource
   /** Target computer ID; null means the local Home Host. */
   targetHostId: string | null
@@ -2241,10 +2242,7 @@ export interface BotRequest {
   extraFolder?: boolean
   /** Access level of the extra folder when `extraFolder` is true. */
   folderAccess?: BotFolderAccess
-  /**
-   * Authorized remote grant roots whose realpath must contain `projectPath` on the target host
-   * when dispatching to a remote subdirectory of a granted project or folder.
-   */
+  /** Remote grant roots whose realpath must contain the resolved project subdirectory. */
   authorizedRoots?: string[]
   /** True when the work runs in the Bot's own folder on its home computer, not in a project. */
   workspace?: true
@@ -2845,7 +2843,7 @@ export type BotRemoteCall =
       agentId: AgentId
       model?: string | null
       effort?: string | null
-      prompt: string
+      prompt: import('./host-dispatch').ToolMessage
       title: string
       scope: PermissionScope
       /** Optional owner-only permission tier ceiling (ignored for non-main sources on target). */
@@ -2883,7 +2881,7 @@ export type BotRemoteCall =
       kind: 'send_session'
       hostId: string
       sessionId: string
-      text: string
+      text: import('./host-dispatch').ToolMessage
       /** Who the text comes from, so the session draws it as theirs or as Kettu's event. */
       from?: FromSession
       /** When true, steer into or interrupt a running turn instead of queuing behind it. */

@@ -75,7 +75,7 @@ export interface RemoteAgentHandoffResult {
 export interface RemoteAgentHandoffFollowUpParams {
   handoffId: string
   sourceSessionId: string
-  text: string
+  text: import('./host-dispatch').ToolMessage
   now?: boolean
 }
 

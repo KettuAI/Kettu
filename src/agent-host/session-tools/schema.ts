@@ -107,6 +107,7 @@ const TEXT: Schema = {
   description: `Message text (max ${TEXT_CHARS} chars).`,
 }
 
+const FILES: Schema = { type: 'array', items: { type: 'string' }, description: 'Local file paths.' }
 const PROMPT: Schema = {
   ...TEXT,
   description: `First prompt (max ${TEXT_CHARS} chars).`,
@@ -744,6 +745,7 @@ export const SESSION_TOOLS: Tool[] = [
     inputSchema: object(
       {
         prompt: PROMPT,
+        attachments: FILES,
         host: HOST,
         project: PROJECT_TARGET,
         worktree: WORKTREE,
@@ -835,10 +837,10 @@ export const SESSION_TOOLS: Tool[] = [
     title: 'Send message',
     description:
       'Sends a prompt to a local/remote session (queues if busy; now=true steers or interrupts; check delivered/reason).',
-    inputSchema: object({ id: ID, host: HOST, text: TEXT, report: REPORT, now: NOW }, [
-      'id',
-      'text',
-    ]),
+    inputSchema: object(
+      { id: ID, host: HOST, text: TEXT, attachments: FILES, report: REPORT, now: NOW },
+      ['id', 'text'],
+    ),
     outputSchema: output(
       {
         id: ID,

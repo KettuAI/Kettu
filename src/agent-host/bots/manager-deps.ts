@@ -167,7 +167,7 @@ export interface BotSessionBridge {
     agentId: AgentId
     model: string | null
     effort?: string | null
-    prompt: string
+    prompt: import('@shared/host-dispatch').ToolMessage
     title: string
     /** Level the session runs at: the lower of its grant and its entry's ceiling. */
     level: BotGrantLevel
@@ -213,7 +213,7 @@ export interface BotSessionBridge {
   /** Sends an inter-session prompt via the tool channel (supports steering/interrupting with `now`). */
   sendFromTool?(
     sessionId: string,
-    text: string,
+    text: import('@shared/host-dispatch').ToolMessage,
     from: FromSession | undefined,
     now: boolean,
   ): Promise<ToolDelivery>
@@ -537,6 +537,7 @@ export interface BotWebhookDeps {
 }
 
 export interface BotManagerDeps {
+  toolFiles?: import('../session-tools/attachments').SessionToolFiles
   /** The accounts external Bots stand for; without them there are no such Bots. */
   external?: ExternalAccounts
   /** Whether no work may start now, as while a project's folder is changed; it then queues. */
@@ -635,6 +636,7 @@ export interface BotManagerDeps {
 }
 
 export interface DispatchParams {
+  attachmentIds?: string[]
   botId: string
   targetHostId: string | null
   projectPath: string

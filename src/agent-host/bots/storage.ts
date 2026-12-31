@@ -1504,6 +1504,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     botId: o.botId,
     title: o.title,
     prompt: o.prompt,
+    ...(o.attachmentIds !== undefined ? { attachmentIds: stringList(o.attachmentIds) } : {}),
     source,
     targetHostId: typeof o.targetHostId === 'string' ? o.targetHostId : null,
     targetHostName: typeof o.targetHostName === 'string' ? o.targetHostName : 'This computer',

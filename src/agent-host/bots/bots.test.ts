@@ -18,6 +18,9 @@ import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
+import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
+import { Attachments } from '../attachments'
+import { SessionToolFiles } from '../session-tools/attachments'
 import {
   botDeliveryMerged,
   botDeliveryWaits,
@@ -5903,7 +5906,10 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
   let notices: Array<{ title: string; body: string }> = []
   let remoteCalls: BotRemoteCall[] = []
 
-  function makeManager(options: { waitHostMs?: number } = {}): BotManager {
+  const stores: Attachments[] = []
+  function makeManager(
+    options: { waitHostMs?: number; toolFiles?: SessionToolFiles } = {},
+  ): BotManager {
     const made = new BotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
@@ -5966,6 +5972,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
 
   afterEach(async () => {
     for (const made of managers.splice(0)) await made.dispose()
+    await Promise.all(stores.splice(0).map((store) => store.flush()))
     await rm(tmpDir, { recursive: true, force: true })
   })
 
@@ -5993,6 +6000,93 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       title,
       prompt: title,
     })
+
+  async function setupAttachments() {
+    const store = new Attachments({ userDataPath: tmpDir, log: () => {} })
+    stores.push(store)
+    const bridge = vi.fn<(call: HostBridgeCall) => Promise<HostBridgeAnswer>>()
+    const toolFiles = new SessionToolFiles(store, 'darwin', () => null, bridge)
+    const manager = makeManager({ toolFiles })
+    await manager.load()
+    const bot = await makeBot(manager)
+    const files = await Promise.all(
+      ['a.txt', 'b.txt'].map((name) =>
+        store.add(
+          { name, mimeType: 'text/plain', bytes: new TextEncoder().encode(name).buffer },
+          null,
+        ),
+      ),
+    )
+    const params = {
+      botId: bot.id,
+      title: 'Check files',
+      prompt: 'Compare',
+      attachmentIds: files.map((file) => file.id),
+    }
+    return { store, manager, params, files, bridge }
+  }
+
+  it('passes every staged attachment to the Bot workspace session in order', async () => {
+    const { manager, params, files, bridge } = await setupAttachments()
+    const work = await manager.dispatch({
+      ...params,
+      workspace: true,
+      targetHostId: null,
+      projectPath: '',
+    })
+    expect(work.status).toBe('running')
+    expect(sessions.bridge.createWorkSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: [
+          { type: 'text', text: params.prompt },
+          ...files.map((attachment) => ({ type: 'ref', ref: { kind: 'attachment', attachment } })),
+        ],
+      }),
+    )
+    expect(bridge).not.toHaveBeenCalled()
+  })
+
+  it.each(['offline', 'timeout'] as const)(
+    'keeps staged attachments after upload failure (%s) and retries on reconnect',
+    async (reason) => {
+      online = true
+      const { store, manager, params, files, bridge } = await setupAttachments()
+      bridge.mockResolvedValueOnce(
+        reason === 'offline'
+          ? { ok: false, code: 'offline', message: 'Disconnected' }
+          : { ok: false, code: 'failed', remoteCode: 'timeout', message: 'Timed out' },
+      )
+      const waiting = await manager.dispatch({
+        ...params,
+        targetHostId: 'devbox',
+        projectPath: '/srv/api',
+      })
+      expect(waiting.status).toBe('waiting_host')
+      expect(waiting.attachmentIds).toEqual(params.attachmentIds)
+      expect(remoteCalls.some((call) => call.kind === 'dispatch_session')).toBe(false)
+      for (const file of files) {
+        expect(await store.bytes(store.get(file.id))).toEqual(Buffer.from(file.name))
+        bridge.mockResolvedValueOnce({ ok: true, data: { ...file, id: 'remote-' + file.name } })
+      }
+      await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+      await vi.waitFor(async () => {
+        const started = (await manager.workOf(params.botId)).find((r) => r.id === waiting.id)
+        expect(started?.status).toBe('running')
+        expect(started?.attachmentIds).toBeUndefined()
+      })
+      expect(bridge).toHaveBeenCalledTimes(3)
+      expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toMatchObject([
+        {
+          prompt: [
+            { type: 'text', text: params.prompt },
+            { ref: { attachment: { id: 'remote-a.txt' } } },
+            { ref: { attachment: { id: 'remote-b.txt' } } },
+          ],
+        },
+      ])
+      for (const file of files) expect(() => store.get(file.id)).toThrow()
+    },
+  )
 
   it('waits outside the concurrency count and starts once the computer is back', async () => {
     const manager = makeManager()
@@ -10335,7 +10429,11 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     const mock = vi.mocked(sessions.bridge.createWorkSession)
     for (let i = 0; i < mock.mock.calls.length; i++) {
       const created = await mock.mock.results[i]!.value
-      if (created.sessionId === sessionId) return mock.mock.calls[i]![0].prompt
+      if (created.sessionId === sessionId) {
+        const { prompt } = mock.mock.calls[i]![0]
+        if (typeof prompt !== 'string') throw new Error('Expected a text-only handoff')
+        return prompt
+      }
     }
     return ''
   }

@@ -229,6 +229,7 @@ import {
   cascadeArg,
 } from './session-tools/args'
 import { sliceReply } from './session-tools/reply'
+import { withAttachments } from './session-tools/attachments'
 import { withRemoteStops } from './sessions/remote-cascade'
 
 export class SessionTools {
@@ -464,10 +465,12 @@ export class SessionTools {
       case 'set_session_visibility':
         return this.setVisibility(caller, args(input, ['id', 'host', 'visibility']))
       case 'start_session':
-        return this.start(
+        return withAttachments(
+          this.deps.toolFiles,
           caller,
           args(input, [
             'prompt',
+            'attachments',
             'host',
             'project',
             'worktree',
@@ -487,9 +490,12 @@ export class SessionTools {
             'after',
             'visibility',
           ]),
+          this.start.bind(this),
         )
-      case 'send_message':
-        return this.send(caller, args(input, ['id', 'host', 'text', 'report', 'now']))
+      case 'send_message': {
+        const o = args(input, ['id', 'host', 'text', 'report', 'now', 'attachments'])
+        return withAttachments(this.deps.toolFiles, caller, o, this.send.bind(this))
+      }
       case 'switch_session_agent':
         return this.switchAgent(
           caller,
@@ -2786,7 +2792,7 @@ export class SessionTools {
     return result(desc, { id: session.id, visibility })
   }
 
-  private async start(caller: Caller, o: Args): Promise<CallToolResult> {
+  private async start(caller: Caller, o: Args, attachmentIds?: string[]): Promise<CallToolResult> {
     const ownerId = this.ownerId(caller)
     const external = caller.external !== undefined
     const prompt = text(o, 'prompt')
@@ -2896,6 +2902,7 @@ export class SessionTools {
         remoteHost,
         projectParam,
         prompt,
+        attachmentIds,
         title: value,
         agentId: asked,
         model: pick.model ?? null,
@@ -2980,6 +2987,7 @@ export class SessionTools {
         return await this.startRemote(caller, callerInfo, remoteHost, {
           projectParam,
           prompt,
+          attachmentIds,
           title: value,
           askedAgent: asked,
           pick,
@@ -2996,6 +3004,7 @@ export class SessionTools {
           },
         })
       } finally {
+        if (attachmentIds) await this.deps.toolFiles!.store.release(attachmentIds)
         if (startSlot) this.releaseChildSlot(startSlot)
       }
     }
@@ -3128,7 +3137,9 @@ export class SessionTools {
       })
       try {
         started = await this.deps.start(ownerId, {
-          prompt,
+          prompt: attachmentIds
+            ? await this.deps.toolFiles!.message(prompt, attachmentIds)
+            : prompt,
           ...(value === undefined ? {} : { title: value }),
           ...(agentId === undefined ? {} : { agentId }),
           ...(wanted === undefined ? {} : { mode: wanted }),
@@ -3283,6 +3294,7 @@ export class SessionTools {
       remoteHost: HostBridgeTarget | null
       projectParam: string | null | undefined
       prompt: string
+      attachmentIds?: string[]
       title?: string
       agentId?: AgentId
       model: string | null
@@ -3510,6 +3522,7 @@ export class SessionTools {
       ...(dispatchWorkspace ? { workspace: true } : {}),
       title: dispatchTitle,
       prompt: params.prompt,
+      ...(params.attachmentIds ? { attachmentIds: params.attachmentIds } : {}),
       ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
       ...(resolvedModel ? { model: resolvedModel } : {}),
       ...(resolvedEffort ? { effort: resolvedEffort } : {}),
@@ -3635,6 +3648,7 @@ export class SessionTools {
     params: {
       projectParam: string | null | undefined
       prompt: string
+      attachmentIds?: string[]
       title?: string
       askedAgent?: AgentId
       pick: StartPick
@@ -3803,6 +3817,7 @@ export class SessionTools {
 
     let created: SessionSummary
     try {
+      const { prompt, attachmentIds: ids } = params
       const started = await dispatcher.startRemoteFromTool({
         originSessionId: ownerId,
         targetHost: remoteHost,
@@ -3810,7 +3825,10 @@ export class SessionTools {
         targetProjectName: resolvedProject.name,
         agentId: chosenAgent.id,
         agentName: chosenAgent.name,
-        prompt: params.prompt,
+        prompt,
+        content: ids
+          ? await this.deps.toolFiles!.message(prompt, ids, remoteHost.hostId)
+          : undefined,
         ...(params.title ? { title: params.title } : {}),
         ...(Object.keys(options).length > 0 ? { options } : {}),
         ...(remotePermissionMode ? { permissionMode: remotePermissionMode } : {}),
@@ -4039,10 +4057,11 @@ export class SessionTools {
     return result(text, { total_turns: total, turns, more_before: moreBefore })
   }
 
-  private async send(caller: Caller, o: Args): Promise<CallToolResult> {
+  private async send(caller: Caller, o: Args, ids?: string[]): Promise<CallToolResult> {
     const ownerId = this.ownerId(caller)
     const external = caller.external !== undefined
-    const value = text(o, 'text')
+    const body = text(o, 'text')
+    const files = this.deps.toolFiles
     const reported = external ? false : report(o)
     const urgent = now(o)
     const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
@@ -4057,9 +4076,10 @@ export class SessionTools {
       )
       if (this.deps.remoteHandoffFollowUp) {
         const delivery = await this.deps
-          .remoteHandoffFollowUp(caller.sessionId, remoteHost.hostId, targetId, value, urgent)
+          .remoteHandoffFollowUp(caller.sessionId, remoteHost.hostId, targetId, body, urgent, ids)
           .catch(mapHostError)
         if (delivery) {
+          if (ids) await files!.store.release(ids)
           const reply = handoffFollowUpPayload(
             targetId,
             `session ${targetId} on "${remoteHost.name}"`,
@@ -4104,6 +4124,8 @@ export class SessionTools {
         }
       }
       const allowBotNow = Boolean(bot && ownerDirect && bot.level !== 'read')
+      const remoteValue = ids ? await files!.message(body, ids, remoteHost.hostId) : body
+      if (ids) await files!.store.release(ids)
       // 鉴权通过后、实际跨主机投递前，若目标可能是本机 Bot 派发的远端工作会话，显式重新武装任务状态。
       const shouldRearm =
         !bot && (!botId || remoteOrigin === 'bot_work' || remoteOrigin === undefined)
@@ -4124,7 +4146,7 @@ export class SessionTools {
             originSessionId: ownerId,
             targetHost: remoteHost,
             targetSessionId: sid,
-            text: value,
+            text: remoteValue,
             now: useNow,
             report: reportFlag,
             ...(attributedBot ? { bot: attributedBot } : {}),
@@ -4197,6 +4219,7 @@ export class SessionTools {
     }
 
     const session = this.localTarget(caller, id(o, true))
+    const value = ids ? await files!.message(body, ids) : body
     this.ensureExternalOwnership(caller, session, 'send messages to')
     if (session.id === caller.sessionId) {
       throw notAllowed('You cannot send a message to your own session.')
