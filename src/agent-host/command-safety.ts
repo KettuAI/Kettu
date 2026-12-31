@@ -1053,33 +1053,30 @@ function unsafeDeno(args: readonly string[], open: boolean): boolean {
   return false
 }
 
-const INFRA_OPT: Record<string, RegExp> = {
-  docker: /^(-[cl]|--(context|log-level))$/,
-  compose: /^(-[fp]|--(file|project-(name|directory)|env-file|profile|ansi|progress))$/,
-  buildx: /^--builder$/,
-  kubectl: /^(-[nv]|--(namespace|context|cluster|user|v))$/,
-}
+const INFRA_OPT =
+  /^(docker:(-[cl]|--context|--log-level)|(docker-)?compose:(-[fp]|--(file|project-name|project-directory|env-file|profile|ansi|progress))|buildx:--builder|kubectl:(-[nv]|--(namespace|context|cluster|user|v)))$/
 const KUBE_OK = /^(get|describe|logs|explain|top|version|api-resources|api-versions|diff)$/
-const KUBE_BAD = /^--(kubeconfig|token|as(-group|-uid)?|server)(?:=|$)|^-s/
+const KUBE_BAD =
+  /^--(as|cache|certificate|client|insecure|kubeconfig|kuberc|password|profile|server|tls|token|username)([-_=]|$)|^-[^-onlLcv=]*s/
 const DOCKER_SUB = /^(compose|buildx|builder|system|container|image|volume|network|context|stack)$/
-const DOCKER_OK = /^(ps|ls|list|logs|inspect|top|port|history|info|version|df|show|images|du)$/
+const DOCKER_OK =
+  /^(docker:(ps|logs|inspect|top|port|history|info|version|images|stats)|(docker-)?compose:(ps|ls|logs|top|port|images|version)|buildx:(ls|du|version)|history:(ls|logs|inspect)|system:(df|info)|container:(ls|list|ps|logs|inspect|top|port|stats)|image:(ls|list|inspect|history)|(network|volume|context):(ls|list|inspect)|context:show|stack:(ls|ps))$/
 
-function unsafeInfra(head: string, args: readonly string[], open: boolean): boolean {
-  let group = head === 'docker-compose' ? 'compose' : head
+function unsafeInfra(group: string, args: readonly string[], open: boolean): boolean {
+  const option = (name: string): boolean => INFRA_OPT.test(`${group}:${name}`)
+  const risky = (flag: RegExp): boolean => open || args.some((a) => flag.test(a))
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!
-    const [name, eq] = arg.split('=')
-    const opt = INFRA_OPT[group]
-    if (eq === undefined && opt?.test(arg)) i++
-    else if (opt?.test(eq === undefined ? arg.slice(0, 2) : name!)) continue
-    else if (/^(-[Dhv]|--?(help|version)|--debug)$/.test(arg)) continue
-    else if (group === 'terraform' && name === '-chdir' && eq !== undefined) continue
+    if (option(arg)) i++
+    else if (option(arg.slice(0, 2)) || option(arg.split('=', 1)[0]!)) continue
+    else if (VERSION_FLAGS.has(arg) || (group === 'docker' && /^(-D|--debug)$/.test(arg))) continue
     else if (group === 'docker' && DOCKER_SUB.test(arg)) group = arg === 'builder' ? 'buildx' : arg
     else if (group === 'buildx' && arg === 'history') group = arg
-    else if (group === 'kubectl')
-      return open || !KUBE_OK.test(arg) || args.slice(i + 1).some((a) => KUBE_BAD.test(a))
-    else if (group !== 'terraform') return !DOCKER_OK.test(arg)
-    else if (arg === 'plan') return open || args.slice(i + 1).some((a) => /^--?out(?:=|$)/.test(a))
+    else if (group === 'buildx' && arg === 'inspect') return risky(/^--bootstrap(=|$)/)
+    else if (group === 'kubectl') return !KUBE_OK.test(arg) || risky(KUBE_BAD)
+    else if (group !== 'terraform') return !DOCKER_OK.test(`${group}:${arg}`)
+    else if (arg.startsWith('-chdir=')) continue
+    else if (arg === 'plan') return risky(/^--?(out|generate-config-out|state-out|backup)(=|$)/)
     else if (/^(state|workspace)$/.test(arg)) return !/^(list|show)$/.test(args[i + 1] ?? '')
     else return !/^(version|validate|show|output|graph)$/.test(arg)
   }

@@ -91,16 +91,21 @@ describe('unsafeCommand', () => {
       'pkill node',
       'shutdown -h now',
       'rimraf dist',
-      'docker system prune --volumes -f',
-      'docker compose down -v',
-      'docker-compose run web',
-      'kubectl delete namespace prod',
-      'kubectl drain node',
-      'terraform destroy -auto-approve',
-      'terraform state rm x',
     ]) {
       unsafe(command)
     }
+  })
+  it.each([
+    ['docker', 'system prune -f', 'compose down -v', '--config=x ps', '-H x ps', '--host=x ps'],
+    ['docker-compose', 'run web', 'down -v'],
+    ...['buildx', 'builder'].map((name) => [`docker ${name} inspect`, '--bootstrap']),
+    ['kubectl', 'delete ns x', 'drain x', '-n get delete pods', '--token=x get pods', 'logs -fs x'],
+    ['kubectl get pods', '--profile-output=x', '--cache-dir=x', '--client-key=x', '-As x'],
+    ['terraform', 'destroy -auto-approve', 'state rm x', 'workspace delete x', '-chdir x plan'],
+    ['terraform plan', '-out=x', '-generate-config-out=x', '-state-out=x', '-backup=x'],
+  ])('checks arguments and open prefixes for %s', (cmd, ...args) => {
+    expect([unsafeCommand(cmd), unsafeCommandPrefix(cmd)]).toEqual([false, true])
+    for (const arg of args) unsafe(`${cmd} ${arg}`)
   })
 
   it('reads quoted heads as the command they run', () => {
@@ -438,11 +443,9 @@ describe('unsafeCommand', () => {
     const ps = (command: string) => unsafeCommand(command, 'powershell')
     expect(ps('Remove-Item -Recurse dist')).toBe(true)
     expect(ps('ri x')).toBe(true)
-    expect(ps('Set-Content config.json x')).toBe(true)
-    expect(ps('sc config.json x')).toBe(true)
-    expect(ps('Out-File config.json')).toBe(true)
-    expect(ps('sc.exe delete svc')).toBe(true)
-    expect(ps('sc.exe query')).toBe(false)
+    expect(['Set-Content config.json x', 'sc config.json x', 'Out-File x'].every(ps)).toBe(true)
+    expect(['sc.exe', 'sc.exe delete svc', 'sc.exe stop svc'].every(ps)).toBe(true)
+    expect(['C:/bin/SC.EXE query', 'sc.exe queryex', 'sc.exe qc'].some(ps)).toBe(false)
     expect(ps('Get-ChildItem | Remove-Item')).toBe(true)
     expect(ps('del x')).toBe(true)
     expect(ps('Stop-Process -Name node')).toBe(true)
@@ -464,7 +467,8 @@ describe('unsafeCommand', () => {
       'touch a',
       'cargo test',
       'go test ./...',
-      'kubectl --context delete get pods',
+      'kubectl --context delete get pods -ojson -nmyns && docker ps && docker compose -fa=b ps',
+      'terraform -chdir=x plan && terraform state list && terraform workspace show',
     ]) {
       safe(command)
     }
@@ -485,7 +489,6 @@ describe('unsafeCommandPrefix', () => {
       'git tag',
       'git fetch',
       'git grep',
-      'kubectl get pods',
       'xargs',
       'xargs -0',
       'sh',
