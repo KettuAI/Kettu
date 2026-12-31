@@ -20,6 +20,7 @@ import type { SessionToolsDeps } from '../session-tools/types'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
+import { priceFor } from '../usage/model'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -367,6 +368,46 @@ async function waitForStatus(
 }
 
 describe('SessionManager.switchAgentFromTool + switch_session_agent integration (#7573)', () => {
+  it('estimates all turns after switching agents and switching back (#13097)', async () => {
+    const h = await createSwitchToolHarness({
+      onPrompt: async (agentId, _id, _text, target) => {
+        h.emitReply(target, 'Done')
+        const claude = agentId === 'claude-code'
+        if (claude) {
+          const cost = { amount: 1, currency: 'USD' }
+          const usage = { used: 100, size: 200_000, cost, tokens: null }
+          target!.apply({ patches: [{ op: 'session.update', changes: { usage } }], effects: [] })
+        }
+        const tokens = {
+          total: 100,
+          input: 100,
+          output: 0,
+          thought: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+        }
+        const model = claude ? 'claude-sonnet-4-6' : 'gpt-5.4'
+        return { stopReason: 'end_turn', tokens, models: [{ model, tokens }] }
+      },
+    })
+    const { id } = await h.sessions.create({
+      agentId: 'claude-code',
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'Start' }],
+    })
+    await waitForStatus(h.sessions, id, 'ready')
+    const cost = async () => (await h.sessions.usages([id]))[0]!.usage?.cost
+    expect(await cost()).toMatchObject({ amount: 1, source: 'reported' })
+    let expected = 100 * priceFor('claude-sonnet-4-6')!.input
+    for (const agentId of ['codex', 'claude-code'] as const) {
+      await h.sessions.switchAgentFromTool(id, { agentId, text: 'Continue' })
+      await waitForStatus(h.sessions, id, 'ready')
+      expected += 100 * priceFor(agentId === 'codex' ? 'gpt-5.4' : 'claude-sonnet-4-6')!.input
+      expect((await h.sessions.open(id)).session.usage?.cost).toBeNull()
+      expect(await cost()).toEqual({ amount: expected, currency: 'USD', source: 'estimated' })
+    }
+  })
+
   it('switches a child session to another agent with summarize + follow-up text while preserving id, history, worktree, parent link, and turn-end report', async () => {
     const h = await createSwitchToolHarness()
     const parent = await h.sessions.create({

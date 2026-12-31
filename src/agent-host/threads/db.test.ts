@@ -3498,6 +3498,39 @@ describe("the thread database's token counts", () => {
       ],
     })
 
+    // Legacy threads can retain a previous agent's reported total after a takeover (#13097).
+    db.write('s-switched', {
+      head: { agentId: 'codex', acpSessionId: 'acp-2' },
+      session: {
+        ...tokensOnly,
+        usage: { ...tokensOnly.usage!, cost: { amount: 0.88, currency: 'USD' } },
+      },
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: makeTurnEnd('e0', 0.5) },
+        {
+          pos: 2,
+          entry: {
+            kind: 'takeover',
+            id: 'switch',
+            agentId: 'codex',
+            turns: 1,
+            omitted: 0,
+            carried: '',
+            after: null,
+          },
+        },
+        { pos: 3, entry: user('u1') },
+        { pos: 4, entry: makeTurnEnd('e1', 0.25) },
+      ],
+    })
+    expect(db.page('s-switched', null)?.session.usage?.cost).toBeNull()
+    expect(db.usages(['s-switched'])['s-switched']?.cost).toEqual({
+      amount: 0.75,
+      currency: 'USD',
+      source: 'estimated',
+    })
+
     // 2. 缺失协议 cost 时累加多轮估算费用（同时忽略无 usage 的空取消轮次）
     db.write('s-estimated', {
       head,

@@ -4523,6 +4523,15 @@ export class SessionManager {
     if (live.replaying) this.replays.note(live, patches)
     for (const rawPatch of patches) {
       let patch = endThinking(live.thread.session, rawPatch)
+      // After a handover even a resumed agent's total covers only its own turns.
+      if (
+        patch.op === 'session.update' &&
+        patch.changes.usage?.cost &&
+        live.record.earlier?.length
+      ) {
+        const usage = { ...patch.changes.usage, cost: null }
+        patch = { ...patch, changes: { ...patch.changes, usage } }
+      }
       if (patch.op === 'entry.add') {
         if (!patch.entry || typeof patch.entry !== 'object') {
           this.deps.diagnostics.log('warn', `Session ${live.id}: skipped malformed entry.add patch`)
@@ -27472,8 +27481,8 @@ export class SessionManager {
         provider: record.provider ? { ...record.provider } : null,
         config: this.previewTakeoverConfig(agentId, cached, record.carry),
         commands: [],
-        // The totals stay the session's; the context is the new agent's, unknown until it reports.
-        usage: usage ? { used: 0, size: 0, cost: usage.cost, tokens: usage.tokens } : null,
+        // Keep cumulative tokens and let the cost be estimated from all agents' turns.
+        usage: usage ? { used: 0, size: 0, cost: null, tokens: usage.tokens } : null,
         context: undefined,
         // The new agent says whether it reports background tasks once it attaches.
         background: undefined,

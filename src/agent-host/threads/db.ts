@@ -846,6 +846,7 @@ function prepareAll(db: DatabaseSync) {
     reverseKinds: sql(
       'SELECT pos, kind, json, json_zstd FROM entries WHERE session_id = ? ORDER BY pos DESC',
     ),
+    hasTakeover: sql("SELECT 1 FROM entries WHERE session_id = ? AND kind = 'takeover' LIMIT 1"),
     ofKind: sql(
       'SELECT pos, json, json_zstd FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = ? ORDER BY pos DESC',
     ),
@@ -1434,6 +1435,10 @@ export class ThreadDb {
     if (!session) {
       this.log('error', `The stored session view of ${sessionId} does not parse`)
       return null
+    }
+    // Older threads kept the previous agent's total across a takeover.
+    if (session.usage?.cost && sql.hasTakeover.get(sessionId)) {
+      session.usage.cost = null
     }
     return {
       agentId: String(row.agent_id) as ThreadHead['agentId'],

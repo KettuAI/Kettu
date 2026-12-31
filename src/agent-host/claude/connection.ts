@@ -132,6 +132,8 @@ import { replayHistory } from './replay'
 import { lastRunningTotal } from './running-total'
 import { isOutsideStepAllowedPaths } from '../routines/scope'
 import { applyEntrypoint, usesCustomClaudeEndpoint } from './entrypoint'
+import { normalizeModel } from '../usage/model'
+import { usageOutput } from './result-usage'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
 import { applyHiddenUserSettings } from './hidden-settings'
 import {
@@ -521,6 +523,7 @@ interface Session {
   rawWindows: Map<string, number>
   /** Tells its model provider apart from others that may serve a model of the same id. */
   provider: string
+  ignoreSdkCost?: boolean
   /** Whether Claude Code sends its state changes, which end a turn. */
   states: boolean
   /** Claude Code has not gone idle since it last ran, as while background agents hold it. */
@@ -1995,9 +1998,9 @@ export class ClaudeConnection implements AgentConnection {
       }
     }
     const effectiveSettings = { ...settings.values, env: effectiveEntrypointEnv }
-    applyEntrypoint(env as Env, cliPlatform, {
-      customEndpoint: usesCustomClaudeEndpoint(env as Env, effectiveSettings, cliPlatform),
-    })
+    const customEndpoint = usesCustomClaudeEndpoint(env as Env, effectiveSettings, cliPlatform)
+    session.ignoreSdkCost = customEndpoint
+    applyEntrypoint(env as Env, cliPlatform, { customEndpoint })
     // Kettu reads the models of its own providers itself, and a bare session shows no list.
     let gatewayModels: Promise<GatewayModelList | null> | undefined
     if (!options.providerLaunch && !bare) {
@@ -2881,6 +2884,8 @@ export class ClaudeConnection implements AgentConnection {
         : spentSince(totals, session.totals ?? {})
     session.totals = totals
     for (const [model, usage] of Object.entries(totals)) {
+      // SDK totals are cumulative and include fallback Anthropic rates for unknown models.
+      if (!normalizeModel(model).startsWith('claude-')) session.ignoreSdkCost = true
       const size = positiveContextWindow(usage.contextWindow)
       // A window equal to the auto-compact one may be clamped to it, so it says nothing sure.
       if (size === null || size === autoCompactWindow(session.compact, model)) continue
@@ -2888,9 +2893,10 @@ export class ClaudeConnection implements AgentConnection {
     }
     const mainModel = mainModelWithSuffix(session, session.model)
     const resolved = mainModel ? this.resolveWindow(session, mainModel, true) : null
+    const cost = session.ignoreSdkCost ? null : result.total_cost_usd
     this.deliver({
       sessionId: session.id,
-      map: (ctx) => usageOutput(ctx, result.total_cost_usd, resolved),
+      map: (ctx) => usageOutput(ctx, cost, resolved),
     })
     for (const delivery of session.mapper.resized()) this.deliver(delivery)
     const claimed = turn?.models ?? session.unclaimed
@@ -4911,39 +4917,4 @@ function ownWindow(totals: Record<string, ModelUsage> | undefined, model: string
     else if (canonicalFallback === null) canonicalFallback = size
   }
   return suffixMatch ?? canonicalFallback
-}
-
-/** The session's cost so far and its context window, after a result. */
-function usageOutput(
-  ctx: MapperContext,
-  cost: number,
-  window: ResolvedContextWindow | null,
-): MapperOutput {
-  const previous = ctx.thread.session.usage
-  const size = window?.size ?? previous?.size ?? 0
-  const rawCompact =
-    window !== null ? window.autoCompactWindow : (previous?.autoCompactWindow ?? null)
-  const autoCompactWindow =
-    rawCompact !== null && rawCompact > 0 && rawCompact < size ? rawCompact : undefined
-  return {
-    patches: [
-      {
-        op: 'session.update',
-        changes: {
-          usage: {
-            used: previous?.used ?? 0,
-            size,
-            ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
-            cost: Number.isFinite(cost)
-              ? { amount: cost, currency: 'USD' }
-              : (previous?.cost ?? null),
-            tokens: previous?.tokens ?? null,
-            ...(previous?.cache ? { cache: previous.cache } : {}),
-            ...(previous?.pending ? { pending: true } : {}),
-          },
-        },
-      },
-    ],
-    effects: [],
-  }
 }

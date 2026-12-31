@@ -2413,6 +2413,51 @@ describe('a turn', () => {
     expect(target.thread.session.usage?.pending).toBeUndefined()
   })
 
+  it('clears an earlier SDK total when a non-Claude model contributes (#13097)', async () => {
+    const usage = {
+      inputTokens: 100,
+      outputTokens: 10,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+      contextWindow: 200_000,
+    }
+    const claude = { 'anthropic/Claude-Sonnet-4-6[1m]': usage }
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({ modelUsage: claude, total_cost_usd: 0.05 })
+    }
+    await s.connection.prompt(sessionId, [{ type: 'text', text: 'one' }])
+    expect(target.thread.session.usage?.cost?.amount).toBe(0.05)
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({
+        modelUsage: { ...claude, 'deepseek-v4.1-flash': usage },
+        total_cost_usd: 8,
+      })
+    }
+    const result = await s.connection.prompt(sessionId, [{ type: 'text', text: 'two' }])
+    expect(result.models).toMatchObject([{ model: 'deepseek-v4.1-flash', tokens: { total: 110 } }])
+    expect(target.thread.session.usage?.cost).toBeNull()
+  })
+
+  it.each([
+    ['https://relay.example.com', null],
+    ['https://api.anthropic.com', { amount: 0.05, currency: 'USD' }],
+  ] as const)('checks the Claude cost for endpoint %s (#13097)', async (url, cost) => {
+    const env = { ANTHROPIC_BASE_URL: url }
+    const opened = await s.connection.newSession('/repo', {
+      providerLaunch: { env, claudeFlagEnv: env },
+    })
+    const other = new Target()
+    s.connection.register(opened.sessionId, other)
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({ total_cost_usd: 0.05, modelUsage: {} })
+    }
+    await s.connection.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }])
+    expect(other.thread.session.usage?.cost).toEqual(cost)
+  })
+
   it("counts each turn's own spend from the running totals", async () => {
     let turn = 0
     s.sdk.script = (query) => {
