@@ -630,6 +630,17 @@ describe('the secrets of plugins in the key store', () => {
   const OTHER = 'pba9876543210'
   const SECRET = 'sk-plugin-SECRET-value'
 
+  it('protects Git channel credentials from incoming updates and deletes after restart', async () => {
+    const id = 'bcc_git_0123456789abcdef'
+    await (await load()).setBotChannelSecrets(id, { token: SECRET })
+    const keys = await load()
+    await keys.applySyncSecrets({ botChannelSecrets: { [id]: { token: 'remote' } } })
+    await keys.applySyncSecrets({ botChannelSecrets: { [id]: null } })
+    expect(keys.contentsForHost().botChannelSecrets?.[id]).toEqual({ token: SECRET })
+    await keys.setBotChannelSecrets(id, null)
+    expect(keys.contentsForHost().botChannelSecrets).toBeUndefined()
+  })
+
   it('keeps Git secrets local through restart, sync writes and deletions', async () => {
     const id = `git:${PLUGIN}`
     await (await load()).setPluginSecret(id, 'token', SECRET)

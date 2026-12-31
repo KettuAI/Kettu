@@ -144,6 +144,9 @@ export function botChannelMode(
 /** A Bot channel connection id: one per Bot and channel, also the key of its credentials. */
 export const BOT_CHANNEL_CONNECTION_ID = /^bcc_[A-Za-z0-9_-]{8,64}$/
 
+/** Git credentials stay identifiable without the inventory. Ordinary ids have only 16 chars after bcc_. */
+export const GIT_CHANNEL_CONNECTION_ID = /^bcc_git_[A-Za-z0-9_-]{16}$/
+
 /** Manifest declaration for a single bidirectional Bot channel provided by a plugin. */
 export interface PluginBotChannelDecl {
   id: string

@@ -531,8 +531,8 @@ function upsertOwner(
   return [...owners.filter((item) => item.id !== owner.id), owner]
 }
 
-export function newConnectionId(): string {
-  return `bcc_${randomBytes(12).toString('base64url')}`
+function newConnectionId(local = false): string {
+  return `bcc_${local ? 'git_' : ''}${randomBytes(12).toString('base64url')}`
 }
 
 /** The values of a connection's declared fields that are set, without anything else. */
@@ -865,7 +865,7 @@ export class BotChannelManager {
     const kept = existing ? this.deps.credentials.get(existing.id) : null
     const values = this.checkValues(spec, rawValues, kept)
 
-    const id = existing?.id ?? newConnectionId()
+    const id = existing?.id ?? newConnectionId(installed.localSecrets)
     const pairKey = this.pairKey(botId, channelKey)
     const token = ++this.nextConnectToken
     this.activeConnects.set(pairKey, { token, id })

@@ -41,6 +41,8 @@ import {
   type PluginMemoryBackendState,
 } from '@shared/plugin-memory'
 import { hostFetch } from '../network'
+import type { MarketSkillsService } from '../marketplace/skills'
+import type { PluginOrigin, WorkflowLibrary } from '../workflow/library'
 import type { PluginPageParts } from '../plugin-runtime/call'
 import type { ChosenTarget } from '../plugin-runtime/chosen-place'
 import type { InstalledQuotaSource } from '../plugin-runtime/quota-source'
@@ -160,16 +162,6 @@ export interface PluginSettings {
   servers: readonly MarketServer[]
 }
 
-/** Where a plugin's workflow came from, as the workflow library records it. */
-export interface PluginWorkflowOrigin {
-  kind: 'plugin'
-  pluginId: string
-  /** The workflow's name in the package. */
-  name: string
-  /** The plugin's title. */
-  plugin: string
-}
-
 export interface PluginsDeps {
   userDataPath: string
   file: Pick<JsonFile<PluginsFile>, 'load' | 'save' | 'flush'> &
@@ -185,13 +177,13 @@ export interface PluginsDeps {
   }): Promise<void>
   /** Copies a skill's files into the skills Kettu keeps, in place of any copy before. */
   keepSkill(id: string, name: string, files: PackageFile[]): Promise<void>
-  recoverSkills?(
-    items: { id: string; name: string; files: PackageFile[] }[],
-    save: () => Promise<void>,
-  ): Promise<void>
+  recovery?: {
+    skills: Pick<MarketSkillsService, 'recoverPluginSkills'>
+    workflows: Pick<WorkflowLibrary, 'recoverPlugin'>
+  }
   workflows: {
     /** Writes a plugin's workflow, unapproved unless its text is the one approved; gives its id. */
-    install(text: string, origin: PluginWorkflowOrigin): Promise<string>
+    install(text: string, origin: PluginOrigin): Promise<string>
     /** Removes the plugin's workflows, but for those named in `keep`. */
     remove(pluginId: string, keep?: readonly string[]): Promise<void>
     /** A plugin was turned on or off, which its workflows follow. */
@@ -2018,7 +2010,7 @@ export class PluginsService {
       throw error
     }
     try {
-      await this.apply(record, fetched.pkg, dir, undefined, prior && this.deps.recoverSkills)
+      await this.apply(record, fetched.pkg, dir, undefined, prior && this.deps.recovery)
     } catch (error) {
       await this.undo(record, was, prior)
       if ((before || undoable || prior) && program && !had.includes(program)) {
@@ -2174,7 +2166,7 @@ export class PluginsService {
     pkg: PluginPackage,
     dir: string,
     restore?: ItemSettings,
-    recover?: PluginsDeps['recoverSkills'],
+    recover?: PluginsDeps['recovery'],
   ): Promise<void> {
     const { id } = record
     const root = this.packageDir({ id, dir })
@@ -2245,26 +2237,29 @@ export class PluginsService {
       record.kept.servers = servers.map((item) => item.id)
       if (own.added) record.added = own.added
       else delete record.added
-      const workflows: string[] = []
-      for (const item of contents.workflows) {
+      const items = contents.workflows.flatMap((item) => {
         const file = pkg.files.find((entry) => entry.path === item.path)
-        if (!file) continue
-        workflows.push(
-          await this.deps.workflows.install(file.data.toString('utf8'), {
-            kind: 'plugin',
-            pluginId: id,
-            name: item.name,
-            plugin: contents.title,
-          }),
+        const origin: PluginOrigin = {
+          kind: 'plugin',
+          pluginId: id,
+          name: item.name,
+          plugin: contents.title,
+        }
+        return file ? [{ text: file.data.toString('utf8'), origin }] : []
+      })
+      if (recover) record.kept.workflows = await recover.workflows.recoverPlugin(id, items)
+      else {
+        const ids = []
+        for (const { text, origin } of items)
+          ids.push(await this.deps.workflows.install(text, origin))
+        await this.deps.workflows.remove(
+          id,
+          contents.workflows.map((item) => item.name),
         )
+        record.kept.workflows = ids
       }
-      await this.deps.workflows.remove(
-        id,
-        contents.workflows.map((item) => item.name),
-      )
-      record.kept.workflows = workflows
     }
-    if (recover) await recover(copies, save)
+    if (recover) await recover.skills.recoverPluginSkills(copies, save)
     else await save()
     record.dir = dir
     record.contents = contents

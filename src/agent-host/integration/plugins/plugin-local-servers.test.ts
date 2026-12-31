@@ -236,7 +236,11 @@ describe('a plugin’s MCP server on this computer', () => {
     const window = host.connect()
     await window.request('market.checkMcp', { serverId: server.id })
     const blocked = (await window.request('market.mcpChecks', undefined))[server.id]
-    expect(blocked).toMatchObject({ state: 'error', reason: 'cannot-connect' })
+    expect(blocked).toMatchObject({
+      state: 'error',
+      reason: 'cannot-connect',
+      detail: expect.stringContaining('Git'),
+    })
     const { mcpTools } = host.host as unknown as { mcpTools: McpTools }
     const caller = { sessionId: 'session', project: host.project }
     const result = await mcpTools.call(caller, CHECK_MCP_SERVER, { server: server.id })

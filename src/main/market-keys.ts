@@ -9,7 +9,7 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 import { randomBytes } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { BOT_CHANNEL_CONNECTION_ID } from '@shared/plugin-bot-channels'
+import { BOT_CHANNEL_CONNECTION_ID, GIT_CHANNEL_CONNECTION_ID } from '@shared/plugin-bot-channels'
 import { PLUGIN_ID } from '@shared/plugins'
 import { PROVIDER_ID_RE, PROVIDER_MAX_COUNT } from '@shared/providers'
 import {
@@ -1092,7 +1092,7 @@ export class MarketKeys {
         'botChannelSecrets',
         botChannelSecrets,
         patch.botChannelSecrets,
-        (id) => BOT_CHANNEL_CONNECTION_ID.test(id),
+        (id) => BOT_CHANNEL_CONNECTION_ID.test(id) && !GIT_CHANNEL_CONNECTION_ID.test(id),
         MAX_CHANNEL_CONNECTIONS,
         MAX_CHANNEL_FIELDS,
       )

@@ -142,6 +142,10 @@ export async function readGit(
           '-c',
           'core.askPass=',
           '-c',
+          'credential.interactive=false',
+          '-c',
+          'http.sslVerify=true',
+          '-c',
           'http.followRedirects=false',
           '-c',
           'fetch.unpackLimit=1',
@@ -155,6 +159,7 @@ export async function readGit(
           timeoutMs: args[0] === 'ls-remote' ? 15000 : TAR_LIMITS.timeoutMs,
           env: {
             GIT_ALLOW_PROTOCOL: https ? 'https' : 'https:ssh',
+            GIT_SSL_NO_VERIFY: undefined,
             GIT_ASKPASS: '',
             SSH_ASKPASS: '',
             SSH_ASKPASS_REQUIRE: 'never',

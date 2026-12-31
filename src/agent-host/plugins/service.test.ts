@@ -198,7 +198,7 @@ async function host(
       if (edit.servers) settings.servers = applyListEdit(settings.servers, edit.servers)
     },
     keepSkill: (id, name, files) => skills.keepFiles(id, name, files),
-    recoverSkills: (items, save) => skills.recoverPluginSkills(items, save),
+    recovery: { skills, workflows: library },
     workflows: {
       install: (text, origin) => library.installPlugin(text, origin),
       remove: (id, keep) => library.removePlugin(id, keep),
@@ -713,7 +713,7 @@ it('keeps Marketplace data through failed recovery and disallows uninstall as re
   first.settings.skills[0]!.on = false
   const active = await restartPlugins(first, { ...emptyPluginsFile(), recovering: [id] })
   const { token } = await active.plugins.inspect(fromMarket)
-  vi.spyOn(active.library, 'installPlugin').mockRejectedValueOnce(new Error('disk full'))
+  vi.spyOn(active.library, 'recoverPlugin').mockRejectedValueOnce(new Error('disk full'))
   await expect(active.plugins.install(token)).rejects.toThrow('disk full')
   expect(existsSync(old)).toBe(true)
   expect(await readFile(data, 'utf8')).toBe('keep')
@@ -854,7 +854,7 @@ it.each(['inventory', 'record'])(
     })
     await commit('1.1.0', true, ['extensions.register'])
     const install = async () => active.plugins.install((await active.plugins.inspect(source)).token)
-    vi.spyOn(active.library, 'installPlugin').mockRejectedValueOnce(new Error('disk full'))
+    vi.spyOn(active.library, 'recoverPlugin').mockRejectedValueOnce(new Error('disk full'))
     await expect(install()).rejects.toThrow('disk full')
     expect(await readFile(skill, 'utf8')).toBe(previous)
     expect(await readFile(another, 'utf8')).toBe(second)

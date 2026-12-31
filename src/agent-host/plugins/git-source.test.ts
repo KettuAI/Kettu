@@ -147,7 +147,7 @@ it.each([undefined, 'wrapper -i custom'])(
   'keeps the configured SSH command and reads CRLF refs: %s',
   async (command) => {
     const config = 'ssh -i "my key"'
-    const { exec } = createExec(() => ({ GIT_SSH_COMMAND: command }), {
+    const { exec } = createExec(() => ({ GIT_SSH_COMMAND: command, GIT_SSL_NO_VERIFY: '1' }), {
       platform: 'linux',
       runFile: (_, args, { env }, done) => {
         if (args.includes('config')) {
@@ -155,6 +155,9 @@ it.each([undefined, 'wrapper -i custom'])(
           queueMicrotask(() => done(null, config, ''))
         } else {
           expect(args).toContain('ls-remote')
+          expect(args).toContain('credential.interactive=false')
+          expect(args).toContain('http.sslVerify=true')
+          expect(env.GIT_SSL_NO_VERIFY).toBeUndefined()
           expect(env).toMatchObject({
             GIT_SSH_COMMAND: `${command ?? config} -o BatchMode=yes -o StrictHostKeyChecking=yes`,
             GIT_ALLOW_PROTOCOL: 'https:ssh',

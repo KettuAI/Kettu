@@ -2656,7 +2656,7 @@ export class AgentHost {
         await this.settingsCall({ kind: 'change', plugins: true, patch: { marketplace } })
       },
       keepSkill: (id, name, files) => this.marketSkills.keepFiles(id, name, files),
-      recoverSkills: (items, save) => this.marketSkills.recoverPluginSkills(items, save),
+      recovery: { skills: this.marketSkills, workflows: this.workflowLibrary },
       workflows: {
         install: (text, origin) => this.workflowLibrary.installPlugin(text, origin),
         remove: (pluginId, keep) => this.workflowLibrary.removePlugin(pluginId, keep),
@@ -7730,7 +7730,7 @@ export class AgentHost {
       return check
     }
     if (this.missingGit.blocks(server.id)) {
-      const detail = t('plugins.notFound')
+      const detail = t('plugins.gitRecovery')
       return Promise.resolve(changed({ state: 'error', reason: 'cannot-connect', detail }))
     }
     const going = this.mcpChecking.get(server.id)
