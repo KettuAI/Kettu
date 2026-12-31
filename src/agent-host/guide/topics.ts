@@ -1012,7 +1012,8 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       "(else the project's type check, related tests and build), then calls `report_delivery`; " +
       'Kettu shows the delivery card in the chat that handed the work out, its answer says what ' +
       'to do next, and Kettu removes the worktree once the change is merged or discarded.\n' +
-      '- `ROLE.md` inheritance boundary: the Bot main chat receives full `ROLE.md`, whereas ' +
+      '- `ROLE.md` inheritance boundary: the Bot main chat and a job handed over with ' +
+      '`handoff_to_bot` receive full `ROLE.md`, whereas ' +
       'work sub-sessions never inherit coordinator/triage/orchestration rules. Worktree work ' +
       'sessions receive extracted code-change delivery and check rules, and any explicit ' +
       '`## Work Rules` or `## Coding Rules` section in `ROLE.md` is propagated to all Bot work ' +

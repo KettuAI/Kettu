@@ -290,6 +290,7 @@ import {
   refusalOf,
   deliveryStopped,
   isMissingWorktreeOrRepoError,
+  plainWorkContext,
   workRulesContext,
   type BotDeliveryReport,
 } from './delivery'
@@ -17599,7 +17600,8 @@ export class BotManager {
    * The worker context block a local Bot work session gets: for worktree sessions, executor
    * boundaries, read-only no-change guidance, explicit `ROLE.md` work rules, and conditional
    * code-change delivery rules; for non-worktree sessions, only explicit `ROLE.md` work rules
-   * (`null` when none are declared so orchestrator-only instructions stay isolated).
+   * (`null` when none are declared so orchestrator-only instructions stay isolated). A job handed
+   * over to the Bot gets the whole role, since that session acts as the Bot.
    */
   async workContext(botId: string, sessionId: string, rulesOnly = false): Promise<string | null> {
     await this.load()
@@ -17609,7 +17611,7 @@ export class BotManager {
     if (!bot || !request || request.botId !== botId || request.targetHostId !== null) return null
     const role = (await this.refreshRole(bot.id)).markdown.trim()
     if (rulesOnly || !this.hasActiveWorkWorktree(request, sessionId)) {
-      return workRulesContext({ botName: bot.name, botHandle: bot.handle, role })
+      return plainWorkContext(request, { botName: bot.name, botHandle: bot.handle, role })
     }
     return deliveryContext({
       botName: bot.name,
