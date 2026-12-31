@@ -7,7 +7,7 @@
 import { AGY_AUTO_COMPACT_DEFAULT_PERCENT } from '@shared/auto-compact'
 import type { SessionUpdate as V1SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import { SessionUpdate as V2SessionUpdate } from '@agentclientprotocol/sdk/experimental/v2/unstable'
-import type { Patch, ThreadState } from '@shared/thread'
+import type { Patch } from '@shared/thread'
 import type { PromptBlock, SessionTarget } from '../connection'
 import {
   addEntry,
@@ -92,64 +92,54 @@ export function classifyAgyCompactText(text: string): 'bare' | 'with_args' | nul
   return null
 }
 
-export type AgyCompactStatus = 'in_progress' | 'completed' | 'failed'
+/** The sessions whose `/compact` runs. agy is silent for up to a minute then, so its divider shows. */
+export class AgyRunningCompacts extends Set<string> {
+  /** The divider of each session's latest one. */
+  private readonly dividers = new Map<string, string>()
 
-/** The compaction that runs in the thread's last turn, if any. */
-function runningCompaction({ order, byId }: ThreadState): string | null {
-  const last = order.findLast((id) => ['turn_end', 'compaction'].includes(byId[id]?.kind ?? ''))
-  const entry = last === undefined ? undefined : byId[last]
-  return entry?.kind === 'compaction' && entry.status === 'in_progress' ? entry.id : null
-}
-
-/**
- * The sessions whose `/compact` runs. agy takes up to a minute for it and says nothing meanwhile,
- * so the divider shows as running from when agy took the command until it ends.
- */
-export class AgyRunningCompacts {
-  /** Each with the timer that shows its divider, or null once that shows. */
-  private readonly sessions = new Map<string, ReturnType<typeof setTimeout> | null>()
-
-  constructor(private readonly targets: ReadonlyMap<string, SessionTarget>) {}
-
-  add(sessionId: string): void {
-    this.delete(sessionId)
-    // A steered command joins the thread right after this, and its divider goes below it.
-    const timer = setTimeout(() => {
-      this.sessions.set(sessionId, null)
-      this.show(sessionId, 'in_progress')
-    }, 0)
-    this.sessions.set(sessionId, timer)
+  constructor(private readonly targets: ReadonlyMap<string, SessionTarget>) {
+    super()
   }
 
-  /** Gives the running divider this status. `add` is false when the host may have ended it. */
-  show(sessionId: string, status: AgyCompactStatus, add = true): void {
+  /** A steered one joins the thread only right after this, and its divider goes below it. */
+  override add(sessionId: string, steered = false): this {
+    if (!this.runs(sessionId)) this.dividers.delete(sessionId) // Else it shares that one's.
+    super.add(sessionId)
+    if (!steered) this.show(sessionId, 'in_progress')
+    else setTimeout(() => this.has(sessionId) && this.show(sessionId, 'in_progress'), 0)
+    return this
+  }
+
+  end(sessionId: string, status: 'completed' | 'failed' = 'completed'): void {
+    if (this.delete(sessionId)) this.show(sessionId, status)
+  }
+
+  /** Shows the divider of the session's latest one so, unless the host has ended it. */
+  show(sessionId: string, status: 'in_progress' | 'completed' | 'failed'): void {
     const target = this.targets.get(sessionId)
-    const output = target && createAgyCompactionOutput(target.context(), status, add)
-    if (output?.patches.length) target?.apply(output)
+    const id = this.dividers.get(sessionId)
+    if (!target || (id && (status === 'in_progress' || !this.runs(sessionId)))) return
+    const output = createAgyCompactionOutput(target.context(), status, id)
+    const added = output.patches.find((patch) => patch.op === 'entry.add')
+    if (added) this.dividers.set(sessionId, added.entry.id)
+    target.apply(output)
   }
 
-  /** Forgets the session's command, if it has one, and says whether its divider shows yet. */
-  delete(sessionId: string): 'shown' | 'hidden' | false {
-    const timer = this.sessions.get(sessionId)
-    if (timer) clearTimeout(timer)
-    return this.sessions.delete(sessionId) && (timer ? 'hidden' : 'shown')
-  }
-
-  clear(): void {
-    for (const sessionId of [...this.sessions.keys()]) this.delete(sessionId)
+  private runs(sessionId: string): boolean {
+    const id = this.dividers.get(sessionId) ?? ''
+    const entry = this.targets.get(sessionId)?.context().thread.byId[id]
+    return entry?.kind === 'compaction' && entry.status === 'in_progress'
   }
 }
 
-/** Sets the running compaction's status, or adds one if `add`. Completing it leaves usage pending. */
+/** Builds the compaction divider + pending post-compact usage patches for an Antigravity compaction. */
 export function createAgyCompactionOutput(
   ctx: MapperContext,
-  status: AgyCompactStatus = 'completed',
-  add = true,
+  status: 'in_progress' | 'completed' | 'failed' = 'completed',
+  id?: string,
 ): MapperOutput {
   const out: MapperOutput = { patches: [], effects: [] }
-  const running = runningCompaction(ctx.thread)
-  if (running === null ? !add : status === 'in_progress') return out
-  if (running !== null) out.patches.push({ op: 'entry.update', id: running, changes: { status } })
+  if (id !== undefined) out.patches.push({ op: 'entry.update', id, changes: { status } })
   else addEntry(ctx, out, { kind: 'compaction', id: `c:${ctx.nextId()}`, status, summary: '' })
   if (status !== 'completed') return out
   const previous = ctx.thread.session.usage

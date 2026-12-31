@@ -5675,7 +5675,7 @@ export class SessionManager {
     ) {
       live.record.hasMessages = true
     }
-    if (live.turn && !live.replaying) {
+    if (live.turn && !live.replaying && !live.proactiveCompact) {
       if (normalized.op === 'entry.add' && normalized.entry.id === live.turn.entryId) {
         live.turn.hadOutput = false
       } else if (!live.turn.hadOutput && isTurnOutputPatch(live.thread, normalized)) {
@@ -20859,8 +20859,7 @@ export class SessionManager {
   private async abortProactiveCompact(live: Live): Promise<void> {
     const run = live.proactiveCompact
     await abortProactiveCompactRun(live, this.timings.cancelFallbackMs)
-    // One the agent did not stop in time must not show as running above what comes next.
-    if (run) this.compactions.endBackgroundCompactions(live, run, 'aborted')
+    if (run) this.compactions.endBackgroundCompactions(live, run, 'aborted') // It may go on.
   }
 
   /**

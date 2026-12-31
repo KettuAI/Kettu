@@ -3457,9 +3457,8 @@ export class AcpConnection implements AgentConnection {
               if (!target) return
               if (waiting) {
                 this.flushAgySuggestionBoundary(sessionId, target, true)
-                if (this.agyPendingCompact.delete(sessionId) && compactsAgy(this.version)) {
-                  this.showCompaction(sessionId)
-                }
+                // What became of one that was stopped shows only once its prompt ends.
+                if (!this.cancelTraces.has(sessionId)) this.agyPendingCompact.end(sessionId)
               }
               const commands = this.agyCommands.get(sessionId)
               if (commands) {
@@ -4794,7 +4793,7 @@ export class AcpConnection implements AgentConnection {
     let chunked: TokenTotals | null = null
     let called: TokenTotals | null = null
     let failed = false
-    let ranCompact: ReturnType<AgyRunningCompacts['delete']> = false
+    let ranCompact = false
     let capturedUsageText: string | null = null
     let pendingSwitch = false
     let totalTokens: TokenTotals | null = null
@@ -4807,6 +4806,7 @@ export class AcpConnection implements AgentConnection {
       state.stripper.reset()
       state.messageId = null
       state.pendingMarker = null
+      this.agyPendingCompact.end(sessionId, 'failed') // What goes out next is another prompt.
     }
     try {
       for (;;) {
@@ -4978,6 +4978,8 @@ export class AcpConnection implements AgentConnection {
       throw error
     } finally {
       if (this.prompting.get(sessionId) === promptToken) {
+        if (failed && !this.cancelTraces.has(sessionId))
+          this.agyPendingCompact.end(sessionId, 'failed')
         ranCompact = this.agyPendingCompact.delete(sessionId)
         const usageChunks = this.agyPromptUsageCapture.get(sessionId)
         this.agyPromptUsageCapture.delete(sessionId)
@@ -5025,7 +5027,7 @@ export class AcpConnection implements AgentConnection {
     if (planning && result.stopReason === 'end_turn') await this.showPlan(sessionId)
     if (ranCompact && result.stopReason !== 'cancelled') {
       const status = result.stopReason === 'end_turn' ? 'completed' : 'failed'
-      this.agyPendingCompact.show(sessionId, status, ranCompact === 'hidden')
+      this.agyPendingCompact.show(sessionId, status)
     }
     if (this.agy && result.stopReason === 'end_turn' && capturedUsageText) {
       const observedAt = Date.now()
@@ -6022,7 +6024,7 @@ export class AcpConnection implements AgentConnection {
       this.flushAgySuggestionBoundary(sessionId, this.targets.get(sessionId), false)
       const before = this.agyWait?.generationOf(sessionId)
       const outcome = await chain.steer(() => this.sendPrompt(sessionId, prompt))
-      if (this.chains.get(sessionId) !== chain) return outcome // Its turn ended meanwhile.
+      if (this.isClosed || this.chains.get(sessionId) !== chain) return outcome // Its turn ended.
       this.flushAgySuggestionBoundary(sessionId, this.targets.get(sessionId), false)
       if (outcome === 'injected') {
         this.agyTurnNotice.delete(sessionId)
@@ -6032,12 +6034,10 @@ export class AcpConnection implements AgentConnection {
         this.agyStreamRetry?.onActivity(sessionId)
         const state = this.agySuggestions.get(sessionId)
         if (isCompact) {
-          if (compactsAgy(this.version)) this.agyPendingCompact.add(sessionId)
+          if (compactsAgy(this.version)) this.agyPendingCompact.add(sessionId, true)
           if (state) state.isCompact = true
         } else {
-          if (this.agyPendingCompact.delete(sessionId) && compactsAgy(this.version)) {
-            this.showCompaction(sessionId)
-          }
+          this.agyPendingCompact.end(sessionId)
           if (state) state.isCompact = false
         }
       }

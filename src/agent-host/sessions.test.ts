@@ -35899,6 +35899,38 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
     }
   })
 
+  it('tries a turn again that fails while it still compacts, but none that had compacted', async () => {
+    const repo = path.join(dir, 'repo-retry-compacting')
+    await mkdir(repo, { recursive: true })
+    for (const status of ['in_progress', 'completed'] as const) {
+      const harness = createMultiAccountHarness(1_800_000_000_000)
+      harness.setPromptHandler(async (_agentId, _acpId, _blocks, target) => {
+        if (harness.promptCalls.length > 1) {
+          const changes = { status: 'completed' as const }
+          target?.apply({ patches: [{ op: 'entry.update', id: 'c:1', changes }], effects: [] })
+          return { stopReason: 'end_turn', tokens: null, models: [] }
+        }
+        const entry = { kind: 'compaction' as const, id: 'c:1', status, summary: '' }
+        target?.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
+        throw new AgentRequestError(
+          'agent_error',
+          'Error 429, Message: Too many concurrent requests for this API key. Please retry later.',
+        )
+      })
+      const { sessions } = harness.makeManager({ concurrencyRetryBackoffMs: 10 })
+      try {
+        await sessions.load()
+        const prompt = [{ type: 'text' as const, text: '/compact' }]
+        const { id } = await sessions.create({ agentId: 'antigravity', projectPath: repo, prompt })
+        const reason = status === 'in_progress' ? 'end_turn' : 'failed'
+        await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe(reason))
+        expect(harness.promptCalls).toHaveLength(status === 'in_progress' ? 2 : 1)
+      } finally {
+        sessions.shutdown()
+      }
+    }
+  })
+
   it('never switches accounts on content restrictions or concurrency/transient rate limits, and handles concurrency with a single cancellable retry on the original account (#7359)', async () => {
     const repo = path.join(dir, 'repo-strict-no-switch')
     await mkdir(repo, { recursive: true })

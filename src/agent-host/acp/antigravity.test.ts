@@ -289,7 +289,7 @@ describe("agy's /compact", () => {
     expect(refused.thread.usage()).toEqual(refused.usage)
   })
 
-  it('leaves none running when the turn ends just as agy takes the command', async () => {
+  it('ends it when agy is done as soon as it takes the command', async () => {
     let answer!: () => void
     const first = new Promise<void>((resolve) => (answer = resolve))
     let prompts = 0
@@ -301,12 +301,15 @@ describe("agy's /compact", () => {
     const { sessionId } = await connection.newSession('/tmp/agy-probe')
     const thread = threadTarget()
     connection.register(sessionId, thread.target)
+    const usage = { used: 9, size: 10, cost: null, tokens: null }
+    thread.target.apply({ patches: [{ op: 'session.update', changes: { usage } }], effects: [] })
     const turn = connection.prompt(sessionId, [{ type: 'text', text: 'go on' }])
     await vi.waitFor(() => expect(prompts).toBe(1))
     await connection.steer(sessionId, [{ type: 'text', text: '/compact' }])
     await turn
     await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(dividers(thread.entries()).filter((e) => e.status === 'in_progress')).toEqual([])
+    expect(dividers(thread.entries())).toMatchObject([{ status: 'completed' }])
+    expect(thread.usage()).toEqual({ ...usage, used: 0, pending: true })
   })
 
   it('leaves the next turn alone when agy takes a command only after its own ended', async () => {
@@ -361,17 +364,44 @@ describe("agy's /compact", () => {
     expect(dividers(thread.entries())).toEqual([])
   })
 
-  it('leaves the divider of one that fails for the host to end', async () => {
+  it('shows none that agy never took because the connection closed', async () => {
+    const { connection } = connect('1.5.18', () => new Promise<void>(() => {}))
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/tmp/agy-probe')
+    const thread = threadTarget()
+    connection.register(sessionId, thread.target)
+    const turn = connection.prompt(sessionId, text('go on')).catch(() => 'failed')
+    const steered = connection.steer(sessionId, text('/compact')).catch(() => 'failed')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    connection.close()
+    await Promise.all([turn, steered])
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(dividers(thread.entries())).toEqual([])
+  })
+
+  it('ends the divider of one that fails, and a second try has its own', async () => {
+    let prompts = 0
     const { connection } = connect('1.5.9', async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      throw new Error('agy broke')
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      if (++prompts === 1) throw new Error('agy broke')
     })
     await connection.initialize('1.0.0')
     const { sessionId } = await connection.newSession('/tmp/agy-probe')
     const thread = threadTarget()
     connection.register(sessionId, thread.target)
     await expect(connection.prompt(sessionId, text('/compact'))).rejects.toThrow()
-    expect(dividers(thread.entries())).toMatchObject([{ status: 'in_progress' }])
+    expect(dividers(thread.entries())).toMatchObject([{ status: 'failed' }])
+    await connection.prompt(sessionId, text('/compact'))
+    const tried = dividers(thread.entries()).map((entry) => entry.status)
+    expect(tried).toEqual(['failed', 'completed'])
+
+    // One that was stopped shows as cancelled, which the host does.
+    prompts = 0
+    const stopped = connection.prompt(sessionId, text('/compact')).catch(() => 'failed')
+    await vi.waitFor(() => expect(dividers(thread.entries())).toHaveLength(3))
+    await connection.cancel(sessionId)
+    expect(await stopped).toBe('failed')
+    expect(dividers(thread.entries())[2]).toMatchObject({ status: 'in_progress' })
   })
 
   it('leaves a divider that still runs alone when another message ends', async () => {
@@ -522,6 +552,27 @@ describe("agy's /compact", () => {
     ])
     expect(target2.usage()).toMatchObject({ used: 80_000, size: 1_048_576 })
     expect(target2.usage()?.pending).toBeUndefined()
+
+    // Case 3: the session is read again, with another one in it, and shows each.
+    replaying = true
+    const target3 = threadTarget()
+    const origCtx3 = target3.target.context.bind(target3.target)
+    target3.target.context = () => ({ ...origCtx3(), replaying })
+    connection.register('s-replay-2', target3.target)
+    replayedUpdates.push(
+      { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '/compact again' } },
+      { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Turn 3' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reply 3' } },
+    )
+    await connection.loadSession('s-replay-2', '/tmp/agy-probe')
+    replaying = false
+    expect(target3.entries().map((entry) => entry.kind)).toEqual([
+      ...target2.entries().map((entry) => entry.kind),
+      'user',
+      'compaction',
+      'user',
+      'agent',
+    ])
     connection.close()
   })
 })
@@ -6958,6 +7009,22 @@ describe('agy transient 404 auto-retry', () => {
     expect(agy.prompts).toEqual(['rpc 404', AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT])
     agy.connection.close()
 
+    // What goes out after a `/compact` that failed so compacts nothing.
+    const compact = createRetryAgy(async (attempt) => {
+      if (attempt === 1) throw new RequestError(-32603, NOT_FOUND_MESSAGE)
+      return { stopReason: 'end_turn' }
+    })
+    await compact.connection.initialize('1.0.0')
+    const s1 = await compact.connection.newSession('/repo')
+    const thread = threadTarget()
+    compact.connection.register(s1.sessionId, thread.target)
+    await compact.connection.prompt(s1.sessionId, text('/compact'))
+    expect(compact.prompts).toEqual(['/compact', AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT])
+    const compactions = thread.entries().filter((entry) => entry.kind === 'compaction')
+    expect(compactions).toMatchObject([{ status: 'failed' }])
+    expect(thread.usage()?.pending).toBeUndefined()
+    compact.connection.close()
+
     const non404 = createRetryAgy(async () => {
       throw new RequestError(-32603, 'RESOURCE_EXHAUSTED (code 429): quota reached')
     })
@@ -7099,6 +7166,7 @@ describe("agy's steered /compact and error notices", () => {
     const measured = { sessionUpdate: 'usage_update' as const, used: 12_000, size: 1_048_576 }
     await active!.client.notify(methods.client.session.update, update(sessionId, measured))
     await vi.waitFor(() => expect(waitingChanges.slice(waits)).toEqual([true]))
+    expect(compactions()[2]).toMatchObject({ status: 'in_progress' })
     active!.resolve('end_turn')
     await turn3
     expect(compactions().map((entry) => entry.status)).toEqual(Array(3).fill('completed'))
@@ -7113,6 +7181,34 @@ describe("agy's steered /compact and error notices", () => {
     active!.resolve('end_turn')
     await turn4
     expect(compactions()).toHaveLength(4)
+
+    // Cases 5 and 6: the host gave up on it and marked it, so nothing that ends it adds another.
+    const giveUp = async () => {
+      expect(await connection.steer(sessionId, text('/compact'))).toBe('injected')
+      await vi.waitFor(() => expect(compactions().at(-1)).toMatchObject({ status: 'in_progress' }))
+      await connection.cancel(sessionId)
+      const { id } = compactions().at(-1)!
+      const patch: Patch = { op: 'entry.update', id, changes: { status: 'cancelled' } }
+      base.target.apply({ patches: [patch], effects: [] })
+    }
+    const turn5 = connection.prompt(sessionId, text('fifth turn'))
+    await vi.waitFor(() => expect(prompts).toHaveLength(10))
+    await giveUp()
+    const seen = waitingChanges.length
+    const late = { ...measured, used: 11_000 }
+    await active!.client.notify(methods.client.session.update, update(sessionId, late))
+    await vi.waitFor(() => expect(waitingChanges.slice(seen)).toEqual([true]))
+    expect(base.usage()).toMatchObject({ used: 11_000 })
+    active!.resolve('end_turn')
+    await turn5
+    const turn6 = connection.prompt(sessionId, text('sixth turn'))
+    await vi.waitFor(() => expect(prompts).toHaveLength(12))
+    await giveUp()
+    expect(await connection.steer(sessionId, text('go on'))).toBe('injected')
+    active!.resolve('end_turn')
+    await turn6
+    const given = compactions().slice(4)
+    expect(given.map((entry) => entry.status)).toEqual(['cancelled', 'cancelled'])
     connection.close()
   })
 

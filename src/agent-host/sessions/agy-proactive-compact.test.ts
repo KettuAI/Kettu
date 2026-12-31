@@ -1869,8 +1869,13 @@ describe('Antigravity configurable idle auto-compact threshold (#10199)', () => 
       (await h.sessions.open(id)).entries.filter((entry) => entry.kind === 'compaction')
     const cancelled = { id: 'compact-run-1', status: 'cancelled', trigger: 'threshold' }
     expect(await dividers()).toEqual([expect.objectContaining(cancelled)])
-    releaseFirstCompact({ stopReason: 'cancelled', tokens: null, models: [] })
+    // Agy finished it after all, which the policy hears as it shows: given up on.
+    releaseFirstCompact({ stopReason: 'end_turn', tokens: null, models: [] })
     await new Promise((resolve) => setTimeout(resolve, 25))
     expect(await dividers()).toEqual([expect.objectContaining(cancelled)])
+    const { live } = h.sessions as unknown as {
+      live: Map<string, { agyAutoCompact: { lastAttempt: { outcome: string } | null } }>
+    }
+    expect(live.get(id)!.agyAutoCompact.lastAttempt).toMatchObject({ outcome: 'aborted' })
   })
 })
