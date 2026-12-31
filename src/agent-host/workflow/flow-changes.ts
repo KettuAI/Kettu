@@ -306,6 +306,12 @@ export class FlowChanges {
     return passed
   }
 
+  /** Stops downstream work before a step runs again, keeping sibling arrivals at joins. */
+  restart(task: TaskRecord, stepId: string, arrivals: readonly string[]): void {
+    const after = task.rounds.findLast((round) => round.stepId === stepId)?.id ?? null
+    this.rewind(task, stepId, [...arrivals], after)
+  }
+
   /** The round as it was, held by the user: nothing is sent and nothing runs until they say so. */
   private goBackTo(task: TaskRecord, cut: CutRound): boolean {
     const round = task.rounds.find((r) => r.id === cut.roundId)

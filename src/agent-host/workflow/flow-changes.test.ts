@@ -925,6 +925,64 @@ describe('taking a step in again', () => {
   })
 })
 
+describe('starting a step over', () => {
+  it('keeps the sibling branch when a conflicting join is retried', async () => {
+    const h = await open({
+      workflow: BRANCHES,
+      merge: (branch) =>
+        branch === 'task-back'
+          ? { merged: false, conflicts: ['app.ts'], error: null }
+          : { merged: true, conflicts: [], error: null },
+    })
+    await h.start()
+    await h.report('split')
+    await h.report('front')
+    await h.report('back')
+    expect(h.round('join')!.merge?.conflicts).toEqual(['app.ts'])
+
+    await h.engine.retriggerStep(h.view().id, { stepId: 'front', text: 'Redo front' })
+    await h.settle()
+    await h.report('front')
+
+    expect(h.round('join')).toMatchObject({ state: 'working' })
+    expect(h.round('join')!.merge?.conflicts).toEqual(['app.ts'])
+    expect(h.round('back')).toMatchObject({ state: 'done', n: 1 })
+    expect(h.merges.filter((entry) => entry.startsWith('task-back '))).toHaveLength(2)
+  })
+
+  it('merges the sibling branch cleanly when the conflict is resolved before the retry', async () => {
+    let conflict = true
+    const h = await open({
+      workflow: BRANCHES,
+      merge: (branch) =>
+        branch === 'task-back' && conflict
+          ? { merged: false, conflicts: ['app.ts'], error: null }
+          : { merged: true, conflicts: [], error: null },
+    })
+    await h.start()
+    await h.report('split')
+    await h.report('front')
+    await h.report('back')
+    expect(h.round('join')!.merge?.conflicts).toEqual(['app.ts'])
+
+    conflict = false
+    await h.engine.retriggerStep(h.view().id, { stepId: 'front', text: 'Redo front' })
+    await h.settle()
+    await h.report('front')
+
+    expect(h.round('join')).toMatchObject({ state: 'working' })
+    expect(h.round('join')!.merge?.conflicts ?? []).toEqual([])
+    expect(h.round('back')).toMatchObject({ state: 'done', n: 1 })
+    expect(
+      h
+        .record()
+        .lanes.filter((lane) => lane.id !== 'main')
+        .every((lane) => lane.state === 'merged'),
+    ).toBe(true)
+    expect(h.merges.filter((entry) => entry.startsWith('task-back '))).toHaveLength(2)
+  })
+})
+
 describe('ending a task early', () => {
   it('ends it as done with the rest not done, and delivers it', async () => {
     const h = await open({ workflow: LINE })
