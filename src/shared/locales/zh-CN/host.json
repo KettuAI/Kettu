@@ -1379,6 +1379,7 @@
       "switched": "Claude 从 {{from}} 换到了 {{to}}",
       "switchedOnce": "这一次由 {{to}} 代替 {{from}} 回答",
       "declined": "Claude 的安全审核拦下了这次请求",
+      "uncheckedRetry": "回答已完成。自动模式未能审核以下工具，因此未执行这些调用：{{tools}}。",
       "retrying": "Claude 的安全审核中断了上面的回复，Claude 正在重试一次。",
       "reason": {
         "cyber": "原因：安全审核认为内容涉及网络安全。",

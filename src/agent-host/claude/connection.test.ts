@@ -4334,6 +4334,104 @@ describe('a turn', () => {
     const notices = () => target.entries().filter((entry) => entry.kind === 'notice')
     const model = () => target.thread.session.config.find((option) => option.id === 'model')?.value
 
+    const denial = { tool_name: 'Read', tool_use_id: 't1', auto_mode_unchecked: 'no_verdict' }
+    const unchecked = {
+      is_error: true,
+      result: 'Recovered reply',
+      errors: ['Auto mode could not check Read. [auto_mode_unchecked]'],
+      permission_denials: [denial],
+      terminal_reason: 'completed',
+    }
+    const answer = (query: FakeQuery) =>
+      assistant(query, 'answer', [{ type: 'text', text: unchecked.result }])
+
+    it.each(['no_verdict', 'no_check_in_session'])(
+      'keeps the reply after a retry and warns about the skipped tool (%s)',
+      async (reason) => {
+        s.sdk.script = (query) => {
+          query.running()
+          query.emit(
+            assistant(query, 'blocked', [
+              { type: 'tool_use', id: 't1', name: 'Read', input: { file_path: '/repo/a' } },
+            ]),
+            toolResult(query, 't1', 'No check', true),
+            ...retry(query),
+            answer(query),
+          )
+          query.finish({
+            ...unchecked,
+            permission_denials: [{ ...denial, auto_mode_unchecked: reason }],
+          })
+        }
+        expect(await ask()).toMatchObject({ stopReason: 'end_turn' })
+        expect(target.entries().filter((e) => e.kind === 'agent')).toMatchObject([
+          { markdown: unchecked.result },
+        ])
+        expect(target.entries()).toContainEqual(
+          expect.objectContaining({ kind: 'tool', status: 'failed' }),
+        )
+        expect(notices()).toMatchObject([
+          { severity: 'info' },
+          { severity: 'warning', title: expect.stringContaining('Read') },
+        ])
+      },
+    )
+
+    it.each([
+      ['another error', { errors: [...unchecked.errors, 'Network error'] }],
+      ['an unmarked error', { errors: ['Network error'] }],
+      ['an incomplete turn', { terminal_reason: 'api_error' }],
+      ['different text', { result: 'A real error' }],
+      ['an explicit denial', { permission_denials: [{ tool_name: 'Read', tool_use_id: 't1' }] }],
+      ['an unrelated call', { permission_denials: [{ ...denial, tool_use_id: 't2' }] }],
+      [
+        'a mixed denial',
+        { permission_denials: [denial, { ...denial, auto_mode_unchecked: 'nobody_to_ask' }] },
+      ],
+      ['no permission metadata', { permission_denials: [] }],
+      ['a tool stop', { stop_reason: 'tool_use' }],
+      ['an HTTP error', { api_error_status: 503 }],
+    ])('still fails a retry with %s', async (_, change) => {
+      s.sdk.script = (query) => {
+        query.running()
+        query.emit(toolResult(query, 't1', 'No check', true), ...retry(query), answer(query))
+        query.finish({ ...unchecked, ...change })
+      }
+      await expect(ask()).rejects.toMatchObject({ kind: 'agent_error' })
+    })
+
+    it.each(['no retry', 'a later denial', 'no new reply'])(
+      'does not suppress an unchecked call with %s',
+      async (scenario) => {
+        s.sdk.script = (query) => {
+          query.running()
+          const failed = toolResult(query, 't1', 'No check', true)
+          if (scenario === 'no retry') query.emit(failed, answer(query))
+          if (scenario === 'a later denial') query.emit(...retry(query), failed, answer(query))
+          if (scenario === 'no new reply') query.emit(failed, answer(query), ...retry(query))
+          query.finish(unchecked)
+        }
+        await expect(ask()).rejects.toMatchObject({ kind: 'agent_error' })
+      },
+    )
+
+    it.each([{ isReplay: true }, { agent_id: 'child' }, { parent_tool_use_id: 'parent' }])(
+      'ignores a retry marker from another context (%j)',
+      async (fields) => {
+        s.sdk.script = (query) => {
+          query.running()
+          const marker = retry(query).at(-1)!
+          query.emit(
+            toolResult(query, 't1', 'No check', true),
+            { ...marker, ...fields },
+            answer(query),
+          )
+          query.finish(unchecked)
+        }
+        await expect(ask()).rejects.toMatchObject({ kind: 'agent_error' })
+      },
+    )
+
     it('says which model took over and why, and shows it as the session model', async () => {
       s.sdk.script = (query) => {
         query.running()

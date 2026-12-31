@@ -1578,6 +1578,10 @@ export class ClaudeMapper {
     }
   }
 
+  uncheckedRetry(tools: string): Delivery {
+    return this.notice(this.sessionId, 'warning', t('claude.refusal.uncheckedRetry', { tools }))
+  }
+
   /**
    * A notice from Claude Code, which its history does not repeat: `after` has a replay keep it,
    * and keeps it out of the folded steps.

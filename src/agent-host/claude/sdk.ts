@@ -386,6 +386,7 @@ export interface ResultMessage {
   is_error: boolean
   result?: string
   errors?: string[]
+  permission_denials?: { tool_name: string; tool_use_id: string; auto_mode_unchecked?: string }[]
   stop_reason: string | null
   terminal_reason?: string
   user_message_uuid?: string
