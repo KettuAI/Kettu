@@ -1038,6 +1038,29 @@ describe('shortcut list desktopOnly filtering (#8073)', () => {
   })
 })
 
+describe('markAllRead shortcut', () => {
+  it.each(['darwin', 'win32', 'linux'])('has a free default on %s', (platform) => {
+    const binding = resolveShortcut('markAllRead', {})
+    expect(binding).toBe('Mod+Shift+M')
+    expect(findShortcutConflict('markAllRead', binding, {}, platform)).toBeNull()
+    const modifier = platform === 'darwin' ? { metaKey: true } : { ctrlKey: true }
+    const key = { ...modifier, key: 'M', code: 'KeyM', shiftKey: true }
+    expect(matchesShortcutEvent(key, binding, platform)).toBe(true)
+    expect(matchesShortcutEvent({ ...key, shiftKey: false }, binding, platform)).toBe(false)
+    expect(findShortcutConflict('searchSessions', binding, {}, platform)).toMatchObject({
+      kind: 'custom',
+      actionId: 'markAllRead',
+    })
+  })
+
+  it('uses the configured binding in the sessions group', () => {
+    const overrides = { markAllRead: 'Mod+Alt+M' }
+    const list = buildShortcutList({ sendKey: 'enter', overrides })
+    expect(list).toContainEqual({ group: 'sessions', action: 'markAllRead', keys: 'Mod+Alt+M' })
+    expect(CATALOG['shortcuts.markAllRead'].row).toBe('shortcut-markAllRead')
+  })
+})
+
 describe('toggleSidePanel shortcut (#6440)', () => {
   it('registers directly after toggleSidebar in general group for Desktop, Web, and macOS menu', () => {
     const sidebarIdx = CUSTOMIZABLE_SHORTCUT_IDS.indexOf('toggleSidebar')

@@ -6833,6 +6833,10 @@
         "name": "下一个会话",
         "description": "按侧边栏顺序切换到下一项会话或任务。"
       },
+      "markAllRead": {
+        "name": "全部标为已读",
+        "description": "将所有在线电脑上已完成的会话和任务标为已读。"
+      },
       "jumpToMessage": {
         "name": "跳转到消息",
         "description": "打开当前会话的消息大纲快速跳转。"

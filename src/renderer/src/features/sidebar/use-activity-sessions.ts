@@ -1,4 +1,6 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
+import { ONLINE_HOSTS_FILTER } from '@shared/host-workspaces'
+import { updateTask } from '@renderer/features/tasks/actions'
 import { useBotsStore } from '@renderer/stores/bots'
 import {
   isAway,
@@ -8,13 +10,19 @@ import {
   useOtherHosts,
 } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { activityBucketVersion, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  activityBucketVersion,
+  markSessionsRead,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { isSideNarrow, shownSides, topFloatId, useSidesStore } from '@renderer/stores/sides'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { shownDoc, shownLayoutSessions, shownPanel, useViewStore } from '@renderer/stores/view'
 import {
   activityItems,
+  collectUnreadSessionIds,
+  collectUnreadTaskIds,
   countActivityItems,
   countActivitySessions,
   keepSameActivityItems,
@@ -193,6 +201,34 @@ export function useActivitySessions(): {
     showHost: showsHostAcrossHosts(options.hosts),
     activeIds: options.activeIds,
     activeTaskIds: options.activeTaskIds,
+  }
+}
+
+/** Take a fresh snapshot across online hosts even when Activity is closed or filtered. */
+export function markAllRead(): void {
+  const view = useViewStore.getState()
+  const { byId: bots, requestsById, chatShown } = useBotsStore.getState()
+  const { summaries, hosts: taskHosts } = useTasksStore.getState()
+  const activeKey = activeSessionIdsKey(view)
+  const sideKey = activeSideIdsKey(activeKey, useSidesStore.getState().bySession, view)
+  const botId = activeBotIdKey(view)
+  const botChat = botId && shownBotChatSessionId(bots[botId], chatShown)
+  const activeIds = new Set([...activeKey.split('\n'), ...sideKey.split('\n')].filter(Boolean))
+  if (botChat) activeIds.add(botChat)
+  const taskId = activeTaskIdKey(view)
+  const activeTaskIds = taskId ? new Set([taskId]) : undefined
+  const { byId } = useSessionsStore.getState()
+  const completed = activityItems(byId, summaries, useProjectsStore.getState().projects, {
+    hosts: shownHosts(otherHosts(useHostsStore.getState()), ONLINE_HOSTS_FILTER),
+    taskHosts,
+    activeIds,
+    activeTaskIds,
+    bots,
+    requestsById,
+  }).filter((item) => item.bucket === 'completed')
+  void markSessionsRead(collectUnreadSessionIds(completed, activeIds))
+  for (const id of collectUnreadTaskIds(completed, activeTaskIds)) {
+    void updateTask(id, { unread: false }).catch(() => {})
   }
 }
 

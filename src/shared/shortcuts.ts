@@ -18,6 +18,7 @@ export const CUSTOMIZABLE_SHORTCUT_IDS = [
   'showShortcuts',
   'previousSession',
   'nextSession',
+  'markAllRead',
   'jumpToMessage',
   'toggleSwarm',
   'focusComposer',
@@ -71,6 +72,7 @@ export const CUSTOMIZABLE_SHORTCUTS: readonly CustomizableShortcutDef[] = [
   { id: 'showShortcuts', group: 'general', defaultKeys: 'Mod+/' },
   { id: 'previousSession', group: 'sessions', defaultKeys: 'Mod+Shift+[' },
   { id: 'nextSession', group: 'sessions', defaultKeys: 'Mod+Shift+]' },
+  { id: 'markAllRead', group: 'sessions', defaultKeys: 'Mod+Shift+M' },
   { id: 'jumpToMessage', group: 'sessions', defaultKeys: 'Mod+Shift+J' },
   { id: 'toggleSwarm', group: 'sessions', defaultKeys: 'Alt+S' },
   { id: 'focusComposer', group: 'composer', defaultKeys: 'Mod+L' },
@@ -1418,6 +1420,7 @@ export type ShortcutAction =
   | 'quit'
   | 'previousSession'
   | 'nextSession'
+  | 'markAllRead'
   | 'focusPane'
   | 'answerPermission'
   | 'cancelTurn'
@@ -1539,9 +1542,10 @@ export function buildShortcutList({
       : []),
     { group: 'general', action: 'close', keys: 'Mod+W' },
     ...(desktop ? [{ group: 'general' as const, action: 'quit' as const, keys: 'Mod+Q' }] : []),
-    // Sessions: 4 editable, then fixed/configured session controls.
+    // Sessions: editable shortcuts, then fixed/configured session controls.
     ...customItem('previousSession'),
     ...customItem('nextSession'),
+    ...customItem('markAllRead'),
     ...customItem('jumpToMessage'),
     ...customItem('toggleSwarm'),
     { group: 'sessions', action: 'focusPane', keys: 'Mod+1-9' },

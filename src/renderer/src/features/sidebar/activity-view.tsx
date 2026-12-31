@@ -71,7 +71,7 @@ import { RenameScope } from './rename-scope'
 import { SessionRow } from './session-row'
 import { setSidebarTabStopKey } from './tab-stop-store'
 import { TaskRow } from './task-row'
-import { useActivitySessions } from './use-activity-sessions'
+import { markAllRead, useActivitySessions } from './use-activity-sessions'
 
 const ACTIVITY_WAITING_GROUP = 'activity:waiting'
 const ACTIVITY_INTERRUPTED_GROUP = 'activity:interrupted'
@@ -254,15 +254,6 @@ export function ActivityView() {
     setSidebarTabStopKey(tabStopKeyValue)
   }, [tabStopKeyValue])
 
-  const handleMarkAllRead = () => {
-    const sessionIds = collectUnreadSessionIds(completed, activeIds)
-    if (sessionIds.length > 0) void markSessionsRead(sessionIds)
-    const taskIds = collectUnreadTaskIds(completed, activeTaskIds)
-    for (const taskId of taskIds) {
-      void updateTask(taskId, { unread: false }).catch(() => {})
-    }
-  }
-
   const handleArchiveAllCompleted = () => {
     if (archivingCompleted || archivableCompleted.total === 0) return
     const { sessionIds, taskIds } = archivableCompleted
@@ -390,7 +381,7 @@ export function ActivityView() {
                       <button
                         type="button"
                         data-activity-mark-all-read=""
-                        onClick={handleMarkAllRead}
+                        onClick={markAllRead}
                         className="kettu-activity-section__action"
                       >
                         {t('activity.markAllRead')}

@@ -82,6 +82,7 @@ import { haystackOf, SEARCH_ACTIONS, type SearchAction, type SearchEntry } from 
 
 const ACTION_SHORTCUT: Partial<Record<SearchAction, ShortcutAction>> = {
   newSession: 'newSession',
+  markAllRead: 'markAllRead',
   openProject: 'openProject',
   openSettings: 'settings',
   showShortcuts: 'showShortcuts',

@@ -113,6 +113,7 @@
     "answerPermission": "Answer a request",
     "cancelTurn": "Stop",
     "findInSession": "Find in the session",
+    "markAllRead": "Mark all as read",
     "jumpToMessage": "Jump to message",
     "toggleSwarm": "Toggle Swarm panel",
     "send": "Send",
