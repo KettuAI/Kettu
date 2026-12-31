@@ -191,6 +191,33 @@ describe('parseRendererPerfBatch', () => {
     ])
   })
 
+  it('keeps what a page holds and its first content to numbers and known names', () => {
+    const memory = {
+      cat: 'memory',
+      at: now,
+      view: 'session',
+      reason: 'timer',
+      upMin: 90,
+      nodes: 9_000,
+      sessions: 8,
+      entries: 2_400,
+      longestSession: 900,
+      keptSessions: 2,
+      caches: { runs: 120 },
+    }
+    const launch = { cat: 'launch', at: now, view: 'session', shown: 'session', ms: 4_100 }
+    const res = parseRendererPerfBatch(
+      [
+        { ...memory, heapMb: 512, caches: { runs: 120, '/Users/ann/plan': 3, webCards: 'plan' } },
+        launch,
+        { ...memory, reason: 'plan' },
+        { ...launch, shown: 'My plan' },
+      ],
+      now,
+    )
+    expect(res).toEqual({ records: [{ ...memory, heapMb: 512 }, launch], rejected: 2 })
+  })
+
   it('caps oversized batches to 64 records', () => {
     const batch = Array.from({ length: 80 }, () => ({
       cat: 'loaf',

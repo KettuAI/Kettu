@@ -8,10 +8,12 @@ import { hostMemory, processSizes } from './memory-log'
 import type { SafeIpcHandle } from './native-plugins/ipc'
 import {
   isMainPerfSampling,
+  markLaunchContent,
   perfRecordingState,
   startPerfRecordingSession,
   stopPerfRecordingSession,
 } from './perf'
+import { isSessionWindow } from './window'
 
 const log = createLogger('ipc')
 
@@ -33,6 +35,8 @@ export function registerPerfIpc(handle: SafeIpcHandle, on: PerfIpcOn): void {
     const { records, rejected } = parseRendererPerfBatch(batch, Date.now())
     const window = BrowserWindow.fromWebContents(event.sender)
     for (const record of records) {
+      // The windows of single sessions come back beside the main one, which the start is about.
+      if (record.cat === 'launch' && window && !isSessionWindow(window)) markLaunchContent(record)
       const { cat, at, ...rest } = record
       writePerfRecord(
         'renderer',

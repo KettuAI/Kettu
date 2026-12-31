@@ -201,7 +201,10 @@ export interface PerfSummary {
       maxBatchBytes: number
     }
   }
+  /** When each step of the last start was over, in ms after the launch. */
   startup: Record<string, number>
+  /** How long each measured step of the last start took, by process. */
+  startupTook: Record<string, Record<string, number>>
   memory: MemoryPoint[]
   incidents: PerfIncident[]
 }
@@ -223,6 +226,16 @@ function str(value: unknown): string | null {
 
 function round1(value: number): number {
   return Math.round(value * 10) / 10
+}
+
+/** The numbers of a record's field, by name. */
+function numbers(value: unknown): Record<string, number> {
+  const found: Record<string, number> = {}
+  for (const [key, raw] of Object.entries(isObject(value) ? value : {})) {
+    const count = num(raw)
+    if (count !== null) found[key] = Math.round(count)
+  }
+  return found
 }
 
 function percentile(values: readonly number[], ratio: number): number {
@@ -380,7 +393,8 @@ export function summarizePerfLogs(
   const ipcMap = new Map<string, KeyAcc>()
   const dbMap = new Map<string, KeyAcc>()
   const gitMap = new Map<string, KeyAcc>()
-  const startup: Record<string, number> = {}
+  let startup: Record<string, number> = {}
+  const startupTook: PerfSummary['startupTook'] = {}
   const memory: MemoryPoint[] = []
   const incidents: PerfIncident[] = []
 
@@ -478,13 +492,9 @@ export function summarizePerfLogs(
         break
       }
       case 'startup': {
-        const stages = rec['stages']
-        if (isObject(stages)) {
-          for (const [k, v] of Object.entries(stages)) {
-            const ms = num(v)
-            if (ms !== null) startup[k] = Math.round(ms)
-          }
-        }
+        // The last one counts: a second record of the same start has all of the first.
+        if (isObject(rec['stages'])) startup = numbers(rec['stages'])
+        if (isObject(rec['took'])) startupTook[procName] = numbers(rec['took'])
         break
       }
       case 'memory': {
@@ -1157,6 +1167,7 @@ export function summarizePerfLogs(
       },
     },
     startup,
+    startupTook,
     memory,
     incidents,
   }
@@ -1299,13 +1310,18 @@ export function formatPerfSummaryText(summary: PerfSummary): string {
     printHot('Git Commands', summary.hotPaths.git.topCommands)
   }
 
+  const listed = (counts: Record<string, number>): string =>
+    Object.entries(counts)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(', ')
   if (Object.keys(summary.startup).length > 0) {
-    lines.push(
-      '',
-      `Startup Stages (ms): ${Object.entries(summary.startup)
-        .map(([k, v]) => `${k}=${v}`)
-        .join(', ')}`,
-    )
+    lines.push('', `Startup Stages (ms): ${listed(summary.startup)}`)
+  }
+  for (const [name, took] of Object.entries(summary.startupTook)) {
+    const slowest = Object.entries(took)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+    lines.push(`Slowest Startup Steps of ${name} (ms): ${listed(Object.fromEntries(slowest))}`)
   }
 
   if (summary.memory.length > 0) {

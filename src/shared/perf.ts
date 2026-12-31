@@ -159,6 +159,18 @@ export interface RendererWorkerRecord {
   view: string
 }
 
+/** The first content a page drew after it loaded: a session, or New session ready for input. */
+export interface RendererLaunchRecord {
+  cat: 'launch'
+  at: number
+  shown: LaunchContent
+  /** Since the page began to load. */
+  ms: number
+  view: string
+}
+
+export type LaunchContent = 'session' | 'new'
+
 /** What a page holds, every half hour and when its window shows again after a while. */
 export interface RendererMemoryRecord {
   cat: 'memory'
@@ -189,6 +201,7 @@ export type RendererPerfRecord =
   | RendererSpanRecord
   | RendererPatchRecord
   | RendererWorkerRecord
+  | RendererLaunchRecord
   | RendererMemoryRecord
 
 /** An active independent local performance recording session (no verbose or debug ports). */
@@ -513,6 +526,12 @@ function parseRecord(raw: unknown, now: number): RendererPerfRecord | null {
         ...(cacheHits !== undefined ? { cacheHits } : {}),
         view,
       }
+    }
+    case 'launch': {
+      const { shown } = item
+      const ms = safeNonNegInt(item['ms'])
+      if ((shown !== 'session' && shown !== 'new') || ms === null) return null
+      return { cat: 'launch', at, shown, ms, view }
     }
     case 'memory': {
       const { reason } = item
