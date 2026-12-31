@@ -33,6 +33,7 @@ import {
   validateRoleDraft,
   type RoleDraftFields,
 } from '@shared/role-editor-draft'
+import { roleText } from '@shared/template-view'
 import { settingsPlace } from '@shared/settings-catalog'
 import type { AgentId } from '@shared/thread'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
@@ -157,7 +158,7 @@ export function RoleEditorPage({
   onChanged: () => Promise<void>
 }) {
   const levelName = useLevelName()
-  const { t } = useTranslation(['settings', 'common'])
+  const { t, i18n } = useTranslation(['settings', 'common'])
   const scope = useHostScope()
   const { hostId, request } = scope
 
@@ -186,11 +187,12 @@ export function RoleEditorPage({
       const ref = item.slice(ROLE_EDITOR_ITEM_COPY_PREFIX.length)
       const found = roles.find((r) => r.ref === ref)
       if (found) {
+        const { name: title, description } = roleText(found, i18n.language)
         return {
           mode: 'copy',
           previousSlug: null,
           slugTouched: true,
-          ...roleCopyDraft(found, roles, existingUserSlugs, (name, n) =>
+          ...roleCopyDraft({ ...found, title, description }, roles, existingUserSlugs, (name, n) =>
             n === 1
               ? t('roles.editor.copyName', { name })
               : t('roles.editor.copyNameNumbered', { name, n }),
@@ -198,7 +200,7 @@ export function RoleEditorPage({
           source:
             found.origin.kind === 'plugin'
               ? { kind: 'plugin', title: found.origin.title }
-              : { kind: 'user', title: found.title },
+              : { kind: 'user', title },
         }
       }
     }
@@ -236,7 +238,7 @@ export function RoleEditorPage({
       mcp: '',
       instructions: '',
     }
-  }, [item, roles, existingUserSlugs, t])
+  }, [item, roles, existingUserSlugs, t, i18n.language])
 
   const rootRef = useRef<HTMLDivElement>(null)
   const [itemKey, setItemKey] = useState(item)

@@ -31,8 +31,8 @@ export const SHEET_INSIDE = 'rounded-[calc(var(--radius-card)-1px)] phone:rounde
 /** The radius of those corners, for a style. */
 export const SHEET_INSIDE_RADIUS = 'var(--sheet-inside-radius)'
 
-/** The edge of the pane in focus in a split view. */
-export const SHEET_FOCUSED = '[--sheet-line:var(--border-strong)]'
+/** The pane in focus in a split view, whose outline is a step deeper. */
+export const SHEET_FOCUSED = 'kettu-sheet-focused'
 
 /**
  * The style of a resizable panel, or a group of them, that holds a sheet, whose ring and shadow

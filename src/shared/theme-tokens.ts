@@ -61,7 +61,8 @@ export const THEME_VALUE_TOKENS: Readonly<Record<string, ThemeTokenSpec>> = {
   },
   'elevation-toast': {
     kind: 'shadow',
-    default: '0 0 0 1px rgb(0 0 0 / 10%), 0 12px 32px rgb(0 0 0 / 14%)',
+    default:
+      '0 0 0 1px rgb(0 0 0 / 8%), 0 2px 5px -1px rgb(0 0 0 / 7%), 0 12px 22px -8px rgb(0 0 0 / 9%), 0 26px 40px -20px rgb(0 0 0 / 16%)',
   },
   'elevation-primary': {
     kind: 'shadow',

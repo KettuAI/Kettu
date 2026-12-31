@@ -1,7 +1,7 @@
-/* An SVG or a diagram, transparent and borderless directly in the prose; hover controls float in a
-   frosted top-right pill without reserving permanent vertical whitespace. Wide pictures in thread
-   replies break out past the reading column up to 24 px from the pane edges, then pan/scroll
-   smoothly across the full pane width with edge fades. */
+/* An SVG or a diagram, transparent and borderless directly in the prose and never wider than it:
+   one that does not fit shrinks a little, then pans inside the column with faded edges. The hover
+   controls stand beside the column where the page has room for them, so they cover nothing, else
+   in a frosted pill at the top right corner. */
 .block-picture-host {
   min-width: 0;
 }
@@ -16,9 +16,6 @@
   border-radius: var(--radius-code);
   background: transparent;
   transition: background-color var(--duration-fast);
-}
-.block-picture[data-breakout] {
-  max-width: none;
 }
 .block-picture[data-paper] {
   background: var(--svg-paper);
@@ -42,10 +39,28 @@
   -webkit-user-select: none;
   transition: opacity var(--duration-fast);
 }
-.block-picture[data-bleed] .block-picture-actions {
-  right: 24px;
+.block-picture[data-beside] .block-picture-actions {
+  top: 0;
+  right: auto;
+  left: 100%;
+  flex-direction: column;
+  /* Past the handle that drags the column's width. */
+  margin-left: 18px;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  /* That handle takes the pointer on its way here, so they wait a moment before they go. */
+  transition:
+    opacity var(--duration-fast) 300ms,
+    pointer-events 0s 300ms allow-discrete;
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0 100% 0 -20px;
+  }
 }
-.block-picture[data-paper] .block-picture-actions {
+.block-picture[data-paper]:not([data-beside]) .block-picture-actions {
   top: 6px;
   right: 8px;
   background: color-mix(in srgb, var(--svg-paper) 88%, transparent);
@@ -55,8 +70,9 @@
 .block-picture-actions[data-has-copied] {
   opacity: 1;
   pointer-events: auto;
+  transition-delay: 0s;
 }
-.block-picture[data-paper] .block-picture-actions .block-frame-action {
+.block-picture[data-paper]:not([data-beside]) .block-picture-actions .block-frame-action {
   color: var(--svg-paper-muted);
   &:hover {
     background: var(--svg-paper-hover);
@@ -110,24 +126,6 @@
   & > img[data-sized] {
     width: clamp(var(--picture-min-width, 0px), 100%, var(--picture-width, 100%));
     max-width: none;
-  }
-}
-.block-picture[data-bleed] .block-picture-stage {
-  padding: 6px 24px;
-  &[data-fade-right] {
-    mask-image: linear-gradient(to right, black calc(100% - 48px), transparent);
-  }
-  &[data-fade-left] {
-    mask-image: linear-gradient(to left, black calc(100% - 48px), transparent);
-  }
-  &[data-fade-left][data-fade-right] {
-    mask-image: linear-gradient(
-      to right,
-      transparent,
-      black 48px,
-      black calc(100% - 48px),
-      transparent
-    );
   }
 }
 .block-picture[data-paper] .block-picture-stage {

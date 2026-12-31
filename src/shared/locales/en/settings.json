@@ -1444,6 +1444,13 @@
       "remove": "Remove",
       "removed": "Removed {{site}}"
     },
+    "imageSites": {
+      "group": "Images in replies",
+      "name": "Websites whose images load by themselves",
+      "description": "Images from these websites load when you scroll to them.",
+      "keywords": "image picture external site website always load automatic remove",
+      "empty": "None yet. Add one from an image’s Load menu."
+    },
     "allowedSites": {
       "name": "Always allowed sites",
       "description": "Sites the projects let agents open without asking.",
@@ -7069,7 +7076,7 @@
       "none": "None",
       "sites": {
         "name": "Sites",
-        "description": "Websites agents can open without asking and remembered link destinations."
+        "description": "Websites agents can open without asking, remembered link destinations, and websites whose images load by themselves."
       },
       "devices": {
         "name": "Simulators & devices",

@@ -120,6 +120,9 @@ export function ompSessionRoots(
     if (!list.includes(resolved)) list.push(resolved)
   }
 
+  const ownSessionsDir = getEnv(env, 'PI_CODING_AGENT_SESSION_DIR', platform)?.trim()
+  if (ownSessionsDir) addDir(sessionsDirs, expandHome(ownSessionsDir, effectiveHome, platform))
+
   if (explicitAgentDir) {
     const dir = expandHome(explicitAgentDir, effectiveHome, platform)
     addDir(agentDirs, dir)

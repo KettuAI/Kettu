@@ -2135,6 +2135,8 @@ export interface TaskDeliveryEntry {
   steps: number
   durationMs: number
   deliverables: TaskDeliverable[]
+  /** What came out of it, in one or two sentences; absent without any and from older hosts. */
+  result?: string
   written: { agentId: AgentId } | null
   publishAsked?: number
   /** The agent's entry before it, to put it back after a replay. */
@@ -4990,6 +4992,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.steps === 'number' &&
         typeof value.durationMs === 'number' &&
         isListOf(value.deliverables, isTaskDeliverable) &&
+        (value.result === undefined || typeof value.result === 'string') &&
         (value.written === null || (isRecord(value.written) && isAgentId(value.written.agentId))) &&
         (value.publishAsked === undefined || typeof value.publishAsked === 'number') &&
         (value.after === null || typeof value.after === 'string')

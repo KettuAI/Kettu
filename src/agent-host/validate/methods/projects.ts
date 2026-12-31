@@ -47,6 +47,7 @@ import {
   MAX_SESSION_ORDER,
 } from '@shared/agent-host'
 import { isProjectMoves } from '@shared/project-move'
+import { imageSitesProblem, type RemoteImageAsk } from '@shared/remote-images'
 import {
   worktreeSettings,
   worktreeSettingsChanges,
@@ -121,6 +122,16 @@ const HELD_ATTACHMENTS = 100_000
 /** Whether it is a folder on another host, as this computer names it. */
 const isHostPath = (value: string): boolean =>
   value.length <= PATH_CHARS && /^kettu-host:[0-9a-f]{32}:[\s\S]+$/.test(value)
+
+/** How far the host may go for a picture on the web, with the trusted sites when it needs them. */
+function remoteImageAsk(o: Record<string, unknown>): RemoteImageAsk {
+  const { how, sites } = fields(o.ask)
+  if (how === 'saved' || how === 'click') return { how }
+  if (how !== 'trusted') throw invalidParams('ask.how must be "saved", "trusted" or "click"')
+  const problem = imageSitesProblem(sites, 'ask.sites')
+  if (problem) throw invalidParams(problem)
+  return { how, sites: [...(sites as string[])] }
+}
 
 const isPinnedProjectGroupKey = (value: string): boolean =>
   /^project-group:(?:[0-9a-f]{32}:)?[^\s\0]{1,128}$/.test(value)
@@ -735,6 +746,14 @@ export function projectsValidators(
     'links.preview': (params) => ({
       url: string(fields(params), 'url', URL_CHARS),
     }),
+    'links.image': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), url: string(o, 'url', URL_CHARS), ask: remoteImageAsk(o) }
+    },
+    'links.cancelImage': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), url: string(o, 'url', URL_CHARS) }
+    },
     'git.status': watching,
     'git.repositories': project,
     'git.unwatch': watching,

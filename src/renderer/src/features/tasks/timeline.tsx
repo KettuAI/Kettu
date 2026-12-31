@@ -29,6 +29,7 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import {
+  latestRound,
   openStepSession,
   outcomeTitle,
   pickedByText,
@@ -39,10 +40,16 @@ import {
   useModelText,
 } from './model'
 import { StepsSummary } from './ended-summary'
+import { skippedStepIds } from './workflow-leave-out'
 
-/** A thing on the timeline, in the order it happened: a round of a step, or a note you added. */
+/**
+ * A thing on the timeline, in the order it happened: a round of a step, a step the task passed since
+ * you left it out, or a note you added.
+ */
 type Item =
-  { kind: 'round'; at: number; round: RoundView } | { kind: 'note'; at: number; text: string }
+  | { kind: 'round'; at: number; round: RoundView }
+  | { kind: 'skipped'; at: number; stepId: string }
+  | { kind: 'note'; at: number; text: string }
 
 /** Rounds the timeline shows: finished ones and those at work, not those still queued. */
 const SHOWN = new Set(['starting', 'working', 'picking', 'done', 'stopped', 'stuck'])
@@ -64,10 +71,12 @@ export function Timeline({ view }: { view: TaskView }) {
       </ProjectPathContext>
     )
   }
+  const rounds = view.rounds
+    .filter((round) => SHOWN.has(round.state))
+    .map((round) => ({ kind: 'round' as const, at: round.startedAt ?? round.queuedAt, round }))
   const items: Item[] = [
-    ...view.rounds
-      .filter((round) => SHOWN.has(round.state))
-      .map((round): Item => ({ kind: 'round', at: round.startedAt ?? round.queuedAt, round })),
+    ...passedOver(view, rounds),
+    ...rounds,
     ...view.notes.map((note): Item => ({ kind: 'note', at: note.at, text: note.text })),
   ].sort((a, b) => a.at - b.at)
   return (
@@ -77,6 +86,8 @@ export function Timeline({ view }: { view: TaskView }) {
         {items.map((item) =>
           item.kind === 'round' ? (
             <RoundCard key={item.round.id} view={view} round={item.round} />
+          ) : item.kind === 'skipped' ? (
+            <LeftOutLine key={`skipped:${item.stepId}`} view={view} stepId={item.stepId} />
           ) : (
             <NoteBubble key={`note:${item.at}`} text={item.text} at={item.at} />
           ),
@@ -84,6 +95,28 @@ export function Timeline({ view }: { view: TaskView }) {
         <Upcoming view={view} />
       </div>
     </ProjectPathContext>
+  )
+}
+
+/** The steps left out that never ran, each where the task passed it: before a later step's round. */
+function passedOver(view: TaskView, rounds: readonly { at: number; round: RoundView }[]): Item[] {
+  const place = new Map(view.workflow.steps.map((step, i) => [step.id, i]))
+  return view.steps.flatMap(({ id, skipped }) => {
+    if (!skipped || rounds.some(({ round }) => round.stepId === id)) return []
+    const later = rounds.filter(({ round }) => place.get(round.stepId)! > place.get(id)!)
+    return later.length > 0
+      ? [{ kind: 'skipped', at: Math.min(...later.map(({ at }) => at)), stepId: id }]
+      : []
+  })
+}
+
+function LeftOutLine({ view, stepId }: { view: TaskView; stepId: string }) {
+  const { t } = useTranslation('tasks')
+  return (
+    <p className="flex min-w-0 items-center gap-1.75 rounded-xl border border-dashed border-(--thread-line-strong) px-3.5 py-2 text-small text-(--thread-faint)">
+      <span className="truncate line-through">{stepTitle(view.workflow, stepId)}</span>
+      <span className="shrink-0">{t('state.skipped')}</span>
+    </p>
   )
 }
 
@@ -220,6 +253,10 @@ function RoundCard({ view, round }: { view: TaskView; round: RoundView }) {
           }
           sentBack={!!back}
           backward={backward}
+          skipped={
+            round === latestRound(view, round.stepId) &&
+            view.steps.some((x) => x.id === round.stepId && x.skipped)
+          }
         />
         {time && (
           <span className="shrink-0 text-hint text-(--thread-text) tabular-nums">{time}</span>
@@ -268,19 +305,22 @@ function RoundCard({ view, round }: { view: TaskView; round: RoundView }) {
 
 /**
  * A round's state in a pill: its outcome, amber when it sends work back; sent back by you, stopped,
- * stuck, or at work.
+ * left out, stuck, or at work.
  */
 function RoundState({
   round,
   outcome,
   sentBack,
   backward,
+  skipped,
 }: {
   round: RoundView
   /** Its outcome's name in the language shown. */
   outcome: string | null
   sentBack: boolean
   backward: boolean
+  /** Its step was left out while this round was at work. */
+  skipped: boolean
 }) {
   const { t } = useTranslation('tasks')
   if (backward && round.state === 'done') {
@@ -308,7 +348,7 @@ function RoundState({
         </Badge>
       )
     case 'stopped':
-      return <Badge variant="neutral">{t('timeline.stopped')}</Badge>
+      return <Badge variant="neutral">{t(skipped ? 'state.skipped' : 'timeline.stopped')}</Badge>
     case 'stuck':
       return <Badge variant="error">{t('state.failed')}</Badge>
     case 'picking':
@@ -363,7 +403,10 @@ export function DocumentChip({
   )
 }
 
-/** The steps still to come, in the workflow's order, each marked when it waits for you or is pinned. */
+/**
+ * The steps still to come, in the workflow's order, each marked when it waits for you, is pinned or
+ * was left out.
+ */
 function Upcoming({ view }: { view: TaskView }) {
   const { t } = useTranslation('tasks')
   if (view.status !== 'running') return null
@@ -376,11 +419,21 @@ function Upcoming({ view }: { view: TaskView }) {
     .filter((step) => !view.rounds.some((round) => round.stepId === step.id))
   if (next.length === 0) return null
   const hostId = hostOfPath(view.projectPath)
+  const skipped = skippedStepIds(view)
   return (
     <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-hint text-(--thread-faint)">
       <span>{t('timeline.next')}</span>
       {next.map((step, i) => {
         const remoteHost = stepHostLabel(view, step.id)
+        if (skipped.has(step.id)) {
+          return (
+            <span key={step.id} className="inline-flex items-center gap-1.5">
+              {i > 0 && <span aria-hidden>→</span>}
+              <span className="line-through">{stepTitle(view.workflow, step.id)}</span>
+              {t('state.skipped')}
+            </span>
+          )
+        }
         return (
           <span key={step.id} className="inline-flex items-center gap-1.5">
             {i > 0 && <span aria-hidden>→</span>}

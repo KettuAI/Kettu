@@ -2386,6 +2386,17 @@ const ENTRIES = {
     kind: 'list',
     get: (file) => Object.keys(file.thread.alwaysOpenIn).length,
   },
+  'browser.image-sites': {
+    section: 'permissions',
+    row: 'image-sites',
+    group: 'permissions.groups.alwaysAllow',
+    name: 'browser.imageSites.name',
+    description: 'browser.imageSites.description',
+    keywords: 'browser.imageSites.keywords',
+    part: 'desktop',
+    kind: 'list',
+    get: (file) => file.thread.autoLoadImagesFrom.length,
+  },
   'browser.clear-data': {
     section: 'browser',
     row: 'clear-data',

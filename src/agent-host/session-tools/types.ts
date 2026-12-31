@@ -392,6 +392,8 @@ export interface SessionToolsDeps {
    * external channel, or Bot turns). Fail-closed when omitted.
    */
   isDirectUserTurn?(sessionId: string): boolean
+  /** Whether the session works for a workflow step that waits for the user's answer. */
+  stepAsksUser?(sessionId: string, hostId: string | null): boolean
   /** Toggles a local `bot_work` session's visibility (`bot_private` ↔ `project`) in place. */
   setBotWorkVisibility?(sessionId: string, visibility: BotWorkVisibility): void
   /** The Bot's name and avatar, which head its message in the user's session. */

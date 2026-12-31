@@ -70,6 +70,26 @@ export type StreamPace = 'normal' | 'fast'
 
 /** 向 React/Markdown 推进一次增量文本的最小节拍（约 31fps，高刷屏下大幅减少 Markdown 解析频次）。 */
 export const STREAM_STEP_MS = 32
+/**
+ * The step while the user types. Each one parses, lays out and paints the end of the reply, which
+ * on a busy computer leaves too little of the main thread for the keys.
+ */
+const TYPING_STEP_MS = 120
+/** How long after the last key the reply goes back to its usual step. */
+const TYPING_HOLD_MS = 400
+
+let lastInputAt = -Infinity
+if (typeof document !== 'undefined') {
+  // Fired for every key that changes text, in any field, an input method's pre-edit included.
+  document.addEventListener('beforeinput', () => (lastInputAt = performance.now()), {
+    capture: true,
+    passive: true,
+  })
+}
+
+const streamStepMs = (): number =>
+  performance.now() - lastInputAt < TYPING_HOLD_MS ? TYPING_STEP_MS : STREAM_STEP_MS
+
 /** 流式进行时的目标追赶时间常数：突发大块在 ~115ms 内平滑展开，高 TPS 下最大视觉滞后锁死在 ~120ms 左右。 */
 const TARGET_LAG_MS = 115
 /** 输出刚刚结束时的快速收尾时间常数，确保 2–3 帧内柔和播完剩余尾巴不拖沓。 */
@@ -283,7 +303,7 @@ export function useSmoothStream(
         return
       }
       const elapsed = frameNow - lastStepAtRef.current
-      if (elapsed < STREAM_STEP_MS && displayedRef.current < target.length) {
+      if (elapsed < streamStepMs() && displayedRef.current < target.length) {
         rafRef.current = requestAnimationFrame(tick)
         return
       }

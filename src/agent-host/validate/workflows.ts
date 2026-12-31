@@ -236,6 +236,27 @@ export function optionalPositiveCap(o: Fields, key: string, max: number): number
   return value
 }
 
+function optionalSkipSteps(o: Fields): string[] | undefined {
+  const value = o.skip
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) throw invalidParams('skip must be a list of step ids')
+  if (value.length > MAX_WORKFLOW_STEPS) {
+    throw invalidParams(`skip holds more than ${MAX_WORKFLOW_STEPS} steps`)
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || item.length === 0 || item.length > 64 || !item.trim()) {
+      throw invalidParams('each skip entry must be a non-empty step id')
+    }
+    if (!seen.has(item)) {
+      seen.add(item)
+      out.push(item)
+    }
+  }
+  return out
+}
+
 export function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'> {
   const o = fields(value)
   if (o.pace !== undefined && !isPace(o.pace)) {
@@ -257,6 +278,7 @@ export function taskStart(value: unknown, platform: Platform): HostParams<'tasks
     'maxDurationMinutes',
     MAX_WORKFLOW_DURATION_MINUTES,
   )
+  const skip = optionalSkipSteps(o)
   return {
     projectPath: absolutePath(o, 'projectPath', platform),
     workflowId: workflowId(o),
@@ -274,6 +296,7 @@ export function taskStart(value: unknown, platform: Platform): HostParams<'tasks
     ...(maxDurationMinutes === undefined ? {} : { maxDurationMinutes }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
     ...(o.stepOverrides === undefined ? {} : { stepOverrides: stepPicks(o.stepOverrides) }),
+    ...(skip === undefined ? {} : { skip }),
     ...(o.stepRoles === undefined ? {} : { stepRoles: stepRoles(o.stepRoles) }),
     ...(rolesChecked === undefined ? {} : { rolesChecked }),
     ...(o.worktree === undefined ? {} : { worktree: taskWorktreeRequest(o.worktree, platform) }),
@@ -321,6 +344,7 @@ export function answerSuggestion(
     MAX_WORKFLOW_DURATION_MINUTES,
   )
   const language = optionalLanguageTag(o)
+  const skip = optionalSkipSteps(o)
   return {
     id: suggestionId(o),
     answer: o.answer as HostParams<'workflows.answerSuggestion'>['answer'],
@@ -332,6 +356,7 @@ export function answerSuggestion(
     ...(maxRounds === undefined ? {} : { maxRounds }),
     ...(maxDurationMinutes === undefined ? {} : { maxDurationMinutes }),
     ...(o.worktree === undefined ? {} : { worktree: taskWorktreeRequest(o.worktree, platform) }),
+    ...(skip === undefined ? {} : { skip }),
     ...(language === undefined ? {} : { language }),
   }
 }

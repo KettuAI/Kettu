@@ -184,8 +184,9 @@ const VERTICAL_METRICS: FlowMetrics = {
 export function overviewFlowStepState(
   state: StepState,
   taskStatus: TaskStatus,
-  step?: Pick<TaskStepSummary, 'rounds' | 'startedAt' | 'sessionId' | 'heldByUser'>,
+  step?: Pick<TaskStepSummary, 'rounds' | 'startedAt' | 'sessionId' | 'heldByUser' | 'skipped'>,
 ): OverviewFlowStepState {
+  if (step?.skipped) return 'todo'
   if (taskStatus === 'cancelled') {
     if (state === 'running' || state === 'needs_you' || state === 'waiting') return 'cut'
     if (state === 'not_reached' && step !== undefined && wasWorkflowStepStarted(step)) return 'cut'

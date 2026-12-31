@@ -4,7 +4,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
-  Archive03Icon,
   ArrowRight01Icon,
   Home01Icon,
   MoreHorizontalIcon,
@@ -97,6 +96,7 @@ import {
   toggleGlobalBotsGroup,
   useViewStore,
 } from '@renderer/stores/view'
+import { archivedChatToast } from './archive-toast'
 import { countBotRunningSessions } from './bot-group-model'
 import {
   isBotHostPinned,
@@ -1434,33 +1434,23 @@ function BotSubChats({
   const handleArchive = useCallback(
     async (target: BotChat) => {
       const wasDefault = isBotDefaultChat(bot, target)
-      const isEmpty = target.sessionId === null
       const title = titleOf(target)
       try {
         const updated = await archiveChat(bot.id, target.id)
         // 空对话直接静默关闭，避免多余提示。
-        if (isEmpty) return
+        if (target.sessionId === null) return
         const nextDefault = wasDefault ? botDefaultChat(updated) : null
-        const message =
-          wasDefault && nextDefault && nextDefault.sessionId !== null
-            ? t('chats.archivedDefaultToast', { title, next: titleOf(nextDefault) })
-            : t('chats.archivedToast', { title })
-        toast(
-          message,
-          {
-            label: t('chats.archivedUndo'),
-            onClick: () =>
-              void restoreChat(bot.id, target.id).catch((error: unknown) =>
-                toast(errorMessage(error), undefined, { tone: 'warning' }),
-              ),
-          },
-          { icon: Archive03Icon },
-        )
+        archivedChatToast({
+          sessionId: target.sessionId,
+          name: title,
+          next: nextDefault && nextDefault.sessionId !== null ? titleOf(nextDefault) : null,
+          restore: () => restoreChat(bot.id, target.id),
+        })
       } catch (error) {
         toast(errorMessage(error), undefined, { tone: 'warning' })
       }
     },
-    [archiveChat, bot, restoreChat, t, titleOf],
+    [archiveChat, bot, restoreChat, titleOf],
   )
 
   const handleSetDefault = useCallback(

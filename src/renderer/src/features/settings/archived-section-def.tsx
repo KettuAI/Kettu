@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { lazyPart } from '@renderer/components/lazy-part'
 import type { SectionDef } from './model'
 
-const ArchivedSection = lazyPart(() =>
+export const ArchivedSection = lazyPart(() =>
   import('./archived-section').then((m) => ({ default: m.ArchivedSection })),
 )
 

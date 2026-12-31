@@ -567,7 +567,14 @@
   --sheet-body: calc(var(--title-row) + var(--border-width));
   /* The desk around the sheets: from the window's edges and between two sheets. */
   --sheet-gap: calc(8px * var(--spacing-scale));
-  /* Interactive pointer hit strip centered on the outer right-panel divider; visible line stays 1px. */
+  /* The outline of a card on the desk, seen without the pointer on it, and a step deeper for the
+     pane in focus in a split view. */
+  --sheet-edge: var(--border-strong);
+  --sheet-edge-focused: color-mix(in srgb, var(--text-primary) 34%, transparent);
+  /* The grip on an edge that can be dragged, at hover and while it is dragged. */
+  --grip-fill: color-mix(in srgb, var(--text-primary) 28%, transparent);
+  --grip-fill-active: color-mix(in srgb, var(--text-primary) 50%, transparent);
+  /* The strip that takes the pointer, centered on the divider of the side panel. */
   --panel-resizer-hit: 14px;
   /* 页面缩放倍率（来自外观设置）；macOS 交通灯尺寸不随页面缩放变化，按 macOS 26+ 60pt 物理灯宽预留占位。 */
   --zoom: 1;
@@ -847,6 +854,10 @@
     (28px * var(--ui-scale)) + 2px + 2 * (24px * var(--ui-scale)) + 2 *
       (2px + (24px * var(--ui-scale))) + 16px
   );
+}
+/* A session's own window has no sidebar, and no controls in its top left corner. */
+:root[data-client='desktop'][data-own-window][data-own-window] {
+  --corner-controls: 0px;
 }
 :root[data-font-ui='system'] {
   --theme-ui-face: var(--face-system);

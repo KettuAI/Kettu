@@ -15,7 +15,6 @@ import {
   type TabRowMetrics,
 } from '@shared/tab-row-fit'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { createShellResizeDeferrer } from './shell-resize'
 
 export {
   MIN_TAB_PX,
@@ -97,9 +96,7 @@ export function useTabRowFit(signature: string): {
     if (!row || !head) return
     const controller = createTabRowFitController(row, head, setTight)
     controllerRef.current = controller
-    const resizeDefer = createShellResizeDeferrer(head, () => controller.resize())
     const observer = new ResizeObserver(() => {
-      if (resizeDefer.defer()) return
       controller.resize()
     })
     observer.observe(head)
@@ -112,7 +109,6 @@ export function useTabRowFit(signature: string): {
     }
     return () => {
       cancelled = true
-      resizeDefer.dispose()
       observer.disconnect()
       if (controllerRef.current === controller) controllerRef.current = null
     }

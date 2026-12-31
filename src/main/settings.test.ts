@@ -2922,33 +2922,45 @@ describe('showing compact activity time on sidebar session rows', () => {
 })
 
 describe('closing the side panel with its last tab', () => {
-  it('defaults to false and keeps a stored boolean on load', async () => {
-    expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
-    await save({ version: 1, appearance: { closeSidePanelWithLastTab: true } })
+  it('defaults to true, migrates older false once, and keeps a stored boolean on load', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(true)
-    await save({ version: 1, appearance: { closeSidePanelWithLastTab: false } })
+    await save({
+      version: 1,
+      closeSidePanelWithLastTabVersion: 1,
+      appearance: { closeSidePanelWithLastTab: true },
+    })
+    expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(true)
+    await save({
+      version: 1,
+      closeSidePanelWithLastTabVersion: 1,
+      appearance: { closeSidePanelWithLastTab: false },
+    })
     expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
     for (const bad of ['yes', 1, null, {}]) {
-      await save({ version: 1, appearance: { closeSidePanelWithLastTab: bad } })
-      expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
+      await save({
+        version: 1,
+        closeSidePanelWithLastTabVersion: 1,
+        appearance: { closeSidePanelWithLastTab: bad },
+      })
+      expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(true)
     }
   })
 
   it('validates, merges, persists and keeps the setting on the client', async () => {
-    const patch = validateSettingsPatch({ appearance: { closeSidePanelWithLastTab: true } })
-    expect(patch).toEqual({ appearance: { closeSidePanelWithLastTab: true } })
+    const patch = validateSettingsPatch({ appearance: { closeSidePanelWithLastTab: false } })
+    expect(patch).toEqual({ appearance: { closeSidePanelWithLastTab: false } })
     const next = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(next.appearance.closeSidePanelWithLastTab).toBe(true)
+    expect(next.appearance.closeSidePanelWithLastTab).toBe(false)
     expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
     expect(
       withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance
         .closeSidePanelWithLastTab,
-    ).toBe(true)
+    ).toBe(false)
 
     const store = await SettingsStore.load(dir)
     store.update(patch)
     await store.flush()
-    expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(true)
+    expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
 
     for (const bad of ['true', 1, null, []]) {
       expect(() =>
@@ -4443,6 +4455,27 @@ describe('web link previews setting', () => {
 
     for (const bad of ['false', 0, null, []]) {
       expect(() => validateSettingsPatch({ thread: { webLinkPreviews: bad } })).toThrow()
+    }
+  })
+})
+
+describe('the sites whose pictures load by themselves', () => {
+  it('starts empty, replaces the list whole and takes nothing but hosts', async () => {
+    expect(DEFAULT_SETTINGS.thread.autoLoadImagesFrom).toEqual([])
+    const patch = validateSettingsPatch({ thread: { autoLoadImagesFrom: ['a.example.com'] } })
+    const next = mergeSettings(
+      {
+        ...DEFAULT_SETTINGS,
+        thread: { ...DEFAULT_SETTINGS.thread, autoLoadImagesFrom: ['b.com'] },
+      },
+      patch,
+    )
+    expect(next.thread.autoLoadImagesFrom).toEqual(['a.example.com'])
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    for (const bad of ['a.com', { 'a.com': true }, ['https://a.com'], ['*.a.com'], ['com'], [1]]) {
+      expect(() => validateSettingsPatch({ thread: { autoLoadImagesFrom: bad } })).toThrow()
+      await save({ version: 1, thread: { autoLoadImagesFrom: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.autoLoadImagesFrom).toEqual([])
     }
   })
 })
@@ -7033,6 +7066,47 @@ describe('notifications.botWork setting (#5503)', () => {
       await rm(dir, { recursive: true, force: true })
     }
     expect(DEFAULT_SETTINGS.usage.fromComputer).toBe(true)
+  })
+
+  it('turns closing the side panel with its last tab on once for a file from before it defaulted to on', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-close-side-panel-'))
+    const file = join(dir, 'settings.json')
+    const base = {
+      version: 1,
+      agentRegistrationVersion: 1,
+      remoteDirectVersion: 1,
+      startedSessionsLimitsVersion: 1,
+      usageLogsVersion: 1,
+      initialSetup: { done: true },
+      onboarding: { done: true, step: 'welcome' },
+    }
+    try {
+      await writeFile(
+        file,
+        JSON.stringify({ ...base, appearance: { closeSidePanelWithLastTab: false } }),
+        'utf8',
+      )
+      const migrated = await SettingsStore.load(dir)
+      expect(migrated.get().appearance.closeSidePanelWithLastTab).toBe(true)
+      expect(migrated.get().closeSidePanelWithLastTabVersion).toBe(1)
+      await migrated.flush()
+      expect(JSON.parse(await readFile(file, 'utf8')).closeSidePanelWithLastTabVersion).toBe(1)
+
+      // Once marked, an owner's own choice to turn it off again stays.
+      await writeFile(
+        file,
+        JSON.stringify({
+          ...base,
+          closeSidePanelWithLastTabVersion: 1,
+          appearance: { closeSidePanelWithLastTab: false },
+        }),
+        'utf8',
+      )
+      expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+    expect(DEFAULT_SETTINGS.appearance.closeSidePanelWithLastTab).toBe(true)
   })
 
   it("has a project's servers and skills follow it to its new folder, once for each move", async () => {

@@ -35,7 +35,7 @@ export const MERMAID_RENDER_ID_PREFIX = 'kettu-mermaid-'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 const RENDER_CONFIG_VERSION =
-  'v5|kettu-diagram|strict|base|htmlLabels:false|padding:14|rx10|standalone-font|dark'
+  'v6|kettu-diagram|strict|base|htmlLabels:false|padding:14|rx10|standalone-font|dark'
 const IDLE_TIMEOUT_MS = 120
 
 export type MermaidThemeVariableValue = string | boolean
@@ -80,9 +80,17 @@ export function mermaidThemeKey(variables: MermaidThemeVariables): string {
   return `${RENDER_CONFIG_VERSION}|${tokens.join('|')}`
 }
 
-/** Cache key pairing a diagram's source with its resolved theme/config signature and room bucket. */
-export function mermaidCacheKey(code: string, themeKey: string, room?: number): string {
-  const scope = room !== undefined && room > 0 ? `${themeKey}|r=${room}` : themeKey
+/** Where a diagram is drawn: the width it has to fit, and the language its dates are written in. */
+export interface MermaidPlace {
+  /** The width of the text it stands in, in CSS pixels (bucketed). */
+  room?: number
+  locale?: string
+}
+
+/** Cache key pairing a diagram's source with its resolved theme/config signature and its place. */
+export function mermaidCacheKey(code: string, themeKey: string, place?: MermaidPlace): string {
+  const { room, locale } = place ?? {}
+  const scope = `${themeKey}${room ? `|r=${room}` : ''}${locale ? `|l=${locale}` : ''}`
   return `${scope}\0${code}`
 }
 
@@ -141,8 +149,8 @@ function readPageFontFamilies(): string[] {
 }
 
 /**
- * Builds Mermaid theme variables for pie, gantt, mindmap, timeline, journey, and gitGraph
- * diagrams from the shared 8-hue reply palette so fallback diagrams match custom-drawn ones.
+ * Builds Mermaid theme variables for the diagrams it draws itself, such as timeline, journey and
+ * gitGraph, from the shared 8-hue reply palette so they match custom-drawn ones.
  */
 function fallbackPaletteVars(replyTheme: ReplyDiagramTheme): MermaidThemeVariables {
   const { hues, base } = replyTheme
@@ -208,7 +216,7 @@ export function replyThemeFromVariables(variables: MermaidThemeVariables): Reply
 /**
  * The diagram's colors from the theme's tokens, read as normalized sRGB values: Mermaid derives
  * shades via `khroma`, which rejects `var()` and modern CSS color functions such as `color-mix()`
- * or `oklch()`. Uses the 8-hue semantic palette for fallback diagrams (pie, gantt, mindmap,
+ * or `oklch()`. Uses the 8-hue semantic palette for the diagrams Mermaid draws itself (timeline,
  * gitGraph, etc.) and explicitly sets `darkMode` plus surface/note/grid/row variables so every
  * Mermaid diagram kind follows light and dark themes.
  */
@@ -482,8 +490,7 @@ export interface MermaidRenderRequest {
   code: string
   themeKey: string
   variables: MermaidThemeVariables
-  /** Available pane width in CSS pixels (bucketed) for vertical reflow of wide horizontal graphs. */
-  room?: number
+  place?: MermaidPlace
 }
 
 export interface MermaidRenderHandle {
@@ -497,7 +504,7 @@ export interface MermaidRendererDeps {
     code: string,
     variables: MermaidThemeVariables,
     themeKey: string,
-    room?: number,
+    place?: MermaidPlace,
   ) => Promise<{ svg: string }>
   toPicture?: (svg: string, background: string) => MermaidRenderResult
   schedule?: (run: () => void) => () => void
@@ -510,7 +517,7 @@ interface PendingJob {
   code: string
   themeKey: string
   variables: MermaidThemeVariables
-  room?: number
+  place?: MermaidPlace
   subscribers: number
   started: boolean
   cancelled: boolean
@@ -650,7 +657,7 @@ export function createMermaidRenderer(deps: MermaidRendererDeps) {
       const { value: rendered, renderId } = await renderWithMermaidFallback({
         code: job.code,
         allocateId: () => `${MERMAID_RENDER_ID_PREFIX}${++nextRenderId}`,
-        render: (id, source) => deps.renderSvg(id, source, job.variables, job.themeKey, job.room),
+        render: (id, source) => deps.renderSvg(id, source, job.variables, job.themeKey, job.place),
         cleanupTempNodes,
       })
       activeRenderId = renderId
@@ -677,12 +684,21 @@ export function createMermaidRenderer(deps: MermaidRendererDeps) {
     }
   }
 
-  function getCached(code: string, themeKey: string, room?: number): MermaidPicture | undefined {
-    return cache.get(mermaidCacheKey(code, themeKey, room))
+  function getCached(
+    code: string,
+    themeKey: string,
+    place?: MermaidPlace,
+  ): MermaidPicture | undefined {
+    return cache.get(mermaidCacheKey(code, themeKey, place))
   }
 
-  function request({ code, themeKey, variables, room }: MermaidRenderRequest): MermaidRenderHandle {
-    const key = mermaidCacheKey(code, themeKey, room)
+  function request({
+    code,
+    themeKey,
+    variables,
+    place,
+  }: MermaidRenderRequest): MermaidRenderHandle {
+    const key = mermaidCacheKey(code, themeKey, place)
     const cached = cache.get(key)
     if (cached) {
       return {
@@ -702,7 +718,7 @@ export function createMermaidRenderer(deps: MermaidRendererDeps) {
         code,
         themeKey,
         variables,
-        room,
+        place,
         subscribers: 0,
         started: false,
         cancelled: false,
@@ -801,7 +817,7 @@ let activePlugin: { themeKey: string; mermaid: MermaidPluginInstance } | null = 
 async function tryCustomMermaidRender(
   code: string,
   variables: MermaidThemeVariables,
-  room?: number,
+  place?: MermaidPlace,
 ): Promise<{ svg: string } | null> {
   // Custom rendering needs a browser DOM for Mermaid's parser (DOMPurify). In synthetic Node test
   // environments without a real DOM, skip straight to the configured plugin renderer.
@@ -830,7 +846,7 @@ async function tryCustomMermaidRender(
       const rendered = renderReplyMermaid(diagram, {
         theme,
         fontFamily,
-        room,
+        ...place,
         measureText: createTextMeasurer(fontFamily),
         resolveColor: (raw) => resolver.resolve(raw),
       })
@@ -844,8 +860,8 @@ async function tryCustomMermaidRender(
 }
 
 const defaultRenderer = createMermaidRenderer({
-  renderSvg: async (id, code, variables, themeKey, room) => {
-    const custom = await tryCustomMermaidRender(code, variables, room)
+  renderSvg: async (id, code, variables, themeKey, place) => {
+    const custom = await tryCustomMermaidRender(code, variables, place)
     if (custom) return custom
     if (!activePlugin || activePlugin.themeKey !== themeKey) {
       activePlugin = {
@@ -861,9 +877,9 @@ const defaultRenderer = createMermaidRenderer({
 export function getCachedMermaidPicture(
   code: string,
   themeKey: string,
-  room?: number,
+  place?: MermaidPlace,
 ): MermaidPicture | undefined {
-  return defaultRenderer.getCached(code, themeKey, room)
+  return defaultRenderer.getCached(code, themeKey, place)
 }
 
 /** Queues or deduplicates a Mermaid render request, returning a cancellable handle. */
@@ -877,8 +893,8 @@ export const _mermaidRenderForTests = {
   bytes: () => defaultRenderer.cache.bytes,
   inFlightCount: () => defaultRenderer.inFlightCount(),
   queueLength: () => defaultRenderer.queueLength(),
-  seed: (code: string, themeKey: string, picture: MermaidPicture, room?: number) =>
-    defaultRenderer.cache.set(mermaidCacheKey(code, themeKey, room), picture),
+  seed: (code: string, themeKey: string, picture: MermaidPicture, place?: MermaidPlace) =>
+    defaultRenderer.cache.set(mermaidCacheKey(code, themeKey, place), picture),
   clear: () => {
     defaultRenderer.clear()
     activePlugin = null

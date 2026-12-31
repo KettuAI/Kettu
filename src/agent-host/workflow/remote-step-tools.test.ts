@@ -292,6 +292,7 @@ describe('remote workflow step skills and MCP servers (#11117)', () => {
         merging: async () => false,
         conflicts: async () => [],
         merge: async () => ({ merged: true, conflicts: [], error: null }),
+        abortMerge: async () => {},
         contains: async () => false,
         snapshot: async () => '',
         changedSince: async () => [],

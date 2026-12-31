@@ -59,7 +59,7 @@ export function avatarHandlers(
       return bundle ? { bundle } : null
     },
     'avatarPacks.previewAsset': async ({ asset }) => {
-      const dataUrl = await icons.waitedAvatarAsset(asset)
+      const dataUrl = await icons.avatarAssetDataUrl(asset)
       return dataUrl ? { dataUrl } : null
     },
   }

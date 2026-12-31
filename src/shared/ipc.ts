@@ -159,6 +159,7 @@ import type {
 } from './remote-desktop'
 import type * as gitMenu from './git-menu'
 import type * as screens from './screen-window'
+import type * as sessionWindows from './session-window'
 import type * as unread from './unread-files'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
 import type {
@@ -175,7 +176,7 @@ import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from '
 import type { PluginSlotKey } from './plugin-slot-key'
 import type { AgentId, HarnessId } from './thread'
 import type * as tray from './tray'
-import type { CaretPart } from './caret-blink'
+import type { CaretEvents, CaretPart } from './caret-blink'
 import type { CrashInvokes, CrashSends, GraphicsApi } from './crashes'
 import type { PerfEvents, PerfInvokes, PerfSends, RendererPerfRecord } from './perf'
 import type { WindowMainKind, WindowSideKind } from './window-content'
@@ -342,6 +343,10 @@ export type AppCommand =
   | { kind: 'report-problem'; span?: { from: number; to: number }; perf?: true }
   /** A computer's screen comes back from the window of its own that shows it. */
   | { kind: 'show-screen'; handover: screens.ScreenHandover }
+  /** A session whose own window closed to have it archived here. */
+  | { kind: 'archive-session'; sessionId: string; hostId?: string; subSessions: boolean }
+  /** A view that a session's own window has no place for. */
+  | { kind: 'show-view'; view: sessionWindows.SessionWindowView }
   /** An area capture finished, which `area-capture:take` hands over. */
   | { kind: 'area-captured' }
   /** 主窗口因关闭隐藏、隐藏、最小化、失焦超时或 macOS 应用隐藏而不可见，当前页会话不计为前台已读。 */
@@ -454,6 +459,7 @@ export type AppIconBundleStatus =
 export interface IpcInvokeContract
   extends
     screens.ScreenWindowInvokes,
+    sessionWindows.SessionWindowInvokes,
     unread.UnreadFilesInvokes,
     SharingPageInvokes,
     CrashInvokes,
@@ -1161,7 +1167,12 @@ export type IpcInvokeArgs<C extends IpcInvokeChannel> = IpcInvokeContract[C]['ar
 export type IpcInvokeResult<C extends IpcInvokeChannel> = IpcInvokeContract[C]['result']
 
 /** Events main sends to the renderer, keyed by channel name. */
-export interface IpcEventContract extends screens.ScreenWindowEvents, unread.UnreadFilesEvents {
+export interface IpcEventContract
+  extends
+    screens.ScreenWindowEvents,
+    sessionWindows.SessionWindowEvents,
+    unread.UnreadFilesEvents,
+    CaretEvents {
   'settings:changed': SettingsFile
   'themes:changed': ThemesState
   'power:changed': PowerState
@@ -1264,7 +1275,12 @@ export interface RemotePairingEvent {
 
 /** Messages the renderer sends to main without waiting for an answer. */
 export interface IpcSendContract
-  extends screens.ScreenWindowSends, CrashSends, gitMenu.GitMenuSends, tray.TraySends {
+  extends
+    screens.ScreenWindowSends,
+    sessionWindows.SessionWindowSends,
+    CrashSends,
+    gitMenu.GitMenuSends,
+    tray.TraySends {
   'agent-host:connect': []
   'terminal-host:connect': []
   'device-host:connect': []
@@ -1371,6 +1387,7 @@ export interface WebLockApi {
 export interface KettuApi
   extends
     screens.ScreenWindowsPart,
+    sessionWindows.SessionWindowsPart,
     unread.UnreadFilesPart,
     CaretPart,
     gitMenu.GitMenuPart,

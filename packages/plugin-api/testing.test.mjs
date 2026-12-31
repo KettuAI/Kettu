@@ -1066,6 +1066,167 @@ test('Kettu’s own tools need their permission and a session, as Kettu checks t
   assert.ok(!tools.some((/** @type {any} */ item) => item.name === 'create_artifact'))
 })
 
+test('asChild requires start_session and a calling, started or controlled parent', async () => {
+  let next = 0
+  /** @param {boolean} [control] @param {any} [extra] */
+  const load = (control = false, extra = {}) =>
+    loadPluginFromSource(
+      {
+        manifest: {
+          name: 'child-tools',
+          extensions: {
+            'sh.kettu': {
+              permissions: extra.permissions ?? [
+                'sessions.start',
+                'tools',
+                ...(control ? ['sessions.control'] : []),
+              ],
+              tools: [{ name: 'work', description: 'Starts a child.' }],
+            },
+          },
+        },
+        source: `exports.work = (_, {session}) => kettu.call('tools.call', 'start_session', {}, {session, asChild:true})`,
+      },
+      {
+        toolsCall: ({ options }) => ({
+          data: { id: options.asChild ? `child-${++next}` : 'owned' },
+        }),
+        ...extra,
+      },
+    )
+  const plugin = load()
+  const child = { session: 'owned', asChild: true }
+  await assert.rejects(plugin.call('tools.call', 'start_session', {}, child), /With asChild/)
+  const fromApi = /** @type {{ id: string }} */ (
+    await plugin.call('sessions.start', { prompt: 'parent' })
+  )
+  await plugin.call('tools.call', 'start_session', {}, { session: fromApi.id, asChild: true })
+  assert.deepEqual(plugin.toolCalls.at(-1)?.options, { session: fromApi.id, asChild: true })
+  const fromCall = /** @type {{ failed: boolean, data: { id: string } }} */ (
+    await plugin.tool('work', {}, { session: 'calling' })
+  )
+  assert.equal(fromCall.failed, false)
+  // Direct grandchild call without sessions.control is authorized via ownership but fails depth-1.
+  const nestedOwned = /** @type {{ failed: boolean, text: string }} */ (
+    await plugin.call(
+      'tools.call',
+      'start_session',
+      {},
+      { session: fromCall.data.id, asChild: true },
+    )
+  )
+  assert.equal(nestedOwned.failed, true)
+  assert.match(nestedOwned.text, /top-level/i)
+  // Grandchild call while the child is calling a plugin tool (working path) also fails depth-1.
+  const nestedWorking = /** @type {{ failed: boolean, text: string }} */ (
+    await plugin.tool('work', {}, { session: fromCall.data.id })
+  )
+  assert.equal(nestedWorking.failed, true)
+  assert.match(nestedWorking.text, /top-level/i)
+  await plugin.call('tools.call', 'start_session', {})
+  await plugin.call('tools.call', 'start_session', {}, child)
+  assert.deepEqual(plugin.toolCalls.at(-1)?.options, child)
+  const limits = /** @type {{ working: number, startedToday: number }} */ (
+    await plugin.call('sessions.limits')
+  )
+  assert.equal(limits.working, 1)
+  assert.equal(limits.startedToday, 5)
+  const second = /** @type {{ id: string }} */ (
+    await plugin.call('sessions.start', { prompt: 'second' })
+  )
+  assert.ok(second.id)
+  const custom = load(false, {
+    sessionsStart: () => ({
+      id: 'custom-parent',
+      title: 'Custom',
+      project: '/p',
+      agent: 'claude',
+      state: 'running',
+      doing: 'working',
+      parentId: null,
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    }),
+  })
+  await custom.call('sessions.start', { prompt: 'custom' })
+  await custom.call('tools.call', 'start_session', {}, { session: 'custom-parent', asChild: true })
+  assert.equal(
+    /** @type {{ startedToday: number }} */ (await custom.call('sessions.limits')).startedToday,
+    2,
+  )
+  const limited = load(false, { sessionLimits: { perDay: 1 } })
+  await limited.call('tools.call', 'start_session', {})
+  assert.equal(
+    /** @type {{ startedToday: number }} */ (await limited.call('sessions.limits')).startedToday,
+    1,
+  )
+  await assert.rejects(limited.call('sessions.start', { prompt: 'blocked' }), /1 sessions a day/)
+  // Separate instances sharing the same permissions array reference do not leak ownership.
+  const sharedPerms = ['sessions.start', 'tools']
+  const isoA = load(false, { permissions: sharedPerms })
+  const isoB = load(false, { permissions: sharedPerms })
+  await isoA.call('tools.call', 'start_session', {})
+  await assert.rejects(isoB.call('tools.call', 'start_session', {}, child), /With asChild/)
+  await assert.rejects(
+    plugin.call('tools.call', 'start_session', {}, { ...child, asChild: false }),
+    /session may name only/,
+  )
+  await assert.rejects(
+    plugin.call('tools.call', 'start_session', {}, { asChild: true }),
+    /requires/,
+  )
+  await assert.rejects(plugin.call('tools.call', 'post_inbox', {}, child), /applies only/)
+  await assert.rejects(
+    plugin.call('tools.call', 'start_session', {}, { ...child, asChild: 'yes' }),
+    /true or false/,
+  )
+  const controlled = load(true, {
+    sessions: [
+      {
+        id: 'pre-child',
+        title: 'Child',
+        project: '/p',
+        agent: 'claude',
+        state: 'ready',
+        doing: null,
+        parentId: 'pre-parent',
+        archived: false,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ],
+  })
+  await controlled.call('tools.call', 'start_session', {}, { session: 'sidebar', asChild: true })
+  const nestedControlled = /** @type {{ failed: boolean, text: string }} */ (
+    await controlled.call(
+      'tools.call',
+      'start_session',
+      {},
+      { session: 'pre-child', asChild: true },
+    )
+  )
+  assert.equal(nestedControlled.failed, true)
+  assert.match(nestedControlled.text, /top-level/i)
+  const madeChild = /** @type {{ data: { id: string } }} */ (
+    await controlled.call('tools.call', 'start_session', {}, { session: 'sidebar', asChild: true })
+  )
+  const nestedMade = /** @type {{ failed: boolean, text: string }} */ (
+    await controlled.call(
+      'tools.call',
+      'start_session',
+      {},
+      { session: madeChild.data.id, asChild: true },
+    )
+  )
+  assert.equal(nestedMade.failed, true)
+  assert.match(nestedMade.text, /top-level/i)
+  await assert.rejects(
+    controlled.call('tools.call', 'start_session', {}, { session: '   ', asChild: true }),
+    /requires/,
+  )
+})
+
 test('what a script adds is checked, listed and taken back', async () => {
   const manifest = {
     name: 'adder',
