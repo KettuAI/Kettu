@@ -1,6 +1,7 @@
 // Enlarged Decision comparison overlay rendered over the session when opened from a
 // thread Decision card or the Request Bar card.
 
+import './inbox.css'
 import { useEffect } from 'react'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { hostOfPath } from '@renderer/lib/host-paths'
