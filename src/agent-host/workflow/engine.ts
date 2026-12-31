@@ -1392,6 +1392,15 @@ export class TaskEngine implements TaskSessionHooks {
     return viewOf(task, this.deps.pullRequests?.(sessions) ?? [])
   }
 
+  /** Whether a step's session waits for the user, whose answer no other session's message is. */
+  asksUser(sessionId: string, hostId: string | null): boolean {
+    const found = hostId
+      ? this.roundOfRemoteSession(hostId, sessionId)
+      : this.roundOfSession(sessionId)
+    if (found?.task.status !== 'running' || !LIVE.has(found.round.state)) return false
+    return found.round.asking || found.round.question !== undefined
+  }
+
   /** Originating session ID of the workflow task owning `sessionId` (local or remote), or null. */
   stepInitiatorSessionId(sessionId: string, hostId?: string | null): string | null {
     const ref = hostId

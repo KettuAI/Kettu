@@ -194,6 +194,7 @@ import {
   type Standing,
   type StandingTarget,
 } from './session-tools/plugin-caller'
+import { withOpenQuestion } from './session-tools/open-question'
 import { LIST_TARGETS_TOOL, LEVEL_NAMES } from './session-tools/schema'
 import {
   args,
@@ -4051,6 +4052,8 @@ export class SessionTools {
     const reported = external ? false : report(o)
     const urgent = now(o)
     const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
+    const told = (sent: CallToolResult) =>
+      withOpenQuestion(sent, this.deps.stepAsksUser, remoteHost?.hostId ?? null)
     const botId = this.callerBot(caller)
 
     if (remoteHost && remoteHost.hostId) {
@@ -4183,7 +4186,7 @@ export class SessionTools {
         }
       }
       const label = `session ${targetId} on "${remoteHost.name}"`
-      if (bot) return this.botSent(label, targetId, bot, delivery, urgent, allowBotNow)
+      if (bot) return told(this.botSent(label, targetId, bot, delivery, urgent, allowBotNow))
       const message =
         delivery.delivered === 'sent'
           ? `Sent to ${label}.`
@@ -4194,11 +4197,13 @@ export class SessionTools {
               : delivery.reason
                 ? `Could not send it now (${delivery.reason}); queued for ${label}, it goes when its turn ends.`
                 : `Queued for ${label}; it goes when its turn ends.`
-      return result(message, {
-        id: targetId,
-        delivered: delivery.delivered,
-        ...(delivery.reason ? { reason: delivery.reason } : {}),
-      })
+      return told(
+        result(message, {
+          id: targetId,
+          delivered: delivery.delivered,
+          ...(delivery.reason ? { reason: delivery.reason } : {}),
+        }),
+      )
     }
 
     const session = this.localTarget(caller, id(o, true))
@@ -4292,14 +4297,9 @@ export class SessionTools {
             })
           }
         }
-        return this.botSent(
-          `"${titleOf(session)}" (id: ${session.id})`,
-          session.id,
-          sent.bot,
-          sent.delivery,
-          urgent,
-          allowNow,
-        )
+        const label = `"${titleOf(session)}" (id: ${session.id})`
+        const { bot, delivery } = sent
+        return told(this.botSent(label, session.id, bot, delivery, urgent, allowNow))
       }
     }
     // 鉴权通过且未走 handoffFollowUp / sendFromBot 时，向本地 bot_work 返工前显式重新武装任务状态。
@@ -4346,7 +4346,7 @@ export class SessionTools {
             : reason
               ? `Could not send it now (${reason}); queued for ${label}, it goes when its turn ends.`
               : `Queued for ${label}; it goes when its turn ends.`
-    return result(message, { id: session.id, delivered, ...(reason ? { reason } : {}) })
+    return told(result(message, { id: session.id, delivered, ...(reason ? { reason } : {}) }))
   }
 
   /** Switches an existing idle local or paired-host session's agent or options in place. */

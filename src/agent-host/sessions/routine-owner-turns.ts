@@ -1,8 +1,9 @@
-// Which turns of a Routine's session are the user's own: started by a message the user wrote there,
-// with nobody else's message in them. Only those get the tools that hand work to another Bot.
+// Which turns are the user's own: started by a message the user wrote in the session, with nobody
+// else's message in them. Only those change a workflow's course, and in a Routine's session only
+// those get the tools that hand work to another Bot.
 
 import type { ToolSession } from '../session-tools/types'
-import { turnOriginOf, type TurnPrompt } from '../turn-origin'
+import { holdsOutsideText, turnOriginOf, type TurnPrompt } from '../turn-origin'
 import type { Live } from './live'
 
 type OwnedLive = Pick<Live, 'id' | 'record' | 'turn' | 'userTurn' | 'channelTurn'>
@@ -45,7 +46,16 @@ export class RoutineOwnerTurns {
 
   /** Whether the session is a Routine's and its running turn is the user's own. */
   owns(live: OwnedLive | undefined): boolean {
-    if (!live?.turn || live.turn.ended || live.record.origin !== 'routine') return false
+    return live?.record.origin === 'routine' && this.runs(live)
+  }
+
+  /** Whether the running turn is the user's own, in a session that answers nobody else. */
+  isUsers(live: OwnedLive | undefined): boolean {
+    return live !== undefined && !holdsOutsideText(live.record) && this.runs(live)
+  }
+
+  private runs(live: OwnedLive): boolean {
+    if (!live.turn || live.turn.ended) return false
     if (!live.userTurn || live.channelTurn || this.mixed.has(live)) return false
     return turnOriginOf(live.record) === 'owner'
   }

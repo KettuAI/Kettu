@@ -276,6 +276,7 @@
     "get_workflow": "Inspect workflow",
     "list_tasks": "List workflow tasks",
     "get_task": "Inspect workflow task",
+    "manage_task": "Change workflow task",
     "suggest_workflow": "Suggest workflow",
     "revoke_workflow_suggestion": "Revoke workflow suggestion",
     "create_workflow": "Create workflow",
@@ -314,6 +315,16 @@
     "open_bot_chat": "Open Bot chat",
     "register_project": "Register folder as project",
     "unregister_project": "Unregister sidebar project"
+  },
+  "manageTask": {
+    "skip_step": "Leave out “{{step}}”",
+    "restore_step": "Take “{{step}}” in again",
+    "redo_step": "Go back to “{{step}}”",
+    "redo_step_with": "Go back to “{{step}}” with a new requirement",
+    "add_requirement": "Add a requirement",
+    "change_outcome": "Change the outcome of “{{step}}” to “{{outcome}}”",
+    "finish_early": "Finish as it is",
+    "stop": "Stop the workflow"
   },
   "agyTool": {
     "invoke_subagent": "Start sub-agent",

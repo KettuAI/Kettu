@@ -312,6 +312,7 @@ Tabs, terminals, simulators, control of the desktop and SSH connections the scri
 | `escalate_work_request`      | it only does something for the agent of a session, in its own turn or conversation |
 | `list_bot_channel_targets`   | it only does something for the agent of a session, in its own turn or conversation |
 | `list_skills`                | it only does something for the agent of a session, in its own turn or conversation |
+| `manage_task`                | it only does something for the agent of a session, in its own turn or conversation |
 | `marketplace_check`          | it publishes or reports something under the user’s own name                        |
 | `marketplace_convert`        | it publishes or reports something under the user’s own name                        |
 | `marketplace_delete`         | it publishes or reports something under the user’s own name                        |

@@ -252,6 +252,7 @@
     "get_workflow": "查看工作流详情",
     "list_tasks": "列出工作流任务",
     "get_task": "查看工作流任务",
+    "manage_task": "调整工作流任务",
     "suggest_workflow": "推荐工作流",
     "revoke_workflow_suggestion": "作废工作流建议卡片",
     "create_workflow": "创建工作流",
@@ -290,6 +291,16 @@
     "open_bot_chat": "打开 Bot 对话",
     "register_project": "将文件夹添加为项目",
     "unregister_project": "从侧边栏移除项目"
+  },
+  "manageTask": {
+    "skip_step": "不做「{{step}}」",
+    "restore_step": "重新加上「{{step}}」",
+    "redo_step": "回到「{{step}}」",
+    "redo_step_with": "回到「{{step}}」，带上新要求",
+    "add_requirement": "补充要求",
+    "change_outcome": "把「{{step}}」的结果改成「{{outcome}}」",
+    "finish_early": "到这里就好，提前完成",
+    "stop": "停止工作流"
   },
   "agyTool": {
     "invoke_subagent": "启动子智能体",
