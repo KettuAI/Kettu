@@ -7,12 +7,17 @@ import type { SlashCommand } from '@shared/thread'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import type { FilePreviewSource } from '@renderer/features/files/file-hover-cache'
 import { parseLineRangeText, shouldReadAsText } from '@renderer/features/files/file-hover-model'
-import {
-  FileHoverPreviewCard,
-  type FileHoverPreviewKind,
-} from '@renderer/features/files/file-hover-preview'
+import type { FileHoverPreviewKind } from '@renderer/features/files/file-hover-preview'
+
+const FileHoverPreviewCard = lazyPart(() =>
+  import('@renderer/features/files/file-hover-preview-card').then((m) => ({
+    default: m.FileHoverPreviewCard,
+  })),
+)
 import { REFERENCE_CARD_CLASS, ReferenceCard } from '@renderer/features/git/gh-reference'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -504,15 +509,17 @@ export function ChipPreview({
         ? { kind: 'project', projectPath, path, asText: shouldReadAsText(path, range) }
         : null
   return (
-    <FileHoverPreviewCard
-      source={source}
-      path={path}
-      range={range}
-      kind={kind}
-      thumb={item?.thumb ?? chip.thumb ?? null}
-      size={item?.size ?? null}
-      missingMessage={item?.error ?? null}
-      onOpen={!chip.missing && kind !== 'folder' ? (onOpen ?? null) : null}
-    />
+    <PartBoundary>
+      <FileHoverPreviewCard
+        source={source}
+        path={path}
+        range={range}
+        kind={kind}
+        thumb={item?.thumb ?? chip.thumb ?? null}
+        size={item?.size ?? null}
+        missingMessage={item?.error ?? null}
+        onOpen={!chip.missing && kind !== 'folder' ? (onOpen ?? null) : null}
+      />
+    </PartBoundary>
   )
 }

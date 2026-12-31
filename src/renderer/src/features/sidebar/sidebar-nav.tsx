@@ -16,7 +16,7 @@ import { newSession, resolveCurrentNewSessionDraft } from '@renderer/app/actions
 import { Icon, type AppShellProps, type ShellNavItem } from '@renderer/components/affect/app-shell'
 import { useLocalMarketplaceSummary } from '@renderer/features/marketplace/hooks'
 import { openLocalMarketplaceInbox } from '@renderer/features/marketplace/needs-inbox-store'
-import { useOverviewNavBadge } from '@renderer/features/overview/overview-model'
+import { useOverviewNavBadge } from '@renderer/features/overview/overview-nav-badge'
 import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import {
   runningRoutinesCount,

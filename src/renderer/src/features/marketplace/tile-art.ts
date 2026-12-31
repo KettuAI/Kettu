@@ -52,6 +52,9 @@ import { kettuId, type CommunityItem } from '@shared/market-community'
 import klingUrl from '@lobehub/icons-static-svg/icons/kling-color.svg'
 import { brandMark, type Mark } from './brand-marks'
 import { pluginName } from './model'
+import { tileColorFor } from './tile-color'
+
+export { tileColorFor }
 
 /** What a tile stands for. `name` is a skill's or a server's name as its source gives it. */
 export type TileSubject =
@@ -317,26 +320,8 @@ function categoryGlyph(category: string | null): IconSvgElement {
 }
 
 // The colors a Kettu plugin's tile picks from by its name, the draft's mix of warm and cool.
-const KETTU_PLUGIN_COLORS = [
-  'var(--tile-violet)',
-  'var(--tile-sky)',
-  'var(--tile-teal)',
-  'var(--tile-emerald)',
-  'var(--tile-pink)',
-  'var(--tile-cyan)',
-  'var(--tile-amber)',
-  'var(--tile-slate)',
-]
-
 function nameColor(name: string): string {
-  let hash = 0
-  for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0
-  return KETTU_PLUGIN_COLORS[hash % KETTU_PLUGIN_COLORS.length]!
-}
-
-/** The tile color a name or account always gets. */
-export function tileColorFor(key: string): string {
-  return nameColor(key)
+  return tileColorFor(name)
 }
 
 // Known aliases and hostnames that map imported or local MCP servers to a bundled brand mark.
