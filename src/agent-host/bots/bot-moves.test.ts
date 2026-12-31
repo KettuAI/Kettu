@@ -40,6 +40,7 @@ import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { BotManager } from './manager'
 import { collectMoveFiles, MoveFileChangedError } from './move-files'
+import * as moveFiles from './move-files'
 import * as botStorage from './storage'
 import type { BotSessionBridge } from './manager-deps'
 import { BOT_ID_RE, BotStorage, isSafeMovePath, validateMoveFiles, writeMoveFiles } from './storage'
@@ -1029,6 +1030,14 @@ describe('moving workspace entries, verification and pack avatars', () => {
       applied.avatar.rigFile!,
       ...applied.avatar.rigAssets!,
     ]
+
+    const read = vi.spyOn(moveFiles, 'readMoveFile')
+    try {
+      await expect(studio.bots.export(BOT, 1)).rejects.toMatchObject({ code: 'conflict' })
+      expect(read).toHaveBeenCalledWith(expect.any(String), applied.avatar.file, 1, 1)
+    } finally {
+      read.mockRestore()
+    }
 
     // Export zip must contain all pack avatar files.
     const exported = await studio.bots.export(BOT)
