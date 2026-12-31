@@ -506,6 +506,7 @@ export class HostAdmin {
   private sentSettings: string
   private readonly statusPace = new RemoteStatusPace((event, to) => this.deps.send(event, to))
   private sentDiagnostics: string | null = null
+  private sentSync: string | null = null
   /** Paired devices currently connected, tracked so newly connected native clients catch pending discovery requests. */
   private online = new Set<string>()
   /** Themes a device's install showed, which its answer tells it to show. */
@@ -623,7 +624,8 @@ export class HostAdmin {
     ) {
       void this.deps.updates?.refreshConfirmation?.()
     }
-    this.statusPace.changed(status)
+    // A device that connected since may lack the sync state, so its next report goes out again.
+    if (this.statusPace.changed(status)) this.sentSync = null
   }
 
   /**
@@ -1989,8 +1991,10 @@ export class HostAdmin {
     }
   }
 
-  /** Broadcasts updated Cloud Sync state to paired owner devices. */
+  /** Broadcasts updated Cloud Sync state to paired owner devices when they do not have it yet. */
   syncChanged(state: ConfigSyncState): void {
-    this.deps.send({ type: 'sync.changed', state }, null)
+    const sent = JSON.stringify(state)
+    if (sent !== this.sentSync) this.deps.send({ type: 'sync.changed', state }, null)
+    this.sentSync = sent
   }
 }

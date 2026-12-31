@@ -19,6 +19,7 @@ import {
 } from './host-admin'
 import { SettingsStore } from './settings'
 import type { ComputerUseStatus } from '@shared/computer-use'
+import type { ConfigSyncState } from '@shared/config-sync'
 import enMain from '@shared/locales/en/main.json'
 import zhMain from '@shared/locales/zh-CN/main.json'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
@@ -677,6 +678,19 @@ describe('host-admin-remote', () => {
       await admin.answer(DESKTOP_ID, 'remote.measureRelays', undefined)
       events.length = 0
       expect(told(4)).toEqual([CALLER_ID, DESKTOP_ID])
+    })
+
+    it('repeats the cloud sync state only for devices that connected since', async () => {
+      const { admin, events, status } = createAdmin(await SettingsStore.load(dir))
+      const state = (lastSyncAt: number) => ({ enabled: true, lastSyncAt }) as ConfigSyncState
+      const told = (lastSyncAt: number): number => {
+        admin.syncChanged(state(lastSyncAt))
+        return events.splice(0).length
+      }
+      expect([told(1), told(1), told(2), told(2)]).toEqual([1, 0, 1, 0])
+      admin.remoteChanged({ ...status, online: [...status.online, ANDROID_ID] })
+      events.length = 0
+      expect([told(2), told(2)]).toEqual([1, 0])
     })
 
     it('forbids paired devices from invoking host-only device-lifecycle and relay RPCs', async () => {
