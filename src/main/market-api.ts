@@ -15,8 +15,10 @@ import {
   type MarketAvatarPackSample,
   type MarketAvatarPackSummary,
 } from '@shared/avatar-packs'
-import { CARD_LIMITS, readCardSummary, type MarketCardSummary } from '@shared/market-cards'
+import { BOT_TEMPLATE_LIMITS } from '@shared/bot-templates'
+import { CARD_LIMITS, readCardSummary } from '@shared/market-cards'
 import { BOT_AVATAR_PALETTES, type BotAvatarPalette } from '@shared/bots'
+import { ROLE_TEMPLATE_LIMITS } from '@shared/role-templates'
 import {
   DIRECTORY_CURSOR,
   HANDLE,
@@ -32,6 +34,7 @@ import {
   MARKET_PREVIEW_LIMITS,
   MARKET_THEME_PARTS,
   PIN_PATH,
+  PUBLISHABLE_KINDS,
   PUBLISH_LIMITS,
   VERSION,
   type GithubAccess,
@@ -104,6 +107,7 @@ import {
 import { languageTag } from '@shared/listing-locale'
 import { locale, t } from './i18n'
 import { parseListedNative } from './market-native'
+import { parseBotTemplateSummary, parseRoleSummary } from './market-template-summary'
 import { readBody } from './read-body'
 
 const TIMEOUT_MS = 120_000
@@ -122,6 +126,8 @@ export const MAX_MARKET_FILE_BYTES = Math.max(
   THEME_PACKAGE_MAX_BYTES,
   AVATAR_PACK_MAX_BYTES,
   CARD_LIMITS.bytes,
+  BOT_TEMPLATE_LIMITS.bytes,
+  ROLE_TEMPLATE_LIMITS.bytes,
 )
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>
@@ -165,16 +171,7 @@ function unexpected(what: Answered): MarketApiError {
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const text = (value: unknown): string | null => (typeof value === 'string' ? value : null)
-const KINDS: readonly PublishKind[] = [
-  'skill',
-  'workflow',
-  'plugin',
-  'mcp-server',
-  'agent-plugin',
-  'theme',
-  'avatar-pack',
-  'card',
-]
+const KINDS: readonly PublishKind[] = [...PUBLISHABLE_KINDS, 'plugin']
 const THEME_PARTS: ReadonlySet<string> = new Set(MARKET_THEME_PARTS)
 const MAX_PREVIEW_COLOR = 100
 const MAX_PREVIEW_GRADIENT = 512
@@ -522,9 +519,7 @@ export function parseMineListing(value: unknown): MineListing {
     ...parseMineListingText(fields),
     ...parseListingRefusal(fields.refusal),
     ...parseMinKettuVersion(fields.minKettuVersion),
-    ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
-    ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
-    ...(base.kind === 'card' ? parseCardSummary(fields.card) : {}),
+    ...parseKindSummary(base.kind, fields),
     versions: Array.isArray(fields.versions) ? fields.versions.map(parseVersion) : [],
     installs: {
       total: isCount(installs?.total) ? installs.total : 0,
@@ -774,9 +769,18 @@ function parseAvatarPackAsset(value: unknown): MarketAvatarPackAsset | null {
   return { url, sha256, type }
 }
 
-function parseCardSummary(value: unknown): { card?: MarketCardSummary } {
-  const card = readCardSummary(value)
-  return card ? { card } : {}
+function parseKindSummary(kind: PublishKind, fields: Fields) {
+  if (kind === 'theme') return parseThemeSummary(fields.theme)
+  if (kind === 'avatar-pack') return parseAvatarPackSummary(fields.avatarPack)
+  if (kind === 'card') {
+    const card = readCardSummary(fields.card)
+    return card ? { card } : {}
+  }
+  if (kind === 'bot-template') {
+    return parseBotTemplateSummary(fields.botTemplate, (url) => iconPath(url) !== null)
+  }
+  if (kind === 'role') return parseRoleSummary(fields.role)
+  return {}
 }
 
 function parseAvatarPackSummary(value: unknown): { avatarPack?: MarketAvatarPackSummary } {
@@ -864,9 +868,7 @@ function parseListing(value: unknown): MarketListing {
       ? fields.versions.filter((v): v is string => typeof v === 'string')
       : [version],
     icon: parseIcon(fields.icon),
-    ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
-    ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
-    ...(base.kind === 'card' ? parseCardSummary(fields.card) : {}),
+    ...parseKindSummary(base.kind, fields),
     ...parseAdds(fields.adds),
     ...(base.kind === 'agent-plugin' ? parseListedNative(fields.native) : {}),
     ...parseServer(fields.server),

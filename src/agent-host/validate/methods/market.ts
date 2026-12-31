@@ -69,6 +69,7 @@ import {
 import { type AgentId, isAgentId } from '@shared/thread'
 import {
   PUBLISH_VISIBILITIES,
+  PUBLISHABLE_KINDS,
   LISTING_NOTES_CHARS,
   HANDLE,
   type PublishVisibility,
@@ -462,7 +463,7 @@ export function marketValidators(
       if (q !== undefined && /\p{Cc}/u.test(q)) throw invalidParams('q must be on one line')
       const kind = o.kind
       if (kind !== undefined && !isPublishableKind(kind)) {
-        throw invalidParams('kind must be skill, workflow, mcp-server, agent-plugin or theme')
+        throw invalidParams(`kind must be one of ${PUBLISHABLE_KINDS.join(', ')}`)
       }
       const cursor = optionalString(o, 'cursor', 256)
       if (cursor !== undefined && !DIRECTORY_CURSOR.test(cursor)) {

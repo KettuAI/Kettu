@@ -364,7 +364,7 @@ function DiscoverBody({
     <MarketTrouble
       kind={kind}
       home={kind === 'all'}
-      community={communityScopeFor(kind, '', sortPrefs)}
+      community={communityScopesFor(kind, '', sortPrefs)}
       src={src}
     />
   )
