@@ -149,7 +149,7 @@ import {
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { useSessionView } from '../use-thread'
 import { revealWaiting } from './helpers'
-import { StartedWorkflowLine } from './started-workflow-line'
+import { StartedWorkflowCard } from './workflow-run-card'
 import { canEditSuggestion, cardIdOf, suggestionFallbackName } from './workflow-tools'
 
 /**
@@ -259,7 +259,7 @@ function Card({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
 
   switch (answer.kind) {
     case 'started':
-      return <StartedWorkflowLine card={card} taskId={answer.taskId} agent={agent} />
+      return <StartedWorkflowCard card={card} taskId={answer.taskId} agent={agent} />
     case 'declined':
       return <DeclinedLine card={card} />
     case 'superseded':

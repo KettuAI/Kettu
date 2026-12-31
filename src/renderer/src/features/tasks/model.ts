@@ -389,6 +389,16 @@ export function stepHostLabel(view: TaskView, stepId: string): string | null {
   return null
 }
 
+/** The id a step's session goes by here; one on another computer is told where it lives first. */
+export function stepSessionId(sessionId: string, stepHostId?: string | null): string {
+  const targetId = stepHostId ? sessionKey(stepHostId, sessionId) : sessionId
+  const { byId } = useSessionsStore.getState()
+  const existing = byId[targetId] ?? byId[sessionId]
+  if (existing) return existing.id
+  if (stepHostId) learnSessionHosts(stepHostId, [sessionId])
+  return targetId
+}
+
 /** 打开任务步骤对应的会话；跨主机步骤先注册会话所在主机再以限定路径打开。 */
 export function openStepSession(
   sessionId: string,
@@ -396,20 +406,12 @@ export function openStepSession(
   stepHostId?: string | null,
   stepProjectPath?: string | null,
 ): void {
-  const targetId = stepHostId ? sessionKey(stepHostId, sessionId) : sessionId
-  const byId = useSessionsStore.getState().byId
-  const existing = byId[targetId] ?? byId[sessionId]
-  if (existing) {
-    openSession(existing.id, existing.projectPath)
-    return
-  }
-  if (stepHostId) {
-    learnSessionHosts(stepHostId, [sessionId])
-    const rawPath = stepProjectPath ? hostPath(stepProjectPath) : ''
-    openSession(targetId, onHost(stepHostId, rawPath))
-    return
-  }
-  openSession(targetId, fallbackProjectPath)
+  const id = stepSessionId(sessionId, stepHostId)
+  const known = useSessionsStore.getState().byId[id]
+  const folder = stepHostId
+    ? onHost(stepHostId, stepProjectPath ? hostPath(stepProjectPath) : '')
+    : fallbackProjectPath
+  openSession(id, known?.projectPath ?? folder)
 }
 
 /** A key for a need, stable while it waits. */
