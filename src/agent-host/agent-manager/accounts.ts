@@ -184,7 +184,14 @@ export function accountModelsMayHaveChanged(
   if (!before || !after) return false
   if (before.kind === 'none' || after.kind === 'none') return false
   if (before.kind !== after.kind) return true
+  const renamed =
+    slot.def.id === 'codebuddy' &&
+    before.nicknameLabel &&
+    after.nicknameLabel &&
+    before.id &&
+    before.id === after.id
   if (
+    !renamed &&
     before.label &&
     after.label &&
     before.label !== OAUTH_ACCOUNT_LABEL &&

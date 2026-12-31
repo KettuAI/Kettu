@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import { planTier } from '../../renderer/src/lib/plan-tier'
+import { CODEX } from '../agents/codex'
 import { AgentManager } from '../agents'
 import { CODEBUDDY } from '../agents/codebuddy'
 import { codebuddyCredentialFile } from '../codebuddy/credentials'
@@ -116,7 +116,6 @@ async function createCodebuddyHarness(userNickname: string) {
       .digest('hex')
   }
 
-  let currentNickname = userNickname
   const driver: ProcessDriver = {
     kind: 'process',
     connect: () =>
@@ -135,7 +134,7 @@ async function createCodebuddyHarness(userNickname: string) {
         close: () => {},
         request: async <T>(method: string): Promise<T> => {
           if (method === '_codebuddy.ai/getUserInfo') {
-            return { userInfo: { userId: 'u-123', userNickname: currentNickname } } as T
+            return { userInfo: { userId: 'u-123', userNickname } } as T
           }
           throw new Error(`unexpected ${method}`)
         },
@@ -143,7 +142,7 @@ async function createCodebuddyHarness(userNickname: string) {
   }
 
   const agents = new AgentManager({
-    catalog: [CODEBUDDY],
+    catalog: [CODEBUDDY, CODEX],
     platform,
     nodeRuntime,
     appVersion: '0.2.1',
@@ -168,14 +167,25 @@ async function createCodebuddyHarness(userNickname: string) {
       },
     }),
     launcher: {
-      launch: () => ({
-        stdin: null as never,
-        stdout: null as never,
-        stderr: null as never,
-        exited: new Promise(() => {}),
-        hasExited: false,
-        stop: async () => ({ code: 0, signal: null, closed: true }),
-      }),
+      launch: () => {
+        const exit = Promise.withResolvers<{ code: number; signal: null; closed: boolean }>()
+        let stopped = false
+        return {
+          stdin: null as never,
+          stdout: null as never,
+          stderr: null as never,
+          exited: exit.promise,
+          get hasExited() {
+            return stopped
+          },
+          stop: async () => {
+            stopped = true
+            const info = { code: 0, signal: null, closed: true }
+            exit.resolve(info)
+            return info
+          },
+        }
+      },
     } as never,
     drivers: { 'acp-providers': driver },
     settings: () => makeSettings({ codebuddy: { enabled: true } }),
@@ -187,6 +197,7 @@ async function createCodebuddyHarness(userNickname: string) {
     authCommands: () => {},
   })
 
+  managers.push(agents)
   const accountChanged = vi.fn()
   agents.hooks = {
     liveSessions: () => 1,
@@ -204,7 +215,8 @@ async function createCodebuddyHarness(userNickname: string) {
 
   const internal = agents as unknown as {
     slots: Map<string, Slot>
-    setAccount(slot: Slot, account: AgentAccount): void
+    setAccount(slot: Slot, account: AgentAccount, options: { skipAutoLimitsRefresh: true }): void
+    scheduleOptionsRefresh(slot: Slot): void
     usageLimits: { applyVendorUsage(slot: Slot, usage: VendorUsage, now: number): void }
   }
 
@@ -213,11 +225,10 @@ async function createCodebuddyHarness(userNickname: string) {
     slot: internal.slots.get('codebuddy')!,
     accountChanged,
     writeCreds,
-    setNickname: (name: string) => {
-      currentNickname = name
-    },
-    setAccount: (account: AgentAccount) =>
-      internal.setAccount(internal.slots.get('codebuddy')!, account),
+    schedule: vi.spyOn(internal, 'scheduleOptionsRefresh').mockImplementation(() => {}),
+    setAccount: (account: AgentAccount, slot = internal.slots.get('codebuddy')!) =>
+      internal.setAccount(slot, account, { skipAutoLimitsRefresh: true }),
+    codex: internal.slots.get('codex')!,
     applyVendorUsage: (usage: VendorUsage) =>
       internal.usageLimits.applyVendorUsage(internal.slots.get('codebuddy')!, usage, Date.now()),
   }
@@ -236,6 +247,11 @@ describe('accountIdentityChanged', () => {
     const before = makeSnapshot({ id: 'same-id', label: 'Codebuddy Standard', email: null })
     const after = makeSnapshot({ id: 'same-id', label: 'Alice', email: null })
     expect(accountIdentityChanged(before, after)).toBe(false)
+  })
+
+  it('detects conflicting emails despite matching ids', () => {
+    const before = makeSnapshot({ id: 'one', email: 'a@example.com' })
+    expect(accountIdentityChanged(before, { ...before, email: 'b@example.com' })).toBe(true)
   })
 
   it('detects switches when ids differ or when id is missing/empty and label differs', () => {
@@ -269,6 +285,19 @@ describe('accountIdentityChanged', () => {
 describe('accountModelsMayHaveChanged', () => {
   const codebuddySlot = { def: CODEBUDDY } as Slot
 
+  it('detects Codex switches by email or id', () => {
+    const slot = { def: CODEX } as Slot
+    const a: AgentAccount = {
+      kind: 'account',
+      label: 'ChatGPT Plus',
+      email: 'a@example.com',
+      id: 'one',
+    }
+    expect(accountModelsMayHaveChanged(slot, a, { ...a, id: 'two' })).toBe(true)
+    expect(accountModelsMayHaveChanged(slot, a, { ...a, email: 'b@example.com' })).toBe(true)
+    expect(accountModelsMayHaveChanged(slot, a, a)).toBe(false)
+  })
+
   it('detects CodeBuddy plan label upgrades and id switches', () => {
     const base: AgentAccount = {
       kind: 'account',
@@ -285,9 +314,12 @@ describe('accountModelsMayHaveChanged', () => {
 })
 
 describe('CodeBuddy cold-start account reconciliation (#14552)', () => {
-  it('preserves plan label on same-id cold start and avoids false accountChanged', async () => {
-    const h = await createCodebuddyHarness('Alice')
-    managers.push(h.agents)
+  it.each([
+    ['Alice', false],
+    ['Codebuddy Dev', true],
+  ] as const)('preserves the cached plan for %s on launch', async (name, pending) => {
+    const h = await createCodebuddyHarness(name)
+    h.slot.optionsRefreshPending = pending
     const accountId = await h.writeCreds('u-123')
 
     h.slot.signIn = 'signed-in'
@@ -301,10 +333,12 @@ describe('CodeBuddy cold-start account reconciliation (#14552)', () => {
 
     await h.agents.ensureReady('codebuddy')
     expect(h.accountChanged).not.toHaveBeenCalled()
-    expect(h.slot.optionsRefreshPending).toBe(false)
+    expect(h.schedule).toHaveBeenCalledTimes(pending ? 1 : 0)
+    h.schedule.mockClear()
+    expect(h.slot.account?.email).toBeNull()
+    expect(h.slot.account?.tier).toBeUndefined()
     expect(h.slot.account?.label).toBe('Codebuddy Standard')
     expect(h.slot.account?.id).toBe(accountId)
-    expect(planTier(h.slot.account)).toBe('Standard')
 
     // Plan upgrade via applyVendorUsage updates label cleanly and triggers model refresh detection.
     const beforeUpgrade = h.slot.account
@@ -315,13 +349,39 @@ describe('CodeBuddy cold-start account reconciliation (#14552)', () => {
       balances: [],
     })
     expect(h.slot.account?.label).toBe('Codebuddy Pro')
-    expect(planTier(h.slot.account)).toBe('Pro')
+    expect(h.schedule).toHaveBeenCalledExactlyOnceWith(h.slot)
     expect(accountModelsMayHaveChanged(h.slot, beforeUpgrade, h.slot.account)).toBe(true)
+  })
+
+  it.each(['Codebuddy Dev', 'Ann'])('allows a nickname change from %s', async (name) => {
+    const h = await createCodebuddyHarness(name)
+    const id = await h.writeCreds('u-123')
+    h.slot.signIn = 'signed-in'
+    await h.agents.ensureReady('codebuddy')
+    expect(h.slot.account?.label).toBe(name)
+    expect(h.slot.account?.nicknameLabel).toBe(true)
+    h.schedule.mockClear()
+    h.setAccount({ nicknameLabel: true, kind: 'account', id, email: null, label: 'Alice' })
+    expect(h.schedule).not.toHaveBeenCalled()
+    expect(h.slot.account?.label).toBe('Alice')
+    expect(h.accountChanged).not.toHaveBeenCalled()
+    h.applyVendorUsage({ tier: 'Codebuddy Standard', accountId: id, limits: [], balances: [] })
+    expect(h.slot.account?.nicknameLabel).toBeUndefined()
+    h.setAccount({ nicknameLabel: true, kind: 'account', id, label: 'Codebuddy Dev', email: null })
+    expect(h.slot.account?.label).toBe('Codebuddy Standard')
+  })
+
+  it('does not inherit a label or tier across Codex ids', async () => {
+    const h = await createCodebuddyHarness('Alice')
+    h.codex.signIn = 'signed-in'
+    h.codex.account = { kind: 'account', label: 'ChatGPT Plus', email: null, id: 'one', tier: '5x' }
+    h.setAccount({ kind: 'account', label: '', email: null, id: 'two' }, h.codex)
+    expect(h.codex.account?.label).toBe('')
+    expect(h.codex.account?.tier).toBeUndefined()
   })
 
   it('retains tier on same-id update and never carries label or tier to a different id', async () => {
     const h = await createCodebuddyHarness('Alice')
-    managers.push(h.agents)
 
     h.slot.signIn = 'signed-in'
     h.slot.account = {
@@ -333,7 +393,7 @@ describe('CodeBuddy cold-start account reconciliation (#14552)', () => {
     }
 
     // Same id with nickname update preserves both plan label and tier without accountChanged.
-    h.setAccount({ kind: 'account', label: 'Alice', email: null, id: 'id-1' })
+    h.setAccount({ nicknameLabel: true, kind: 'account', label: 'Alice', email: null, id: 'id-1' })
     expect(h.accountChanged).not.toHaveBeenCalled()
     expect(h.slot.account?.label).toBe('Codebuddy Standard')
     expect(h.slot.account?.tier).toBe('Standard')
@@ -348,7 +408,6 @@ describe('CodeBuddy cold-start account reconciliation (#14552)', () => {
 
   it('drops stale tier when a same-id sign-in changes the plan label or email', async () => {
     const h = await createCodebuddyHarness('Alice')
-    managers.push(h.agents)
 
     h.slot.signIn = 'signed-in'
     h.slot.account = {
@@ -368,7 +427,6 @@ describe('CodeBuddy cold-start account reconciliation (#14552)', () => {
     })
     expect(h.slot.account?.label).toBe('Codebuddy Pro')
     expect(h.slot.account?.tier).toBeUndefined()
-    expect(planTier(h.slot.account)).toBe('Pro')
 
     // A different known email must not inherit the previous plan label or tier.
     h.slot.account = {
@@ -378,12 +436,22 @@ describe('CodeBuddy cold-start account reconciliation (#14552)', () => {
       id: 'id-1',
       tier: 'Pro',
     }
+    h.setAccount({ nicknameLabel: true, kind: 'account', label: 'Alice', email: null, id: 'id-1' })
+    expect(h.slot.account).toMatchObject({
+      label: 'Codebuddy Pro',
+      email: 'a@example.com',
+      tier: 'Pro',
+      id: 'id-1',
+    })
+    expect(h.accountChanged).not.toHaveBeenCalled()
     h.setAccount({
       kind: 'account',
+      nicknameLabel: true,
       label: 'Bob',
       email: 'b@example.com',
       id: 'id-1',
     })
+    expect(h.accountChanged).toHaveBeenCalledExactlyOnceWith('codebuddy')
     expect(h.slot.account?.email).toBe('b@example.com')
     expect(h.slot.account?.label).toBe('Bob')
     expect(h.slot.account?.tier).toBeUndefined()

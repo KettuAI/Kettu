@@ -2730,6 +2730,9 @@ describe('the host files', () => {
       version: 1,
       agents: { 'claude-code': { account: { ...account, tier: '5x' }, limits: [] } },
     })
+    const nickname = { kind: 'account', label: 'Codebuddy Dev', email: null, nicknameLabel: true }
+    const agents = { codebuddy: { account: nickname, limits: [] } }
+    expect(parseAgentsFile({ agents })).toEqual({ version: 1, agents })
     // The account accepted for a shared sign-in outlives a sign-out; only an email is taken.
     expect(
       parseAgentsFile({

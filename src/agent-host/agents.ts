@@ -5665,28 +5665,27 @@ export class AgentManager {
       (!agyPlanChanged && before?.kind === 'account' && account.kind === 'account'
         ? before.email
         : null)
-    const enriched =
+    let enriched =
       agyWithoutAuthStatus && knownAgyEmail ? { ...account, email: knownAgyEmail } : account
     const idDiffers = Boolean(before?.id && enriched.id && before.id !== enriched.id)
-    const sameId = Boolean(before?.id && enriched.id && before.id === enriched.id)
-    // CodeBuddy's `_codebuddy.ai/getUserInfo` returns a display name without plan metadata;
-    // preserve the billing plan label already stored for the same account so `label` does not
-    // oscillate between plan tier and nickname across cold starts.
-    const preserveCodebuddyPlanLabel =
+    // Legacy billing labels have no source marker. Only replace a known nickname on sign-in.
+    if (
       slot.def.id === 'codebuddy' &&
-      sameId &&
-      before?.kind === 'account' &&
+      enriched.id &&
+      before?.id === enriched.id &&
+      before.kind === 'account' &&
       enriched.kind === 'account' &&
-      (before.email === null || enriched.email === null || before.email === enriched.email) &&
-      /^codebuddy\s+\S/i.test(before.label.trim()) &&
-      !/^codebuddy\s+\S/i.test(enriched.label.trim())
+      (before.email === null || enriched.email === null || before.email === enriched.email)
+    ) {
+      const keepPlan = enriched.nicknameLabel && before.label && !before.nicknameLabel
+      enriched = { ...(keepPlan ? before : enriched), email: enriched.email ?? before.email }
+    }
     // Grok's sign-in names no plan: the one its billing gave the same account stays.
-    const named = preserveCodebuddyPlanLabel
-      ? { ...enriched, label: before.label }
-      : enriched.label ||
-          idDiffers ||
-          before?.kind !== enriched.kind ||
-          before.email !== enriched.email
+    const named =
+      enriched.label ||
+      idDiffers ||
+      before?.kind !== enriched.kind ||
+      before.email !== enriched.email
         ? enriched
         : { ...enriched, label: before.label }
     const same =
