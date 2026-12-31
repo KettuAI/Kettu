@@ -103,15 +103,28 @@ export function initBrowserExtensionUpdates(): void {
 /** Opens the in-app extension update guidance dialog from any touchpoint (card, Settings, Popup). */
 export function openBrowserExtensionUpdateDialog(target?: BrowserExtensionDownloadTarget): void {
   if (isWeb) return
-  const current = useBrowserExtensionUpdatesStore.getState().status
-  const resolvedTarget = target ?? current?.outdatedInstances[0]?.target ?? 'chrome'
+  const {
+    status: current,
+    dialogInitialInstances,
+    dialogInitialVersion,
+  } = useBrowserExtensionUpdatesStore.getState()
+  const outdated = current?.outdatedInstances ?? []
+  const resolvedTarget = target ?? outdated[0]?.target ?? 'chrome'
+  // A download locks the target even if its profiles disconnect before the dialog reopens.
+  const retained =
+    current?.download.state === 'downloading'
+      ? dialogInitialInstances.filter((inst) => inst.target === current.download.target)
+      : []
   useBrowserExtensionUpdatesStore.setState(
     resolveDialog({
       status: current,
       dialogOpen: true,
       dialogTarget: resolvedTarget,
-      dialogInitialVersion: current?.latest?.version ?? null,
-      dialogInitialInstances: current?.outdatedInstances ?? [],
+      dialogInitialVersion:
+        (retained.length ? dialogInitialVersion : null) ?? current?.latest?.version ?? null,
+      dialogInitialInstances: retained.length
+        ? extensionDialogInstances(outdated, retained)
+        : outdated,
       dialogCompletedVersion: null,
     }),
   )
