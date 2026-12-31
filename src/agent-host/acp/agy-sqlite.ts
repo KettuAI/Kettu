@@ -18,7 +18,7 @@ export const DEFAULT_AGY_SQLITE_BUSY_TIMEOUT_MS = 50
 export const DEFAULT_AGY_SQLITE_RETRIES = 0
 /** 后台扫描路径（如用量日志读取）使用的锁等待与重试配置。 */
 export const BACKGROUND_AGY_SQLITE_OPTIONS: Readonly<AgySqliteReadOptions> = {
-  busyTimeoutMs: 300,
+  busyTimeoutMs: 150,
   retries: 2,
 }
 const SQLITE_BUSY = 5

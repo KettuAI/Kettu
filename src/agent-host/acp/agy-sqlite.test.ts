@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   BACKGROUND_AGY_SQLITE_OPTIONS,
   DEFAULT_AGY_SQLITE_BUSY_TIMEOUT_MS,
@@ -112,7 +112,7 @@ describe('agy-sqlite read-only guard', () => {
     ).rejects.toThrow('database is locked')
     expect(defaultAttempts).toBe(1)
 
-    // 后台扫描配置：busy_timeout 为 300ms，遇 SQLITE_BUSY 最多重试 2 次并在第 3 次成功。
+    // 后台扫描配置：busy_timeout 为 150ms，遇 SQLITE_BUSY 最多重试 2 次并在第 3 次成功。
     let bgAttempts = 0
     const bgTimeout = await withAgySqliteReadOnly(
       file,
@@ -127,7 +127,7 @@ describe('agy-sqlite read-only guard', () => {
       BACKGROUND_AGY_SQLITE_OPTIONS,
     )
     expect(bgAttempts).toBe(3)
-    expect(bgTimeout).toBe(300)
+    expect(bgTimeout).toBe(150)
 
     let calls = 0
     const bg = BACKGROUND_AGY_SQLITE_OPTIONS
@@ -135,5 +135,25 @@ describe('agy-sqlite read-only guard', () => {
       throw Object.assign(new Error(`SQLITE_BUSY:${++calls}`), { errcode: 5 })
     }
     await expect(withAgySqliteReadOnly(file, fail, bg)).rejects.toThrow('SQLITE_BUSY:3')
+
+    // 后台扫描配置遇到非 busy 错误应在第 1 次尝试直接抛出，不重试也不等待。
+    let nonBusyAttempts = 0
+    try {
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+      await expect(
+        withAgySqliteReadOnly(
+          file,
+          () => {
+            nonBusyAttempts += 1
+            throw Object.assign(new Error('SQLITE_ERROR: syntax error'), { errcode: 1 })
+          },
+          BACKGROUND_AGY_SQLITE_OPTIONS,
+        ),
+      ).rejects.toThrow('SQLITE_ERROR: syntax error')
+      expect(nonBusyAttempts).toBe(1)
+      expect(setTimeoutSpy).not.toHaveBeenCalled()
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 })

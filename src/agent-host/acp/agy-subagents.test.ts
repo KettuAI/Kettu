@@ -1318,10 +1318,19 @@ describe('AgySubagents swarm kill and restart convergence (#5490)', () => {
   })
 
   it('reads children with BACKGROUND_AGY_SQLITE_OPTIONS', async () => {
-    const s = vi.spyOn(agySqlite, 'statSqliteWithWal')
-    s.mockResolvedValueOnce({ size: 1, mtimeNs: 1n, bytes: 1 })
-    const r = vi.spyOn(agySqlite, 'withAgySqliteReadOnly').mockResolvedValueOnce([])
-    await agyStore('s.db')(['p-1']).finally(() => vi.restoreAllMocks())
-    expect(r.mock.calls[0]?.[2]).toBe(agySqlite.BACKGROUND_AGY_SQLITE_OPTIONS)
+    const file = `agy-store-bg-opts-${Date.now()}-${Math.random().toString(36).slice(2)}.db`
+    try {
+      const statSpy = vi
+        .spyOn(agySqlite, 'statSqliteWithWal')
+        .mockResolvedValueOnce({ size: 1, mtimeNs: 1n, bytes: 1 })
+      const readSpy = vi.spyOn(agySqlite, 'withAgySqliteReadOnly').mockResolvedValueOnce(null)
+      const rows = await agyStore(file)(['p-1'])
+      expect(rows).toEqual([])
+      expect(statSpy).toHaveBeenCalledWith(file)
+      expect(readSpy).toHaveBeenCalledTimes(1)
+      expect(readSpy.mock.calls[0]?.[2]).toBe(agySqlite.BACKGROUND_AGY_SQLITE_OPTIONS)
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 })
