@@ -24,6 +24,7 @@ import type {
   HostActivityWaitingMeta,
 } from '@shared/host-control'
 import type { FollowStepState } from '@shared/remote/push'
+import { keptSteps } from '@shared/task-steps'
 import { cutText } from '@shared/whole-text'
 import { formatStepTitle, type RoundView, type TaskNeed, type TaskView } from '@shared/workflow'
 import { t } from './i18n'
@@ -85,9 +86,8 @@ function openPullRequestOf(session: SessionSummary): number | undefined {
 }
 
 function stepStatesOf(task: TaskView): FollowStepState[] | undefined {
-  if (task.steps.length === 0) return undefined
   const out: FollowStepState[] = []
-  for (const step of task.steps) {
+  for (const step of keptSteps(task)) {
     if (VALID_STEP_STATES.has(step.state as FollowStepState)) {
       out.push(step.state as FollowStepState)
     }
@@ -242,21 +242,22 @@ function buildTaskPlan(
   names: ReadonlyMap<string, string>,
   currentStepId: string | undefined,
 ): HostActivityRunning['plan'] {
-  const total = task.steps.length
+  const steps = keptSteps(task)
+  const total = steps.length
   if (total <= 0) return undefined
   let done = 0
-  for (const step of task.steps) {
+  for (const step of steps) {
     if (step.state === 'done') done++
   }
   done = Math.min(done, total)
 
   const currentName =
     (currentStepId ? names.get(currentStepId)?.trim() : undefined) ??
-    task.steps.find((s) => s.state === 'running')?.name.trim() ??
-    task.steps.find((s) => s.state === 'needs_you')?.name.trim() ??
-    task.steps.find((s) => s.state === 'waiting')?.name.trim() ??
-    task.steps.find((s) => s.state === 'error')?.name.trim() ??
-    task.steps.find((s) => s.state !== 'done')?.name.trim() ??
+    steps.find((s) => s.state === 'running')?.name.trim() ??
+    steps.find((s) => s.state === 'needs_you')?.name.trim() ??
+    steps.find((s) => s.state === 'waiting')?.name.trim() ??
+    steps.find((s) => s.state === 'error')?.name.trim() ??
+    steps.find((s) => s.state !== 'done')?.name.trim() ??
     undefined
 
   let lastCompleted: string | undefined
@@ -270,8 +271,8 @@ function buildTaskPlan(
     }
   }
   if (!lastCompleted) {
-    for (let i = task.steps.length - 1; i >= 0; i--) {
-      const step = task.steps[i]!
+    for (let i = steps.length - 1; i >= 0; i--) {
+      const step = steps[i]!
       if (step.state !== 'done') continue
       const name = step.name.trim()
       if (name && name !== currentName) {
@@ -555,8 +556,10 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
     if (task.status === 'done') {
       const endedAt = task.endedAt ?? task.updatedAt
       const lastDoneRound = pickLatestRound(task.rounds.filter((r) => r.state === 'done'))
+      // Ended early with a step halfway, it came to nothing the step before could tell.
+      const cutShort = task.endedEarly === true && !task.result
       const doneBody =
-        firstNonEmptyLine(lastDoneRound?.note) ??
+        (cutShort ? undefined : firstNonEmptyLine(lastDoneRound?.note)) ??
         (task.workflowName.trim() ? endedBody(task.workflowName.trim(), task.steps) : undefined)
       const donePlan = buildTaskPlan(task, names, undefined)
       followTasks[task.id] = {

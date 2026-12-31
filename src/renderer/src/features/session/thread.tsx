@@ -79,7 +79,7 @@ import {
   END_SEEN_MS,
   isLoadOlderAutoPaused,
   itemAtTop,
-  leaveThread,
+  followReading,
   placeAtTop,
   nearStartAction,
   READER_SCROLL_MS,
@@ -2196,8 +2196,8 @@ export const Thread = memo(function Thread({
   useLayoutEffect(() => {
     const view = viewport.current
     const column = content.current
-    return () => {
-      if (!view || !column || !latest.current.returnPositioned) return
+    return followReading(sessionId, () => {
+      if (!view || !column || !latest.current.returnPositioned) return undefined
       const top = placeAtTop(view, column, {
         edgeThreshold: STICK_TO_BOTTOM_THRESHOLD,
         detached: detachedRef.current,
@@ -2206,8 +2206,8 @@ export const Thread = memo(function Thread({
       const item = top && items.find((each) => each.key === top.item)
       const from = entryFrom(items, shownFrom)
       const older = useThreadsStore.getState().replicas[sessionId]?.older ?? null
-      leaveThread(sessionId, top && { ...top, entry: firstEntryOf(item ?? undefined), from, older })
-    }
+      return top && { ...top, entry: firstEntryOf(item ?? undefined), from, older }
+    })
   }, [sessionId])
   // Cleared too, so StrictMode's remount plays it again.
   useEffect(

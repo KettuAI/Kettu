@@ -949,6 +949,15 @@ export function hydrateDraftAttachments(draft: string): void {
   }
 }
 
+/** Reads a draft's attachments again as another window left them. */
+export function rereadDraftAttachments(draft: string): void {
+  const now = draftAttachments(draft)
+  const saved = readDraftAttachments(draft)
+  const ids = (of: readonly { attachment: { id: string } | null }[]): string =>
+    of.map((each) => each.attachment?.id ?? '').join('\n')
+  if (ids(now) !== ids(saved)) setDraftAttachments(draft, saved.map(readyTile))
+}
+
 /** Counts draft attachments across in-memory composer tiles and persisted draft storage. */
 export function draftAttachmentCount(draft: string): number {
   const { byDraft } = useAttachmentsStore.getState()

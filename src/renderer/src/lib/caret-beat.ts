@@ -63,7 +63,7 @@ function sync(): void {
   timer = setBeatInterval(blink, blinkMs)
 }
 
-/** Reads the system's setting, which may have changed whenever another app had the focus. */
+/** Asks for the system's setting, which may have changed whenever another app had the focus. */
 async function readBlink(): Promise<void> {
   if (!isBeatHeld()) return
   lastRead += 1
@@ -96,6 +96,14 @@ function restart(): void {
 export function followCaret(): void {
   if (typeof CSS === 'undefined' || !CSS.supports?.('caret-animation', 'manual')) return
   subscribeBeatHeld(onHeld)
+  // Main answers what it knew last and tells here what it found since, which is newer than any
+  // answer still on its way.
+  window.kettu.caret?.onUsualBlinkChanged((ms) => {
+    if (!isBeatHeld()) return
+    lastRead += 1
+    blinkMs = ms
+    sync()
+  })
   subscribePageVisibility(sync)
   document.addEventListener('focusin', sync)
   // The next field takes the focus only after this event.

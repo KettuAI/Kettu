@@ -81,6 +81,67 @@ describe("Pi on a provider's model", () => {
   })
 })
 
+describe("DeepSeek Harness on a provider's model", () => {
+  const chat = { chat: 'https://relay.example.com/v1' }
+
+  it('offers default levels when thinking support is unknown and starts at a chosen level', () => {
+    const unknown = provider({ id: 'relay-model' }, chat)
+    expect(shown('deepseek', unknown)).toEqual({
+      value: 'low',
+      levels: ['off', 'low', 'high', 'max'],
+    })
+    expect(shown('deepseek', unknown, { picked: 'high' })).toEqual({
+      value: 'high',
+      levels: ['off', 'low', 'high', 'max'],
+    })
+    expect(shown('deepseek', unknown, { picked: 'medium' })?.value).toBe('low')
+    expect(shown('deepseek', unknown, { picked: 'xhigh' })?.value).toBe('high')
+    expect(shown('deepseek', unknown, { picked: 'none' })?.value).toBe('off')
+  })
+
+  it('hides levels when marked as not thinking and ignores colliding official cached levels', () => {
+    const known = {
+      'deepseek-flash': effort('medium', ['low', 'medium']),
+    }
+    expect(
+      shown('deepseek', provider({ id: 'deepseek-flash', reasoning: false }, chat), {
+        known,
+        picked: 'high',
+      }),
+    ).toBeUndefined()
+    expect(
+      shown(
+        'deepseek',
+        provider(
+          { id: 'deepseek-flash', reasoning: false, reasoningLevels: ['low', 'high'] },
+          chat,
+        ),
+        { known, picked: 'high' },
+      ),
+    ).toBeUndefined()
+    expect(
+      shown('deepseek', provider({ id: 'deepseek-flash' }, chat), { known, picked: 'high' }),
+    ).toEqual({
+      value: 'high',
+      levels: ['off', 'low', 'high', 'max'],
+    })
+  })
+
+  it("keeps the provider's explicit levels and omits off-only lists", () => {
+    const listed = provider(
+      { id: 'relay-model', reasoningLevels: ['low', 'medium', 'xhigh'] },
+      chat,
+    )
+    expect(shown('deepseek', listed, { picked: 'xhigh' })).toEqual({
+      value: 'xhigh',
+      levels: ['low', 'medium', 'xhigh'],
+    })
+    expect(
+      shown('deepseek', provider({ id: 'off-only', reasoningLevels: ['none'] }, chat)),
+    ).toBeUndefined()
+  })
+})
+
 describe("OpenCode on a provider's model", () => {
   const model = { id: 'glm-5.3' }
   const choice = encodeProviderModelChoice('relay', model.id)

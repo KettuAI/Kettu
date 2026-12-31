@@ -5,6 +5,7 @@ import {
   Cancel01Icon,
   Chatting01Icon,
   MoreHorizontalIcon,
+  PictureInPictureExitIcon,
   SidebarRightIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -16,6 +17,7 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { putBack } from '@renderer/app/session-window'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { useGlideRows } from '@renderer/components/glide-rows'
 import type { SessionWorkspaceModel } from '@renderer/features/session/session-header-hooks'
@@ -43,6 +45,7 @@ import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-me
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { ownSession } from '@renderer/lib/window-role'
 import { cn } from '@renderer/lib/utils'
 import { useDevicesStore } from '@renderer/stores/devices'
 import { useBrowserStore } from '@renderer/stores/browser'
@@ -133,7 +136,8 @@ export function HeaderTools({
     return origin !== undefined && origin !== 'subagent'
   })
   const ref = useRef<HTMLDivElement>(null)
-  const fixedSlots = (pane?.split ? 1 : 0) + (panelOpen ? 0 : 1)
+  const own = ownSession()
+  const fixedSlots = (pane?.split || own ? 1 : 0) + (panelOpen ? 0 : 1)
   const slots = useToolSlots(ref, fixedSlots)
   const tools = useBarTools({
     panel,
@@ -190,6 +194,7 @@ export function HeaderTools({
         ),
       )}
       <ClosePaneButton />
+      {own && <PutBackButton sessionId={own.sessionId} />}
       <SidePanelButton panel={panel} projectPath={projectPath} hiddenTools={hidden} />
     </BarGroup>
   )
@@ -360,6 +365,19 @@ export function ClosePaneButton() {
       label={t('headerTools.closePane')}
       icon={Cancel01Icon}
       onClick={() => closeSplitPane(pane.paneId, pane.focused)}
+    />
+  )
+}
+
+/** Puts a session's own window back in the main window. */
+function PutBackButton({ sessionId }: { sessionId: string }) {
+  const { t } = useTranslation('sidebar')
+  return (
+    <BarButton
+      id="put-back"
+      label={t('row.putBack')}
+      icon={PictureInPictureExitIcon}
+      onClick={() => void putBack(sessionId)}
     />
   )
 }

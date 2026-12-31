@@ -452,6 +452,8 @@ export interface SessionToolsDeps {
     sessionId: string,
     options: { report: boolean; rearmed: boolean },
   ): void
+  /** Notes that `sessionId`'s active turn handed reporting work out. */
+  noteWorkDelegated?(sessionId: string): void
   /** Whether the session's agent has `handoff_to_bot` now. */
   canHandOff?(sessionId: string): boolean
   /**

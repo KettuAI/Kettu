@@ -993,6 +993,7 @@ export class RemoteBotHandoffs {
       createdAt: this.host.now(),
     }
     this.outbound.set(record.id, record)
+    this.host.deps.sessions.noteWorkDelegated?.(params.sessionId)
     await this.persist()
     this.host.syncRemoteEventsNeeded()
     return {
@@ -1167,6 +1168,7 @@ export class RemoteBotHandoffs {
     const ids = typeof attachments === 'function' ? await attachments() : attachments
     const files = this.host.deps.toolFiles
     const copies: string[] = []
+    let delivery: RemoteAgentHandoffFollowUpResult
     try {
       let body: RemoteAgentHandoffFollowUpParams['text'] = text
       if (ids?.length) {
@@ -1182,11 +1184,13 @@ export class RemoteBotHandoffs {
         if (skipRemoteCleanup(answer)) copies.length = 0
         throw mapRemoteAnswerError(answer)
       }
-      return (answer.data as RemoteAgentHandoffFollowUpResult) ?? { delivered: 'sent' }
+      delivery = (answer.data as RemoteAgentHandoffFollowUpResult) ?? { delivered: 'sent' }
     } catch (error) {
       if (copies.length) await files?.releaseCopies(copies, hostId)
       throw error
     }
+    this.host.deps.sessions.noteWorkDelegated?.(callerSessionId)
+    return delivery
   }
 
   // ---------- Receiver side (Host B: target Bot's Home Host) ----------

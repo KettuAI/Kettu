@@ -11,9 +11,11 @@ import type { ChildProcess } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseDocument } from 'yaml'
 import type { AgentAccount } from '@shared/agent-host'
+import type { ModelProvider } from '@shared/providers'
 import { applyPatches, threadEntries, threadFromSnapshot, type ThreadState } from '@shared/thread'
 import { DEEPSEEK } from '../agents/deepseek'
 import { AgentRequestError, type PermissionRequest, type SessionTarget } from '../connection'
+import { buildSessionProviderLaunch } from '../providers/adapters'
 import { newTurnScope } from '../session-updates'
 import {
   DshConnection,
@@ -1195,6 +1197,239 @@ describe('dsh static model provider temporary --patch', () => {
 
     await connection.closeSession(opened.sessionId)
     await connection.closeSession(colliding.sessionId)
+    connection.close()
+  })
+
+  it('starts unknown-reasoning provider models at high, hides reasoning:false, and preserves high across model switches (#14811)', async () => {
+    const procs: ReturnType<typeof fakeDsh>[] = []
+    const patchPaths: string[] = []
+    const provider: ModelProvider = {
+      id: 'relay',
+      name: 'Relay',
+      icon: 'custom',
+      kind: 'custom',
+      presetId: null,
+      followPresetUpdates: false,
+      isLocal: false,
+      endpoints: { chat: 'https://relay.example.com/v1' },
+      authKind: 'bearer',
+      headers: {},
+      key: { set: true, last4: '1234' },
+      currency: null,
+      balanceSpec: null,
+      balance: null,
+      budget: null,
+      models: [
+        {
+          id: 'unknown-a',
+          name: 'Unknown A',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'unknown-b',
+          name: 'Unknown B',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'non-thinking',
+          name: 'Non Thinking',
+          contextWindow: 64_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+      status: { state: 'connected', checkedAt: 1, latencyMs: 10, error: null },
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const launchFor = (model: string) =>
+      buildSessionProviderLaunch({
+        harnessId: 'deepseek',
+        provider,
+        binding: { providerId: provider.id, mainModel: model },
+        protocol: 'chat',
+        model,
+        baseUrl: 'https://relay.example.com/v1',
+        apiKey: 'sk-relay',
+      })
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { DSH_HOME: '/nonexistent-dsh-home' },
+      spawn: (request) => {
+        const idx = request.args.indexOf('--patch')
+        if (idx >= 0) patchPaths.push(request.args[idx + 1] ?? '')
+        const p = fakeDsh()
+        procs.push(p)
+        return p.child
+      },
+      hooks: {
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+      },
+    })
+
+    // 1. Model without thinking metadata offers defaults and sends high in --patch and initialize.
+    const opened = await connection.newSession('/repo', {
+      providerLaunch: launchFor('unknown-a'),
+    })
+    const initialEffort = opened.config.find((o) => o.category === 'thought_level')
+    expect(initialEffort?.choices?.map((c) => c.value)).toEqual(['off', 'low', 'high', 'max'])
+
+    const picked = await connection.setConfigOption(opened.sessionId, 'effort', 'high')
+    expect(picked.find((o) => o.id === 'effort')?.value).toBe('high')
+
+    const turn1 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'first' }])
+    await vi.waitFor(() => expect(procs).toHaveLength(1))
+    await vi.waitFor(() =>
+      expect(procs[0]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+    )
+    const patch1 = await readFile(patchPaths[0]!, 'utf8')
+    expect(patch1).toContain('reasoningEffort: "high"')
+    expect(procs[0]!.received.find((m) => m.method === 'initialize')?.params).toEqual({
+      cwd: '/repo',
+      approvalRequests: true,
+      provider: 'kettu_relay',
+      model: 'unknown-a',
+      reasoningEffort: 'high',
+      capabilities: { userQuestions: true },
+    })
+    procs[0]!.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: {
+        type: 'assistant/message',
+        seq: 1,
+        time: 1,
+        data: {
+          turn: 1,
+          step: 1,
+          message: { id: 'a-14811-1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        },
+      },
+    })
+    procs[0]!.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    })
+    await turn1
+
+    // 2. Switching to another unknown-reasoning model that also has high preserves high.
+    const resumed = await connection.resumeSession(opened.sessionId, '/repo', {
+      providerLaunch: launchFor('unknown-b'),
+    })
+    expect(resumed.config.find((o) => o.id === 'effort')?.value).toBe('high')
+    expect(resumed.config.find((o) => o.id === 'effort')?.choices?.map((c) => c.value)).toEqual([
+      'off',
+      'low',
+      'high',
+      'max',
+    ])
+
+    // Reopening after disconnect (as SessionManager.applyProviderSwitch does) sends model B at high.
+    await connection.closeSession(opened.sessionId)
+    const reopened = await connection.resumeSession(opened.sessionId, '/repo', {
+      providerLaunch: launchFor('unknown-b'),
+    })
+    expect(reopened.config.find((o) => o.id === 'effort')?.choices?.map((c) => c.value)).toEqual([
+      'off',
+      'low',
+      'high',
+      'max',
+    ])
+    await connection.setConfigOption(opened.sessionId, 'effort', 'high')
+    const turn2 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'second' }])
+    await vi.waitFor(() => expect(procs).toHaveLength(2))
+    await vi.waitFor(() =>
+      expect(procs[1]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+    )
+    const patch2 = await readFile(patchPaths[1]!, 'utf8')
+    expect(patch2).toContain('model: "unknown-b"')
+    expect(patch2).toContain('reasoningEffort: "high"')
+    expect(procs[1]!.received.find((m) => m.method === 'initialize')?.params).toEqual({
+      cwd: '/repo',
+      approvalRequests: true,
+      provider: 'kettu_relay',
+      model: 'unknown-b',
+      reasoningEffort: 'high',
+      capabilities: { userQuestions: true },
+    })
+    procs[1]!.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: {
+        type: 'assistant/message',
+        seq: 1,
+        time: 1,
+        data: {
+          turn: 2,
+          step: 1,
+          message: { id: 'a-14811-2', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        },
+      },
+    })
+    procs[1]!.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    })
+    await turn2
+    await connection.closeSession(opened.sessionId)
+
+    // 3. Model marked as not thinking (reasoning: false) exposes no level and sends no reasoningEffort.
+    const plain = await connection.newSession('/repo', {
+      providerLaunch: launchFor('non-thinking'),
+    })
+    expect(plain.config.some((o) => o.category === 'thought_level')).toBe(false)
+    await expect(connection.setConfigOption(plain.sessionId, 'effort', 'high')).rejects.toThrow()
+    const plainTurn = connection.prompt(plain.sessionId, [{ type: 'text', text: 'plain' }])
+    await vi.waitFor(() => expect(procs).toHaveLength(3))
+    await vi.waitFor(() =>
+      expect(procs[2]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+    )
+    const patch3 = await readFile(patchPaths[2]!, 'utf8')
+    expect(patch3).not.toContain('reasoningEffort:')
+    expect(procs[2]!.received.find((m) => m.method === 'initialize')?.params).toEqual({
+      cwd: '/repo',
+      approvalRequests: true,
+      provider: 'kettu_relay',
+      model: 'non-thinking',
+      capabilities: { userQuestions: true },
+    })
+    procs[2]!.notify('session.event', {
+      sessionId: plain.sessionId,
+      event: {
+        type: 'assistant/message',
+        seq: 1,
+        time: 1,
+        data: {
+          turn: 1,
+          step: 1,
+          message: { id: 'a-14811-3', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        },
+      },
+    })
+    procs[2]!.notify('session.event', {
+      sessionId: plain.sessionId,
+      event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    })
+    await plainTurn
+
+    await connection.closeSession(plain.sessionId)
     connection.close()
   })
 })

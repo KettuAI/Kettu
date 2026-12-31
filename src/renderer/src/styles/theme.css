@@ -855,6 +855,10 @@
       (2px + (24px * var(--ui-scale))) + 16px
   );
 }
+/* A session's own window has no sidebar, and no controls in its top left corner. */
+:root[data-client='desktop'][data-own-window][data-own-window] {
+  --corner-controls: 0px;
+}
 :root[data-font-ui='system'] {
   --theme-ui-face: var(--face-system);
   --theme-ui-latin: var(--face-system-latin);

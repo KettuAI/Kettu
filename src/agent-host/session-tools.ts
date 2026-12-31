@@ -4059,15 +4059,9 @@ export class SessionTools {
         'send messages to',
       )
       if (this.deps.remoteHandoffFollowUp) {
+        const { hostId } = remoteHost
         const delivery = await this.deps
-          .remoteHandoffFollowUp(
-            caller.sessionId,
-            remoteHost.hostId,
-            targetId,
-            body,
-            urgent,
-            batch?.ids,
-          )
+          .remoteHandoffFollowUp(caller.sessionId, hostId, targetId, body, urgent, batch?.ids)
           .catch(mapHostError)
         if (delivery) {
           const reply = handoffFollowUpPayload(
@@ -4131,7 +4125,7 @@ export class SessionTools {
         const useNow = activeBot ? urgent && ownerDirect && activeBot.level !== 'read' : urgent
         const attributedBot = activeBot ?? ownWorkBot
         try {
-          return await this.deps.dispatcher!.sendRemoteFromTool({
+          const delivered = await this.deps.dispatcher!.sendRemoteFromTool({
             originSessionId: ownerId,
             targetHost: remoteHost,
             targetSessionId: sid,
@@ -4141,6 +4135,9 @@ export class SessionTools {
             ...(attributedBot ? { bot: attributedBot } : {}),
             ...(!activeBot && ownWorkBot ? { ownBotWork: true } : {}),
           })
+          batch?.adopt()
+          if (reported && !reportFlag && !activeBot) this.deps.noteWorkDelegated?.(ownerId)
+          return delivered
         } catch (error) {
           await rearmed?.rollback().catch(() => {})
           throw error
@@ -4188,7 +4185,6 @@ export class SessionTools {
           })
         }
       }
-      batch?.adopt()
       const label = `session ${targetId} on "${remoteHost.name}"`
       if (bot) return told(this.botSent(label, targetId, bot, delivery, urgent, allowBotNow))
       const message =
@@ -4277,6 +4273,7 @@ export class SessionTools {
             ? await this.deps.sendFromBot!(session.id, value, from, { now: true })
             : await this.deps.sendFromBot!(session.id, value, from)
           batch?.adopt()
+          if (reported && !botReportFlag) this.deps.noteWorkDelegated?.(caller.sessionId)
           return { bot, delivery }
         }
         let sent: { bot: FromBot; delivery: ToolDelivery }
@@ -4340,6 +4337,7 @@ export class SessionTools {
         urgent,
       )
       batch?.adopt()
+      if (reported && !localReportFlag) this.deps.noteWorkDelegated?.(ownerId)
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
       mapHostError(error, {
@@ -4678,6 +4676,9 @@ export class SessionTools {
         ...(from !== undefined ? { from } : {}),
         ...(botUserSession ? { botUserSession: true } : {}),
       })
+      if (followUpText !== undefined && reported && from?.report === false) {
+        this.deps.noteWorkDelegated?.(ownerId)
+      }
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
       mapHostError(error, {
@@ -4999,6 +5000,9 @@ export class SessionTools {
         ...(attributedBot ? { bot: attributedBot } : {}),
         ...(botUserSession ? { botUserSession: true } : {}),
       })
+      if (params.followUpText !== undefined && params.reported && !reportFlag) {
+        this.deps.noteWorkDelegated?.(ownerId)
+      }
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
       mapHostError(error, {
