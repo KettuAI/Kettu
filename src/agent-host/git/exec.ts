@@ -360,6 +360,10 @@ export function createExec(
     if (ready && (poolKind === 'network' || poolKind === 'gh')) await ready()
     const startedAt = Date.now()
     const baseEnv = { ...getEnv(), ...CHILD_ENV, ...options.env }
+    const baseName = file.replace(/^.*[\\/]/, '').toLowerCase()
+    if ((baseName === 'glab' || baseName === 'glab.exe') && options.env?.NO_PROMPT === undefined) {
+      delete baseEnv.NO_PROMPT
+    }
     const { args: execArgs, env } = isGitExecutable(file)
       ? hardenGitExec(args, baseEnv, options.cwd, options.env)
       : { args, env: baseEnv }
