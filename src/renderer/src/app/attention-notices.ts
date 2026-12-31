@@ -29,6 +29,7 @@ import { noticeOfReminder } from '@renderer/features/reminders/notices'
 import { pickSide } from '@renderer/features/side-window/side-actions'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
+import { showOwnWindow } from '@renderer/stores/session-windows'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { shownSides, useSidesStore } from '@renderer/stores/sides'
@@ -160,10 +161,13 @@ function openNoticeTarget(notice: AttentionNotice): boolean {
   if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot) {
     openBotChat(summary.bot.botId, summary.id)
   } else {
+    const side =
+      !isTaskAttentionNotice(notice) && notice.sideSessionId
+        ? resolveNoticeSessionId(notice.sideSessionId, notice.hostId)
+        : undefined
+    if (showOwnWindow(summary.id, side ? { sideSessionId: side } : undefined)) return true
     openSession(summary.id, summary.projectPath)
-    if (!isTaskAttentionNotice(notice) && notice.sideSessionId) {
-      pickSide(summary.id, resolveNoticeSessionId(notice.sideSessionId, notice.hostId))
-    }
+    if (side) pickSide(summary.id, side)
   }
   return true
 }

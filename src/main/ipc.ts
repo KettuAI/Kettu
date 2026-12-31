@@ -174,7 +174,8 @@ import {
   validateSettingsPatch,
 } from './settings-schema'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
-import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
+import type { ScreenWindows } from './remote-desktop/screen-windows'
+import { registerWindowIpc } from './window-ipc'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import { listenChoices } from '../remote-host/addresses'
 import type { RemoteOffers } from './remote-offer'
@@ -2605,7 +2606,7 @@ export function registerIpcHandlers({
     )
   })
   registerPageClipboardIpc(handle, clipboard)
-  registerScreenWindowIpc(handle, on, screenWindows)
+  registerWindowIpc(handle, on, screenWindows)
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)
