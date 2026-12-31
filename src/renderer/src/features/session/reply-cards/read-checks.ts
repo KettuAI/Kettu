@@ -14,10 +14,13 @@ export interface Check {
 }
 
 const DURATION = /^[\d.,]+\s*(?:ms|s|sec|min|m|秒|毫秒|分|分钟|小时)$/i
-const PART =
-  /(?<!\S)(\d+)\s*\/\s*(\d+)(?=(?:\s*(项|个|条|tests?|checks?|cases?|pass(?:ed)?|fail(?:ed)?|通过|失败))?(?:$|[，,\s]))/gi
-const MONTH_DAY = /^(?:0?[1-9]|1[0-2])\/(?:0?[1-9]|[12]\d|3[01])$/
-const COUNT_PREFIX = /(?:\b(?:tests?|checks?|cases?)|项数|个数|数量)[:：]?\s*$/i
+const COUNT_UNIT = /[项个条]|通过|失败|(?:tests?|checks?|cases?|pass(?:ed)?|fail(?:ed)?)\b/
+const PART = new RegExp(
+  String.raw`(?<!\S)(\d+)\s*\/\s*(\d+)(?=\s*(${COUNT_UNIT.source})|$|[，,\s])`,
+  'gi',
+)
+const MONTH_DAY = /^(?:0?[1-9]|1[0-2])\s*\/\s*(?:0?[1-9]|[12]\d|3[01])$/
+const COUNT_PREFIX = /(?:\b(?:tests?|checks?|cases?)|项数|个数|数量)([:：])?\s*$/i
 
 const withoutPart = (cell: string, part: string): string =>
   cell.replace(part, '').replace(/^\s*(?:项|个|条|tests?|checks?|cases?)?[\s，,]*/i, '')
@@ -30,8 +33,11 @@ function readPart(cells: string[], stateCell: string): RegExpExecArray | null {
       // In prose it can be a date ("Failed 12/31"), so require a count unit or prefix.
       if (cell === part[0] || part[3] || !MONTH_DAY.test(part[0])) return part
       if (cell === stateCell && stateOf(withoutPart(cell, part[0])) !== null) return part
-      if (/^\s+\d{1,2}:\d{2}/.test(cell.slice(part.index + part[0].length))) continue
-      if (COUNT_PREFIX.test(cell.slice(0, part.index))) return part
+      const prefix = COUNT_PREFIX.exec(cell.slice(0, part.index))
+      if (!prefix) continue
+      if (prefix[1] || !/^\s+\d{1,2}:\d{2}/.test(cell.slice(part.index + part[0].length))) {
+        return part
+      }
     }
   }
   return null
