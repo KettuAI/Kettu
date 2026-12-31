@@ -43,7 +43,11 @@ function refreshStandingsForUnknownVersions(hostId: string | null): boolean {
   for (const card of cards) {
     if (card.source.kind !== 'marketplace') continue
     const standing = standings[card.source.listingId]
-    if (!standing || (standing.state === 'listed' && !standing.versions.includes(card.version))) {
+    if (
+      !standing ||
+      ((standing.state === 'listed' || standing.state === 'unlisted') &&
+        !standing.versions.includes(card.version))
+    ) {
       missing.push(`${card.source.listingId}@${card.version}`)
     }
   }
@@ -54,6 +58,7 @@ function refreshStandingsForUnknownVersions(hostId: string | null): boolean {
   void marketStore
     .getState()
     .loadCommunityInstalled(true)
+    .catch(() => {})
     .finally(() => {
       if (refreshingStandings.get(key) === signature) refreshingStandings.delete(key)
     })

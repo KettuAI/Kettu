@@ -186,7 +186,8 @@ export class CardUpdates {
           )
           continue
         }
-        if (!sameCardContract(card, checked.manifest)) {
+        const renamed = listing.handle !== card.source.handle || listing.slug !== card.source.slug
+        if (renamed || !sameCardContract(card, checked.manifest)) {
           this.waiting.set(waitingKey, {
             installedVersion: card.version,
             advertisedVersion: nextVersion,

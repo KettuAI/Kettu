@@ -35220,9 +35220,23 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           plugins: [],
           standings: {
             cardlist23: { state: 'listed', current: '1.0.0', versions: ['1.0.0'] },
+            cardunlist24: { state: 'unlisted', current: '1.0.0', versions: ['1.0.0'] },
           },
         },
       })
+
+      const unlistedCard = (version: string) =>
+        makeMarketplaceCard(version, {
+          id: 'board',
+          ref: 'kettu-labs/board',
+          source: {
+            kind: 'marketplace',
+            listingId: 'cardunlist24',
+            handle: 'kettu-labs',
+            slug: 'board',
+            version,
+          },
+        })
 
       const firstList = deferred<{ cards: import('@shared/market-cards').InstalledCard[] }>()
       let listCalls = 0
@@ -35233,7 +35247,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         if (method === 'cards.list') {
           listCalls++
           if (listCalls === 1) return firstList.promise
-          return Promise.resolve({ cards: [makeMarketplaceCard('1.0.1')] })
+          return Promise.resolve({
+            cards: [makeMarketplaceCard('1.0.1'), unlistedCard('1.0.1')],
+          })
         }
         return Promise.resolve(undefined)
       })
@@ -35250,7 +35266,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       // Host emits cards.changed while initial load is still in flight!
       cardsStore.cardsChanged(null)
 
-      firstList.resolve({ cards: [makeMarketplaceCard('1.0.0')] })
+      firstList.resolve({ cards: [makeMarketplaceCard('1.0.0'), unlistedCard('1.0.0')] })
       await initialLoad
       // Allow the queued follow-up loadCards from cardsChanged to complete.
       await flushMicrotasks()
@@ -35273,13 +35289,53 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         plugins: [],
         standings: {
           cardlist23: { state: 'listed', current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
+          cardunlist24: { state: 'unlisted', current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
         },
       })
       await flushMicrotasks()
       await flushMicrotasks()
 
-      const refreshedStanding = marketStore.getState().communityInstalled?.standings.cardlist23
-      expect(communityUpdateVersion(refreshedStanding, '1.0.1')).toBeNull()
+      const refreshedStandings = marketStore.getState().communityInstalled?.standings
+      expect(communityUpdateVersion(refreshedStandings?.cardlist23, '1.0.1')).toBeNull()
+      expect(communityUpdateVersion(refreshedStandings?.cardunlist24, '1.0.1')).toBeNull()
+
+      // Also verify an unlisted-only auto-update triggers a standings refresh rather than advertising a downgrade.
+      let unlistedRefreshes = 0
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'cards.list') {
+          return Promise.resolve({
+            cards: [makeMarketplaceCard('1.0.1'), unlistedCard('1.0.2')],
+          })
+        }
+        return Promise.resolve(undefined)
+      })
+      hostMock.mockImplementation((method: string, params?: { refresh?: boolean }) => {
+        if (method === 'market.communityInstalled' && params?.refresh) {
+          unlistedRefreshes++
+          return Promise.resolve({
+            plugins: [],
+            standings: {
+              cardlist23: { state: 'listed', current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
+              cardunlist24: {
+                state: 'unlisted',
+                current: '1.0.2',
+                versions: ['1.0.0', '1.0.1', '1.0.2'],
+              },
+            },
+          })
+        }
+        return Promise.resolve(undefined)
+      })
+      cardsStore.cardsChanged(null)
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(unlistedRefreshes).toBe(1)
+      expect(
+        communityUpdateVersion(
+          marketStore.getState().communityInstalled?.standings.cardunlist24,
+          '1.0.2',
+        ),
+      ).toBeNull()
     })
 
     it('filters collectUpdateCandidates for cards and refreshes communityInstalled after manual card updates', async () => {
@@ -35378,7 +35434,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       expect(await candidates[0]!.run()).toBe('updated')
       await flushMicrotasks()
-      expect(communityRefreshes).toBeGreaterThanOrEqual(1)
+      expect(communityRefreshes).toBe(1)
 
       const beforeDirect = communityRefreshes
       await cardsStore.installCard(null, 'cardlist23')

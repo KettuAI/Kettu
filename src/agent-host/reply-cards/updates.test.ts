@@ -11,6 +11,10 @@ import { CARD_UPDATE_AHEAD_RETRY_MS, CardUpdates } from './updates'
 let data: string
 let store: ReplyCardStore
 
+const flushMicrotasks = async (): Promise<void> => {
+  for (let i = 0; i < 8; i++) await Promise.resolve()
+}
+
 beforeEach(async () => {
   data = await mkdtemp(path.join(tmpdir(), 'kettu-card-updates-'))
   store = new ReplyCardStore(data)
@@ -400,10 +404,14 @@ describe('CardUpdates', () => {
       log: () => {},
     })
 
-    updater.start()
-    expect(await updater.checkUpdates(standings)).toEqual({ updated: [], waiting: [] })
-    expect(downloads).toHaveLength(1)
-    expect((await store.list()).map((c) => c.version)).toEqual(['1.0.0', '1.0.0'])
+    try {
+      updater.start()
+      expect(await updater.checkUpdates(standings)).toEqual({ updated: [], waiting: [] })
+      expect(downloads).toHaveLength(1)
+      expect((await store.list()).map((c) => c.version)).toEqual(['1.0.0', '1.0.0'])
+    } finally {
+      updater.stop()
+    }
   })
 
   it('re-evaluates a cached waiting target when a manual install changes the installed card version', async () => {
@@ -492,17 +500,22 @@ describe('CardUpdates', () => {
       log: () => {},
     })
 
-    updater.start()
-    const run = updater.checkUpdates(standings)
-    await downloadDone
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    // Download already completed and updateMarketplaceCard is queued; now shut down before store unblocks.
-    updater.stop()
-    releaseStore()
+    try {
+      updater.start()
+      const run = updater.checkUpdates(standings)
+      await downloadDone
+      await flushMicrotasks()
+      // Download already completed and updateMarketplaceCard is queued; now shut down before store unblocks.
+      updater.stop()
+      releaseStore()
 
-    expect(await run).toEqual({ updated: [], waiting: [] })
-    expect((await store.list())[0]?.version).toBe('1.0.0')
-    expect(counted).toBe(0)
+      expect(await run).toEqual({ updated: [], waiting: [] })
+      expect((await store.list())[0]?.version).toBe('1.0.0')
+      expect(counted).toBe(0)
+    } finally {
+      updater.stop()
+      releaseStore()
+    }
   })
 
   it('invalidates the waiting cache and applies 2.0.0 when contract-changing 3.0.0 is withdrawn', async () => {
@@ -774,5 +787,55 @@ describe('CardUpdates', () => {
     })
     expect(downloads).toBe(2)
     expect((await store.list())[0]?.version).toBe('2.0.0')
+  })
+
+  it('treats a publisher handle or slug rename as a contract change and caches it in waiting without re-downloading', async () => {
+    await store.install(entries(cardFiles('radar', '1.0.0')), sourceOf('cardlist23', 'radar'))
+    await store.install(entries(cardFiles('board', '1.0.0')), sourceOf('cardlist24', 'board'))
+
+    let downloads = 0
+    const standings: Record<string, CommunityStanding> = {
+      cardlist23: { state: 'listed', current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
+      cardlist24: { state: 'listed', current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
+    }
+
+    const updater = new CardUpdates({
+      cards: store,
+      standings: async () => standings,
+      download: async (id) => {
+        downloads++
+        if (id === 'cardlist23') {
+          return {
+            listing: { ...listingOf('cardlist23', 'radar', '1.0.1'), handle: 'kettu-studio' },
+            files: downloaded(cardFiles('radar', '1.0.1', {}, '<div>v1.0.1</div>')),
+          }
+        }
+        return {
+          listing: listingOf('cardlist24', 'kanban', '1.0.1'),
+          files: downloaded(
+            cardFiles('kanban', '1.0.1', { use: 'shows board items' }, '<div>v1.0.1</div>'),
+          ),
+        }
+      },
+      log: () => {},
+    })
+
+    // First run sees handle/slug changed (which changes `ref`), records both in `waiting`, and keeps 1.0.0.
+    expect(await updater.checkUpdates(standings)).toEqual({
+      updated: [],
+      waiting: ['kettu-labs/board', 'kettu-labs/radar'],
+    })
+    expect(downloads).toBe(2)
+    expect((await store.list()).map((c) => `${c.ref}@${c.version}`)).toEqual([
+      'kettu-labs/board@1.0.0',
+      'kettu-labs/radar@1.0.0',
+    ])
+
+    // Subsequent run hits the waiting cache instead of re-downloading indefinitely.
+    expect(await updater.checkUpdates(standings)).toEqual({
+      updated: [],
+      waiting: ['kettu-labs/board', 'kettu-labs/radar'],
+    })
+    expect(downloads).toBe(2)
   })
 })
