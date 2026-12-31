@@ -961,6 +961,7 @@ import { AccessRanks } from './sessions/access-ranks'
 import { ToolSessions } from './sessions/tool-sessions'
 import { HistoryReader } from './sessions/history-reader'
 import { Checkpoints } from './sessions/checkpoints'
+import { StoredOpens } from './sessions/stored-opens'
 import { StoredReads } from './sessions/stored-reads'
 import { UsagePanel } from './sessions/usage-panel'
 import { Rewinds } from './sessions/rewinds'
@@ -1417,6 +1418,7 @@ export class SessionManager {
   private readonly histories: HistoryReader
   private readonly checkpoints: Checkpoints
   private readonly storedReads: StoredReads
+  private readonly storedOpens: StoredOpens
   private readonly usagePanel: UsagePanel
   private readonly rewinds: Rewinds
   private readonly idleHolds: IdleHolds
@@ -3690,6 +3692,22 @@ export class SessionManager {
       agentModels: this.agentModels,
       readThread: (record, window) => this.readThread(record, window),
       hydrateTurnEntries: (sessionId, entries) => this.hydrateTurnEntries(sessionId, entries),
+    })
+    this.storedOpens = new StoredOpens({
+      deps: this.deps,
+      live: this.live,
+      storedReads: this.storedReads,
+      botTargets: this.botTargets,
+      threadPages: this.threadPages,
+      projectGate: this.projectGate,
+      stopped: () => this.stopped,
+      has: (sessionId) => this.has(sessionId),
+      recordOf: (sessionId) => this.recordOf(sessionId),
+      staysStored: (record) => this.staysStored(record),
+      outsideWaiting: (record) =>
+        this.sharedOutside(record) ? (this.deps.outside?.waiting?.(record.agentId) ?? null) : null,
+      outsideState: (record) => this.outsideState(record),
+      open: (sessionId) => this.open(sessionId),
     })
     this.usagePanel = new UsagePanel({
       rootOf: (live) => this.rootOf(live),
@@ -13743,6 +13761,32 @@ export class SessionManager {
   }
 
   /**
+   * Opens a stored session for a client while it cannot be told yet whether a program outside
+   * Kettu has it, which reaches the client later; null when `open` need not wait for that.
+   */
+  async openStored(
+    sessionId: string,
+    images: ImageMode = 'refs',
+    digest = false,
+  ): Promise<SessionSnapshot | null> {
+    const snapshot = await this.storedOpens.openUnchecked(sessionId, images, digest)
+    if (snapshot) this.importTimes.check(sessionId)
+    return snapshot
+  }
+
+  /** Whether a session opens from its stored thread as it is, with no entries to take back. */
+  private staysStored(record: SessionRecord): boolean {
+    return (
+      !this.runningTurns.takesBack(record) &&
+      !shouldReviveReleasedQueue(record, this.releasedQueues, {
+        archived: this.isArchived(record),
+        hasAgent: (agentId) => this.deps.agents.has(agentId),
+        isDisabled: this.deps.agents.isDisabled?.bind(this.deps.agents),
+      })
+    )
+  }
+
+  /**
    * Opens a session: a live one from memory, another from its stored thread without starting its
    * agent, which attaches once the session is used. One with no stored thread, as an imported
    * session, loads its history from the agent and stays live. Agent-side failures leave the
@@ -13820,25 +13864,10 @@ export class SessionManager {
     if (page) {
       if (!isEmptyStoredThread(record, page.entries, page.from, page.older)) {
         // Through its revive when a program outside Kettu has it, or entries are to be taken back.
-        const kept =
-          !this.runningTurns.takesBack(record) &&
-          !shouldReviveReleasedQueue(record, this.releasedQueues, {
-            archived: this.isArchived(record),
-            hasAgent: (agentId) => this.deps.agents.has(agentId),
-            isDisabled: this.deps.agents.isDisabled?.bind(this.deps.agents),
-          })
-        if (kept && (await this.outsideState(record)) === 'current') {
-          const hydrated = await this.storedReads.hydratePage(sessionId, page)
-          await this.botTargets.persistStaleBotTargetCards(record, hydrated?.entries)
-          if (this.live.has(sessionId) || !this.has(sessionId)) {
-            return this.open(sessionId, images, digest)
-          }
-          const snap = this.threadPages.storedSnapshot(record, hydrated)
-          if (this.projectGate.hasAnySkippedProjectConfig()) {
-            const skipped = await this.projectGate.computeProjectConfigSkipped(record)
-            if (skipped) snap.session = { ...snap.session, projectConfigSkipped: skipped }
-          }
-          return snap
+        if (this.staysStored(record) && (await this.outsideState(record)) === 'current') {
+          return (
+            (await this.storedOpens.answer(record, page)) ?? this.open(sessionId, images, digest)
+          )
         }
         const revived = await this.revive(sessionId).catch(unlessStopped)
         if (revived && !revived.connection && this.projectGate.hasAnySkippedProjectConfig()) {

@@ -589,7 +589,7 @@ import type {
   RegisterImportConfigDirParams,
   RegisterImportConfigDirResult,
 } from '@shared/agent-host'
-import { EnvironmentService } from './shell-env'
+import type { EnvironmentService } from './shell-env'
 import { hasUsableBoundProvider, type AgentProvidersConfig } from '@shared/agent-providers'
 import { ProviderLibrary, type ProviderLibraryService } from './providers'
 import { refuseOfPlugin, type ProviderPatch } from './plugin-runtime/provider-additions'
@@ -709,6 +709,7 @@ import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
 import { SessionSkills } from './host/session-skills'
 import { projectOwnSkills } from './project-skills'
+import { startEnvironment } from './host/environment'
 import { type HostOptions, harnessesFolder } from './host/options'
 import {
   createProviderRunsGate,
@@ -1436,6 +1437,8 @@ export class AgentHost {
 
   private constructor(
     private readonly options: HostOptions,
+    diagnostics: Diagnostics,
+    env: EnvironmentService,
     folderMoves: readonly ProjectFolderMove[] = [],
     lastFolderChange: ProjectFolderChangeResult | null = null,
   ) {
@@ -1458,22 +1461,12 @@ export class AgentHost {
     this.settings = options.settings
     this.liveActivityEnabled = options.liveActivityEnabled ?? true
     setLocale(options.settings.locale)
-    this.diagnostics = new Diagnostics({ mirrorTraffic: options.mirrorTraffic ?? false })
+    this.diagnostics = diagnostics
     this.mainPaused = mainPausedCheck(options.processControlPath, process.ppid, (level, message) =>
       this.diagnostics.log(level, message),
     )
     const log = this.diagnostics.log.bind(this.diagnostics)
-    this.env = new EnvironmentService({
-      platform,
-      nodeRuntime: options.nodeRuntime,
-      baseEnv: options.baseEnv,
-      terminalShellPath: options.settings.terminalShellPath ?? null,
-      onGitBashWarning: (warning) => log('warn', warning),
-      // On a fresh Windows install, read registry PATH once so newly installed CLIs are visible.
-      ...(!options.settings.initialSetupDone ? { readRegistryOnStart: true } : {}),
-      ...(options.resolveEnv ? { resolve: options.resolveEnv } : {}),
-      ...(options.probeNode ? { probe: options.probeNode } : {}),
-    })
+    this.env = env
     const catalog = buildCatalog(options.fakeAgentPath)
     this.catalog = catalog
     this.env.setProxy(options.settings.proxy)
@@ -3605,6 +3598,8 @@ export class AgentHost {
       onProjectConfigConsentsChanged: (change) =>
         this.hub.broadcast({ type: 'projectConfig.consentsChanged', ...change }),
       folderDeclared: async (cwd, agentId) => {
+        // An agent's own folder can come from the login shell.
+        await this.env.variablesPending()
         // Grok loads a repository's own servers only where the user trusts it in Grok, by its
         // root. Kettu never grants that trust, which Grok would keep for good, so it runs the ones
         // the user allows, and none Grok starts itself in a repository the user trusted.
@@ -3976,63 +3971,42 @@ export class AgentHost {
         claudeCacheTtl({
           platform,
           home: options.homeDir ?? os.homedir(),
-          env: async () => {
-            await this.env.ready()
-            return this.env.agentEnv('claude-code')
-          },
+          env: () => this.env.variables('claude-code'),
           transcriptCache: claudeTranscriptCache,
           log,
         }),
       subagentRecord: claudeSubagentRecord({
         platform,
         home: options.homeDir ?? os.homedir(),
-        env: async () => {
-          await this.env.ready()
-          return this.env.agentEnv('claude-code')
-        },
+        env: () => this.env.variables('claude-code'),
       }),
       modelRequests: byHarness(
         {
           'claude-code': claudeModelRequests({
             platform,
             home: options.homeDir ?? os.homedir(),
-            env: async () => {
-              await this.env.ready()
-              return this.env.agentEnv('claude-code')
-            },
+            env: () => this.env.variables('claude-code'),
           }),
           codex: codexModelRequests({
             home: options.homeDir ?? os.homedir(),
-            env: async () => {
-              await this.env.ready()
-              return this.env.agentEnv('codex')
-            },
+            env: () => this.env.variables('codex'),
           }),
           opencode: opencodeModelRequests({ sessions: (agentId) => this.agents.openCode(agentId) }),
           pi: piModelRequests({
             platform,
             home: options.homeDir ?? os.homedir(),
-            env: async (agentId) => {
-              await this.env.ready()
-              return this.env.agentEnv(agentId)
-            },
+            env: (agentId) => this.env.variables(agentId),
           }),
           omp: ompModelRequests({
             platform,
             home: options.homeDir ?? os.homedir(),
-            env: async (agentId) => {
-              await this.env.ready()
-              return this.env.agentEnv(agentId)
-            },
+            env: (agentId) => this.env.variables(agentId),
             memory: acpModelRequests(this.acpMessages),
             mask: createRedactor({ secrets: logSecrets }),
           }),
           cline: clineModelRequests({
             home: options.homeDir ?? os.homedir(),
-            env: async () => {
-              await this.env.ready()
-              return this.env.agentEnv('cline')
-            },
+            env: () => this.env.variables('cline'),
           }),
           antigravity: antigravityModelRequests({
             home: options.homeDir ?? os.homedir(),
@@ -4046,18 +4020,10 @@ export class AgentHost {
         claudeOutside({
           platform,
           home: options.homeDir ?? os.homedir(),
-          env: async () => {
-            await this.env.ready()
-            return this.env.agentEnv('claude-code')
-          },
-          piEnv: async (agentId) => {
-            await this.env.ready()
-            return this.env.agentEnv(agentId)
-          },
-          codexEnv: async (agentId) => {
-            await this.env.ready()
-            return this.env.agentEnv(agentId)
-          },
+          env: () => this.env.variables('claude-code'),
+          piEnv: (agentId) => this.env.variables(agentId),
+          codexEnv: (agentId) => this.env.variables(agentId),
+          waiting: () => this.env.variablesPending(),
           ownPids: () => new Set(this.agents.processes().map((entry) => entry.pid)),
           transcriptCache: claudeTranscriptCache,
           log,
@@ -5340,6 +5306,8 @@ export class AgentHost {
 
   /** Loads the state, answers `host:ready`, and resolves the environment in the background. */
   static async start(given: HostOptions): Promise<AgentHost> {
+    const diagnostics = new Diagnostics({ mirrorTraffic: given.mirrorTraffic ?? false })
+    const env = startEnvironment(given, diagnostics)
     const startupLog = (level: 'info' | 'warn' | 'error', message: string): void => {
       writeLog(level, 'host', message)
       given.startup?.log?.(level, message)
@@ -5353,7 +5321,10 @@ export class AgentHost {
       writeLog(level, 'host', message),
     )
     const { options, moves, last } = pre
-    const host = startup.measureSync('construct', () => new AgentHost(options, moves, last))
+    const host = startup.measureSync(
+      'construct',
+      () => new AgentHost(options, diagnostics, env, moves, last),
+    )
     options.onCreated?.(host)
     const { remembered, updates, listing, manifest, pendingUpdateResume, loadedAgentProviders } =
       await loadStartupStores(startup, {
@@ -6970,8 +6941,7 @@ export class AgentHost {
     }
 
     const wantedKey = await canonicalizeConfigDir(resolvedDir, home, platform)
-    await this.env.ready()
-    const env = this.env.agentEnv(harnessId)
+    const env = await this.env.variables(harnessId)
     const defaultDir = primaryConfigDirFor(
       harnessId,
       env,
@@ -11647,7 +11617,10 @@ export class AgentHost {
       'sessions.registerImportConfigDir': (params) => this.registerImportConfigDir(params),
       'sessions.open': async ({ sessionId }, { device }) => {
         const wantsDigest = !device || device.toolDigests
-        const snapshot = await sessions.open(sessionId, imagesFor(device), wantsDigest)
+        const images = imagesFor(device)
+        const snapshot =
+          (await sessions.openStored(sessionId, images, wantsDigest)) ??
+          (await sessions.open(sessionId, images, wantsDigest))
         return { ...digestsFor(device, snapshot), epoch: this.epoch }
       },
       'sessions.snapshot': async ({ sessionId, from }, { device }) => {
