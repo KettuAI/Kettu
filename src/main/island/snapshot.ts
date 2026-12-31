@@ -190,10 +190,12 @@ const TOKEN_PREFIX_RE =
   /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9]{8,}\b/g
 const SECRET_KV_RE =
   /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token)\s*[:=]\s*\S+/gi
-const WIN_PATH_RE = /[A-Za-z]:(?:\\|\/(?!\/))[^\s"'<>|),;\]]+/g
+// Keep trailing punctuation, but redact it inside paths such as repo(old)/secret.txt.
+const FILE_URI_RE = /\bfile:\/\/[^\s"'<>|]+(?<![),;\]])/gi
+const WIN_PATH_RE = /[A-Za-z]:(?:\\|\/(?!\/))[^\s"'<>|]+(?<![),;\]])/g
 const UNC_PATH_RE = /\\\\[^\s"'\\]+\\[^\s"']+/g
-const HOME_PATH_RE = /(^|[^\w./-])~\/[^\s"'<>|),;\]]+/g
-const UNIX_ABS_PATH_RE = /(^|[^\w.:/~%#?&@+-])\/[^\s"'<>|),;\]/]+\/[^\s"'<>|),;\]]+/g
+const HOME_PATH_RE = /(^|[^\w./-])~\/[^\s"'<>|]+(?<![),;\]])/g
+const UNIX_ABS_PATH_RE = /(^|[^\w.:/~%#?&@+-])\/[^\s"'<>|/]+\/[^\s"'<>|]+(?<![),;\]])/g
 
 /**
  * Strips control characters, redacts accidental emails/secrets/filesystem paths, collapses
@@ -202,6 +204,7 @@ const UNIX_ABS_PATH_RE = /(^|[^\w.:/~%#?&@+-])\/[^\s"'<>|),;\]/]+\/[^\s"'<>|),;\
 function sanitizeText(raw: string, maxChars: number): string {
   let text = raw
     .replace(CONTROL_CHARS_RE, ' ')
+    .replace(FILE_URI_RE, '')
     .replace(BEARER_RE, '')
     .replace(TOKEN_PREFIX_RE, '')
     .replace(SECRET_KV_RE, '')
