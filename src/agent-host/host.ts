@@ -703,7 +703,7 @@ import { BridgeCalls } from './host/bridge-calls'
 import { mainPausedCheck } from './host/main-paused'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
-import { loadBotsForStartup } from './host/startup-bots'
+import { startBots } from './host/startup-bots'
 import { SessionSkills } from './host/session-skills'
 import { projectOwnSkills } from './project-skills'
 import { type HostOptions, harnessesFolder } from './host/options'
@@ -4150,8 +4150,7 @@ export class AgentHost {
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
       botWorkSuperseded: (sessionId) => this.bots?.isWorkSessionSuperseded(sessionId) ?? false,
-      botWorkRequestState: (sessionId) =>
-        this.bots?.botWorkRequestStateForSession(sessionId) ?? 'unknown',
+      botWorkRequestState: (id) => this.bots?.botWorkRequestStateForSession(id) ?? 'unknown',
       botWorkReportsTo: (workSessionId, callerSessionId) =>
         this.bots?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
       botWorkFrom: (bot, level) => this.bots?.workFrom(bot, level) ?? null,
@@ -5440,16 +5439,7 @@ export class AgentHost {
       (level, message) => writeLog(level, 'host', message),
     )
     await startup.measure('external-bots', () => host.externalBots.accounts.load())
-    const botsStep = await startup.run(
-      'bots',
-      () => loadBotsForStartup(host, () => host.stopping !== null),
-      {
-        onLateSuccess: () => {
-          host.housekeeping.sendFolders()
-          void host.bots.syncChannels()
-        },
-      },
-    )
+    const step = await startBots(startup, host, host.housekeeping, () => host.stopping !== null)
     await startup.measure('dispatcher', () => host.dispatcher.load())
     const reconcileInbox = (): void =>
       reconcileOpenAgentInbox(host.agentInbox, {
@@ -5529,7 +5519,7 @@ export class AgentHost {
     host.syncCliAgents()
     await startup.run('external-mcp', () => host.syncExternalMcp(), { quick: true })
     host.sendServicePorts()
-    const catalogsReady = !botsStep.timedOut && !tasksStep.timedOut
+    const catalogsReady = !step.timedOut && !tasksStep.timedOut
     if (catalogsReady) host.startupLoading = false
     const providerRunsGate = createProviderRunsGate(
       pre.leftoverRuns.length > 0,
@@ -5542,7 +5532,7 @@ export class AgentHost {
     void host.writeConnect()
     host.reminders.start()
     host.externalBots.accounts.listen()
-    if (!botsStep.timedOut) void host.bots.syncChannels()
+    if (!step.timedOut) void host.bots.syncChannels()
     if (!tasksStep.timedOut) {
       host.tasks.startRemote()
       void host.workflowSuggestions.sweep().catch(() => {})
@@ -5551,7 +5541,7 @@ export class AgentHost {
       host.scheduleActivity()
       host.housekeeping.checkIdle()
     } else
-      void Promise.allSettled([botsStep.settled, tasksStep.settled]).then(() => {
+      void Promise.allSettled([step.settled, tasksStep.settled]).then(() => {
         host.startupLoading = false
         host.scheduleActivity()
         host.housekeeping.checkIdle()

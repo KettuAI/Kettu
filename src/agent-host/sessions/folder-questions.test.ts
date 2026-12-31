@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectMcpEntry } from '@shared/thread'
+import type { BotWorkRequestState } from '@shared/bots'
 import type { AgentManager } from '../agents'
 import type { SessionOptions, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -24,8 +25,9 @@ import {
 } from '../storage'
 import { inThreadWorker } from '../testing/thread-worker'
 import { ThreadStore } from '../threads/store'
-import type { BotWorkRequestState, SessionEvents } from './deps'
+import type { SessionEvents, SessionManagerDeps } from './deps'
 import type { ProjectAsk } from './live'
+import { SessionWorktrees, type SessionWorktreesHost } from './session-worktrees'
 import {
   FolderQuestions,
   folderQuestionsFile,
@@ -64,6 +66,7 @@ afterEach(async () => {
 async function launch(options?: {
   botWorkRequestState?: (sessionId: string) => BotWorkRequestState
   promptGate?: () => Promise<void> | undefined
+  worktrees?: SessionManagerDeps['worktrees']
 }) {
   /** Every summary and removal; a summary with the windows it went to, undefined for all. */
   const told: {
@@ -179,6 +182,7 @@ async function launch(options?: {
     projectHooks,
     projectMcp: new ProjectMcpAnswers(projectMcpFile(dir, log)),
     ...(options?.botWorkRequestState ? { botWorkRequestState: options.botWorkRequestState } : {}),
+    ...(options?.worktrees ? { worktrees: options.worktrees } : {}),
     folderDeclared: async (cwd): Promise<FolderDeclared> => ({
       servers: [],
       settings:
@@ -367,9 +371,14 @@ describe('a card about a folder that waits for an answer', () => {
     expect(touched).toContain('bot-work')
   })
 
-  it('settles a live card to timeout when stale Bot work drops its question', async () => {
+  it('settles a live card to timeout when a Bot work turn ends', async () => {
     let state: BotWorkRequestState = 'active'
-    const { sessions, cards, asks } = await launch({ botWorkRequestState: () => state })
+    let release: (() => void) | null = null
+    let gate: Promise<void> | null = null
+    const { sessions, cards, asks } = await launch({
+      botWorkRequestState: () => state,
+      promptGate: () => gate ?? undefined,
+    })
     const { sessionId } = await sessions.createBotWorkSession({
       projectPath: repo,
       agentId: 'codex',
@@ -384,8 +393,19 @@ describe('a card about a folder that waits for an answer', () => {
     expect(asks(sessionId)).toEqual([true])
     expect(sessions.pendingBotWorkFolderQuestionIds()).toEqual([sessionId])
 
+    gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const turn = sessions.prompt(sessionId, [{ type: 'text', text: 'Again' }])
+    await expect.poll(() => sessions.summary(sessionId).status).toBe('running')
     state = 'terminal'
-    sessions.refreshSessionRelease(sessionId)
+    expect(asks(sessionId)).toEqual([true])
+    expect(await cards(sessionId)).toMatchObject([{ decision: null }])
+
+    release!()
+    gate = null
+    await turn
+    await expect.poll(() => sessions.summary(sessionId).status).toBe('ready')
     expect(asks(sessionId)).toEqual([false])
     expect(await cards(sessionId)).toMatchObject([{ decision: 'timeout' }])
     expect(sessions.pendingBotWorkFolderQuestionIds()).toEqual([])
@@ -408,10 +428,9 @@ describe('a card about a folder that waits for an answer', () => {
       bot: { botId: 'bot-1', role: 'work', botName: 'Bot' },
     })
     await expect.poll(() => sessions.summary(sessionId).status).toBe('ready')
-    await sessions.close(sessionId)
-    sessions.refreshSessionRelease(sessionId)
+    await expect.poll(async () => (await cards(sessionId))[0]?.decision).toBe('timeout')
     const [oldCard] = await cards(sessionId)
-    expect(oldCard).toMatchObject({ decision: 'timeout' })
+    await sessions.close(sessionId)
 
     gate = new Promise<void>((resolve) => {
       release = resolve
@@ -420,7 +439,6 @@ describe('a card about a folder that waits for an answer', () => {
     await expect
       .poll(async () => (await cards(sessionId)).some((card) => card.decision === null))
       .toBe(true)
-    sessions.refreshSessionRelease(sessionId)
     const duringTurn = await cards(sessionId)
     expect(duringTurn[0]).toMatchObject({ id: oldCard!.id, decision: 'timeout' })
     const latestCard = duringTurn.at(-1)!
@@ -432,11 +450,188 @@ describe('a card about a folder that waits for an answer', () => {
     gate = null
     await continued
     await expect.poll(() => sessions.summary(sessionId).status).toBe('ready')
-    sessions.refreshSessionRelease(sessionId)
-    const afterEnd = await cards(sessionId)
-    expect(afterEnd[0]).toMatchObject({ id: oldCard!.id, decision: 'timeout' })
-    expect(afterEnd.at(-1)).toMatchObject({ id: latestCard.id, decision: 'timeout' })
+    await expect.poll(async () => (await cards(sessionId)).at(-1)?.decision).toBe('timeout')
     expect(asks(sessionId)).toEqual([false])
+  })
+
+  it('settles a persisted Bot work card to timeout and keeps an answered card', async () => {
+    const before = await launch({ botWorkRequestState: () => 'active' })
+    const { sessionId } = await before.sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Go',
+      title: 'Bot work',
+      level: 'read',
+      bot: { botId: 'bot-1', role: 'work', botName: 'Bot' },
+    })
+    await expect.poll(() => before.sessions.summary(sessionId).status).toBe('ready')
+    const [card] = await before.cards(sessionId)
+    expect(card).toMatchObject({ decision: null })
+    await before.sessions.answerProjectMcp(sessionId, card!.id, 'use')
+    await before.stop()
+
+    const questionsFile = path.join(dir, 'state', 'folder-questions.json')
+    await writeFile(
+      questionsFile,
+      JSON.stringify({
+        version: 1,
+        sessions: {
+          [sessionId]: {
+            entryId: card!.id,
+            folder: repo,
+            cwd: repo,
+            servers: [],
+            settings: { harness: 'codex', digest },
+          },
+        },
+      }),
+    )
+    const answered = await launch({ botWorkRequestState: () => 'terminal' })
+    await expect
+      .poll(async () => (await answered.cards(sessionId)).some((item) => item.id === card!.id))
+      .toBe(true)
+    expect(await answered.cards(sessionId)).toMatchObject([{ id: card!.id, decision: 'use' }])
+    expect(answered.asks(sessionId)).toEqual([false])
+    await answered.stop()
+
+    // A new digest asks again: the folder's earlier answer was for the previous settings.
+    digest = 'd-2'
+    const unanswered = await launch({ botWorkRequestState: () => 'active' })
+    const next = await unanswered.sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Go',
+      title: 'Bot work 2',
+      level: 'read',
+      bot: { botId: 'bot-2', role: 'work', botName: 'Bot' },
+    })
+    await expect.poll(() => unanswered.sessions.summary(next.sessionId).status).toBe('ready')
+    const [nextCard] = await unanswered.cards(next.sessionId)
+    expect(nextCard).toMatchObject({ decision: null })
+    await unanswered.stop()
+    const restarted = await launch({ botWorkRequestState: () => 'terminal' })
+    await expect
+      .poll(async () => (await restarted.cards(next.sessionId)).at(-1)?.decision)
+      .toBe('timeout')
+    expect(restarted.asks(next.sessionId)).toEqual([false])
+  })
+
+  it('prunes folder questions for every session a worktree update changed', () => {
+    const records = new Map<string, SessionRecord>()
+    const touched: string[] = []
+    const pruned: string[][] = []
+    const host = {
+      deps: { platform: 'darwin' },
+      records,
+      live: new Map(),
+      preparing: new Map(),
+      missingWorktrees: new Set(),
+      worktreeRemovals: new Map(),
+      partlyRemovedWorktrees: new Set(),
+      keptWorktrees: new Map(),
+      savedCommits: new Map(),
+      allRecords: () => records.values(),
+      persist: () => {},
+      saveIndex: () => {},
+      touch: (id: string) => touched.push(id),
+      recheckFolderQuestions: (ids: readonly string[]) => pruned.push([...ids]),
+    } as unknown as SessionWorktreesHost
+    const worktrees = new SessionWorktrees(host)
+    const shared = path.join(repo, 'wt')
+    for (const id of ['one', 'two']) {
+      records.set(id, {
+        id,
+        projectPath: repo,
+        worktree: { path: shared, branch: 'b', base: 'main', baseOid: '0'.repeat(40) },
+      } as SessionRecord)
+    }
+    records.set('other', {
+      id: 'other',
+      projectPath: repo,
+      worktree: {
+        path: path.join(repo, 'other'),
+        branch: 'c',
+        base: 'main',
+        baseOid: '0'.repeat(40),
+      },
+    } as SessionRecord)
+    worktrees.markWorktree(shared, (worktree) => {
+      worktree.removed = 'branch'
+    })
+    expect(pruned).toEqual([['one', 'two']])
+    expect(touched).toEqual(['one', 'two'])
+  })
+
+  it('prunes a Bot work question when its worktree was removed outside Kettu', async () => {
+    const sessionId = 'bot-work-gone'
+    await mkdir(path.join(dir, 'state'), { recursive: true })
+    await writeFile(
+      path.join(dir, 'state', 'sessions.json'),
+      JSON.stringify({
+        version: 1,
+        sessions: [
+          {
+            id: sessionId,
+            agentId: 'codex',
+            acpSessionId: 'acp-bot-gone',
+            projectPath: repo,
+            title: 'Bot work',
+            createdAt: 1,
+            updatedAt: 1,
+            lastViewedAt: null,
+            parentId: null,
+            origin: 'bot_work',
+            description: null,
+            branch: null,
+            worktree: {
+              path: path.join(dir, 'removed-worktree'),
+              branch: 'b',
+              base: 'main',
+              baseOid: '0'.repeat(40),
+            },
+          },
+        ],
+      }),
+    )
+    await writeFile(
+      path.join(dir, 'state', 'folder-questions.json'),
+      JSON.stringify({
+        version: 1,
+        sessions: {
+          [sessionId]: {
+            entryId: 'entry:gone',
+            folder: repo,
+            cwd: repo,
+            servers: [],
+            settings: { harness: 'codex', digest },
+          },
+        },
+      }),
+    )
+    const worktrees = {
+      inspect: async () => ({
+        exists: false,
+        branchExists: false,
+        head: null,
+        uncommitted: 0,
+        unpushed: 0,
+        merged: true,
+      }),
+    } as unknown as SessionManagerDeps['worktrees']
+    const app = await launch({ botWorkRequestState: () => 'unknown', worktrees })
+    expect(app.sessions.pendingBotWorkFolderQuestionIds()).toEqual([sessionId])
+    await expect(app.sessions.recheckExternallyRemovedBotWorktree(sessionId)).resolves.toBe(
+      'gone',
+    )
+    expect(app.sessions.pendingBotWorkFolderQuestionIds()).toEqual([])
+    await vi.waitFor(async () => {
+      const stored = JSON.parse(
+        await readFile(path.join(dir, 'state', 'folder-questions.json'), 'utf8'),
+      )
+      expect(Object.keys(stored.sessions)).toEqual([])
+    })
   })
 
   it('keeps a Bot work question while its session is active and drops it once idle', async () => {

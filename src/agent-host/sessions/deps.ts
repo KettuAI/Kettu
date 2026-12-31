@@ -21,6 +21,7 @@ import type {
   BotMentionTarget,
   BotSessionRef,
   BotWorkPermissionAnswer,
+  BotWorkRequestState,
   BotWorkVisibility,
 } from '@shared/bots'
 import type { PermissionScope } from '@shared/routines'
@@ -516,8 +517,6 @@ export interface BotWorkPermissionSnapshot {
   /** Resolved concrete MCP tool `(server, tool)` when Kettu could identify one unambiguously. */
   mcpTool?: { server: string; tool: string }
 }
-
-export type BotWorkRequestState = 'active' | 'terminal' | 'unknown'
 
 export interface SessionManagerDeps {
   /** The skills and servers Bots and remote workflow steps carry of their own. */

@@ -421,10 +421,14 @@ export class ProjectGate {
     if (live) this.settleCard(live, question.entryId, { decision: 'timeout' })
   }
 
-  /** Settles the live card of a folder question dropped as stale, without touching the list. */
+  /** Settles the unanswered card of a folder question dropped as stale, live or persisted. */
   settleStaleCard(sessionId: string, entryId: string, options?: { deferTouch?: boolean }): void {
     const live = this.host.live.get(sessionId)
-    if (live) this.settleCard(live, entryId, { decision: 'timeout' }, options)
+    if (live && entryId in live.thread.byId) {
+      this.settleCard(live, entryId, { decision: 'timeout' }, options)
+      return
+    }
+    void this.settleStored(sessionId, entryId, { decision: 'timeout' })
   }
 
   private settleCard(
@@ -447,8 +451,19 @@ export class ProjectGate {
   ): Promise<void> {
     try {
       const record = this.host.recordOf(sessionId)
-      // With nothing stored a revive would start the agent, only to mark a card nobody sees.
-      if (!this.host.live.has(sessionId) && !(await this.host.readThread(record, true))) return
+      if (!this.host.live.has(sessionId)) {
+        const stored = await this.host.readThread(record, true)
+        if (!stored) return
+        if (changes.decision === 'timeout') {
+          const answered = stored.entries.some(
+            (item) =>
+              item.entry.kind === 'project_mcp' &&
+              item.entry.id === entryId &&
+              item.entry.decision !== null,
+          )
+          if (answered) return
+        }
+      }
       const live = await this.host.revive(sessionId)
       if (!(entryId in live.thread.byId)) await this.host.ensureWhole(live)
       this.settleCard(live, entryId, changes)

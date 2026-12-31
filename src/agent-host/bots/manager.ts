@@ -144,6 +144,7 @@ import {
   type BotWebhookDelivery,
   type BotWebhookInput,
   type BotWorkPermissionAnswer,
+  type BotWorkRequestState,
   type BotWorkSessionState,
   type BotWorkVisibility,
   type BotWorkspaceFileContent,
@@ -447,7 +448,6 @@ import {
   hasUnfinishedRequestForWorkSession,
   isWorkSessionSuperseded,
   recallBotWorkRequestsForSessions,
-  type BotWorkRequestState,
 } from './work-session-requests'
 import { assertNotReplaced, assertReplaceable, couldStillStart, isInLine } from './replaced-work'
 import {
@@ -3282,12 +3282,16 @@ export class BotManager {
     return botWorkRequestStateForSession(this.requests.values(), this.loaded, sessionId)
   }
 
-  async recallBotWorkRequestsForSessions(sessionIds: readonly string[]): Promise<void> {
+  async recallBotWorkRequestsForSessions(
+    sessionIds: readonly string[],
+    stopping?: () => boolean,
+  ): Promise<void> {
     await recallBotWorkRequestsForSessions(
       this.requests,
       this.loaded,
       (sessionId) => this.botWorkRequestStateForSession(sessionId),
       sessionIds,
+      stopping,
     )
   }
 

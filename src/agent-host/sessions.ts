@@ -1850,6 +1850,7 @@ export class SessionManager {
       projectOwnerOf: (projectPath) => this.projectOwnerOf(projectPath),
       allRecords: () => this.allRecords(),
       touch: (sessionId) => this.touch(sessionId),
+      recheckFolderQuestions: (sessionIds) => this.recheckFolderQuestions(sessionIds),
       update: (live, changes) => this.update(live, changes),
       resolveInitialProvider: (agentId, explicit, options) =>
         this.resolveInitialProvider(agentId, explicit, options),
@@ -2733,14 +2734,9 @@ export class SessionManager {
     return this.folderQuestions.botWorkSessionIds()
   }
 
-  /** Rechecks pending Bot work folder questions after their requests were recalled from storage. */
-  recheckFolderQuestions(): void {
-    this.pruneStaleFolderQuestions()
-  }
-
-  /** Cleans folder questions whose Bot work request has ended. */
-  pruneStaleFolderQuestions(sessionId?: string): void {
-    this.folderQuestions.pruneStale(sessionId === undefined ? undefined : [sessionId])
+  /** Rechecks pending Bot work folder questions, or only the given sessions, after their state changed. */
+  recheckFolderQuestions(sessionIds?: readonly string[]): void {
+    this.folderQuestions.pruneStale(sessionIds)
   }
 
   private settleStaleFolderCard(
@@ -8184,7 +8180,7 @@ export class SessionManager {
 
   /** Re-evaluates idle-release timers for a live session (e.g. when Bot dispatched work settles). */
   refreshSessionRelease(sessionId: string): void {
-    this.folderQuestions.pruneStale([sessionId])
+    this.recheckFolderQuestions([sessionId])
     const live = this.live.get(sessionId)
     if (live) this.refreshRelease(live)
   }
@@ -23203,6 +23199,7 @@ export class SessionManager {
       return
     }
     live.held = null
+    if (live.record.origin === 'bot_work') this.recheckFolderQuestions([live.id])
     this.scheduleIdleCompact(live)
     const now = this.now()
     live.idleSince ??= now
@@ -44495,7 +44492,9 @@ export class SessionManager {
       if (!isExternalWorktreeRecord(record)) {
         await this.deps.worktrees?.prune(record.projectPath, worktree).catch(() => {})
       }
-      for (const user of this.worktrees.worktreeUsers(worktree.path)) this.touch(user.id)
+      const users = this.worktrees.worktreeUsers(worktree.path)
+      for (const user of users) this.touch(user.id)
+      this.recheckFolderQuestions(users.map((user) => user.id))
     }
   }
 

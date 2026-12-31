@@ -2067,6 +2067,9 @@ export type BotRequestStatus =
   | 'cancelled'
   | 'expired'
 
+/** Whether a local Bot work session's owning request is still active, ended, or not known yet. */
+export type BotWorkRequestState = 'active' | 'terminal' | 'unknown'
+
 /** How long work may wait for the user's answer before it gives its slot up. */
 export const BOT_APPROVAL_RELEASE_MS = 30 * 60_000
 

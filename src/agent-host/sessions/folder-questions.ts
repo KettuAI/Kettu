@@ -1,6 +1,7 @@
 import path from 'node:path'
 import type { SessionSummary } from '@shared/agent-host'
 import type { HarnessId } from '@shared/agents'
+import type { BotWorkRequestState } from '@shared/bots'
 import type { AnsweredServer } from '../project-mcp'
 import { JsonFile, type LogFn, type SessionRecord } from '../storage'
 import type { Live, ProjectAsk } from './live'
@@ -83,7 +84,7 @@ export function folderQuestionsFile(stateDir: string, log: LogFn): JsonFile<Fold
 export interface FolderQuestionsHost {
   readonly live: Map<string, Live>
   readonly records: Map<string, SessionRecord>
-  botWorkRequestState?(sessionId: string): 'active' | 'terminal' | 'unknown'
+  botWorkRequestState?(sessionId: string): BotWorkRequestState
   /** Whether the session has a running turn or is opening work, so its fresh question is not stale. */
   botWorkSessionActive?(sessionId: string): boolean
   /** Settles the live card of a question that turned out stale. */
@@ -103,6 +104,7 @@ const openedByUser = (record: SessionRecord): boolean =>
  */
 export class FolderQuestions {
   private readonly open = new Map<string, FolderQuestion>()
+  private pruning = false
 
   constructor(
     private readonly host: FolderQuestionsHost,
@@ -112,13 +114,21 @@ export class FolderQuestions {
   /** Takes up what still waits; `answered` tells one the folder has an answer for by now. */
   async load(answered: (question: FolderQuestion) => boolean): Promise<void> {
     const { sessions } = await this.file.load()
+    const stale: [string, FolderQuestion][] = []
     for (const [id, question] of Object.entries(sessions)) {
       const record = this.host.records.get(id)
-      if (!record || record.archivedAt !== undefined || this.staleBotWork(id, record)) continue
+      if (!record || record.archivedAt !== undefined) continue
+      if (this.staleBotWork(id, record)) {
+        stale.push([id, question])
+        continue
+      }
       if (workDir(record) !== question.cwd || answered(question)) continue
       this.open.set(id, question)
     }
     if (this.open.size !== Object.keys(sessions).length) this.save()
+    for (const [id, question] of stale) {
+      this.host.settleStaleCard?.(id, question.entryId, { deferTouch: true })
+    }
   }
 
   /** The pending questions of Bot work sessions, to verify against the Bots ledger once loaded. */
@@ -182,6 +192,7 @@ export class FolderQuestions {
 
   /** Drops stale Bot work questions in one batch and settles their live cards without re-touching. */
   pruneStale(sessionIds?: readonly string[]): void {
+    if (this.pruning) return
     const candidates = sessionIds ? [...new Set(sessionIds)] : [...this.open.keys()]
     const stale: [string, FolderQuestion][] = []
     for (const sessionId of candidates) {
@@ -191,15 +202,20 @@ export class FolderQuestions {
       if (record && this.staleBotWork(sessionId, record)) stale.push([sessionId, question])
     }
     if (stale.length === 0) return
-    for (const [sessionId] of stale) this.open.delete(sessionId)
-    this.save()
-    const touched = new Set<string>()
-    for (const [sessionId, question] of stale) {
-      this.host.settleStaleCard?.(sessionId, question.entryId, { deferTouch: true })
-      touched.add(sessionId)
-      for (const starter of this.starters(sessionId)) touched.add(starter)
+    this.pruning = true
+    try {
+      for (const [sessionId] of stale) this.open.delete(sessionId)
+      this.save()
+      const touched = new Set<string>()
+      for (const [sessionId, question] of stale) {
+        this.host.settleStaleCard?.(sessionId, question.entryId, { deferTouch: true })
+        touched.add(sessionId)
+        for (const starter of this.starters(sessionId)) touched.add(starter)
+      }
+      for (const sessionId of touched) this.host.touch(sessionId)
+    } finally {
+      this.pruning = false
     }
-    for (const sessionId of touched) this.host.touch(sessionId)
   }
 
   /**

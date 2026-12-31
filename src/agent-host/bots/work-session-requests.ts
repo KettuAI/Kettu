@@ -1,9 +1,12 @@
 // Read-only lookups over the local Bot work requests that own a `bot_work` session, and the
 // on-demand ledger recall used when a session's request may sit outside the startup window.
 
-import { canDeleteBotRequest, isBotRequestWaitingLimit, type BotRequest } from '@shared/bots'
-
-export type BotWorkRequestState = 'active' | 'terminal' | 'unknown'
+import {
+  canDeleteBotRequest,
+  isBotRequestWaitingLimit,
+  type BotRequest,
+  type BotWorkRequestState,
+} from '@shared/bots'
 
 /**
  * Whether `sessionId` is a local `bot_work` session owned by an active unfinished `BotRequest`
@@ -83,9 +86,11 @@ export async function recallBotWorkRequestsForSessions(
   loaded: boolean,
   stateOf: (sessionId: string) => BotWorkRequestState,
   sessionIds: readonly string[],
+  stopping?: () => boolean,
 ): Promise<void> {
   if (!loaded) return
   for (const sessionId of new Set(sessionIds)) {
+    if (stopping?.()) return
     if (stateOf(sessionId) !== 'unknown') continue
     try {
       await ledger.recallSession(sessionId)
