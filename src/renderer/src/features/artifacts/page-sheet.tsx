@@ -8,7 +8,6 @@ import { createPageSheetLoadState, stepPageSheetLoad } from '@shared/page-sheet-
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { errorMessage } from '@renderer/lib/host'
 import {
   PAGE_WIDTHS,
@@ -135,18 +134,11 @@ export function PageSheet({
   useLayoutEffect(() => {
     const el = root.current
     if (!el) return
-    const resizeDefer = createShellResizeDeferrer(el, () => {
-      setRoom(Math.round(el.clientWidth))
-    })
     const observer = new ResizeObserver(([entry]) => {
-      if (resizeDefer.defer()) return
       if (entry) setRoom(Math.round(entry.contentRect.width))
     })
     observer.observe(el)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [])
 
   // The file the frame loads: one asked for at once, and on a new version or a reload the one a
@@ -222,7 +214,8 @@ export function PageSheet({
             data-stopped={stopped || undefined}
             data-writing={writer ? '' : undefined}
             data-fill={fill || undefined}
-            style={{ left: g.left, width: g.width }}
+            // Filling the room it follows it by itself, in the frame the room changes.
+            style={fill ? { left: 0, width: '100%' } : { left: g.left, width: g.width }}
           >
             {stopped ? (
               <div role="alert" className="aps-stopped">
@@ -239,7 +232,7 @@ export function PageSheet({
                   fill && g.scale === 1
                     ? undefined
                     : {
-                        width: g.layout,
+                        width: fill ? `${100 / g.scale}%` : g.layout,
                         height: `${100 / g.scale}%`,
                         transform: g.scale === 1 ? undefined : `scale(${g.scale})`,
                       }
