@@ -1,4 +1,4 @@
-import { lazyPart, lazySoon } from '@renderer/components/lazy-part'
+import { lazySoon } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   Fragment,
@@ -109,6 +109,7 @@ import {
   SessionBrowseHeader,
 } from './mention-popover'
 import type { ModelAssignInitialValue } from './model-assign-picker'
+import { ModelAssignPopover, ModelChipModePopover } from './model-assign-picker-lazy'
 import {
   addDraftModelMention,
   resolveModelMentionMetadata,
@@ -218,14 +219,6 @@ const HostFolderDialog = lazySoon(() =>
   import('@renderer/features/session/new-session/host-folder-dialog').then((module) => ({
     default: module.HostFolderDialog,
   })),
-)
-
-const ModelAssignPopover = lazyPart(() =>
-  import('./model-assign-picker').then((module) => ({ default: module.ModelAssignPopover })),
-)
-
-const ModelChipModePopover = lazyPart(() =>
-  import('./model-assign-picker').then((module) => ({ default: module.ModelChipModePopover })),
 )
 
 // The box both composers share, the session's and New session's: the text with its slash, `@`,
