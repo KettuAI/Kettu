@@ -8859,7 +8859,9 @@ export class AgentHost {
 
   busy(requestId: number): void {
     try {
-      this.options.send({ type: 'host:busy', requestId, sessions: this.sessions.busy() })
+      const sessions = this.sessions.busy()
+      const harnessInstalling = this.agents.harnessInstalling()
+      this.options.send({ type: 'host:busy', requestId, sessions, harnessInstalling })
     } catch (error) {
       writeLog('warn', 'host', `Could not read busy sessions: ${String(error)}`)
     }

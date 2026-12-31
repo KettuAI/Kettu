@@ -4,7 +4,13 @@ import { i18n } from '@renderer/lib/i18n'
 /** The app's update notice, shown only when there is something to do. */
 export type AppUpdateNotice =
   // waiting: the restart waits for this many working sessions to finish.
-  | { kind: 'ready'; version: string; waiting: number | null; beta?: boolean }
+  | {
+      kind: 'ready'
+      version: string
+      waiting: number | null
+      harnessInstalling?: true
+      beta?: boolean
+    }
   // moves: Update moves the app to Applications first, off a read-only volume or, with
   // offSystemVolume, off a disk other than the startup disk.
   | {
@@ -46,6 +52,7 @@ export function appUpdateNotice(
     return {
       kind: 'ready',
       version: state.version,
+      ...(status.restartWhenIdle?.harnessInstalling ? { harnessInstalling: true as const } : {}),
       waiting: status.restartWhenIdle
         ? status.restartWhenIdle.sessions + (status.restartWhenIdle.terminals ?? 0)
         : null,
@@ -103,8 +110,9 @@ export function appUpdateText(notice: AppUpdateNotice): AppUpdateText {
   switch (notice.kind) {
     case 'ready': {
       const { waiting } = notice
-      const waitingNote =
-        waiting === null
+      const waitingNote = notice.harnessInstalling
+        ? i18n.t('updates:dialog.harnessWaiting')
+        : waiting === null
           ? null
           : waiting > 0
             ? i18n.t('updates:app.waiting', { count: waiting })

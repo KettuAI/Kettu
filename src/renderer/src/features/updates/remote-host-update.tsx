@@ -90,7 +90,7 @@ export function PairedHostKettuRow({ host }: { host: HostStatus }) {
           ? node.systemdCgroupKill
             ? t('fleet.taskBackgroundCgroupSub')
             : t('fleet.taskBackgroundSub')
-          : t('fleet.taskBusySub')
+          : t(node?.harnessInstalling ? 'dialog.harnessBusy' : 'fleet.taskBusySub')
   } else if (phase === 'awaiting_host') {
     description = t('fleet.taskAuthGeneric', { host: hostName })
   } else if (phase === 'failed') {

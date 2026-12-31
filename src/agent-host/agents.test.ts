@@ -185,6 +185,99 @@ async function createManager(options: {
   return { agents, program, emitted, rememberedSnapshots }
 }
 
+it.each([false, true])(
+  'owns one automatic harness installation across overlapping checks (failure: %s)',
+  async (fails) => {
+    const { agents } = await createManager({
+      catalog: [CODEX],
+      settings: () => makeSettings(),
+      detect: async () => {
+        throw new Error('unexpected detection')
+      },
+    })
+    const harness = agents['harnesses'].get('codex')!
+    const manager = agents as unknown as Pick<AgentManager, 'has'> & {
+      automatic(): boolean
+      ownVersion(): string
+      target(): { version: string }
+      cliFits(): boolean
+      hasInstall(): Promise<boolean>
+      installTarget(): Promise<void>
+      detect(): Promise<void>
+      emit(): void
+    }
+    vi.spyOn(manager, 'automatic').mockReturnValue(true)
+    vi.spyOn(manager, 'has').mockReturnValue(true)
+    vi.spyOn(manager, 'ownVersion').mockReturnValue('1.0.0')
+    vi.spyOn(manager, 'target').mockReturnValue({ version: '2.0.0' })
+    vi.spyOn(manager, 'cliFits').mockReturnValue(true)
+    const checked = Promise.withResolvers<boolean>()
+    vi.spyOn(manager, 'hasInstall').mockReturnValue(checked.promise)
+    const installed = Promise.withResolvers<void>()
+    const install = vi.spyOn(manager, 'installTarget').mockReturnValue(installed.promise)
+    vi.spyOn(manager, 'detect').mockResolvedValue(undefined)
+    vi.spyOn(manager, 'emit').mockImplementation(() => {})
+    const runs = [agents['autoUpdate'](harness), agents['autoUpdate'](harness)]
+    checked.resolve(false)
+    await Promise.resolve()
+    expect(install).toHaveBeenCalledTimes(1)
+    expect(agents.harnessInstalling()).toBe(true)
+    if (fails) installed.reject(new Error('fixture install failed'))
+    else installed.resolve()
+    await Promise.all(runs)
+    expect(agents.harnessInstalling()).toBe(false)
+    install.mockResolvedValue(undefined)
+    await agents['autoUpdate'](harness)
+    expect(install).toHaveBeenCalledTimes(2)
+    expect(agents.harnessInstalling()).toBe(false)
+  },
+)
+
+it('rejects a second manual target update after the asynchronous install lookup', async () => {
+  const { agents } = await createManager({
+    catalog: [CODEX],
+    settings: () => makeSettings(),
+    detect: async () => {
+      throw new Error('unexpected detection')
+    },
+  })
+  const manager = agents as unknown as {
+    targeted(): boolean
+    target(): { kind: string; version: string }
+    updateOf(): unknown
+    hasInstall(): Promise<boolean>
+    installTarget(): Promise<void>
+    detect(): Promise<void>
+    targetCommand(): string
+    emit(): void
+  }
+  vi.spyOn(agents, 'detectAll').mockResolvedValue(undefined)
+  vi.spyOn(manager, 'targeted').mockReturnValue(true)
+  vi.spyOn(manager, 'target').mockReturnValue({ kind: 'package', version: '2.0.0' })
+  vi.spyOn(manager, 'targetCommand').mockReturnValue('fixture install')
+  vi.spyOn(manager, 'updateOf').mockReturnValue({ adapterVersion: '2.0.0', cliVersion: null })
+  const checked = Promise.withResolvers<boolean>()
+  const lookup = vi.spyOn(manager, 'hasInstall').mockReturnValue(checked.promise)
+  const installed = Promise.withResolvers<void>()
+  const install = vi.spyOn(manager, 'installTarget').mockReturnValue(installed.promise)
+  vi.spyOn(manager, 'emit').mockImplementation(() => {})
+  vi.spyOn(manager, 'detect').mockResolvedValue(undefined)
+  const first = agents.update('codex')
+  const second = agents.update('codex').catch((error) => error)
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(2))
+  checked.resolve(false)
+  await Promise.resolve()
+  try {
+    expect(install).toHaveBeenCalledTimes(1)
+    expect(agents.harnessInstalling()).toBe(true)
+  } finally {
+    installed.resolve()
+  }
+  await first
+  expect(await second).toMatchObject({ code: 'busy' })
+  expect(agents.harnessInstalling()).toBe(false)
+})
+
 /** The fake that stands in for ACP also stands in for the ACP driver that wraps it. */
 function acpFake(driver: AgentDriver): NonNullable<DriverOverrides['drivers']> {
   return { acp: driver, 'acp-providers': driver }
@@ -5473,6 +5566,7 @@ describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection
       runProgram: async (run) => {
         events.push(`run:${run.program}:${run.args.join(' ')}`)
         expect(processStopped).toBe(true)
+        expect(agents.harnessInstalling()).toBe(true)
         currentVersion = '0.178.0'
         return {
           code: 0,
@@ -5521,6 +5615,7 @@ describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection
       expect(events[1]).toBe('stop-codex')
       expect(events[2]).toContain(npmPath)
       expect(events[2]).toContain('@openai/codex@latest')
+      expect(agents.harnessInstalling()).toBe(false)
       expect(agents.status('codex').cli?.update).toBeNull()
     } finally {
       homedirSpy.mockRestore()
@@ -5652,6 +5747,7 @@ describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection
       expect(processStopped).toBe(true)
       expect(runCalls).toBe(1)
       expect(agents.status('codex').task?.state).toBe('failed')
+      expect(agents.harnessInstalling()).toBe(false)
     } finally {
       homedirSpy.mockRestore()
       await agents.stopAll()

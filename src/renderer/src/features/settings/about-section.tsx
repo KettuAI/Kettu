@@ -280,11 +280,13 @@ export function UpdateRow({
             ? t('about.updates.restarting')
             : confirming
               ? t('about.updates.awaitingConfirmation')
-              : waiting === null
-                ? t('about.updates.readyDetail')
-                : waiting > 0
-                  ? t('about.updates.readyWaiting', { count: waiting })
-                  : t('about.updates.readyWaitingSoon')
+              : status.restartWhenIdle?.harnessInstalling
+                ? t('updates:dialog.harnessWaiting')
+                : waiting === null
+                  ? t('about.updates.readyDetail')
+                  : waiting > 0
+                    ? t('about.updates.readyWaiting', { count: waiting })
+                    : t('about.updates.readyWaitingSoon')
       action = (
         <>
           {check}

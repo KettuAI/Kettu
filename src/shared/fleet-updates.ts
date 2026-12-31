@@ -229,6 +229,7 @@ export interface FleetSshState {
 }
 
 export interface FleetLegacySshWaiting {
+  harnessInstalling?: boolean
   targetVersion: string
   sessions: number
   /** Busy terminals, the background ones included. */
@@ -253,6 +254,7 @@ export interface FleetNodeInput {
   wslUpdating?: boolean
   /** Set while a legacy SSH daemon auto-update waits for active sessions/terminals to finish. */
   legacySshWaiting?: FleetLegacySshWaiting | null
+  harnessWait?: boolean
   restartSession: FleetRestartSession | null
   completedFromVersion: string | null
   completedToVersion: string | null
@@ -291,6 +293,7 @@ export interface FleetNodeSnapshot {
   status: UpdateStatus | null
   hostInfo: HostInfo | null
   busySessions: number
+  harnessInstalling?: boolean
   busyTerminals: number
   /** 已脱离前台或位于服务 cgroup 内的后台终端进程数（如 nohup/setsid）。 */
   backgroundTerminals: number
@@ -783,6 +786,11 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     status: effectiveStatus,
     hostInfo,
     busySessions,
+    harnessInstalling:
+      input.harnessWait ||
+      legacySshWaiting?.harnessInstalling ||
+      effectiveStatus?.confirmation?.busy.harnessInstalling ||
+      effectiveStatus?.restartWhenIdle?.harnessInstalling,
     busyTerminals:
       effectiveStatus?.confirmation?.busy.terminals ??
       effectiveStatus?.restartWhenIdle?.terminals ??
@@ -908,6 +916,17 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
       skipReason: 'offline',
       canTrigger: false,
       inPrimaryList: false,
+    }
+  }
+
+  if (input.harnessWait) {
+    return {
+      ...base,
+      channel: hasSsh && hostInfo?.updates === false ? 'ssh' : 'remote-admin',
+      phase: 'waiting_idle',
+      targetVersion: base.targetVersion ?? effectiveSelfVersion ?? effectiveFleetLatest,
+      canTrigger: false,
+      inPrimaryList: true,
     }
   }
 
@@ -1518,10 +1537,13 @@ export function deriveFleetSummary(
   const extraBlockingHosts = (options.extraRemoteBlockingHosts ?? []).filter(
     (name) => name.trim().length > 0,
   )
+  const holdsForWork = (node: FleetNodeSnapshot): boolean =>
+    blocksLocalRestart(node.phase, node.restartTimedOut) ||
+    (node.phase === 'waiting_idle' && node.harnessInstalling === true)
   const remoteActivelyBlocking =
     options.extraRemoteBlocking === true ||
     extraBlockingHosts.length > 0 ||
-    rawNodes.some((node) => !node.isSelf && blocksLocalRestart(node.phase, node.restartTimedOut))
+    rawNodes.some((node) => !node.isSelf && holdsForWork(node))
   const remotePendingRestartInBatch =
     options.batchActive &&
     rawNodes.some((node) => !node.isSelf && node.inBatch === true && node.phase === 'ready')
@@ -1539,10 +1561,7 @@ export function deriveFleetSummary(
     }
     for (const node of rawNodes) {
       if (node.isSelf) continue
-      if (
-        blocksLocalRestart(node.phase, node.restartTimedOut) ||
-        (node.inBatch === true && node.phase === 'ready')
-      ) {
+      if (holdsForWork(node) || (node.inBatch === true && node.phase === 'ready')) {
         addHoldHost(node.name)
       }
     }

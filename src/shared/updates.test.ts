@@ -893,6 +893,30 @@ describe('release notes context, error body, and locale invariants (#8068)', () 
 })
 
 describe('deriveUpdateDialogTiming (#7105)', () => {
+  it('offers a harness wait on a daemon but not in native desktop quit', () => {
+    const input = {
+      work: { sessions: [], terminals: [], harnessInstalling: true },
+      status: null,
+      hostSupportsConfirm: true,
+    }
+    expect(deriveUpdateDialogTiming({ ...input, isWeb: true })).toMatchObject({
+      busy: true,
+      waitable: true,
+      harnessInstalling: true,
+    })
+    expect(deriveUpdateDialogTiming({ ...input, isWeb: false })).toMatchObject({
+      busy: false,
+      waitable: false,
+    })
+    expect(
+      deriveUpdateDialogTiming({
+        ...input,
+        work: null,
+        isWeb: true,
+        status: { restartWhenIdle: { sessions: 0, harnessInstalling: true } },
+      }),
+    ).toMatchObject({ waiting: true, harnessInstalling: true })
+  })
   const activeSession = {
     sessionId: 'sess-1',
     agentId: 'codex' as const,

@@ -153,6 +153,7 @@ import { daemonUserAgent } from './update'
 export type { HostsOptions } from './hosts-support'
 
 type Attention = Extract<HostToMain, { type: 'host:attention' }>
+type AgentBusyProbe = { sessions: BusySession[]; harnessInstalling?: boolean; covered: boolean }
 type ReportParams = Omit<Extract<MainToHost, { type: 'host:report-request' }>, 'type' | 'requestId'>
 
 const log = createLogger('daemon')
@@ -248,10 +249,7 @@ export class Hosts {
   private nextCode = 1
   private readonly reportRequests = new Map<number, (result: ReportBuildResult) => void>()
   private nextReport = 1
-  private readonly agentBusyRequests = new Map<
-    number,
-    (result: { sessions: BusySession[]; covered: boolean }) => void
-  >()
+  private readonly agentBusyRequests = new Map<number, (result: AgentBusyProbe) => void>()
   private nextAgentBusy = 1
   private readonly externalMcpRequests = new Map<
     number,
@@ -1362,7 +1360,7 @@ export class Hosts {
   }
 
   /** 查询 agent-host 上的活跃会话，并标明本次探测是否完整确认（超时、过渡态或宿主退出时 covered 为 false）。 */
-  busySessionsChecked(timeoutMs: number): Promise<{ sessions: BusySession[]; covered: boolean }> {
+  busySessionsChecked(timeoutMs: number): Promise<AgentBusyProbe> {
     if (isInactiveHostState(this.agent.state)) {
       return Promise.resolve({ sessions: [], covered: true })
     }
@@ -1371,7 +1369,7 @@ export class Hosts {
     }
     const requestId = this.nextAgentBusy++
     return new Promise((resolve) => {
-      const done = (result: { sessions: BusySession[]; covered: boolean }): void => {
+      const done = (result: AgentBusyProbe): void => {
         clearTimeout(timer)
         this.agentBusyRequests.delete(requestId)
         resolve(result)
@@ -2947,6 +2945,7 @@ export class Hosts {
       case 'host:busy': {
         this.agentBusyRequests.get(message.requestId)?.({
           sessions: Array.isArray(message.sessions) ? message.sessions : [],
+          ...(message.harnessInstalling ? { harnessInstalling: true } : {}),
           covered: true,
         })
         break

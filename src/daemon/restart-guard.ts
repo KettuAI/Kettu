@@ -77,10 +77,12 @@ export function formatRestartWarning(
   const backgroundTerminals = report.terminals.filter((terminal) => terminal.background)
   const verb = action === 'update' ? 'Updating and restarting' : 'Restarting'
   const incomplete = hasIncompleteBusyProbe(report)
-  const hasKnownWork = report.sessions.length > 0 || report.terminals.length > 0
+  const hasKnownWork =
+    report.sessions.length > 0 || report.terminals.length > 0 || report.harnessInstalling === true
   const lines: string[] = hasKnownWork
     ? [
         `${verb} the Kettu daemon will stop the following active work:`,
+        ...(report.harnessInstalling ? ['An agent harness is being installed or updated.'] : []),
         ...formatBoundedList(
           report.sessions.map(formatSessionItem),
           `Active sessions (${report.sessions.length})`,
@@ -163,7 +165,8 @@ export async function confirmDaemonRestart(deps: RestartGuardDeps): Promise<bool
   const report = await readBusyWorkReport(deps)
   if (!report) return true
   const incomplete = hasIncompleteBusyProbe(report)
-  const hasKnownWork = report.sessions.length > 0 || report.terminals.length > 0
+  const hasKnownWork =
+    report.sessions.length > 0 || report.terminals.length > 0 || report.harnessInstalling === true
   if (!hasKnownWork && !incomplete) return true
 
   deps.terminal.write(formatRestartWarning(deps.action, report))
@@ -173,7 +176,7 @@ export async function confirmDaemonRestart(deps: RestartGuardDeps): Promise<bool
     const reason =
       !hasKnownWork && incomplete
         ? 'when busy status could not be verified without a terminal prompt'
-        : 'when active terminals or background processes are running without a terminal prompt'
+        : 'when active work is running without a terminal prompt'
     deps.terminal.error(`${noun} the daemon requires --force or -y ${reason}`)
     return false
   }

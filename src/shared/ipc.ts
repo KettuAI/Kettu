@@ -293,6 +293,7 @@ export interface QuitRequest {
 export interface RunningWork {
   sessions: BusySession[]
   terminals: BusyTerminal[]
+  harnessInstalling?: boolean
   /** Linux systemd 服务下为 true，说明重启会通过 KillMode=mixed 一并终止服务 cgroup 内的残留后台进程。 */
   systemdCgroupKill?: boolean
 }

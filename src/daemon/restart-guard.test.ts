@@ -168,6 +168,22 @@ describe('confirmDaemonRestart when the busy probe fails', () => {
     expect(await guard('y', { action })).toMatchObject({ allowed: true, asked: 1 })
   })
 
+  it('protects a harness install without a terminal and respects force', async () => {
+    const fetchBusyWork = async () => ({
+      sessions: [],
+      terminals: [],
+      harnessInstalling: true,
+      systemdCgroupKill: false,
+    })
+    const held = await guard(null, { fetchBusyWork })
+    expect(held.allowed).toBe(false)
+    expect(held.said).toContain('harness')
+    expect(await guard(null, { fetchBusyWork, force: true })).toMatchObject({
+      allowed: true,
+      asked: 0,
+    })
+  })
+
   it.each(['restart', 'update'] as const)(
     'requires --force for a %s without a terminal',
     async (action) => {

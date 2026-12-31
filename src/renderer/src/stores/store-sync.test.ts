@@ -21896,6 +21896,237 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(summaryOf(agent(), { waiting: [key] }).items[0]?.phase).toBe('waiting')
     })
 
+    async function harnessFixture(auto = false) {
+      const ready = makeUpdateStatus({
+        phase: 'ready',
+        state: { kind: 'ready', version: '0.1.86' },
+      })
+      const info = { ...makeHostInfo('Box', '0.1.85'), remoteUpdateFlow: true }
+      const request = vi.fn(async (_id: string, method: string) =>
+        method === 'host.info' ? info : method === 'updates.status' ? ready : undefined,
+      )
+      installKettuBridge(request)
+      hostAtMock.mockResolvedValue([])
+      const { DEFAULT_SETTINGS } = await import('@shared/settings')
+      const { useSettingsStore } = await import('./settings')
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { setHostAgents } = await import('./agents')
+      const fleet = await import('./fleet-updates')
+      const settings = structuredClone(DEFAULT_SETTINGS)
+      settings.remote.autoUpdateSshDaemons = auto
+      useSettingsStore.setState({ settings, loaded: true })
+      useUpdatesStore.setState({ status: { ...ready, current: '0.1.86' } })
+      const status = {
+        self: { deviceId: 'desktop', name: 'Desktop', platform: 'darwin', version: '0.1.86' },
+        hosts: ['first', 'second'].map((id) =>
+          makeRemoteHost(id, id, '0.1.85', id === 'first' ? { ssh: { target: 'fixture' } } : {}),
+        ),
+      }
+      useHostsStore.setState({ status: status as never })
+      fleet.useFleetUpdatesStore.setState({
+        hostInfos: { first: info, second: info },
+        remoteStatuses: { first: ready, second: ready },
+      })
+      const install = (id: string, busy: boolean) =>
+        setHostAgents(id, busy ? [{ id: 'codex', task: { state: 'running' } } as AgentStatus] : [])
+      install('first', true)
+      const cleanup = fleet.initFleetUpdates()
+      return {
+        ...fleet,
+        cleanup,
+        install,
+        request,
+        useSettingsStore,
+        settings,
+        node: (id: string) => fleet.computeFleetSummary(NOW).nodes.find((node) => node.id === id),
+        restarts: () =>
+          request.mock.calls.filter(([, method]) => method === 'updates.restart').map(([id]) => id),
+      }
+    }
+
+    it('holds the local restart for agent-reported work and resumes a joined host once', async () => {
+      const f = await harnessFixture(true)
+      try {
+        f.useFleetUpdatesStore.setState({ batchSkipped: { first: true } })
+        await f.updateFleetNode('first', { joinBatch: true })
+        expect(f.node('first')).toMatchObject({
+          phase: 'waiting_idle',
+          harnessInstalling: true,
+          inBatch: true,
+        })
+        expect(f.useFleetUpdatesStore.getState().batchSkipped).toEqual({})
+        expect(f.computeFleetSummary(NOW).selfRestartHoldHosts).toContain('first')
+        f.useSettingsStore.setState({
+          settings: {
+            ...f.settings,
+            remote: { ...f.settings.remote, autoUpdateSshDaemons: false },
+          },
+        })
+        await f.updateFleetNode('second')
+        expect(f.restarts()).toEqual(['second'])
+        f.install('first', false)
+        f.install('first', false)
+        expect(f.restarts()).toEqual(['second', 'first'])
+      } finally {
+        f.cleanup()
+      }
+    })
+
+    it('removes only batch ownership and never rejoins a cancelled batch', async () => {
+      const f = await harnessFixture()
+      try {
+        f.install('second', true)
+        await f.updateFleetNode('first')
+        await f.startFleetUpdateAll()
+        expect(f.node('first')?.inBatch).toBe(true)
+        await f.cancelFleetBatch()
+        expect(f.node('first')?.phase).toBe('waiting_idle')
+        f.install('second', false)
+        f.install('first', false)
+        expect(f.restarts()).toEqual(['first'])
+        expect(f.useFleetUpdatesStore.getState().batchActive).toBe(false)
+      } finally {
+        f.cleanup()
+      }
+    })
+
+    it('retains a ready automatic attempt through a disconnect during installation', async () => {
+      const fleet = await harnessFixture(true)
+      try {
+        const downloading = makeUpdateStatus({
+          phase: 'downloading',
+          state: { kind: 'downloading', version: '0.1.86', percent: 20, manual: true },
+        })
+        const ready = fleet.useFleetUpdatesStore.getState().remoteStatuses.first!
+        fleet.useFleetUpdatesStore.setState({
+          remoteStatuses: {
+            first: makeUpdateStatus({
+              phase: 'available',
+              state: { kind: 'available', mode: 'install', version: '0.1.86' },
+            }),
+          },
+        })
+        fleet.install('first', false)
+        await vi.waitFor(() =>
+          expect(fleet.request).toHaveBeenCalledWith('first', 'updates.download', undefined),
+        )
+        fleet.fleetHostEvent('first', { type: 'updates.changed', status: downloading })
+        fleet.install('first', true)
+        fleet.fleetHostEvent('first', { type: 'updates.changed', status: ready })
+        fleet.fleetHostClosed('first')
+        fleet.install('first', false)
+        fleet.fleetHostOpened('first')
+        await vi.waitFor(() => expect(fleet.restarts()).toEqual(['first']))
+      } finally {
+        fleet.cleanup()
+      }
+    })
+
+    it('does not discard a live host wait when completed updates are dismissed', async () => {
+      const fleet = await harnessFixture()
+      try {
+        await fleet.updateFleetNode('first', { joinBatch: true })
+        fleet.fleetHostClosed('first')
+        fleet.resetFleetCompleted()
+        fleet.install('first', false)
+        expect(fleet.restarts()).toEqual([])
+        fleet.fleetHostOpened('first')
+        await vi.waitFor(() => expect(fleet.restarts()).toEqual(['first']))
+      } finally {
+        fleet.cleanup()
+      }
+    })
+
+    it('preserves an automatic request when its batch is cancelled and rechecks policy once', async () => {
+      const fleet = await harnessFixture(true)
+      try {
+        await fleet.evaluateAutoUpdateSshHosts('first')
+        await fleet.updateFleetNode('first', { joinBatch: true })
+        expect(fleet.useFleetUpdatesStore.getState().harnessWaits.first).toEqual({
+          auto: true,
+          batch: true,
+        })
+        await fleet.cancelFleetBatch()
+        expect(fleet.useFleetUpdatesStore.getState().harnessWaits.first).toEqual({ auto: true })
+        fleet.install('first', false)
+        await fleet.evaluateAutoUpdateSshHosts('first')
+        expect(fleet.restarts()).toEqual(['first'])
+        expect(fleet.useFleetUpdatesStore.getState().batchActive).toBe(false)
+      } finally {
+        fleet.cleanup()
+      }
+    })
+
+    it('can cancel locally or explicitly restart without waiting for installation', async () => {
+      const f = await harnessFixture()
+      try {
+        await f.updateFleetNode('first')
+        await f.cancelFleetNode('first')
+        f.install('first', false)
+        expect(f.restarts()).toEqual([])
+        expect(f.request).not.toHaveBeenCalledWith('first', 'updates.cancel', undefined)
+        f.install('first', true)
+        await f.updateFleetNode('first')
+        await f.restartFleetNodeNow('first')
+        f.install('first', false)
+        expect(f.restarts()).toEqual(['first'])
+      } finally {
+        f.cleanup()
+      }
+    })
+
+    it('refreshes the disconnected host before resuming even when automatic updates are off', async () => {
+      const f = await harnessFixture()
+      try {
+        await f.updateFleetNode('first')
+        f.fleetHostClosed('first')
+        f.install('first', false)
+        expect(f.restarts()).toEqual([])
+        f.fleetHostOpened('first')
+        await vi.waitFor(() => expect(f.restarts()).toEqual(['first']))
+        expect(hostAtMock).toHaveBeenCalledWith('first', 'agents.list', undefined)
+      } finally {
+        f.cleanup()
+      }
+    })
+
+    it('does not call a daemon download-and-install RPC for a download-only batch', async () => {
+      const fleet = await harnessFixture()
+      try {
+        fleet.useFleetUpdatesStore.setState({
+          strategy: 'downloadOnly',
+          remoteStatuses: {
+            first: makeUpdateStatus({
+              phase: 'available',
+              state: { kind: 'available', mode: 'install', version: '0.1.86' },
+            }),
+          },
+        })
+        await fleet.updateFleetNode('first', { joinBatch: true })
+        fleet.install('first', false)
+        expect(fleet.request).not.toHaveBeenCalledWith('first', 'updates.download', undefined)
+        expect(fleet.restarts()).toEqual([])
+      } finally {
+        fleet.cleanup()
+      }
+    })
+
+    it('respects download-only and now batch strategies on ready hosts', async () => {
+      const f = await harnessFixture()
+      try {
+        f.useFleetUpdatesStore.setState({ strategy: 'downloadOnly' })
+        await f.updateFleetNode('first', { joinBatch: true })
+        expect(f.node('first')?.phase).toBe('ready')
+        expect(f.restarts()).toEqual([])
+        f.useFleetUpdatesStore.setState({ strategy: 'now' })
+        await f.updateFleetNode('first', { joinBatch: true })
+        expect(f.restarts()).toEqual(['first'])
+      } finally {
+        f.cleanup()
+      }
+    })
+
     it('shows a beta remote host as updatable to 0.1.86-beta and triggers remote download cleanly', async () => {
       const requestMock = vi.fn(async (_hostId: string, method: string) => {
         if (method === 'updates.download') {
@@ -22416,6 +22647,35 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
 
       describe.each(['ssh', 'wsl'] as const)('on a computer reached over %s', (kind) => {
+        it('dispatches the requested fallback operation on Restart now during a harness wait', async () => {
+          const fleet = await setupHost(kind, () => idle)
+          const { useUpdatesStore } = await import('./updates')
+          useUpdatesStore.setState({ fleetHarnessInstalling: [HOST_ID + '\0codex'] })
+          await fleet.updateFleetNode(HOST_ID)
+          expect(fleet.node()).toMatchObject({ phase: 'waiting_idle', harnessInstalling: true })
+          expect(fleet.restart).not.toHaveBeenCalled()
+          await fleet.settle(fleet.restartFleetNodeNow(HOST_ID))
+          expect(fleet.restart).toHaveBeenCalledTimes(1)
+        })
+
+        it('waits for harness installs even without sessions or terminals', async () => {
+          let harnessInstalling = true
+          const { node, restart, start } = await setupHost(kind, () => ({
+            ...idle,
+            harnessInstalling,
+          }))
+          await start()
+          expect(node()).toMatchObject({ phase: 'waiting_idle', harnessInstalling: true })
+          const { useFleetUpdatesStore, computeFleetSummary } = await import('./fleet-updates')
+          useFleetUpdatesStore.setState({ batchActive: true })
+          expect(computeFleetSummary(NOW).selfRestartHoldHosts).toContain('Box')
+          await vi.advanceTimersByTimeAsync(9_000)
+          expect(restart).not.toHaveBeenCalled()
+          harnessInstalling = false
+          await vi.advanceTimersByTimeAsync(6_000)
+          expect(restart).toHaveBeenCalledOnce()
+        })
+
         it('asks an older version, which does not know the request, for its lists', async () => {
           const { read, restart, start } = await setupHost(kind, () => {
             throw coded('unknown_method')

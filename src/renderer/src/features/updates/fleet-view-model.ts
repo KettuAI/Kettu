@@ -148,10 +148,11 @@ export function fleetErrorCause(error: string | null | undefined, t: TFunction<'
 
 /** What a client waiting to restart waits for, naming background processes when there are any. */
 export function fleetWaitingText(
-  node: Pick<FleetNodeSnapshot, 'backgroundTerminals'> | null | undefined,
+  node: Pick<FleetNodeSnapshot, 'backgroundTerminals' | 'harnessInstalling'> | null | undefined,
   t: TFunction<'updates'>,
 ): string {
   const count = node?.backgroundTerminals ?? 0
+  if (!count && node?.harnessInstalling) return t('dialog.harnessWaiting')
   return count > 0 ? t('fleet.nodeWaitingBackground', { count }) : t('fleet.nodeWaitingIdle')
 }
 
@@ -532,9 +533,13 @@ function buildTasks(
           title: t('fleet.taskBusyTitle', { host }),
           sub:
             confirmError ??
-            (hasTerminals ? t('fleet.taskBusyTerminalsSub') : t('fleet.taskBusySub')),
+            (hasTerminals
+              ? t('fleet.taskBusyTerminalsSub')
+              : t(node.harnessInstalling ? 'dialog.harnessBusy' : 'fleet.taskBusySub')),
           cardTitle: t('fleet.cardSingleBusyTitle', { host }),
-          cardSub: confirmError ?? t('fleet.cardSingleBusySub'),
+          cardSub:
+            confirmError ??
+            t(node.harnessInstalling ? 'dialog.harnessBusy' : 'fleet.cardSingleBusySub'),
           cardActionLabel: t('fleet.cardSingleActionResolve'),
           directOnCard: false,
           focusRow: fleetTaskRowId(id),

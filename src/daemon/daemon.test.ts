@@ -1278,12 +1278,13 @@ describe('collectDaemonBusyWork (#7472)', () => {
       timeoutMs: 2_000,
       hosts: {
         status: () => baseStatus,
-        busySessionsChecked: async () => ({ sessions: [], covered: true }),
+        busySessionsChecked: async () => ({ sessions: [], harnessInstalling: true, covered: true }),
         busyTerminalsChecked: async () => ({ terminals: [], covered: false }),
       },
     })
     expect(terminalTimedOut).toEqual({
       sessions: [],
+      harnessInstalling: true,
       terminals: [],
       systemdCgroupKill: false,
       sessionsCovered: true,
