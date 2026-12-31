@@ -91,6 +91,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/agent-manager/opencode.test.ts',
   'src/agent-host/bots/bot-chats.test.ts',
   'src/agent-host/bots/bots.test.ts',
+  'src/agent-host/bots/move-files.test.ts',
   'src/agent-host/bots/webhooks.test.ts',
   'src/agent-host/claude/claude-root-sandbox.test.ts',
   'src/agent-host/download-failure.test.ts',
