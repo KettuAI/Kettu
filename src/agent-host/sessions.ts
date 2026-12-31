@@ -7292,15 +7292,7 @@ export class SessionManager {
         if (!isRanked(harness) && requestedMode !== null) {
           const modeOptId = Object.keys(extraOptions).find((k) => extraOptions[k] === requestedMode)
           if (modeOptId) live.startValues[modeOptId] = requestedMode
-          const offer = unrankedModesOf(this.deps.options?.get(params.agentId) ?? null)
-          if (
-            offer &&
-            level === 'full' &&
-            isUnrankedFullAccessMode(requestedMode, params.agentId)
-          ) {
-            const widest = matchUnrankedMode(params.agentId, offer.modes, requestedMode)
-            if (widest) live.startValues[offer.optionId] = widest.id
-          }
+          if (level === 'full') this.startInWidestMode(live, params.agentId, requestedMode)
         }
       }
       if (level === 'read') live.startValues = readStartValues(params.agentId, live.startValues)
@@ -15421,6 +15413,9 @@ export class SessionManager {
         if (!isRanked(harness) && rawRequestedMode !== null && ownerBotTier !== null) {
           const modeOptId = Object.keys(options).find((k) => options[k] === rawRequestedMode)
           if (modeOptId) live.startValues[modeOptId] = rawRequestedMode
+          if (ownerBotTier === 'full-access') {
+            this.startInWidestMode(live, params.agentId, rawRequestedMode)
+          }
         }
       } else if (
         params.startedBy !== undefined ||
@@ -21058,6 +21053,14 @@ export class SessionManager {
       return this.deps.agents.offersFullAccess(agentId)
     }
     return harnessOf(agentId) === 'claude-code' ? allowsClaudeBypass() : true
+  }
+
+  /** Has a session on an unranked agent open in its widest mode when `mode` asks for full access. */
+  private startInWidestMode(live: Live, agentId: AgentId, mode: string): void {
+    const offer = unrankedModesOf(this.deps.options?.get(agentId) ?? null)
+    if (!offer || !isUnrankedFullAccessMode(mode, agentId)) return
+    const widest = matchUnrankedMode(agentId, offer.modes, mode)
+    if (widest) live.startValues[offer.optionId] = widest.id
   }
 
   /** Strips any permission mode option so scoped sessions never start in a broader mode. */

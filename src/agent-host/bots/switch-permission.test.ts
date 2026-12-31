@@ -428,6 +428,27 @@ it('starts work with full access on an agent that opens in plan by itself', asyn
   const work = await h.deliver('full', 'full-access', 'opencode')
   expect(h.seen[0]).toMatchObject({ mode: 'build' })
   expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'build' })
+  // As another computer asks for it.
+  const far = await h.sessions.create({
+    agentId: 'opencode',
+    projectPath: folder,
+    prompt: [{ type: 'text', text: 'From afar' }],
+    title: 'Far job',
+    scope: { level: 'commands', web: true },
+    permissionMode: 'full-access',
+    options: { mode: 'full-access' },
+    registerProject: false,
+    bot: {
+      botId: 'far-bot',
+      role: 'work',
+      requestId: 'far-1',
+      homeHostId: 'far',
+      sourceKind: 'main',
+    },
+  } as Parameters<typeof h.sessions.create>[0])
+  await vi.waitFor(async () =>
+    expect(await h.sessions.toolMode(far.id)).toMatchObject({ id: 'build' }),
+  )
 })
 
 it('does not go back to full access from a mode that asks', async () => {
