@@ -15,6 +15,8 @@ describe('checks card ratios (#14381)', () => {
     'Next run 1/2',
     'Next run 12 / 31',
     'Updated tests 12/31 12:00',
+    'Updated tests 12/31',
+    'Tests 12/31 12:00',
     'Next run 4/5 testsuite',
     '03/04 at noon',
     'Updated 12/31, ready',
@@ -23,6 +25,16 @@ describe('checks card ratios (#14381)', () => {
     'Passed 12/31',
     '失败 12/31',
     '通过 12/31',
+    '12/31 通过',
+    '已于 12/31 通过',
+    '12/31 失败',
+    '12/31 passed',
+    '12/31 failed',
+    '5/6 passed',
+    '12/31 项目上线',
+    '编号A46/48',
+    'Dates:2026/12/31',
+    'Dates:12/31/2026',
     'Next run 2026/12/31 12:00',
     'Updated 12/31/2026',
   ])('keeps the date in "%s" out of the totals', (detail) => {
@@ -44,6 +56,22 @@ describe('checks card ratios (#14381)', () => {
     expect(checks('31/12')[0]).toMatchObject({ state: 'ok', parts: null, detail: '31/12' })
   })
 
+  it.each(['2/10 failed', '2/10 失败'])('keeps "%s" as failure detail', (detail) => {
+    const rows = checks(detail, 'failed')
+    expect(rows[0]).toMatchObject({ state: 'bad', parts: null, detail })
+    expect(countChecks(rows)).toEqual({ ok: 0, bad: 1, warn: 0, wait: 0 })
+  })
+
+  it.each([
+    ['failed', 'bad'],
+    ['warn', 'warn'],
+    ['', 'wait'],
+  ])('keeps the row for state "%s" with a zero total', (state, expected) => {
+    const rows = checks('0/0', state)
+    expect(rows[0]).toMatchObject({ state: expected, parts: null, detail: '0/0' })
+    expect(countChecks(rows)).toEqual({ ok: 0, bad: 0, warn: 0, wait: 0, [expected]: 1 })
+  })
+
   it.each([
     ['46/48', 46, 2],
     ['4/5', 4, 1],
@@ -54,7 +82,12 @@ describe('checks card ratios (#14381)', () => {
     ['5/6 个用例', 5, 1],
     ['Ran 2 / 3 checks', 2, 1],
     ['Ran 4/5 cases', 4, 1],
-    ['5/6 passed', 5, 1],
+    ['Tests 4/5', 4, 1],
+    ['数量：4/5', 4, 1],
+    ['项数：3/5', 3, 2],
+    ['Tests:4/5', 4, 1],
+    ['完成，46/48', 46, 2],
+    ['Done,46/48', 46, 2],
     ['Tests: 3/8', 3, 5],
     ['Ran tests: 4/5 00:12 elapsed', 4, 1],
     ['数量： 4/5 00:12', 4, 1],
@@ -75,12 +108,22 @@ describe('checks card ratios (#14381)', () => {
     })
   })
 
-  it('reads failures from the state and keeps a date in the detail', () => {
-    expect(checks('Next run 12/31', 'failed 2/10')[0]).toMatchObject({
-      state: 'bad',
-      parts: { passed: 8, lost: 2 },
-      aside: '8/10',
-      detail: 'Next run 12/31',
+  it('keeps a warning beside a complete count', () => {
+    expect(checks('', 'warn 5/5 项')[0]).toMatchObject({
+      state: 'warn',
+      parts: { passed: 5, lost: 0 },
     })
   })
+
+  it.each(['failed 2/10', 'failed 2/10 tests', '2/10 tests failed'])(
+    'reads failures from "%s" and keeps a date in the detail',
+    (state) => {
+      expect(checks('Next run 12/31', state)[0]).toMatchObject({
+        state: 'bad',
+        parts: { passed: 8, lost: 2 },
+        aside: '8/10',
+        detail: 'Next run 12/31',
+      })
+    },
+  )
 })
