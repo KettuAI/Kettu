@@ -636,6 +636,7 @@ import { sendsFile } from './sends'
 import { imageHandlers } from './host/image-handlers'
 import { sideHandlers } from './host/side-handlers'
 import { fromThere, startTaskOnce } from './host/sent-once'
+import { taskStepHandlers } from './host/task-step-handlers'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { ThreadStore } from './threads/store'
 import { UsageManager } from './usage/manager'
@@ -12521,14 +12522,8 @@ export class AgentHost {
         this.tasks.answer(taskId, roundId, outcome, note ?? null),
       'tasks.triggerInput': ({ taskId, ...rest }) => this.tasks.triggerInput(taskId, rest),
       'tasks.completeStep': ({ taskId, ...rest }) => this.tasks.completeStep(taskId, rest),
-      'tasks.retriggerStep': ({ taskId, requestId, ...rest }) => {
-        const send = () => this.tasks.retriggerStep(taskId, rest)
-        return sessions.sends.onceFor(taskId, requestId, send, () => this.tasks.get(taskId))
-      },
-      'tasks.retry': ({ taskId, stepId, note }) => this.tasks.retry(taskId, stepId, note ?? null),
+      ...taskStepHandlers(this.tasks, sessions),
       'tasks.clearAsking': ({ taskId, roundId }) => this.tasks.clearAsking(taskId, roundId),
-      'tasks.reopenRound': ({ taskId, roundId, note }) =>
-        this.tasks.reopenRound(taskId, roundId, note ?? null),
       'tasks.runLocal': ({ taskId, stepId }) => this.tasks.runLocal(taskId, stepId),
       'tasks.extendSendBackLimit': ({ taskId, stepId }) =>
         this.tasks.extendSendBackLimit(taskId, stepId),

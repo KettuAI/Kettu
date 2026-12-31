@@ -63,6 +63,7 @@ type First = {
   maxRounds?: number | null
   maxDurationMinutes?: number | null
   worktree?: TaskWorktreeChoice
+  skip?: string[]
   language?: string
   /** The port Start was pressed at. */
   portId?: string
@@ -1238,6 +1239,7 @@ export class WorkflowSuggestions {
         ? { maxDurationMinutes: first.maxDurationMinutes }
         : {}),
       ...(first.worktree !== undefined ? { worktree: first.worktree } : {}),
+      ...(first.skip?.length ? { skip: first.skip } : {}),
       ...(first.language ? { language: first.language } : {}),
     }
     const from = {

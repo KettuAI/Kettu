@@ -220,12 +220,14 @@ describe('workflow suggestion card invalidation and revocation (#4410)', () => {
     const { done } = await ctx.suggestions.start(card2.id, {
       maxRounds: 15,
       maxDurationMinutes: 60,
+      skip: ['review'],
     })
     const started = await done
     expect(started.answer.kind).toBe('started')
     expect(ctx.startedCalls).toHaveLength(1)
     expect(ctx.startedCalls[0]!.maxRounds).toBe(15)
     expect(ctx.startedCalls[0]!.maxDurationMinutes).toBe(60)
+    expect(ctx.startedCalls[0]!.skip).toEqual(['review'])
     // Omitting permissionMode defaults to 'inherit' so mobile/older clients inherit the main session mode.
     expect(ctx.startedCalls[0]!.permissionMode).toBe('inherit')
 

@@ -177,6 +177,7 @@ export function reopenEndedTask(task: TaskRecord, now: number): void {
   task.end = null
   task.endedAt = null
   task.ending = null
+  delete task.endedEarly
   delete task.heldSince
   for (const round of task.rounds) delete round.pausedByCircuitBreaker
 }

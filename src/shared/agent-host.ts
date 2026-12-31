@@ -3567,6 +3567,8 @@ export interface HostContract
       maxDurationMinutes?: number | null
       // Optional workspace selection for `start`: `false` runs in the project folder, or worktree options.
       worktree?: TaskWorktreeChoice
+      // Steps the user left out on the card, by id, for `start`.
+      skip?: string[]
       // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
       language?: string
     }
@@ -3636,6 +3638,19 @@ export interface HostContract
       /** The same for a call repeated because its answer was lost, which runs once. */
       requestId?: string
     }
+    result: TaskView
+  }
+  // Leaves a step out, or takes it in again with `skip: false`. A step at work stops and the task
+  // goes on after it with every change kept; taking in a step already passed stops what came after.
+  'tasks.skipStep': {
+    params: { taskId: string; stepId: string; skip: boolean }
+    result: TaskView
+  }
+  // Ends the task as done where it is: what runs stops, the steps after it are not done.
+  'tasks.finishEarly': { params: { taskId: string }; result: TaskView }
+  // Gives a finished step another of its outcomes and goes on from there, stopping what came after.
+  'tasks.changeOutcome': {
+    params: { taskId: string; stepId: string; outcome: string; note?: string }
     result: TaskView
   }
   // Lets a step that waits for the user, or is held by them, go on.
@@ -5740,6 +5755,9 @@ export const HOST_METHODS = [
   'tasks.triggerInput',
   'tasks.completeStep',
   'tasks.retriggerStep',
+  'tasks.skipStep',
+  'tasks.finishEarly',
+  'tasks.changeOutcome',
   'tasks.retry',
   'tasks.clearAsking',
   'tasks.reopenRound',
