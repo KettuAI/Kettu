@@ -77,7 +77,6 @@ import {
   PanelButton,
 } from '@renderer/features/shell/panel-button'
 import { openComputerSettings } from '@renderer/features/settings/host-sections'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePreviewChoice } from '@renderer/features/slots/preview-choice'
 import { FileSlot, PreviewChoiceMenu } from '@renderer/features/slots/preview-slot'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -1871,17 +1870,11 @@ function PictureStage({
 
   useEffect(() => {
     if (!element) return
-    const syncStage = () => setStage({ width: element.clientWidth, height: element.clientHeight })
-    const resizeDefer = createShellResizeDeferrer(element, syncStage)
     const observer = new ResizeObserver(([entry]) => {
-      if (resizeDefer.defer()) return
       if (entry) setStage({ width: entry.contentRect.width, height: entry.contentRect.height })
     })
     observer.observe(element)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [element])
 
   useEffect(() => {
