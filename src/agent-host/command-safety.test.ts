@@ -101,6 +101,7 @@ describe('unsafeCommand', () => {
     ...['buildx', 'builder'].map((name) => [`docker ${name} inspect`, '--bootstrap']),
     ['kubectl', 'delete ns x', 'drain x', '-n get delete pods', '--token=x get pods', 'logs -fs x'],
     ['kubectl get pods', '--profile-output=x', '--cache-dir=x', '--client-key=x', '-As x'],
+    ['kubectl version --client', '--server=x', '--client-certificate=x', '--as_uid=x'],
     ['terraform', 'destroy -auto-approve', 'state rm x', 'workspace delete x', '-chdir x plan'],
     ['terraform plan', '-out=x', '-generate-config-out=x', '-state-out=x', '-backup=x'],
   ])('checks arguments and open prefixes for %s', (cmd, ...args) => {
@@ -468,6 +469,7 @@ describe('unsafeCommand', () => {
       'cargo test',
       'go test ./...',
       'kubectl --context delete get pods -ojson -nmyns && docker ps && docker compose -fa=b ps',
+      'kubectl diff --server-side -f x && kubectl get pods --server-print=false',
       'terraform -chdir=x plan && terraform state list && terraform workspace show',
     ]) {
       safe(command)

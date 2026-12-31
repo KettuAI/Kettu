@@ -1055,13 +1055,11 @@ function unsafeDeno(args: readonly string[], open: boolean): boolean {
 
 const INFRA_OPT =
   /^(docker:(-[cl]|--context|--log-level)|(docker-)?compose:(-[fp]|--(file|project-name|project-directory|env-file|profile|ansi|progress))|buildx:--builder|kubectl:(-[nv]|--(namespace|context|cluster|user|v)))$/
-const KUBE_OK = /^(get|describe|logs|explain|top|version|api-resources|api-versions|diff)$/
 const KUBE_BAD =
-  /^--(as|cache|certificate|client|insecure|kubeconfig|kuberc|password|profile|server|tls|token|username)([-_=]|$)|^-[^-onlLcv=]*s/
+  /^--(as([-_](group|uid|user[-_]extra))?|cache[-_]dir|certificate[-_]authority|client[-_](certificate|key)|insecure[-_]skip[-_]tls[-_]verify|kubeconfig|kuberc|password|profile([-_]output)?|server|tls[-_]server[-_]name|token|username)(=|$)|^-[^-onlLcv=]*s/
 const DOCKER_SUB = /^(compose|buildx|builder|system|container|image|volume|network|context|stack)$/
-const DOCKER_OK =
-  /^(docker:(ps|logs|inspect|top|port|history|info|version|images|stats)|(docker-)?compose:(ps|ls|logs|top|port|images|version)|buildx:(ls|du|version)|history:(ls|logs|inspect)|system:(df|info)|container:(ls|list|ps|logs|inspect|top|port|stats)|image:(ls|list|inspect|history)|(network|volume|context):(ls|list|inspect)|context:show|stack:(ls|ps))$/
-
+const INFRA_OK =
+  /^(kubectl:(get|describe|logs|explain|top|version|api-resources|api-versions|diff)|docker:(ps|logs|inspect|top|port|history|info|version|images|stats)|(docker-)?compose:(ps|ls|logs|top|port|images|version)|buildx:(ls|du|version)|history:(ls|logs|inspect)|system:(df|info)|container:(ls|list|ps|logs|inspect|top|port|stats)|image:(ls|list|inspect|history)|(network|volume|context):(ls|list|inspect)|context:show|stack:(ls|ps))$/
 function unsafeInfra(group: string, args: readonly string[], open: boolean): boolean {
   const option = (name: string): boolean => INFRA_OPT.test(`${group}:${name}`)
   const risky = (flag: RegExp): boolean => open || args.some((a) => flag.test(a))
@@ -1073,8 +1071,8 @@ function unsafeInfra(group: string, args: readonly string[], open: boolean): boo
     else if (group === 'docker' && DOCKER_SUB.test(arg)) group = arg === 'builder' ? 'buildx' : arg
     else if (group === 'buildx' && arg === 'history') group = arg
     else if (group === 'buildx' && arg === 'inspect') return risky(/^--bootstrap(=|$)/)
-    else if (group === 'kubectl') return !KUBE_OK.test(arg) || risky(KUBE_BAD)
-    else if (group !== 'terraform') return !DOCKER_OK.test(`${group}:${arg}`)
+    else if (group === 'kubectl' && risky(KUBE_BAD)) return true
+    else if (group !== 'terraform') return !INFRA_OK.test(`${group}:${arg}`)
     else if (arg.startsWith('-chdir=')) continue
     else if (arg === 'plan') return risky(/^--?(out|generate-config-out|state-out|backup)(=|$)/)
     else if (/^(state|workspace)$/.test(arg)) return !/^(list|show)$/.test(args[i + 1] ?? '')
