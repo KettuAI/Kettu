@@ -9,6 +9,7 @@ import {
   classifyAgyCompactText,
   compactsAgy,
   createAgyAutoCompactState,
+  createAgyCompactionOutput,
   effectiveAgyContextUsage,
   isAgyContextAboveAutoCompactThreshold,
   observeAgyAutoCompactUsage,
@@ -17,7 +18,7 @@ import {
   shouldTriggerAgyAutoCompact,
 } from './agy-compact'
 import type { SessionTarget } from '../connection'
-import { newTurnScope } from '../session-updates'
+import { newTurnScope, type MapperContext } from '../session-updates'
 import { isKnownContextUsage } from '../sessions/compact-usage'
 
 describe('AgyRunningCompacts', () => {
@@ -39,6 +40,52 @@ describe('AgyRunningCompacts', () => {
     await later()
     expect(shown).toEqual(['twice'])
     expect(compacts.delete('closed')).toBe(false)
+
+    // One that was stopped is still known, however often, until its prompt ends.
+    compacts.add('stopped')
+    for (const id of ['stopped', 'stopped', 'unknown']) compacts.stop(id)
+    await later()
+    expect(shown).toEqual(['twice'])
+    expect(['stopped', 'stopped', 'unknown'].map((id) => compacts.delete(id))).toEqual([
+      null,
+      false,
+      false,
+    ])
+  })
+})
+
+describe('createAgyCompactionOutput', () => {
+  const usage = { used: 9, size: 10, cost: null, tokens: null }
+  /** The patches in a thread of these entries, each with what it changes. */
+  const patches = (kinds: string[], ...args: [('completed' | 'failed')?, boolean?]) => {
+    const entries = kinds.map((kind, at) => {
+      const [name, status] = kind.split(' ')
+      return { kind: name, id: `e:${at}`, status }
+    })
+    const byId = Object.fromEntries(entries.map((entry) => [entry.id, entry]))
+    const thread = { order: Object.keys(byId), byId, session: { usage } }
+    const ctx = { thread, scope: newTurnScope(), now: 0, nextId: () => 'new' }
+    const output = createAgyCompactionOutput(ctx as unknown as MapperContext, ...args)
+    return output.patches.map((patch) => {
+      if (patch.op === 'entry.update') return `${patch.id} ${JSON.stringify(patch.changes)}`
+      if (patch.op === 'entry.add') return `add ${(patch.entry as { status?: string }).status}`
+      return patch.op === 'session.update' && patch.changes.usage?.pending ? 'pending' : patch.op
+    })
+  }
+
+  it("ends the last turn's running compaction, else adds one unless told not to", () => {
+    const running = ['compaction completed', 'turn_end', 'user', 'compaction in_progress', 'tool']
+    expect(patches(running)).toEqual(['e:3 {"status":"completed"}', 'pending'])
+    expect(patches(running, 'completed', false)).toEqual(['e:3 {"status":"completed"}', 'pending'])
+    expect(patches(running, 'failed')).toEqual(['e:3 {"status":"failed"}'])
+    for (const none of [
+      ['user'],
+      ['compaction in_progress', 'turn_end'],
+      ['compaction cancelled'],
+    ]) {
+      expect(patches(none)).toEqual(['add completed', 'pending'])
+      expect(patches(none, 'completed', false)).toEqual([])
+    }
   })
 })
 

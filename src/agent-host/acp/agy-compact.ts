@@ -104,8 +104,8 @@ function runningCompaction({ order, byId }: ThreadState): string | null {
  * so the divider shows as running from when agy took the command until it ends.
  */
 export class AgyRunningCompacts {
-  /** Each with the timer that shows its divider. */
-  private readonly sessions = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Each with the timer that shows its divider, or null once the user stopped it. */
+  private readonly sessions = new Map<string, ReturnType<typeof setTimeout> | null>()
 
   /** `targetOf` gives a session's target only while a prompt of it runs. */
   constructor(private readonly targetOf: (sessionId: string) => SessionTarget | undefined) {}
@@ -115,19 +115,21 @@ export class AgyRunningCompacts {
     // A steered command joins the thread right after this, and its divider goes below it.
     const timer = setTimeout(() => {
       const target = this.targetOf(sessionId)
-      const ctx = target?.context()
-      if (!target || !ctx || runningCompaction(ctx.thread) !== null) return
-      const out: MapperOutput = { patches: [], effects: [] }
-      const id = `c:${ctx.nextId()}`
-      addEntry(ctx, out, { kind: 'compaction', id, status: 'in_progress', summary: '' })
-      target.apply(out)
+      target?.apply(createAgyCompactionOutput(target.context(), 'in_progress'))
     }, 0)
     this.sessions.set(sessionId, timer)
   }
 
-  delete(sessionId: string): boolean {
-    clearTimeout(this.sessions.get(sessionId))
-    return this.sessions.delete(sessionId)
+  /** From here on its divider may end, when it shows, but none is added. */
+  stop(sessionId: string): void {
+    if (this.delete(sessionId) !== false) this.sessions.set(sessionId, null)
+  }
+
+  /** Forgets the session's command: false when it had none, null for one that was stopped. */
+  delete(sessionId: string): boolean | null {
+    const timer = this.sessions.get(sessionId)
+    if (timer) clearTimeout(timer)
+    return this.sessions.delete(sessionId) && (timer === null ? null : true)
   }
 
   clear(): void {
@@ -135,13 +137,10 @@ export class AgyRunningCompacts {
   }
 }
 
-/**
- * Ends the running compaction, with the pending post-compact usage, or adds one that is over when
- * none runs. Without `add` it does not: one that was stopped has its end already.
- */
+/** Sets the running compaction's status, or adds one if `add`. Completing it leaves usage pending. */
 export function createAgyCompactionOutput(
   ctx: MapperContext,
-  status: 'completed' | 'failed' = 'completed',
+  status: 'in_progress' | 'completed' | 'failed' = 'completed',
   add = true,
 ): MapperOutput {
   const out: MapperOutput = { patches: [], effects: [] }
@@ -149,7 +148,7 @@ export function createAgyCompactionOutput(
   if (running !== null) out.patches.push({ op: 'entry.update', id: running, changes: { status } })
   else if (add)
     addEntry(ctx, out, { kind: 'compaction', id: `c:${ctx.nextId()}`, status, summary: '' })
-  if (status === 'failed' || out.patches.length === 0) return out
+  if (status !== 'completed' || out.patches.length === 0) return out
   const previous = ctx.thread.session.usage
   out.patches.push({
     op: 'session.update',

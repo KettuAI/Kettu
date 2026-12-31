@@ -256,12 +256,13 @@ describe("agy's /compact", () => {
       expect(dividers((await compactTurn('1.5.9', text)).entries()), text).toEqual([])
     }
     // The host ends the divider of a turn that was stopped, which shows as cancelled.
-    const stopped = await compactTurn('1.5.9', '/compact', 'cancelled')
-    expect(dividers(stopped.entries()).filter((e) => e.status === 'completed')).toEqual([])
+    const stopped = await runningCompact('cancelled')
+    expect(await stopped.end()).toMatchObject([{ status: 'in_progress' }])
+    expect(stopped.thread.usage()).toEqual(stopped.usage)
   })
 
   /** Sends `/compact` to an agy that is silent until `finish`, once its divider shows as running. */
-  async function runningCompact(stopReason?: 'end_turn' | 'refusal') {
+  async function runningCompact(stopReason?: 'end_turn' | 'cancelled' | 'refusal') {
     let finish!: () => void
     const silent = new Promise<void>((resolve) => (finish = resolve))
     const { connection } = connect('1.5.9', () => silent, [], true, stopReason)
@@ -306,6 +307,55 @@ describe("agy's /compact", () => {
     await turn
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(dividers(thread.entries()).filter((e) => e.status === 'in_progress')).toEqual([])
+  })
+
+  it('leaves the next turn alone when agy takes a command only after its own ended', async () => {
+    const ends: (() => void)[] = []
+    const { connection } = connect('1.5.18', () => {
+      // A prompt that comes meanwhile answers the one before it.
+      ends.at(-1)?.()
+      return new Promise<void>((resolve) => ends.push(resolve))
+    })
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/tmp/agy-probe')
+    const thread = threadTarget()
+    connection.register(sessionId, thread.target)
+    const first = connection.prompt(sessionId, [{ type: 'text', text: 'go on' }])
+    await vi.waitFor(() => expect(ends).toHaveLength(1))
+    type Chain = { steer(send: () => Promise<unknown>): Promise<string> }
+    const chain = (connection as unknown as { chains: Map<string, Chain> }).chains.get(sessionId)!
+    const take = chain.steer.bind(chain)
+    let tell!: () => void
+    const told = new Promise<void>((resolve) => (tell = resolve))
+    chain.steer = async (send) => {
+      const outcome = await take(send)
+      await told
+      return outcome
+    }
+    const steered = connection.steer(sessionId, [{ type: 'text', text: '/compact' }])
+    await vi.waitFor(() => expect(ends).toHaveLength(2))
+    ends[1]!()
+    await first
+    const second = connection.prompt(sessionId, [{ type: 'text', text: 'next' }])
+    await vi.waitFor(() => expect(ends).toHaveLength(3))
+    tell()
+    expect(await steered).toBe('injected')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    ends[2]!()
+    await second
+    expect(dividers(thread.entries())).toEqual([])
+  })
+
+  it('leaves a divider that still runs alone when another message ends', async () => {
+    const { connection } = connect('1.5.9')
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/tmp/agy-probe')
+    const thread = threadTarget()
+    connection.register(sessionId, thread.target)
+    const entry: ThreadEntry = { kind: 'compaction', id: 'c:1', status: 'in_progress', summary: '' }
+    thread.target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
+    await connection.prompt(sessionId, [{ type: 'text', text: 'go on' }])
+    expect(dividers(thread.entries())).toEqual([entry])
   })
 
   it('ends it when agy was done just before it was stopped', async () => {
