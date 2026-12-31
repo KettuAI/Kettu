@@ -23,6 +23,8 @@ export type MarketPicture =
 
 interface Wish {
   read: () => Promise<string | null>
+  /** Where the full picture is, for a small one. */
+  smallOf: string | null
   /** How many places show it now. */
   wanted: number
   state: 'waiting' | 'reading' | 'resting'
@@ -35,6 +37,10 @@ export const useMarketPicturesStore = create<{ pictures: Record<string, string> 
 }))
 
 const cache = new DisplayAwareCache(MAX_MARKET_PICTURES)
+/** A list names a listing's icon and preview in small, at the address of the full one with this after it. */
+const SMALL = '/small'
+/** The keys of the small pictures read so far, by where the full one is. */
+const smallKeys = new Map<string, string>()
 /** In the order they were asked for. */
 const wishes = new Map<string, Wish>()
 let reading = 0
@@ -62,6 +68,7 @@ async function grant(key: string, wish: Wish): Promise<void> {
   wish.tries++
   if (src !== null) {
     wishes.delete(key)
+    if (wish.smallOf) smallKeys.set(wish.smallOf, key)
     useMarketPicturesStore.setState((s) => ({ pictures: cache.put(s.pictures, key, src) }))
   } else if (wish.wanted === 0 || wish.tries >= PICTURE_TRIES) {
     wishes.delete(key)
@@ -83,6 +90,9 @@ export function wantPicture(hostId: string | null, picture: MarketPicture): () =
   if (!wish) {
     wish = {
       read: () => readPicture(hostId, picture),
+      smallOf: picture.of.url.endsWith(SMALL)
+        ? place(hostId, picture.of.url.slice(0, -SMALL.length))
+        : null,
       wanted: 0,
       state: 'waiting',
       tries: 0,
@@ -103,6 +113,8 @@ export function wantPicture(hostId: string | null, picture: MarketPicture): () =
   }
 }
 
+const place = (hostId: string | null, url: string): string => `${hostId ?? 'local'}:${url}`
+
 /** The bytes of one SHA-256 never change, so a picture is kept by it. */
 export const pictureKey = (hostId: string | null, { kind, of }: MarketPicture): string =>
   `${hostId ?? 'local'}:${kind}:${of.sha256.toLowerCase()}`
@@ -122,7 +134,8 @@ const NO_PICTURES: readonly MarketPicture[] = []
 
 /**
  * The pictures as data URLs, each null until it is there; asked for while `wanted`, such as while
- * what shows them is in view. Give the same array while the pictures are the same.
+ * what shows them is in view. The small one a list showed stands in for a full one on its way. Give
+ * the same array while the pictures are the same.
  */
 export function useMarketPictures(
   pictures: readonly MarketPicture[],
@@ -133,10 +146,15 @@ export function useMarketPictures(
     () => pictures.map((picture) => pictureKey(hostId, picture)),
     [pictures, hostId],
   )
+  const missing = useMarketPicturesStore((s) => keys.some((key) => s.pictures[key] === undefined))
   const found = useMarketPicturesStore(
-    useShallow((s) => keys.map((key): string | null => s.pictures[key] ?? null)),
+    useShallow((s) =>
+      keys.map((key, index): string | null => {
+        const small = smallKeys.get(place(hostId, pictures[index]!.of.url))
+        return s.pictures[key] ?? (small ? s.pictures[small] : undefined) ?? null
+      }),
+    ),
   )
-  const missing = found.includes(null)
   useEffect(() => (keys.length > 0 ? retainPictures(keys) : undefined), [keys])
   useEffect(() => {
     if (!wanted || !missing) return
