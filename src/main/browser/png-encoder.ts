@@ -1,16 +1,16 @@
-// 主进程无损 PNG 异步编码封装：复用常驻 worker_threads 线程与 Transferable 零拷贝通道，
-// 将 NativeImage 的 BGRA 位图在后台线程编码为标准无损 PNG / Data URL；worker 不可用时安全回退 Electron 原生编码。
+// Transfer BGRA bitmaps to an on-demand PNG worker, with native encoding as a fallback.
 
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import type { NativeImage } from 'electron'
+import { createLogger } from '../log'
 import pngWorkerPath from './png-worker?modulePath'
 import type { PngEncodeReply, PngEncodeRequest } from './png-codec'
 
-/** 单次后台 PNG 编码超时保护（毫秒），超时后自动回退主进程同步编码。 */
+const log = createLogger('png-encoder')
 const DEFAULT_ENCODE_TIMEOUT_MS = 10_000
-/** 短时间窗口内允许重启崩溃 worker 的最大次数，超限后降级为同步回退。 */
+const DEFAULT_IDLE_TIMEOUT_MS = 60_000
 const MAX_RESTARTS = 3
 const RESTART_WINDOW_MS = 60_000
 
@@ -21,10 +21,10 @@ interface PendingEncode {
 }
 
 export interface PngEncoderOptions {
-  /** 指定 worker 脚本路径；默认自动解析打包路径或源码路径。 */
   workerPath?: string | null
-  /** 单次编码超时时间（毫秒）。 */
+  createWorker?: (path: string) => Worker
   timeoutMs?: number
+  idleTimeoutMs?: number
 }
 
 /** 解析 PNG 编码 worker 的运行脚本路径（兼容 electron-vite 打包与源码直跑测试）。 */
@@ -135,7 +135,7 @@ function extractBgraBitmap(
   }
 }
 
-/** 管理单个常驻无损 PNG 编码 worker 及其崩溃恢复与安全降级。 */
+/** Reuse one worker across bursts and retire it after the last request settles. */
 export class PngEncoderWorker {
   private worker: Worker | null = null
   private nextId = 1
@@ -143,11 +143,16 @@ export class PngEncoderWorker {
   private restarts: number[] = []
   private disabled = false
   private readonly timeoutMs: number
+  private readonly idleTimeoutMs: number
+  private idleTimer: NodeJS.Timeout | undefined
+  private readonly createWorker: (path: string) => Worker
   private readonly customWorkerPath: string | null | undefined
 
   constructor(options: PngEncoderOptions = {}) {
     this.customWorkerPath = options.workerPath
     this.timeoutMs = options.timeoutMs ?? DEFAULT_ENCODE_TIMEOUT_MS
+    this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+    this.createWorker = options.createWorker ?? ((path) => new Worker(path))
   }
 
   private ensureWorker(): Worker | null {
@@ -160,41 +165,73 @@ export class PngEncoderWorker {
       return null
     }
     try {
-      const worker = new Worker(scriptPath)
-      // 常驻后台编码线程不应阻止主进程或测试进程自然退出。
+      const worker = this.createWorker(scriptPath)
+      this.watch(worker)
       worker.unref()
-      worker.on('message', (reply: PngEncodeReply) => {
-        const entry = this.pending.get(reply.id)
-        if (!entry) return
-        this.pending.delete(reply.id)
-        clearTimeout(entry.timer)
-        if (reply.ok) entry.resolve(reply)
-        else entry.reject(new Error(reply.error))
-      })
-      let lastError: Error | null = null
-      worker.on('error', (error: Error) => {
-        lastError = error
-      })
-      worker.on('exit', (code: number) => {
-        if (this.worker === worker) this.worker = null
-        const reason =
-          lastError ?? new Error(`PNG 编码 worker 异常退出（exit code ${String(code)}）`)
-        this.failAll(reason)
-        if (code !== 0) {
-          const now = Date.now()
-          this.restarts = this.restarts.filter((at) => now - at < RESTART_WINDOW_MS)
-          this.restarts.push(now)
-          if (this.restarts.length > MAX_RESTARTS) {
-            this.disabled = true
-          }
-        }
-      })
       this.worker = worker
       return worker
-    } catch {
+    } catch (error) {
+      log.error('Could not start PNG worker', error)
       this.disabled = true
       return null
     }
+  }
+
+  private watch(worker: Worker): void {
+    let lastError: Error | undefined
+    worker.on('message', (reply: PngEncodeReply) => {
+      if (this.worker !== worker) return
+      const entry = this.takePending(reply.id)
+      if (!entry) return
+      if (reply.ok) return entry.resolve(reply)
+      entry.reject(new Error(reply.error))
+    })
+    worker.on('error', (error: Error) => {
+      lastError = error
+    })
+    worker.on('exit', (code: number) => {
+      // Intentional stops detach first. A late exit must not affect the next worker's jobs or budget.
+      if (this.worker !== worker) return
+      this.worker = null
+      this.cancelIdle()
+      this.failAll(lastError ?? new Error(`PNG worker exited unexpectedly (code ${code})`))
+      if (code === 0) return
+      const now = Date.now()
+      this.restarts = this.restarts.filter((at) => now - at < RESTART_WINDOW_MS)
+      this.restarts.push(now)
+      if (this.restarts.length > MAX_RESTARTS) this.disabled = true
+    })
+  }
+
+  private cancelIdle(): void {
+    clearTimeout(this.idleTimer)
+    this.idleTimer = undefined
+  }
+
+  private takePending(id: number): PendingEncode | undefined {
+    const entry = this.pending.get(id)
+    if (!entry) return undefined
+    this.pending.delete(id)
+    clearTimeout(entry.timer)
+    if (this.pending.size === 0) {
+      this.idleTimer = setTimeout(() => this.retireIdle(), this.idleTimeoutMs)
+      this.idleTimer.unref()
+    }
+    return entry
+  }
+
+  private retireIdle(): void {
+    if (this.pending.size !== 0) return
+    void this.stopWorker().catch((error: unknown) =>
+      log.error('Could not stop idle PNG worker', error),
+    )
+  }
+
+  private async stopWorker(): Promise<void> {
+    this.cancelIdle()
+    const worker = this.worker
+    this.worker = null
+    if (worker) await worker.terminate()
   }
 
   private failAll(error: Error): void {
@@ -205,7 +242,7 @@ export class PngEncoderWorker {
     this.pending.clear()
   }
 
-  /** 将独占 BGRA 像素缓冲以 Transferable 零拷贝提交给常驻 worker 编码。 */
+  /** Transfer an exclusively owned BGRA buffer to the worker. */
   encodeBgra(buffer: ArrayBuffer, width: number, height: number, format: 'png'): Promise<Buffer>
   encodeBgra(buffer: ArrayBuffer, width: number, height: number, format: 'dataUrl'): Promise<string>
   encodeBgra(
@@ -217,10 +254,11 @@ export class PngEncoderWorker {
     const worker = this.ensureWorker()
     if (!worker) return Promise.reject(new Error('PNG 编码 worker 不可用'))
 
+    this.cancelIdle()
     const id = this.nextId++
     return new Promise<Buffer | string>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (!this.pending.delete(id)) return
+        if (!this.takePending(id)) return
         reject(new Error(`PNG 编码超时（>${this.timeoutMs} ms）`))
       }, this.timeoutMs)
       timer.unref?.()
@@ -241,8 +279,7 @@ export class PngEncoderWorker {
         const request: PngEncodeRequest = { id, buffer, width, height, format }
         worker.postMessage(request, [buffer])
       } catch (error) {
-        this.pending.delete(id)
-        clearTimeout(timer)
+        this.takePending(id)
         reject(error instanceof Error ? error : new Error(String(error)))
       }
     })
@@ -270,12 +307,9 @@ export class PngEncoderWorker {
     }
   }
 
-  /** 终止常驻 worker 并拒绝所有未完成请求。 */
-  async shutdown(): Promise<void> {
-    const worker = this.worker
-    this.worker = null
+  shutdown(): Promise<void> {
     this.failAll(new Error('PNG 编码 worker 已关闭'))
-    if (worker) await worker.terminate()
+    return this.stopWorker()
   }
 }
 
@@ -286,17 +320,14 @@ function getSharedEncoder(): PngEncoderWorker {
   return sharedEncoder
 }
 
-/** 使用共享常驻 PNG worker 将 `NativeImage` 异步无损编码为 PNG `Buffer`（失败自动回退）。 */
 export function encodeNativeImageToPng(image: NativeImage): Promise<Buffer> {
   return getSharedEncoder().encodeNativeImageToPng(image)
 }
 
-/** 使用共享常驻 PNG worker 将 `NativeImage` 异步无损编码为 PNG Data URL（失败自动回退）。 */
 export function encodeNativeImageToDataUrl(image: NativeImage): Promise<string> {
   return getSharedEncoder().encodeNativeImageToDataUrl(image)
 }
 
-/** 关闭共享常驻 PNG 编码 worker（用于进程清理或单元测试收尾）。 */
 export async function shutdownPngEncoder(): Promise<void> {
   const encoder = sharedEncoder
   sharedEncoder = null

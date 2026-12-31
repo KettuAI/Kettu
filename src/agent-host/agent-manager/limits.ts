@@ -85,11 +85,11 @@ import type { Platform } from '@shared/platform'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { runProgram, type ProgramRun } from '../adapter-install'
 import { fingerprintZCodeProviderConfig, resolveZCodeConfigEnv } from '../zcode/credentials'
-import { buildZCodeConfigOptions } from '../zcode/connection'
+import { buildZCodeConfigOptions } from '../zcode/config-options'
 import { parseCodebuddyUserInfo } from '../codebuddy/user-settings'
 import type { CommandWords, LaunchSpec } from '../catalog'
 import { AgentRequestError, type AgentConnection, type AgentInit } from '../connection'
-import type { AgentDriver } from '../driver'
+import type { DriverInfo } from '../driver-info'
 import { HostError } from '../errors'
 import { getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
@@ -173,7 +173,7 @@ export interface UsageLimitsHost {
   ensureReady(agentId: AgentId): Promise<AgentRuntime>
   programVersion(h: Harness, spec?: LaunchSpec | null): string | null
   startEnv(slot: Slot): Env
-  driver(slot: Slot): AgentDriver
+  driverInfo(slot: Slot): DriverInfo
   sessionsChanged(agentId: AgentId): void
   stopProcess(slot: Slot): Promise<void>
   setAccount(slot: Slot, account: AgentAccount, options?: { skipClaudeProfile?: boolean }): void
@@ -510,7 +510,7 @@ export class UsageLimits {
         'antigravity',
       ].includes(slot.def.id) ||
       storedSignInReader(slot.def.id) !== null ||
-      this.host.driver(slot).reads?.limits === true
+      this.host.driverInfo(slot).reads?.limits === true
     )
   }
 
@@ -520,7 +520,7 @@ export class UsageLimits {
     return (
       !!slot &&
       (hasContextReport(slot.def.id) ||
-        this.host.driver(slot).reads?.context === true ||
+        this.host.driverInfo(slot).reads?.context === true ||
         slot.def.readsContext === true)
     )
   }

@@ -133,6 +133,10 @@ export class UsageManager {
   private readonly readerById = new Map<AgentId, LogReader>()
   private readonly logs = new Map<AgentId, LogState>()
   private stats: SourceStats[] = []
+  private statsLoaded = false
+  /** A failed first read affects snapshots, not the store availability guard for retries. */
+  private initialStatsFailed = false
+  private loadingStats: Promise<void> | null = null
   private unavailable = false
   private firstTimer: ReturnType<typeof setTimeout> | null = null
   private interval: ReturnType<typeof setInterval> | null = null
@@ -230,17 +234,13 @@ export class UsageManager {
     return { added, removed }
   }
 
-  /** Reads the stored figures, then scans once startup has settled and every interval after. */
+  /** Schedule scans without opening the database before the first scan or request. */
   start(): void {
     const { store } = this.deps
     if (!store) {
       this.unavailable = true
       return
     }
-    void store.ready.then((status) => {
-      this.unavailable = unusable(status)
-      void this.refreshStats()
-    })
     void this.readEnvs(this.activeReaders.map((r) => r.agentId)).then(() => this.publish())
     this.firstTimer = setTimeout(() => {
       this.firstTimer = null
@@ -889,13 +889,25 @@ export class UsageManager {
     this.publish()
   }
 
+  /** Source selection must include stored agents even before this run's first scan. */
+  private async ensureStats(): Promise<void> {
+    if (this.statsLoaded || this.unavailable || this.closed) return
+    await (this.loadingStats ??= this.refreshStats().finally(() => {
+      this.loadingStats = null
+    }))
+  }
+
   private async refreshStats(): Promise<void> {
     const { store } = this.deps
-    if (!store) return
+    if (!store || this.closed) return
+    if (this.unavailable) return this.publish()
     try {
       this.stats = await store.stats()
-    } catch {
-      // The database is not open; the status says so.
+      this.statsLoaded = true
+      this.initialStatsFailed = false
+    } catch (error) {
+      this.initialStatsFailed = !this.statsLoaded
+      this.deps.log('warn', `Could not read usage statistics: ${(error as Error).message}`)
     }
     this.publish()
   }
@@ -968,6 +980,7 @@ export class UsageManager {
     clock?: ClockRequest,
     filter?: UsageSummaryFilter,
   ): Promise<UsageSummary> {
+    await this.ensureStats()
     const sources = this.sources(scope)
     const { store } = this.deps
     const first = this.stats
@@ -1040,6 +1053,7 @@ export class UsageManager {
 
   /** The stored quarter hours of a range, both sources of an agent as they are. */
   async buckets(query: BucketQuery): Promise<BucketPage> {
+    await this.ensureStats()
     const { store } = this.deps
     return !store || this.unavailable ? { rows: [], next: null } : store.buckets(query)
   }
@@ -1055,6 +1069,7 @@ export class UsageManager {
   }
 
   async total(from: number, to: number): Promise<UsageTotal> {
+    await this.ensureStats()
     const { store } = this.deps
     if (!store || this.unavailable) {
       return {
@@ -1092,6 +1107,12 @@ export class UsageManager {
       if (row.cost !== null) sum.cost = (sum.cost ?? 0) + row.cost
     }
     return sum
+  }
+
+  /** External status requests need persisted counts; broadcasts use the current snapshot. */
+  async readStatus(): Promise<UsageStatus> {
+    await this.ensureStats()
+    return this.status()
   }
 
   status(): UsageStatus {
@@ -1132,7 +1153,7 @@ export class UsageManager {
       scanning: this.progress,
       recordSince: record.length > 0 ? Math.min(...record.map((s) => s.first)) : null,
       logs,
-      unavailable: this.unavailable,
+      unavailable: this.unavailable || this.initialStatsFailed,
     }
   }
 }

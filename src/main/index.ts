@@ -27,7 +27,6 @@ import { BROWSER_PARTITION, isDraftBrowserSession, sessionBrowserTabsOf } from '
 import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
 import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
-import { guardKettuFetch } from '@shared/kettu-hosts'
 import { matchLocale, resolveLocale, type Locale } from '@shared/locale'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import {
@@ -116,6 +115,7 @@ import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
+import { shutdownPngEncoder } from './browser/png-encoder'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
 import { BrowserViews } from './browser/views'
@@ -201,6 +201,7 @@ import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
 import { Reports } from './report'
 import { createStorageCleanupService } from './storage-cleanup'
 import { MediaGrants, mediaScheme, serveMedia } from './media'
+import { LazySession, LazySessionPool } from './lazy-session'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { installMenu, syncAlwaysOnTopMenu } from './menu'
@@ -229,7 +230,7 @@ import {
 } from './proxy'
 import { Sharing } from './sharing'
 import { KettuUnauthorized } from './sharing/kettu'
-import { onceFetch, type OnceSession } from './sharing/once'
+import { onceFetch } from './sharing/once'
 import { createDesktopNetworkGate, reconcileDesktopAccountChange } from './onboarding-network-gate'
 import { restrictPermissions } from './permissions'
 import { QuitFlow } from './quit'
@@ -583,30 +584,6 @@ async function start(): Promise<void> {
   }
   warnIfUnsupportedSocksProxy(settings.get().proxy)
   warnIfUnsupportedSocksBrowserProxy(settings.get().browser.proxy)
-  // Pull request authors' avatars, on a session of their own so requests follow the proxy setting
-  // and keep no cookies or storage.
-  const avatarsSession = session.fromPartition('kettu-avatars')
-  let avatarsProxy = avatarsSession.setProxy(sessionProxy(settings.get().proxy))
-  const avatars = new Avatars(async (url, init) => {
-    await avatarsProxy
-    return avatarsSession.fetch(url, init) as unknown as Promise<Response>
-  })
-  // Release notes fetched from GitHub Releases, honoring the app's proxy without cookies or HTTP cache.
-  const releaseNotesSession = session.fromPartition('kettu-release-notes', { cache: false })
-  let releaseNotesProxy = releaseNotesSession.setProxy(sessionProxy(settings.get().proxy))
-  // Offline browser extension update checks and verified zip downloads, honoring proxy without cookies.
-  const extensionUpdatesSession = session.fromPartition('kettu-extension-updates', {
-    cache: false,
-  })
-  let extensionUpdatesProxy = extensionUpdatesSession.setProxy(sessionProxy(settings.get().proxy))
-  // Tier 3 native component manifests and binaries (such as the protocol converter), honoring
-  // Kettu's proxy setting and OS system proxy without cookies or HTTP cache.
-  const nativePluginsSession = session.fromPartition('kettu-native-plugins', { cache: false })
-  let nativePluginsProxy = nativePluginsSession.setProxy(sessionProxy(settings.get().proxy))
-  // Dedicated session pinned to OS system proxy mode so agent-host and plugins can query
-  // Chromium's native Windows/macOS/Linux proxy stack (including PAC and bypass rules).
-  const systemProxySession = session.fromPartition('kettu-system-proxy', { cache: false })
-  const systemProxyReady = systemProxySession.setProxy({ mode: 'system' })
   let accountBase = ACCOUNT_URL
   try {
     accountBase = accountBaseUrl(process.env)
@@ -615,28 +592,32 @@ async function start(): Promise<void> {
   }
   const networkGate = createDesktopNetworkGate(() => settings.get(), accountBase)
   const { modeSelected, cloudOn, marketCatalogOn } = networkGate
-  // The Kettu account's requests and avatars, on a session of their own for the same reasons.
-  const accountSession = session.fromPartition('kettu-account')
-  let accountProxy = accountSession.setProxy(sessionProxy(settings.get().proxy))
-  const accountFetch = networkGate.sessionFetch(accountSession, () => accountProxy, {
-    extraUrls: [accountBase],
+  networkGate.guardSessions([session.defaultSession])
+  const toolSessions = new LazySessionPool({
+    fromPartition: (name, options) => session.fromPartition(name, options),
+    onCreated: (target) => networkGate.guardSessions([target]),
+    proxy: sessionProxy(settings.get().proxy),
   })
-  // Anonymous public Marketplace catalog reads stay isolated from `accountSession`.
-  const marketPublicSession = session.fromPartition('kettu-marketplace-public', { cache: false })
-  let marketPublicProxy = marketPublicSession.setProxy(sessionProxy(settings.get().proxy))
-  const marketPublicFetch = networkGate.sessionFetch(marketPublicSession, () => marketPublicProxy, {
-    extraUrls: [accountBase],
+  const avatars = new Avatars(toolSessions.partition('kettu-avatars').fetch)
+  const releaseNotesSession = toolSessions.partition('kettu-release-notes', { cache: false })
+  const extensionUpdatesSession = toolSessions.partition('kettu-extension-updates', {
+    cache: false,
+  })
+  const nativePluginsSession = toolSessions.partition('kettu-native-plugins', { cache: false })
+  // The host queries the OS proxy (including PAC and bypass rules), never the app proxy.
+  const systemProxySession = new LazySession(
+    () => session.fromPartition('kettu-system-proxy', { cache: false }),
+    () => ({ mode: 'system' }),
+  )
+  const accountSession = toolSessions.partition('kettu-account')
+  const accountPolicy = { extraUrls: [accountBase] }
+  const accountFetch = accountSession.guardedFetch(networkGate, accountPolicy)
+  // Anonymous public Marketplace catalog reads stay isolated from the account.
+  const marketPublicSession = toolSessions.partition('kettu-marketplace-public', { cache: false })
+  const marketPublicFetch = marketPublicSession.guardedFetch(networkGate, {
+    ...accountPolicy,
     publicMarketplace: true,
   })
-  networkGate.guardSessions([
-    session.defaultSession,
-    avatarsSession,
-    releaseNotesSession,
-    extensionUpdatesSession,
-    nativePluginsSession,
-    accountSession,
-    marketPublicSession,
-  ])
   const accountAvatars = new Avatars(accountFetch, (url) =>
     accountAvatarRequestUrl(url, accountBase),
   )
@@ -1092,7 +1073,7 @@ async function start(): Promise<void> {
     appVersion: app.getVersion(),
     platform: process.platform,
     arch: process.arch,
-    fetch: networkGate.sessionFetch(extensionUpdatesSession, () => extensionUpdatesProxy),
+    fetch: extensionUpdatesSession.guardedFetch(networkGate),
     settings: () => settings.get(),
     appState,
     listInstances: () => externalBrowser.listExtensionInstances(),
@@ -1293,10 +1274,7 @@ async function start(): Promise<void> {
         stallTimeoutMs: mirrors.stallTimeoutMs,
       }
     },
-    fetcher: networkGate.sessionFetch(
-      nativePluginsSession,
-      () => nativePluginsProxy,
-    ) as unknown as (
+    fetcher: nativePluginsSession.guardedFetch(networkGate) as unknown as (
       url: string,
       init?: { headers?: Record<string, string>; signal?: AbortSignal },
     ) => Promise<NativePluginFetchResponse>,
@@ -1803,10 +1781,7 @@ async function start(): Promise<void> {
         themes,
         chosenId: () => settings.get().appearance.colorTheme,
       }),
-    resolveSystemProxy: async (url) => {
-      await systemProxyReady
-      return systemProxySession.resolveProxy(url)
-    },
+    resolveSystemProxy: async (url) => (await systemProxySession.get()).resolveProxy(url),
     ensureProtocolBridge: async (onProgress) => {
       await nativePluginsReady
       return ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent))
@@ -2885,9 +2860,7 @@ async function start(): Promise<void> {
   )
   // A session of its own, so publishing follows the proxy setting rather than the artifacts'
   // window proxy, and keeps no cookies or storage of its own.
-  const sharingSession = session.fromPartition('kettu-sharing')
-  networkGate.guardSessions([sharingSession])
-  await sharingSession.setProxy(sessionProxy(settings.get().proxy))
+  const sharingSession = toolSessions.partition('kettu-sharing')
   const sharing = await Sharing.load({
     userDataPath,
     contentDir: join(userDataPath, 'artifacts', 'content'),
@@ -2915,18 +2888,20 @@ async function start(): Promise<void> {
     plainText: () =>
       process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text',
     // Kettu's hosts alone: the same session publishes to the user's own Cloudflare account.
-    fetch: guardKettuFetch(
-      (url, init) => sharingSession.fetch(url, init) as unknown as Promise<Response>,
-      cloudOn,
-      [accountBase],
-    ),
-    create: guardKettuFetch(
+    fetch: sharingSession.guardedFetch(networkGate, accountPolicy),
+    create: networkGate.guardFetch(
       onceFetch(
-        (index) => session.fromPartition(`kettu-sharing-new-${index}`) as unknown as OnceSession,
+        (index) => {
+          const target = session.fromPartition(`kettu-sharing-new-${index}`)
+          return {
+            setProxy: (proxy) => target.setProxy(proxy),
+            closeAllConnections: () => target.closeAllConnections(),
+            fetch: networkGate.sessionFetch(target, undefined, accountPolicy),
+          }
+        },
         () => sessionProxy(settings.get().proxy),
       ),
-      cloudOn,
-      [accountBase],
+      accountPolicy,
     ),
     changed: (status) => {
       broadcast('sharing:changed', status)
@@ -2965,7 +2940,7 @@ async function start(): Promise<void> {
     userDataDir: userDataPath,
     beforeCacheCleanup: waitForRunningMarked,
     releaseNotesCachePath: join(userDataPath, RELEASE_NOTES_CACHE_FILE),
-    fetchReleaseNotes: networkGate.sessionFetch(releaseNotesSession, () => releaseNotesProxy),
+    fetchReleaseNotes: releaseNotesSession.guardedFetch(networkGate),
     changed: (status) => {
       hostAdmin?.updatesChanged(status)
       island.updatesChanged()
@@ -3028,6 +3003,7 @@ async function start(): Promise<void> {
         remoteDesktop.dispose(),
         pluginHost.stop(),
         externalBrowser.shutdown(),
+        shutdownPngEncoder(),
         nativePlugins.dispose(),
       ])
       hostSessions.close()
@@ -3213,9 +3189,7 @@ async function start(): Promise<void> {
       await Promise.allSettled([
         session.defaultSession.clearCache(),
         browserSession.clearCache(),
-        avatarsSession.clearCache(),
-        accountSession.clearCache(),
-        sharingSession.clearCache(),
+        toolSessions.clearCaches(),
       ])
     },
     rebuildSearchIndex: () => agentHost.rebuildSearchIndex(),
@@ -3516,22 +3490,18 @@ async function start(): Promise<void> {
         process.platform,
         orderedEnabledOwnRelays(next.remote).map((entry) => entry.url),
       )
-      const applySessionProxy = (target: Electron.Session): Promise<void> =>
-        target.setProxy(nextProxy).then(() => target.clearAuthCache().catch(() => {}))
-      void applySessionProxy(sharingSession)
-      avatarsProxy = applySessionProxy(avatarsSession)
-      releaseNotesProxy = applySessionProxy(releaseNotesSession)
-      extensionUpdatesProxy = applySessionProxy(extensionUpdatesSession)
-      nativePluginsProxy = applySessionProxy(nativePluginsSession)
-      accountProxy = applySessionProxy(accountSession)
-      marketPublicProxy = applySessionProxy(marketPublicSession)
-      // 代理切换后清空旧失败/miss 缓存并中止挂起请求，待新代理生效后立即重试账号头像、登录态刷新与中继凭证。
+      void toolSessions.updateProxy(nextProxy).catch((error: unknown) => {
+        log.warn(`Failed to update tool session proxy: ${String(error)}`)
+      })
       avatars.resetRetryState()
       accountAvatars.resetRetryState()
-      void accountProxy.then(() => {
-        account.onProxyChanged()
-        relayToken.resume()
-      })
+      void accountSession.proxyReady.then(
+        () => {
+          account.onProxyChanged()
+          relayToken.resume()
+        },
+        (error: unknown) => log.warn(`Account proxy not ready: ${String(error)}`),
+      )
       void browserProxy.sync(next.proxy, next.browser.proxy)
       const effectiveBrowser = resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy)
       if (effectiveBrowser.kind === 'custom' && effectiveBrowser.source === 'global') {
@@ -3681,6 +3651,9 @@ async function start(): Promise<void> {
     windowsSessionEnd?.stop()
     browserExtensionUpdater.stop()
     void externalBrowser.shutdown()
+    void shutdownPngEncoder().catch((error: unknown) =>
+      log.error('PNG worker shutdown failed', error),
+    )
     browserViews.closeAll()
   })
 

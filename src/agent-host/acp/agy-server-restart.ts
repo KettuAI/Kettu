@@ -8,10 +8,6 @@
 // turn so dynamically injected MCP servers are reliably remounted.
 
 import type { SessionUpdate as V1SessionUpdate } from '@agentclientprotocol/sdk/unstable'
-import {
-  ContentBlock as V2ContentBlock,
-  SessionUpdate as V2SessionUpdate,
-} from '@agentclientprotocol/sdk/experimental/v2/unstable'
 import { parseAgyInlineWarning, type ConfigOption } from '@shared/thread'
 import { AgentRequestError, type SessionOptions } from '../connection'
 import { mergePreservedConfig, needsRestore, restoreOrder, SESSION_FLAG_META } from './agy-access'
@@ -54,38 +50,6 @@ export function matchesAgyServerRestartUpdate(update: V1SessionUpdate): boolean 
   }
 }
 
-/** Whether an ACP v2 session update carries Antigravity's internal server-restart notice. */
-export function matchesAgyV2ServerRestartUpdate(update: V2SessionUpdate): boolean {
-  if (V2SessionUpdate.isNotice(update)) {
-    return (
-      isAgyServerRestartNotice(update.title) ||
-      (typeof update.description === 'string' && isAgyServerRestartNotice(update.description))
-    )
-  }
-  if (V2SessionUpdate.isSessionMessage(update) || V2SessionUpdate.isUserMessage(update)) {
-    const text = (update.content ?? [])
-      .map((block) => (V2ContentBlock.isText(block) ? block.text : ''))
-      .join('')
-    return isAgyServerRestartNotice(text)
-  }
-  if (V2SessionUpdate.isSessionMessageChunk(update) || V2SessionUpdate.isUserMessageChunk(update)) {
-    return V2ContentBlock.isText(update.content) && isAgyServerRestartNotice(update.content.text)
-  }
-  if (V2SessionUpdate.isAgentMessageChunk(update)) {
-    if (!V2ContentBlock.isText(update.content)) return false
-    const inlineWarning = parseAgyInlineWarning(update.content.text)
-    return inlineWarning !== null && isAgyServerRestartNotice(inlineWarning)
-  }
-  if (V2SessionUpdate.isAgentMessage(update)) {
-    return (update.content ?? []).some((block) => {
-      if (!V2ContentBlock.isText(block)) return false
-      const inlineWarning = parseAgyInlineWarning(block.text)
-      return inlineWarning !== null && isAgyServerRestartNotice(inlineWarning)
-    })
-  }
-  return false
-}
-
 export interface OpenedAgySession {
   readonly cwd: string
   readonly options: SessionOptions
@@ -96,8 +60,8 @@ export interface OpenedAgySession {
  * per session across ACP v1 and ACP v2 connections.
  */
 export class AgyRestartState {
-  private readonly cleanResumes = new Set<string>()
-  private readonly suppressedMessages = new Map<string, Set<string>>()
+  protected readonly cleanResumes = new Set<string>()
+  protected readonly suppressedMessages = new Map<string, Set<string>>()
   private readonly pendingReattach = new Set<string>()
   private readonly opened = new Map<string, OpenedAgySession>()
 
@@ -144,7 +108,7 @@ export class AgyRestartState {
     this.opened.clear()
   }
 
-  private rememberSuppressedMessage(sessionId: string, messageId: string): void {
+  protected rememberSuppressedMessage(sessionId: string, messageId: string): void {
     let ids = this.suppressedMessages.get(sessionId)
     if (!ids) {
       ids = new Set()
@@ -180,25 +144,6 @@ export class AgyRestartState {
       default:
         return false
     }
-  }
-
-  /** ACP v2 counterpart of `shouldSuppressV1`. */
-  shouldSuppressV2(sessionId: string, update: V2SessionUpdate): boolean {
-    if (!this.cleanResumes.has(sessionId)) return false
-    if (V2SessionUpdate.isSessionMessage(update)) {
-      if (!matchesAgyV2ServerRestartUpdate(update)) return false
-      this.rememberSuppressedMessage(sessionId, update.messageId)
-      return true
-    }
-    if (V2SessionUpdate.isSessionMessageChunk(update)) {
-      if (this.suppressedMessages.get(sessionId)?.has(update.messageId)) return true
-      if (matchesAgyV2ServerRestartUpdate(update)) {
-        this.rememberSuppressedMessage(sessionId, update.messageId)
-        return true
-      }
-      return false
-    }
-    return matchesAgyV2ServerRestartUpdate(update)
   }
 }
 

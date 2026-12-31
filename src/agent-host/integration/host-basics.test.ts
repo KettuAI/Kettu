@@ -77,19 +77,21 @@ describe('sign-in', () => {
 
 describe('drivers', () => {
   describe('the preferred interface', () => {
-    it('runs a version it was checked on, and the later ones of that major version', () => {
+    it('runs a version it was checked on, and the later ones of that major version', async () => {
       expect(preferredProtocol(OPENCODE, '2.3.2', null, null)).toBe('opencode-server')
       expect(preferredProtocol(OPENCODE, '2.4.1', null, null)).toBe('opencode-server')
       expect(protocolFor(OPENCODE, {}, 'opencode-server')).toBe('opencode-server')
-      expect(driverOf(OPENCODE, {}, 'opencode-server').kind).toBe('hosted')
+      const loading = driverOf(OPENCODE, {}, 'opencode-server')
+      expect(driverOf(OPENCODE, {}, 'opencode-server')).toBe(loading)
+      await expect(loading).resolves.toMatchObject({ kind: 'hosted' })
     })
 
-    it('gives way to the harness’s protocol for a version it was not checked on, or not read', () => {
+    it('gives way to the harness’s protocol for a version it was not checked on, or not read', async () => {
       expect(preferredProtocol(OPENCODE, '2.0.32', null, null)).toBeNull()
       expect(preferredProtocol(OPENCODE, '3.0.0', null, null)).toBeNull()
       expect(preferredProtocol(OPENCODE, null, null, null)).toBeNull()
       expect(protocolFor(OPENCODE, {}, null)).toBe('acp')
-      expect(driverOf(OPENCODE).kind).toBe('process')
+      await expect(driverOf(OPENCODE)).resolves.toMatchObject({ kind: 'process' })
     })
 
     it('gives way for a version the manifest holds back', () => {

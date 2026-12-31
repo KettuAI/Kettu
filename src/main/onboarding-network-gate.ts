@@ -3,6 +3,7 @@
 // catch-up once a mode is selected.
 
 import type { Session } from 'electron'
+import type { AccountFetch } from '@shared/account-api'
 import { guardKettuFetch, isKettuServiceUrl } from '@shared/kettu-hosts'
 import {
   effectiveDesktopCloudEnabled,
@@ -28,18 +29,26 @@ export interface DesktopAccountGateTarget {
   syncClientName: () => Promise<unknown>
 }
 
+export interface SessionFetchOptions {
+  extraUrls?: readonly string[]
+  publicMarketplace?: boolean
+}
+
+type SessionFetch = (url: string, init?: RequestInit) => Promise<Response>
+
 export interface DesktopNetworkGate {
   modeSelected: () => boolean
   cloudOn: () => boolean
   marketCatalogOn: () => boolean
   /** Blocks Electron session requests to Kettu services while onboarding mode is unselected. */
   guardSessions: (targets: readonly Session[]) => void
-  /** Wraps an Electron session's fetch so Kettu hosts are refused whenever cloud is effectively off. */
+  /** Check the current network policy synchronously before invoking the supplied operation. */
+  guardFetch: (send: AccountFetch, options?: SessionFetchOptions) => SessionFetch
   sessionFetch: (
     target: Session,
-    ready: () => Promise<void>,
-    options?: { extraUrls?: readonly string[]; publicMarketplace?: boolean },
-  ) => (url: string, init?: RequestInit) => Promise<Response>
+    ready?: () => Promise<void>,
+    options?: SessionFetchOptions,
+  ) => SessionFetch
   /** Advances the tracked onboarding/cloud state and reports what transitioned. */
   observeChange: (next: SettingsFile) => OnboardingSettingsTransition
 }
@@ -51,6 +60,16 @@ export function createDesktopNetworkGate(
   const modeSelected = (): boolean => isOnboardingModeSelected(getSettings().onboarding)
   const cloudOn = (): boolean => effectiveDesktopCloudEnabled(getSettings())
   const marketCatalogOn = (): boolean => effectiveDesktopMarketplaceCatalogEnabled(getSettings())
+
+  const guardFetch = (send: AccountFetch, options?: SessionFetchOptions): SessionFetch => {
+    const guarded = guardKettuFetch(
+      send,
+      cloudOn,
+      options?.extraUrls,
+      options?.publicMarketplace ? { publicMarketplace: marketCatalogOn } : undefined,
+    )
+    return (url, init = {}) => guarded(url, init)
+  }
 
   let lastModeSelected = modeSelected()
   let lastCloudOn = cloudOn()
@@ -67,17 +86,18 @@ export function createDesktopNetworkGate(
         )
       }
     },
+    guardFetch,
     sessionFetch(target, ready, options) {
-      const guarded = guardKettuFetch(
-        async (url, init) => {
-          await ready()
-          return target.fetch(url, init) as unknown as Promise<Response>
-        },
-        cloudOn,
-        options?.extraUrls,
-        options?.publicMarketplace ? { publicMarketplace: marketCatalogOn } : undefined,
+      // No await between the final policy check and Electron's fetch.
+      const send = guardFetch(
+        (url, init) => target.fetch(url, init) as unknown as Promise<Response>,
+        options,
       )
-      return (url, init) => guarded(url, init ?? {})
+      if (!ready) return send
+      return guardFetch(async (url, init) => {
+        await ready()
+        return send(url, init)
+      }, options)
     },
     observeChange(next) {
       const nextModeSelected = isOnboardingModeSelected(next.onboarding)

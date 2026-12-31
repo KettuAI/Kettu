@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readAgyContextSnapshot, readAgyMaxGenIdx } from './agy-context'
 import { readAgyDbStepSupplement } from './agy-metrics'
 import { agyConversationDbFile, DEFAULT_AGY_APP_DATA_DIR } from './agy-store'
@@ -12,6 +12,7 @@ const tempDirs: string[] = []
 
 afterEach(async () => {
   await stopAgyWorker()
+  vi.useRealTimers()
   configureAgyWorker(null)
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
@@ -121,6 +122,45 @@ async function createSampleAgyDb(home: string, sessionId: string): Promise<strin
 }
 
 describe('agy-worker-client crash recovery and in-process fallback', () => {
+  it('keeps pending work and respawns after repeated idle exits without exhausting retries', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-idle-'))
+    tempDirs.push(dir)
+    const file = path.join(dir, 'worker.cjs')
+    await writeFile(
+      file,
+      `
+const { parentPort, threadId } = require('node:worker_threads')
+let held
+const reply = (id) => parentPort.postMessage({ id, ok: true, value: threadId })
+parentPort.on('message', ({ id, dbFile }) => {
+  if (dbFile === 'hold') return void (held = id)
+  if (held) reply(held)
+  held = undefined
+  reply(id)
+})
+`,
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    configureAgyWorker(file, 100)
+    const request = (dbFile: string) => runAgyWorkerRequest<number>({ op: 'maxGenIdx', dbFile })
+    const first = await request('first')
+    expect(first.handled).toBe(true)
+    const held = request('hold')
+    vi.advanceTimersByTime(100)
+    expect(await request('release')).toEqual(first)
+    expect(await held).toEqual(first)
+    let previous = first
+    for (let i = 0; i < 5; i++) {
+      vi.advanceTimersByTime(100)
+      const next = await request('next')
+      expect(next.handled).toBe(true)
+      expect(next).not.toEqual(previous)
+      previous = next
+    }
+    await stopAgyWorker()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('returns { handled: false } immediately on first worker crash, startup failure, and postMessage error', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-worker-'))
     tempDirs.push(dir)

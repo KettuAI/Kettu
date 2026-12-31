@@ -8,7 +8,7 @@ import { HostError } from '../errors'
 import { HostedRun, type HostedRunHooks } from '../hosted-run'
 import { t } from '../i18n'
 import { OpenCodeClient, type OpenCodeClientOptions } from '../opencode/client'
-import { HELD_ENV, OpenCodeFolders } from '../opencode/folders'
+import { HELD_ENV, isOpenCodeFolders } from '../opencode/folder-access'
 import { startAccountServer } from '../opencode/server'
 import { sleepWithAbort } from '../spawn-retry'
 import { unwrapDelegatedCommand } from '../windows-nvm-proxy'
@@ -195,7 +195,7 @@ export function openCodeClientFor(
     get api() {
       if (retiring()) return undefined
       const connection = slot.runtime?.connection
-      return connection instanceof OpenCodeFolders ? connection.accountApi : undefined
+      return isOpenCodeFolders(connection) ? connection.accountApi : undefined
     },
     onStartError: () => hooks?.event('account server failed', 'using standalone CLI'),
     startServer:

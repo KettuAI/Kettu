@@ -7,6 +7,7 @@
 
 import { inflateRawSync } from 'node:zlib'
 import type { LogFn } from '../agent-host/storage'
+import type { ClientForwards } from './client-forwards'
 import { BYTES_PER_FRAME, MAX_MESSAGE } from '@shared/remote/channel'
 import { bytesOf, findPlaces, isBinary, type Place } from '@shared/remote/places'
 import { MAX_UPLOAD_BYTES } from '@shared/remote/streams'
@@ -133,11 +134,16 @@ export class LinkRequests {
     return this.outgoing.size
   }
 
-  /** Non-internal requests (`id > 0`, from main or windows) waiting for an answer. */
+  // An answer leaves outgoing at its header, before its last binary stream finishes.
+  hasExternalWork(forwards: Pick<ClientForwards, 'hasActive'>): boolean {
+    return this.downloads.size > 0 || forwards.hasActive() || this.externalWaiting > 0
+  }
+
+  /** Non-internal requests (non-negative ids from main or windows) waiting for an answer. */
   get externalWaiting(): number {
     let count = 0
     for (const id of this.outgoing.keys()) {
-      if (id > 0) count++
+      if (id >= 0) count++
     }
     return count
   }

@@ -150,7 +150,8 @@ export type ThreadRequest =
   | { id: number; op: 'bots'; call: BotRecordCall }
   | { id: number; op: 'closeSearchReader'; suspend?: boolean }
   | { id: number; op: 'resumeSearchReader' }
-  | { id: number; op: 'searchReaderAck'; token: number }
+  | { id: number; op: 'searchReaderAck'; token: number; ok: true }
+  | { id: number; op: 'searchReaderAck'; token: number; ok: false; error: string }
   | { id: number; op: 'setSearchExcluded'; sessionIds: string[] }
   | { id: number; op: 'excludeSearchSessions'; sessionIds: string[] }
   | { id: number; op: 'includeSearchSessions'; sessionIds: string[] }

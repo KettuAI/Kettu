@@ -90,6 +90,220 @@ function open(createWorker: (data: ThreadWorkerData) => ThreadWorker): ThreadSto
   return store
 }
 
+it('starts one reader on demand and retires it without consuming crash retries', async () => {
+  const logs: string[] = []
+  const reads: string[] = []
+  let started = 0
+  let terminated = 0
+  const store = new ThreadStore({
+    file: tempFile(),
+    readerIdleTimeoutMs: 100,
+    log: (_level, message) => logs.push(message),
+    createWorker(data) {
+      const inner = inThreadWorker(data)
+      if (!data.reader) return inner
+      started++
+      return {
+        ...inner,
+        postMessage(request) {
+          reads.push(request.op)
+          inner.postMessage(request)
+        },
+        async terminate() {
+          terminated++
+          await inner.terminate()
+        },
+      }
+    },
+  })
+  stores.push(store)
+  await store.ready
+  await store.write('one', change('first'))
+  await store.shrinkMemory()
+  await store.rebuildSearchIndex()
+  expect(started).toBe(0)
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+
+  for (let cycle = 1; cycle <= 5; cycle++) {
+    await Promise.all([store.head('one'), store.tail('one', 0)])
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(started).toBe(cycle)
+    const page = store.page('one')
+    expect(reads.at(-1)).toBe('page')
+    vi.advanceTimersByTime(100)
+    expect(terminated).toBe(cycle - 1)
+    expect((await page)?.entries[0]?.id).toBe('first')
+    vi.advanceTimersByTime(60)
+    await store.shrinkMemory()
+    vi.advanceTimersByTime(40)
+    expect(terminated).toBe(cycle)
+    await store.shrinkMemory()
+    expect(started).toBe(cycle)
+  }
+  expect(logs).toEqual([])
+})
+
+async function retiringReader(): Promise<{
+  store: ThreadStore
+  events: string[]
+  writerExit: Promise<void>
+  release(): void
+  suspend(): void
+}> {
+  holdTimeouts()
+  const events: string[] = []
+  const gate = Promise.withResolvers<void>()
+  const writer = Promise.withResolvers<(reply: ThreadReply) => void>()
+  const writerExit = Promise.withResolvers<void>()
+  const store = new ThreadStore({
+    file: tempFile(),
+    readerIdleTimeoutMs: 50,
+    closeTimeoutMs: 100,
+    log: (level, message) => {
+      if (level === 'error') events.push(message)
+    },
+    createWorker(data) {
+      const inner = inThreadWorker(data, { startDelayMs: 60_000, retryMs: 200, sliceRestMs: 0 })
+      const kind = data.reader ? 'reader' : 'writer'
+      events.push(`${kind}:start`)
+      return {
+        onMessage(listener) {
+          if (!data.reader) writer.resolve(listener)
+          inner.onMessage(listener)
+        },
+        onExit: inner.onExit,
+        postMessage(request) {
+          if (request.op === 'searchReaderAck' && !request.ok)
+            events.push(`failed:${request.error}`)
+          else events.push(`${kind}:${request.op}`)
+          inner.postMessage(request)
+        },
+        async terminate() {
+          if (data.reader) await gate.promise
+          await inner.terminate()
+          events.push(`${kind}:exit`)
+          if (!data.reader) writerExit.resolve()
+        },
+      }
+    },
+  })
+  stores.push(store)
+  await store.ready
+  await store.head('one')
+  await new Promise((resolve) => setImmediate(resolve))
+  await store.search(['one'])
+  expect(events).toContain('reader:search')
+  events.length = 0
+  vi.advanceTimersByTime(50)
+  const emit = await writer.promise
+  return {
+    store,
+    events,
+    writerExit: writerExit.promise,
+    release: gate.resolve,
+    suspend: () => emit({ type: 'searchReader', action: 'suspend', token: 1 }),
+  }
+}
+
+it('defers the search rebuild ack until the idle reader exits without blocking writer reads', async () => {
+  const { store, events, release, suspend } = await retiringReader()
+  try {
+    suspend()
+    await store.head('one')
+    expect(events).toEqual(['writer:head'])
+  } finally {
+    release()
+  }
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(events).toEqual(['writer:head', 'reader:exit', 'writer:searchReaderAck'])
+})
+
+it('does not finish close while an idle reader still holds its database handles', async () => {
+  const { store, events, writerExit, release } = await retiringReader()
+  const closing = store.close().then(() => events.push('closed'))
+  try {
+    await writerExit
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(events).not.toContain('closed')
+  } finally {
+    release()
+    await closing
+  }
+  expect(events.slice(-2)).toEqual(['reader:exit', 'closed'])
+})
+
+it('fails the pending rebuild token exactly once when the reader exit times out', async () => {
+  const { store, events, release, suspend } = await retiringReader()
+  try {
+    suspend()
+    const failed = expect(store.rebuildSearchIndex()).rejects.toThrow('did not stop in time')
+    await vi.advanceTimersByTimeAsync(100)
+    await failed
+    expect(events).toEqual(['failed:The retiring thread reader did not stop in time'])
+  } finally {
+    release()
+  }
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(events).toEqual(['failed:The retiring thread reader did not stop in time', 'reader:exit'])
+})
+
+it('retries automatic index repair after a retirement timeout without unlinking the live index', async () => {
+  const { store, events, release } = await retiringReader()
+  const remove = vi.spyOn(SearchIndex, 'remove')
+  vi.spyOn(SearchIndex.prototype, 'apply').mockImplementationOnce(() => {
+    throw Object.assign(new Error('database disk image is malformed'), { errcode: 11 })
+  })
+  try {
+    await store.write('one', change('recover-after-timeout'))
+    await vi.advanceTimersByTimeAsync(0)
+    await store.shrinkMemory()
+    await vi.advanceTimersByTimeAsync(100)
+    await store.shrinkMemory()
+    expect(events).toContain('failed:The retiring thread reader did not stop in time')
+    expect(events).toContainEqual(expect.stringContaining('Could not make the search index again'))
+    expect(remove).not.toHaveBeenCalled()
+  } finally {
+    release()
+  }
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(events).not.toContain('writer:searchReaderAck')
+  vi.advanceTimersByTime(200)
+  vi.useRealTimers()
+  await vi.waitFor(async () => {
+    expect(remove).toHaveBeenCalledTimes(1)
+    const found = await store.search(['recover-after-timeout'])
+    expect(found.candidates.map((hit) => hit.sessionId)).toEqual(['one'])
+  })
+})
+
+it('serves cold reads on the writer and closes a reader still opening', async () => {
+  const operations: string[] = []
+  let readers = 0
+  const store = open((data) => {
+    const inner = inThreadWorker(data)
+    if (data.reader) readers++
+    return {
+      ...inner,
+      onMessage(listener) {
+        inner.onMessage((reply) => {
+          if (data.reader && reply.type === 'ready') return
+          listener(reply)
+        })
+      },
+      postMessage(request) {
+        operations.push(`${data.reader ? 'reader' : 'writer'}:${request.op}`)
+        inner.postMessage(request)
+      },
+    }
+  })
+  await store.ready
+  await Promise.all([store.head('one'), store.tail('two', 0)])
+  expect(readers).toBe(1)
+  expect(operations).toEqual(['writer:head', 'writer:tail'])
+  await store.close()
+  expect(operations.slice(-2)).toEqual(['reader:close', 'writer:close'])
+})
+
 it('starts its workers again after they exit, and answers the requests after that', async () => {
   const workers: Crashable[] = []
   const store = open((data) => {
@@ -303,6 +517,7 @@ it('closes reader and writer workers in parallel and rejects new requests during
   })
   stores.push(store)
   await store.ready
+  await store.head('s1')
   await readerReady
   // Wait one tick so ThreadStore assigns `this.reader` after `slot.ready` resolves.
   await new Promise((resolve) => setImmediate(resolve))
@@ -357,6 +572,7 @@ it('terminates a fast reader while waiting on a hung writer and bounds double ha
   })
   stores.push(store)
   await store.ready
+  await store.head('s1')
   await readerReady
   await new Promise((resolve) => setImmediate(resolve))
 
@@ -408,6 +624,7 @@ it('terminates a fast reader while waiting on a hung writer and bounds double ha
   })
   stores.push(store2)
   await store2.ready
+  await store2.head('s1')
   await reader2Ready
   await new Promise((resolve) => setImmediate(resolve))
 
@@ -889,25 +1106,17 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
   })
 
   it('preserves search exclusions across rebuilds and writer restarts, supports find fallback, and reclaims freed space', async () => {
-    const writerExit: { fn: ((error: Error | null) => void) | null } = { fn: null }
-    let writerSpawns = 0
+    const writers: Crashable[] = []
     const file = tempFile()
     const store = new ThreadStore({
       file,
       deferSearchIndex: true,
       createWorker: (data) => {
         const inner = inThreadWorker(data, { startDelayMs: 5, sliceRestMs: 0 })
-        if (!data.reader) {
-          writerSpawns++
-          return {
-            ...inner,
-            onExit(listener) {
-              writerExit.fn = listener
-              inner.onExit(listener)
-            },
-          }
-        }
-        return inner
+        if (data.reader) return inner
+        const writer = crashable(inner)
+        writers.push(writer)
+        return writer
       },
       log: () => {},
     })
@@ -935,9 +1144,9 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     ])
 
     // Simulate writer worker crash & restart: remembered exclusions must still apply on respawn.
-    expect(writerSpawns).toBe(1)
-    writerExit.fn?.(new Error('simulated crash'))
-    await vi.waitFor(() => expect(writerSpawns).toBe(2))
+    expect(writers).toHaveLength(1)
+    writers[0]!.crash()
+    await vi.waitFor(() => expect(writers).toHaveLength(2))
     await store.rebuildSearchIndex()
     expect((await store.search(['shared-keep-token'])).candidates.map((c) => c.sessionId)).toEqual([
       's-user',

@@ -151,11 +151,11 @@ import {
 } from './zcode/credentials'
 import { zcodeAuthMethods } from './zcode/auth'
 import { supportsZCodeMcp } from './zcode/mcp-config'
-import { PI_SIGN_IN_METHOD } from './pi/connection'
+import { piSignInMethod } from './pi/sign-in'
 import { readAccountBalance, type AccountBalance } from './dsh/balance'
 import { fingerprintClaudeUserConfig } from './claude/config-fingerprint'
 import { fileState } from './chosen-program'
-import { claudeAuthMethods } from './claude/connection'
+import { claudeAuthMethods } from './claude/auth'
 import { allowsBypassPermissions } from './claude/config'
 import { claudeUpdateChannel, type ClaudeUpdateChannel } from './agents/claude-code'
 import {
@@ -226,7 +226,8 @@ import {
 } from './connection'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import type { AgentDriver } from './driver'
-import { driverOf, preferredProtocol, protocolFor } from './drivers'
+import type { DriverInfo } from './driver-info'
+import { driverInfoOf, driverOf, preferredProtocol, protocolFor } from './drivers'
 import { isDownloadError } from './download-failure'
 import { HostError, invalidParams } from './errors'
 import { findCommand, getEnv, isExecutableFile, needsShell, type Env } from './find-command'
@@ -273,7 +274,7 @@ import {
 } from './agent-manager/opencode'
 import type { OpenCodeClient } from './opencode/client'
 import { fingerprintOpenCodeUserConfig } from './opencode/config-fingerprint'
-import { OpenCodeFolders } from './opencode/folders'
+import { isOpenCodeFolders } from './opencode/folder-access'
 import type { OpenCodeSessions } from './model-requests/opencode'
 import { readProviderUsage } from './opencode/provider-usage'
 import { pathKey } from './paths'
@@ -526,7 +527,7 @@ export class AgentManager {
       ensureReady: (agentId) => this.ensureReady(agentId),
       programVersion: (h, spec) => this.programVersion(h, spec),
       startEnv: (slot) => this.startEnv(slot),
-      driver: (slot) => this.driver(slot),
+      driverInfo: (slot) => this.driverInfo(slot),
       sessionsChanged: (agentId) => this.sessionsChanged(agentId),
       stopProcess: (slot) => this.stopProcess(slot),
       setAccount: (slot, account, options) => this.setAccount(slot, account, options),
@@ -1687,10 +1688,11 @@ export class AgentManager {
   private async launch(slot: Slot, spec: LaunchSpec): Promise<AgentRuntime> {
     const { diagnostics } = this.deps
     const agentId = slot.id
+    const driver = await driverOf(slot.def, this.deps, slot.protocol)
     // A program picked in Settings is asked its version in the background, and a driver that
     // goes by the version would take one not answered yet for the oldest.
     if (
-      (this.driver(slot).kind === 'hosted' && !slot.h.detection?.cli) ||
+      (driver.kind === 'hosted' && !slot.h.detection?.cli) ||
       (slot.def.id === 'antigravity' && slot.added)
     ) {
       await slot.h.binaryVersionAsked
@@ -1787,7 +1789,6 @@ export class AgentManager {
     const program = await this.configWatch.lists.program(slot)
     const launchAbort = new AbortController()
     slot.launchAbort = launchAbort
-    const driver = this.driver(slot)
     const launcherHandlesRetry =
       driver.kind === 'process' && typeof this.deps.launcher.launchAsync === 'function'
     const retryDelays = launcherHandlesRetry ? [] : this.timings.spawnRetryDelaysMs
@@ -1811,14 +1812,13 @@ export class AgentManager {
         let launched: AgentRun
         let connection: AgentConnection
         try {
-          const connected = await this.connect(
-            slot,
+          const connected = await this.connect(slot, driver, {
             spec,
             env,
             folderConfigOff,
             folderConfigOffArgs,
-            launchAbort.signal,
-          )
+            launchSignal: launchAbort.signal,
+          })
           launched = connected.launched
           connection = connected.connection
         } catch (error) {
@@ -2151,7 +2151,7 @@ export class AgentManager {
     // stored threads remain readable without throwing Unknown agent.
     const slot = this.slots.get(agentId) ?? this.slots.get(harnessOf(agentId))
     if (!slot) return [...config]
-    const restored = this.driver(slot).restoreConfig?.(config, legacy, agentId) ?? [...config]
+    const restored = this.driverInfo(slot).restoreConfig?.(config, legacy, agentId) ?? [...config]
     if (slot.def.id === 'pi' && !piPermissionModesEnabled(this.deps.settings())) {
       const origin =
         typeof legacy === 'object' && legacy !== null && 'origin' in legacy
@@ -2163,8 +2163,8 @@ export class AgentManager {
     return restored
   }
 
-  private driver(slot: Slot): AgentDriver {
-    return driverOf(slot.def, this.deps, slot.protocol)
+  private driverInfo(slot: Slot): DriverInfo {
+    return driverInfoOf(slot.def, this.deps, slot.protocol)
   }
 
   /**
@@ -2351,13 +2351,16 @@ export class AgentManager {
 
   private async connect(
     slot: Slot,
-    spec: LaunchSpec,
-    env: Env,
-    folderConfigOff: Record<string, string> | null = null,
-    folderConfigOffArgs: string[] | null = null,
-    launchSignal?: AbortSignal,
+    driver: AgentDriver,
+    launch: {
+      spec: LaunchSpec
+      env: Env
+      folderConfigOff: Record<string, string> | null
+      folderConfigOffArgs: string[] | null
+      launchSignal: AbortSignal
+    },
   ): Promise<{ launched: AgentRun; connection: AgentConnection }> {
-    const driver = this.driver(slot)
+    const { spec, env, folderConfigOff, folderConfigOffArgs, launchSignal } = launch
     const home = this.ownHome(slot)
     const generation = ++slot.runGeneration
     slot.runEpoch = slot.accountEpoch
@@ -7492,7 +7495,7 @@ export class AgentManager {
     const slot = this.slots.get(agentId)
     if (!slot || harnessOf(agentId) !== 'opencode') return null
     const connection = slot.stopping ? null : slot.runtime?.connection
-    return connection instanceof OpenCodeFolders && !connection.isClosed
+    return isOpenCodeFolders(connection) && !connection.isClosed
       ? connection.stored
       : this.openCodeClient(slot)
   }
@@ -9450,10 +9453,7 @@ export class AgentManager {
         h.detection?.state === 'available' && (h.detection.spec !== null || this.running(slot))
       if (runnable) {
         authMethods.push({
-          id: PI_SIGN_IN_METHOD,
-          name: t('pi.auth.terminal'),
-          description: t('pi.auth.terminalDescription'),
-          type: 'terminal',
+          ...piSignInMethod(),
           command: formatCommand(
             {
               command: display.command,
@@ -9508,6 +9508,7 @@ export class AgentManager {
       slot.protocol ??
         preferredProtocol(slot.def, protocolVersion, this.programRule(h), slot.preferredFailed),
     )
+    const reads = this.driverInfo(slot).reads
     const reportedProtocol =
       slot.protocol !== null ||
       this.deps.protocols?.[slot.def.id] !== undefined ||
@@ -9792,10 +9793,8 @@ export class AgentManager {
           : {}),
         reports: this.usageLimits.hasLimits(slot.id) && !consoleSignIn && !adminManagedLimits,
         context: this.usageLimits.hasContext(slot.id),
-        liveContext: this.driver(slot).reads?.context === true || slot.def.readsContext === true,
-        ...(this.driver(slot).reads?.contextEstimates || slot.def.contextEstimates
-          ? { contextEstimates: true }
-          : {}),
+        liveContext: reads?.context === true || slot.def.readsContext === true,
+        ...(reads?.contextEstimates || slot.def.contextEstimates ? { contextEstimates: true } : {}),
         account:
           slot.def.id === 'opencode' ||
           (slot.def.reportsAccount ?? false) ||

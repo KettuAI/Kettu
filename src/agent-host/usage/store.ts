@@ -86,13 +86,14 @@ const RESTARTS = 2
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 
 export class UsageStore {
-  /** How the database opened; `unavailable` when the worker never got that far. */
-  readonly ready: Promise<UsageDbStatus>
-  private settleReady: (status: UsageDbStatus) => void = () => {}
+  private readonly initial = Promise.withResolvers<UsageDbStatus>()
+  private started = false
   private worker: UsageWorker | null = null
   private readonly retiring = new WeakSet<UsageWorker>()
   private closeReply: { worker: UsageWorker; id: number; resolve: () => void } | null = null
   private restarts = 0
+  /** An idle restart resets the crash count, not the manager's last availability report. */
+  private reportedUnavailable = false
   private readonly pending = new Map<number, Pending>()
   private nextId = 1
   private stopped: string | null = null
@@ -100,7 +101,6 @@ export class UsageStore {
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private idleDeadline: number | null = null
   private suspending: Promise<void> | null = null
-  private spawning: Promise<UsageWorker> | null = null
   private readonly idleTimeoutMs: number
 
   constructor(private readonly options: UsageStoreOptions) {
@@ -108,15 +108,24 @@ export class UsageStore {
       options.idleTimeoutMs === undefined
         ? DEFAULT_USAGE_WORKER_IDLE_MS
         : (options.idleTimeoutMs ?? 0)
-    this.ready = new Promise((resolve) => {
-      this.settleReady = resolve
-    })
-    this.worker = this.startWorker()
+  }
+
+  /** Explicit readiness checks open the database once, but never wake a retired worker. */
+  get ready(): Promise<UsageDbStatus> {
+    if (!this.started && !this.closing && !this.stopped) this.ensureWorker()
+    return this.initial.promise
   }
 
   /** Whether the usage worker thread is currently live. */
   get workerActive(): boolean {
     return this.worker !== null
+  }
+
+  private reportStatus(status: UsageDbStatus): void {
+    const unavailable = status === 'unavailable' || status === 'newer'
+    if (!unavailable && !this.reportedUnavailable && this.restarts === 0) return
+    this.reportedUnavailable = unavailable
+    this.options.onStatus(status)
   }
 
   private startWorker(): UsageWorker {
@@ -137,10 +146,8 @@ export class UsageStore {
       if (this.retiring.has(worker)) return
       switch (reply.type) {
         case 'ready':
-          if (this.restarts > 0 || reply.status === 'unavailable' || reply.status === 'newer') {
-            options.onStatus(reply.status)
-          }
-          this.settleReady(reply.status)
+          this.reportStatus(reply.status)
+          this.initial.resolve(reply.status)
           if (this.worker === worker && this.pending.size === 0) {
             this.scheduleIdle()
           }
@@ -175,14 +182,7 @@ export class UsageStore {
         this.closeReply = null
         resolve()
       }
-      if (this.retiring.has(worker)) {
-        if (this.closing) this.settleReady('unavailable')
-        return
-      }
-      if (this.closing) {
-        this.settleReady('unavailable')
-        return
-      }
+      if (this.retiring.has(worker) || this.closing) return
       if (this.worker === worker) this.worker = null
       this.idleDeadline = null
       this.clearIdleTimer()
@@ -200,8 +200,8 @@ export class UsageStore {
       }
       options.log('error', reason)
       this.stop(reason)
-      this.settleReady('unavailable')
-      options.onStatus('unavailable')
+      this.initial.resolve('unavailable')
+      this.reportStatus('unavailable')
     })
     return worker
   }
@@ -279,23 +279,25 @@ export class UsageStore {
     await worker.terminate().catch(() => undefined)
   }
 
-  private ensureWorker(): Promise<UsageWorker> {
-    if (this.worker && !this.suspending) return Promise.resolve(this.worker)
-    if (this.spawning) return this.spawning
-    this.spawning = (async () => {
-      if (this.suspending) await this.suspending
-      if (this.stopped || this.closing) {
-        throw new Error(this.stopped ?? 'The usage store is closed')
-      }
-      if (!this.worker) {
-        this.restarts = 0
-        this.worker = this.startWorker()
-      }
-      return this.worker
-    })().finally(() => {
-      this.spawning = null
-    })
-    return this.spawning
+  /** Spawn and post in the same turn so a second request cannot overtake a cold write. */
+  private ensureWorker(): UsageWorker {
+    if (this.worker) return this.worker
+    this.restarts = 0
+    this.worker = this.startWorker()
+    this.started = true
+    return this.worker
+  }
+
+  private post(id: number, request: WithoutId<UsageRequest>): void {
+    const entry = this.pending.get(id)
+    if (!entry || this.stopped || this.closing) return
+    try {
+      const worker = this.ensureWorker()
+      entry.sentAt = performance.now()
+      worker.postMessage({ ...request, id } as UsageRequest)
+    } catch (error) {
+      this.settle(id, false)?.reject(error instanceof Error ? error : new Error(String(error)))
+    }
   }
 
   private settle(id: number, ok: boolean): Pending | undefined {
@@ -347,21 +349,8 @@ export class UsageStore {
         sentAt: enqueuedAt,
       })
     })
-    if (this.worker && !this.suspending) {
-      this.worker.postMessage({ ...request, id } as UsageRequest)
-    } else {
-      void this.ensureWorker().then(
-        (worker) => {
-          const entry = this.pending.get(id)
-          if (!entry) return
-          entry.sentAt = performance.now()
-          worker.postMessage({ ...request, id } as UsageRequest)
-        },
-        (error: unknown) => {
-          this.settle(id, false)?.reject(error instanceof Error ? error : new Error(String(error)))
-        },
-      )
-    }
+    if (this.suspending) void this.suspending.then(() => this.post(id, request))
+    else this.post(id, request)
     return promise
   }
 
@@ -454,6 +443,7 @@ export class UsageStore {
   close(): Promise<void> {
     this.closing ??= (async () => {
       this.clearIdleTimer()
+      this.initial.resolve('unavailable')
       if (this.suspending) await this.suspending
       const worker = this.worker
       this.worker = null

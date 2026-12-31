@@ -46,6 +46,21 @@ function isRemoteDesktopFrameEvent(data: unknown): boolean {
 
 type Request = { type: 'request'; id?: unknown; method: string; params?: unknown }
 
+const OPEN_VIEWER = Symbol('open')
+type ViewerChange = typeof OPEN_VIEWER | string | null
+
+function viewerIdOf(value: unknown): string | null {
+  const id = (value as { viewerId?: unknown } | null)?.viewerId
+  return typeof id === 'string' ? id : null
+}
+
+// Do not retain RPC payloads or input events while waiting for a reply.
+function viewerChange(request: Request): ViewerChange {
+  if (request.method === 'remoteDesktop.open') return OPEN_VIEWER
+  if (request.method === 'remoteDesktop.close') return viewerIdOf(request.params)
+  return null
+}
+
 /** True when `method` belongs to the `remoteDesktop.*` namespace. */
 export function isRemoteDesktopRpcMethod(method: unknown): method is string {
   return isRemoteDesktopMethod(method)
@@ -88,6 +103,7 @@ export interface DeviceRemoteDesktopOptions {
   /** Legacy alias for `viaBlockedRelay`; kept for callers that only report the primary relay. */
   viaMainRelay?: () => boolean
   open(device: PortDevice, via: 'direct' | 'p2p' | 'relay'): Promise<PortChannel | null>
+  noteActivity?(): void
   send(value: unknown): void
   log: LogFn
 }
@@ -97,9 +113,17 @@ export class DeviceRemoteDesktop {
   private port: PortChannel | null = null
   private generation = 0
   private readonly queued: Request[] = []
-  private readonly waiting = new Set<number>()
+  private readonly waiting = new Map<number, ViewerChange>()
+  // Main authorizes close by device, not by port. Index the opening port's set, not the port.
+  private static readonly viewerOwners = new Map<string, Set<string>>()
+  private readonly viewers = new Set<string>()
 
   constructor(private readonly options: DeviceRemoteDesktopOptions) {}
+
+  // The port stays open between RPCs. Only viewers owned by this port count.
+  isBusy(): boolean {
+    return this.queued.length > 0 || this.waiting.size > 0 || this.viewers.size > 0
+  }
 
   private isBlockedRelay(): boolean {
     if (this.options.viaBlockedRelay) return this.options.viaBlockedRelay() === true
@@ -176,10 +200,7 @@ export class DeviceRemoteDesktop {
 
     port.onMessage((data) => {
       if (this.port !== port) return
-      const { type, id } = (data ?? {}) as Record<string, unknown>
-      if ((type === 'response' || type === 'error') && typeof id === 'number') {
-        this.waiting.delete(id)
-      }
+      this.observeReply(data)
       if (this.isBlockedRelay() && isRemoteDesktopFrameEvent(data)) {
         return
       }
@@ -200,9 +221,53 @@ export class DeviceRemoteDesktop {
     for (const req of this.queued.splice(0)) this.forward(req)
   }
 
+  private observeReply(data: unknown): void {
+    if (!data || typeof data !== 'object') return
+    const { type, id, event, result } = data as Record<string, unknown>
+    if (type === 'event') return this.observeEvent(event)
+    if (type === 'response' || type === 'error') this.answer(id, type, result)
+  }
+
+  private answer(id: unknown, type: 'response' | 'error', result: unknown): void {
+    if (typeof id !== 'number') return
+    const change = this.waiting.get(id)
+    if (!this.waiting.delete(id)) return
+    if (type === 'response' && change) return this.updateViewer(change, result)
+    if (!this.isBusy()) this.options.noteActivity?.()
+  }
+
+  private observeEvent(event: unknown): void {
+    const closed = event as { type?: unknown; viewerId?: unknown } | null
+    if (closed?.type !== 'remoteDesktop.closed' || typeof closed.viewerId !== 'string') return
+    this.removeViewer(closed.viewerId)
+  }
+
+  private viewerKey(viewerId: string): string {
+    return `${this.options.device.id}:${viewerId}`
+  }
+
+  private updateViewer(change: NonNullable<ViewerChange>, result: unknown): void {
+    if (change !== OPEN_VIEWER) return this.removeViewer(change)
+    const viewerId = viewerIdOf(result)
+    if (!viewerId) return this.options.noteActivity?.()
+    const key = this.viewerKey(viewerId)
+    DeviceRemoteDesktop.viewerOwners.get(key)?.delete(key)
+    this.viewers.add(key)
+    DeviceRemoteDesktop.viewerOwners.set(key, this.viewers)
+  }
+
+  private removeViewer(viewerId: string): void {
+    const key = this.viewerKey(viewerId)
+    const owner = DeviceRemoteDesktop.viewerOwners.get(key)
+    if (!owner) return
+    owner.delete(key)
+    DeviceRemoteDesktop.viewerOwners.delete(key)
+    this.options.noteActivity?.()
+  }
+
   private forward(request: Request): void {
     if (typeof request.id === 'number' && Number.isSafeInteger(request.id)) {
-      this.waiting.add(request.id)
+      this.waiting.set(request.id, viewerChange(request))
     }
     this.port?.send(request)
   }
@@ -214,9 +279,13 @@ export class DeviceRemoteDesktop {
   }
 
   private reset(error: PortError): void {
+    const busy = this.isBusy()
     for (const req of this.queued.splice(0)) this.refuse(req.id, error)
-    for (const id of this.waiting) this.refuse(id, error)
+    for (const id of this.waiting.keys()) this.refuse(id, error)
     this.waiting.clear()
+    for (const key of this.viewers) DeviceRemoteDesktop.viewerOwners.delete(key)
+    this.viewers.clear()
+    if (busy) this.options.noteActivity?.()
   }
 }
 

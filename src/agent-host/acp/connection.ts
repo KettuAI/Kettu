@@ -8,11 +8,9 @@
 // unstable is advertised or called.
 
 import os from 'node:os'
-import { Readable, Writable } from 'node:stream'
 import {
   client,
   methods,
-  ndJsonStream,
   PROTOCOL_VERSION,
   RequestError,
   type AgentApp,
@@ -234,7 +232,6 @@ import {
   replayOmpLocalHistory,
 } from '../omp/session-restore'
 import {
-  OMP_ELICITATION,
   askOmpInCard,
   describeOmpForm,
   extractOmpPlanWrite,
@@ -303,14 +300,8 @@ import {
 } from './agy-fork'
 import { AgyMetrics, agyStepReader, type AgyStepReader } from './agy-metrics'
 import { systemPromptMeta, takesSystemPromptAppend } from './agy-prompt'
-import {
-  AGY_ELICITATION,
-  askInCard,
-  asksQuestions,
-  describeAgyForm,
-  OpenAsks,
-} from './agy-questions'
-import { DROID_ELICITATION, askDroidInCard, describeDroidForm } from './droid-questions'
+import { askInCard, asksQuestions, describeAgyForm, OpenAsks } from './agy-questions'
+import { askDroidInCard, describeDroidForm } from './droid-questions'
 import {
   AgySubagents,
   agyStore,
@@ -361,7 +352,6 @@ import {
 } from './agy-tools'
 import { fromCodeMode } from './code-mode'
 import {
-  CODEBUDDY_CLIENT_META,
   codebuddyCallSpeed,
   codebuddyModelSelection,
   fromCodebuddy,
@@ -371,7 +361,6 @@ import {
   type CodebuddyModelSyncResult,
 } from './codebuddy-tools'
 import {
-  CURSOR_PARAMETERIZED_MODEL_PICKER_META,
   encodeCursorConfigValue,
   normalizeCursorConfig,
   type CursorBooleanSelectEncoding,
@@ -418,23 +407,11 @@ import { applyOpenedProviderModel } from './provider-model'
 import { formatRpcErrorMessage } from './rpc-error'
 import { devecoSignedOut } from './deveco'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from './sign-in'
+import { v1ClientCapabilities } from './client-capabilities'
+import { acpTransport, type AcpTransport } from './transport'
 
-/** A message-level stream to an agent, from a process's stdio or an in-process agent. */
-export interface AcpTransport {
-  readonly stream: Stream
-  close(): void
-}
-
-export function processTransport(
-  stdin: NodeJS.WritableStream,
-  stdout: NodeJS.ReadableStream,
-): AcpTransport {
-  const stream = ndJsonStream(
-    Writable.toWeb(stdin as Writable) as WritableStream<Uint8Array>,
-    Readable.toWeb(stdout as Readable) as ReadableStream<Uint8Array>,
-  )
-  return { stream, close: () => {} }
-}
+export { v1ClientCapabilities }
+export { processTransport, type AcpTransport } from './transport'
 
 /** Minimal connector accepted by `inProcessTransport`: v1/v2 `AgentApp` or `AgentProtocolRouter`. */
 export interface InProcessAgentConnector {
@@ -545,14 +522,6 @@ function readSessionProcessMeta(meta: unknown): ProcessId | null {
   return { pid, startedAt }
 }
 
-/** The ACP messages over what the launcher gave the driver. */
-function acpTransport(transport: AcpTransport | AgentTransport): AcpTransport {
-  if ('kind' in transport && transport.kind === 'stdio') {
-    return processTransport(transport.stdin, transport.stdout)
-  }
-  return { stream: transport.stream as Stream, close: () => transport.close() }
-}
-
 /** What ACP needs to know of the agent behind it, besides the neutral hooks. */
 export interface AcpOptions {
   /** The catalog's agent, whose adapter's `_meta` and hidden-session removal apply. */
@@ -627,51 +596,6 @@ export interface AcpOptions {
 export type AcpHooks = ConnectionHooks & AcpOptions
 
 const AUTH_REQUIRED = -32000
-
-const CLIENT_CAPABILITIES = {
-  fs: { readTextFile: false, writeTextFile: false },
-  terminal: false,
-  auth: { terminal: true },
-  session: { notices: {}, compaction: {}, configOptions: { boolean: {} } },
-  subagents: {},
-  // Only pages a sign-in hands over: Kettu opens them on the client that asked for the sign-in.
-  elicitation: { url: {} },
-  // Kilo publishes its terminal sign-in command only to a client that advertises this, and Mistral
-  // Vibe its sign-in whose page the client opens.
-  _meta: { 'terminal-auth': true, [DELEGATED_SIGN_IN]: true },
-}
-
-/** goose reports each model call's usage only to a client that takes its own notifications. */
-const GOOSE_CLIENT_CAPABILITIES = {
-  ...CLIENT_CAPABILITIES,
-  _meta: { ...CLIENT_CAPABILITIES._meta, goose: { customNotifications: true } },
-}
-
-/** Cursor 仅在客户端声明 `parameterizedModelPicker` 时下发独立思考强度与上下文/快速模式选项。 */
-const CURSOR_CLIENT_CAPABILITIES = {
-  ...CLIENT_CAPABILITIES,
-  _meta: {
-    ...CLIENT_CAPABILITIES._meta,
-    [CURSOR_PARAMETERIZED_MODEL_PICKER_META]: true,
-  },
-}
-
-const CODEBUDDY_CLIENT_CAPABILITIES = {
-  ...CLIENT_CAPABILITIES,
-  _meta: { ...CLIENT_CAPABILITIES._meta, ...CODEBUDDY_CLIENT_META },
-}
-
-/** Client capabilities advertised during an ACP v1 `initialize` handshake for `agentId`. */
-export function v1ClientCapabilities(agentId?: AgentId): Record<string, unknown> {
-  const harness = agentId ? harnessOf(agentId) : undefined
-  if (harness === 'antigravity') return { ...CLIENT_CAPABILITIES, elicitation: AGY_ELICITATION }
-  if (harness === 'omp') return { ...CLIENT_CAPABILITIES, elicitation: OMP_ELICITATION }
-  if (harness === 'droid') return { ...CLIENT_CAPABILITIES, elicitation: DROID_ELICITATION }
-  if (harness === 'goose') return GOOSE_CLIENT_CAPABILITIES
-  if (harness === 'cursor') return CURSOR_CLIENT_CAPABILITIES
-  if (harness === 'codebuddy') return CODEBUDDY_CLIENT_CAPABILITIES
-  return CLIENT_CAPABILITIES
-}
 
 type AuthMethodMeta = {
   type?: unknown

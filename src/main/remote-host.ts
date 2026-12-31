@@ -1723,6 +1723,7 @@ export class RemoteHost {
       label: 'remote-host',
       modulePath: remoteHostPath,
       serviceName: 'Kettu Remote Host',
+      execArgv: ['--max-old-space-size=256', '--expose-gc'],
       initMessage: () => this.initMessage(),
       startMessages: () => {
         const snapshot = this.deps.pluginPermissions?.()

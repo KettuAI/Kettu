@@ -956,9 +956,7 @@ class HostLink {
       sendBytes: (stream, data) =>
         this.session?.open ? this.session.channel.sendBytes(stream, data) : null,
       nextStream: () => this.nextStream(),
-      ...(client.options.isForwardPortReserved
-        ? { isPortReserved: client.options.isForwardPortReserved }
-        : {}),
+      isPortReserved: client.options.isForwardPortReserved,
       log: client.options.log,
     })
     this.mainPort = new MainPort({
@@ -979,15 +977,16 @@ class HostLink {
     this.sshIdle = new SshIdleMonitor({
       timeoutMs: () => this.sshIdleTimeoutMs(),
       isOnline: () => !this.closed && Boolean(this.host?.ssh) && this.session?.open === true,
-      hasExternalWork: () =>
-        this.requests.externalWaiting > 0 ||
-        this.forwards.hasActive() ||
-        this.client.hasActiveDataWork(this.id),
+      hasExternalWork: () => this.busy || this.client.hasActiveDataWork(this.id),
       probeRemoteBusy: () => this.probeSshRemoteBusy(),
       onIdleDisconnect: () => this.idleDisconnectSsh(),
       probeTimeoutMs: client.options.sshIdleProbeTimeoutMs,
       now: client.options.now,
     })
+  }
+
+  get busy(): boolean {
+    return this.requests.hasExternalWork(this.forwards)
   }
 
   private get host(): KnownHost | null {
@@ -6682,11 +6681,14 @@ export class HostClient {
     this.links.get(id)?.sshIdlePolicyChanged()
   }
 
+  isBusy(): boolean {
+    return this.dataLaneCount() > 0 || this.links.values().some((link) => link.busy)
+  }
+
   /** Whether `hostId` has active Data Lane streams or active client/plugin forward tunnels. */
   hasActiveDataWork(hostId: string): boolean {
-    if ((this.dataLanes.getActiveLane(hostId)?.activeStreams ?? 0) > 0) return true
-    if (this.options.hasActiveHostTunnels?.(hostId)) return true
-    return false
+    if (this.dataLanes.getActiveLane(hostId)?.activeStreams) return true
+    return this.options.hasActiveHostTunnels?.(hostId) === true
   }
 
   /** Wakes an `on_demand` standby SSH or WSL host; never wakes `manual` or manually disconnected hosts. */

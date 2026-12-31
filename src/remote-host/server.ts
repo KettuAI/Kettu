@@ -161,7 +161,7 @@ import { DeviceRemoteDesktop, isRemoteDesktopRpcMethod } from './device-remote-d
 import type { DiscoveryRequests, DiscoverySlot } from './discovery'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
 import type { DeviceStore, RemovedDevice } from './devices'
-import { bytesSource, chunkStreamSource, Downloads, fileSource } from './downloads'
+import { bytesSource, chunkStreamSource, type Downloads, fileSource } from './downloads'
 import {
   defaultArchiveFilename,
   resolveHostPath,
@@ -177,6 +177,7 @@ import {
   type ArchiveTargetSource,
 } from './zip-stream'
 import { HostForwards } from './forwards'
+import { ControlDownloads, ControlUploadCounts, DeviceControlActivity } from './idle-reclaim'
 import {
   ArtifactFrames,
   FRAME_PATH,
@@ -195,7 +196,7 @@ import {
 } from './outbox'
 import type { PairingAttempt, PairingCodes } from './pairing'
 import { SessionTitles } from './titles'
-import { UploadCounts, UploadError, Uploads } from './uploads'
+import { type UploadCounts, UploadError, Uploads } from './uploads'
 
 /** How long a connection has from being accepted to its hello. */
 const HELLO_TIMEOUT_MS = 10_000
@@ -307,6 +308,7 @@ export interface RemoteServerOptions {
   admin?(deviceId: string, method: HostAdminMethod, params: unknown): Promise<AdminAnswer>
   /** The devices or the sessions open changed, or refusals did, reported at most once a second. */
   changed(): void
+  noteActivity?(): void
   log: LogFn
   helloTimeoutMs?: number
   /** When a quiet device is pinged and given up, HOST_KEEPALIVE unless a test shortens it. */
@@ -432,7 +434,7 @@ export class RemoteServer {
 
   constructor(readonly options: RemoteServerOptions) {
     this.now = options.now ?? Date.now
-    this.uploads = new UploadCounts(MAX_UPLOADS, options.maxUnwritten)
+    this.uploads = new ControlUploadCounts(MAX_UPLOADS, options.maxUnwritten, options.noteActivity)
     this.dataLaneRouter = options.dataLaneRouter ?? new DataLaneRouter()
     // 已配对设备默认始终允许使用终端，保留该字段以兼容握手协议与旧版客户端
     this.terminalAllowed = options.terminal ?? true
@@ -521,6 +523,12 @@ export class RemoteServer {
     for (const session of this.sessions) {
       if (session.device.id === deviceId && session.showing(sessionId)) return true
     }
+    return false
+  }
+
+  isBusy(): boolean {
+    if (this.dataLanes.size) return true
+    for (const session of this.sessions) if (session.busy) return true
     return false
   }
 
@@ -872,6 +880,7 @@ export class RemoteServer {
   /** 数据面连接结束：从活跃集合移除并更新设备最近活跃时间。 */
   dataLaneEnded(lane: HostDataLane): void {
     if (!this.dataLanes.delete(lane)) return
+    this.options.noteActivity?.()
     this.options.devices.connected(lane.device.id)
   }
 
@@ -931,6 +940,7 @@ export class RemoteServer {
 
   sessionEnded(session: DeviceSession): void {
     this.sessions.delete(session)
+    this.options.noteActivity?.()
     this.frames.closeAll(session)
     // Last connected is when the session ended, so a device online for months is not unseen.
     this.options.devices.connected(session.device.id)
@@ -1617,11 +1627,7 @@ class DeviceSession {
   private closing: Promise<void> | null = null
   /** The id of the last request the device sent that was read here, which a resume reports. */
   private lastRequest = 0
-  /** 已解密、尚待写出回答最后一帧的设备请求，按请求 ID 记录方法名、会话 ID 与解密时刻。 */
-  private readonly pendingRequests = new Map<
-    number,
-    { method: string; sessionId?: string; terminalId?: string; decryptedAt: number }
-  >()
+  private readonly control: DeviceControlActivity
   private readonly now: () => number
   private port: PortChannel | null
   private terminal: DeviceTerminal | null = null
@@ -1690,6 +1696,7 @@ class DeviceSession {
   ) {
     const { options } = server
     this.now = options.now ?? Date.now
+    this.control = new DeviceControlActivity(options.noteActivity)
     this.port = port
     this.resumable = version >= RESUME_VERSION
     this.standbys = version >= KEEPALIVE_VERSION
@@ -1725,7 +1732,7 @@ class DeviceSession {
         this.send({ type: 'stream.cancel', stream, error } satisfies StreamCancel)
       },
     })
-    this.downloads = new Downloads({
+    this.downloads = new ControlDownloads(this.control, {
       channel: { send: (message) => this.outbox.push(message) },
       transport: { buffered: () => this.outbox.buffered(), drained: () => this.outbox.drained() },
       send: (message) => this.send(message),
@@ -1733,6 +1740,7 @@ class DeviceSession {
       ...(this.resumable ? { highWater: IN_FLIGHT_BYTES } : {}),
     })
     this.forwards = new HostForwards({
+      connect: this.control.connect,
       send: (message) => this.send(message),
       sendBytes: (stream, data) => {
         if (this.live) this.outbox.push({ kind: 'bytes', stream, data }).catch(() => {})
@@ -1778,6 +1786,11 @@ class DeviceSession {
     this.standby?.probe()
   }
 
+  get busy(): boolean {
+    if (this.remoteDesktop?.isBusy()) return true
+    return this.control.isBusy(this.foreground, this.server.uploads.of(this.device.id))
+  }
+
   /** Whether the device is connected and in the foreground, not asking for the background pace. */
   get foreground(): boolean {
     return this.connected && this.paceMs < BACKGROUND_PACE_MS
@@ -1820,6 +1833,7 @@ class DeviceSession {
       log: server.options.log,
     })
     this.remoteDesktop = new DeviceRemoteDesktop({
+      noteActivity: server.options.noteActivity,
       device: { id: this.device.id, name: this.device.name },
       via: () =>
         this.connection?.acceptVia === 'p2p'
@@ -2012,7 +2026,8 @@ class DeviceSession {
     if (this.state !== 'open') return
     if (!this.resumable) return this.end()
     this.state = 'away'
-    if (wasForeground && !this.foreground) {
+    if (wasForeground) {
+      this.server.options.noteActivity?.()
       this.syncHostShown()
       this.server.options.notifications?.()?.deviceChanged()
     }
@@ -2068,7 +2083,7 @@ class DeviceSession {
     this.server.forgetToken(this.token)
     this.token = null
     this.outbox.close()
-    this.pendingRequests.clear()
+    this.control.clearRequests()
     this.uploads.closeAll()
     this.downloads.closeAll()
     this.forwards.close()
@@ -2227,11 +2242,6 @@ class DeviceSession {
     if (type === 'request' && typeof id === 'number' && Number.isSafeInteger(id)) {
       this.lastRequest = Math.max(this.lastRequest, id)
       if (id >= 0) {
-        // 限制挂起请求追踪表上限，防止异常设备只发不读导致内存增长
-        if (this.pendingRequests.size >= 4096) {
-          const oldest = this.pendingRequests.keys().next().value
-          if (oldest !== undefined) this.pendingRequests.delete(oldest)
-        }
         const reqParams = (value as { params?: unknown }).params
         const reqSessionId =
           typeof reqParams === 'object' &&
@@ -2242,7 +2252,7 @@ class DeviceSession {
         const terminalId = isTerminalMethod(method)
           ? (reqParams as { id?: unknown } | null)?.id
           : null
-        this.pendingRequests.set(id, {
+        this.control.startRequest(id, {
           method: typeof method === 'string' ? method : 'unknown',
           ...(reqSessionId ? { sessionId: reqSessionId } : {}),
           ...(typeof terminalId === 'string' ? { terminalId } : {}),
@@ -2257,10 +2267,9 @@ class DeviceSession {
         const wasForeground = this.foreground
         if (typeof ms === 'number' && Number.isFinite(ms)) this.paceMs = ms
         const paced = this.outbox.pace(ms)
-        if (wasForeground !== this.foreground) {
-          this.syncHostShown()
-        }
+        if (wasForeground !== this.foreground) this.syncHostShown()
         if (wasForeground && !this.foreground) {
+          this.server.options.noteActivity?.()
           this.server.options.notifications?.()?.deviceChanged()
         }
         return paced
@@ -3108,9 +3117,8 @@ class DeviceSession {
       (msg.type === 'response' || msg.type === 'response.stream' || msg.type === 'error') &&
       typeof msg.id === 'number'
     ) {
-      const pending = this.pendingRequests.get(msg.id)
+      const pending = this.control.finishRequest(msg.id)
       if (!pending) return undefined
-      this.pendingRequests.delete(msg.id)
       const errorCode =
         msg.type === 'error' &&
         typeof msg.error === 'object' &&
