@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
+  ArrowExpand01Icon,
   ArrowLeft01Icon,
   ArrowMoveDownRightIcon,
   ArrowRight01Icon,
@@ -300,6 +301,8 @@ export function DecisionFullCard({
     if (shown.answer?.kind !== 'pick') return null
     return shown.options.find((o) => o.id === shown.answer?.optionId) ?? null
   }, [shown.answer, shown.options])
+  const displaySelectedId = pickedOption ? pickedOption.id : selectedId
+  const settledEnlargeable = shown.status !== 'waiting' && shown.options.length > 0
 
   return (
     <div
@@ -356,6 +359,17 @@ export function DecisionFullCard({
               </div>
             )}
           </div>
+          {!enlarged && onEnlarge && settledEnlargeable && (
+            <button
+              type="button"
+              className="ks-dec__icon-btn"
+              title={t('decision.enlarge')}
+              aria-label={t('decision.enlarge')}
+              onClick={onEnlarge}
+            >
+              <HugeiconsIcon icon={ArrowExpand01Icon} size={15} strokeWidth={1.9} aria-hidden />
+            </button>
+          )}
         </div>
 
         {viewingOld && (
@@ -412,27 +426,58 @@ export function DecisionFullCard({
                 </button>
               )}
             </div>
-            {pickedOption && (
-              <div className="ks-dec__picked-preview">
-                <DecisionPreviewMedia sessionId={sessionId} option={pickedOption} />
-              </div>
+            {enlarged && shown.options.length > 0 ? (
+              <DecisionCompareStage
+                sessionId={sessionId}
+                options={shown.options}
+                mode={mode}
+                onModeChange={setMode}
+                selectedId={displaySelectedId}
+                onSelect={setSelectedId}
+                enlarged
+                onEnlarge={onCloseEnlarge}
+                onOpenArtifact={handleOpenArtifact}
+                readOnly
+              />
+            ) : (
+              pickedOption && (
+                <div className="ks-dec__picked-preview">
+                  <DecisionPreviewMedia sessionId={sessionId} option={pickedOption} />
+                </div>
+              )
             )}
           </>
         ) : shown.status === 'withdrawn' || shown.status === 'expired' ? (
-          <div className="ks-dec__result" data-tone="neutral">
-            <HugeiconsIcon
-              icon={CancelCircleIcon}
-              size={18}
-              strokeWidth={1.9}
-              className="ks-dec__result-icon"
-              aria-hidden
-            />
-            <div className="ks-dec__result-text">
-              <b>
-                {shown.status === 'withdrawn' ? t('decision.withdrawn') : t('decision.expired')}
-              </b>
+          <>
+            <div className="ks-dec__result" data-tone="neutral">
+              <HugeiconsIcon
+                icon={CancelCircleIcon}
+                size={18}
+                strokeWidth={1.9}
+                className="ks-dec__result-icon"
+                aria-hidden
+              />
+              <div className="ks-dec__result-text">
+                <b>
+                  {shown.status === 'withdrawn' ? t('decision.withdrawn') : t('decision.expired')}
+                </b>
+              </div>
             </div>
-          </div>
+            {enlarged && shown.options.length > 0 && (
+              <DecisionCompareStage
+                sessionId={sessionId}
+                options={shown.options}
+                mode={mode}
+                onModeChange={setMode}
+                selectedId={displaySelectedId}
+                onSelect={setSelectedId}
+                enlarged
+                onEnlarge={onCloseEnlarge}
+                onOpenArtifact={handleOpenArtifact}
+                readOnly
+              />
+            )}
+          </>
         ) : (
           <>
             <DecisionCompareStage
@@ -710,7 +755,12 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
         </div>
         {expandedSettled && (
           <div className="ks-dec-settled__detail">
-            <DecisionFullCard sessionId={sessionId} entry={entry} agentName={agentName} />
+            <DecisionFullCard
+              sessionId={sessionId}
+              entry={entry}
+              agentName={agentName}
+              onEnlarge={openEnlarged}
+            />
           </div>
         )}
       </div>

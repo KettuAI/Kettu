@@ -240,7 +240,10 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
         to: nextVer,
         skipVersion: nextVer,
         run: async () => {
-          const page = await scope.request('market.communityListing', { id: listingId })
+          const page = await scope.request('market.communityListing', {
+            id: listingId,
+            textOnly: true,
+          })
           if (page.state === 'listed' && page.server && !asksFirst(page.server.spec)) {
             return updateCommunityServer(scope, server, page.server, {}, { silentSuccess: true })
           }

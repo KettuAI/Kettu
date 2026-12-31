@@ -3,15 +3,16 @@ import type { SessionPinScope, SessionSummary } from '@shared/agent-host'
 import { sessionPinScope } from '@shared/session-pin'
 import { archiveMany, archiveSession, pinSession, unarchiveSession } from '@renderer/app/actions'
 import { isGoneSession } from '@renderer/app/gone-sessions'
-import type { ToastId } from '@renderer/components/affect/toaster'
-import { toast, undoToast } from '@renderer/components/ui/toast'
+import { namedTitle, toast, type ToastTitle } from '@renderer/components/ui/toast'
 import { setTaskArchived, updateTask } from '@renderer/features/tasks/actions'
 import { offerWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
+import { ownSession } from '@renderer/lib/window-role'
 import { listedSubSessions, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { confirmArchive } from './archive-confirm-model'
+import { archivedTitle, archivedToast, countTitle } from './archive-toast'
 import { markReturning } from './row-exit'
 import { archiveWavesForAlone, rootSessionIds, settle } from './session-menu-model'
 
@@ -19,16 +20,12 @@ import { archiveWavesForAlone, rootSessionIds, settle } from './session-menu-mod
  * Archives with a toast that undoes it for six seconds, with their sub-sessions as `subSessions`
  * says, once the user said whether they go when it does not, and confirmed when anything of theirs
  * runs, which archiving stops. Undo takes back the ones that archived, with the sub-sessions they
- * left; the toast names the failure when some did not, since a second toast would replace it.
+ * left; when some did not, their toast names the failure and stands on its own.
  */
-export function archiveWithUndo(
-  ids: readonly string[],
-  title: string,
-  subSessions?: boolean,
-): void {
+export function archiveWithUndo(ids: readonly string[], subSessions?: boolean): void {
   void confirmArchive(ids, subSessions).then(
     (answer) => {
-      if (answer) archiveNow(ids, title, answer.subSessions)
+      if (answer) archiveNow(ids, answer.subSessions)
     },
     (error: unknown) => {
       toast(errorMessage(error))
@@ -87,39 +84,35 @@ export async function archivePickedWithUndo(
     if (failure) toast(failure)
     return failure === null
   }
-  toast(
-    failure
-      ? i18n.t('sidebar:activity.archivedSome', {
-          done,
-          total: sessionIds.length + taskIds.length,
-          error: failure,
-        })
-      : i18n.t('sidebar:activity.archivedCompleted', { count: done }),
-    {
-      label: i18n.t('sidebar:row.undo'),
-      onClick: () => {
-        markReturning([...sessions, ...tasks.done])
-        void Promise.all([
-          settle(sessions, async (id) => {
-            await unarchiveSession(id)
-            const prevScope = sessionPins.get(id)
-            if (prevScope) await pinSession(id, true, prevScope).catch(() => {})
-          }),
-          settle(tasks.done, async (id) => {
-            await setTaskArchived(id, false)
-            const prevScope = taskPins.get(id)
-            if (prevScope) {
-              await updateTask(id, { pinned: true, pinScope: prevScope }).catch(() => {})
-            }
-          }),
-        ]).then((results) => {
-          const failed = results.flatMap((result) => result.errors)
-          if (failed.length > 0) toast(errorMessage(failed[0]))
-        })
-      },
-    },
-    { icon: Archive03Icon },
-  )
+  const restore = async (): Promise<readonly unknown[]> => {
+    markReturning([...sessions, ...tasks.done])
+    const results = await Promise.all([
+      restoreSessions(sessions, sessionPins),
+      settle(tasks.done, async (id) => {
+        await setTaskArchived(id, false)
+        const prevScope = taskPins.get(id)
+        if (prevScope) await updateTask(id, { pinned: true, pinScope: prevScope }).catch(() => {})
+      }),
+    ])
+    return results.flatMap((result) => result.errors)
+  }
+  if (failure) {
+    archivedSomeToast(
+      i18n.t('sidebar:activity.archivedSome', {
+        done,
+        total: sessionIds.length + taskIds.length,
+        error: failure,
+      }),
+      restore,
+    )
+  } else {
+    archivedToast({
+      title: countTitle((count) => i18n.t('sidebar:activity.archivedCompleted', { count }), done),
+      sessions,
+      tasks: tasks.done,
+      restore,
+    })
+  }
   void offerWorktreeRemoval(
     before.filter((s) => sessions.includes(s.id)),
     'archived',
@@ -127,9 +120,30 @@ export async function archivePickedWithUndo(
   return failure === null
 }
 
-/** The rows' Archive tool's sessions while its toast is up, which one Undo brings back together. */
-let quickBatch: { toastId: ToastId; ids: string[]; pins: Map<string, SessionPinScope> } | null =
-  null
+/** Brings the sessions back, each to the pin it had. */
+const restoreSessions = (ids: readonly string[], pins: ReadonlyMap<string, SessionPinScope>) =>
+  settle(ids, async (id) => {
+    await unarchiveSession(id)
+    const prevScope = pins.get(id)
+    if (prevScope) await pinSession(id, true, prevScope).catch(() => {})
+  })
+
+/** Says why some did not archive, with an Undo for those that did. */
+function archivedSomeToast(title: string, restore: () => Promise<readonly unknown[]>): void {
+  toast(
+    title,
+    {
+      label: i18n.t('sidebar:row.undo'),
+      onClick: () => {
+        void restore().then((failed) => {
+          if (failed.length > 0) toast(errorMessage(failed[0]), undefined, { tone: 'warning' })
+        })
+      },
+    },
+    { icon: Archive03Icon },
+  )
+}
+
 /** Until when the rows' Archive tool ignores clicks. */
 let quickQuietUntil = 0
 /**
@@ -140,8 +154,7 @@ const QUICK_QUIET_MS = 350
 
 /**
  * Archives a session from its row's Archive tool as the menu's Archive does, with its sub-sessions
- * when it has any (the menu's first item), since a tool asks nothing more. Archives from the tool
- * while its toast is up add up in that toast, whose Undo brings them all back.
+ * when it has any (the menu's first item), since a tool asks nothing more.
  */
 export function quickArchiveSession(summary: SessionSummary): void {
   const now = performance.now()
@@ -149,10 +162,9 @@ export function quickArchiveSession(summary: SessionSummary): void {
   quickQuietUntil = now + QUICK_QUIET_MS
   const withSubSessions =
     listedSubSessions(useSessionsStore.getState().byId, summary.id).length > 0 ? true : undefined
-  const title = i18n.t('sidebar:row.archived', { title: sessionTitle(summary) })
   void confirmArchive([summary.id], withSubSessions).then(
     (answer) => {
-      if (answer) archiveNow([summary.id], title, answer.subSessions, true)
+      if (answer) archiveNow([summary.id], answer.subSessions, true)
     },
     (error: unknown) => {
       toast(errorMessage(error))
@@ -160,50 +172,31 @@ export function quickArchiveSession(summary: SessionSummary): void {
   )
 }
 
-function quickArchiveToast(
-  done: readonly string[],
-  pins: ReadonlyMap<string, SessionPinScope>,
-  title: string,
-): void {
-  const ids = [...(quickBatch?.ids ?? []), ...done]
-  const mergedPins = new Map(quickBatch?.pins ?? [])
-  for (const [id, scope] of pins) mergedPins.set(id, scope)
-  const toastId = undoToast(
-    {
-      title: ids.length === 1 ? title : i18n.t('sidebar:row.archivedCount', { count: ids.length }),
-    },
-    {
-      label: i18n.t('sidebar:row.undo'),
-      onClick: () => {
-        if (quickBatch?.toastId === toastId) quickBatch = null
-        markReturning(ids)
-        void settle(ids, async (id) => {
-          await unarchiveSession(id)
-          const prevScope = mergedPins.get(id)
-          if (prevScope) await pinSession(id, true, prevScope).catch(() => {})
-        }).then(({ errors: failed }) => {
-          if (failed.length > 0) toast(errorMessage(failed[0]))
-        })
-      },
-    },
-    {
-      ...(quickBatch && { id: quickBatch.toastId }),
-      duration: 6000,
-      icon: Archive03Icon,
-      onDismiss: () => {
-        if (quickBatch?.toastId === toastId) quickBatch = null
-      },
-    },
-  )
-  quickBatch = { toastId, ids, pins: mergedPins }
+/** What the toast says of `archived` sessions that archived, `before` as they were. */
+function titleOf(
+  before: readonly SessionSummary[],
+  archived: number,
+  subCount: number,
+): ToastTitle {
+  const [first] = before
+  if (archived !== 1 || before.length !== 1 || !first) {
+    return countTitle((count) => i18n.t('sidebar:row.archivedCount', { count }), archived)
+  }
+  return subCount > 0
+    ? namedTitle(
+        (title) => i18n.t('sidebar:row.archivedWithSubs', { title, count: subCount }),
+        sessionTitle(first),
+      )
+    : archivedTitle(sessionTitle(first))
 }
 
-function archiveNow(
-  ids: readonly string[],
-  title: string,
-  subSessions: boolean,
-  quick = false,
-): void {
+/** Archives the sessions as the user said to; a session's own window leaves it to the main one. */
+export function archiveNow(ids: readonly string[], subSessions: boolean, quick = false): void {
+  const own = ownSession()
+  if (own && ids.includes(own.sessionId)) {
+    window.kettu.sessionWindows?.archive(subSessions)
+    return
+  }
   // Read before archiving: the question names the sessions as they were, and Undo restores pins.
   const { byId } = useSessionsStore.getState()
   const before = ids.flatMap((id) => (byId[id] ? [byId[id]] : []))
@@ -213,13 +206,6 @@ function archiveNow(
     if (scope !== null) priorPins.set(s.id, scope)
   }
   const subCount = ids.length === 1 && subSessions ? listedSubSessions(byId, ids[0]!).length : 0
-  const effectiveTitle =
-    ids.length === 1 && subCount > 0 && before[0]
-      ? i18n.t('sidebar:row.archivedWithSubs', {
-          title: sessionTitle(before[0]),
-          count: subCount,
-        })
-      : title
   const waves = subSessions ? [rootSessionIds(ids, byId)] : archiveWavesForAlone(ids, byId)
   const total = waves.reduce((sum, wave) => sum + wave.length, 0)
   const run = async (): Promise<{ done: string[]; errors: unknown[] }> => {
@@ -239,36 +225,22 @@ function archiveNow(
       if (failure) toast(failure)
       return
     }
-    if (quick && !failure) {
-      // The row leaves now, whatever the confirmation took.
-      quickQuietUntil = performance.now() + QUICK_QUIET_MS
-      quickArchiveToast(done, priorPins, effectiveTitle)
-      void offerWorktreeRemoval(
-        before.filter((s) => done.includes(s.id)),
-        'archived',
-      )
-      return
+    // The row leaves now, whatever the confirmation took.
+    if (quick) quickQuietUntil = performance.now() + QUICK_QUIET_MS
+    const restore = async (): Promise<readonly unknown[]> => {
+      markReturning(done)
+      return (await restoreSessions(done, priorPins)).errors
     }
-    const archived = failure
-      ? i18n.t('sidebar:row.archivedSome', { done: done.length, total, error: failure })
-      : effectiveTitle
-    toast(
-      archived,
-      {
-        label: i18n.t('sidebar:row.undo'),
-        onClick: () => {
-          markReturning(done)
-          void settle(done, async (id) => {
-            await unarchiveSession(id)
-            const prevScope = priorPins.get(id)
-            if (prevScope) await pinSession(id, true, prevScope).catch(() => {})
-          }).then(({ errors: failed }) => {
-            if (failed.length > 0) toast(errorMessage(failed[0]))
-          })
-        },
-      },
-      { icon: Archive03Icon },
-    )
+    if (failure) {
+      archivedSomeToast(
+        i18n.t('sidebar:row.archivedSome', { done: done.length, total, error: failure }),
+        restore,
+      )
+    } else {
+      // A picked sub-session goes with its picked parent, and counts as picked.
+      const sessions = ids.filter((id) => !isGoneSession(id))
+      archivedToast({ title: titleOf(before, sessions.length, subCount), sessions, restore })
+    }
     void offerWorktreeRemoval(
       before.filter((s) => done.includes(s.id)),
       'archived',

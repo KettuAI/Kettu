@@ -439,7 +439,10 @@ function OfferCard({
     else if (entry.kind === 'community' && entry.item.kind === 'skill') {
       await getSkill(scope, listingSkillGet(entry.item))
     } else if (entry.kind === 'community') {
-      const page = await scope.request('market.communityListing', { id: entry.item.id })
+      const page = await scope.request('market.communityListing', {
+        id: entry.item.id,
+        textOnly: true,
+      })
       if (page.state !== 'listed') throw new Error(t('tools.marketFailed'))
       if (page.server) await getServer(page.server)
       else ask({ bundle: entry.item.id, name: offer.title })

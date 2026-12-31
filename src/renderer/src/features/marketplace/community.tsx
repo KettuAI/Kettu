@@ -4,7 +4,7 @@
 import { useEffect, type ReactNode } from 'react'
 import { ArrowLeft01Icon, LockIcon, ViewIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { kettuId } from '@shared/market-community'
+import { kettuId, type CommunityListing } from '@shared/market-community'
 import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -21,6 +21,7 @@ import { publishedItem } from './published-keys'
 import { KeptServerPage } from './server-page'
 import { SkillPage } from './skill-page'
 import { useBackLabel } from './use-item-back'
+import { useListedPictures } from './use-listed-pictures'
 
 /** A listing's page as the host gave it; `fresh` reads it again even when one was read before. */
 function useCommunityListing(id: string, fresh = false) {
@@ -32,9 +33,16 @@ function useCommunityListing(id: string, fresh = false) {
   return state ?? { listing: null, error: null }
 }
 
-/** The page of a listing, by what it is. */
-function ListedPage(props: ListedPageProps) {
-  switch (props.listing.kind) {
+/** The page of a listing, by what it is, with its pictures as they come. */
+function ListedPage({
+  page,
+  ...rest
+}: { page: Extract<CommunityListing, { state: 'listed' }> } & Pick<
+  ListedPageProps,
+  'tab' | 'back' | 'preview'
+>) {
+  const props: ListedPageProps = { ...page, ...useListedPictures(page), ...rest }
+  switch (page.listing.kind) {
     case 'skill':
       return <ListedSkillPage {...props} />
     case 'mcp-server':
@@ -76,7 +84,7 @@ export function CommunityListingPage({
   if (page.listing.state !== 'listed') {
     return <Unlisted id={id} takenDown={page.listing.state === 'taken-down'} tab={tab} back={way} />
   }
-  return <ListedPage {...page.listing} icon={page.listing.icon ?? null} tab={tab} back={way} />
+  return <ListedPage page={page.listing} tab={tab} back={way} />
 }
 
 /**
@@ -148,7 +156,7 @@ export function CommunityPreviewPage({ id, tab }: { id: string; tab: Marketplace
   return (
     <>
       <PreviewBar line={line} back={own.onBack} />
-      <ListedPage {...page.listing} icon={page.listing.icon ?? null} tab={tab} back={own} preview />
+      <ListedPage page={page.listing} tab={tab} back={own} preview />
     </>
   )
 }

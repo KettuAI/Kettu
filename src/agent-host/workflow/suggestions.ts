@@ -63,6 +63,7 @@ type First = {
   maxRounds?: number | null
   maxDurationMinutes?: number | null
   worktree?: TaskWorktreeChoice
+  skip?: string[]
   language?: string
   /** The port Start was pressed at. */
   portId?: string
@@ -426,10 +427,14 @@ export interface SuggestionsDeps {
   random?: () => string
 }
 
+export type SuggestReason = 'user_asked' | 'very_large'
+
 export interface SuggestInput {
   workflowId: string
   task: string
   title: string | null
+  /** Why a workflow is suggested; omitted by older callers defaults to `very_large`. */
+  reason?: SuggestReason
   /** Optional legacy pace hint tolerated for older callers; ignored on new suggestions. */
   pace?: Pace
   paceReason?: string | null
@@ -452,18 +457,6 @@ function randomId(): string {
   return [...randomBytes(12)].map((byte) => alphabet[byte % 32]).join('')
 }
 
-/** What makes two suggestions the same workflow, for a decline to hold. */
-function sourceKey(source: SuggestedSource): string {
-  switch (source.kind) {
-    case 'library':
-      return `library:${source.workflowId}`
-    case 'marketplace':
-      return `kettu:${source.listingId}`
-    case 'draft':
-      return source.draftId
-  }
-}
-
 function waitingStart(record: SuggestionRecord, sessionId: string): boolean {
   return (
     record.sessionId === sessionId &&
@@ -482,6 +475,11 @@ function problemLines(
 
 export class WorkflowSuggestions {
   private data: SuggestionsFile = emptySuggestionsFile()
+  /** `cards` by session; `load` and `trim`, which follows each new card, put other `cards` there. */
+  private grouped: {
+    cards: SuggestionsFile['suggestions']
+    bySession: Map<string, SuggestionRecord[]>
+  } | null = null
   /** Cards whose Start or Save is under way. */
   private readonly running = new Set<string>()
   /** Hashes written during this host run, protected from concurrent post-ready sweep. */
@@ -580,17 +578,18 @@ export class WorkflowSuggestions {
     const outside = this.deps.sessions.fromOutside?.(sessionId) === true
     const channel = this.deps.sessions.cameThroughChannel?.(sessionId) === true
     const { source, text, name, libraryId } = await this.sourceFor(sessionId, input.workflowId)
-    const key = sourceKey(source)
-    const declined = Object.values(this.data.suggestions).some(
-      (s) =>
-        s.sessionId === sessionId && s.answer.kind === 'declined' && sourceKey(s.source) === key,
-    )
-    if (declined) {
-      throw new SuggestionRefused(
-        'declined',
-        `The user chose to do this here instead of running it through "${name}" in this ` +
-          'session. Do not suggest it again here unless they ask; go on as they said.',
+    const reason: SuggestReason = input.reason ?? 'very_large'
+    if (reason === 'very_large') {
+      const declined = Object.values(this.data.suggestions).some(
+        (s) => s.sessionId === sessionId && s.purpose === 'start' && s.answer.kind === 'declined',
       )
+      if (declined) {
+        throw new SuggestionRefused(
+          'declined',
+          'The user chose to do the work here in this session. Continue doing it yourself and ' +
+            'do not mention workflows again.',
+        )
+      }
     }
     const checked = await this.check(text)
     if ('problems' in checked) {
@@ -856,8 +855,14 @@ export class WorkflowSuggestions {
    * can go on.
    */
   waitingCount(sessionId: string): number {
+    // Asked for one session after another, and most have none of the many kept.
+    const cards = this.data.suggestions
+    if (this.grouped?.cards !== cards) {
+      const bySession = Map.groupBy(Object.values(cards), (record) => record.sessionId)
+      this.grouped = { cards, bySession }
+    }
     let count = 0
-    for (const record of Object.values(this.data.suggestions)) {
+    for (const record of this.grouped.bySession.get(sessionId) ?? []) {
       if (waitingStart(record, sessionId)) count++
     }
     return count
@@ -930,10 +935,11 @@ export class WorkflowSuggestions {
         record.sessionId,
         another
           ? `The user wants another way than running this through "${view.workflow.name}". ` +
-              `Suggest a different workflow, write one for this with create_workflow, ` +
-              'or ask them what they have in mind.'
+              `Suggest a different workflow with reason "user_asked", write one for this with ` +
+              'create_workflow, or ask them what they have in mind.'
           : `The user chose to do this here instead of running it through "${view.workflow.name}". ` +
-              'Go on with the work yourself in this session.',
+              'Go on with the work yourself in this session and do not mention workflows again ' +
+              'unless they ask.',
       )
       .catch((error: unknown) =>
         this.deps.log('warn', `Could not tell the agent: ${(error as Error).message}`),
@@ -1244,6 +1250,7 @@ export class WorkflowSuggestions {
         ? { maxDurationMinutes: first.maxDurationMinutes }
         : {}),
       ...(first.worktree !== undefined ? { worktree: first.worktree } : {}),
+      ...(first.skip?.length ? { skip: first.skip } : {}),
       ...(first.language ? { language: first.language } : {}),
     }
     const from = {

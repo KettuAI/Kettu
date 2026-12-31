@@ -198,7 +198,6 @@ import {
   botDeliveryOver,
   botDeliveryStuck,
   botDeliveryWaits,
-  hasPendingBotDelivery,
   parseBotDelivery,
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
@@ -290,6 +289,7 @@ import {
   refusalOf,
   deliveryStopped,
   isMissingWorktreeOrRepoError,
+  plainWorkContext,
   workRulesContext,
   type BotDeliveryReport,
 } from './delivery'
@@ -540,6 +540,11 @@ import type { ExternalJobSource } from './external-jobs'
 import { BotMoves } from './bot-moves'
 import { isOpenBotRequest } from './bot-records'
 import type { BotRequestStart } from './records/calls'
+import {
+  hasActiveWorkForBotMainSession,
+  hasOpenBotWorkFrom,
+  type BotOpenWorkHost,
+} from './open-work'
 import { BotPages } from './bot-pages'
 import { BotChatViews } from './chat-view'
 import { RequestLedger } from './request-ledger'
@@ -574,6 +579,8 @@ export class BotManager {
   private readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** 正在执行异步汇报投递的 Bot 计数表，用于在防抖取出到送达主会话之间保持主会话活跃不被误释放。 */
   private readonly flushingReports = new Map<string, number>()
+  /** Request IDs popped from `pendingReports` and awaiting handoff to `SessionManager.queue`. */
+  private readonly flushingReportIds = new Set<string>()
   /** Serializes queue drains across Bots so global concurrency limits are never overshot. */
   private readonly queueDrainer = new BotQueueDrainer(
     (botIds) => this.drainQueueOnce(botIds),
@@ -3142,70 +3149,34 @@ export class BotManager {
     return { grants, proposer: { createdBy } }
   }
 
-  /** Whether work a regular session handed to a Bot is unfinished or its change still waits. */
-  hasOpenWorkFrom(sessionId: string): boolean {
-    if (this.remoteHandoffs.hasOpenOutboundForSession(sessionId)) return true
-    for (const handoffs of [this.handoffs, this.settlingHandoffs]) {
-      for (const handoff of handoffs.values()) {
-        if (handoff.sourceSessionId === sessionId) return true
-      }
+  private openWorkHost(): BotOpenWorkHost {
+    return {
+      bots: this.bots,
+      requests: this.requests,
+      handoffs: this.handoffs,
+      settlingHandoffs: this.settlingHandoffs,
+      remoteHandoffs: this.remoteHandoffs,
+      pendingReports: this.pendingReports,
+      flushingReports: this.flushingReports,
+      flushingReportIds: this.flushingReportIds,
+      reportTimers: this.reportTimers,
+      readingWorkReply: this.readingWorkReply,
+      unattendedRounds: this.unattendedRounds,
+      botIdOfChat: (id) => this.botIdOfChat(id),
+      chatSessionOfRequest: (bot, req) => this.chatSessionOfRequest(bot, req),
+      canFlushReport: (req) => this.canFlushReport(req),
+      routineReportPolicyOf: (req) => this.routineReportPolicyOf(req),
     }
-    for (const req of this.requests.values()) {
-      if (req.source.sessionId !== sessionId || (req.source.hostId ?? null) !== null) continue
-      if (req.archivedAt !== null || req.supersededBy) continue
-      if (!BOT_TERMINAL_STATUSES.has(req.status)) return true
-      if (hasPendingBotDelivery(req.delivery)) return true
-    }
-    return false
   }
 
-  /**
-   * Whether `sessionId` is a Bot's main conversation with active dispatched work, outgoing handoffs,
-   * or a pending completion report debounce, used by SessionManager to hold the main agent warm
-   * across idle release windows until in-flight work settles.
-   */
+  /** Whether work a session handed to or dispatched via a Bot is unfinished or awaits delivery/report. */
+  hasOpenWorkFrom(sessionId: string, options?: { reportingOnly?: boolean }): boolean {
+    return hasOpenBotWorkFrom(this.openWorkHost(), sessionId, options)
+  }
+
+  /** Whether `sessionId` is a Bot chat with active work, outgoing handoffs, or a pending report. */
   hasActiveWorkForMainSession(sessionId: string): boolean {
-    const botId = this.botIdOfChat(sessionId)
-    const bot = botId ? this.bots.get(botId) : undefined
-    if (!bot) return false
-    // A chat stays loaded while the work it handed out runs or waits to report back to it.
-    const ofChat = (req: BotRequest) => this.chatSessionOfRequest(bot, req) === sessionId
-    const hasPendingReport =
-      !bot.paused &&
-      (this.pendingReports.get(bot.id) ?? []).some(
-        (req) =>
-          req.archivedAt === null &&
-          !req.supersededBy &&
-          req.status !== 'cancelled' &&
-          BOT_TERMINAL_STATUSES.has(req.status) &&
-          ofChat(req),
-      )
-    if (hasPendingReport) return true
-    if ((this.flushingReports.get(bot.id) ?? 0) > 0) return true
-    if (this.reportTimers.has(bot.id) && sessionId === bot.mainSessionId) return true
-    for (const reqId of this.readingWorkReply) {
-      const req = this.requests.get(reqId)
-      if (
-        req &&
-        req.botId === bot.id &&
-        req.archivedAt === null &&
-        !req.supersededBy &&
-        req.source.kind !== 'handoff' &&
-        ofChat(req)
-      ) {
-        return true
-      }
-    }
-    for (const handoff of this.handoffs.values()) {
-      if (handoff.sourceSessionId === sessionId) return true
-    }
-    for (const req of this.requests.values()) {
-      if (req.botId !== bot.id || req.archivedAt !== null || req.supersededBy) continue
-      // A job another session handed over answers that session, not a chat.
-      if (req.source.kind === 'handoff') continue
-      if (BOT_WORKING_STATUSES.has(req.status) && ofChat(req)) return true
-    }
-    return false
+    return hasActiveWorkForBotMainSession(this.openWorkHost(), sessionId)
   }
 
   /**
@@ -9612,6 +9583,7 @@ export class BotManager {
       now,
       useToolChannel: true,
     })
+    this.deps.sessions.noteWorkDelegated?.(callerSessionId)
     return delivery
   }
 
@@ -10086,6 +10058,19 @@ export class BotManager {
    * -> 5. Local or cross-computer dispatch -> 6. Persist ledger & update main dispatch card.
    */
   async dispatch(params: DispatchParams): Promise<BotRequest> {
+    const request = await this.dispatchInner(params)
+    if (
+      BOT_WORKING_STATUSES.has(request.status) &&
+      request.source.sessionId &&
+      !request.source.hostId &&
+      this.routineReportPolicyOf(request) === 'always'
+    ) {
+      this.deps.sessions.noteWorkDelegated?.(request.source.sessionId)
+    }
+    return request
+  }
+
+  private async dispatchInner(params: DispatchParams): Promise<BotRequest> {
     await this.load()
     await this.requests.recall([params.retryOf, params.after])
     if (params.parentSessionId) await this.recallWorkOf(params.parentSessionId)
@@ -17599,7 +17584,8 @@ export class BotManager {
    * The worker context block a local Bot work session gets: for worktree sessions, executor
    * boundaries, read-only no-change guidance, explicit `ROLE.md` work rules, and conditional
    * code-change delivery rules; for non-worktree sessions, only explicit `ROLE.md` work rules
-   * (`null` when none are declared so orchestrator-only instructions stay isolated).
+   * (`null` when none are declared so orchestrator-only instructions stay isolated). A job handed
+   * over to the Bot gets the whole role, since that session acts as the Bot.
    */
   async workContext(botId: string, sessionId: string, rulesOnly = false): Promise<string | null> {
     await this.load()
@@ -17609,7 +17595,7 @@ export class BotManager {
     if (!bot || !request || request.botId !== botId || request.targetHostId !== null) return null
     const role = (await this.refreshRole(bot.id)).markdown.trim()
     if (rulesOnly || !this.hasActiveWorkWorktree(request, sessionId)) {
-      return workRulesContext({ botName: bot.name, botHandle: bot.handle, role })
+      return plainWorkContext(request, { botName: bot.name, botHandle: bot.handle, role })
     }
     return deliveryContext({
       botName: bot.name,
@@ -18024,11 +18010,13 @@ export class BotManager {
 
     for (const item of batch.keys()) {
       this.reportingRequests.set(item.id, (this.reportingRequests.get(item.id) ?? 0) + 1)
+      this.flushingReportIds.add(item.id)
     }
     try {
       await this.dispatchFlushedMainReports(botId, rawItems, batch, deferred, touched)
     } finally {
       for (const item of batch.keys()) {
+        this.flushingReportIds.delete(item.id)
         const left = (this.reportingRequests.get(item.id) ?? 1) - 1
         if (left <= 0) this.reportingRequests.delete(item.id)
         else this.reportingRequests.set(item.id, left)
@@ -18068,11 +18056,17 @@ export class BotManager {
     report: { text: string; from: FromSession },
   ): Promise<void> {
     const rollback = this.routineRuns.claimReports(items)
-    try {
-      await this.deps.sessions.sendMessage(sessionId, [{ type: 'text', text: report.text }], {
+    const sending = this.deps.sessions.sendMessage(
+      sessionId,
+      [{ type: 'text', text: report.text }],
+      {
         kettu: true,
         from: report.from,
-      })
+      },
+    )
+    for (const item of items) this.flushingReportIds.delete(item.id)
+    try {
+      await sending
     } catch (error) {
       rollback()
       throw error

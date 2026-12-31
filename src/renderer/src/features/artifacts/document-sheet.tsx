@@ -71,7 +71,6 @@ import {
 } from '@shared/artifact-scroll'
 import { Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { openPicture } from '@renderer/features/session/markdown/open-picture'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useDark } from '@renderer/hooks/use-dark'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { host } from '@renderer/lib/host'
@@ -305,18 +304,11 @@ export function DocumentSheet({
   useLayoutEffect(() => {
     const el = root.current
     if (!el) return
-    const resizeDefer = createShellResizeDeferrer(el, () => {
-      setRoom(Math.round(el.clientWidth))
-    })
     const observer = new ResizeObserver(([entry]) => {
-      if (resizeDefer.defer()) return
       if (entry) setRoom(Math.round(entry.contentRect.width))
     })
     observer.observe(el)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [])
   const walked = !!walk && latest && version === walk.to
   const marking = walked && walk.marking

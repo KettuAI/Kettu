@@ -1,5 +1,9 @@
 // Tests for ACP hidden-session removal policies, including Devin's unprompted delete-based probe.
 
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { agent, methods } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it } from 'vitest'
 import { harnessOf } from '@shared/agents'
@@ -330,5 +334,104 @@ describe('Grok ACP initialize _meta.modelState discovery (#13475)', () => {
       { value: 'grok-4.7', name: 'Grok 4.7' },
     ])
     expect(merged.find((option) => option.id === 'reasoning_effort')?.value).toBe('high')
+  })
+})
+
+describe('OMP unprompted hidden-session probing (#14750)', () => {
+  it('reads the options without delete support and keeps none of the session on disk', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-omp-hidden-'))
+    const folder = path.join(home, '.omp', 'agent', 'sessions', '-reports')
+    await mkdir(folder, { recursive: true })
+    const files: string[] = []
+    // OMP writes the session as it opens and keeps it through `session/close`.
+    const write = async (sessionId: string, more: object[]): Promise<void> => {
+      const name = `2026-12-31T16-27-33-897Z_${sessionId}.jsonl`
+      const entries = [
+        { type: 'title', v: 1, title: '' },
+        { type: 'session', version: 3, id: sessionId, cwd: '/reports' },
+        { type: 'thinking_level_change', thinkingLevel: 'high' },
+        ...more,
+      ]
+      const text = entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n'
+      await writeFile(path.join(folder, name), text)
+      await writeFile(path.join(folder, `.${name}.lock.os`), '')
+      files.push(path.join(folder, name))
+    }
+    let more: object[] = []
+    let seq = 0
+    const closed: string[] = []
+    const app = agent({ name: 'omp' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'omp', version: '18.22.2' },
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { list: {}, fork: {}, resume: {}, close: {} },
+        },
+      }))
+      .onRequest(methods.agent.session.new, async () => {
+        const sessionId = `01a2cced-9c89-73f8-bf37-00000000000${++seq}`
+        await write(sessionId, more)
+        return {
+          sessionId,
+          configOptions: [
+            {
+              type: 'select' as const,
+              id: 'model',
+              name: 'Model',
+              category: 'model' as const,
+              currentValue: 'freemodel/kimi-k3.2-flash',
+              options: [{ value: 'freemodel/kimi-k3.2-flash', name: 'Kimi K3.2 Flash' }],
+            },
+          ],
+        }
+      })
+      .onRequest(methods.agent.session.close, (ctx) => {
+        closed.push(ctx.params.sessionId)
+        return {}
+      })
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'omp',
+      name: 'OMP',
+      env: {},
+      home,
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    try {
+      await connection.initialize('0.1.123')
+      expect(connection.unpromptedSessions).toBe(true)
+      expect(connection.hiddenSessions).toBe(false)
+
+      await write('01a2cced-9c89-73f8-bf37-100000000000', [])
+      const users = files.pop()!
+      const hidden = await connection.newSession('/reports', { hidden: 'options' })
+      expect(hidden.config.find((o) => o.category === 'model')?.choices).toHaveLength(1)
+      await expect(
+        connection.prompt(hidden.sessionId, [{ type: 'text', text: 'must fail' }]),
+      ).rejects.toThrow(/never prompted/i)
+
+      const logged: string[] = []
+      await connection.removeHidden(hidden.sessionId, (message) => logged.push(message))
+      expect(closed).toEqual([hidden.sessionId])
+      expect(logged).toEqual([])
+      // The other session in the folder keeps its file and its lock.
+      expect((await readdir(folder)).filter((name) => !name.startsWith('.'))).toEqual([
+        path.basename(users),
+      ])
+      expect(await readdir(folder)).toHaveLength(2)
+
+      // A file that holds a message is never deleted, whatever the session was opened for.
+      more = [{ type: 'message', id: 'm1', message: { role: 'user', content: 'hi' } }]
+      const other = await connection.newSession('/reports', { hidden: 'options' })
+      await connection.removeHidden(other.sessionId, (message) => logged.push(message))
+      expect(existsSync(files.at(-1)!)).toBe(true)
+      expect(logged).toHaveLength(1)
+    } finally {
+      connection.close()
+      await rm(home, { recursive: true, force: true })
+    }
   })
 })

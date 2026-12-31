@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { ProviderPins } from './provider-pins'
 import type { BotSessionRef } from '@shared/bots'
 import {
   harnessOf,
@@ -19,7 +20,6 @@ import type { SessionRecord } from '../storage'
 import { newTurnScope } from '../session-updates'
 import type { Live } from './live'
 import type { SessionTimings, SessionManagerDeps } from './deps'
-import type { SessionManager } from '../sessions'
 
 /** What it needs of the session manager. */
 export interface CommandListsHost {
@@ -81,7 +81,7 @@ export class CommandLists {
     const status = this.host.deps.agents.status(params.agentId)
     if (status.disabled) return []
 
-    let resolvedProvider: ReturnType<SessionManager['resolveInitialProvider']>
+    let resolvedProvider: ReturnType<ProviderPins['resolveInitialProvider']>
     try {
       resolvedProvider = this.host.resolveInitialProvider(
         params.agentId,

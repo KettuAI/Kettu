@@ -156,7 +156,16 @@ function writeInspectorOpen(open: boolean): void {
  *   switch, inspector toggle), top-down vertical flowchart or timeline, and bottom NotesComposer.
  * - Right independent SHEET: TaskInspector with Step / Needs / Deliverables / Host & Pin.
  */
-export default function TaskPage({ taskId, flow }: { taskId: string; flow: boolean }) {
+export default function TaskPage({
+  taskId,
+  flow,
+  opened = null,
+}: {
+  taskId: string
+  flow: boolean
+  /** The view it is shown by: each one that names a step brings the page to that step. */
+  opened?: { stepId?: string } | null
+}) {
   const { t, i18n } = useTranslation('tasks')
   const task = useTasksStore((s) => s.summaries[taskId])
   const away = isAway(useOtherHost(task ? hostOfPath(task.projectPath) : null)?.connection ?? null)
@@ -177,13 +186,27 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const [focusNeed, setFocusNeed] = useState<{ key: string; nonce: number } | null>(null)
   const [restartingStep, setRestartingStep] = useState(false)
 
-  const hasNeeds = !!view && view.status === 'running' && view.needs.length > 0
+  // Opened for a step: what waits for the user there is at the top of the step's details.
+  const [openedBefore, setOpenedBefore] = useState<typeof opened>(null)
+  if (view && opened?.stepId && opened !== openedBefore) {
+    const need = view.needs.find((one) => one.stepId === opened.stepId)
+    setOpenedBefore(opened)
+    setSelectedStepId(opened.stepId)
+    setInspectorPref(true)
+    setUserTab('step')
+    if (need) setFocusNeed({ key: needKey(need), nonce: (focusNeed?.nonce ?? 0) + 1 })
+  }
+
+  const hasNeeds = view
+    ? view.status === 'running' && view.needs.length > 0
+    : task?.status === 'running' && task.needsYou
   const inspectorOpen = inspectorPref ?? (narrow ? false : hasNeeds ? true : readInspectorOpen())
   const inspectorTab: TaskInspectorTab = userTab ?? 'step'
   const workbenchLayout = resolveTaskWorkbenchLayout({
     hasView: !!view,
     inspectorOpen,
     narrow,
+    reserveInspector: !view && !error && !away,
   })
 
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
@@ -403,6 +426,20 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           }}
         />
       </div>
+    ) : workbenchLayout.showWideInspector ? (
+      <div
+        data-task-inspector-loading=""
+        className={cn(SHEET, 'flex h-full min-h-0 min-w-0 flex-1 flex-col')}
+      >
+        <TopBar cornered={false}>
+          <Skeleton className="h-4 w-28" />
+        </TopBar>
+        <div className="flex flex-1 flex-col gap-3 px-4 pt-4">
+          <Skeleton className="h-4 w-3/4" />
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-4 w-1/2" />
+        </div>
+      </div>
     ) : null
 
   // Keep leftSheet mounted in a single stable ResizablePanel slot across wide toggles, narrow
@@ -430,7 +467,10 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         {workbenchLayout.showWideInspector && rightSheet && (
           <>
             {/* Keep app-region-no-drag so the task workbench divider stays draggable across the title bar (#4110). */}
-            <ResizableHandle className="app-region-no-drag w-2 bg-transparent after:hidden" />
+            <ResizableHandle
+              withHandle
+              className="app-region-no-drag w-(--sheet-gap) after:hidden"
+            />
             <ResizablePanel
               id={TASK_INSPECTOR_PANEL_ID}
               defaultSize={TASK_INSPECTOR_DEFAULT_SIZE}

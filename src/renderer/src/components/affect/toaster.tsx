@@ -59,11 +59,16 @@ export type ToastOptions = {
   icon?: ReactNode;
   /** What it is about beyond its type, for a drawing of the app's own */
   tone?: "warning";
+  /** The title as what comes before a name, the name, and what comes after, so the name stands out */
+  titleParts?: ToastTitleParts;
   /** Sends the toast to the <Toaster id="…"> with this id instead of the default one */
   toaster?: string;
   /** Called when the toast closes – by its timer, a swipe, Esc, the close button or toast.dismiss() */
   onDismiss?: (id: ToastId) => void;
 };
+
+/** What comes before a name in a title, the name, and what comes after it */
+export type ToastTitleParts = readonly [before: string, name: string, after: string];
 
 /** A title, or a title with a description */
 export type ToastContent = ReactNode | { title: ReactNode; description?: ReactNode };
@@ -91,10 +96,14 @@ export type ToasterProps = {
   offset?: number;
   /** Space between toasts when fanned out, in px */
   gap?: number;
+  /** How far each toast behind the newest shows, in px */
+  peek?: number;
   /** Key that moves focus to the newest toast (KeyboardEvent.key or .code) – null turns it off */
   hotkey?: string | null;
   /** A 1px line along the bottom of a toast that runs down with its timer */
   hairline?: boolean;
+  /** Counts down around the close button instead, on the toasts that have an action */
+  ring?: boolean;
   /** Show a close button at the end of each toast */
   closeButton?: boolean;
   /** Name of the region for screen readers */
@@ -137,6 +146,7 @@ type ToastData = {
   duration?: number;
   icon?: ReactNode;
   tone?: "warning";
+  titleParts?: ToastTitleParts;
   toaster?: string;
   onDismiss?: (id: ToastId) => void;
   /** Goes up with every update – restarts the timer and crossfades the text */
@@ -256,14 +266,68 @@ const CloseGlyph = () => (
   </svg>
 );
 
+/** The time left as an arc around the close button, which goes back clockwise from the top */
+const CountRing = ({ duration, running }: { duration: number; running: boolean }) => (
+  <svg viewBox="0 0 28 28" className="ui-ts__count" aria-hidden="true">
+    <circle cx="14" cy="14" r="10.25" />
+    <circle
+      className="ui-ts__count-run"
+      cx="14"
+      cy="14"
+      r="10.25"
+      pathLength={1}
+      style={{ animationDuration: `${duration}ms`, animationPlayState: running ? "running" : "paused" }}
+    />
+  </svg>
+);
+
 /* ---------- One toast ---------- */
 
-type Layout = { y: number; scale: number; height: number; z: number; behind: boolean; hidden: boolean };
+type Layout = {
+  y: number;
+  scale: number;
+  height: number;
+  z: number;
+  /** How many toasts are in front of it, up to the last one shown */
+  depth: number;
+  behind: boolean;
+  hidden: boolean;
+  /** Nothing shows below it, so it casts the shadow of the whole stack */
+  last: boolean;
+};
 
 const keyOf = (t: ToastData) => String(t.id);
 /** A usable duration in ms – Infinity keeps the toast; NaN and negative values don't count */
 const msOf = (n?: number) => (typeof n === "number" && (n === Infinity || (Number.isFinite(n) && n >= 0)) ? n : undefined);
 const hasText = (n: ReactNode) => n != null && n !== "" && n !== false;
+
+type Words = Pick<ToastData, "title" | "titleParts" | "description">;
+
+/** A toast's title and description */
+function Copy({ of: { title, titleParts, description } }: { of: Words }) {
+  return (
+    <>
+      {hasText(title) && (
+        <div className="ui-ts__title" dir="auto" data-named={titleParts ? "" : undefined}>
+          {titleParts ? (
+            <>
+              <span className="ui-ts__rest">{titleParts[0]}</span>
+              <span className="ui-ts__name">{titleParts[1]}</span>
+              <span className="ui-ts__rest">{titleParts[2]}</span>
+            </>
+          ) : (
+            title
+          )}
+        </div>
+      )}
+      {hasText(description) && (
+        <div className="ui-ts__desc" dir="auto">
+          {description}
+        </div>
+      )}
+    </>
+  );
+}
 
 /** Runs a toast's action and closes the toast, unless the action keeps it open */
 function runAction(t: ToastData, action: ToastAction): void {
@@ -284,6 +348,7 @@ function ToastItem({
   paused,
   defaultDuration,
   hairline,
+  ring,
   closeButton,
   closeLabel,
   draw,
@@ -296,6 +361,7 @@ function ToastItem({
   paused: boolean;
   defaultDuration: number;
   hairline: boolean;
+  ring: boolean;
   closeButton: boolean;
   closeLabel: string;
   draw?: (toast: ToastView) => ReactNode;
@@ -303,10 +369,11 @@ function ToastItem({
 }) {
   const [mounted, setMounted] = useState(false);
   const [swiping, setSwiping] = useState(false);
-  const [ghost, setGhost] = useState<{ title: ReactNode; description?: ReactNode; version: number } | null>(null);
+  const [ghost, setGhost] = useState<(Words & { version: number }) | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const swipeRef = useRef<HTMLDivElement>(null);
-  const prev = useRef({ title: t.title, description: t.description, version: t.version });
+  const words = { title: t.title, titleParts: t.titleParts, description: t.description, version: t.version };
+  const prev = useRef<Words & { version: number }>(words);
   const ghostTimer = useRef(0);
   const timer = useRef({ version: -1, left: 0 });
   const drag = useRef<{ pointer: number; x: number; y: number; axis: "x" | "y" | null; samples: { v: number; at: number }[] } | null>(null);
@@ -341,7 +408,7 @@ function ToastItem({
   useLayoutEffect(() => {
     const old = prev.current;
     if (old.version === t.version) return;
-    prev.current = { title: t.title, description: t.description, version: t.version };
+    prev.current = words;
     if (old.title === t.title && old.description === t.description) return;
     setGhost(old);
     window.clearTimeout(ghostTimer.current);
@@ -423,12 +490,13 @@ function ToastItem({
 
   const inward = -edge;
   let transform = `translateY(${inward * layout.y}px) scale(${layout.scale})`;
-  if (!mounted) transform = `translateY(${edge * 100}%) scale(${layout.scale})`;
-  if (removing) transform = `translateY(${inward * layout.y + edge * 10}px) scale(${layout.scale * 0.96})`;
+  if (!mounted) transform = `translateY(${edge * 28}px) scale(${layout.scale * 0.97})`;
+  if (removing) transform = `translateY(${inward * layout.y + edge * 10}px) scale(${layout.scale * 0.97})`;
 
   const custom = !iconFailed && t.icon != null && t.type !== "loading";
   const icon = custom ? t.icon : t.type === "default" ? null : <StatusIcon />;
 
+  const hasAction = !!(t.action || t.secondaryAction);
   const content = (
     <>
       {icon && (
@@ -438,61 +506,24 @@ function ToastItem({
       )}
       <div className="ui-ts__text">
         <div className="ui-ts__copy" key={t.version} data-changed={t.version > 0 || undefined}>
-          {hasText(t.title) && (
-            <div className="ui-ts__title" dir="auto">
-              {t.title}
-            </div>
-          )}
-          {hasText(t.description) && (
-            <div className="ui-ts__desc" dir="auto">
-              {t.description}
-            </div>
-          )}
+          <Copy of={t} />
         </div>
         {ghost && (
           <div className="ui-ts__copy ui-ts__ghost" key={`ghost-${ghost.version}`} aria-hidden="true">
-            {hasText(ghost.title) && (
-              <div className="ui-ts__title" dir="auto">
-                {ghost.title}
-              </div>
-            )}
-            {hasText(ghost.description) && (
-              <div className="ui-ts__desc" dir="auto">
-                {ghost.description}
-              </div>
-            )}
+            <Copy of={ghost} />
           </div>
         )}
       </div>
-      {(t.action || t.secondaryAction) && (
+      {hasAction && (
         <div
           className="ui-ts__actions"
           data-multi-action={t.action && t.secondaryAction ? "" : undefined}
         >
-          {t.action && (
-            <button
-              type="button"
-              className="ui-ts__action"
-              title={typeof t.action.label === "string" ? t.action.label : undefined}
-              onClick={(e) => {
-                t.action!.onClick(e);
-                if (!e.defaultPrevented) dismiss(t.id);
-              }}
-            >
-              {t.action.icon && (
-                <span className="ui-ts__action-icon" aria-hidden="true">
-                  {t.action.icon}
-                </span>
-              )}
-              <span className="ui-ts__action-label" dir="auto">
-                {t.action.label}
-              </span>
-            </button>
-          )}
           {t.secondaryAction && (
             <button
               type="button"
               className="ui-ts__action"
+              data-plain={t.action ? "" : undefined}
               title={
                 typeof t.secondaryAction.label === "string"
                   ? t.secondaryAction.label
@@ -513,10 +544,31 @@ function ToastItem({
               </span>
             </button>
           )}
+          {t.action && (
+            <button
+              type="button"
+              className="ui-ts__action"
+              title={typeof t.action.label === "string" ? t.action.label : undefined}
+              onClick={(e) => {
+                t.action!.onClick(e);
+                if (!e.defaultPrevented) dismiss(t.id);
+              }}
+            >
+              {t.action.icon && (
+                <span className="ui-ts__action-icon" aria-hidden="true">
+                  {t.action.icon}
+                </span>
+              )}
+              <span className="ui-ts__action-label" dir="auto">
+                {t.action.label}
+              </span>
+            </button>
+          )}
         </div>
       )}
       {closeButton && (
         <button type="button" className="ui-ts__close" aria-label={closeLabel} onClick={() => dismiss(t.id)}>
+          {ring && timed && hasAction && <CountRing key={t.version} duration={duration} running={running} />}
           <CloseGlyph />
         </button>
       )}
@@ -554,7 +606,9 @@ function ToastItem({
       className="ui-ts__toast"
       data-toast-id={keyOf(t)}
       data-type={t.type}
+      data-depth={layout.depth}
       data-behind={layout.behind || undefined}
+      data-last={layout.last || undefined}
       data-removing={removing || undefined}
       data-swiping={swiping || undefined}
       tabIndex={0}
@@ -588,7 +642,7 @@ function ToastItem({
               {content}
             </div>
           )}
-          {!drawn && line}
+          {!drawn && !ring && line}
         </div>
       </div>
     </li>
@@ -601,9 +655,8 @@ function ToastItem({
 const DIALOG = '[role="dialog"], [role="alertdialog"]';
 
 const POSITIONS: ToastPosition[] = ["top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right"];
-const PEEK = 10; // px each toast behind peeks out
 const SHRINK = 0.05; // scale step per toast behind
-const HIDDEN: Layout = { y: 0, scale: 1, height: 0, z: 0, behind: false, hidden: true };
+const HIDDEN: Layout = { y: 0, scale: 1, height: 0, z: 0, depth: 0, behind: false, hidden: true, last: false };
 
 export function Toaster({
   position = "bottom-right",
@@ -614,8 +667,10 @@ export function Toaster({
   expand = false,
   offset,
   gap = 10,
+  peek = 10,
   hotkey = "F8",
   hairline = true,
+  ring = false,
   closeButton = true,
   label = "Notifications",
   closeLabel = "Dismiss notification",
@@ -657,19 +712,20 @@ export function Toaster({
   if (frontHeight) lastFront.current = frontHeight;
   const layouts = new Map<string, Layout>();
   let stacked = 0;
+  const shown = Math.min(live.length, limit);
   live.forEach((t, i) => {
     const own = heights[keyOf(t)] ?? 0;
     const depth = Math.min(i, limit - 1);
+    const place = { z: live.length - i, depth, hidden: i >= limit, last: i === shown - 1 };
     const layout: Layout = expanded
-      ? { y: stacked, scale: 1, height: own, z: live.length - i, behind: false, hidden: i >= limit }
-      : { y: depth * PEEK, scale: 1 - depth * SHRINK, height: i === 0 ? own : frontHeight, z: live.length - i, behind: i > 0, hidden: i >= limit };
+      ? { ...place, y: stacked, scale: 1, height: own, behind: false }
+      : { ...place, y: depth * peek, scale: 1 - depth * SHRINK, height: i === 0 ? own : frontHeight, behind: i > 0 };
     if (i < limit) stacked += own + space;
     layouts.set(keyOf(t), layout);
     // Leaving toasts stay exactly where they were while they fade
     frozen.current.set(keyOf(t), layout);
   });
-  const shown = Math.min(live.length, limit);
-  const stackHeight = !live.length ? 0 : expanded ? Math.max(0, stacked - space) : frontHeight + PEEK * (shown - 1);
+  const stackHeight = !live.length ? 0 : expanded ? Math.max(0, stacked - space) : frontHeight + peek * (shown - 1);
 
   // Forget the sizes of toasts that are gone
   useEffect(() => {
@@ -842,6 +898,7 @@ export function Toaster({
             paused={paused || (layouts.get(keyOf(t))?.hidden ?? false)}
             defaultDuration={duration}
             hairline={hairline}
+            ring={ring}
             closeButton={closeButton}
             closeLabel={closeLabel}
             draw={draw}
@@ -977,15 +1034,6 @@ export const css = /* css */ `
 .ui-ts__icon[data-type="error"] .ui-ts__x2 { animation-delay: 260ms; }
 .ui-ts__icon[data-type="info"] .ui-ts__info { opacity: 1; }
 
-.ui-ts:has([data-multi-action]) {
-  --ui-ts-width: calc(540px * var(--ui-scale));
-  width: min(540px * var(--ui-scale), calc(100% - 2 * var(--ui-ts-offset)));
-}
-.ui-ts__toast:has([data-multi-action]) .ui-ts__title {
-  display: block;
-  -webkit-line-clamp: unset;
-  overflow: visible;
-}
 .ui-ts__actions {
   display: inline-flex;
   align-items: center;
@@ -1069,7 +1117,7 @@ export const css = /* css */ `
   .ui-ts__action { height: calc(36px * var(--ui-scale)); margin: -8px -2px -8px 0; padding: 0 14px; border-radius: 10px; font-size: calc(13px * var(--ui-scale)); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ui-ts *:not(.ui-ts__spin):not(.ui-ts__timer), .ui-ts *::before, .ui-ts *::after { animation: none !important; transition: none !important; }
+  .ui-ts *:not(.ui-ts__spin):not(.ui-ts__timer):not(.ui-ts__count-run), .ui-ts *::before, .ui-ts *::after { animation: none !important; transition: none !important; }
 }
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */

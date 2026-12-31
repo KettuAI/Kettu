@@ -917,6 +917,22 @@ export interface TaskStepSummary {
   heldByUser?: HeldByUser
   /** What it asked the user and waits for; absent otherwise and before 0.1.103. */
   question?: string
+  /** The user left this step out: the task passes through it. Omitted otherwise. */
+  skipped?: true
+  /**
+   * Its agent was stopped before it handed anything in, as the task ended or the user left the step
+   * out: what it changed is still in its folder. So is a step whose work was sent back when the task
+   * ended early. Omitted otherwise.
+   */
+  stoppedHalfway?: true
+  /**
+   * It handed in its work and only waits for the user's review, picks who does the next steps or may
+   * not send the work back again, so it is done where the task ends early. Omitted otherwise and by
+   * older hosts.
+   */
+  handedIn?: true
+  /** What its latest finished round brought about, in one short line; absent without one. */
+  did?: string
   rounds: number
   /** The agent of its latest round; null before one, or on a person's step. */
   agentId: AgentId | null
@@ -934,6 +950,10 @@ export interface TaskStepSummary {
   roundStartedAt?: number | null
   endedAt: number | null
 }
+
+/** How many of these steps are done; one the user left out is not. */
+export const doneSteps = (steps: readonly Pick<TaskStepSummary, 'state' | 'skipped'>[]): number =>
+  steps.filter((step) => step.state === 'done' && !step.skipped).length
 
 /** A task as the sidebar row and its hover card show it. */
 export interface TaskSummary {
@@ -974,6 +994,13 @@ export interface TaskSummary {
   updatedAt: number
   /** When it ended, done, dropped or cancelled; absent from an older host. */
   endedAt?: number | null
+  /** The user ended it as done before its last step ("good as it is"); omitted otherwise. */
+  endedEarly?: true
+  /**
+   * What came out of a task that ended done, in one or two sentences; absent without any, and when
+   * it was ended early with a step halfway.
+   */
+  result?: string
   /**
    * The session whose suggestion card started it, whose row it takes in the sidebar; absent from
    * an older host.
@@ -1129,6 +1156,8 @@ export interface TaskStart {
   pins?: Record<string, StepPick>
   /** Simplified 2-layer per-step overrides (Agent/Model/Effort/Host/Permission); merged with `pins`. */
   stepOverrides?: Record<string, StepPick>
+  /** Steps the user left out before the start, by id; the workflow itself stays as it is. */
+  skip?: string[]
   /** Roles for this task only, by step id: another role's reference, or null for none. */
   stepRoles?: Record<string, string | null>
   /**
@@ -1411,6 +1440,54 @@ export function stepIndex(workflow: Workflow, stepId: string): number {
 export function isBackArrow(workflow: Workflow, from: string, outcome: WorkflowOutcome): boolean {
   const at = stepIndex(workflow, from)
   return outcome.to.some((to) => stepIndex(workflow, to) <= at)
+}
+
+/**
+ * The one way forward from a step, which a task takes when the step is left out: its outcomes that
+ * neither point back nor give the task up must all lead to the same place. Null when they differ,
+ * since only the user can choose then.
+ */
+export function wayForward(workflow: Workflow, stepId: string): WorkflowOutcome | null {
+  const step = workflow.steps.find((s) => s.id === stepId)
+  if (!step) return null
+  const forward = step.outcomes.filter(
+    (outcome) => outcome.end !== 'dropped' && !isBackArrow(workflow, step.id, outcome),
+  )
+  const places = new Set(forward.map((o) => (o.end !== null ? `end:${o.end}` : o.to.join('\n'))))
+  return places.size === 1 ? forward[0]! : null
+}
+
+/**
+ * Whether parallel branches may come together at a step, or before it at steps nobody works in:
+ * only the next step that does work can merge them, so nothing may split in between.
+ */
+function bringsTogether(workflow: Workflow, stepId: string, skipped: ReadonlySet<string>): boolean {
+  const from = workflow.steps.filter((step) =>
+    step.outcomes.some((o) => o.to.includes(stepId) && !isBackArrow(workflow, step.id, o)),
+  )
+  if (from.length > 1) return true
+  return from.some(
+    (step) =>
+      (skipped.has(step.id) || step.by === 'you') && bringsTogether(workflow, step.id, skipped),
+  )
+}
+
+/**
+ * Whether the user can leave a step out, with `skipped` left out already: it has one way forward,
+ * another step remains, and no parallel branches come together only to split again before a step
+ * that works. The host refuses exactly what this does; workflow-skip.test.ts has its cases.
+ */
+export function canSkipStep(
+  workflow: Workflow,
+  stepId: string,
+  skipped: Iterable<string> = [],
+): boolean {
+  if (!wayForward(workflow, stepId)) return false
+  const out = new Set(skipped).add(stepId)
+  if (workflow.steps.every((step) => out.has(step.id))) return false
+  return ![...out].some(
+    (id) => (wayForward(workflow, id)?.to.length ?? 0) > 1 && bringsTogether(workflow, id, out),
+  )
 }
 
 /** Every arrow back the workflow draws, with how often it may be taken. */

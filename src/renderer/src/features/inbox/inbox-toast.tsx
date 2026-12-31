@@ -2,6 +2,7 @@
 // looking elsewhere. Goes away by itself after the configured toast duration.
 
 import './inbox.css'
+import './inbox-toast.css'
 import { useEffect, useRef } from 'react'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'

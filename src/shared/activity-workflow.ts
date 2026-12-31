@@ -1,4 +1,5 @@
 import type { SessionSummary } from './agent-host'
+import { keptSteps } from './task-steps'
 import type { TaskStatus, TaskSummary } from './workflow'
 
 export interface ActivityWorkflowSummary {
@@ -139,16 +140,16 @@ function findStepNameForSession(
  * collapsed single-row main entry.
  */
 export function summarizeActivityWorkflow(
-  task: Pick<TaskSummary, 'steps' | 'needsYou' | 'error'>,
+  task: Pick<TaskSummary, 'steps' | 'needsYou' | 'error' | 'endedEarly'>,
   stepSessions: readonly SessionSummary[],
   byId?: Readonly<Record<string, SessionSummary>>,
 ): ActivityWorkflowSummary {
-  const totalSteps = task.steps.length
+  const steps = keptSteps(task)
   let completedSteps = 0
   let needsYouStepName: string | null = null
   let errorStepName: string | null = null
 
-  for (const step of task.steps) {
+  for (const step of steps) {
     if (step.state === 'done') completedSteps++
     if (!needsYouStepName && step.state === 'needs_you') needsYouStepName = step.name
     if (!errorStepName && step.state === 'error') errorStepName = step.name
@@ -168,7 +169,7 @@ export function summarizeActivityWorkflow(
   }
 
   return {
-    totalSteps,
+    totalSteps: steps.length,
     completedSteps,
     hasPendingApproval,
     hasError,

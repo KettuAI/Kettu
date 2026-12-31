@@ -109,12 +109,18 @@ import {
   type RoutineRef,
 } from '@shared/routines'
 import { repairCutText } from '@shared/whole-text'
-import { inWriteTurn, replaceFile, writeTemporary } from '../main/atomic-write'
+import {
+  inWriteTurn,
+  replaceFile,
+  replaceFileIfChanged,
+  writeTemporary,
+} from '../main/atomic-write'
 import type { LimitsOwner } from './agent-manager/limits-owner'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
+import { workRaiseFields, type BotWorkRaiseRecord } from './sessions/work-raise-record'
 import { withoutCommands } from './sessions/prompt-sender'
 import { earlierOf, sideRecordOf, type EarlierAgent, type SideRecord } from './sessions/side-record'
 export type { EarlierAgent }
@@ -220,9 +226,13 @@ export async function renameWithRetry(from: string, to: string): Promise<void> {
 }
 
 /** Replaces `file` through a temporary file of its own, after the writes of it asked for before. */
-export async function writeFileAtomic(file: string, contents: string): Promise<void> {
+export async function writeFileAtomic(
+  file: string,
+  contents: string,
+  replace: typeof replaceFileIfChanged = replaceFile,
+): Promise<void> {
   try {
-    await replaceFile(file, contents, renameWithRetry)
+    await replace(file, contents, renameWithRetry)
     notifyStorageWrite(file, true)
   } catch (error) {
     notifyStorageWrite(file, false, error)
@@ -276,6 +286,10 @@ async function createFile(file: string, contents: string): Promise<void> {
   }
 }
 
+/** A save that changes nothing leaves the file alone, and counts as one that reached the disk. */
+const writeStateFile = (file: string, contents: string): Promise<void> =>
+  writeFileAtomic(file, contents, replaceFileIfChanged)
+
 export type LoadStatus = 'missing' | 'ok' | 'migrated' | 'corrupt' | 'newer'
 
 export interface JsonFileOptions<T> {
@@ -301,7 +315,7 @@ export interface JsonFileOptions<T> {
   /** The first wait before a failed write is tried again; each failure after it doubles it. */
   retryMs?: number
   now?: () => number
-  /** Overrides `writeFileAtomic` for tests that inject filesystem failures such as ENOSPC. */
+  /** Overrides `writeStateFile` for tests that inject filesystem failures such as ENOSPC. */
   writeFile?: (file: string, contents: string) => Promise<void>
   /** Called after every write attempt with whether it reached disk or failed. */
   onWrite?: (outcome: StorageWriteOutcome) => void
@@ -492,7 +506,7 @@ export class JsonFile<T> {
       ? serializeRaw(data)
       : JSON.stringify(serialize ? serialize(data) : data, null, compact ? undefined : 2)
     const contents = `${json}\n`
-    const writer = this.options.writeFile ?? writeFileAtomic
+    const writer = this.options.writeFile ?? writeStateFile
     const customWriter = this.options.writeFile !== undefined
     this.writing = this.writing
       .then(() => writer(this.options.file, contents))
@@ -645,16 +659,6 @@ export const MAX_DISMISSED_REFERENCES = 200
 export interface BotWorkPermissionRecord {
   level: BotGrantLevel
   requestedMode?: string
-}
-
-/**
- * A Bot's work session whose raise is under way: the level of its work before, and what it ran
- * with then. While it is kept, the session runs no message before it is back at that level.
- */
-export interface BotWorkRaiseRecord {
-  level: BotGrantLevel
-  agentId: AgentId
-  mode: string | null
 }
 
 /** A role a session started as; `name` is the role's own name, `title` what the user sees. */
@@ -892,6 +896,8 @@ export interface SessionRecord {
   hasMessages?: true
   /** Set when an actively running turn was interrupted by a host restart, update, or crash. */
   interrupted?: SessionInterrupted
+  /** True when the interrupted turn was started by a report or had already handed reporting work out. */
+  interruptedQuietWhileWaiting?: true
   /** The interrupted turn's message when nothing tells whether the agent got it. */
   unsureMessage?: UserContent[]
   /** Who the last message that may not have got to the agent came from; kept while it goes on. */
@@ -1732,12 +1738,6 @@ function botWorkPermissionOf(value: unknown): { botWorkPermission?: BotWorkPermi
   }
 }
 
-function botWorkRaiseOf(value: unknown): { botWorkRaise?: BotWorkRaiseRecord } {
-  if (!isRecord(value) || !isBotGrantLevel(value.level) || !isString(value.agentId)) return {}
-  const mode = isString(value.mode) ? value.mode : null
-  return { botWorkRaise: { level: value.level, agentId: value.agentId as AgentId, mode } }
-}
-
 function botRefOf(value: unknown): { bot?: BotSessionRef } {
   if (
     !isRecord(value) ||
@@ -2223,7 +2223,7 @@ export function parseSessionsFile(
         : {}),
       ...botRefOf(item.bot),
       ...botWorkPermissionOf(item.botWorkPermission),
-      ...botWorkRaiseOf(item.botWorkRaise),
+      ...workRaiseFields(item.botWorkRaise),
       ...(isString(item.botContext) ? { botContext: item.botContext } : {}),
       ...(parseBotToolSet(item.botTools) ? { botTools: parseBotToolSet(item.botTools)! } : {}),
       ...(Array.isArray(item.missingBotTools)
@@ -2322,6 +2322,9 @@ export function parseSessionsFile(
       ...waitingDecisionsOf(item.waitingDecisions),
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
       ...interruptedOf(item.interrupted),
+      ...(item.interruptedQuietWhileWaiting === true
+        ? { interruptedQuietWhileWaiting: true as const }
+        : {}),
       ...(isMessageContent(item.unsureMessage) ? { unsureMessage: item.unsureMessage } : {}),
       ...unsureFromOf(item.unsureFrom),
       ...(isString(item.channelMessage) ? { channelMessage: item.channelMessage } : {}),
@@ -2416,6 +2419,7 @@ function accountOf(value: unknown): AgentAccount | null {
     label: value.label,
     email: isString(value.email) ? value.email : null,
     ...(isString(value.tier) ? { tier: value.tier } : {}),
+    ...(value.nicknameLabel === true ? { nicknameLabel: true } : {}),
     ...(isString(value.id) && value.id ? { id: value.id } : {}),
   }
 }

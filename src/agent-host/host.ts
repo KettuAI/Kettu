@@ -555,6 +555,7 @@ import { approveForAgent, saveForAgent } from './workflow/agent-approval'
 import { WorkflowLibrary, workflowsFile } from './workflow/library'
 import { WorkflowSuggestions, suggestionsFile } from './workflow/suggestions'
 import { needsYouBody } from './workflow/ask-user'
+import { endedBody } from './workflow/brought-about'
 import { publishWorkflowPrompt } from './workflow/prompts'
 import {
   finalStepDisplayName,
@@ -633,8 +634,11 @@ import {
   type LogFn,
 } from './storage'
 import { sendsFile } from './sends'
+import { imageHandlers } from './host/image-handlers'
 import { sideHandlers } from './host/side-handlers'
 import { fromThere, startTaskOnce } from './host/sent-once'
+import { taskStepHandlers } from './host/task-step-handlers'
+import { workflowTaskTools } from './host/workflow-task-tools'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { ThreadStore } from './threads/store'
 import { UsageManager } from './usage/manager'
@@ -1911,8 +1915,8 @@ export class AgentHost {
         const own = this.sessions.sessionFolder(sessionId)
         return own !== null && isInside(folder, own, this.options.platform ?? process.platform)
       },
-      searchCommunity: (query) => this.marketCommunity.directory(query),
-      getListing: (id) => this.marketCommunity.listing(id),
+      searchCommunity: (query) => this.marketCommunity.directory(query, false, true),
+      getListing: (id) => this.marketCommunity.listing(id, true),
       skillCatalog: async () => {
         const res = await this.marketSkills.skills(false, true)
         return { catalog: res.catalog, error: res.error }
@@ -2383,7 +2387,7 @@ export class AgentHost {
       platform,
       home,
       nodeVersion: process.versions.node,
-      listing: (id) => this.marketCommunity.listing(id),
+      listing: (id) => this.marketCommunity.listing(id, true),
       download: (id, kind) => this.marketCommunity.download(id, kind),
       find: (command) =>
         findCommand(command, {
@@ -2412,7 +2416,7 @@ export class AgentHost {
       },
       kettu: (id) => this.marketCommunity.download(id, 'skill'),
       kettuLatestVersion: async (listingId) => {
-        const result = await this.marketCommunity.listing(listingId)
+        const result = await this.marketCommunity.listing(listingId, true)
         return result.state === 'listed' ? result.listing.version : null
       },
       ownSkills: () => this.artifactService.guideFlags,
@@ -2664,9 +2668,9 @@ export class AgentHost {
         changed: () => this.workflowLibrary.pluginChanged(),
       },
       kettu: (id) => this.marketCommunity.downloadPlugin(id, (e) => this.hub.broadcast(e)),
-      listing: (id) => this.marketCommunity.listing(id),
+      listing: (id) => this.marketCommunity.listing(id, true),
       listingNamed: (publisher, name) =>
-        findListing((query) => this.marketCommunity.directory(query), publisher, name),
+        findListing((query) => this.marketCommunity.directory(query, false, true), publisher, name),
       settingTargets: {
         homeDir: options.homeDir ?? os.homedir(),
         platform,
@@ -2743,6 +2747,7 @@ export class AgentHost {
       },
       sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Session',
       turnFromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
+      onWorkDelegated: (sessionId) => this.sessions.noteTurnDelegatedWork(sessionId),
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
       createLocalSession: (params) => this.sessions.create(params),
@@ -2790,39 +2795,12 @@ export class AgentHost {
           inspectDraft: (sessionId, draftId, options) =>
             this.workflowSuggestions.inspectDraft(sessionId, draftId, options),
         },
-        tasks: {
-          list: () => this.tasks.list(),
-          get: (taskId) => this.tasks.get(taskId),
-          syncBreakers: () => this.tasks.syncCircuitBreakers(),
-          canAccess: (caller, task) => {
-            if (caller.external) return false
-            const callerBotId =
-              this.bots.botIdOfMainSession(caller.sessionId) ??
-              this.sessions.botIdOfSession(caller.sessionId)
-            if (callerBotId) {
-              if (task.from?.sessionId) {
-                const taskBotId =
-                  this.bots.botIdOfMainSession(task.from.sessionId) ??
-                  this.sessions.botIdOfSession(task.from.sessionId)
-                if (taskBotId === callerBotId) return true
-                if (taskBotId !== null) return false
-              }
-              if (caller.project !== '' && samePath(task.projectPath, caller.project, platform)) {
-                return true
-              }
-              return (
-                this.bots.userSessionLevel(
-                  callerBotId,
-                  caller.sessionId,
-                  this.sessions.botRefOf(caller.sessionId),
-                  { hostId: null, projectPath: task.projectPath, platform },
-                ) !== null
-              )
-            }
-            if (task.from?.sessionId === caller.sessionId) return true
-            return caller.project !== '' && samePath(task.projectPath, caller.project, platform)
-          },
-        },
+        tasks: workflowTaskTools({
+          tasks: () => this.tasks,
+          sessions: () => this.sessions,
+          bots: () => this.bots,
+          platform,
+        }),
         isStep: (sessionId) =>
           (this.tasks?.refOf(sessionId) ?? null) !== null ||
           this.sessions.isTaskStepSession(sessionId),
@@ -3141,6 +3119,7 @@ export class AgentHost {
           this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
         isOwnerDirectBot: (sessionId) => this.sessions.isOwnerDirectBotMain(sessionId),
         isDirectUserTurn: (sessionId) => this.sessions.isDirectUserSessionTurn(sessionId),
+        stepAsksUser: (sessionId, hostId) => this.tasks.asksUser(sessionId, hostId),
         setBotWorkVisibility: (sessionId, visibility) => {
           this.sessions.setBotWorkVisibility(sessionId, visibility)
         },
@@ -3184,6 +3163,7 @@ export class AgentHost {
           this.bots.reportsWorkSessionTo(targetHostId, sessionId, callerSessionId),
         botFollowUpReport: (targetHostId, sessionId, options) =>
           this.bots.keepFollowUpReport(targetHostId, sessionId, options),
+        noteWorkDelegated: (sessionId) => this.sessions.noteTurnDelegatedWork(sessionId),
         canHandOff: (sessionId) =>
           this.settings.bots?.allowAgentHandoff !== false &&
           this.artifactService.offersTool(sessionId, HANDOFF_TO_BOT),
@@ -4161,6 +4141,10 @@ export class AgentHost {
         this.tasks.hasOpenTaskOf(sessionId) ||
         this.bots.hasOpenWorkFrom(sessionId) ||
         this.reminders.hasOpenFor(sessionId),
+      hasOpenReportingDispatchFrom: (sessionId) =>
+        this.dispatcher.hasOpenDispatchFrom(sessionId, { reportingOnly: true }),
+      hasOpenReportingBotWorkFrom: (sessionId) =>
+        this.bots?.hasOpenWorkFrom(sessionId, { reportingOnly: true }) ?? false,
       terminalsOpen: (sessionId) => this.terminalsOpen(sessionId),
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
@@ -4542,6 +4526,7 @@ export class AgentHost {
         },
         workAsked: (requestId, sessionId) =>
           this.sessions.followedBrowser.workStarted(requestId, { sessionId }),
+        noteWorkDelegated: (sessionId) => this.sessions.noteTurnDelegatedWork(sessionId),
         sendMessage: async (sessionId, content, options) => {
           const { portId, device, ...queueOptions } = options ?? {}
           await this.sessions.queue(
@@ -5048,9 +5033,9 @@ export class AgentHost {
             .taskEvent({ id, title, workflow, project }, project)
             .then(({ task, extra }) => this.pluginHooks.emit(name, null, { task, step }, {}, extra))
         },
-        ended: (view, written) => {
+        ended: (view, written, answered) => {
           this.scheduleActivity()
-          void this.taskEnded(view, written)
+          void this.taskEnded(view, written, answered)
         },
         sessionBound: (sessionId) => {
           this.scheduleActivity()
@@ -5367,7 +5352,7 @@ export class AgentHost {
       writeLog(level, 'host', message),
     )
     const { options, moves, last } = pre
-    const host = new AgentHost(options, moves, last)
+    const host = startup.measureSync('construct', () => new AgentHost(options, moves, last))
     options.onCreated?.(host)
     const { remembered, updates, listing, manifest, pendingUpdateResume, loadedAgentProviders } =
       await loadStartupStores(startup, {
@@ -5795,9 +5780,7 @@ export class AgentHost {
             ? t('tasks.done', { title: task.title })
             : t('tasks.dropped', { title: task.title })
     const body =
-      kind === 'needs-you'
-        ? needsYouBody(task, step)
-        : t('tasks.endedBody', { workflow: task.workflowName, steps: task.steps.length })
+      kind === 'needs-you' ? needsYouBody(task, step) : endedBody(task.workflowName, task.steps)
     this.attend({
       type: 'host:attention',
       kind: kind === 'needs-you' ? 'task-needs-you' : 'task-ended',
@@ -5905,8 +5888,11 @@ export class AgentHost {
     })
   }
 
-  /** A task that ended tells the conversation it started from what it delivered. */
-  private async taskEnded(view: TaskView, written: boolean): Promise<void> {
+  /**
+   * A task that ended tells the conversation it started from what it delivered, and its agent, but
+   * for one that ended the task itself and was answered with how it stands.
+   */
+  private async taskEnded(view: TaskView, written: boolean, answered: boolean): Promise<void> {
     const from = view.from
     if (!from) return
     const writtenBy = written
@@ -5918,7 +5904,7 @@ export class AgentHost {
     } catch (error) {
       this.diagnostics.log('warn', `Could not deliver task ${view.id}: ${(error as Error).message}`)
     }
-    if (view.status !== 'done' && view.status !== 'dropped') return
+    if (answered || (view.status !== 'done' && view.status !== 'dropped')) return
     try {
       const finalRounds = selectFinalTaskRounds(view)
       const finalSteps: FinalStepOutcome[] = await Promise.all(
@@ -6396,7 +6382,7 @@ export class AgentHost {
     if (kind === 'mcp') {
       let server: CatalogServer | null
       if (listing) {
-        const found = await this.marketCommunity.listing(listing)
+        const found = await this.marketCommunity.listing(listing, true)
         server =
           found.state === 'listed' && found.listing.kind === 'mcp-server' ? found.server : null
       } else {
@@ -6420,7 +6406,7 @@ export class AgentHost {
       }
     }
     if (listing) {
-      const found = await this.marketCommunity.listing(listing)
+      const found = await this.marketCommunity.listing(listing, true)
       if (found.state !== 'listed' || found.listing.kind !== 'skill') return null
       return {
         kind,
@@ -11284,7 +11270,7 @@ export class AgentHost {
         this.marketTools.writeListingText(id, locale, text),
       'market.uploadScreenshot': ({ id, type, data }) =>
         this.marketTools.uploadScreenshot(id, type, data),
-      'market.screenshot': ({ shot }) => this.marketIcons.waited(shot, 'preview'),
+      'market.screenshot': ({ shot }) => this.marketIcons.dataUrl(shot, 'preview'),
       'market.withdrawVersion': ({ id, version }) => this.marketTools.withdrawVersion(id, version),
       'market.deleteListing': ({ id }) => this.marketTools.deleteListing(id),
       'market.versionFiles': ({ id, version }) => this.marketTools.versionFiles(id, version),
@@ -11441,13 +11427,16 @@ export class AgentHost {
         if (staged) await this.publishStaging.discard(folder)
         return result
       },
-      'market.community': ({ refresh, ...query }) =>
-        this.marketCommunity.directory(query, refresh === true),
-      'market.communityListing': ({ id }) => this.marketCommunity.listing(id),
-      'market.people': ({ call }) => this.marketCommunity.people(call),
+      'market.community': ({ refresh, textOnly, ...query }) =>
+        this.marketCommunity.directory(query, refresh === true, textOnly === true),
+      'market.communityListing': ({ id, textOnly }) =>
+        this.marketCommunity.listing(id, textOnly === true),
+      'market.communityTexts': ({ items }) => this.marketCommunity.texts(items),
+      'market.people': ({ call, textOnly }) => this.marketCommunity.people(call, textOnly === true),
       'market.sharedListing': ({ address }) => this.marketCommunity.shared(address),
       'market.communityNeeds': ({ id }) => this.marketCommunity.needs(id),
-      'market.communityFeatured': ({ refresh }) => this.marketCommunity.featured(refresh === true),
+      'market.communityFeatured': ({ refresh, textOnly }) =>
+        this.marketCommunity.featured(refresh === true, textOnly === true),
       'market.communityWorkflow': ({ id }) => this.marketCommunity.workflow(id),
       'market.communityInstalled': ({ refresh }) =>
         this.marketCommunity.installed(refresh === true),
@@ -12070,7 +12059,7 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return this.userSends.run(sessionId, () => sessions.resumeQueue(sessionId))
       },
-      'sessions.blob': ({ sessionId, hash }) => sessions.blob(sessionId, hash),
+      ...imageHandlers(this.pluginNet.binary, this.options.userDataPath, sessions),
       'sessions.setConfigOption': ({ sessionId, optionId, value, remember }) => {
         sessions.assertUserWritable(sessionId)
         if (remember !== false) sessions.pluginRouting.userPicked(sessionId)
@@ -12519,14 +12508,8 @@ export class AgentHost {
         this.tasks.answer(taskId, roundId, outcome, note ?? null),
       'tasks.triggerInput': ({ taskId, ...rest }) => this.tasks.triggerInput(taskId, rest),
       'tasks.completeStep': ({ taskId, ...rest }) => this.tasks.completeStep(taskId, rest),
-      'tasks.retriggerStep': ({ taskId, requestId, ...rest }) => {
-        const send = () => this.tasks.retriggerStep(taskId, rest)
-        return sessions.sends.onceFor(taskId, requestId, send, () => this.tasks.get(taskId))
-      },
-      'tasks.retry': ({ taskId, stepId, note }) => this.tasks.retry(taskId, stepId, note ?? null),
+      ...taskStepHandlers(this.tasks, sessions),
       'tasks.clearAsking': ({ taskId, roundId }) => this.tasks.clearAsking(taskId, roundId),
-      'tasks.reopenRound': ({ taskId, roundId, note }) =>
-        this.tasks.reopenRound(taskId, roundId, note ?? null),
       'tasks.runLocal': ({ taskId, stepId }) => this.tasks.runLocal(taskId, stepId),
       'tasks.extendSendBackLimit': ({ taskId, stepId }) =>
         this.tasks.extendSendBackLimit(taskId, stepId),

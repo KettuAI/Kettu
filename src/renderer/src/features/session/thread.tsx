@@ -33,6 +33,7 @@ import { dismissToast, showToast } from '@renderer/components/ui/toast'
 import { BotLastSyncLine } from '@renderer/features/bots/bot-last-sync-line'
 import { GroupChatIntro } from '@renderer/features/bots/group-chat-intro'
 import { SwarmThreadApprovals } from '@renderer/features/swarm/swarm-thread-approval'
+import { useLaunchContent } from '@renderer/lib/launch-content'
 import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { useFindStore } from '@renderer/stores/find'
@@ -79,7 +80,7 @@ import {
   END_SEEN_MS,
   isLoadOlderAutoPaused,
   itemAtTop,
-  leaveThread,
+  followReading,
   placeAtTop,
   nearStartAction,
   READER_SCROLL_MS,
@@ -102,14 +103,14 @@ import {
   estimateOf,
   findItemForEntry,
   isSshRun,
-  gapSplitIndex,
   lastSent,
+  lastWork,
   replyKeys,
-  signatureOf,
-  withoutHidden,
   type Item,
   type TurnStepChild,
 } from './thread-items'
+import { useThreadOrder } from './thread-order'
+import { WorkflowPlacesContext } from './workflow-places'
 import {
   advanceGapForViewport,
   computeIdleWindow,
@@ -837,23 +838,14 @@ export const Thread = memo(function Thread({
   useEffect(() => {
     if (!autoCollapseAfterTurn) resetTurnStepsExpanded()
   }, [autoCollapseAfterTurn])
-  const allOrder = useThreadsStore((s) => s.replicas[sessionId]?.state?.order)
-  const allSignature = useThreadsStore((s) => signatureOf(s.replicas[sessionId]?.state))
-  const gapBeforeId = useThreadsStore((s) => s.replicas[sessionId]?.gap?.beforeEntryId ?? null)
+  const { allOrder, order, signature, gapIndex, gapBeforeId, places } = useThreadOrder(sessionId)
   const hasHistoryGap = gapBeforeId !== null
-  const { order, signature } = useMemo(
-    () => withoutHidden(allOrder ?? [], allSignature),
-    [allOrder, allSignature],
-  )
-  const gapIndex = useMemo(
-    () => gapSplitIndex(allOrder ?? [], allSignature, gapBeforeId),
-    [allOrder, allSignature, gapBeforeId],
-  )
   const items = useMemo(
     () => buildItems(order, signature, working, autoCollapseAfterTurn, gapIndex),
     [order, signature, working, autoCollapseAfterTurn, gapIndex],
   )
   const statusLast = useMemo(() => items.at(-1)?.type === 'status', [items])
+  const latestRun = useMemo(() => (statusLast ? lastWork(items) : -1), [items, statusLast])
   const replies = useMemo(() => replyKeys(items), [items])
   // Another session's footer may share a key, so a switch made from the keyboard starts clear.
   useEffect(() => () => hoverReply(null), [sessionId])
@@ -953,6 +945,7 @@ export const Thread = memo(function Thread({
   const [pagesLoaded, setPagesLoaded] = useState(false)
   const [returnFailed, setReturnFailed] = useState(false)
   const [returnAttempt, setReturnAttempt] = useState(0)
+  useLaunchContent('session', returnPositioned || returnFailed)
   // 不再在后台无条件连续展开整个离屏 gap：仅当用户滚动接近 gap 时按需展开，
   // 避免切回长会话或大纲跳转后在视口外一口气挂载数百条消息导致 CPU 暴涨。
   const jumps = useMemo<ThreadJumps>(
@@ -2205,8 +2198,8 @@ export const Thread = memo(function Thread({
   useLayoutEffect(() => {
     const view = viewport.current
     const column = content.current
-    return () => {
-      if (!view || !column || !latest.current.returnPositioned) return
+    return followReading(sessionId, () => {
+      if (!view || !column || !latest.current.returnPositioned) return undefined
       const top = placeAtTop(view, column, {
         edgeThreshold: STICK_TO_BOTTOM_THRESHOLD,
         detached: detachedRef.current,
@@ -2215,8 +2208,8 @@ export const Thread = memo(function Thread({
       const item = top && items.find((each) => each.key === top.item)
       const from = entryFrom(items, shownFrom)
       const older = useThreadsStore.getState().replicas[sessionId]?.older ?? null
-      leaveThread(sessionId, top && { ...top, entry: firstEntryOf(item ?? undefined), from, older })
-    }
+      return top && { ...top, entry: firstEntryOf(item ?? undefined), from, older }
+    })
   }, [sessionId])
   // Cleared too, so StrictMode's remount plays it again.
   useEffect(
@@ -2290,45 +2283,47 @@ export const Thread = memo(function Thread({
               {shownFrom === 0 && hasOlder && olderAutoPaused && (
                 <OlderLoadMore sessionId={sessionId} />
               )}
-              {items.slice(shownFrom).map((item, shownIndex) => {
-                const index = shownFrom + shownIndex
-                const estimate = estimateOf(item, byId)
-                const spacingClass = index > 0 ? spacing(item, items[index - 1]!) : ''
-                const gapPlaceholder = gapOpen && index >= gapStart && index < gapEnd
-                const measured = canVirtualize ? windowState.heights.get(item.key) : undefined
-                const virtualizedHeight =
-                  !gapPlaceholder &&
-                  canVirtualize &&
-                  index < tailCutoff &&
-                  item.key !== pinnedKey &&
-                  (index < windowState.start || index > windowState.end)
-                    ? (measured ?? estimate)
-                    : null
-                const isTail =
-                  index === items.length - 1 || (statusLast && index === items.length - 2)
-                const isLatestRun = statusLast && index === items.length - 2
-                const isReturnTarget = returnTo !== null && returnAt === index
-                return (
-                  <ThreadItem
-                    key={item.key}
-                    item={item}
-                    sessionId={sessionId}
-                    projectPath={projectPath}
-                    agentName={agentName}
-                    spacingClass={spacingClass}
-                    replyKey={replies[index] ?? null}
-                    estimate={estimate}
-                    gapPlaceholder={gapPlaceholder}
-                    virtualizedHeight={virtualizedHeight}
-                    heightMeasured={virtualizedHeight !== null && measured !== undefined}
-                    isTail={isTail}
-                    isLatestRun={isLatestRun}
-                    isReturnTarget={isReturnTarget}
-                    isFindTarget={index === findAt}
-                    onLoadGap={onGapRowLoad}
-                  />
-                )
-              })}
+              <WorkflowPlacesContext value={places}>
+                {items.slice(shownFrom).map((item, shownIndex) => {
+                  const index = shownFrom + shownIndex
+                  const estimate = estimateOf(item, byId)
+                  const spacingClass = index > 0 ? spacing(item, items[index - 1]!) : ''
+                  const gapPlaceholder = gapOpen && index >= gapStart && index < gapEnd
+                  const measured = canVirtualize ? windowState.heights.get(item.key) : undefined
+                  const virtualizedHeight =
+                    !gapPlaceholder &&
+                    canVirtualize &&
+                    index < tailCutoff &&
+                    item.key !== pinnedKey &&
+                    (index < windowState.start || index > windowState.end)
+                      ? (measured ?? estimate)
+                      : null
+                  const isTail =
+                    index === items.length - 1 || (statusLast && index === items.length - 2)
+                  const isLatestRun = index === latestRun
+                  const isReturnTarget = returnTo !== null && returnAt === index
+                  return (
+                    <ThreadItem
+                      key={item.key}
+                      item={item}
+                      sessionId={sessionId}
+                      projectPath={projectPath}
+                      agentName={agentName}
+                      spacingClass={spacingClass}
+                      replyKey={replies[index] ?? null}
+                      estimate={estimate}
+                      gapPlaceholder={gapPlaceholder}
+                      virtualizedHeight={virtualizedHeight}
+                      heightMeasured={virtualizedHeight !== null && measured !== undefined}
+                      isTail={isTail}
+                      isLatestRun={isLatestRun}
+                      isReturnTarget={isReturnTarget}
+                      isFindTarget={index === findAt}
+                      onLoadGap={onGapRowLoad}
+                    />
+                  )
+                })}
+              </WorkflowPlacesContext>
               <SwarmThreadApprovals sessionId={sessionId} />
               <LimitReachedNotice sessionId={sessionId} agentName={agentName} locked={locked} />
               <BotLastSyncLine sessionId={sessionId} />

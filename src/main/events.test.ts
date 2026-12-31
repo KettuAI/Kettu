@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
   windows: [] as Electron.BrowserWindow[],
+  sessionWindows: new Map<string, Electron.BrowserWindow>(),
   logWarnings: [] as Array<{ message: string; data?: Record<string, unknown> }>,
 }))
 
@@ -101,6 +102,11 @@ vi.mock('./log', () => ({
     },
     error: vi.fn(),
   }),
+}))
+
+vi.mock('./window', async (original) => ({
+  ...(await original<typeof import('./window')>()),
+  sessionWindowOf: (sessionId: string) => state.sessionWindows.get(sessionId) ?? null,
 }))
 
 const { broadcast, limitBroadcasts, sendCommand } = await import('./events')
@@ -309,5 +315,34 @@ describe('sendCommand() load lifecycle guards (#11933)', () => {
     expect(listenerTotal(closedWin._contents)).toBe(0)
     expect(closedWin._contents.sent).toEqual([])
     expect(state.logWarnings).toHaveLength(1)
+  })
+})
+
+describe('sendCommand() to a session with a window of its own', () => {
+  const host = 'a'.repeat(32)
+
+  afterEach(() => {
+    state.windows.length = 0
+    state.sessionWindows.clear()
+  })
+
+  it('opens the session there, on whichever computer it is, and everything else in the main window', () => {
+    const main = new FakeBrowserWindow()
+    const here = new FakeBrowserWindow()
+    const there = new FakeBrowserWindow()
+    state.windows.push(main as unknown as Electron.BrowserWindow)
+    state.sessionWindows.set('s1', here as unknown as Electron.BrowserWindow)
+    state.sessionWindows.set(`kettu-host:${host}:s2`, there as unknown as Electron.BrowserWindow)
+
+    sendCommand({ kind: 'open-session', sessionId: 's1' })
+    sendCommand({ kind: 'open-session', sessionId: 's2', hostId: host })
+    sendCommand({ kind: 'open-session', sessionId: 's2' })
+    sendCommand({ kind: 'new-session' })
+
+    const sent = (window: FakeBrowserWindow) =>
+      window._contents.sent.map(({ payload }) => payload as { kind: string; sessionId?: string })
+    expect(sent(here)).toEqual([{ kind: 'open-session', sessionId: 's1' }])
+    expect(sent(there)).toEqual([{ kind: 'open-session', sessionId: 's2', hostId: host }])
+    expect(sent(main)).toEqual([{ kind: 'open-session', sessionId: 's2' }, { kind: 'new-session' }])
   })
 })

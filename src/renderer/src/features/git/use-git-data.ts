@@ -46,6 +46,8 @@ interface CachedChangesEntry {
   updatedAt: number
   load: Promise<ChangedFile[]>
   value?: ChangedFile[]
+  /** The list it replaces, until `value` is there. */
+  before?: ChangedFile[]
 }
 const changesCache = new BoundedMap<string, CachedChangesEntry>(64)
 
@@ -317,6 +319,25 @@ export function clearChangesCache(): void {
   changesCache.clear()
 }
 
+const changesReadListeners = new Set<() => void>()
+
+function onChangesRead(listener: () => void): () => void {
+  changesReadListeners.add(listener)
+  return () => changesReadListeners.delete(listener)
+}
+
+/**
+ * The project's change list as another view, such as the Git pane, last read it; null while none
+ * did. It never asks for it, so it may lag behind the project's status.
+ */
+export function useKnownChanges(projectPath: string | null): ChangedFile[] | null {
+  const root = useGitStore((s) => (projectPath ? s.status[projectPath]?.repo?.root : undefined))
+  return useSyncExternalStore(onChangesRead, () => {
+    const read = projectPath ? changesCache.get(changesRepoKey(projectPath, root)) : undefined
+    return read?.value ?? read?.before ?? null
+  })
+}
+
 function loadChanges(
   projectPath: string,
   cacheKey: string,
@@ -325,11 +346,14 @@ function loadChanges(
   const cached = changesCache.get(cacheKey)
   if (cached && cached.updatedAt === updatedAt) return cached.load
   const load = host('git.changes', { projectPath })
-  const entry: CachedChangesEntry = { updatedAt, load }
+  const entry: CachedChangesEntry = { updatedAt, load, before: cached?.value ?? cached?.before }
   changesCache.set(cacheKey, entry)
   load.then(
     (value) => {
-      if (changesCache.get(cacheKey) === entry) entry.value = value
+      if (changesCache.get(cacheKey) !== entry) return
+      entry.value = value
+      delete entry.before
+      for (const listener of changesReadListeners) listener()
     },
     () => {
       if (changesCache.get(cacheKey) === entry) changesCache.delete(cacheKey)

@@ -17,3 +17,6 @@ export const ReplyContext = createContext<string | null>(null)
  * plain so only the outer link handles pointer and keyboard interaction.
  */
 export const InsideLink = createContext(false)
+
+/** Set within a table's cells, where a long id shows only its first characters. */
+export const InTable = createContext(false)

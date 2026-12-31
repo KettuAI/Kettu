@@ -103,6 +103,8 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
   const now = useClock((at) => Math.floor(at / MINUTE)) * MINUTE
 
   const view = deriveFleetViewModel(fleet, { now, t })
+  // Settling forgets the batch and its errors, which a check must not do.
+  const done = view.state === 'done' && fleet.combined.canSettle
 
   const shouldMount = shouldMountFleetSidebarSurface({
     shouldShowSidebar: fleet.combined.shouldShowSidebar,
@@ -125,19 +127,19 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
       hadTasksRef.current = true
       return
     }
-    if (hadTasksRef.current && view.state === 'done') {
+    if (hadTasksRef.current && done) {
       hadTasksRef.current = false
       setOpen(false)
       resetFleetCompleted()
     }
-  }, [view.tasks.length, view.state])
+  }, [view.tasks.length, done])
 
   // Auto-settle the completion state after a short moment so it fades out cleanly.
   useEffect(() => {
-    if (view.state !== 'done' || open) return
+    if (!done || open) return
     const timer = setTimeout(resetFleetCompleted, DONE_AUTO_HIDE_MS)
     return () => clearTimeout(timer)
-  }, [view.state, open])
+  }, [done, open])
 
   if (!shouldMount) return null
 

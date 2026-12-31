@@ -18,6 +18,7 @@ import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
+import { isBotWorkRulesContext } from '@shared/prompt-headers'
 import {
   botDeliveryMerged,
   botDeliveryWaits,
@@ -13433,6 +13434,14 @@ describe('Bot worktree workContext ROLE.md isolation (#6363)', () => {
       expect(mainPreamble).toContain('统筹调度')
       expect(mainPreamble).toContain('do not inherit your ROLE.md orchestration instructions')
 
+      // Distinguish inspection scope from an explicit permission restriction (#13752).
+      expect(mainPreamble).not.toContain('pass mode: "read-only" for read-only inspection tasks')
+      expect(mainPreamble).toContain('Omit mode by default to inherit effective permissions')
+      expect(mainPreamble).toContain('"inspect without editing" in the start_session prompt')
+      expect(mainPreamble).toContain(
+        'Pass mode: "read-only" only when the user explicitly requests read-only permissions or a stated policy requires isolation.',
+      )
+
       // 2. Local writable worktree session dispatched for a prompt-level read-only inspection task
       //    must NOT inherit coordinator ROLE.md, and must tell the worker not to edit/dispatch.
       const localWorktree = await mgr.dispatch({
@@ -16960,6 +16969,88 @@ describe('Routine full-access remote dispatch (#13479) and non-Git handoff write
       expect(outDispatch?.bot.sourceKind).toBe('channel')
       expect(outDispatch?.mode).toBeUndefined()
       expect(outDispatch?.permissionMode).toBeUndefined()
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('gives a handed-over job the whole ROLE.md while the work it sends on keeps only the work rules (#14778)', async () => {
+    const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-14778-')))
+    const project = path.join(tmp, 'app')
+    await mkdir(project, { recursive: true })
+    const localSessions = makeFakeSessionBridge()
+    localSessions.bridge.starterRank = () => 4
+
+    const mgr = new BotManager({
+      userDataPath: path.join(tmp, 'user-data'),
+      platform: 'darwin',
+      hostName: () => 'Dev Mac',
+      settings: () =>
+        makeHostSettings({
+          bots: { maxConcurrent: 6, allowAgentHandoff: true },
+        }),
+      projects: () => [{ path: project, name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('omp', 'OMP', true)],
+      sessions: localSessions.bridge,
+      remote: async () => ({ ok: true, data: [] }),
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await mgr.load()
+      const role = 'Report as a table with five outcomes.\n\n## Work Rules\n- Read only.'
+      const bot = await mgr.create({
+        name: 'Triage Bot',
+        handle: 'triage-bot',
+        agentId: 'omp',
+        roleMarkdown: role,
+        grants: [{ kind: 'project', hostId: null, path: project, level: 'commands' }],
+      })
+      const job = await mgr.handoff({
+        botId: bot.id,
+        sessionId: 'owner-session',
+        title: 'Sort the new issues',
+        text: 'Sort the issues opened today.',
+      })
+
+      const jobContext = await mgr.workRulesContext(bot.id, job.botSessionId!)
+      expect(isBotWorkRulesContext(jobContext)).toBe(true)
+      expect(jobContext).toContain('Report as a table with five outcomes.')
+      expect(jobContext).toContain('- Read only.')
+      expect(jobContext).not.toContain('do not triage')
+
+      // Work the job sends on, in a project or in the Bot's own folder, never gets the whole role.
+      const inProject = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: project,
+        title: 'Check one issue',
+        prompt: 'Check the report against the code.',
+        parentSessionId: job.botSessionId!,
+      })
+      const inFolder = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Search for duplicates',
+        prompt: 'Search for duplicates.',
+        parentSessionId: job.botSessionId!,
+      })
+      for (const work of [inProject, inFolder]) {
+        const context = await mgr.workContext(bot.id, work.sessionId!)
+        expect(context).toContain('- Read only.')
+        expect(context).not.toContain('five outcomes')
+      }
+
+      // A role without a work rules section reaches the job too, and so does an edit of it.
+      await mgr.update(bot.id, { roleMarkdown: 'Report in one sentence.' })
+      expect(await mgr.workRulesContext(bot.id, job.botSessionId!)).toContain(
+        'Report in one sentence.',
+      )
+      expect(await mgr.workRulesContext(bot.id, inFolder.sessionId!)).toBeNull()
     } finally {
       await mgr.dispose()
       await rm(tmp, { recursive: true, force: true })

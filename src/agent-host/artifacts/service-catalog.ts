@@ -55,6 +55,7 @@ import { FIND_TOOL, GATEWAY_TOOL } from '../tool-gateway'
 import {
   GET_TASK_TOOL,
   LIST_TASKS_TOOL,
+  MANAGE_TASK_TOOL,
   REVOKE_WORKFLOW_SUGGESTION_TOOL,
   STEP_TOOL_NAMES,
   WORKFLOW_TOOL_NAMES,
@@ -158,6 +159,7 @@ export const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'create_workflow',
   LIST_TASKS_TOOL,
   GET_TASK_TOOL,
+  MANAGE_TASK_TOOL,
   ...STEP_TOOL_NAMES,
   'answer_work_request',
   'escalate_work_request',

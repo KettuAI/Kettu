@@ -23,7 +23,7 @@ import {
   Task01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { lazyPart } from '@renderer/components/lazy-part'
+import { lazyPart, useReadyValue } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { highestGrantLevel } from '@shared/bot-grants'
@@ -113,7 +113,7 @@ import { SHEET } from '@renderer/features/shell/sheet'
 import { readTranslateX } from '@renderer/features/shell/side-panel-glide'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
-import { botHost, errorMessage, hostOfBotKey, rawBotId } from '@renderer/lib/host'
+import { botHost, hostOfBotKey, rawBotId } from '@renderer/lib/host'
 import { sendErrorMessage } from '@renderer/lib/send-once'
 import { timedOut } from '@shared/pending-send'
 import { draftSend, keepDraftSend } from '@renderer/features/session/composer/draft-send'
@@ -189,6 +189,11 @@ import { BotDiffDialog } from './bot-diff-dialog'
 import { BotSwarmDrawer } from './bot-swarm-drawer'
 import { BotTopBarTerminalButton } from './bot-terminal'
 import { useBotTerminalSync } from './use-bot-terminal-sync'
+import {
+  useBotFirstSendHandoff,
+  useNewBotChat,
+  type BotFirstPendingPrompt,
+} from './use-bot-first-send-handoff'
 import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
 import { BotMemoryDocPage } from './bot-memory-doc'
@@ -200,6 +205,7 @@ import { BotWorkRecord } from './bot-work-record'
 import { useBotOpenWork } from './use-bot-open-work'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { BotUnavailable } from './bot-unavailable'
+import { useTemplateStarters } from './template-extras'
 import { ExternalColumn } from './external/column'
 import { ExternalComposer, ExternalNewChat } from './external/composer'
 import { ExternalStateBanner } from './external/state-banner'
@@ -305,9 +311,12 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const webHostName = useWebHostStore((s) => s.host?.name?.trim() || null)
   const hostName = home?.name ?? backupBot?.homeHostName ?? selfName ?? webHostName ?? localName
   const settingsPage = useViewStore((s) => (s.botManage?.botId === botId ? s.botManage.page : null))
+  const shownSettingsPage = useReadyValue(settingsPage, settingsPage ? BotSettings : null, {
+    fallbackAfterMs: 600,
+  })
   const memoryDoc = useBotPanelStore((s) => (s.memoryDoc?.botId === botId ? s.memoryDoc : null))
   const recordShown =
-    useBotPanelStore((s) => s.record === botId) && settingsPage === null && memoryDoc === null
+    useBotPanelStore((s) => s.record === botId) && shownSettingsPage === null && memoryDoc === null
   const [folder, setFolder] = useState<{ botId: string; path: string } | null>(null)
   const [syncedChatKey, setSyncedChatKey] = useState<string | null>(null)
 
@@ -367,7 +376,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
   const { floating, drawerFloating, dockedWidth, floatWidth } = sheetLayout
   const columnOpen = floating ? overlayOpen : dockedOpen
-  const showColumnArea = settingsPage === null && memoryDoc === null && !recordShown
+  const showColumnArea = shownSettingsPage === null && memoryDoc === null && !recordShown
   const browserOpen = useViewStore(
     (s) =>
       !isWeb && showColumnArea && chatSessionId !== null && s.sidePane[chatSessionId] === 'browser',
@@ -533,6 +542,15 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     !offline &&
     !waitingInitialLocalSessions &&
     syncedChatKey !== missingChatKey
+  const firstSendPending = useBotFirstSendHandoff({
+    botId,
+    chatId: chat?.id ?? null,
+    isDefaultMain: Boolean(bot && chat && chat.kind === 'main' && isBotDefaultChat(bot, chat)),
+    chatSessionId,
+    hasChatSummary,
+    waitingSummary: waitingInitialLocalSessions || needsChatSync,
+    external: Boolean(external),
+  })
 
   useEffect(() => {
     if (!needsChatSync || !missingChatKey) return
@@ -672,7 +690,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     !external &&
     openChats.length < 2 &&
     botChatCount(bot, 'archived') > 0 &&
-    settingsPage === null &&
+    shownSettingsPage === null &&
     memoryDoc === null &&
     !recordShown
 
@@ -763,12 +781,12 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         />
       </div>
     )
-  } else if (settingsPage) {
+  } else if (shownSettingsPage) {
     content = (
       <div className="ks-session relative flex h-full min-h-0 flex-col">
         {topBar}
         <PartBoundary>
-          <BotSettings botId={botId} page={settingsPage} />
+          <BotSettings botId={botId} page={shownSettingsPage} />
         </PartBoundary>
       </div>
     )
@@ -779,7 +797,11 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         <BotWorkRecord bot={bot} homeName={hostName} offline={offline} />
       </div>
     )
-  } else if (chatSessionId && hasChatSummary) {
+  } else if (
+    chatSessionId &&
+    !firstSendPending &&
+    (hasChatSummary || (!waitingInitialLocalSessions && !needsChatSync))
+  ) {
     content = (
       <SessionView
         key={chatSessionId}
@@ -806,7 +828,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         }
       />
     )
-  } else if (chatSessionId && (waitingInitialLocalSessions || needsChatSync)) {
+  } else if (chatSessionId && !firstSendPending) {
     content = (
       <div className="ks-session relative flex h-full min-h-0 flex-col">
         {topBar}
@@ -841,6 +863,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
             offline={offline}
             homeName={hostName}
             hostId={homeHostId}
+            handoffPending={firstSendPending}
           />
         )}
       </div>
@@ -852,7 +875,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       ? `edit:${memoryDoc.entryId}`
       : 'create'
     : ''
-  const bodyResetKey = `${bot.id}:${memoryDocKey}:${settingsPage ?? ''}:${recordShown ? 'record' : ''}:${chat.id}:${chatSessionId ?? ''}`
+  const bodyResetKey = `${bot.id}:${memoryDocKey}:${shownSettingsPage ?? ''}:${recordShown ? 'record' : ''}:${chat.id}:${firstSendPending ? '' : (chatSessionId ?? '')}`
   const slotOpenNow = dockedOpen
   const slotMountedNow = dockedOpen || (slotHydrated.botId === botId && slotHydrated.ready)
   const floatMountedNow = columnOpen || floatGlide === 'close'
@@ -1047,7 +1070,7 @@ export function BotTopBar({
   historyTrigger?: ReactNode
 }) {
   const { t } = useTranslation('bots')
-  const newChat = useNewChat(bot.id)
+  const newChat = useNewBotChat(bot.id)
   const own = !bot.external
   const waitingChats = useBotOpenChatSummaries(bot)
   const avatarStatus: BotStatus = bot.paused
@@ -1319,25 +1342,6 @@ function BotTopBarStatusButton({ bot }: { bot: BotView }) {
   return null
 }
 
-/** 开启 Bot 新对话，并自动退出配置中心与记忆文档视图。 */
-function useNewChat(botId: string): { busy: boolean; open: () => void } {
-  const newChat = useBotsStore((s) => s.newChat)
-  const [busy, setBusy] = useState(false)
-  const open = () => {
-    if (busy) return
-    guardMainNavigation(() => {
-      setBusy(true)
-      closeBotManage()
-      closeBotMemoryDoc()
-      setBotRecord(botId, false)
-      newChat(botId)
-        .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
-        .finally(() => setBusy(false))
-    })
-  }
-  return { busy, open }
-}
-
 /**
  * The composer before a chat's first message creates its session, on the same Chat Composer,
  * prompt box, attachments, native permission mode and `+` menu as New session. The agent, model,
@@ -1351,6 +1355,7 @@ export function BotEmptyComposer({
   offline = false,
   homeName = '',
   hostId: hostIdProp = null,
+  handoffPending = null,
 }: {
   bot: BotView
   chat?: BotChat
@@ -1360,6 +1365,7 @@ export function BotEmptyComposer({
   /** The home computer's name, for what the box says while it is offline. */
   homeName?: string
   hostId?: string | null
+  handoffPending?: BotFirstPendingPrompt | null
 }) {
   const { t } = useTranslation('bots')
   const { t: tc } = useTranslation('composer')
@@ -1396,6 +1402,7 @@ export function BotEmptyComposer({
     [bot.id, shownChat.id, isMain, hostIdProp],
   )
   const { hostId, chatKey, draft } = composerTarget
+  const ownStarters = useTemplateStarters(bot.fromTemplate, hostId)
   const savedStart = useBotsStore((s) => s.emptyStart[chatKey] ?? null)
   const setEmptyStart = useBotsStore((s) => s.setEmptyStart)
   const clearEmptyStart = useBotsStore((s) => s.clearEmptyStart)
@@ -1410,7 +1417,8 @@ export function BotEmptyComposer({
     else setEmptyStart(chatKey, next)
   }
   const sendingRef = useRef(false)
-  const activePending = (pendingPrompt?.key === chatKey ? pendingPrompt : null) ?? storePending
+  const activePending =
+    handoffPending ?? (pendingPrompt?.key === chatKey ? pendingPrompt : null) ?? storePending
   const disabled = bot.paused || offline || sending || activePending !== null
   const botAgentName = agentName(start.agentId, hostId)
 
@@ -1709,10 +1717,10 @@ export function BotEmptyComposer({
         : t('workbench.grantsCount', { count: grantCount })
   const highestGrant = highestGrantLevel(grants)
   const starters = showHero
-    ? [
+    ? (ownStarters?.map((text) => ({ text, icon: SparklesIcon })) ?? [
         { text: t('workbench.starter1'), icon: SparklesIcon },
         { text: t('workbench.starter2'), icon: Task01Icon },
-      ]
+      ])
     : [
         { text: t('chats.starterWork'), icon: Task01Icon },
         { text: t('chats.starterWeek'), icon: Note01Icon },

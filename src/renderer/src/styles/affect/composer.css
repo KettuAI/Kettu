@@ -838,6 +838,9 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
 .ui-ccc.ui-ccc .ui-ccc__write {
   border-radius: var(--composer-radius);
 }
+.kettu-composer[data-starting] .ui-ccc__write {
+  cursor: default;
+}
 /* Send in the primary button's tint once there is something to send; Stop stays in ink. */
 .ui-ccc__send.kettu-send:not(:disabled, [data-stop]) {
   background: var(--composer-send-bg) !important;

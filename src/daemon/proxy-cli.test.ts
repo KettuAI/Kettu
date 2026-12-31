@@ -296,6 +296,8 @@ describe('kettu proxy reporting, credential redaction, and ownRelay NO_PROXY (#5
       ],
       [{ HTTP_PROXY: 'http://alice:s3cr3t@127.0.0.1:99999' }, /1 to 65535/i],
       [{ HTTPS_PROXY: 'socks4://127.0.0.1:1080' }, /not supported/i],
+      [{ HTTPS_PROXY: 'http://alice:p#ss@proxy.test:8' }, /http.*https.*socks5/i],
+      [{ HTTPS_PROXY: 'http://alice:123#p#ss@proxy.test:8' }, /path, query, or fragment/i],
     ] as Array<[NodeJS.ProcessEnv, RegExp]>) {
       const offline = await runProxyCommand({
         socketPath,
@@ -322,6 +324,7 @@ describe('kettu proxy reporting, credential redaction, and ownRelay NO_PROXY (#5
       expect(statusField?.proxyWarning).toMatch(expectedPattern)
       expect(statusField?.proxyWarning).not.toContain('alice')
       expect(statusField?.proxyWarning).not.toContain('s3cr3t')
+      expect(JSON.stringify([offline, statusField])).not.toContain('p#ss')
     }
 
     // Off mode ignores invalid environment proxy variables.
@@ -788,7 +791,7 @@ describe('kettu proxy live control and offline settings.json execution (#5159)',
       version: 1,
       proxy: {
         mode: 'custom',
-        url: 'http://alice:s3cr3t@127.0.0.1:3128/path',
+        url: 'http://' + 'alice:123#p#ss' + '@127.0.0.1:3128/path',
         noProxy: '',
       },
     })
@@ -808,9 +811,11 @@ describe('kettu proxy live control and offline settings.json execution (#5159)',
     expect(badUrlRes.warning).toMatch(/kettu proxy clear/i)
     expect(badUrlRes.warning).not.toContain('alice')
     expect(badUrlRes.warning).not.toContain('s3cr3t')
+    expect(badUrlRes.warning).not.toContain('p#ss')
     expect(badUrlRes.text).toMatch(/direct/i)
     expect(badUrlRes.text).not.toContain('alice')
     expect(badUrlRes.text).not.toContain('s3cr3t')
+    expect(badUrlRes.text).not.toContain('p#ss')
     expect(await readFile(badUrlFile, 'utf8')).toBe(badUrlContent)
   })
 
