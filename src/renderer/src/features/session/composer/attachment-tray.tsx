@@ -91,11 +91,16 @@ export function AttachmentTray({
   const reduceMotion = useReducedMotionConfig()
   const row = useRef<HTMLDivElement>(null)
   const [active, setActive] = useState(0)
-  const [editingNote, setEditingNote] = useState<string | null>(null)
+  const [noteEditor, setNoteEditor] = useState<{ draft: string; key: string } | null>(null)
   const [announcement, setAnnouncement] = useState('')
+  const editingNote = noteEditor?.draft === draft ? noteEditor.key : null
   const seen = useRef(new Set(items.map((item) => item.key)))
   const index = Math.min(active, Math.max(0, items.length - 1))
   const shown = items.length > 0
+  const noteItems = items.filter(
+    (item) =>
+      item.browserCapture === true || item.browserNote !== undefined || item.key === editingNote,
+  )
 
   // Says what was added, for a screen reader. A removal is said where the user removes one, so
   // the tiles of a message being sent are not read out as removed.
@@ -269,45 +274,45 @@ export function AttachmentTray({
           </VisitPresence>
         </div>
       )}
-      {items
-        .filter(
-          (item) =>
-            item.browserCapture === true ||
-            item.browserNote !== undefined ||
-            item.key === editingNote,
-        )
-        .map((item) =>
-          editingNote === item.key ? (
-            <Input
-              key={item.key}
-              autoFocus
-              aria-label={t('attachments.editRegionNote', { name: item.name })}
-              value={item.browserNote ?? ''}
-              maxLength={MAX_BROWSER_NOTE_CHARS}
-              onChange={(event) => setDraftRegionNote(draft, item.key, event.currentTarget.value)}
-              onBlur={() => setEditingNote(null)}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || !['Enter', 'Escape'].includes(event.key))
-                  return
-                event.preventDefault()
-                event.stopPropagation()
-                setEditingNote(null)
-                focusAt(items.indexOf(item))
-              }}
-            />
-          ) : (
-            <button
-              key={item.key}
-              type="button"
-              className="max-w-full truncate text-left text-small text-secondary focus-ring"
-              aria-label={t('attachments.editRegionNote', { name: item.name })}
-              onClick={() => setEditingNote(item.key)}
-            >
-              {t('attachments.editRegionNote', { name: item.name })}
-              {item.browserNote ? `: ${item.browserNote}` : ''}
-            </button>
-          ),
-        )}
+      {noteItems.length > 0 && (
+        <div className="flex max-h-28 flex-col gap-1 overflow-y-auto">
+          {noteItems.map((item) =>
+            editingNote === item.key ? (
+              <Input
+                key={item.key}
+                autoFocus
+                aria-label={t('attachments.editRegionNote', { name: item.name })}
+                value={item.browserNote ?? ''}
+                maxLength={MAX_BROWSER_NOTE_CHARS}
+                onChange={(event) => setDraftRegionNote(draft, item.key, event.currentTarget.value)}
+                onBlur={() => setNoteEditor(null)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) {
+                    event.stopPropagation()
+                    return
+                  }
+                  if (!['Enter', 'Escape'].includes(event.key)) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setNoteEditor(null)
+                  focusAt(items.indexOf(item))
+                }}
+              />
+            ) : (
+              <button
+                key={item.key}
+                type="button"
+                className="max-w-full truncate text-left text-small text-secondary focus-ring"
+                aria-label={t('attachments.editRegionNote', { name: item.name })}
+                onClick={() => setNoteEditor({ draft, key: item.key })}
+              >
+                {t('attachments.editRegionNote', { name: item.name })}
+                {item.browserNote ? `: ${item.browserNote}` : ''}
+              </button>
+            ),
+          )}
+        </div>
+      )}
       <span className="sr-only" aria-live="polite">
         {announcement}
       </span>

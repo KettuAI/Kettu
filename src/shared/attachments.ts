@@ -81,6 +81,7 @@ export function isTextType(mimeType: string | null): boolean {
 }
 
 interface Sendable {
+  id?: string
   type: 'image' | 'file' | 'folder' | 'text'
   mimeType: string | null
   size: number | null
@@ -123,7 +124,10 @@ export function restoreBrowserRegionNotes(content: readonly UserContent[]): read
         restored ??= content.slice(0, index)
         restored.push({
           type: 'ref',
-          ref: { kind: 'attachment', attachment: { ...next.ref.attachment, browserNote } },
+          ref: {
+            kind: 'attachment',
+            attachment: { ...next.ref.attachment, browserNote, browserCapture: true },
+          },
         })
         index++
         continue
@@ -134,14 +138,84 @@ export function restoreBrowserRegionNotes(content: readonly UserContent[]): read
   return restored ?? content
 }
 
+/**
+ * Preserve a legacy region note when a host gives an edited message back with fresh attachment
+ * IDs. The marker still names the original ID, so bind it to the returned image only when its
+ * stable file identity matches the image that originally carried that marker.
+ */
+export function restoreRewoundBrowserRegionNotes(
+  content: readonly UserContent[],
+  original: readonly UserContent[],
+): readonly UserContent[] {
+  const sources = restoreBrowserRegionNotes(original).flatMap((part) => {
+    if (part.type !== 'ref' || part.ref.kind !== 'attachment') return []
+    const { attachment } = part.ref
+    return attachment.type === 'image' && attachment.browserNote !== undefined
+      ? [[attachment.id, attachment, attachment.browserNote] as const]
+      : []
+  })
+  if (sources.length === 0) return content
+  let restored: UserContent[] | undefined
+  for (let index = 0; index < content.length; index++) {
+    const part = content[index]!
+    const next = content[index + 1]
+    if (
+      part.type !== 'text' ||
+      part.command ||
+      next?.type !== 'ref' ||
+      next.ref.kind !== 'attachment' ||
+      next.ref.attachment.type !== 'image' ||
+      next.ref.attachment.browserNote !== undefined
+    ) {
+      restored?.push(part)
+      continue
+    }
+    const returnedAttachment = next.ref.attachment
+    const match = sources.find(
+      ([id, originalAttachment, note]) =>
+        part.text === browserRegionNoteText(id, note) &&
+        returnedAttachment.name === originalAttachment.name &&
+        returnedAttachment.mimeType === originalAttachment.mimeType &&
+        returnedAttachment.size === originalAttachment.size &&
+        (!originalAttachment.blob ||
+          !returnedAttachment.blob ||
+          returnedAttachment.blob === originalAttachment.blob),
+    )
+    if (!match) {
+      restored?.push(part)
+      continue
+    }
+    restored ??= content.slice(0, index)
+    restored.push({
+      type: 'ref',
+      ref: {
+        kind: 'attachment',
+        attachment: {
+          ...returnedAttachment,
+          browserNote: match[2],
+          browserCapture: true,
+        },
+      },
+    })
+    index++
+  }
+  return restored ?? content
+}
+
 /** Preserve the note on the wire even when an older host strips attachment metadata. */
 export function attachmentPromptParts(
   attachment: Attachment,
   supportsBrowserNotes: boolean,
 ): UserContent[] {
-  const { browserNote, ...legacyAttachment } = attachment
-  if (!browserNote || supportsBrowserNotes) {
+  const { browserNote } = attachment
+  const legacyAttachment = { ...attachment }
+  delete legacyAttachment.browserNote
+  delete legacyAttachment.browserCapture
+  if (supportsBrowserNotes) {
     return [{ type: 'ref', ref: { kind: 'attachment', attachment } }]
+  }
+  if (!browserNote) {
+    return [{ type: 'ref', ref: { kind: 'attachment', attachment: legacyAttachment } }]
   }
   return [
     { type: 'text', text: browserRegionNoteText(attachment.id, browserNote) },
@@ -160,10 +234,14 @@ export function embedsText(attachment: Sendable): boolean {
 }
 
 /** 单个附件计入 `PROMPT_BYTES` 的体积：图片按 base64 计，仅不超过内联阈值的文本计入，走文件链接的附件记为 0。 */
-export function promptShare(attachment: Sendable): number {
+export function promptShare(attachment: Sendable, legacyBrowserNote = false): number {
   if (attachment.type === 'image') {
     const caption = attachment.browserNote
-      ? utf8ByteLength(browserRegionCaption(attachment.browserNote))
+      ? utf8ByteLength(
+          legacyBrowserNote && attachment.id
+            ? browserRegionNoteText(attachment.id, attachment.browserNote)
+            : browserRegionCaption(attachment.browserNote),
+        )
       : 0
     return (attachment.animated ? 0 : sentBytes(attachment.size ?? 0)) + caption
   }

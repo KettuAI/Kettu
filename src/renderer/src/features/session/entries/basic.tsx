@@ -259,7 +259,7 @@ export const UserEntry = memo(function UserEntry({
     <UserActions
       sessionId={sessionId}
       entryId={entryId}
-      content={entry.content}
+      content={content}
       at={entry.at}
       device={entry.device}
       steered={entry.steered}

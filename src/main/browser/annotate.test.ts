@@ -107,7 +107,8 @@ function createRegionOverlay() {
   const changeViewport = (type: 'resize' | 'scroll') => {
     for (const listener of viewportListeners.get(type) ?? []) listener()
   }
-  return { messages, pointer, flushRaf, changeViewport, viewport }
+  const scrollWindow = () => dispatchWindow('scroll', {})
+  return { messages, pointer, flushRaf, changeViewport, scrollWindow, viewport }
 }
 
 describe('region annotation overlay', () => {
@@ -143,6 +144,23 @@ describe('region annotation overlay', () => {
       request,
       token: 'tok-region',
     })
+  })
+
+  it('cancels a queued region selection when the page scrolls', () => {
+    const overlay = createRegionOverlay()
+    overlay.pointer('pointerdown', 100, 100)
+    overlay.pointer('pointerup', 200, 200)
+    overlay.scrollWindow()
+    overlay.flushRaf()
+    overlay.flushRaf()
+    expect(overlay.messages).toEqual([])
+
+    overlay.pointer('pointerdown', 100, 100, 2)
+    overlay.pointer('pointerup', 200, 200, 2)
+    overlay.flushRaf()
+    overlay.flushRaf()
+    expect(overlay.messages).toHaveLength(1)
+    expect(overlay.messages[0]).toMatchObject({ type: 'region', request: 2 })
   })
 })
 

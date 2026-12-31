@@ -3258,6 +3258,8 @@ export interface Attachment {
   animated?: true
   /** A user-written note on a captured browser region, sent alongside this image. */
   browserNote?: string
+  /** True for a screenshot captured from the browser region tool, even when its note is empty. */
+  browserCapture?: true
 }
 
 export interface PlanItem {
@@ -4223,7 +4225,9 @@ export function isAttachment(value: unknown): value is Attachment {
     isStringOrNull(value.blob) &&
     (value.animated === undefined || value.animated === true) &&
     (value.browserNote === undefined ||
-      (value.type === 'image' && isBrowserNote(value.browserNote)))
+      (value.type === 'image' && isBrowserNote(value.browserNote))) &&
+    (value.browserCapture === undefined ||
+      (value.type === 'image' && value.browserCapture === true))
   )
 }
 

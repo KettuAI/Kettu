@@ -19106,7 +19106,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         sent: null,
         thumb: null,
         blob: null,
-        browserNote: 'Original note',
+        browserNote: 'Original note ',
       }
       const sessionId = 'retry-legacy-caption'
       drafts.writeDraft(sessionId, 'Look')
@@ -19115,7 +19115,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ])
       actions.clearReturnedDraft(
         sessionId,
-        `Look\n\n${browserRegionNoteText(image.id, 'Original note')}`,
+        `Look\n\n${browserRegionNoteText(image.id, 'Original note ')}`,
         [image.id],
       )
       expect(drafts.readDraft(sessionId)).toBe('')
@@ -19133,11 +19133,51 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       )
       actions.clearReturnedDraft(
         editedSession,
-        `Look\n\n${browserRegionNoteText(image.id, 'Original note')}`,
+        `Look\n\n${browserRegionNoteText(image.id, 'Original note ')}`,
         [image.id],
       )
       expect(drafts.readDraft(editedSession)).toBe('Look')
       expect(tiles.draftAttachments(editedSession)).toHaveLength(1)
+    })
+
+    it('keeps a new-session draft whose screenshot note differs from the submitted prompt', async () => {
+      const actions = await import('@renderer/app/actions')
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const tiles = await import('@renderer/stores/attachments')
+      hostMock.mockImplementation((method: string) =>
+        method === 'sessions.create'
+          ? Promise.reject(new Error('start failed'))
+          : Promise.resolve(undefined),
+      )
+      const image: Attachment = {
+        id: 'img-new-session-note',
+        type: 'image',
+        name: 'region.png',
+        uri: null,
+        mimeType: 'image/png',
+        size: 128,
+        sent: null,
+        thumb: null,
+        blob: null,
+        browserNote: 'Original note',
+      }
+      const projectPath = '/code/new-session-note'
+      const draft = drafts.newSessionDraftId({ projectPath })
+      drafts.writeDraft(draft, 'Look')
+      attachmentsMod.restoreAttachments(draft, [
+        { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+      ])
+      attachmentsMod.setDraftRegionNote(draft, tiles.draftAttachments(draft)[0]!.key, 'Edited note')
+
+      await actions.createSession('claude-code', projectPath, null, [
+        { type: 'text', text: 'Look' },
+        { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+      ])
+      expect(drafts.readDraft(draft)).toBe('Look')
+      expect(tiles.draftAttachments(draft)).toEqual([
+        expect.objectContaining({ browserNote: 'Edited note' }),
+      ])
     })
 
     it.each<[string, (app: SetUp) => void]>([

@@ -3,8 +3,10 @@ import {
   attachmentPromptParts,
   browserRegionCaption,
   browserRegionNoteText,
+  promptShare,
   readTextThumb,
   restoreBrowserRegionNotes,
+  restoreRewoundBrowserRegionNotes,
   textThumb,
 } from './attachments'
 import type { Attachment, UserContent } from './thread'
@@ -40,8 +42,17 @@ it('sends older hosts ordered screenshot captions without relying on unknown att
   const edited = restoreBrowserRegionNotes([body, ...wire])
   expect(edited).toEqual([
     body,
-    { type: 'ref', ref: { kind: 'attachment', attachment: annotated } },
-    { type: 'ref', ref: { kind: 'attachment', attachment: { ...second, browserNote: '右边' } } },
+    {
+      type: 'ref',
+      ref: { kind: 'attachment', attachment: { ...annotated, browserCapture: true } },
+    },
+    {
+      type: 'ref',
+      ref: {
+        kind: 'attachment',
+        attachment: { ...second, browserNote: '右边', browserCapture: true },
+      },
+    },
   ])
   expect(
     edited.flatMap((part): UserContent[] =>
@@ -70,6 +81,76 @@ it('keeps literal user text that resembles a region caption', () => {
   expect(restoreBrowserRegionNotes([typed, imageRef])).toEqual([typed, imageRef])
   const wrongId: UserContent = { type: 'text', text: browserRegionNoteText('other', 'Review this') }
   expect(restoreBrowserRegionNotes([wrongId, imageRef])).toEqual([wrongId, imageRef])
+})
+
+it('keeps a legacy region note when a rewind gives its image a fresh ID', () => {
+  const image: Attachment = {
+    id: 'old-id',
+    type: 'image',
+    name: 'region.png',
+    mimeType: 'image/png',
+    size: 42,
+    uri: null,
+    sent: 'image',
+    thumb: null,
+    blob: null,
+  }
+  const original: UserContent[] = [
+    { type: 'text', text: browserRegionNoteText(image.id, 'Left ') },
+    { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+  ]
+  const returned: UserContent[] = [
+    { type: 'text', text: 'Look' },
+    { type: 'text', text: browserRegionNoteText(image.id, 'Left ') },
+    {
+      type: 'ref',
+      ref: { kind: 'attachment', attachment: { ...image, id: 'new-id' } },
+    },
+  ]
+  expect(restoreRewoundBrowserRegionNotes(returned, original)).toEqual([
+    returned[0],
+    {
+      type: 'ref',
+      ref: {
+        kind: 'attachment',
+        attachment: {
+          ...image,
+          id: 'new-id',
+          browserNote: 'Left ',
+          browserCapture: true,
+        },
+      },
+    },
+  ])
+
+  const changed = [
+    returned[1]!,
+    {
+      type: 'ref' as const,
+      ref: {
+        kind: 'attachment' as const,
+        attachment: { ...image, id: 'new-id', size: 43 },
+      },
+    },
+  ]
+  expect(restoreRewoundBrowserRegionNotes(changed, original)).toEqual(changed)
+})
+
+it('counts the legacy transport marker in the prompt byte budget', () => {
+  const attachment = {
+    id: 'legacy-id',
+    type: 'image' as const,
+    mimeType: 'image/png',
+    size: 42,
+    browserNote: 'Left',
+  }
+  const metadata = promptShare(attachment)
+  const legacy = promptShare(attachment, true)
+  expect(legacy - metadata).toBe(
+    new TextEncoder().encode(browserRegionNoteText(attachment.id, attachment.browserNote))
+      .byteLength -
+      new TextEncoder().encode(browserRegionCaption(attachment.browserNote)).byteLength,
+  )
 })
 
 describe('textThumb', () => {

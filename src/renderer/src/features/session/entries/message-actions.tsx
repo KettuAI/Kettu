@@ -62,7 +62,7 @@ export function UserActions({
 }: {
   sessionId: string
   entryId: string
-  content: UserContent[]
+  content: readonly UserContent[]
   at?: number
   device?: FromDevice
   steered?: boolean

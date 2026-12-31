@@ -369,6 +369,10 @@ function contentRef(value: unknown, at: string): { ref: ContentRef; bytes: numbe
         if (!isBrowserNote(input.browserNote)) throw invalidParams(`${at}: invalid browser note`)
         attachment.browserNote = input.browserNote
       }
+      if (input.browserCapture !== undefined) {
+        if (input.browserCapture !== true) throw invalidParams(`${at}: invalid browser capture`)
+        attachment.browserCapture = true
+      }
       return {
         ref: { kind: 'attachment', attachment },
         bytes: attachment.browserNote

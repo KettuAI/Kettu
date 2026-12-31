@@ -18422,11 +18422,15 @@ export class SessionManager {
         return item
       }
       if (!store) throw invalidParams(t('session.noAttachments'))
-      const { id, browserNote } = item.ref.attachment
+      const { id, browserNote, browserCapture } = item.ref.attachment
       const held = store.view(id)
-      if (browserNote !== undefined && held.type !== 'image')
-        throw invalidParams('A browser note requires an image')
-      const attachment = browserNote === undefined ? held : { ...held, browserNote }
+      if ((browserNote !== undefined || browserCapture === true) && held.type !== 'image')
+        throw invalidParams('Browser capture metadata requires an image')
+      const attachment = {
+        ...held,
+        ...(browserNote === undefined ? {} : { browserNote }),
+        ...(browserCapture === true ? { browserCapture: true as const } : {}),
+      }
       bytes += promptShare(attachment)
       return { type: 'ref', ref: { kind: 'attachment', attachment } }
     })
@@ -18515,7 +18519,7 @@ export class SessionManager {
       const record = store.get(item.ref.attachment.id)
       if (live.record.bot?.role === 'main') await this.keepInBotSpace(live.id, store, record)
       const fileAccess = this.deps.fileAccess
-      const { browserNote } = item.ref.attachment
+      const { browserNote, browserCapture } = item.ref.attachment
       if (browserNote) wire.push({ type: 'text', text: browserRegionCaption(browserNote) })
       const usedPromptBytes = wire.reduce((sum, block) => sum + blockBytes(block), 0)
       const sent = await sendAttachment(store, record, prompt, {
@@ -18545,6 +18549,7 @@ export class SessionManager {
             ...store.view(record.id),
             ...sent.changes,
             ...(browserNote ? { browserNote } : {}),
+            ...(browserNote || browserCapture === true ? { browserCapture: true as const } : {}),
           },
         },
       })
@@ -22758,7 +22763,7 @@ export class SessionManager {
   private async composerCopy(live: Live, content: readonly UserContent[]): Promise<UserContent[]> {
     const out: UserContent[] = []
     let images = 0
-    for (const item of content) {
+    for (const item of restoreBrowserRegionNotes(content)) {
       if (item.type === 'text') {
         out.push(item)
         continue
@@ -22801,7 +22806,12 @@ export class SessionManager {
     const { attachment } = ref
     // Not sent, as a message held back before it went: its record is still the one it names.
     if (!attachment.sent) return store.held([attachment.id]).length > 0 ? attachment : null
-    const note = attachment.browserNote === undefined ? {} : { browserNote: attachment.browserNote }
+    const metadata = {
+      ...(attachment.browserNote === undefined ? {} : { browserNote: attachment.browserNote }),
+      ...(attachment.browserNote !== undefined || attachment.browserCapture === true
+        ? { browserCapture: true as const }
+        : {}),
+    }
     if (attachment.blob) {
       const data = await bytes(attachment.blob)
       if (data) {
@@ -22810,13 +22820,13 @@ export class SessionManager {
           { bytes: data, mimeType, name: attachment.name },
           attachment.thumb,
         )
-        return copy.type === 'image' ? { ...copy, ...note } : copy
+        return copy.type === 'image' ? { ...copy, ...metadata } : copy
       }
     }
     if (!attachment.uri) return null
     const kind = attachment.type === 'folder' ? 'folder' : 'file'
     const copy = await store.addPath(fileURLToPath(attachment.uri), kind, attachment.thumb)
-    return copy.type === 'image' ? { ...copy, ...note } : copy
+    return copy.type === 'image' ? { ...copy, ...metadata } : copy
   }
 
   putBack(sessionId: string): Promise<{ draft: UserContent[] }> {

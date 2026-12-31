@@ -731,7 +731,8 @@ function buildRegionInstallScript(token: string): string {
   globalThis[key]?.();
   const token = ${JSON.stringify(token)};
   const root = document.documentElement;
-  if (!root) return false;
+  const visualViewport = window.visualViewport;
+  if (!root || !visualViewport) return false;
   const host = document.createElement('div');
   host.setAttribute('data-kettu-annotate-host', '');
   const shadow = host.attachShadow({ mode: 'closed' });
@@ -760,7 +761,7 @@ function buildRegionInstallScript(token: string): string {
     JSON.stringify({ ...message, token })
   );
   const viewport = () => {
-    const v = window.visualViewport;
+    const v = visualViewport;
     return { x: v.offsetLeft, y: v.offsetTop, width: v.width, height: v.height, scale: v.scale };
   };
   const clamp = (n, max) => Math.max(0, Math.min(n, max));
@@ -803,7 +804,11 @@ function buildRegionInstallScript(token: string): string {
     stop(event);
     if (pending || drag || event.button !== 0) return;
     const v = viewport();
-    surface.setPointerCapture(event.pointerId);
+    try {
+      surface.setPointerCapture(event.pointerId);
+    } catch {
+      return;
+    }
     drag = { id: event.pointerId, x: clamp(event.clientX - v.x, v.width), y: clamp(event.clientY - v.y, v.height) };
   }, capture);
   window.addEventListener('pointermove', (event) => {
@@ -835,7 +840,10 @@ function buildRegionInstallScript(token: string): string {
       } });
     }));
   }, capture);
-  window.addEventListener('pointercancel', reset, capture);
+  window.addEventListener('pointercancel', (event) => {
+    if (!event.isTrusted || drag?.id !== event.pointerId) return;
+    reset();
+  }, capture);
   surface.addEventListener('lostpointercapture', reset, capture);
   for (const type of ['mousedown', 'mouseup', 'mousemove', 'click', 'auxclick', 'contextmenu']) {
     window.addEventListener(type, stop, capture);
@@ -846,8 +854,9 @@ function buildRegionInstallScript(token: string): string {
     try { send({ type: 'exit' }); } finally { cleanup(); }
   };
   window.addEventListener('keydown', onEscape, capture);
-  window.visualViewport.addEventListener('resize', invalidate, { signal: listeners.signal });
-  window.visualViewport.addEventListener('scroll', invalidate, { signal: listeners.signal });
+  visualViewport.addEventListener('resize', invalidate, { signal: listeners.signal });
+  visualViewport.addEventListener('scroll', invalidate, { signal: listeners.signal });
+  window.addEventListener('scroll', invalidate, { passive: true, signal: listeners.signal });
   window.addEventListener('blur', reset, { signal: listeners.signal });
   globalThis.__kettuRegionReady = (owner, request) => {
     if (owner !== token || request !== pending) return;

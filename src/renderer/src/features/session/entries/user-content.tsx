@@ -1193,9 +1193,7 @@ function SentAttachment({
       picture="large"
       role="button"
       tabIndex={0}
-      aria-label={[attachment.name, attachment.browserNote, view.tooltip.split('\n').at(-1)]
-        .filter(Boolean)
-        .join(', ')}
+      aria-label={view.tooltip.replaceAll('\n', ', ')}
       data-viewer-key={viewerKey}
       onClick={(event) => onOpen(attachment, event.currentTarget)}
       onKeyDown={(event) => {
