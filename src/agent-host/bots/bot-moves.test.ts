@@ -39,6 +39,7 @@ import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { BotManager } from './manager'
+import { collectMoveFiles } from './move-files'
 import type { BotSessionBridge } from './manager-deps'
 import { BOT_ID_RE, BotStorage, isSafeMovePath, validateMoveFiles, writeMoveFiles } from './storage'
 import { isValidBotMemoryId } from '../memory/builtin-driver'
@@ -346,6 +347,28 @@ async function expectReturned(computer: Computer): Promise<void> {
   }
   expect(computer.sessions.summary('chat-old').archivedAt).toBe(50)
 }
+
+describe('collectMoveFiles', () => {
+  it('rejects a file larger than the remaining budget before charging it', async () => {
+    await writeFile(path.join(root, 'a'), 'abc')
+    await writeFile(path.join(root, 'b'), 'def')
+    const budget = { left: 5 }
+    await expect(collectMoveFiles(root, budget)).rejects.toThrow(/larger than/)
+    expect(budget.left).toBe(2)
+  })
+
+  it('keeps all bytes at the exact limit and accepts an empty file after it', async () => {
+    const bytes = Buffer.from([0, 127, 128, 255])
+    await writeFile(path.join(root, 'a'), bytes)
+    await writeFile(path.join(root, 'b'), '')
+    const budget = { left: bytes.length }
+    expect(await collectMoveFiles(root, budget)).toMatchObject([
+      { path: 'a', data: bytes.toString('base64') },
+      { path: 'b', data: '' },
+    ])
+    expect(budget.left).toBe(0)
+  })
+})
 
 describe('moving a Bot to another computer', () => {
   let studio: Computer

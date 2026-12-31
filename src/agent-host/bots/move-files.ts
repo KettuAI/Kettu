@@ -4,8 +4,8 @@ import {
   chmod,
   lstat,
   mkdir,
+  open,
   readdir,
-  readFile,
   readlink,
   rename,
   symlink,
@@ -158,6 +158,30 @@ export function validateMoveFiles(
   }
 }
 
+async function readMoveFile(file: string, rel: string, remaining: number, limit: number) {
+  const info = await lstat(file)
+  if (!info.isFile()) throw new UnsupportedMoveEntryError(rel)
+  if (info.size > remaining) {
+    throw new Error(`The Bot's files are larger than ${Math.round(limit / 1024 / 1024)} MB.`)
+  }
+
+  // Probe one extra byte so a growing file cannot exhaust the budget or be moved truncated.
+  const handle = await open(file, 'r')
+  try {
+    const bytes = Buffer.allocUnsafe(info.size + 1)
+    let offset = 0
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
+      if (!bytesRead) break
+      offset += bytesRead
+    }
+    if (offset !== info.size) throw new Error(`File changed while reading "${rel}".`)
+    return { bytes: bytes.subarray(0, offset), mode: info.mode & 0o777 }
+  } finally {
+    await handle.close()
+  }
+}
+
 /**
  * Reads every file (with mode), symlink (as a raw link target, never following targets outside
  * `root`) and empty folder under `root` for a move or export; refuses unsupported entry types
@@ -195,16 +219,13 @@ export async function collectMoveFiles(
       } else if (entry.isDirectory()) {
         await walk(full, rel)
       } else if (entry.isFile()) {
-        const [bytes, info] = await Promise.all([readFile(full), lstat(full)])
+        const { bytes, mode } = await readMoveFile(full, rel, budget.left, limit)
         budget.left -= bytes.byteLength
-        if (budget.left < 0) {
-          throw new Error(`The Bot's files are larger than ${Math.round(limit / 1024 / 1024)} MB.`)
-        }
         files.push({
           path: rel,
           kind: 'file',
           data: bytes.toString('base64'),
-          mode: info.mode & 0o777,
+          mode,
         })
       } else {
         throw new UnsupportedMoveEntryError(rel)
