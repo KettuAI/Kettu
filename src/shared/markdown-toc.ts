@@ -1,6 +1,7 @@
 // Pure Markdown heading parser, H1-H6 outline tree builder, and scroll active-section resolver.
 // Shared across the right-side Markdown file preview and the document artifact viewer.
 
+import { GFM, parser } from '@lezer/markdown'
 import { markdownBlocks } from './artifact-document'
 import { headingSlug } from './artifact-links'
 import { buildLineStarts, lineNumberAtOffset } from './markdown-scroll-anchor'
@@ -140,6 +141,45 @@ const HTML_TAG_RE = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*)?\/?>/g
 const AUTOLINK_RE = /<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+)>/g
 const ASCII_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g
 
+const singleStrike = { resolve: 'Strikethrough', mark: 'StrikethroughMark' }
+const doubleStrike = { ...singleStrike }
+const punctuation = /[\p{P}\p{S}]/u
+const headingParser = parser.configure(GFM).configure({
+  parseInline: [
+    {
+      name: 'Strikethrough',
+      parse(context, next, pos) {
+        if (next !== 126) return -1
+        let end = pos + 1
+        while (context.char(end) === 126) end++
+        if (end - pos > 2) return end
+        const before = /.$/su.exec(context.slice(Math.max(pos - 2, context.offset), pos))?.[0] ?? ''
+        const after = /^./su.exec(context.slice(end, end + 2))?.[0] ?? ''
+        const open =
+          /\S/.test(after) &&
+          (!punctuation.test(after) || !before.trim() || punctuation.test(before.slice(-1)))
+        const close =
+          /\S/.test(before) &&
+          (!punctuation.test(before) || !after.trim() || punctuation.test(after))
+        const delimiter = end - pos === 1 ? singleStrike : doubleStrike
+        return context.addDelimiter(delimiter, pos, end, open, close)
+      },
+    },
+  ],
+})
+
+function inlineFormattingOffsets(text: string): Set<number> {
+  const prefix = '## '
+  const offsets = new Set<number>()
+  headingParser.parse(prefix + text).iterate({
+    enter(node) {
+      if (node.name !== 'EmphasisMark' && node.name !== 'StrikethroughMark') return
+      for (let offset = node.from; offset < node.to; offset++) offsets.add(offset - prefix.length)
+    },
+  })
+  return offsets
+}
+
 interface InlineSegment {
   code: boolean
   text: string
@@ -147,6 +187,7 @@ interface InlineSegment {
 
 /** Splits inline Markdown into literal code spans and regular text runs per CommonMark backtick rules. */
 function splitCodeSpans(input: string): InlineSegment[] {
+  const formatting = inlineFormattingOffsets(input)
   const segments: InlineSegment[] = []
   let plain = ''
   let i = 0
@@ -158,7 +199,7 @@ function splitCodeSpans(input: string): InlineSegment[] {
       continue
     }
     if (input[i] !== '`') {
-      plain += input[i]
+      if (!formatting.has(i)) plain += input[i]
       i += 1
       continue
     }
@@ -225,12 +266,7 @@ function stripPlainSegment(text: string): string {
   }
   // Remove inline HTML tags while keeping their inner text.
   out = out.replace(HTML_TAG_RE, '')
-  // Remove unescaped emphasis and strikethrough markers while preserving snake_case identifiers.
-  out = out
-    .replace(/(?<!\\)[*~]+/g, '')
-    .replace(/(^|[^\p{L}\p{N}\\])_+|(?<!\\)_+(?![\p{L}\p{N}])/gu, '$1')
-    .replace(ASCII_ESCAPE_RE, '$1')
-  return out
+  return out.replace(ASCII_ESCAPE_RE, '$1')
 }
 
 /** Strips optional CommonMark ATX closing hash sequence (`## Title ##` -> `Title`, keeping `C#` and `Title \#`). */
