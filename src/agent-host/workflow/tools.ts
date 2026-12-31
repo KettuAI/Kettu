@@ -56,7 +56,7 @@ import {
 } from './engine'
 import type { WorkflowLibrary } from './library'
 import type { PickInput } from './picks'
-import { SuggestionRefused, type WorkflowSuggestions } from './suggestions'
+import { SuggestionRefused, type SuggestReason, type WorkflowSuggestions } from './suggestions'
 import { questionOf, WAIT_FIELD } from './ask-user'
 import { PICK_TOOL, REPORT_TOOL } from './prompts'
 
@@ -116,9 +116,8 @@ export const WORKFLOW_TOOLS: Tool[] = [
     name: LIST_WORKFLOWS_TOOL,
     title: 'List workflows',
     description:
-      "Lists usable workflows in the user's library and public workflows in the Kettu Marketplace, " +
-      'including step roles, effective permission metadata, and optional file allowlists. ' +
-      'Use it to find a workflow for work that needs stages or spans several platforms or modules.',
+      'Lists usable library and public Marketplace workflows (roles, permissions, allowlists). ' +
+      'Use only when asked for a workflow or for very large multi-part work.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
     // 它和 suggest_workflow 都不预先加载：Claude Code 每次请求都要带上预加载工具的完整 schema，
@@ -212,31 +211,37 @@ export const WORKFLOW_TOOLS: Tool[] = [
     name: SUGGEST_WORKFLOW_TOOL,
     title: 'Suggest a workflow',
     description:
-      'Suggests running a requirement via a workflow (from list_workflows or create_workflow). ' +
-      'Shows an approval card with its flowchart; nothing runs until the user clicks Start. A ' +
-      'new suggestion invalidates prior unstarted cards in this session. Use only for multi-step ' +
-      'work, and do not execute the work while the card waits.',
+      'Shows a workflow approval card (from list_workflows or create_workflow); nothing runs ' +
+      'until Start. Replaces unstarted cards. Wait while it is pending.',
     inputSchema: {
       type: 'object',
       properties: {
         workflow_id: {
           type: 'string',
           maxLength: ID_CHARS,
-          description: 'An id list_workflows or create_workflow gave.',
+          description: 'Id from list_workflows or create_workflow.',
         },
         task: {
           type: 'string',
           minLength: 1,
           maxLength: TASK_TEXT_CHARS,
-          description: 'The requirement, written so that every step can work from it alone.',
+          description: 'Self-contained requirement for every step.',
+        },
+        reason: {
+          type: 'string',
+          enum: ['user_asked', 'very_large'],
+          description:
+            'user_asked: asked for a workflow, stage approval, or multi-agent stages (not just ' +
+            'multi-step/tests/release). very_large: splits into separately accepted parts (not ' +
+            'the same change on web+mobile or bug fix+release).',
         },
         title: {
           type: 'string',
           maxLength: TASK_TITLE_CHARS,
-          description: 'A short name. If omitted, Kettu titles the task when it starts.',
+          description: 'Optional short task name.',
         },
       },
-      required: ['workflow_id', 'task'],
+      required: ['workflow_id', 'task', 'reason'],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -1634,10 +1639,17 @@ export class WorkflowTools {
   }
 
   private async suggest(sessionId: string, input: unknown): Promise<CallToolResult> {
-    const o = objectOf(input, ['workflow_id', 'task', 'title', 'pace', 'pace_reason'])
+    const o = objectOf(input, ['workflow_id', 'task', 'reason', 'title', 'pace', 'pace_reason'])
     const workflowId = text(o, 'workflow_id', ID_CHARS, true)!
     const task = text(o, 'task', TASK_TEXT_CHARS, true)!
     const title = text(o, 'title', TASK_TITLE_CHARS, false)
+    let reason: SuggestReason = 'very_large'
+    if (o.reason !== undefined && o.reason !== null) {
+      if (o.reason !== 'user_asked' && o.reason !== 'very_large') {
+        throw new WorkflowToolError('invalid', 'reason must be user_asked or very_large.')
+      }
+      reason = o.reason
+    }
     // Tolerate optional legacy pace / pace_reason fields without exposing them in new task flows.
     if (o.pace !== undefined && !isPace(o.pace)) {
       throw new WorkflowToolError('invalid', 'pace must be quick, balanced or thorough.')
@@ -1652,6 +1664,7 @@ export class WorkflowTools {
       workflowId,
       task,
       title,
+      reason,
     })
     const suggestion = {
       id: card.id,
