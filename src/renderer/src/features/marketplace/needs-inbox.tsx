@@ -150,7 +150,7 @@ function heldVersion(thing: HereThing | undefined) {
   if (!held) return null
   return {
     version: updateVersion(plugin, held),
-    revision: plugin.source.kind === 'git' ? held.revision : null,
+    revision: held.local || plugin.source.kind === 'git' ? held.revision : null,
     local: held.local,
   }
 }
@@ -295,12 +295,11 @@ function settledWord(
   if (thing?.is === 'plugin') {
     if (!thing.plugin.enabled) return t('market.is.off')
     if (target?.version) {
-      const applied =
-        thing.plugin.source.kind !== 'git'
-          ? thing.plugin.contents.version === target.version
-          : target.local
-            ? thing.plugin.skippedUpdate?.revision !== target.revision
-            : sameGitTree(thing.plugin.revision, target.revision)
+      const applied = target.local
+        ? thing.plugin.skippedUpdate?.revision !== target.revision
+        : thing.plugin.source.kind === 'git'
+          ? sameGitTree(thing.plugin.revision, target.revision)
+          : thing.plugin.contents.version === target.version
       return t(applied ? 'market.is.updated' : 'market.is.skipped', { version: target.version })
     }
   }

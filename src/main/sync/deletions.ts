@@ -6,7 +6,8 @@
 import { decodeSyncItemId, type SyncRemoteItemMeta } from '@shared/config-sync'
 import type { HostSyncDeletedMemory, HostSyncMemoryEntry } from '@shared/config-sync-bridge'
 import { contentKey, sha256 } from '../../agent-host/memory/builtin-driver'
-import { memoryItemId, type ExportedSyncItems } from './provider'
+import { pluginId } from '../../agent-host/plugins/plugin-id'
+import { memoryItemId, type ExportedSyncItems, type PortablePluginItem } from './provider'
 
 /**
  * The checksum of the content a deletion in the cloud removed, or null when that is not certain.
@@ -45,10 +46,14 @@ function isSameMemory(deleted: HostSyncDeletedMemory, { itemId, value }: Tracked
 /** Whether an item that is not found here may still exist, so its deletion must not be sent. */
 export function mayStillExist(
   record: Tracked['record'],
-  exported: Pick<ExportedSyncItems, 'deletedMemories'>,
+  exported: Pick<ExportedSyncItems, 'deletedMemories' | 'recoveringPluginIds'>,
   items: Readonly<Record<string, Tracked>>,
 ): boolean {
   if (record.domain === 'tasks-board') return true
+  if (record.domain === 'plugins' && exported.recoveringPluginIds) {
+    const { source } = record.value as PortablePluginItem
+    return exported.recoveringPluginIds.includes(pluginId(source))
+  }
   if (record.domain !== 'memory') return false
   if (exported.deletedMemories?.some((deleted) => isSameMemory(deleted, record))) return false
   // A Bot's memories go with it.

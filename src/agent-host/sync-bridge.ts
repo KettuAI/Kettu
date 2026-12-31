@@ -165,6 +165,7 @@ export class AgentHostSyncBridge {
       return parts.read(`memory.${layer}`, `${layer} memories`, read)
     }
 
+    const recoveringPluginIds: string[] = []
     const [
       plugins,
       customSkills,
@@ -176,7 +177,7 @@ export class AgentHostSyncBridge {
       botMemories,
       projectMetas,
     ] = await Promise.all([
-      parts.read('plugins', 'plugins', () => this.deps.plugins.listForSync()),
+      parts.read('plugins', 'plugins', () => this.deps.plugins.listForSync(recoveringPluginIds)),
       parts.read('skills.custom', 'custom skills', () =>
         this.deps.marketSkills.exportCustomSkillsForSync(),
       ),
@@ -244,6 +245,7 @@ export class AgentHostSyncBridge {
     parts.report()
     return {
       plugins: plugins ?? [],
+      ...(recoveringPluginIds.length ? { recoveringPluginIds } : {}),
       customSkills: customSkills ?? [],
       botPersonas: botPersonas ?? [],
       routines: routines ?? [],

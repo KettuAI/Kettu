@@ -9,6 +9,7 @@ import type { PluginSource } from '@shared/plugins'
 import { HostError, notFound } from '../errors'
 import { execBaseEnv, type Exec } from '../git/exec'
 import { t } from '../i18n'
+import { LocalizedError } from '../localized-error'
 import {
   downloadTarball,
   folderFiles,
@@ -54,7 +55,7 @@ export async function fetchPackage(source: PluginSource, deps: PluginsDeps): Pro
     }
   }
   return source.kind === 'git'
-    ? gitPackage(source, deps.appVersion, deps.exec)
+    ? (await readGit(source, deps))!
     : githubPackage(source.url, deps.appVersion, deps.fetch)
 }
 
@@ -78,11 +79,6 @@ async function githubPackage(url: string, appVersion: string, fetch?: typeof glo
     if (error instanceof HostError) throw error
     throw new HostError('unavailable', (error as Error).message)
   }
-}
-
-/** A bare clone has no checked-out paths to follow. Resolve the folder as a tree, not a pathspec. */
-export async function gitPackage(source: GitPluginSource, appVersion: string, exec?: Exec) {
-  return (await readGit(source, appVersion, exec))!
 }
 
 async function sshCommand(exec: Exec, cwd: string) {
@@ -120,10 +116,15 @@ async function checkPackSize(cwd: string): Promise<void> {
   }
 }
 
+/** A bare clone has no checked-out paths to follow. Resolve the folder as a tree, not a pathspec. */
 export async function readGit(
   source: GitPluginSource,
-  appVersion: string,
-  exec?: Exec,
+  {
+    appVersion,
+    exec,
+    log,
+    removeDir,
+  }: Pick<PluginsDeps, 'appVersion' | 'exec' | 'log' | 'removeDir'>,
   known?: string | null,
 ) {
   if (!exec) throw new HostError('unavailable', t('plugins.gitUnavailable'))
@@ -153,7 +154,7 @@ export async function readGit(
           maxBuffer: TAR_LIMITS.downloadBytes,
           timeoutMs: args[0] === 'ls-remote' ? 15000 : TAR_LIMITS.timeoutMs,
           env: {
-            GIT_ALLOW_PROTOCOL: https ? 'https' : 'ssh',
+            GIT_ALLOW_PROTOCOL: https ? 'https' : 'https:ssh',
             GIT_ASKPASS: '',
             SSH_ASKPASS: '',
             SSH_ASKPASS_REQUIRE: 'never',
@@ -190,8 +191,13 @@ export async function readGit(
     const branch = source.ref ? ['--branch', source.ref] : []
     const controller = new AbortController()
     const folder = cwd
+    let checking: Promise<void> | undefined
     const timer = setInterval(() => {
-      void checkPackSize(folder).catch((error: unknown) => controller.abort(error))
+      checking ??= checkPackSize(folder)
+        .catch((error: unknown) => controller.abort(error))
+        .finally(() => {
+          checking = undefined
+        })
     }, 200)
     try {
       await git(
@@ -211,6 +217,7 @@ export async function readGit(
       )
     } finally {
       clearInterval(timer)
+      await checking
       controller.signal.throwIfAborted()
     }
     await checkPackSize(cwd)
@@ -222,8 +229,16 @@ export async function readGit(
     return { pkg: readPublished(files, appVersion), revision: `${commit}:${tree}`, origin: null }
   } catch (error) {
     if (error instanceof HostError) throw error
-    throw new HostError('unavailable', (error as Error).message)
+    if (error instanceof LocalizedError) throw new HostError('unavailable', error.message)
+    throw new HostError('unavailable', t('plugins.gitUnavailable'))
   } finally {
-    if (cwd) await rm(cwd, { force: true, recursive: true, maxRetries: 4 })
+    if (cwd) {
+      try {
+        if (removeDir) await removeDir(cwd)
+        else await rm(cwd, { force: true, recursive: true, maxRetries: 4 })
+      } catch {
+        log('warn', 'Could not remove the temporary Git plugin directory')
+      }
+    }
   }
 }

@@ -1,6 +1,6 @@
 import { ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, truncate, writeFile } from 'node:fs/promises'
+import { mkdir, rm, truncate, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createExec, type Exec } from '../git/exec'
@@ -16,6 +16,8 @@ const source = {
   ref: 'release/v1',
   path: 'tools/review',
 } as const
+
+const deps = { appVersion: '0.3.0', log: () => {} }
 
 describe('Git plugin addresses', () => {
   it.each([
@@ -79,7 +81,7 @@ it('aborts an oversized temporary Git pack and removes it', async () => {
       )
     return { code: null, failure: 'killed', stdout: '', stderr: '', message: '' }
   }
-  await expect(readGit(source, '0.3.0', exec)).rejects.toMatchObject({
+  await expect(readGit(source, { ...deps, exec })).rejects.toMatchObject({
     message: t('plugins.gitSize'),
   })
   expect(existsSync(folder)).toBe(false)
@@ -97,7 +99,34 @@ it.each([
     stderr: `${error} ${source.url}`,
     message: '',
   })
-  await expect(readGit(source, '0.3.0', exec)).rejects.toMatchObject({ message: t(key) })
+  await expect(readGit(source, { ...deps, exec })).rejects.toMatchObject({ message: t(key) })
+})
+
+it.each([0, 128])('does not replace a Git probe result with a cleanup error: %s', async (code) => {
+  const warnings: string[] = []
+  const probe = readGit(
+    source,
+    {
+      ...deps,
+      exec: async () => ({
+        code,
+        failure: null,
+        stdout: `abc\trefs/heads/${source.ref}`,
+        stderr: 'Authentication failed',
+        message: '',
+      }),
+      removeDir: async (folder) => {
+        await rm(folder, { recursive: true })
+        throw new Error(`EBUSY ${folder}`)
+      },
+      log: (_, message) => warnings.push(message),
+    },
+    'abc:tree',
+  )
+  if (code) await expect(probe).rejects.toMatchObject({ message: t('plugins.gitAuth') })
+  else await expect(probe).resolves.toBeNull()
+  expect(warnings).toHaveLength(1)
+  expect(warnings[0]).not.toContain('kettu-plugin-')
 })
 
 it('does not consult SSH for HTTPS or report an archive failure as an invalid folder', async () => {
@@ -108,7 +137,7 @@ it('does not consult SSH for HTTPS or report an archive failure as an invalid fo
       return { code: null, failure: 'max-buffer', stdout: '', stderr: source.url, message: '' }
     return { code: 0, failure: null, stdout: 'abc', stderr: '', message: '' }
   }
-  await expect(readGit(source, '0.3.0', exec)).rejects.toMatchObject({
+  await expect(readGit(source, { ...deps, exec })).rejects.toMatchObject({
     code: 'unavailable',
     message: t('plugins.gitUnavailable'),
   })
@@ -128,6 +157,7 @@ it.each([undefined, 'wrapper -i custom'])(
           expect(args).toContain('ls-remote')
           expect(env).toMatchObject({
             GIT_SSH_COMMAND: `${command ?? config} -o BatchMode=yes -o StrictHostKeyChecking=yes`,
+            GIT_ALLOW_PROTOCOL: 'https:ssh',
             SSH_ASKPASS: '',
             SSH_ASKPASS_REQUIRE: 'never',
           })
@@ -139,7 +169,7 @@ it.each([undefined, 'wrapper -i custom'])(
       },
     })
     expect(
-      await readGit({ ...source, url: 'alice@forge:repo' }, '0.3.0', exec, 'abc:tree'),
+      await readGit({ ...source, url: 'alice@forge:repo' }, { ...deps, exec }, 'abc:tree'),
     ).toBeNull()
   },
 )

@@ -102,6 +102,7 @@ async function host(
     userDataPath?: string
     beforeLoad?: () => void
     readOnly?: boolean
+    flushWritten?: () => Promise<boolean>
     exec?: Exec
     appVersion?: string
     autoUpdateSafeExtensions?: boolean
@@ -177,6 +178,7 @@ async function host(
     exec: options.exec,
     file: {
       readOnly: options.readOnly,
+      flushWritten: options.flushWritten,
       load: async () => {
         options.beforeLoad?.()
         return structuredClone(saved)
@@ -330,7 +332,7 @@ async function gitFixture(recalls?: RecallSource) {
         expect(args).toContain('--bare')
       } else expect(args).toContain('ls-remote')
       expect(args).toContain('core.hooksPath=/dev/null')
-      expect(options.env?.GIT_ALLOW_PROTOCOL).toBe('ssh')
+      expect(options.env?.GIT_ALLOW_PROTOCOL).toBe('https:ssh')
       if (transport.offline)
         return { code: 128, stdout: '', stderr: source.url, message: source.url, failure: null }
       // Replace only the transport: clone a real local fixture with the same options.
@@ -684,17 +686,56 @@ it('allows a confirmed fresh install after corruption without losing the backup'
   expect(existsSync(file.backupPath!)).toBe(true)
   const reopened = pluginsFile(root, log)
   const h = await host(await reopened.load(), { exec: first.exec })
-  await expect(h.plugins.listForSync()).rejects.toThrow(/inventory/)
+  const missing: string[] = []
+  expect(await h.plugins.listForSync(missing)).toEqual([])
+  expect(missing).toEqual([original.id])
   const plan = await h.plugins.inspect(source)
   expect(h.saved().recovering).toEqual([original.id])
   await h.plugins.install(plan.token)
   reopened.save(h.saved())
   await reopened.flush()
   const again = await host(await pluginsFile(root, log).load())
-  await expect(again.plugins.listForSync()).rejects.toThrow(original.id)
+  expect(await again.plugins.listForSync()).toEqual([])
   const { id } = await again.plugins.install((await again.plugins.inspect(fromMarket)).token)
   expect(await readFile(file.backupPath!, 'utf8')).toBe('{')
   expect(await again.plugins.listForSync()).toMatchObject([{ id }])
+  expect(again.saved().recovering).toBeUndefined()
+})
+
+it('syncs unrelated plugins past local, delisted and leftover folders after corruption', async () => {
+  const first = await host()
+  const { plugin } = await installFolder(first)
+  const lost = await first.plugins.install((await first.plugins.inspect(fromMarket)).token)
+  first.plugins.stop()
+  await mkdir(first.plugins.folderOf('p000000000000'), { recursive: true })
+  const file = pluginsFile(root, log)
+  await mkdir(path.dirname(file.file), { recursive: true })
+  await writeFile(file.file, '{')
+  const { plugins } = await host(await file.load())
+  const item = {
+    id: `kettu:${LISTING}`,
+    source: fromMarket,
+    name: lost.contents.name,
+    title: lost.contents.title,
+    version: lost.contents.version,
+    revision: lost.revision,
+    origin: lost.origin,
+    enabled: true,
+    values: {},
+    hasScript: false,
+    hasNativeBinary: true,
+    permissions: [],
+    needsCredentials: false,
+  }
+  expect((await plugins.syncUpsert(item)).status).toBe('skipped')
+  const source = { kind: 'kettu', id: 'klmnopqrst' } as const
+  expect((await plugins.syncUpsert({ ...item, source, id: `kettu:${source.id}` })).status).toBe(
+    'installed',
+  )
+  const missing: string[] = []
+  expect(await plugins.listForSync(missing)).toMatchObject([{ source }])
+  expect(missing).toContain(lost.id)
+  expect(existsSync(plugins.folderOf(plugin.id))).toBe(true)
 })
 
 it('resumes sync after restoring public plugins even when the Git remote is gone', async () => {
@@ -861,6 +902,34 @@ it('keeps valid records writable and syncing after dropping an unreadable plugin
   await h.plugins.uninstall(id)
   expect(h.saved().plugins).toEqual({})
 })
+
+it.each([true, false])(
+  'keeps the skip and waits for the repaired Git pointer (written: %s)',
+  async (written) => {
+    const { h, source, commit } = await gitFixture()
+    const { id } = await h.plugins.install((await h.plugins.inspect(source)).token)
+    const old = h.plugins.packageDirOf(id)!
+    h.plugins.stop()
+    const flushWritten = vi.fn(async () => {
+      expect(existsSync(old)).toBe(true)
+      return written
+    })
+    const { plugins, saved } = await host(h.saved(), { exec: h.exec, flushWritten })
+    const repair = await plugins.inspect(source)
+    await commit('1.1.0')
+    await plugins.checkUpdates()
+    const skipped = (await plugins.declineUpdate(id)).skippedUpdate!
+    await rm(path.join(old, 'mcp.json'))
+    const installed = plugins.install(repair.token)
+    if (written) await expect(installed).resolves.toMatchObject({ skippedUpdate: skipped })
+    else await expect(installed).rejects.toMatchObject({ code: 'unavailable' })
+    expect(flushWritten).toHaveBeenCalledOnce()
+    expect(existsSync(old)).toBe(!written)
+    expect(saved().plugins[id]!.declined).toBe(skipped.revision)
+    expect((await plugins.checkUpdates())[0]?.availableUpdate).toBeNull()
+  },
+  30000,
+)
 
 it('repairs missing Git files and keeps the last working rollback and user data', async () => {
   const { h, source, commit, repo, run } = await gitFixture()

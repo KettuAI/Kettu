@@ -786,6 +786,40 @@ async function createDesktopDevice(params: {
   }
 }
 
+it('protects only missing plugin records from a sync deletion after inventory damage', async () => {
+  const vault = new FakeSyncVaultServer()
+  const device = await createDesktopDevice({
+    deviceId: 'recovery',
+    deviceName: 'Recovery',
+    vault,
+    marketPackages: makeStandardPackages(),
+  })
+  try {
+    const { plugins, service } = device
+    const install = async (id: string) =>
+      plugins.install((await plugins.inspect({ kind: 'kettu', id })).token)
+    const missing = await install('pkg-plain')
+    const removed = await install('pkg-script')
+    await service.enableFresh()
+    const entry = (id: string) => vault.store.get(`plugins\0${encodeSyncItemId(`kettu:${id}`)}`)
+    expect(entry('pkg-plain')?.deleted).toBe(false)
+    expect(entry('pkg-script')?.deleted).toBe(false)
+    const file = await plugins.load()
+    delete file.plugins[missing.id]
+    file.recovering = [missing.id]
+    await plugins.uninstall(removed.id)
+    await service.syncNow()
+    expect(entry('pkg-plain')?.deleted).toBe(false)
+    expect(entry('pkg-script')?.deleted).toBe(true)
+    await install('pkg-plain')
+    await plugins.uninstall(missing.id)
+    await service.syncNow()
+    expect(entry('pkg-plain')?.deleted).toBe(true)
+  } finally {
+    await device.dispose()
+  }
+})
+
 function makeStandardPackages(): Record<string, MarketPackageSpec> {
   return {
     'pkg-plain': {

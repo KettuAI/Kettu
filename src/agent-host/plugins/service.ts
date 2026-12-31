@@ -1655,8 +1655,8 @@ export class PluginsService {
   }
 
   /** The plugins as the sync of the user's settings carries them to other computers. */
-  listForSync(): Promise<HostSyncInstalledPlugin[]> {
-    return this.synced.list()
+  listForSync(missing?: string[]): Promise<HostSyncInstalledPlugin[]> {
+    return this.synced.list(missing)
   }
 
   /** Installs or changes a plugin as another computer of the user's has it. */
@@ -2047,6 +2047,8 @@ export class PluginsService {
     const stale = repair ? old?.dir : record.previous?.dir
     if (was) deferDynamicAccess(record, was)
     if (!repair) {
+      record.declined = null
+      record.skippedUpdate = null
       record.previous = keep && old ? old : null
       if (source.kind === 'git' && was) keepRemovedSettings(record, was)
     }
@@ -2056,8 +2058,6 @@ export class PluginsService {
     record.origin = fetched.origin
     record.held = null
     record.availableUpdate = null
-    record.declined = null
-    record.skippedUpdate = null
     if (before) this.touch(record)
     else record.updatedAt = this.now()
     if (accepted.length > 0) record.recallsAccepted = [...new Set(accepted)]
@@ -2079,6 +2079,9 @@ export class PluginsService {
       }
     }
     this.save()
+    if (repair && (await this.deps.file.flushWritten?.()) === false) {
+      throw new HostError('unavailable', t('plugins.notSaved'))
+    }
     for (const gone of [stale, keep ? undefined : old?.dir]) {
       if (gone && gone !== dir) {
         await this.removePackageDirLocked(id, gone, file)

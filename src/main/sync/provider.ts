@@ -852,6 +852,7 @@ export interface LocalSyncInput {
   workflows?: LocalWorkflowInput[]
   commandsRoles?: LocalCommandRoleInput[]
   plugins?: ReadonlyArray<InstalledKettuPlugin | HostSyncInstalledPlugin>
+  recoveringPluginIds?: string[]
   optional?: {
     botPersonas?: LocalBotPersonaInput[]
     botOwner?: LocalBotOwnerIdentity
@@ -925,6 +926,8 @@ export interface ExportedSyncItems {
   workflows: Record<string, PortableWorkflowItem>
   'commands-roles': Record<string, PortableCommandRoleItem>
   plugins: Record<string, PortablePluginItem>
+  /** Local inventory gaps used only when deciding whether to send a plugin deletion. */
+  recoveringPluginIds?: string[]
   optional: Record<string, PortableOptionalItem>
   memory: Record<string, PortableMemoryItem>
   secrets: Record<string, PortableSecretItem>
@@ -2757,6 +2760,7 @@ export function exportPortableWorkspace(
     ...(failedItems ? { failedItems } : {}),
     ...(skippedSensitiveItems.length > 0 ? { skippedSensitiveItems } : {}),
     ...(input.deletedMemories ? { deletedMemories: input.deletedMemories } : {}),
+    ...(input.recoveringPluginIds ? { recoveringPluginIds: input.recoveringPluginIds } : {}),
   }
 
   // Second line of defense: assert zero sensitive leaks only across enabled domains.

@@ -5,7 +5,7 @@ import { sameGitTree } from '@shared/plugin-git'
 import { branchHead, githubSource } from '../marketplace/tarball'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import { gitPackage, readGit, type Fetched } from './repository'
+import { fetchPackage, readGit, type Fetched } from './repository'
 import type { PluginsDeps } from './service'
 import type { PluginRecord } from './store'
 
@@ -65,7 +65,7 @@ export async function reviewedGitUpdate(record: PluginRecord, revision: string, 
       throw new HostError('conflict', t('plugins.gitChanged'))
   }
   check(record)
-  const fetched = local ? undefined : await gitPackage(source, deps.appVersion, deps.exec)
+  const fetched = local ? undefined : await fetchPackage(source, deps)
   return (current: PluginRecord) => {
     check(current)
     return fetched
@@ -91,7 +91,7 @@ export async function checkGitUpdates(
     const last = checkedTrees.get(record)
     const target = held?.revision ?? availableUpdate?.revision ?? declined ?? record.revision
     const known = last && sameGitTree(last, target) ? last : target
-    const result = await readGit(source, deps.appVersion, deps.exec, known).then(
+    const result = await readGit(source, deps, known).then(
       (fetched) => ({ fetched }),
       (error: unknown) => ({ error }),
     )

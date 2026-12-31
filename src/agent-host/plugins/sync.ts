@@ -87,10 +87,9 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
   ) {}
 
   /** 导出供配置 E2EE 云同步使用的已安装插件快照，并附带原生能力/原生二进制/本地命令特征标记。 */
-  async list(): Promise<HostSyncInstalledPlugin[]> {
+  async list(missing?: string[]): Promise<HostSyncInstalledPlugin[]> {
     const file = await this.host.load()
-    if (file.recovering)
-      throw new Error(`Restore the plugin inventory or reinstall: ${file.recovering.join(', ')}`)
+    if (file.recovering) missing?.push(...file.recovering)
     const records = Object.values(file.plugins).sort((a, b) =>
       a.contents.title.localeCompare(b.contents.title),
     )
@@ -130,8 +129,10 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
       }
     }
     const file = await this.host.load()
-    if (file.recovering) return { status: 'skipped', warning: 'Recover the plugin inventory first' }
     const targetId = this.host.idOf(source)
+    if (file.recovering?.includes(targetId)) {
+      return { status: 'skipped', warning: `Restore or reinstall plugin ${targetId} first` }
+    }
     let record =
       file.plugins[targetId] ??
       Object.values(file.plugins).find(

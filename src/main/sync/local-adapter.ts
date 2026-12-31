@@ -780,6 +780,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       workflows: workflowsResult.items,
       commandsRoles: [...commandsResult.items, ...rolesResult.items],
       ...(hostSnapshot ? { plugins: hostSnapshot.plugins } : {}),
+      ...(hostSnapshot?.recoveringPluginIds
+        ? { recoveringPluginIds: hostSnapshot.recoveringPluginIds }
+        : {}),
       optional: {
         sshBookmarks,
         sshCredentials,
