@@ -94,6 +94,7 @@ import { acceptedRecall, reportActivityOf, reportCategory, reportText } from '..
 import { sentBytes } from '@shared/attachments'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 import { CARD_LIMITS, isCardRef } from '@shared/market-cards'
+import { SAVED_CARD_TABLE_LIMITS } from '@shared/reply-cards'
 import {
   isValidAvatarPackId,
   isValidAvatarPackAvatarId,
@@ -845,6 +846,75 @@ export function marketValidators(
       return { ref: cardRef(o), enabled: o.enabled }
     },
     'cards.remove': (params) => ({ ref: cardRef(fields(params)) }),
+    'cards.saveArtifact': (params) => {
+      const o = fields(params)
+      const title = optionalString(o, 'title', 200)
+      let source: string | undefined
+      if (o.source !== undefined) {
+        if (typeof o.source !== 'string' || o.source.length > 512 * 1024) {
+          throw invalidParams('source must be a string of at most 524288 characters')
+        }
+        source = o.source
+      }
+      let table: { head: string[]; rows: string[][] } | undefined
+      if (o.table !== undefined) {
+        const { maxCols: colLimit, maxRows, maxCells, maxBudget } = SAVED_CARD_TABLE_LIMITS
+        const t = fields(o.table)
+        if (!Array.isArray(t.head) || t.head.length === 0 || t.head.length > colLimit) {
+          throw invalidParams('table.head must be a non-empty list of column headers')
+        }
+        if (!Array.isArray(t.rows) || t.rows.length > maxRows) {
+          throw invalidParams('table.rows must be a list of rows')
+        }
+        const totalRows = t.rows.length + 1
+        let maxCols = t.head.length
+        if (maxCols * totalRows > maxCells) {
+          throw invalidParams('table has too many cells')
+        }
+        let cells = 0
+        let budget = 4
+        const head = t.head.map((cell) => {
+          if (typeof cell !== 'string') throw invalidParams('table.head cells must be strings')
+          cells++
+          budget += cell.length + 4
+          if (cells > maxCells) throw invalidParams('table has too many cells')
+          if (budget > maxBudget) throw invalidParams('table exceeds size limit')
+          return cell
+        })
+        const rows = t.rows.map((row) => {
+          if (!Array.isArray(row) || row.length > colLimit) {
+            throw invalidParams('table.rows entries must be lists of cell strings')
+          }
+          if (row.length > maxCols) {
+            maxCols = row.length
+            if (maxCols * totalRows > maxCells) {
+              throw invalidParams('table has too many cells')
+            }
+          }
+          budget += 4
+          if (budget > maxBudget) throw invalidParams('table exceeds size limit')
+          return row.map((cell) => {
+            if (typeof cell !== 'string') throw invalidParams('table.rows cells must be strings')
+            cells++
+            budget += cell.length + 4
+            if (cells > maxCells) throw invalidParams('table has too many cells')
+            if (budget > maxBudget) throw invalidParams('table exceeds size limit')
+            return cell
+          })
+        })
+        table = { head, rows }
+      }
+      if ((source === undefined || source === '') && table === undefined) {
+        throw invalidParams('source or table must be provided')
+      }
+      return {
+        sessionId: sessionId(o),
+        name: string(o, 'name', 120),
+        ...(source !== undefined ? { source } : {}),
+        ...(table !== undefined ? { table } : {}),
+        ...(title !== undefined ? { title } : {}),
+      }
+    },
     'botTemplates.list': (params) => {
       if (params !== undefined && params !== null) fields(params)
       return undefined

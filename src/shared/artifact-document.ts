@@ -3,6 +3,12 @@
 
 import { GFM, parser } from '@lezer/markdown'
 import { IMAGES_FOLDER } from './artifact-types'
+import {
+  MAX_EMBEDDED_DIAGRAMS,
+  diagramRefKey,
+  isKettuTarget,
+  parseDiagramRef,
+} from './diagram-embed'
 
 const markdown = parser.configure(GFM)
 
@@ -233,4 +239,143 @@ export function rewriteMarkdownImages(text: string, targets: ReadonlyMap<string,
     out = out.slice(0, edit.from) + edit.value + out.slice(edit.to)
   }
   return out
+}
+
+function isStandaloneLine(text: string, from: number, to: number): boolean {
+  const lineStart = text.lastIndexOf('\n', from - 1) + 1
+  const nlAfter = text.indexOf('\n', to)
+  const lineEnd = nlAfter < 0 ? text.length : nlAfter
+  return /^ {0,3}$/.test(text.slice(lineStart, from)) && /^[ \t]*\r?$/.test(text.slice(to, lineEnd))
+}
+
+function unescapedBangStart(text: string, bangIndex: number): number {
+  let start = bangIndex
+  while (start > 0 && text[start - 1] === '!') {
+    let slashes = 0
+    for (let i = start - 2; i >= 0 && text[i] === '\\'; i--) slashes++
+    if (slashes % 2 === 1) break
+    start--
+  }
+  return start
+}
+
+/**
+ * Converts every Markdown image node in `text` that would fail `checkDocument` (without bundled
+ * `images/*` files) into a plain Markdown link (or plain text when already inside an outer link),
+ * leaving fenced code, indented code, inline code, and valid standalone top-level diagram embeds
+ * untouched via fixed-point GFM syntax-tree passes.
+ */
+export function markdownImagesToLinks(text: string): string {
+  let current = text
+  for (let pass = 0; pass < 8; pass++) {
+    if (!current.includes('![')) return current
+    const tree = markdown.parse(current)
+    const references = new Map<string, string>()
+    const images: {
+      from: number
+      to: number
+      inLink: boolean
+      topParagraph: boolean
+      urlFrom: number | null
+      rawUrl: string | null
+      labelFrom: number | null
+      rawLabel: string | null
+    }[] = []
+
+    tree.iterate({
+      enter(node) {
+        if (node.name === 'LinkReference') {
+          const label = node.node.getChild('LinkLabel')
+          const url = node.node.getChild('URL')
+          if (label && url) {
+            const key = normalLabel(current.slice(label.from, label.to))
+            if (!references.has(key)) references.set(key, current.slice(url.from, url.to))
+          }
+          return false
+        }
+        if (node.name !== 'Image') return
+        let inLink = false
+        for (let p = node.node.parent; p; p = p.parent) {
+          if (p.name === 'Link') {
+            inLink = true
+            break
+          }
+        }
+        const parent = node.node.parent
+        const topParagraph = parent?.name === 'Paragraph' && parent.parent?.name === 'Document'
+        const url = node.node.getChild('URL')
+        const label = node.node.getChild('LinkLabel')
+        images.push({
+          from: node.from,
+          to: node.to,
+          inLink,
+          topParagraph,
+          urlFrom: url ? url.from : null,
+          rawUrl: url ? current.slice(url.from, url.to) : null,
+          labelFrom: label ? label.from : null,
+          rawLabel: label ? current.slice(label.from, label.to) : null,
+        })
+        return false
+      },
+    })
+
+    const keptDiagrams = new Set<string>()
+    const allowsDiagram = (target: string, img: (typeof images)[number]): boolean => {
+      if (!isKettuTarget(target)) return false
+      const ref = parseDiagramRef(target)
+      if (!ref || !img.topParagraph || img.inLink) return false
+      if (!isStandaloneLine(current, img.from, img.to)) return false
+      if (img.from > 0 && current[img.from - 1] === '!') return false
+      const key = diagramRefKey(ref)
+      if (!keptDiagrams.has(key) && keptDiagrams.size >= MAX_EMBEDDED_DIAGRAMS) return false
+      keptDiagrams.add(key)
+      return true
+    }
+
+    const edits: { from: number; to: number; value: string }[] = []
+    for (const img of images) {
+      const bangFrom = unescapedBangStart(current, img.from)
+      if (img.urlFrom !== null && img.rawUrl !== null) {
+        const target = unwrap(img.rawUrl)
+        if (allowsDiagram(target, img)) continue
+        const openParen = current.lastIndexOf('(', img.urlFrom)
+        const alt =
+          openParen > img.from + 2 ? current.slice(img.from + 2, openParen - 1).trim() : ''
+        if (img.inLink) {
+          edits.push({ from: bangFrom, to: img.to, value: alt || target })
+        } else if (alt === '' && openParen > img.from) {
+          edits.push({ from: bangFrom, to: openParen, value: `[${target}]` })
+        } else {
+          edits.push({ from: bangFrom, to: img.from + 1, value: '' })
+        }
+        continue
+      }
+      const bracketEnd = img.labelFrom ?? img.to
+      const altBracket = current.slice(img.from + 1, bracketEnd)
+      const alt = altBracket.slice(1, -1).trim()
+      const refKey =
+        img.rawLabel && img.rawLabel !== '[]' ? normalLabel(img.rawLabel) : normalLabel(altBracket)
+      const rawRefUrl = references.get(refKey)
+      if (rawRefUrl === undefined) continue
+      const target = unwrap(rawRefUrl)
+      if (allowsDiagram(target, img)) continue
+      if (img.inLink) {
+        edits.push({ from: bangFrom, to: img.to, value: alt || target })
+      } else if (alt === '' && img.labelFrom !== null) {
+        edits.push({ from: bangFrom, to: img.labelFrom, value: `[${target}]` })
+      } else {
+        edits.push({ from: bangFrom, to: img.from + 1, value: '' })
+      }
+    }
+
+    if (edits.length === 0) return current
+    edits.sort((a, b) => b.from - a.from)
+    let next = current
+    for (const edit of edits) {
+      next = next.slice(0, edit.from) + edit.value + next.slice(edit.to)
+    }
+    if (next === current) return current
+    current = next
+  }
+  return current
 }

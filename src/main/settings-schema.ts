@@ -1030,6 +1030,7 @@ const SECTION_FIELDS = {
     alwaysOpenIn: isLinkSites,
     webLinkPreviews: isBoolean,
     autoLoadImagesFrom: imageSitesProblem,
+    tableCards: isBoolean,
   },
   browser: {
     defaultEngine: oneOf(...BROWSER_ENGINE_MODES),

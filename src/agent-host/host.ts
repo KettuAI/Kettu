@@ -3576,6 +3576,7 @@ export class AgentHost {
       stepGit: createTaskGit(this.execRunner.exec),
       gitExec: this.execRunner.exec,
       artifactAccount: () => this.artifacts.account(),
+      replyCards: (id) => this.marketStores.sessionReplyCards(this.settings.replyCards, id),
       onThreadHistoryChanged: (sessionId) => this.media.forgetSession(sessionId),
       onThreadEntry: (_sessionId, _agentId, entry) => {
         const installed = this.settings.marketplace.skills
@@ -12251,6 +12252,7 @@ export class AgentHost {
         this.marketCommunity,
         this.marketIcons,
         this.publishStaging,
+        this,
       ),
       ...this.externalBots.handlers(this.bots.external),
       ...botRemoteHandoffRpcHandlers(this.bots, sessions.sends),

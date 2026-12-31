@@ -35,6 +35,26 @@ function childElements(node: ReactNode, expectedTag: string): TableElement[] {
   return out
 }
 
+export function decomposeTableChildren(children: ReactNode): {
+  headerCells: TableElement[]
+  bodyRows: { cells: TableElement[] }[]
+} | null {
+  const sections = Children.toArray(children).filter(isTableElement)
+  const thead = sections.find((el) => elementTag(el) === 'thead')
+  const tbodies = sections.filter((el) => elementTag(el) === 'tbody')
+  if (!thead || tbodies.length === 0) return null
+  const headerRow = childElements(thead.props.children, 'tr')[0]
+  if (!headerRow) return null
+  const headerCells = childElements(headerRow.props.children, 'th')
+  if (headerCells.length === 0) return null
+  const bodyRows = tbodies.flatMap((tbody) =>
+    childElements(tbody.props.children, 'tr').map((rowEl) => ({
+      cells: childElements(rowEl.props.children, 'td'),
+    })),
+  )
+  return { headerCells, bodyRows }
+}
+
 /**
  * Puts a pin beside each column's name and leaves the rest of what Streamdown drew as it is. The
  * pins draw nothing until the table slides: Streamdown's cells do not render again for new children.

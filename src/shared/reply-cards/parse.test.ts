@@ -5,6 +5,7 @@ import {
   parseReplyCard,
   replyCardFences,
   replyCardMarkdown,
+  replyTableMarkdown,
   withoutReplyCards,
 } from '.'
 
@@ -341,6 +342,64 @@ describe('moved cards: Marketplace resolution and legacy fallback', () => {
     )
     expect(marketDraft.type).toBe('kettu-labs/draft')
     expect(marketDraft.rows).toEqual([['Shipping today.']])
+  })
+
+  it('preserves empty headers, header-only tables, and numbered first-column cells on table cards', () => {
+    expect(replyTableMarkdown(['A', 'B'], [])).toBe('| A | B |\n|---|---|')
+    expect(
+      replyTableMarkdown(
+        ['', '', ''],
+        [
+          ['a', 'b', 'c'],
+          ['d', 'e', 'f'],
+        ],
+      ),
+    ).toBe('|  |  |  |\n|---|---|---|\n| a | b | c |\n| d | e | f |')
+
+    const numberedTable = parseReplyCard(
+      'table',
+      ['| Step | Status |', '|---|---|', '| 1. Alpha | ok |', '| 2. Beta | ok |'].join('\n'),
+      true,
+    )
+    expect(numberedTable.rows).toEqual([
+      ['1. Alpha', 'ok'],
+      ['2. Beta', 'ok'],
+    ])
+    expect(replyCardMarkdown(numberedTable)).toContain('| 1. Alpha | ok |')
+  })
+
+  it('preserves backslashes in inline code and paths verbatim while round-tripping pipes (#11955)', () => {
+    const head = ['Pattern', 'Path', 'Expr']
+    const rows = [
+      ['`\\d+`', '`C:\\Users\\name`', 'a | b'],
+      ['`\\n`', 'C:\\', 'a\\|b'],
+    ]
+    const md = replyTableMarkdown(head, rows)
+    expect(md).toContain('| `\\d+` | `C:\\Users\\name` | a \\| b |')
+    expect(md).toContain('| `\\n` | C:\\ | a\\\\\\|b |')
+
+    const parsed = parseReplyCard('table', md, true)
+    expect(parsed.head).toEqual(head)
+    expect(parsed.rows).toEqual(rows)
+
+    const longSlashes = `${'\\'.repeat(64_000)}x`
+    const start = performance.now()
+    const longMd = replyTableMarkdown(['Col'], [[longSlashes]])
+    const elapsed = performance.now() - start
+    expect(elapsed).toBeLessThan(20)
+    expect(parseReplyCard('table', longMd, true).rows).toEqual([[longSlashes]])
+
+    const compactPipes = parseReplyCard(
+      'table',
+      ['| Left | Right |', '|---|---|', '| C:\\\\| D:\\\\|', '| C:\\\\\\\\| D:\\\\\\\\|'].join(
+        '\n',
+      ),
+      true,
+    )
+    expect(compactPipes.rows).toEqual([
+      ['C:\\', 'D:\\'],
+      ['C:\\\\', 'D:\\\\'],
+    ])
   })
 })
 

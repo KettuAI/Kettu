@@ -113,9 +113,9 @@ import { useSmoothStream } from './smooth-stream'
 import { rehypePlugins } from './rehype'
 import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
-import { MarkdownTable } from './markdown-table'
+import { MarkdownTable, ReplyMarkdownTable } from './markdown-table'
 import { SessionRef } from './session-ref'
-import { InsideLink, InTable, LiveContext, WritingContext } from './live'
+import { InsideLink, InTable, LiveContext, ReplyContext, WritingContext } from './live'
 import { LongId, CellCode } from './long-id'
 import { LONG_ID_TAG } from './table-ids'
 import type { MarkdownProps } from './index'
@@ -633,9 +633,14 @@ function ListItem({ children, ...props }: ComponentProps<'li'> & ExtraProps) {
 }
 
 function Table(props: ComponentProps<'table'> & ExtraProps) {
+  const reply = useContext(ReplyContext)
   return (
     <>
-      <MarkdownTable {...props} />
+      {reply !== null ? (
+        <ReplyMarkdownTable {...props} sessionId={reply} />
+      ) : (
+        <MarkdownTable {...props} />
+      )}
       <MediaUnder node={props.node} />
     </>
   )

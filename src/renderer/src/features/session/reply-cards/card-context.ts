@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { CardMemory } from '@renderer/stores/reply-cards'
+import type { CardMemory, CardValue } from '@renderer/stores/reply-cards'
 
 export interface CardPlace {
   /** The session the card's reply belongs to; null outside a reply, where nothing can be sent. */
@@ -18,8 +18,13 @@ export interface CardPlace {
   page: string | null
   memory: CardMemory
   remember: (change: Partial<CardMemory>) => void
+  keep: (options: { value: unknown; title: string; done: boolean; userInitiated: boolean }) => void
   /** Sends `text` as the user's message; the card folds to `shown`, or stays as it is for null. */
-  send: (text: string, shown: string | null) => void
+  send: (
+    text: string,
+    shown: string | null,
+    deliveredValues?: Readonly<Record<string, CardValue>>,
+  ) => void
 }
 
 export const CardContext = createContext<CardPlace | null>(null)

@@ -805,6 +805,7 @@ import { PluginRequests } from './sessions/plugin-requests'
 import { PluginRouting } from './sessions/plugin-routing'
 import { unfinishedPlan } from './sessions/plan-notes'
 import { ToolReminders } from './sessions/tool-reminders'
+import { CardMistakes } from './sessions/card-mistakes'
 import { PluginSteering } from './sessions/plugin-steering'
 import { FollowedBrowser } from './sessions/followed-browser'
 import type { StartFromToolParams } from './sessions/start-from-tool'
@@ -1318,6 +1319,9 @@ export class SessionManager {
   private readonly toolReminders = new ToolReminders({
     given: (sessionId) => this.deps.mcp?.given?.(sessionId) ?? null,
     log: (message) => this.deps.diagnostics.log('info', message),
+  })
+  private readonly cardMistakes = new CardMistakes({
+    replyCards: (sessionId) => this.deps.replyCards?.(sessionId) ?? null,
   })
   private readonly mcpBridgeFallback = new McpBridgeFallback()
   /** Which sessions of a routine's old runs stay. */
@@ -18969,7 +18973,12 @@ export class SessionManager {
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
         this.backgroundWaits.emitWaitingTurnEnd(live, live.turn, this.now())
       }
-      let steerWire = this.toolReminders.with(live, resolved.wire)
+      const mistakes = this.cardMistakes.with(
+        live,
+        this.toolReminders.with(live, resolved.wire),
+        opensWithSlash(resolved.wire),
+      )
+      let steerWire = mistakes.wire
       if (botContext) {
         steerWire = [{ type: 'text', text: `${botContext}\n\n` }, ...steerWire]
       }
@@ -18978,13 +18987,23 @@ export class SessionManager {
       }
       steerWire = this.withChannelBlocks(steerWire, item.channel)
       const requeueContent = steerRequeueContent(resolved.shown)
-      const outcome = await live.connection.steer(
-        live.record.acpSessionId,
-        steerWire,
-        steerOptions(requeueContent, isAutomatic(item)),
-      )
-      if (outcome === 'promptRequired') return queueAtFront()
+      let outcome
+      try {
+        outcome = await live.connection.steer(
+          live.record.acpSessionId,
+          steerWire,
+          steerOptions(requeueContent, isAutomatic(item)),
+        )
+      } catch (error) {
+        mistakes.rollback()
+        throw error
+      }
+      if (outcome === 'promptRequired') {
+        mistakes.rollback()
+        return queueAtFront()
+      }
       this.toolReminders.sent(live)
+      mistakes.acknowledge()
       if (botContext) this.dirtyBotContextSessions.delete(live.id)
       const now = this.now()
       this.closeStreamingEntries(live, true, now)
@@ -19336,7 +19355,12 @@ export class SessionManager {
         if (fromWaiting && live.turn && !live.turn.ended && !live.turn.settledByWait) {
           this.backgroundWaits.emitWaitingTurnEnd(live, live.turn, this.now())
         }
-        let steerWire = this.toolReminders.with(live, resolved.wire)
+        const mistakes = this.cardMistakes.with(
+          live,
+          this.toolReminders.with(live, resolved.wire),
+          opensWithSlash(resolved.wire),
+        )
+        let steerWire = mistakes.wire
         if (botContext) {
           steerWire = [{ type: 'text', text: `${botContext}\n\n` }, ...steerWire]
         }
@@ -19379,10 +19403,12 @@ export class SessionManager {
             callSteerOptions,
           )
         } catch (error) {
+          mistakes.rollback()
           throw agentError(error)
         }
         const { queue } = live.thread.session
         if (outcome === 'promptRequired') {
+          mistakes.rollback()
           this.checkpoints.flushPatches(live)
           if (attempts.get(itemId) === attempt) attempts.delete(itemId)
           if (!attempt.cancelled) {
@@ -19393,6 +19419,7 @@ export class SessionManager {
           return 'promptRequired'
         }
         this.toolReminders.sent(live)
+        mistakes.acknowledge()
         if (botContext) this.dirtyBotContextSessions.delete(live.id)
         const now = this.now()
         this.closeStreamingEntries(live, true, now)
@@ -20211,6 +20238,7 @@ export class SessionManager {
         }
         connection = live.connection ?? connection
       }
+      let rollbackMistakes: (() => void) | null = null
       try {
         const resolved = await this.resolveAttachments(live, turn.content)
         if (cancelledBeforePrompt()) return
@@ -20309,7 +20337,14 @@ export class SessionManager {
         }
         if (cancelledBeforePrompt()) return
         if (cachedPluginAttachments.length > 0) wire = [...wire, ...cachedPluginAttachments]
-        wire = this.toolReminders.with(live, wire, slash, ahead ?? '')
+        const mistakes = this.cardMistakes.with(
+          live,
+          this.toolReminders.with(live, wire, slash, ahead ?? ''),
+          slash,
+          turn.entryId,
+        )
+        rollbackMistakes = mistakes.rollback
+        wire = mistakes.wire
         // Someone else's message the owner replied to in a chat channel goes as data after theirs.
         if (opening?.kind === 'user') {
           wire = this.withChannelBlocks(wire, opening.channel)
@@ -20357,6 +20392,7 @@ export class SessionManager {
         }
         const entryId = turn.entryId
         const sent = (ref: string): void => {
+          mistakes.acknowledge()
           if (entryId && live.thread.byId[entryId]?.kind === 'user') {
             this.emit(live, [{ op: 'entry.update', id: entryId, changes: { agentRef: ref } }])
           }
@@ -20520,6 +20556,7 @@ export class SessionManager {
         } else {
           result = await sending
         }
+        mistakes.acknowledge()
         this.stallWatch.disarmSilentStallTimer(turn)
         if (turn.ended || live.turn !== turn) return
         if (
@@ -20545,6 +20582,7 @@ export class SessionManager {
         this.endTurn(live, turn, result.stopReason, result.tokens, result.models)
         return
       } catch (error) {
+        rollbackMistakes?.()
         this.stallWatch.disarmSilentStallTimer(turn)
         if (turn.ended || live.turn !== turn) return
         if (external) return this.failTurn(live, turn, error)
@@ -20707,6 +20745,8 @@ export class SessionManager {
         }
         this.failTurn(live, turn, error)
         return
+      } finally {
+        rollbackMistakes?.()
       }
     }
   }

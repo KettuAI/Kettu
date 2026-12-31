@@ -856,6 +856,10 @@
     "dropToReference": "松手即可引用",
     "otherHost": "只能引用这条消息要发去的那台电脑上的产物"
   },
+  "cardValues": {
+    "sentLabel": "随这条消息发出的卡片改动",
+    "fallbackTitle": "卡片"
+  },
   "browserAnnotations": {
     "label": "引用的页面元素",
     "sentLabel": "引用的页面元素",

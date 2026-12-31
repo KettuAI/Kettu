@@ -82,30 +82,53 @@ function versionAfter(kept: Manifest | null, next: Manifest): string {
 
 export class CardDrafts {
   private readonly root: string
+  private loaded = false
   private loading: Promise<InstalledCard[]> | null = null
   private last: Promise<unknown> = Promise.resolve()
+  private cached: InstalledCard[] = []
 
   constructor(
     private readonly cards: ReplyCardStore,
     private readonly changed: () => void,
   ) {
     this.root = path.join(cards.root, WAITING)
+    void this.list().catch(() => {})
+  }
+
+  /** Whether the initial waiting-drafts scan has settled at least once. */
+  isLoaded(): boolean {
+    return this.loaded
+  }
+
+  /** Waiting draft cards belonging to `sessionId` currently loaded in memory. */
+  waitingFor(sessionId: string): InstalledCard[] {
+    return this.cached.filter((card) => card.waiting === sessionId)
   }
 
   list(): Promise<InstalledCard[]> {
-    return (this.loading ??= this.load())
+    if (!this.loading) {
+      const next = this.last.then(() => this.load())
+      this.loading = next
+      this.last = next.catch(() => {})
+    }
+    return this.loading
   }
 
   private async load(): Promise<InstalledCard[]> {
-    await recoverFolders(this.root)
-    const cards: InstalledCard[] = []
-    for (const id of await readdir(this.root).catch(() => [])) {
-      if (!isCardId(id)) continue
-      const card = await readCard(this.folder(id), `${OWN_CARDS}/${id}`, true).catch(() => null)
-      if (card?.waiting && Date.now() - card.installedAt < WAITS_MS) cards.push(card)
-      else await removeFolder(this.folder(id))
+    try {
+      await recoverFolders(this.root)
+      const cards: InstalledCard[] = []
+      for (const id of await readdir(this.root).catch(() => [])) {
+        if (!isCardId(id)) continue
+        const card = await readCard(this.folder(id), `${OWN_CARDS}/${id}`, true).catch(() => null)
+        if (card?.waiting && Date.now() - card.installedAt < WAITS_MS) cards.push(card)
+        else await removeFolder(this.folder(id))
+      }
+      this.cached = cards.sort((a, b) => b.installedAt - a.installedAt)
+      return this.cached
+    } finally {
+      this.loaded = true
     }
-    return cards.sort((a, b) => b.installedAt - a.installedAt)
   }
 
   private folder(id: string): string {
@@ -124,10 +147,19 @@ export class CardDrafts {
 
   /** One change after another, each telling the clients. */
   private change<T>(run: () => Promise<T>): Promise<T> {
-    const next = this.last.then(run).finally(() => {
-      this.loading = null
-      this.changed()
-    })
+    const next = this.last
+      .then(() => {
+        this.loading = null
+        return run()
+      })
+      .finally(() => {
+        this.loading = null
+        try {
+          this.changed()
+        } catch {
+          // Listener errors must never mask the queued operation outcome.
+        }
+      })
     this.last = next.catch(() => {})
     return next
   }
@@ -192,6 +224,7 @@ export class CardDrafts {
       })
       const card = await readCard(this.folder(id), `${OWN_CARDS}/${id}`, true)
       if (!card) throw new Error('The card could not be read after it was written.')
+      this.cached = [card, ...this.cached.filter((entry) => entry.ref !== card.ref)]
       return { ok: true, card }
     })
   }
@@ -220,6 +253,7 @@ export class CardDrafts {
       )
       if (!outcome.ok) return outcome
       await removeFolder(this.folder(id))
+      this.cached = this.cached.filter((entry) => entry.ref !== ref)
       if (outcome.card.enabled) return outcome
       await this.cards.setEnabled(ref, true)
       return { ok: true, card: { ...outcome.card, enabled: true } }
@@ -228,7 +262,10 @@ export class CardDrafts {
 
   drop(ref: string): Promise<void> {
     const id = this.idOf(ref)
-    return this.change(() => removeFolder(this.folder(id)))
+    return this.change(async () => {
+      await removeFolder(this.folder(id))
+      this.cached = this.cached.filter((entry) => entry.ref !== ref)
+    })
   }
 }
 

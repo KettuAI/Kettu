@@ -275,6 +275,10 @@ describe('the host an artifact request goes to', () => {
 
     fromHost(HOST_A, 'genui.promote', { artifactId: promoted })
     expect(artifactHost(promoted)).toBe(HOST_A)
+
+    const savedCard = 'a-card0000001'
+    fromHost(HOST_A, 'cards.saveArtifact', { id: savedCard, version: 1 })
+    expect(artifactHost(savedCard)).toBe(HOST_A)
   })
 })
 

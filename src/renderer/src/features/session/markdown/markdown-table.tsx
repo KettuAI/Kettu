@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ComponentProps } from 'react'
+import { useContext, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { ArrowExpand01Icon, Download01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -9,10 +9,18 @@ import {
   type ExtraProps,
   type TableData,
 } from 'streamdown'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import { useSettingsStore } from '@renderer/stores/settings-store'
+import type { ReplyTableCardProps } from '../reply-cards/reply-card'
+import type { RichTableCells } from '../reply-cards/table'
 import { BlockAction, BlockCopy } from './block-frame'
 import { downloadText } from './download'
-import { extractTableDataFromNode, planTable, type HastNode } from './table-columns'
+import { LiveContext } from './live'
+import { extractTableDataFromNode, hasPicture, planTable, type HastNode } from './table-columns'
 import { TableDialog } from './table-dialog'
+import { decomposeTableChildren } from './table-head'
 import { useTableRoom } from './table-room'
 import { TableView } from './table-view'
 
@@ -82,5 +90,82 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
         </TableDialog>
       )}
     </div>
+  )
+}
+
+const spanOf = (value: unknown): number => {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : 1
+}
+
+function tableHasSpans(node: HastNode | undefined): boolean {
+  if (!node) return false
+  if (
+    (node.tagName === 'th' || node.tagName === 'td') &&
+    (spanOf(node.properties?.colSpan) > 1 || spanOf(node.properties?.rowSpan) > 1)
+  ) {
+    return true
+  }
+  return (node.children ?? []).some(tableHasSpans)
+}
+
+const LazyReplyTableCard = lazyPart(() =>
+  import('../reply-cards/reply-card').then((module) => ({
+    default: module.ReplyTableCard,
+  })),
+)
+
+/**
+ * Draws an ordinary Markdown table of a reply in the look of the `table` card when the setting is
+ * on and the table holds no pictures or spanned cells; otherwise falls back to `MarkdownTable`.
+ */
+export function ReplyMarkdownTable({
+  sessionId,
+  ...props
+}: ComponentProps<'table'> & ExtraProps & { sessionId: string }) {
+  const tableCards = useSettingsStore(
+    (s) => s.settings.thread.tableCards ?? DEFAULT_SETTINGS.thread.tableCards,
+  )
+  const live = useContext(LiveContext)
+  const hastNode = props.node as HastNode | undefined
+  const eligible = useMemo(
+    () => tableCards && !hasPicture(hastNode) && !tableHasSpans(hastNode),
+    [tableCards, hastNode],
+  )
+  const decomposed = useMemo(
+    () => (eligible ? decomposeTableChildren(props.children) : null),
+    [eligible, props.children],
+  )
+  const data = useMemo(
+    () => (eligible && decomposed ? extractTableDataFromNode(hastNode) : null),
+    [eligible, decomposed, hastNode],
+  )
+  const rich = useMemo<RichTableCells | null>(
+    () =>
+      decomposed && data
+        ? {
+            headers: decomposed.headerCells.map((cell) => cell.props.children),
+            rows: decomposed.bodyRows.map((row) =>
+              Array.from(
+                { length: data.headers.length },
+                (_, i) => row.cells[i]?.props.children ?? '',
+              ),
+            ),
+          }
+        : null,
+    [decomposed, data],
+  )
+  if (!data || !rich || data.headers.length === 0) return <MarkdownTable {...props} />
+  const cardProps: ReplyTableCardProps = {
+    head: data.headers,
+    rows: data.rows,
+    rich,
+    done: !live,
+    sessionId,
+  }
+  return (
+    <PartBoundary fallback={<MarkdownTable {...props} />}>
+      <LazyReplyTableCard {...cardProps} />
+    </PartBoundary>
   )
 }

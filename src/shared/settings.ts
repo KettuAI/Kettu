@@ -420,6 +420,7 @@ export interface SettingsFile {
     webLinkPreviews: boolean // automatically fetch Open Graph previews for public web links in replies
     // Whole hosts whose pictures in replies load by themselves. Only the user adds one.
     autoLoadImagesFrom: string[]
+    tableCards: boolean // draw ordinary Markdown tables in replies as sortable table cards
   }
   browser: {
     defaultEngine: BrowserEngineMode // built-in by default; sessions may switch on demand
@@ -1520,6 +1521,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     autoTranslateThoughts: false,
     webLinkPreviews: true,
     autoLoadImagesFrom: [],
+    tableCards: true,
   },
   browser: {
     defaultEngine: 'builtin',

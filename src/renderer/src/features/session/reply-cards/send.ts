@@ -1,6 +1,6 @@
 import { toast } from '@renderer/components/ui/toast'
 import { sendErrorMessage } from '@renderer/lib/send-once'
-import { rememberCard } from '@renderer/stores/reply-cards'
+import { rememberCard, useReplyCardsStore, type CardValue } from '@renderer/stores/reply-cards'
 import { sendSessionMessage } from '../send-with-switch'
 
 /**
@@ -12,8 +12,19 @@ export function sendFromCard(
   key: string,
   text: string,
   shown: string | null,
+  deliveredValues?: Readonly<Record<string, CardValue>>,
 ): void {
-  if (shown !== null) rememberCard(key, { sent: shown, open: false })
+  const before = useReplyCardsStore.getState().byKey[key]
+  const previousUnsent = before?.unsent
+  const previousDelivered = before?.deliveredValues
+  const updatesDelivered = deliveredValues !== undefined
+  rememberCard(key, {
+    unsent: undefined,
+    ...(updatesDelivered ? { deliveredValues } : {}),
+    ...(shown !== null ? { sent: shown, open: false } : {}),
+  })
+  const sentRev = useReplyCardsStore.getState().byKey[key]?.rev ?? 0
+  let restoredRev: number | null = null
   // An answer such as "/api" is words, not one of the agent's commands.
   const said = text.startsWith('/') ? ` ${text}` : text
   sendSessionMessage({
@@ -23,10 +34,38 @@ export function sendFromCard(
     place: 'reply-card',
     sent: [key, said],
     onArrived: () => {
-      if (shown !== null) rememberCard(key, { sent: shown })
+      const current = useReplyCardsStore.getState().byKey[key]
+      const clearRestored =
+        restoredRev !== null &&
+        current !== undefined &&
+        current.restoredFromRev === sentRev &&
+        (current.rev ?? 0) === restoredRev
+      if (shown !== null || clearRestored) {
+        rememberCard(key, {
+          ...(shown !== null ? { sent: shown } : {}),
+          ...(clearRestored
+            ? {
+                unsent: undefined,
+                restoredFromRev: undefined,
+                ...(updatesDelivered ? { deliveredValues } : {}),
+              }
+            : {}),
+        })
+      }
     },
   }).catch((error: unknown) => {
-    rememberCard(key, { saving: undefined, ...(shown !== null ? { sent: undefined } : {}) })
+    const current = useReplyCardsStore.getState().byKey[key]
+    const untouched = current !== undefined && (current.rev ?? 0) === sentRev
+    const restoreUnsent = untouched && previousUnsent !== undefined && current.unsent === undefined
+    rememberCard(key, {
+      saving: undefined,
+      ...(shown !== null ? { sent: undefined } : {}),
+      ...(untouched && updatesDelivered ? { deliveredValues: previousDelivered } : {}),
+      ...(restoreUnsent ? { unsent: previousUnsent, restoredFromRev: sentRev } : {}),
+    })
+    if (restoreUnsent) {
+      restoredRev = useReplyCardsStore.getState().byKey[key]?.rev ?? null
+    }
     toast(sendErrorMessage(error), undefined, { tone: 'warning' })
   })
 }

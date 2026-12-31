@@ -183,14 +183,28 @@
   padding-inline-start: calc(10 * var(--rc-px));
   background: var(--bg-surface);
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--duration-xs) ease;
 }
 .rc-head[data-bare] > .rc-tools {
   padding: 0;
   border-radius: calc(8 * var(--rc-r));
 }
+.rc-head[data-bare]:has(+ .rc-table-wrap) {
+  top: calc(-13 * var(--rc-px));
+  right: calc(12 * var(--rc-px));
+  z-index: 4;
+}
+.rc-head[data-bare]:has(+ .rc-table-wrap) > .rc-tools {
+  position: static;
+  padding: 1px calc(3 * var(--rc-px));
+  border: var(--hairline) solid var(--border-default);
+  border-radius: calc(8 * var(--rc-r));
+  background: var(--bg-surface);
+}
 .rc:is(:hover, :focus-within) > .rc-head > .rc-tools {
   opacity: 1;
+  pointer-events: auto;
 }
 .rc:is(:hover, :focus-within) > .rc-head > .rc-head-aside:has(~ .rc-tools) {
   opacity: 0;
@@ -200,6 +214,7 @@
     position: static;
     margin-block: calc(-3 * var(--rc-px));
     opacity: 1;
+    pointer-events: auto;
   }
 }
 .rc-note {
@@ -257,7 +272,7 @@
    keeps hovering rows from toggling horizontal scrollbars or ResizeObserver oscillation. */
 .rc-large > .rc {
   --rc-pad: calc(10 * var(--rc-px));
-  max-height: calc(100vh - 180px);
+  max-height: calc(100vh - 230px);
   margin-inline: calc(-10 * var(--rc-px));
   padding: calc(12 * var(--rc-px)) calc(10 * var(--rc-px));
   overflow-x: clip;
@@ -432,8 +447,7 @@
   column-gap: calc(10 * var(--rc-px));
 }
 /* Rows that share the gliding hover reach a little past the text, so its fill has room. */
-.rc-row,
-.rc-table-box {
+.rc-row {
   margin-inline: calc(-10 * var(--rc-px));
   padding-inline: calc(10 * var(--rc-px));
   border-radius: calc(9 * var(--rc-r));
@@ -911,15 +925,35 @@
 }
 
 /* Tables. */
-.rc-table-box {
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.rc[data-framed] > .rc-table-box:last-child {
+.rc[data-framed] > .rc-table-wrap:last-child {
   margin-bottom: calc(-7 * var(--rc-px));
 }
+.rc-table-box {
+  max-height: calc(384 * var(--rc-px));
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: var(--scrollbar-width);
+}
+.rc-large .rc-table-box {
+  max-height: calc(100vh - 260px);
+}
+.rc-table-box[data-fade-right] {
+  mask-image: linear-gradient(to right, black calc(100% - calc(28 * var(--rc-px))), transparent);
+}
+.rc-table-box[data-fade-left] {
+  mask-image: linear-gradient(to left, black calc(100% - calc(28 * var(--rc-px))), transparent);
+}
+.rc-table-box[data-fade-left][data-fade-right] {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black calc(28 * var(--rc-px)),
+    black calc(100% - calc(28 * var(--rc-px))),
+    transparent
+  );
+}
 /* The rows' lines end with the text; the fill of a hover reaches past it. */
-.rc-table-glide {
+.rc-table-wrap:not([data-overflow-x]) > .rc-table-glide {
   box-sizing: content-box;
   margin-inline-start: calc(-10 * var(--rc-px));
   padding-inline: calc(10 * var(--rc-px));
@@ -929,30 +963,61 @@
   border-collapse: collapse;
 }
 .rc-table th {
-  padding: 0 calc(20 * var(--rc-px)) calc(5 * var(--rc-px)) 0;
-  border-bottom: var(--hairline) solid var(--border-default);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: calc(2 * var(--rc-px)) calc(20 * var(--rc-px)) calc(5 * var(--rc-px)) 0;
+  border-bottom: 0;
+  background: var(--bg-app);
+  box-shadow: inset 0 calc(-1 * var(--hairline)) 0 var(--border-default);
   color: var(--text-tertiary);
   font-size: calc(12 * var(--rc-px));
   font-weight: var(--weight-normal);
   text-align: start;
   white-space: nowrap;
 }
-.rc-table th > button {
+.rc[data-framed] .rc-table th {
+  background: var(--bg-surface);
+}
+.rc-large .rc-table th {
+  background: var(--bg-app);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .rc-large .rc-table th {
+    background: var(--bg-surface-opaque);
+  }
+}
+.rc-table td em:not([data-cjk-emphasis]) {
+  font-style: italic;
+}
+.rc-table th > button,
+.rc-th-rich {
   display: inline-flex;
   align-items: center;
   gap: calc(3 * var(--rc-px));
 }
+.rc-th-rich:not([data-disabled]) {
+  cursor: pointer;
+}
+.rc-th-sort {
+  display: inline-flex;
+  align-items: center;
+}
 .rc-table th > button:not(:disabled):hover,
-.rc-table th[aria-sort] > button {
+.rc-th-rich:not([data-disabled]):hover,
+.rc-th-rich:has(> .rc-th-sort:focus-visible),
+.rc-table th[aria-sort] > :is(button, .rc-th-rich) {
   color: var(--text-primary);
 }
 .rc-table th .rc-icon {
   opacity: 0;
 }
-.rc-table th > button:not(:disabled):hover > .rc-icon {
+.rc-table th > button:not(:disabled):hover > .rc-icon,
+.rc-th-rich:not([data-disabled]):hover .rc-icon,
+.rc-th-sort:focus-visible > .rc-icon {
   opacity: 0.5;
 }
-.rc-table th[aria-sort] > button > .rc-icon {
+.rc-table th[aria-sort] .rc-icon {
   opacity: 1;
 }
 .rc-table td {
@@ -972,14 +1037,15 @@
 .rc-table td:first-child {
   font-weight: var(--weight-medium);
 }
-.rc-table[data-short] td:first-child {
+.rc-table[data-short] td:first-child,
+.rc-table[data-short] td:first-child :is([data-streamdown='inline-code'], [data-file-ref]) {
   white-space: nowrap;
 }
 .rc-table :is(th, td)[data-kind='number'] {
   text-align: end;
   white-space: nowrap;
 }
-.rc-table th[data-kind='number'] > button {
+.rc-table th[data-kind='number'] > :is(button, .rc-th-rich) {
   flex-direction: row-reverse;
 }
 .rc-table td[data-kind='state'] {

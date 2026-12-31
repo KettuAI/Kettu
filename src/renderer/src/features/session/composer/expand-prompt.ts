@@ -12,7 +12,12 @@ import { serializeHostMentionsPrompt, type HostMentionRef } from '@shared/host-m
 import { formatBotHandoffResources, type HandoffWorkspaceResource } from '@shared/mention-menu'
 import { serializeModelMentionsPrompt, type ModelMentionRef } from '@shared/model-mentions'
 import type { AttachedArtifact, DraftQuote } from '@shared/prompt-stash'
+import type { CarriedCardValues } from '@shared/reply-cards'
 import { parseSideChatCommand, SIDE_CHAT_COMMANDS, type SideChatCommandName } from '@shared/slash'
+import type { QueuedComments } from '@shared/thread'
+import { QUEUED_COMMENTS_TEXT } from '@shared/thread'
+import { commentsMessage, type QuotableComment } from '../entries/reply-quote'
+import { carryUnsentCardValues } from '@renderer/stores/reply-cards'
 import { formatAttachedArtifactsPrompt } from './artifact-attachments'
 import { formatBrowserAnnotationsPrompt } from './browser-annotations'
 import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
@@ -136,4 +141,38 @@ export function expandSideChatQuestion(
 /** Expands a composer draft into prefilled task text for cross-host delegation. */
 export function expandCrossHostTask(raw: string, refs: ComposerInlineRefs): string {
   return expandComposerPrompt({ text: raw, ...refs })
+}
+
+/** Joins comments, prompt text, and any unsent card values, returning the text, summary, and rollback. */
+export function finalizeComposerMessage(
+  sessionId: string,
+  expandedPrompt: string,
+  prompt: string,
+  comments: readonly QuotableComment[],
+): {
+  text: string
+  summary: QueuedComments | null
+  carriedCards: CarriedCardValues[]
+  restoreCards: () => void
+  clearRestoredCards: () => void
+} {
+  const carried = carryUnsentCardValues(
+    sessionId,
+    expandedPrompt,
+    commentsMessage(comments, prompt),
+  )
+  const summary =
+    comments.length > 0
+      ? {
+          count: comments.length,
+          text: (expandedPrompt.trim() || comments[0]!.comment).slice(0, QUEUED_COMMENTS_TEXT),
+        }
+      : null
+  return {
+    text: carried.text,
+    summary,
+    carriedCards: carried.carried,
+    restoreCards: carried.restore,
+    clearRestoredCards: carried.clearRestored,
+  }
 }

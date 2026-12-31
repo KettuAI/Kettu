@@ -59,7 +59,6 @@ import type { PaneSelection } from '@renderer/stores/artifacts'
 import type { PendingSwitch } from '@renderer/stores/agent-switch'
 import {
   isOptimisticSendingId,
-  QUEUED_COMMENTS_TEXT,
   type AgentId,
   type ConfigOption,
   type QueuedPrompt,
@@ -152,7 +151,6 @@ import {
   removeComments,
   useReplyComments,
 } from '@renderer/stores/reply-comments'
-import { commentsMessage } from '../entries/reply-quote'
 import { CommentList } from './comment-list'
 import { awaitsAnswer, endedOnRejection } from '../turn-phase'
 import { useArrivalFocus } from './arrival-focus'
@@ -191,6 +189,7 @@ import {
   expandComposerPrompt,
   expandCrossHostTask,
   expandSideChatQuestion,
+  finalizeComposerMessage,
 } from './expand-prompt'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { FoldedOptions, OptionMenus } from './control-row'
@@ -1768,15 +1767,8 @@ function ComposerInner({
     const sent = selection && expandedPrompt.trim() ? selection : null
     const prompt = sent ? selectionPrompt(withArtifacts, sent) : withArtifacts
     if (sent) setPaneSelection(null)
-    const text = commentsMessage(comments, prompt)
-    // How the message reads in the queue: the count, then the text or else the first comment.
-    const summary =
-      comments.length > 0
-        ? {
-            count: comments.length,
-            text: (expandedPrompt.trim() || comments[0]!.comment).slice(0, QUEUED_COMMENTS_TEXT),
-          }
-        : null
+    const { text, summary, carriedCards, restoreCards, clearRestoredCards } =
+      finalizeComposerMessage(sessionId, expandedPrompt, prompt, comments)
     const content: UserContent[] = [
       ...(text.trim() ? [{ type: 'text' as const, text }] : []),
       ...attachmentContent(taken.held),
@@ -1796,8 +1788,11 @@ function ComposerInner({
       ),
     ]
     const commentIds = comments.map((c) => c.id)
-    const giveBack = (reason: unknown) => box.restore(taken)(reason)
-    return { taken, sent, content, commentIds, summary, giveBack }
+    const giveBack = (reason: unknown) => {
+      restoreCards()
+      box.restore(taken)(reason)
+    }
+    return { taken, sent, carriedCards, content, commentIds, summary, giveBack, clearRestoredCards }
   }
   // Continue's message leaves what the composer holds where it is.
   const continueContent = () => {
@@ -1818,10 +1813,12 @@ function ComposerInner({
     return {
       taken,
       sent: null,
+      carriedCards: [],
       content,
       commentIds: [],
       summary: null,
       giveBack: continueFailed,
+      clearRestoredCards: undefined,
     }
   }
   const continueFailed = (reason: unknown) => {
@@ -1833,12 +1830,15 @@ function ComposerInner({
    * back to. `options` is all but the message that decides how it runs.
    */
   const sendTaken = (
-    { taken, sent, giveBack }: ReturnType<typeof takeContent>,
+    { taken, sent, carriedCards, giveBack, clearRestoredCards }: ReturnType<typeof takeContent>,
     options: unknown,
     carriesOn: boolean,
     arrived?: () => void,
   ) => {
-    const decides = [options, sent, i18n.language]
+    const decides =
+      carriedCards.length > 0
+        ? [options, sent, i18n.language, carriedCards]
+        : [options, sent, i18n.language]
     if (carriesOn) {
       return {
         again: false,
@@ -1861,6 +1861,7 @@ function ComposerInner({
         giveBack(reason)
         if (timedOut(reason)) setError(t('prompt.sendUnsure'))
         keepDraftSend(sessionId, hostId, made, reason, (cleared) => {
+          clearRestoredCards?.()
           if (cleared && sent && useArtifactsStore.getState().paneSelection === sent) {
             setPaneSelection(null)
           }

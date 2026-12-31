@@ -108,6 +108,7 @@ import type {
   AntigravitySubagentUsageTarget,
 } from '../usage/antigravity-subagents'
 import type { GivenTools } from './tool-reminders'
+import type { SessionReplyCards } from './card-mistakes'
 import type { UsageRow } from '../usage/model'
 
 export interface SessionTimings {
@@ -869,6 +870,8 @@ export interface SessionManagerDeps {
   isSessionMuted?(record: Pick<SessionRecord, 'id' | 'routine' | 'task' | 'bot'>): boolean
   /** Optional turn-undo executor override for deterministic lifecycle concurrency tests. */
   applyTurnUndo?: typeof applyTurnUndo
+  /** Current reply-card mode and available cards for a session, for malformed-card wire feedback. */
+  replyCards?(sessionId: string): SessionReplyCards
   /** Shared hardened git command executor used by turn undo to verify live Git status. */
   gitExec?: Exec
   timings?: Partial<SessionTimings>

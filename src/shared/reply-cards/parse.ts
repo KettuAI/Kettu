@@ -39,14 +39,46 @@ const RULE_ROW = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/
 
 const unquoted = (value: string): string => /^"([^"]*)"$/.exec(value.trim())?.[1] ?? value.trim()
 
-/** The cells of a row, split at the pipes that are not escaped. */
+/** The cells of a row, split at pipes not preceded by an odd run of backslashes. */
 function cellsOf(line: string): string[] {
-  return line
-    .trim()
-    .replace(/^[-*]\s+(?=[^|]*\s\|)/, '')
-    .replace(/^\||(?<!\\)\|$/g, '')
-    .split(/(?<!\\)\|/)
-    .map((cell) => cell.trim().replaceAll('\\|', '|'))
+  let body = line.trim().replace(/^[-*]\s+(?=[^|]*\s\|)/, '')
+  if (body.startsWith('|')) body = body.slice(1)
+  if (body.endsWith('|')) {
+    let trailingSlashes = 0
+    for (let i = body.length - 2; i >= 0 && body[i] === '\\'; i--) trailingSlashes++
+    if (trailingSlashes % 2 === 0) {
+      body = body.slice(0, body.length - 1 - trailingSlashes / 2)
+    }
+  }
+  const cells: string[] = []
+  let current = ''
+  let slashes = 0
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!
+    if (ch === '\\') {
+      slashes++
+      continue
+    }
+    if (ch === '|') {
+      if (slashes % 2 === 1) {
+        current += `${'\\'.repeat((slashes - 1) / 2)}|`
+      } else {
+        if (slashes > 0) current += '\\'.repeat(slashes / 2)
+        cells.push(current.trim())
+        current = ''
+      }
+      slashes = 0
+      continue
+    }
+    if (slashes > 0) {
+      current += '\\'.repeat(slashes)
+      slashes = 0
+    }
+    current += ch
+  }
+  if (slashes > 0) current += '\\'.repeat(slashes)
+  cells.push(current.trim())
+  return cells
 }
 
 interface Draft {
@@ -210,7 +242,7 @@ function settle(card: Draft): void {
   }
   const numbered = (row: string[], i: number) =>
     new RegExp(`^${i + 1}[.、)]\\s*\\S`).test(row[0] ?? '')
-  if (rows.length > 1 && rows.every(numbered)) {
+  if (card.type !== 'table' && rows.length > 1 && rows.every(numbered)) {
     for (const row of rows) row[0] = row[0]!.replace(/^\d+[.、)]\s*/, '')
   }
   const marked = (names: readonly string[]): number =>
