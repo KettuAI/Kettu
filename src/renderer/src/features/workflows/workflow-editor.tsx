@@ -1442,7 +1442,7 @@ export default function WorkflowEditorPage({
         >
           <RowEndContext value={false}>{leftSheet}</RowEndContext>
         </ResizablePanel>
-        <ResizableHandle className="app-region-no-drag w-2 bg-transparent after:hidden" />
+        <ResizableHandle withHandle className="app-region-no-drag w-(--sheet-gap) after:hidden" />
         <ResizablePanel
           id="workflow-editor-props"
           defaultSize="372px"

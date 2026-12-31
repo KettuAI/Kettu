@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  mergeOverviewBands,
+  nearestOverviewChange,
+  splitOverviewGeometry,
+  type OverviewBand,
+} from './diff-overview'
+import {
   buildRibbonGeometry,
   buildSplitLayout,
   computeChangeWordHighlights,
@@ -523,6 +529,63 @@ describe('multi-line word diff accuracy', () => {
     expect(unified.additions.get(2)!.map(([s, e]) => addLine2.slice(s, e))).toEqual([
       'MAX_REFUND_DAYS',
     ])
+  })
+})
+
+describe('diff overview coordinates', () => {
+  it('uses the folded scroll extent and accounts for a viewport taller than its contents', () => {
+    const input = makeFullDiff([
+      { same: linesOf('head', 100) },
+      { old: [], next: ['added'] },
+      { same: linesOf('tail', 900) },
+    ])
+    const folded = buildSplitLayout(input, new Set())
+    const first = folded.segments.find((segment) => segment.kind === 'fold')
+    if (!first) throw new Error('Expected a leading fold')
+    // Padding + a fold + four context rows, then one change and the same space below it.
+    const top = 8 + 24 + 4 * 20
+    expect(splitOverviewGeometry(folded, 400).bands).toEqual([
+      { index: 0, tone: 'added', top: top / 4, height: 5 },
+    ])
+    const expanded = buildSplitLayout(input, new Set([first.key]))
+    const band = splitOverviewGeometry(expanded, expanded.totalScroll).bands[0]!
+    expect(band.top).toBeCloseTo((100 * (8 + 100 * 20)) / (8 + 100 * 20 + 20 + top))
+    expect(splitOverviewGeometry(folded, 0).bands).toEqual([])
+  })
+
+  it('maps standalone and embedded discussion offsets after an asymmetric change', () => {
+    const input = makeFullDiff([
+      { old: [], next: ['one', 'two'] },
+      { same: ['common'] },
+      { old: ['before'], next: ['after'] },
+    ])
+    const layout = buildSplitLayout(input, new Set(), DEFAULT_SPLIT_METRICS, [
+      { key: 'common', side: 'right', lineNumber: 3, height: 60 },
+      { key: 'old', side: 'left', lineNumber: 2, height: 80 },
+      { key: 'new', side: 'right', lineNumber: 4, height: 40 },
+    ])
+    const { threads } = splitOverviewGeometry(layout, 400)
+    expect(threads.get('common')).toBe((8 + 40 + 20) / 4)
+    expect(threads.get('old')).toBe((8 + 40 + 20 + 60 + 20) / 4)
+    expect(threads.get('new')).toBe(threads.get('old'))
+  })
+
+  it('preserves nested ranges and original click targets when painting merged bands', () => {
+    const bands: OverviewBand[] = [
+      { index: 2, tone: 'added', top: 10, height: 10 },
+      { index: 3, tone: 'added', top: 11, height: 2 },
+      { index: 4, tone: 'added', top: 20.1, height: 1 },
+      { index: 5, tone: 'removed', top: 21.1, height: 2 },
+    ]
+    const marks = mergeOverviewBands(bands)
+    expect(marks).toHaveLength(2)
+    expect(marks[0]!.height).toBeCloseTo(11.1)
+    expect(bands[0]!.height).toBe(10)
+    expect(nearestOverviewChange(bands, 41, 200)).toBe(4)
+    expect(nearestOverviewChange(bands, 44, 200)).toBe(5)
+    expect(nearestOverviewChange(bands, 100, 200)).toBe(5)
+    expect(nearestOverviewChange(bands, 0, 0)).toBeNull()
+    expect(nearestOverviewChange([], 0, 100)).toBeNull()
   })
 })
 

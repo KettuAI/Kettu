@@ -384,6 +384,37 @@ describe('MarketCommunityService', () => {
     expect(asked.filter(Boolean)).toHaveLength(3)
   })
 
+  it('names a list’s pictures at once with textOnly, and asks for none of them (#14561)', async () => {
+    const icon: MarketIcon = {
+      url: '/api/v1/marketplace/listings/plugaaaa23/versions/1.0.0/icon',
+      sha256: 'a'.repeat(64),
+      type: 'image/png',
+    }
+    const plugin = listing({ id: 'plugaaaa23', slug: 'linear', kind: 'agent-plugin', icon })
+    let came: string | null = null
+    let asked = 0
+    const community = service(
+      fake({ directory: [plugin], featured: [plugin], listings: { plugaaaa23: plugin } }),
+      {
+        icon: async () => {
+          asked++
+          return came
+        },
+      },
+    )
+    const [row] = (await community.directory({}, false, true)).items
+    expect(row).toMatchObject({ iconImage: icon })
+    expect(row).not.toHaveProperty('icon')
+    expect((await community.featured(false, true))[0]).toMatchObject({ iconImage: icon })
+    expect(await community.listing('plugaaaa23', true)).not.toHaveProperty('icon')
+    expect(asked).toBe(0)
+
+    // An older app gets them inside; one that did not come is not kept missing with the list.
+    expect((await community.directory({})).items[0]?.icon).toBeNull()
+    came = 'data:image/png;base64,AAAA'
+    expect((await community.directory({})).items[0]?.icon).toBe(came)
+  })
+
   it('features only what was picked and is public, and nothing when the read fails', async () => {
     const picked = listing({ id: 'pickedaa23' })
     const f = fake({
@@ -876,7 +907,27 @@ steps:
         },
       })
       const community = service(f)
+      // A client that asked for text only has the row before the file, and its text on request.
+      const first = await community.directory({ kind: 'workflow' }, true, true)
+      expect(first.items[0]?.locales).toBeUndefined()
+      expect(f.calls.some((call) => call.kind === 'version')).toBe(false)
       const dir = await community.directory({ kind: 'workflow' }, true)
+      expect(
+        (await community.directory({ kind: 'workflow' }, false, true)).items[0]?.locales,
+      ).toEqual(dir.items[0]?.locales)
+      expect(
+        Object.keys(
+          await community.texts([
+            { id: 'officialwf', version: '1.0.0' },
+            {
+              id: 'cloudlocwf',
+              version: '1.0.0',
+              kind: 'workflow',
+              locales: withCloudLocales.locales,
+            },
+          ]),
+        ),
+      ).toEqual(['officialwf'])
 
       expect(dir.items[0]?.locales).toEqual({
         'zh-CN': { title: '故障调查', description: '按步骤定位并复盘线上故障。' },
@@ -1308,6 +1359,36 @@ steps:
 
       const dir = await community.directory({ kind: 'theme' }, true)
       expect(dir).toEqual({ signedIn: false, items: [], next: null, yours: [], error: null })
+    })
+
+    it('fetches a few pictures at once and soon asks again for one the connection lost', async () => {
+      const answers: ((failure: MarketCallError) => void)[] = []
+      let now = 0
+      const icons = new MarketIcons({
+        dir: path.join(root, 'icons'),
+        log,
+        now: () => now,
+        call: () => new Promise((_, reject) => answers.push(reject)),
+      })
+      const picture = (n: number): MarketIcon => ({
+        url: `/api/v1/marketplace/listings/themeaaa23/versions/1.0.${n}/preview`,
+        type: 'image/png',
+        sha256: n.toString(16).padStart(64, '0'),
+      })
+      const all = Array.from({ length: 20 }, (_, n) => icons.dataUrl(picture(n), 'preview'))
+      await vi.waitFor(() => expect(answers).toHaveLength(8))
+      const lost = new MarketCallError({ code: 'failed', status: null, message: 'aborted' })
+      const refused = new MarketCallError({ code: 'not_found', status: 404, message: 'gone' })
+      for (let n = 0; n < 20; n++) {
+        await vi.waitFor(() => expect(answers.length).toBeGreaterThan(n))
+        answers[n]!(n === 0 ? refused : lost)
+      }
+      expect(await Promise.all(all)).toEqual(Array.from({ length: 20 }, () => null))
+
+      now = 30_000
+      void icons.dataUrl(picture(0), 'preview')
+      void icons.dataUrl(picture(1), 'preview')
+      await vi.waitFor(() => expect(answers).toHaveLength(21))
     })
 
     it('accepts rectangular theme preview images up to 5 MiB and 4096 px via MarketIcons.waitedPreview', async () => {

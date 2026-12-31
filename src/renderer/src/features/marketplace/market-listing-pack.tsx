@@ -190,7 +190,6 @@ export function ListedPackPage({
                       previews={avatarPackPreviews?.[sample.id]}
                       state={face}
                       size={FACE_SIZE}
-                      hostId={hostId}
                       showMark={!sample.states[face] && !avatarPackPreviews?.[sample.id]?.[face]}
                     />
                   </span>

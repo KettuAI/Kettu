@@ -26,7 +26,8 @@ import { isMac } from '@renderer/lib/platform'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { setShowFinishedSubagents, useViewStore } from '@renderer/stores/view'
-import { SessionMenuItems } from './session-menu'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import { SessionMenuItems } from './session-menu-lazy'
 import { runSessionMenuAccelerator } from './session-menu-model'
 import { SubagentStatus } from './subagent-status'
 import { listedSubagents, subagentFailed } from './subagents'
@@ -187,7 +188,9 @@ function SubagentItem({ child }: { child: SessionSummary }) {
         <SubagentStatus child={child} />
       </ContextMenuTrigger>
       <ContextMenuContent onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}>
-        <SessionMenuItems summary={child} onNewSubSession={nothing} onDelete={nothing} />
+        <PartBoundary>
+          <SessionMenuItems summary={child} onNewSubSession={nothing} onDelete={nothing} />
+        </PartBoundary>
       </ContextMenuContent>
     </ContextMenu>
   )

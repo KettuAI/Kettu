@@ -128,7 +128,11 @@ export function formatWorkflowCompletionReport(
   finalSteps: readonly FinalStepOutcome[],
   maxReplyChars = MAX_WORKFLOW_REPORT_REPLY_CHARS,
 ): string {
-  const statusLabel = view.status === 'done' ? 'completed' : view.status
+  const statusLabel = view.endedEarly
+    ? "ended early as done, by the user's decision,"
+    : view.status === 'done'
+      ? 'completed'
+      : view.status
   const ranSteps = new Set(
     view.rounds
       .filter((round) => round.startedAt !== null || round.outcome !== null)
@@ -150,7 +154,8 @@ export function formatWorkflowCompletionReport(
       const summary = stepSummaryById.get(step.id)
       const pin = view.pins[step.id]
       const perm = effectiveStepPermissionLabel(step, view.permission, pin)
-      const meta: string[] = [`state=${summary?.state ?? 'not_reached'}`, `permission=${perm}`]
+      const state = summary?.skipped ? 'left out by the user' : (summary?.state ?? 'not_reached')
+      const meta: string[] = [`state=${state}`, `permission=${perm}`]
       if (step.role) meta.push(`role=${step.role}`)
       const agentId = summary?.agentId ?? pin?.agentId ?? null
       if (agentId) meta.push(`agent=${agentId}`)

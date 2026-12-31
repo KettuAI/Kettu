@@ -88,6 +88,7 @@ import {
 } from './model'
 import { NeedCards, StepNeedCards, StopWorkflowButton } from './needs'
 import { PinEditor } from './pin-editor'
+import { OutcomePicker } from './outcome-picker'
 import { StepTitleDisplay } from './step-title'
 import { useStepTitleParts } from './use-step-title'
 import { DocumentChip } from './timeline'
@@ -598,8 +599,9 @@ function StepDetailBody({
     : taskPermissionLevel
       ? t(`session:workflow.permission.modes.${taskPermissionLevel}.name`)
       : (view.permission?.mode ?? t('inspector.permissionDefault'))
-  const variant =
-    summary.state === 'done'
+  const variant = summary.skipped
+    ? 'neutral'
+    : summary.state === 'done'
       ? 'success'
       : summary.state === 'running'
         ? 'info'
@@ -964,11 +966,7 @@ function StepDetailBody({
       <div className="flex flex-col gap-1.5 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
         <div className="flex items-center justify-between text-small font-medium text-tertiary">
           <span>{round?.note ? t('inspector.stepReport') : t('inspector.stepPrompt')}</span>
-          {round?.outcome && (
-            <span className="font-normal text-secondary">
-              {outcomeTitle(view.workflow, step.id, round.outcome)}
-            </span>
-          )}
+          {round && <OutcomePicker key={round.id} view={view} step={step} round={round} />}
         </div>
         <div className="text-meta leading-relaxed text-secondary" data-selectable="">
           <Markdown markdown={round?.note?.trim() ? round.note : step.prompt} />

@@ -2,7 +2,7 @@
 // boundaries, end-to-end two-host handoff routing, and explicit ROLE.md work rules propagation
 // (#12766, #11661).
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -21,8 +21,14 @@ import type { BotSessionBridge } from './manager-deps'
 import { botToolsCrossHostDeps } from './remote-handoffs'
 import {
   BotTools,
+  DELETE_BOT,
+  GET_BOT,
   HANDOFF_TO_BOT,
+  LIST_BOT_CHANNEL_TARGETS,
   LIST_BOTS,
+  SEND_BOT_CHANNEL_MESSAGE,
+  UPDATE_BOT,
+  type BotAnswer,
   type BotTargetAccessAnswer,
   type BotTargetAccessAsk,
   type BotToolsDeps,
@@ -205,16 +211,25 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     remoteHandoff?: BotToolsDeps['remoteHandoff']
     canSeeBot?: BotToolsDeps['canSeeBot']
     canSeeRemoteBot?: BotToolsDeps['canSeeRemoteBot']
+    listBotChannelTargets?: BotToolsDeps['listBotChannelTargets']
+    canSendBotChannelMessage?: BotToolsDeps['canSendBotChannelMessage']
+    sendBotChannelMessage?: BotToolsDeps['sendBotChannelMessage']
+    botIdOfSession?: BotToolsDeps['botIdOfSession']
+    listImpl?: BotToolsDeps['list']
+    gate?: BotToolsDeps['gate']
+    ask?: BotToolsDeps['ask']
   }) {
     const localBots = options.localBots ?? []
     const remoteHosts = options.remoteHosts ?? []
     const localHandoffs: unknown[] = []
     const remoteHandoffs: unknown[] = []
+    const updates: Array<{ id: string; changes: unknown }> = []
+    const deletes: string[] = []
     const asks: BotTargetAccessAsk[] = []
     let pendingResolver: ((answer: BotTargetAccessAnswer) => void) | null = null
 
     const deps: BotToolsDeps = {
-      list: async () => ({ bots: localBots, requests: [], channels: [] }),
+      list: options.listImpl ?? (async () => ({ bots: localBots, requests: [], channels: [] })),
       get: async (id) => {
         const found = localBots.find((b) => b.id === id)
         if (!found) throw new Error(`Bot ${id} not found`)
@@ -225,10 +240,19 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
       create: async () => {
         throw new Error('unused')
       },
-      update: async () => {
-        throw new Error('unused')
+      update: async (id, changes) => {
+        updates.push({ id, changes })
+        const found = localBots.find((b) => b.id === id)
+        if (!found) throw new Error(`Bot ${id} not found`)
+        return found
       },
-      delete: async () => {},
+      delete: async (id) => {
+        deletes.push(id)
+      },
+      gate: options.gate,
+      canSendBotChannelMessage: options.canSendBotChannelMessage,
+      listBotChannelTargets: options.listBotChannelTargets,
+      sendBotChannelMessage: options.sendBotChannelMessage,
       workOf: async () => [],
       handoff: async (params) => {
         localHandoffs.push(params)
@@ -253,10 +277,10 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
         }),
       countSessions: () => 0,
       allowAgentHandoff: () => options.allowAgentHandoff !== false,
-      botIdOfSession: () => null,
+      botIdOfSession: options.botIdOfSession ?? (() => null),
       sessionAgent: () => null,
       agents: () => [],
-      ask: () => null,
+      ask: options.ask ?? (() => null),
       askTargetAccess: (_sid, ask) => {
         asks.push(ask)
         return {
@@ -274,6 +298,8 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
       caller: { sessionId: 'sess-a', project: '/proj' },
       localHandoffs,
       remoteHandoffs,
+      updates,
+      deletes,
       asks,
       resolveCard: (answer: BotTargetAccessAnswer) => {
         pendingResolver?.(answer)
@@ -332,6 +358,321 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     const offline = await h.tools.call(h.caller, LIST_BOTS, { host: 'Host C' })
     expect(offline.isError).toBe(true)
     expect(resultText(offline)).toContain('currently offline')
+  })
+
+  it('skips relocated former-host stubs across MCP Bot tools, host filters, offline hosts, and shadowing (#14116)', async () => {
+    const relocatedTo = { hostId: 'host-b', hostName: 'Host B', at: 5 }
+    const active = makeBotView({ id: 'bot-1', name: 'Helper', handle: 'helper-bot' })
+    const stub = makeBotView({
+      ...active,
+      paused: true,
+      status: 'paused',
+      relocatedTo,
+    })
+    const sendChannelSpy = vi.fn()
+    const h = makeToolsHarness({
+      localBots: [stub],
+      remoteHosts: [
+        { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', online: true, bots: [active] },
+        { hostId: 'host-c', hostName: 'Host C', platform: 'linux', online: true, bots: [stub] },
+      ],
+      gate: () => 'allow',
+      canSendBotChannelMessage: () => true,
+      sendBotChannelMessage: sendChannelSpy,
+      listBotChannelTargets: async (botId) => [
+        {
+          botId,
+          channelKey: 'plugin:tg:main',
+          channelId: 'main',
+          channelTitle: 'Telegram',
+          channelShortLabel: 'TG',
+          connectionId: null,
+          sendAs: '@bot',
+          chatId: `chat-${botId}`,
+          threadId: null,
+          chatTitle: 'DM',
+          isDirect: true,
+          active: true,
+          proactiveSend: true,
+        },
+      ],
+    })
+
+    // 1. list_bots omits both local and remote relocated stubs.
+    const listedRes = await h.tools.call(h.caller, LIST_BOTS, {})
+    expect(listedRes.isError).toBeUndefined()
+    const listedLines = resultText(listedRes).trim().split('\n')
+    expect(listedLines).toHaveLength(1)
+    expect(listedLines[0]).toContain('host=host-b (Host B)')
+    expect(resultText(listedRes)).not.toContain('host-c')
+
+    const localList = await h.tools.call(h.caller, LIST_BOTS, { host: 'local' })
+    expect(localList.isError).toBeUndefined()
+    expect(resultText(localList)).toBe('No Bots configured yet.')
+
+    const hostCList = await h.tools.call(h.caller, LIST_BOTS, { host: 'Host C' })
+    expect(hostCList.isError).toBeUndefined()
+    expect(resultText(hostCList)).toContain('No visible Bots configured on "Host C" (host-c).')
+
+    // 2. handoff_to_bot routes both @handle and Bot id to Host B without hitting local/remote stubs.
+    const byHandle = await h.tools.call(h.caller, HANDOFF_TO_BOT, {
+      bot: '@helper-bot',
+      text: 'Go by handle',
+    })
+    expect(byHandle.isError).toBeUndefined()
+    expect(h.localHandoffs).toHaveLength(0)
+    expect(h.remoteHandoffs).toHaveLength(1)
+    expect((h.remoteHandoffs[0] as { target: { hostId: string } }).target.hostId).toBe('host-b')
+
+    const byId = await h.tools.call(h.caller, HANDOFF_TO_BOT, {
+      bot: 'bot-1',
+      text: 'Go by id',
+    })
+    expect(byId.isError).toBeUndefined()
+    expect(h.localHandoffs).toHaveLength(0)
+    expect(h.remoteHandoffs).toHaveLength(2)
+    expect((h.remoteHandoffs[1] as { target: { hostId: string } }).target.hostId).toBe('host-b')
+
+    // 3. Explicit `host: 'Host C'` and `host: 'local'` reject relocated stubs as not found.
+    const onHostC = await h.tools.call(h.caller, HANDOFF_TO_BOT, {
+      bot: '@helper-bot',
+      host: 'Host C',
+      text: 'Should not match relocated stub on Host C',
+    })
+    expect(onHostC.isError).toBe(true)
+    expect(resultText(onHostC)).toContain('Bot helper-bot not found on "Host C" (host-c)')
+    expect(h.localHandoffs).toHaveLength(0)
+    expect(h.remoteHandoffs).toHaveLength(2)
+
+    const onLocal = await h.tools.call(h.caller, HANDOFF_TO_BOT, {
+      bot: '@helper-bot',
+      host: 'local',
+      text: 'Should not match relocated stub locally',
+    })
+    expect(onLocal.isError).toBe(true)
+    expect(resultText(onLocal)).toContain('Bot helper-bot not found on this host')
+    expect(h.localHandoffs).toHaveLength(0)
+
+    // 4. Sibling local MCP Bot tools refuse relocated stubs (get/update/delete/channel tools).
+    for (const ref of ['@helper-bot', 'bot-1']) {
+      const got = await h.tools.call(h.caller, GET_BOT, { bot: ref })
+      expect(got.isError).toBe(true)
+      expect(resultText(got)).toContain('not found')
+    }
+    const updated = await h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@helper-bot',
+      description: 'Should not mutate relocated stub',
+    })
+    expect(updated.isError).toBe(true)
+    expect(h.updates).toHaveLength(0)
+
+    const deleted = await h.tools.call(h.caller, DELETE_BOT, { bot: 'bot-1' })
+    expect(deleted.isError).toBe(true)
+    expect(h.deletes).toHaveLength(0)
+
+    const sent = await h.tools.call(h.caller, SEND_BOT_CHANNEL_MESSAGE, {
+      bot: '@helper-bot',
+      channelKey: 'plugin:tg:main',
+      chatId: 'chat-bot-1',
+      body: 'Should not send from stub',
+    })
+    expect(sent.isError).toBe(true)
+    expect(sendChannelSpy).not.toHaveBeenCalled()
+
+    const explicitTargets = await h.tools.call(h.caller, LIST_BOT_CHANNEL_TARGETS, {
+      bot: '@helper-bot',
+    })
+    expect(explicitTargets.isError).toBe(true)
+    const allTargets = await h.tools.call(h.caller, LIST_BOT_CHANNEL_TARGETS, {})
+    expect(allTargets.isError).toBeUndefined()
+    expect(resultText(allTargets)).toContain('No paired or allowlisted external Bot channel')
+
+    // 5. When Host B is offline, handoff_to_bot does NOT fall back to the local relocated stub.
+    const offlineH = makeToolsHarness({
+      localBots: [stub],
+      remoteHosts: [
+        { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', online: false, bots: [active] },
+      ],
+    })
+    for (const ref of ['@helper-bot', 'bot-1']) {
+      const res = await offlineH.tools.call(offlineH.caller, HANDOFF_TO_BOT, {
+        bot: ref,
+        text: 'Offline home host',
+      })
+      expect(res.isError).toBe(true)
+      expect(resultText(res)).toContain('not found')
+    }
+    expect(offlineH.localHandoffs).toHaveLength(0)
+    expect(offlineH.remoteHandoffs).toHaveLength(0)
+
+    // 6. A relocated stub ahead of a live local Bot with the same handle never shadows the live Bot.
+    const liveLocal = makeBotView({ id: 'bot-live-2', name: 'Live Helper', handle: 'helper-bot' })
+    const shadowH = makeToolsHarness({
+      localBots: [stub, liveLocal],
+      listBotChannelTargets: async (botId) => [
+        {
+          botId,
+          channelKey: 'plugin:tg:main',
+          channelId: 'main',
+          channelTitle: 'Telegram',
+          channelShortLabel: 'TG',
+          connectionId: null,
+          sendAs: '@bot',
+          chatId: `chat-${botId}`,
+          threadId: null,
+          chatTitle: 'DM',
+          isDirect: true,
+          active: true,
+          proactiveSend: true,
+        },
+      ],
+      canSendBotChannelMessage: () => true,
+    })
+    const gotLive = await shadowH.tools.call(shadowH.caller, GET_BOT, { bot: '@helper-bot' })
+    expect(gotLive.isError).toBeUndefined()
+    expect(resultText(gotLive)).toContain('id=bot-live-2')
+
+    const localHand = await shadowH.tools.call(shadowH.caller, HANDOFF_TO_BOT, {
+      bot: '@helper-bot',
+      host: 'local',
+      text: 'Route to live local Bot',
+    })
+    expect(localHand.isError).toBeUndefined()
+    expect(shadowH.localHandoffs).toHaveLength(1)
+    expect((shadowH.localHandoffs[0] as { botId: string }).botId).toBe('bot-live-2')
+
+    const shadowTargets = await shadowH.tools.call(shadowH.caller, LIST_BOT_CHANNEL_TARGETS, {})
+    expect(shadowTargets.isError).toBeUndefined()
+    expect(resultText(shadowTargets)).toContain('chatId=chat-bot-live-2')
+    expect(resultText(shadowTargets)).not.toContain('chat-bot-1')
+
+    // 7. A running chat turn of a Bot relocated mid-turn contributes no channel targets and cannot send,
+    //    while an active Bot's own turn looks up `ownBotId` by exact ID (unaffected by a private Bot whose handle equals `ownBotId`).
+    const handleCollisionPrivate = makeBotView({
+      id: 'bot-private-col',
+      name: 'Collision',
+      handle: liveLocal.id,
+      collab: { acceptHandoffs: true, private: true, exceptions: [] },
+    })
+    let currentOwnId = stub.id
+    const ownSendSpy = vi.fn(async () => ({
+      ok: true,
+      messageId: 'msg-1',
+      recordedInChannelChat: false,
+      channelChatSessionId: null,
+    }))
+    const ownTurnH = makeToolsHarness({
+      localBots: [handleCollisionPrivate, stub, liveLocal],
+      botIdOfSession: () => currentOwnId,
+      canSeeBot: (_sid, id) => id !== handleCollisionPrivate.id,
+      canSendBotChannelMessage: () => true,
+      sendBotChannelMessage: ownSendSpy,
+      listBotChannelTargets: async (botId) => [
+        {
+          botId,
+          channelKey: 'plugin:tg:main',
+          channelId: 'main',
+          channelTitle: 'Telegram',
+          channelShortLabel: 'TG',
+          connectionId: null,
+          sendAs: '@bot',
+          chatId: `chat-${botId}`,
+          threadId: null,
+          chatTitle: 'DM',
+          isDirect: true,
+          active: true,
+          proactiveSend: true,
+        },
+      ],
+    })
+    const ownStubTargets = await ownTurnH.tools.call(ownTurnH.caller, LIST_BOT_CHANNEL_TARGETS, {})
+    expect(ownStubTargets.isError).toBeUndefined()
+    expect(resultText(ownStubTargets)).toContain('No paired or allowlisted external Bot channel')
+    const ownStubSend = await ownTurnH.tools.call(ownTurnH.caller, SEND_BOT_CHANNEL_MESSAGE, {
+      channelKey: 'plugin:tg:main',
+      chatId: 'chat-bot-1',
+      body: 'Should not send from relocated own turn',
+    })
+    expect(ownStubSend.isError).toBe(true)
+    expect(ownSendSpy).not.toHaveBeenCalled()
+
+    currentOwnId = liveLocal.id
+    const ownLiveTargets = await ownTurnH.tools.call(ownTurnH.caller, LIST_BOT_CHANNEL_TARGETS, {})
+    expect(ownLiveTargets.isError).toBeUndefined()
+    expect(resultText(ownLiveTargets)).toContain('chatId=chat-bot-live-2')
+    const ownLiveSend = await ownTurnH.tools.call(ownTurnH.caller, SEND_BOT_CHANNEL_MESSAGE, {
+      channelKey: 'plugin:tg:main',
+      chatId: 'chat-bot-live-2',
+      body: 'Exact ID lookup ignores private Bot sharing handle === ownBotId',
+    })
+    expect(ownLiveSend.isError).toBeUndefined()
+    expect(ownSendSpy).toHaveBeenCalledTimes(1)
+
+    // 8. When no local handle matches, handoff_to_bot and get_bot do not depend on deps.list().
+    const listBroken = vi.fn(async () => {
+      throw new Error('EACCES reading unrelated ROLE.md')
+    })
+    const remoteBot2 = makeBotView({ id: 'bot-remote-only', name: 'Remote', handle: 'remote-only' })
+    const noListH = makeToolsHarness({
+      localBots: [liveLocal],
+      remoteHosts: [
+        {
+          hostId: 'host-b',
+          hostName: 'Host B',
+          platform: 'darwin',
+          online: true,
+          bots: [remoteBot2],
+        },
+      ],
+      listImpl: listBroken,
+    })
+    const remoteRes = await noListH.tools.call(noListH.caller, HANDOFF_TO_BOT, {
+      bot: '@remote-only',
+      text: 'Still succeeds when unrelated local list() fails',
+    })
+    expect(remoteRes.isError).toBeUndefined()
+    expect(listBroken).not.toHaveBeenCalled()
+    const byIdRes = await noListH.tools.call(noListH.caller, GET_BOT, {
+      bot: 'bot-live-2',
+    })
+    expect(byIdRes.isError).toBeUndefined()
+    expect(listBroken).not.toHaveBeenCalled()
+
+    // 9. Confirmation-card `apply` callbacks re-check `relocatedTo` before updating or deleting.
+    let cardBot = makeBotView({ id: 'bot-card-1', name: 'Card Bot', handle: 'card-bot' })
+    let resolveBotCard: ((answer: BotAnswer) => void) | null = null
+    const cardBots = [cardBot]
+    const cardH = makeToolsHarness({
+      localBots: cardBots,
+      ask: () => ({
+        entryId: 'bot-card-entry',
+        answer: new Promise((resolve) => {
+          resolveBotCard = resolve
+        }),
+      }),
+    })
+    const pendingUpdate = cardH.tools.call(cardH.caller, UPDATE_BOT, {
+      bot: '@card-bot',
+      description: 'Mutated while relocated',
+    })
+    await vi.waitFor(() => expect(resolveBotCard).not.toBeNull())
+    cardBots[0] = makeBotView({ ...cardBot, paused: true, status: 'paused', relocatedTo })
+    resolveBotCard!({ decision: 'confirm' })
+    const settledUpdate = await pendingUpdate
+    expect(settledUpdate.isError).toBe(true)
+    expect(cardH.updates).toHaveLength(0)
+
+    cardH.tools.turnEnded(cardH.caller.sessionId)
+    cardBot = makeBotView({ id: 'bot-card-1', name: 'Card Bot', handle: 'card-bot' })
+    cardBots[0] = cardBot
+    resolveBotCard = null
+    const pendingDelete = cardH.tools.call(cardH.caller, DELETE_BOT, { bot: '@card-bot' })
+    await vi.waitFor(() => expect(resolveBotCard).not.toBeNull())
+    cardBots[0] = makeBotView({ ...cardBot, paused: true, status: 'paused', relocatedTo })
+    resolveBotCard!({ decision: 'confirm' })
+    const settledDelete = await pendingDelete
+    expect(settledDelete.isError).toBe(true)
+    expect(cardH.deletes).toHaveLength(0)
   })
 
   it('routes unique remote @handle directly, requires host when ambiguous, and disambiguates with host parameter', async () => {
@@ -533,7 +874,70 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
     })
 
     try {
+      // Seed an archived relocated stub ahead of a live Bot sharing the same handle on Host A
+      // before `mgrA.load()` to verify `BotManager.mentionTargetsForSession` does not let stubs shadow live Bots,
+      // and seed an unpaused relocated stub on Host B to verify `RemoteBotHandoffs.mentionTargetsForSession`
+      // and `admitInboundRemoteHandoff` reject relocated stubs directly.
+      const seedBotJson = async (
+        root: string,
+        record: Record<string, unknown> & { id: string },
+      ): Promise<void> => {
+        const dir = path.join(root, 'bots', record.id)
+        await mkdir(dir, { recursive: true })
+        await writeFile(
+          path.join(dir, 'bot.json'),
+          JSON.stringify({
+            name: 'Seed',
+            handle: 'seed',
+            description: '',
+            avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+            agentId: 'codex',
+            model: null,
+            effort: null,
+            grants: [],
+            limits: {
+              maxConcurrent: null,
+              maxDaily: null,
+              timeLimitMinutes: null,
+              maxUnattendedRounds: null,
+            },
+            paused: false,
+            mainSessionId: null,
+            chats: [],
+            unread: false,
+            createdAt: 1,
+            updatedAt: 2,
+            ...record,
+          }),
+        )
+      }
+      await seedBotJson(tmpA, {
+        id: 'bot-000000000001',
+        name: 'Old Local',
+        handle: 'local-peer',
+        paused: true,
+        createdAt: 1,
+        relocatedTo: { hostId: 'host-b', hostName: 'Host B', at: 4 },
+      })
+      await seedBotJson(tmpA, {
+        id: 'bot-000000000002',
+        name: 'Live Local',
+        handle: 'local-peer',
+        createdAt: 2,
+      })
+      await seedBotJson(tmpB, {
+        id: 'bot-000000000003',
+        name: 'Moved To C',
+        handle: 'moved-away',
+        paused: false,
+        createdAt: 1,
+        relocatedTo: { hostId: 'host-c', hostName: 'Host C', at: 6 },
+      })
+
       await Promise.all([mgrA.load(), mgrB.load()])
+      expect(mgrA.findByHandle('local-peer')?.id).toBe('bot-000000000001')
+      expect(mgrA.findByHandle('local-peer', true)?.id).toBe('bot-000000000002')
+      expect((await mgrB.list()).bots.some((b) => b.id === 'bot-000000000003')).toBe(true)
       const remoteHelper = await mgrB.create({
         name: 'Helper Bot',
         handle: 'helper-bot',
@@ -547,8 +951,71 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
         ].join('\n'),
       })
 
-      // 1. Mid-sentence mention lookup on Host A finds @helper-bot on Host B and produces host-qualified guidance.
-      const mentions = await mgrA.mentionTargetsForSession('user-sess-1', ['helper-bot'])
+      const avatar = { kind: 'preset', preset: 'fox', palette: 'fox' } as const
+      const p = { ...remoteHelper, kind: 'bot_persona', agentId: 'codex', avatar } as const
+      await mgrA.syncUpsertPersona(p)
+      await mgrA.syncUpsertPersona({
+        ...p,
+        relocatedTo: { hostId: 'host-b', hostName: 'Host B', at: 5 },
+      })
+
+      // 0. Direct local and inbound remote handoff admission reject relocated stubs as not found
+      //    (even when `byUser: true` or when a stub on disk is unpaused).
+      await expect(
+        mgrA.handoff({
+          botId: remoteHelper.id,
+          sessionId: 'user-sess-1',
+          text: 'Should not run on Host A relocated stub',
+          byUser: true,
+        }),
+      ).rejects.toThrow(`Bot ${remoteHelper.id} not found`)
+      await expect(
+        mgrB.acceptRemoteAgentHandoff({
+          botId: 'bot-000000000003',
+          sourceSessionId: 'user-sess-1',
+          sourceHostId: 'host-a',
+          text: 'Should not run on Host B unpaused relocated stub',
+          callerLevel: 'commands',
+          origin: 'owner',
+          chain: [],
+          fromBotId: null,
+        }),
+      ).rejects.toThrow('Bot bot-000000000003 not found')
+      await expect(
+        mgrA.remoteHandoffs.startRemoteHandoff({
+          sessionId: 'user-sess-1',
+          target: {
+            hostId: 'host-b',
+            hostName: 'Host B',
+            platform: 'darwin',
+            bot: makeBotView({
+              id: 'bot-000000000003',
+              relocatedTo: { hostId: 'host-c', hostName: 'Host C', at: 6 },
+            }),
+          },
+          text: 'Should fail outbound admission immediately',
+        }),
+      ).rejects.toThrow('Bot bot-000000000003 not found')
+      expect(await mgrA.listPairedChannelTargets(remoteHelper.id)).toEqual([])
+      await expect(
+        mgrA.sendProactiveChannelMessage({
+          callerSessionId: 'user-sess-1',
+          botId: remoteHelper.id,
+          channelKey: 'plugin:tg:main',
+          chatId: 'chat-1',
+          body: 'Should not send from BotManager relocated stub',
+        }),
+      ).rejects.toThrow(`Bot ${remoteHelper.id} not found`)
+      expect(sessionsA.createdWork).toHaveLength(0)
+      expect(sessionsB.createdWork).toHaveLength(0)
+
+      // 1. Mid-sentence mention lookup on Host A skips Host A's relocated stub, skips Host B's
+      //    relocated `@moved-away` stub (`remote-handoffs.ts:786`), finds `@helper-bot` on Host B,
+      //    and resolves `@local-peer` to the live Bot rather than the shadowing stub.
+      const mentions = await mgrA.mentionTargetsForSession('user-sess-1', [
+        'helper-bot',
+        'moved-away',
+      ])
       expect(mentions).toEqual([
         {
           id: remoteHelper.id,
@@ -561,13 +1028,21 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
       const guidance = buildBotMentionGuidance(mentions, 'enabled')
       expect(guidance).toContain('host: Host B [host-b]')
       expect(guidance).toContain('bot: "@helper-bot", host: "host-b"')
+      expect(guidance).not.toContain('moved-away')
+      expect(await mgrA.mentionTargetsForSession('user-sess-1', ['local-peer'])).toEqual([
+        {
+          id: 'bot-000000000002',
+          name: 'Live Local',
+          handle: 'local-peer',
+        },
+      ])
 
       // 2. Host A calls BotTools list_bots + handoff_to_bot targeting @helper-bot on Host B.
       const toolsA = new BotTools({
         list: () => mgrA.list(),
         get: (id) => mgrA.get(id),
         findByHandle: async (handle) => {
-          const found = mgrA.findByHandle(handle)
+          const found = mgrA.findByHandle(handle, true)
           return found ? mgrA.get(found.id) : null
         },
         create: (d) => mgrA.create(d),
@@ -599,26 +1074,34 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
         {},
       )
       expect(listed.isError).toBeUndefined()
+      const listedLines = resultText(listed).trim().split('\n')
+      expect(listedLines).toHaveLength(2)
+      expect(resultText(listed)).toContain('Live Local (@local-peer, id=bot-000000000002')
       expect(resultText(listed)).toContain('Helper Bot (@helper-bot, id=')
       expect(resultText(listed)).toContain('host=host-b (Host B)')
+      expect(resultText(listed)).not.toContain('moved-away')
 
+      const listSpyA = vi.spyOn(mgrA, 'list')
       const handed = await toolsA.call(
         { sessionId: 'user-sess-1', project: '/proj/app' },
         HANDOFF_TO_BOT,
         { bot: '@helper-bot', text: 'Continue fixing PR checks' },
       )
       expect(handed.isError).toBeUndefined()
+      expect(listSpyA).not.toHaveBeenCalled()
+      listSpyA.mockRestore()
+      expect(sessionsA.createdWork).toHaveLength(0)
       expect(sessionsA.handoffEntries).toHaveLength(1)
       expect(sessionsB.handoffEntries).toHaveLength(0) // Host B does not write local handoff entries for Host A's session.
       expect(sessionsB.createdWork).toHaveLength(1)
       const workSessionB = sessionsB.createdWork[0]!.sessionId
       expect(sessionsB.createdWork[0]!.prompt).toContain('on "Host A"')
 
-      // 2b. Verify explicit ## Work Rules on Host B's non-worktree handoff workspace session (#11661).
+      // 2b. The job handed over runs as Host B's Bot, with its whole ROLE.md (#14778).
       const workRulesB = await mgrB.workContext(remoteHelper.id, workSessionB)
       expect(workRulesB).toContain('<kettu-bot-work-rules>')
       expect(workRulesB).toContain('Never drop error context when reporting back.')
-      expect(workRulesB).not.toContain('只负责统筹调度')
+      expect(workRulesB).toContain('只负责统筹调度')
       expect(workRulesB).not.toContain('report_delivery')
 
       // 3. Follow-up from Host A reaches Host B's handed-off session cleanly.

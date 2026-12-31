@@ -39,6 +39,7 @@ import {
 } from '@shared/routine-editing-draft'
 import {
   applyNewRoutineProjectChange,
+  cloneRoutineSchedule,
   newRoutineDraftKey,
   newRoutineHostScope,
   resolveInitialNewRoutineForm,
@@ -48,6 +49,8 @@ import {
   type NewRoutineFormDraft,
 } from '@shared/routine-new-draft'
 import {
+  DEFAULT_SCHEDULE,
+  DEFAULT_SCOPE,
   ROUTINE_NAME_CHARS,
   TIME_LIMITS,
   type PermissionScope,
@@ -56,13 +59,14 @@ import {
   type Schedule,
   type TimeLimitMinutes,
 } from '@shared/routines'
+import { schedulesEqual } from '@shared/routine-schedule-editor'
 import type { ScheduleProblem } from '@shared/schedule'
 import type { AgentId } from '@shared/thread'
 import { backTo } from '@renderer/app/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { toast } from '@renderer/components/ui/toast'
+import { dismissToast, toast, undoToast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { isEditable } from '@renderer/features/artifacts/keys'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
@@ -128,7 +132,8 @@ import {
 import { duplicateRoutine, openActiveRun } from './actions'
 import { DeliveryField } from './delivery-field'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
-import { routineExample, type RoutineExampleId } from './examples'
+import { NewRoutineExamples } from './example-cards'
+import { matchingRoutineExampleId, routineExample, type RoutineExampleId } from './examples'
 import { parseKeptRuns, useKeptRuns, useKeptRunsOptions, type KeptRunsOptions } from './kept-runs'
 import { Head, Notice, Row, Select, SettingsStyles, Toggle } from './kit'
 import {
@@ -721,6 +726,7 @@ function NewRoutineForm({
   const [name, setName] = useState(initial.form.name)
   const [prompt, setPrompt] = useState(initial.form.prompt)
   const [creating, setCreating] = useState(false)
+  const creatingRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const nameField = useRef<HTMLInputElement>(null)
   const nameBeforeEditRef = useRef(initial.form.name)
@@ -778,13 +784,204 @@ function NewRoutineForm({
   const [botId, setBotId] = useState<string | null>(initial.form.botId)
   const [deliverTo, setDeliverTo] = useState<RoutineDelivery | null>(initial.form.deliverTo ?? null)
   const [schedule, setSchedule] = useState<Schedule>(initial.form.schedule)
+  const [scheduleResetSeq, setScheduleResetSeq] = useState(0)
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
   const [scheduleValidatedAt, setScheduleValidatedAt] = useState<number | undefined>(undefined)
   const now = useNow()
   const previewNow = scheduleValidatedAt !== undefined ? Math.max(now, scheduleValidatedAt) : now
+  const activeExampleId = matchingRoutineExampleId({
+    name,
+    prompt,
+    schedule,
+    scope,
+    permissionMode,
+    allowSubsessions,
+    readRoots,
+  })
+  const shownActiveExampleId = scheduleProblem ? null : activeExampleId
+  const undoToastSeqRef = useRef(0)
+  const undoSnapshotRef = useRef<{
+    hostId: string | null
+    name: string
+    prompt: string
+    scope: PermissionScope
+    readRoots: string[]
+    permissionMode: WorkflowPermissionMode | null
+    allowSubsessions: boolean
+    schedule: Schedule
+    wasDirty: boolean
+    nonTemplate: {
+      projectPath: string | null
+      projectChosen: boolean
+      agentId: AgentId | null
+      userPickedAgent: boolean
+      valuesJson: string
+      timeLimit: TimeLimitMinutes
+      kept: KeptRuns
+      botId: string | null
+      deliverToJson: string
+    }
+  } | null>(null)
+
+  const clearUndoToast = () => {
+    undoToastSeqRef.current += 1
+    undoSnapshotRef.current = null
+    dismissToast('routine-example-undo')
+  }
 
   const markDirty = () => {
     dirtyRef.current = true
+  }
+
+  const clearTemplateValidationError = () => {
+    setError((current) =>
+      current === t('routine.createMissingSchedule') || current === t('routine.createMissingPrompt')
+        ? null
+        : current,
+    )
+  }
+
+  const applyExample = (id: RoutineExampleId) => {
+    if (creating || creatingRef.current || id === shownActiveExampleId) return
+    const chosen = routineExample(id)
+    const hadCustomDraft =
+      activeExampleId === null &&
+      (name.trim().length > 0 ||
+        prompt.trim().length > 0 ||
+        readRoots.length > 0 ||
+        permissionMode !== null ||
+        allowSubsessions ||
+        scope.level !== DEFAULT_SCOPE.level ||
+        scope.web !== DEFAULT_SCOPE.web ||
+        !schedulesEqual(schedule, DEFAULT_SCHEDULE) ||
+        scheduleProblem !== null)
+    const snapshot = hadCustomDraft
+      ? {
+          hostId,
+          name,
+          prompt,
+          scope: { ...scope },
+          readRoots: [...readRoots],
+          permissionMode,
+          allowSubsessions,
+          schedule: cloneRoutineSchedule(schedule),
+          wasDirty: dirtyRef.current,
+          nonTemplate: {
+            projectPath,
+            projectChosen,
+            agentId,
+            userPickedAgent,
+            valuesJson: JSON.stringify(values),
+            timeLimit,
+            kept,
+            botId,
+            deliverToJson: JSON.stringify(deliverTo ?? null),
+          },
+        }
+      : undoSnapshotRef.current
+    undoSnapshotRef.current = snapshot
+    if (id !== activeExampleId || dirtyRef.current) {
+      markDirty()
+      dirtyBeforeNameEditRef.current = true
+    }
+    nameCancelledRef.current = false
+    nameBeforeEditRef.current = chosen.name
+    setName(chosen.name)
+    setPrompt(chosen.prompt)
+    setScope({ ...chosen.scope })
+    setReadRoots([])
+    setPermissionMode(null)
+    setAllowSubsessions(false)
+    setSchedule(cloneRoutineSchedule(chosen.schedule))
+    setScheduleResetSeq((seq) => seq + 1)
+    setScheduleProblem(null)
+    setScheduleValidatedAt(undefined)
+    clearTemplateValidationError()
+    if (snapshot) {
+      const toastSeq = ++undoToastSeqRef.current
+      undoToast(
+        { title: t('examples.appliedToast', { name: chosen.name }) },
+        {
+          label: t('examples.undo'),
+          onClick: () => {
+            if (
+              !mountedRef.current ||
+              creatingRef.current ||
+              undoToastSeqRef.current !== toastSeq
+            ) {
+              return
+            }
+            undoToastSeqRef.current += 1
+            undoSnapshotRef.current = null
+            const latest = latestDraftRef.current
+            const sameHost = latest.hostId === snapshot.hostId
+            const nonTemplateChanged =
+              !sameHost ||
+              latest.projectPath !== snapshot.nonTemplate.projectPath ||
+              latest.projectChosen !== snapshot.nonTemplate.projectChosen ||
+              latest.agentId !== snapshot.nonTemplate.agentId ||
+              latest.userPickedAgent !== snapshot.nonTemplate.userPickedAgent ||
+              JSON.stringify(latest.values) !== snapshot.nonTemplate.valuesJson ||
+              latest.timeLimit !== snapshot.nonTemplate.timeLimit ||
+              latest.kept !== snapshot.nonTemplate.kept ||
+              latest.botId !== snapshot.nonTemplate.botId ||
+              JSON.stringify(latest.deliverTo ?? null) !== snapshot.nonTemplate.deliverToJson
+            const nextDirty = snapshot.wasDirty || nonTemplateChanged
+            const nextScope = { ...snapshot.scope }
+            const nextReadRoots = sameHost ? [...snapshot.readRoots] : [...latest.readRoots]
+            const nextSchedule = cloneRoutineSchedule(snapshot.schedule)
+
+            dirtyRef.current = nextDirty
+            dirtyBeforeNameEditRef.current = nextDirty
+            nameCancelledRef.current = false
+            nameBeforeEditRef.current = snapshot.name
+            if (!nextDirty) {
+              clearNewRoutineDraft(draftKey)
+            } else {
+              const { projectHostMismatch: liveMismatch } = resolveNewRoutineTargetHost({
+                fixedHost,
+                projectPath: latest.projectPath,
+                defaultHostId,
+                hostOfPath,
+              })
+              const liveHostKnown = latest.hostId === null || isKnownRemoteHost(latest.hostId)
+              if (!discardingRef.current && !liveMismatch && liveHostKnown) {
+                setNewRoutineDraft({
+                  ...latest,
+                  name: snapshot.name,
+                  prompt: snapshot.prompt,
+                  scope: nextScope,
+                  readRoots: nextReadRoots,
+                  permissionMode: snapshot.permissionMode,
+                  allowSubsessions: snapshot.allowSubsessions,
+                  schedule: nextSchedule,
+                })
+              }
+            }
+            setName(snapshot.name)
+            setPrompt(snapshot.prompt)
+            setScope(nextScope)
+            if (sameHost) setReadRoots(nextReadRoots)
+            setPermissionMode(snapshot.permissionMode)
+            setAllowSubsessions(snapshot.allowSubsessions)
+            setSchedule(nextSchedule)
+            setScheduleResetSeq((seq) => seq + 1)
+            setScheduleProblem(null)
+            setScheduleValidatedAt(undefined)
+            clearTemplateValidationError()
+          },
+        },
+        {
+          id: 'routine-example-undo',
+          onDismiss: () => {
+            if (undoToastSeqRef.current === toastSeq) {
+              undoToastSeqRef.current += 1
+              undoSnapshotRef.current = null
+            }
+          },
+        },
+      )
+    }
   }
 
   const currentDraft: NewRoutineFormDraft = {
@@ -813,6 +1010,7 @@ function NewRoutineForm({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      clearUndoToast()
     }
   }, [])
   useLayoutEffect(() => {
@@ -872,13 +1070,13 @@ function NewRoutineForm({
     if (copy) {
       const input = nameField.current
       if (!input) return
-      input.focus()
+      input.focus({ preventScroll: true })
       input.select()
       return
     }
     const field = promptField.current
     if (!field) return
-    field.focus()
+    field.focus({ preventScroll: true })
     field.setSelectionRange(field.value.length, field.value.length)
   }, [copy])
 
@@ -937,6 +1135,8 @@ function NewRoutineForm({
     }
     const targetHostId = validation.hostId
     const submittedDraft = currentDraft
+    clearUndoToast()
+    creatingRef.current = true
     setCreating(true)
     setError(null)
     try {
@@ -993,6 +1193,7 @@ function NewRoutineForm({
       if (mountedRef.current) setError(errorMessage(failure))
       else toast(errorMessage(failure), undefined, { tone: 'warning' })
     } finally {
+      creatingRef.current = false
       if (mountedRef.current) setCreating(false)
     }
   }
@@ -1119,6 +1320,11 @@ function NewRoutineForm({
         </Notice>
       )}
       <AwayContent away={away}>
+        <NewRoutineExamples
+          activeId={shownActiveExampleId}
+          isDuplicate={copy !== null}
+          onSelect={applyExample}
+        />
         <div className="k-routine__grid">
           <RoutineFields
             isNew
@@ -1228,6 +1434,7 @@ function NewRoutineForm({
             }}
             schedule={schedule}
             savedSchedule={null}
+            scheduleResetKey={scheduleResetSeq}
             {...(scheduleValidatedAt !== undefined ? { scheduleValidatedAt } : {})}
             onSchedule={(nextSchedule) => {
               markDirty()
@@ -1349,6 +1556,7 @@ function RoutineFields({
   onDeliverTo,
   schedule,
   savedSchedule,
+  scheduleResetKey,
   scheduleValidatedAt,
   done = false,
   timeZone,
@@ -1401,6 +1609,7 @@ function RoutineFields({
   onDeliverTo: (to: RoutineDelivery | null) => void
   schedule: Schedule
   savedSchedule: Schedule | null
+  scheduleResetKey?: number
   scheduleValidatedAt?: number
   /** A one-time routine that has run. */
   done?: boolean
@@ -1543,6 +1752,7 @@ function RoutineFields({
       </div>
       <Head title={t('routine.schedule')} note={t('routine.scheduleHint')} />
       <ScheduleField
+        key={scheduleResetKey}
         schedule={schedule}
         saved={savedSchedule}
         done={done}
@@ -1611,7 +1821,13 @@ function useBackOnEscape(): void {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
       if (isEditable(event.target)) return
-      if (document.querySelector('[data-open][data-slot$="-content"]')) return
+      if (
+        document.querySelector(
+          '[data-open][data-slot$="-content"]:not([data-slot="collapsible-content"])',
+        )
+      ) {
+        return
+      }
       if (useViewStore.getState().settings.open) return
       event.preventDefault()
       leaveRoutine()

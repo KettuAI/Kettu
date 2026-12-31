@@ -116,6 +116,7 @@ import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
+import { chromeOwnsSocket } from './browser/autoconnect-port'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
 import { BrowserViews } from './browser/views'
@@ -328,7 +329,7 @@ import { openIslandTarget, openTrayTarget, TrayPanel } from './tray-panel'
 import { TRAY_HOST_EVENTS } from '@shared/tray'
 import { Updater } from './updater'
 import { clearUpdateResume, saveUpdateResume } from './update-resume'
-import { devUserDataPath } from './user-data'
+import { appDataPath, devUserDataPath } from './user-data'
 import {
   applyVerbose,
   cancelPendingSessionEnd,
@@ -403,7 +404,7 @@ const userDataSwitch = app.commandLine.getSwitchValue('user-data-dir')
 const devUserData = devUserDataPath({
   isPackaged: app.isPackaged,
   switchValue: userDataSwitch,
-  appData: app.getPath('appData'),
+  appData: appDataPath(app, userDataSwitch),
   override: process.env['KETTU_USER_DATA'],
   cwd: process.cwd(),
 })
@@ -1032,6 +1033,7 @@ async function start(): Promise<void> {
   let browserExtensionUpdater: BrowserExtensionUpdater | null = null
   const externalBrowser = new ExternalBrowserManager({
     env: {
+      verifyChromeListener: chromeOwnsSocket,
       platform: process.platform,
       home: app.getPath('home'),
       localAppData: process.env.LOCALAPPDATA ?? null,

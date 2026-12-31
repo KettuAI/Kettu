@@ -36,7 +36,8 @@ export function TaskCard({ task, view }: { task: TaskSummary; view: TaskView | u
   const hostId = hostOfPath(task.projectPath)
   const ownerProject = useProjectsStore((s) => findProjectForPath(s.projects, task.projectPath))
   const progress = progressText(task)
-  const front = task.at !== null ? task.steps[task.at - 1]?.id : undefined
+  const at = task.at !== null ? task.steps[task.at - 1] : undefined
+  const front = at?.skipped ? undefined : at?.id
   const agents = task.agents.map((agent) => agentName(agent, hostId)).join(t('list'))
   return (
     <ThemePart
@@ -81,11 +82,19 @@ export function TaskCard({ task, view }: { task: TaskSummary; view: TaskView | u
               key={step.id}
               className={cn(
                 'flex min-w-0 items-center gap-2',
-                step.state === 'done' || step.id === front ? 'text-secondary' : 'text-tertiary',
+                (step.state === 'done' || step.id === front) && !step.skipped
+                  ? 'text-secondary'
+                  : 'text-tertiary',
                 step.id === front && task.status === 'running' && 'font-medium text-primary',
               )}
             >
-              <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', DOT[step.state])} />
+              <span
+                aria-hidden
+                className={cn(
+                  'size-1.5 shrink-0 rounded-full',
+                  DOT[step.skipped ? 'not_reached' : step.state],
+                )}
+              />
               <span className="min-w-0 flex-1 truncate">
                 {stepTitle(view?.workflow, step.id, step.name)}
               </span>
@@ -142,8 +151,8 @@ export function StepWord({
     <span
       className={cn(
         'shrink-0',
-        step.state === 'needs_you' && 'text-warning',
-        step.state === 'error' && 'text-danger',
+        !step.skipped && step.state === 'needs_you' && 'text-warning',
+        !step.skipped && step.state === 'error' && 'text-danger',
         className,
       )}
     >

@@ -275,6 +275,8 @@ export interface FleetNodeInput {
   inBatch: boolean
   /** True when the user explicitly skipped this host during the current batch. */
   batchSkipped: boolean
+  /** True while this client is starting an update of this host: its check, then its download. */
+  updating?: boolean
   now: number
 }
 
@@ -313,6 +315,8 @@ export interface FleetNodeSnapshot {
   inPrimaryList: boolean
   /** True when this host is actively participating in a batch initiated from this client. */
   inBatch?: boolean
+  /** True while an update of this host is starting, before its download. */
+  updating?: boolean
   updatedFrom: string | null
 }
 
@@ -666,16 +670,28 @@ export function blocksLocalRestart(phase: FleetNodePhase, restartTimedOut = fals
   return phase === 'downloading' || phase === 'awaiting_confirmation' || phase === 'awaiting_host'
 }
 
+/** Whether an update started on this node has not reached its download yet. */
+export function isStartingFleetUpdate(node: FleetNodeSnapshot): boolean {
+  return node.updating === true && (node.phase === 'checking' || node.phase === 'available')
+}
+
+/** Whether an update of this other computer, also one still starting, holds the local restart. */
+function holdsLocalRestart(node: FleetNodeSnapshot): boolean {
+  if (node.isSelf) return false
+  return isStartingFleetUpdate(node) || blocksLocalRestart(node.phase, node.restartTimedOut)
+}
+
 /**
  * Whether a primary Kettu client node is actively participating in an update (or in the current
  * fleet batch), rather than merely advertising an unstarted update (`available` or non-batch
  * `ready`). Used so untouched clients do not dilute progress or inflate counts during a single
- * harness retry or targeted update.
+ * harness retry or targeted update. A check that is no step of an update never counts.
  */
 export function isTrackedFleetClientNode(node: FleetNodeSnapshot): boolean {
+  if (isStartingFleetUpdate(node)) return true
+  if (node.phase === 'checking') return false
   if (node.inBatch) return true
   switch (node.phase) {
-    case 'checking':
     case 'downloading':
     case 'ready_self_hold':
     case 'waiting_idle':
@@ -800,6 +816,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     skipReason: null,
     manualCommand: null,
     inBatch,
+    updating: input.updating,
     updatedFrom: completedFromVersion,
   }
 
@@ -1237,14 +1254,18 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
 
   // 9. Base updater states.
   switch (effectiveStatus.state.kind) {
-    case 'checking':
+    case 'checking': {
+      // A host that accepted a download can still be looking up the release.
+      const updating = input.updating === true || phase === 'accepted'
       return {
         ...base,
         channel,
         phase: 'checking',
         canTrigger: false,
-        inPrimaryList: inBatch,
+        updating,
+        inPrimaryList: (inBatch && !batchSkipped) || updating,
       }
+    }
     case 'moving':
       return {
         ...base,
@@ -1521,7 +1542,7 @@ export function deriveFleetSummary(
   const remoteActivelyBlocking =
     options.extraRemoteBlocking === true ||
     extraBlockingHosts.length > 0 ||
-    rawNodes.some((node) => !node.isSelf && blocksLocalRestart(node.phase, node.restartTimedOut))
+    rawNodes.some(holdsLocalRestart)
   const remotePendingRestartInBatch =
     options.batchActive &&
     rawNodes.some((node) => !node.isSelf && node.inBatch === true && node.phase === 'ready')
@@ -1539,10 +1560,7 @@ export function deriveFleetSummary(
     }
     for (const node of rawNodes) {
       if (node.isSelf) continue
-      if (
-        blocksLocalRestart(node.phase, node.restartTimedOut) ||
-        (node.inBatch === true && node.phase === 'ready')
-      ) {
+      if (holdsLocalRestart(node) || (node.inBatch === true && node.phase === 'ready')) {
         addHoldHost(node.name)
       }
     }
@@ -1553,6 +1571,8 @@ export function deriveFleetSummary(
 
   // Promote self `ready` into `ready_self_hold` whenever a batch is active so self never restarts first.
   const nodes = rawNodes.map((node): FleetNodeSnapshot => {
+    // An update that is starting is not offered a second time.
+    if (node.canTrigger && isStartingFleetUpdate(node)) return { ...node, canTrigger: false }
     if (node.isSelf && options.batchActive && node.phase === 'ready') {
       return { ...node, phase: 'ready_self_hold', canTrigger: false, inPrimaryList: true }
     }
@@ -1576,7 +1596,7 @@ export function deriveFleetSummary(
 
   const triggerable = primaryNodes.filter((n) => n.canTrigger).length
   const active = primaryNodes.filter(
-    (n) => n.phase === 'downloading' || n.phase === 'restarting' || n.phase === 'checking',
+    (n) => n.phase === 'downloading' || n.phase === 'restarting' || isStartingFleetUpdate(n),
   ).length
   const updated = primaryNodes.filter((n) => n.phase === 'updated').length
   const waitingIdle = primaryNodes.filter((n) => n.phase === 'waiting_idle').length

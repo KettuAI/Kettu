@@ -227,6 +227,7 @@ import {
   type OmpMode,
   type OmpPolicyDecision,
 } from './omp-access'
+import { removeUnpromptedOmpSession } from '../omp/hidden-session'
 import {
   appendOmpModelChange,
   findOmpSessionFile,
@@ -396,6 +397,7 @@ import {
 } from './hidden-permission'
 import {
   CODEBUDDY_NO_PERSIST_FLAG,
+  closesHidden,
   DELETE_AGAIN_MS,
   hiddenRemoval,
   offersSessionFlag,
@@ -8001,8 +8003,11 @@ export class AcpConnection implements AgentConnection {
       }
       return
     }
-    if (removal === 'close' || removal === 'close-unprompted' || removal === 'close-and-clean') {
+    if (closesHidden(removal)) {
       await this.closeSession(sessionId).catch(failed)
+      if (removal === 'close-unprompted-file') {
+        await removeUnpromptedOmpSession(sessionId, this.hooks).catch(failed)
+      }
       return
     }
     await this.deleteSession(sessionId).catch(failed)

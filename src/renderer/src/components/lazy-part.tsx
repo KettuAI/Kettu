@@ -1,6 +1,7 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useLayoutEffect,
   useReducer,
   useState,
@@ -11,6 +12,12 @@ import {
 /** What `PartBoundary` shows until a part's code is in. */
 export const Placeholder = createContext<ReactNode>(null)
 
+/** Preload and readiness handle attached to every `lazyPart` component. */
+export interface LazyPartHandle {
+  preload: () => Promise<void>
+  isReady: () => boolean
+}
+
 /**
  * A component whose code loads when it is first drawn, for use in a `PartBoundary`. React's `lazy`
  * keeps a fallback it has shown for 300 ms, even when the code is there after ten, so every first
@@ -20,9 +27,10 @@ export const Placeholder = createContext<ReactNode>(null)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- as React's own `lazy`, which takes components of any props
 export function lazyPart<T extends ComponentType<any>>(
   load: () => Promise<{ default: T }>,
-): T & { preload: () => Promise<void> } {
+): T & LazyPartHandle {
   let part: T | null = null
   let loading: Promise<void> | null = null
+  const isReady = (): boolean => part !== null
   const preload = (): Promise<void> =>
     (loading ??= load().then(
       (module) => {
@@ -61,7 +69,72 @@ export function lazyPart<T extends ComponentType<any>>(
     return Loaded ? <Loaded {...props} /> : placeholder
   }
 
-  return Object.assign(LazyPart as unknown as T, { preload })
+  return Object.assign(LazyPart as unknown as T, { preload, isReady })
+}
+
+const DEFAULT_HOLD_TIMEOUT_MS = 300
+
+/**
+ * Holds the previously rendered value while a target `lazyPart` finishes loading so switching
+ * pages or tabs never flashes a blank placeholder between views. Commits `value` immediately on
+ * initial mount, when `target` is already loaded or null, when `canHold` returns false, on preload
+ * failure (so the boundary surfaces the error), or after `fallbackAfterMs` on slow networks.
+ */
+export function useReadyValue<T>(
+  value: T,
+  target: LazyPartHandle | null,
+  options?: {
+    canHold?: (previous: T, next: T) => boolean
+    fallbackAfterMs?: number
+  },
+): T {
+  const canHold = options?.canHold
+  const fallbackAfterMs = options?.fallbackAfterMs ?? DEFAULT_HOLD_TIMEOUT_MS
+  // Box values and handles in objects so React never invokes function components as state updaters.
+  const [shown, setShown] = useState<{ value: T }>(() => ({ value }))
+  const [released, setReleased] = useState<{ target: LazyPartHandle } | null>(null)
+
+  const targetReady = target === null || target.isReady()
+  const isReleased = target !== null && released?.target === target
+  const sameValue = Object.is(shown.value, value)
+  const holdAllowed = canHold ? canHold(shown.value, value) : true
+  const shouldHold = !sameValue && !targetReady && !isReleased && holdAllowed
+
+  if (!shouldHold && !sameValue) {
+    setShown({ value })
+    if (released !== null && targetReady) setReleased(null)
+  }
+
+  // Kick off the dynamic import during render so chunk fetching overlaps with the current frame.
+  if (shouldHold && target) {
+    target.preload().catch(() => {})
+  }
+
+  useEffect(() => {
+    if (!shouldHold || !target) return
+    let active = true
+    const commit = () => {
+      if (!active) return
+      setShown({ value })
+      setReleased(null)
+    }
+    const release = () => {
+      if (!active) return
+      setReleased({ target })
+      setShown({ value })
+    }
+    target.preload().then(commit, release)
+    const timer =
+      fallbackAfterMs > 0 && Number.isFinite(fallbackAfterMs)
+        ? window.setTimeout(release, fallbackAfterMs)
+        : undefined
+    return () => {
+      active = false
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [shouldHold, target, value, fallbackAfterMs])
+
+  return shouldHold ? shown.value : value
 }
 
 const soon = new Set<() => Promise<void>>()
@@ -75,7 +148,7 @@ let opened = false
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- as `lazyPart`
 export function lazySoon<T extends ComponentType<any>>(
   load: () => Promise<{ default: T }>,
-): T & { preload: () => Promise<void> } {
+): T & LazyPartHandle {
   const part = lazyPart(load)
   if (opened) void part.preload().catch(() => {})
   else soon.add(part.preload)

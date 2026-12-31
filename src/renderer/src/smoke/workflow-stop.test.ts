@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ThreadState, ToolEntry } from '@shared/thread'
-import type { RoundView, TaskView, WorkflowSuggestion } from '@shared/workflow'
-import { shouldHideCancelledTaskDelivery } from '../features/session/entries/workflow-tools'
+import type { ThreadEntry } from '@shared/thread'
+import type { RoundView, TaskView } from '@shared/workflow'
 import {
   chooseNewSessionMode,
   chooseWorkflow,
@@ -10,6 +9,7 @@ import {
   taskStarted,
   useWorkflowChoice,
 } from '../features/session/new-session/workflow-choice'
+import { placeWorkflows } from '../features/session/workflow-places'
 import { stepWord } from '../features/tasks/model'
 import {
   resolveWorkflowStepTrayMode,
@@ -186,125 +186,57 @@ describe('showWorkflowStepHeaderStop', () => {
   })
 })
 
-describe('shouldHideCancelledTaskDelivery', () => {
-  const cardId = 'wfs-abcdefghijkl'
-  const startToolEntry = {
+describe('placeWorkflows', () => {
+  const card = {
     kind: 'tool',
-    id: 'tool-suggest-1',
+    id: 'card',
     title: 'suggest_workflow',
     rawInput: '{}',
     status: 'completed',
     permission: null,
-    structured: { suggestion: { id: cardId } },
+    structured: { suggestion: { id: 'wfs-abcdefghijkl' } },
     content: [],
-  } as unknown as ToolEntry
+  } as unknown as ThreadEntry
+  const user = (id: string, extra: object = {}) =>
+    ({ kind: 'user', id, ...extra }) as unknown as ThreadEntry
+  const end = { kind: 'task_delivery', id: 'end', taskId: 'task-1' } as unknown as ThreadEntry
+  const place = (
+    entries: ThreadEntry[],
+    signature: string,
+    started: string | null | undefined = 'task-1',
+  ) =>
+    placeWorkflows(
+      entries.map((entry) => entry.id),
+      signature,
+      Object.fromEntries(entries.map((entry) => [entry.id, entry])),
+      () => started,
+    )
 
-  const threadWithStartCard = {
-    order: ['tool-suggest-1', 'delivery-1'],
-    byId: { 'tool-suggest-1': startToolEntry },
-  } as unknown as ThreadState
-
-  const threadWithoutStartCard = {
-    order: ['delivery-1'],
-    byId: {},
-  } as unknown as ThreadState
-
-  const startedCard = {
-    id: cardId,
-    sessionId: 'sess-origin',
-    answer: { kind: 'started', taskId: 'task-1' },
-  } as unknown as WorkflowSuggestion
-
-  it('hides a cancelled delivery only when it has no deliverables, no written workflow, and a matching start card', () => {
-    expect(
-      shouldHideCancelledTaskDelivery({
-        status: 'cancelled',
-        taskId: 'task-1',
-        deliverables: [],
-        written: null,
-        sessionId: 'sess-origin',
-        thread: threadWithStartCard,
-        suggestionsById: { [cardId]: startedCard },
-      }),
-    ).toBe(true)
-
-    expect(
-      shouldHideCancelledTaskDelivery({
-        status: 'cancelled',
-        taskId: 'task-1',
-        deliverables: [{ kind: 'file', title: 'Report', detail: null, path: 'report.md' }],
-        written: null,
-        sessionId: 'sess-origin',
-        thread: threadWithStartCard,
-        suggestionsById: { [cardId]: startedCard },
-      }),
-    ).toBe(false)
-
-    expect(
-      shouldHideCancelledTaskDelivery({
-        status: 'cancelled',
-        taskId: 'task-1',
-        deliverables: [],
-        written: { agentId: 'claude-code' },
-        sessionId: 'sess-origin',
-        thread: threadWithStartCard,
-        suggestionsById: { [cardId]: startedCard },
-      }),
-    ).toBe(false)
+  it('shows the result in the card while the user has not written since', () => {
+    expect(place([card, end], 'fq')).toEqual({
+      places: { 'task-1': { end: 'end', below: false, past: false } },
+      signature: 'fx',
+    })
+    // What another session or Kettu wrote is not the user going on.
+    expect(place([card, user('u1', { from: { kind: 'agent' } }), end], 'fuq').signature).toBe('fux')
   })
 
-  it('keeps a cancelled delivery visible when no matching start card is present in the session', () => {
-    expect(
-      shouldHideCancelledTaskDelivery({
-        status: 'cancelled',
-        taskId: 'task-1',
-        sessionId: 'sess-origin',
-        thread: threadWithoutStartCard,
-        suggestionsById: { [cardId]: startedCard },
-      }),
-    ).toBe(false)
-
-    expect(
-      shouldHideCancelledTaskDelivery({
-        status: 'cancelled',
-        taskId: 'task-other',
-        sessionId: 'sess-origin',
-        thread: threadWithStartCard,
-        suggestionsById: { [cardId]: startedCard },
-      }),
-    ).toBe(false)
-
-    expect(
-      shouldHideCancelledTaskDelivery({
-        status: 'cancelled',
-        taskId: 'task-1',
-        sessionId: 'sess-origin',
-        thread: threadWithStartCard,
-        suggestionsById: {},
-      }),
-    ).toBe(false)
+  it('shows the result below once the conversation went on', () => {
+    expect(place([card, user('u1'), end], 'fuq')).toEqual({
+      places: { 'task-1': { end: 'end', below: true, past: false } },
+      signature: 'fuo',
+    })
+    expect(place([card, end, user('u1')], 'fqu').places['task-1']).toEqual({
+      end: 'end',
+      below: false,
+      past: true,
+    })
   })
 
-  it('never hides done or dropped deliveries even when a start card is present', () => {
-    expect(
-      shouldHideCancelledTaskDelivery({
-        status: 'done',
-        taskId: 'task-1',
-        sessionId: 'sess-origin',
-        thread: threadWithStartCard,
-        suggestionsById: { [cardId]: startedCard },
-      }),
-    ).toBe(false)
-
-    expect(
-      shouldHideCancelledTaskDelivery({
-        status: 'dropped',
-        taskId: 'task-1',
-        sessionId: 'sess-origin',
-        thread: threadWithStartCard,
-        suggestionsById: { [cardId]: startedCard },
-      }),
-    ).toBe(false)
+  it('shows the result alone without a card, and waits for one that is not read yet', () => {
+    expect(place([end], 'q').signature).toBe('o')
+    expect(place([card, end], 'fq', null).signature).toBe('fo')
+    expect(place([card, end], 'fq', undefined).signature).toBe('fx')
   })
 })
 

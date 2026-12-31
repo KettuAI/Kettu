@@ -1,5 +1,8 @@
+import { useMemo } from 'react'
+import { useTranslation } from 'react-i18next'
 import { create } from 'zustand'
 import type { KettuRole } from '@shared/agent-host'
+import { roleText } from '@shared/template-view'
 import { hostAt } from '@renderer/lib/host'
 
 interface KettuRolesStore {
@@ -14,9 +17,22 @@ export const useKettuRolesStore = create<KettuRolesStore>()(() => ({ byHost: {} 
 
 const keyOf = (hostId: string | null): string => hostId ?? ''
 
-/** The host's roles, null being this computer; empty until they are read. */
+/**
+ * The host's roles, null being this computer, each named in the interface's language where it
+ * can be; empty until they are read.
+ */
 export function useKettuRoles(hostId: string | null): KettuRole[] {
-  return useKettuRolesStore((s) => s.byHost[keyOf(hostId)] ?? NONE)
+  const { i18n } = useTranslation()
+  const roles = useKettuRolesStore((s) => s.byHost[keyOf(hostId)] ?? NONE)
+  return useMemo(
+    () =>
+      roles.map((role) => {
+        if (!role.locales) return role
+        const { name, description } = roleText(role, i18n.language)
+        return { ...role, title: name, description }
+      }),
+    [roles, i18n.language],
+  )
 }
 
 const reading = new Map<string, Promise<void>>()

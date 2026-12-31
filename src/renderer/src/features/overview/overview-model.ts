@@ -11,6 +11,7 @@ import { getProjectOwnershipIndex } from '@shared/project-ownership'
 import { formatCjkBoundaries } from '@shared/overview-flow'
 import { FAILED_RUN_STATUSES, isActiveRun, type RoutineView } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
+import { keptSteps } from '@shared/task-steps'
 import type { TaskSummary } from '@shared/workflow'
 import { useInboxSenders, type InboxSenderRow } from '@renderer/features/inbox/senders-model'
 import {
@@ -18,6 +19,7 @@ import {
   useInboxRequestsStore,
 } from '@renderer/features/inbox/use-requests'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
+import { doingOf } from '@renderer/features/session/doing-text'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import {
   type ActivityItem,
@@ -202,8 +204,8 @@ function mapTaskToWorkItem(
     state = 'done'
   }
 
-  const doneSteps = task.steps.filter((s) => s.state === 'done').length
-  const totalSteps = task.steps.length
+  const steps = keptSteps(task)
+  const doneSteps = steps.filter((s) => s.state === 'done').length
   const live = task.status === 'running'
 
   return {
@@ -223,7 +225,7 @@ function mapTaskToWorkItem(
     agentId: task.agents[0] ?? null,
     bot: null,
     botName: null,
-    stepProgress: totalSteps > 0 ? { done: doneSteps, total: totalSteps } : null,
+    stepProgress: steps.length > 0 ? { done: doneSteps, total: steps.length } : null,
     subsessions: [],
     canStop: live,
     canArchive: !live && task.archivedAt === null,
@@ -841,7 +843,7 @@ export function overviewRowStatusLine(
       return t('overview.status.workflowStopped')
     }
     if (task.status === 'done') {
-      return t('overview.status.workflowDone', { count: task.steps.length })
+      return t('overview.status.workflowDone', { count: keptSteps(task).length })
     }
     if (task.status === 'dropped') {
       return t('overview.status.workflowDropped')
@@ -955,10 +957,7 @@ export function overviewRowStatusLine(
   }
 
   if (item.state === 'run') {
-    if (summary.plan?.current?.text) return summary.plan.current.text
-    if (summary.activity) return summary.activity.detail || summary.activity.title
-    if (summary.status === 'starting') return t('overview.status.starting')
-    return t('overview.status.running')
+    return doingOf(summary).text
   }
 
   if (item.state === 'done') {

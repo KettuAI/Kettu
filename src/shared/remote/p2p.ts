@@ -353,7 +353,9 @@ interface ParsedSrflxCandidate {
 }
 
 const CANDIDATE_RE =
-  /(?:^|\s)candidate:\S+\s+\d+\s+(udp|tcp)\s+\d+\s+(\S+)\s+(\d+)\s+typ\s+(\S+)(.*)$/i
+  /(?:^|\s)(?:a=)?candidate:\S+\s+\d+\s+(udp|tcp)\s+\d+\s+(\S+)\s+(\d+)\s+typ\s+(\S+)(.*)$/i
+// A UDP candidate can still show that STUN worked even if its mapping is unreadable.
+const UDP_CANDIDATE_TYPE = /\bcandidate:\S+\s+\S+\s+udp\s+(?:\S+\s+)*?typ\s+(\S+)/i
 
 function parseSrflxCandidate(line: string): ParsedSrflxCandidate | null {
   const match = CANDIDATE_RE.exec(line.trim())
@@ -378,7 +380,7 @@ function parseSrflxCandidate(line: string): ParsedSrflxCandidate | null {
  * servers:
  * - Multiple distinct external `(ip, port)` mappings for the same local `(raddr, rport)` base
  *   indicate Endpoint-Dependent Mapping (`'symmetric_nat'`).
- * - Zero `srflx` candidates when STUN servers were configured indicates UDP egress is blocked
+ * - Zero UDP `srflx` candidates when STUN servers were configured indicates UDP egress is blocked
  *   (`'udp_blocked'`).
  * - Otherwise returns the caller's transport fallback (`'timeout'` or `'ice_failed'`).
  */
@@ -394,11 +396,16 @@ export function diagnoseNatFromCandidates(
   }
 
   if (srflx.length === 0) {
-    return hadStunServers ? 'udp_blocked' : fallback
+    const sawUdpSrflx = localCandidates.some(
+      (line) => UDP_CANDIDATE_TYPE.exec(line)?.[1]?.toLowerCase() === 'srflx',
+    )
+    return hadStunServers && !sawUdpSrflx ? 'udp_blocked' : fallback
   }
 
   const mappedByBase = new Map<string, Set<string>>()
   for (const cand of srflx) {
+    // A missing or redacted base still proves STUN worked, but cannot identify a shared socket.
+    if (!cand.raddr || !cand.rport) continue
     const baseKey = `${cand.raddr}:${cand.rport}`
     let endpoints = mappedByBase.get(baseKey)
     if (!endpoints) {

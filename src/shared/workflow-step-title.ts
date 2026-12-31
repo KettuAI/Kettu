@@ -26,7 +26,15 @@ export interface ResolveStepTitleInput {
   summary?: Pick<SessionSummary, 'title' | 'task'> | null
   step?: Pick<
     TaskStepSummary,
-    'id' | 'name' | 'displayName' | 'prefix' | 'mode' | 'state' | 'generatedTitle' | 'heldByUser'
+    | 'id'
+    | 'name'
+    | 'displayName'
+    | 'prefix'
+    | 'mode'
+    | 'state'
+    | 'generatedTitle'
+    | 'heldByUser'
+    | 'skipped'
   > | null
   round?: Pick<
     RoundView,
@@ -210,10 +218,14 @@ export function resolveStepTitleParts(input: ResolveStepTitleInput): ResolvedSte
     normalizeHeldByUser(round?.heldByUser) !== null
   const isTerminal = step?.state === 'done' || round?.state === 'done' || round?.state === 'stopped'
   const isInactive =
-    step?.state === 'not_reached' || (step?.state === 'waiting' && !round) || isHeld
+    step?.state === 'not_reached' ||
+    (step?.state === 'waiting' && !round) ||
+    isHeld ||
+    step?.skipped === true
   const isWaitingInput =
     !isTerminal &&
     !isHeld &&
+    !step?.skipped &&
     (round?.state === 'person' ||
       (mode === 'input' &&
         (step?.state === 'needs_you' || step?.state === 'running' || step?.state === undefined)))

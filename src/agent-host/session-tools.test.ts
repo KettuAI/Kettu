@@ -103,6 +103,17 @@ describe('send_message now', () => {
     expect(out.structuredContent).toEqual({ id: 'started', delivered: 'steered' })
   })
 
+  it('says that it does not answer a workflow step that asks the user (#14109)', async () => {
+    const deps = tools()
+    const asks = vi.fn((id: string) => id === 'started')
+    Object.assign((deps.tools as unknown as { deps: object }).deps, { stepAsksUser: asks })
+    const out = await deps.tools.call(caller, 'send_message', { id: 'started', text: 'Yes' })
+    expect(deps.send).toHaveBeenCalledWith('started', 'Yes', expect.anything(), false)
+    expect(asks).toHaveBeenCalledWith('started', null)
+    expect(out.structuredContent).toMatchObject({ delivered: 'queued', question_open: true })
+    expect(JSON.stringify(out.content)).toContain('does not count as their answer')
+  })
+
   it('says why a message asked to go now was queued', async () => {
     const { tools: t } = tools({ delivered: 'queued', reason: 'its turn was ending' })
     const out = await t.call(caller, 'send_message', { id: 'started', text: 'x', now: true })

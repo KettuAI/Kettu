@@ -2,6 +2,7 @@
 // for chat Markdown tables.
 
 import { remoteImageLabel } from './markdown-image-label'
+import { isWebImage } from './markdown-web-images'
 
 export type ColumnKind = 'numeric' | 'short' | 'prose'
 
@@ -117,10 +118,13 @@ function textOf(node: HastNode | undefined): string {
   return (node.children ?? []).map(textOf).join('')
 }
 
-/** Whether a node holds an image drawn as a picture; a remote one is a link, which is text. */
+/** Whether an image is drawn as a picture, or as a box to load it from, and not as a link. */
+const isPicture = (node: HastNode): boolean => isWebImage(node) || remoteLabelOf(node) === null
+
+/** Whether a node holds an image drawn as a picture; a remote one in text is a link, so text. */
 export function hasPicture(node: HastNode | undefined): boolean {
   if (!node) return false
-  if (node.tagName === 'img') return remoteLabelOf(node) === null
+  if (node.tagName === 'img') return isPicture(node)
   return (node.children ?? []).some(hasPicture)
 }
 
@@ -334,7 +338,7 @@ function walkCellMeasure(
     return
   }
 
-  if (node.tagName === 'img' && remoteLabelOf(node) === null) {
+  if (node.tagName === 'img' && isPicture(node)) {
     const px = pictureWidthPx(node)
     state.atomCount++
     state.currentLinePx += px
