@@ -3,7 +3,7 @@
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import type { ContextBreakdown } from '@shared/agent-host'
 import { contextKey } from '@shared/context'
-import type { ConfigOption, SessionView, TokenTotals } from '@shared/thread'
+import type { ConfigOption, Patch, SessionView, TokenTotals } from '@shared/thread'
 import type { ModelTokens } from '../connection'
 import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
 import type { OutputSpeed } from '@shared/output-speed'
@@ -17,6 +17,8 @@ import {
 import { normalizeModel } from '../usage/model'
 import type { Live, Turn } from './live'
 import { CACHE_TTL_MS } from './constants'
+
+type SessionPatch = Extract<Patch, { op: 'session.update' }>
 
 /** When the session's prompt cache expires, from its main thread's latest request, if any. */
 export function cacheExpiresAt(live: Live): number | null {
@@ -55,6 +57,28 @@ export function sumModelTokens(models: ModelTokens[], usage: TokenTotals | null)
   let sum: TokenTotals | null = null
   for (const { tokens } of models) sum = addTokenTotals(sum, { ...tokens, thought: null })
   return { ...sum!, thought: usage?.thought ?? null }
+}
+
+/**
+ * Adds a request that ended to the session's tokens. An agent counts a turn only as it ends, so in
+ * a long one the session would show fewer tokens than its latest request alone. A newer count of
+ * the same request replaces it.
+ */
+export function countRequest(live: Live, patch: SessionPatch): SessionPatch {
+  const { turn, replaying } = live
+  const request = patch.changes.lastRequest
+  const usage = patch.changes.usage ?? live.thread.session.usage
+  if (!turn || turn.ended || replaying || !usage || !request || request.output === null)
+    return patch
+  const { at, output, cacheRead, cacheWrite } = request
+  const input = request.input ?? 0
+  const base = turn.counted ? turn.counted.base : usage.tokens
+  const before = turn.counted?.at === at ? turn.counted.before : usage.tokens
+  turn.counted = { base, before, at }
+  const total = input + (cacheRead ?? 0) + (cacheWrite ?? 0) + output
+  const tokens = { total, input, output, thought: null, cacheRead, cacheWrite }
+  const counted = { ...usage, tokens: addTokenTotals(before, tokens) }
+  return { ...patch, changes: { ...patch.changes, usage: counted } }
 }
 
 /** The session's model option, for an agent that names no model per turn. */

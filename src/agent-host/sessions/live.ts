@@ -32,6 +32,7 @@ import type {
   QueuedPrompt,
   SessionProviderView,
   ThreadState,
+  TokenTotals,
   ToolEntry,
   UserContent,
 } from '@shared/thread'
@@ -315,6 +316,11 @@ export interface Turn {
   ranAgentId?: AgentId
   /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
   cacheCheck: TurnCacheCheck
+  /**
+   * The requests already in the session's tokens, which the agent's own count of the turn replaces
+   * as it ends: what the tokens were before the turn, and before its latest request, sent at `at`.
+   */
+  counted?: { base: TokenTotals | null; before: TokenTotals | null; at: number }
   /** Kettu-initiated automatic `/compact` turn triggered to recover from context overflow. */
   autoCompact?: {
     replay?: {

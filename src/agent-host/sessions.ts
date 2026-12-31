@@ -1111,6 +1111,7 @@ import {
   modelOf,
   usageModelOf,
   cacheExpiresAt,
+  countRequest,
   sameContextBreakdown,
   sumModelTokens,
   turnCacheSample,
@@ -4548,6 +4549,7 @@ export class SessionManager {
           }
         }
       }
+      if (patch.op === 'session.update') patch = countRequest(live, patch)
       if (
         patch.op === 'session.update' &&
         'lastRequest' in patch.changes &&
@@ -33331,7 +33333,11 @@ export class SessionManager {
           ? { autoCompactWindow: usage.autoCompactWindow }
           : {}),
         cost: usage?.cost ?? null,
-        tokens: addTokenTotals(usage?.tokens ?? null, turnTokens),
+        // The agent's own count, in place of the requests counted as they ended.
+        tokens: addTokenTotals(
+          (turn.counted ? turn.counted.base : usage?.tokens) ?? null,
+          turnTokens,
+        ),
         ...(cache ? { cache } : {}),
         ...(pending ? { pending: true } : {}),
       }
