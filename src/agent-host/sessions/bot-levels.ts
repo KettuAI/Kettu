@@ -76,8 +76,8 @@ function ownScopeOf(live: Live): PermissionScope | null {
 }
 
 export class BotLevels {
-  /** The raises being saved, by session: one that cannot be is taken back, so turns wait for it. */
-  private readonly saving = new Map<string, Promise<boolean>>()
+  /** The last step of a raise under way, by session: the next one and any turn wait for it. */
+  private readonly steps = new Map<string, Promise<unknown>>()
 
   constructor(private readonly host: BotLevelsHost) {}
 
@@ -160,13 +160,33 @@ export class BotLevels {
    * not be made.
    */
   stepRaise(sessionId: string, level: BotGrantLevel, step: WorkRaiseStep): Promise<boolean> {
+    return this.oneByOne(sessionId, () => this.takeStep(sessionId, level, step))
+  }
+
+  /** Runs `step` once the session's earlier ones are done, as one may put back what another raises. */
+  private oneByOne<T>(sessionId: string, step: () => Promise<T>): Promise<T> {
+    const taken = (this.steps.get(sessionId) ?? Promise.resolve()).then(step)
+    const settled = taken
+      .catch(() => {})
+      .then(() => {
+        if (this.steps.get(sessionId) === settled) this.steps.delete(sessionId)
+      })
+    this.steps.set(sessionId, settled)
+    return taken
+  }
+
+  private async takeStep(
+    sessionId: string,
+    level: BotGrantLevel,
+    step: WorkRaiseStep,
+  ): Promise<boolean> {
     if (step === 'start') return this.startRaise(sessionId, level)
     if (step === 'undo') return this.undoRaise(sessionId, level)
     if (step === 'done') return this.finishRaise(sessionId, level)
     // Such as after a stop that cut an earlier raise short once its order was saved.
     const { botWorkRaise, botWorkPermission: held } = this.host.recordOf(sessionId)
     const behind = held && grantLevelRank(held.level) < grantLevelRank(level)
-    return botWorkRaise || behind ? this.raiseWork(sessionId, level) : Promise.resolve(true)
+    return botWorkRaise || behind ? this.raiseWork(sessionId, level) : true
   }
 
   /** Notes on disk, before the session changes, what it goes back to unless its work is raised. */
@@ -183,11 +203,11 @@ export class BotLevels {
   /** Raises the session with its order, unless a turn that came first has put it back already. */
   private async finishRaise(sessionId: string, level: BotGrantLevel): Promise<boolean> {
     const live = await this.host.revive(sessionId)
-    const { agentId, botWorkRaise, botWorkPermission: held } = live.record
+    const { agentId, botWorkRaise, botWorkPermission } = live.record
     const mode = knownModeOf(live)
-    if (!botWorkRaise && held && mode && botModeAllowedByCeiling(agentId, mode, held.level)) {
-      return false
-    }
+    // The note stays where that could not be saved.
+    const before = botWorkRaise ?? botWorkPermission
+    if (before && mode && botModeAllowedByCeiling(agentId, mode, before.level)) return false
     return this.raiseWork(sessionId, level)
   }
 
@@ -244,7 +264,7 @@ export class BotLevels {
 
   /** Whether a raise may still refuse the session a turn, so that any other starts without a wait. */
   checksTurn({ id, record }: Live): boolean {
-    return record.botWorkRaise !== undefined || this.saving.has(id)
+    return record.botWorkRaise !== undefined || this.steps.has(id)
   }
 
   /**
@@ -252,14 +272,15 @@ export class BotLevels {
    * was not made, as when the host stopped meanwhile, and cannot be put back now that its agent is
    * there.
    */
-  async refusesTurn(live: Live): Promise<HostError | null> {
-    await this.saving.get(live.id)
-    const { botWorkRaise: raise, botWorkPermission: held } = live.record
-    if (!raise) return null
-    // Its work may have been lowered further since.
-    const level = minGrantLevel(raise.level, held?.level)
-    if (await this.undoRaise(live.id, level, true)) return null
-    return new HostError('restricted', t('session.workLevelNotHeld'))
+  refusesTurn(live: Live): Promise<HostError | null> {
+    return this.oneByOne(live.id, async () => {
+      const { botWorkRaise: raise, botWorkPermission: held } = live.record
+      if (!raise) return null
+      // Its work may have been lowered further since.
+      const level = minGrantLevel(raise.level, held?.level)
+      if (await this.undoRaise(live.id, level, true)) return null
+      return new HostError('restricted', t('session.workLevelNotHeld'))
+    })
   }
 
   /** The owner picked a mode themselves, which stands whatever a raise left behind. */
@@ -308,20 +329,13 @@ export class BotLevels {
     record.botWorkPermission = { level, ...(mode === null ? {} : { requestedMode: mode }) }
     delete record.botWorkRaise
     // Not raised on disk yet, it would go back to its old level after a stop.
-    const saving = this.keep(live)
-      .catch(() => false)
-      .then((saved) => {
-        if (this.saving.get(sessionId) === saving) this.saving.delete(sessionId)
-        if (saved) return true
-        if (live.outsideTurn) live.outsideTurn.before = heldTo
-        else live.routineScope = heldTo
-        Object.assign(live, { routineMode, startedMode, taskPermission })
-        Object.assign(record, { botTurnRestore, permissionPolicy, botWorkPermission, botWorkRaise })
-        this.host.persist(live)
-        return false
-      })
-    this.saving.set(sessionId, saving)
-    return saving
+    if (await this.keep(live).catch(() => false)) return true
+    if (live.outsideTurn) live.outsideTurn.before = heldTo
+    else live.routineScope = heldTo
+    Object.assign(live, { routineMode, startedMode, taskPermission })
+    Object.assign(record, { botTurnRestore, permissionPolicy, botWorkPermission, botWorkRaise })
+    this.host.persist(live)
+    return false
   }
 
   /**

@@ -94,6 +94,7 @@ async function startHost() {
       resumeSession: async (sessionId) => ({ sessionId, config: config(agentId, sessionId) }),
       setConfigOption: async (id, option, value) => {
         if (option === 'mode' && hooks.keepsMode) throw new Error('The agent keeps its mode')
+        if (option === 'mode') await hooks.beforeMode?.(String(value))
         if (option === 'mode') modeOf.set(id, String(value))
         return config(agentId, id)
       },
@@ -272,6 +273,8 @@ async function startHost() {
     beforeRaise?: () => Promise<unknown>
     /** The mode the agents open a session in, as their own settings may say. */
     opensIn?: string
+    /** Runs before an agent takes a mode. */
+    beforeMode?: (mode: string) => Promise<unknown>
     /** The agents refuse to change their mode. */
     keepsMode?: boolean
     /** The host stops before a session whose raise was refused is put back. */
@@ -644,6 +647,45 @@ it('does not raise the order of a session that a message has put back first', as
   expect(await work.level()).toBe('read')
   expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'default' })
 })
+
+it.each([true, false])(
+  'does not raise the order while a message is putting the session back (saved: %s)',
+  async (saves) => {
+    const h = await startHost()
+    const work = await h.deliver('full', 'plan')
+    const { file } = (h.sessions as unknown as { deps: { file: SessionsFileStore } }).deps
+    let narrow: (() => void) | undefined
+    h.hooks.beforeRaise = async () => {
+      h.hooks.beforeMode = () => new Promise<void>((resolve) => (narrow = resolve))
+      await h.sessions.queue(work.id, [{ type: 'text', text: 'Meanwhile' }])
+      await vi.waitFor(() => expect(narrow).toBeDefined())
+    }
+    const asked = work.change({ mode: 'full-access' })
+    await vi.waitFor(() => expect(narrow).toBeDefined())
+    // The order is saved by now, and the agent has not answered yet.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    h.hooks.beforeMode = undefined
+    if (!saves) vi.spyOn(file, 'flushWritten').mockResolvedValueOnce(false)
+    narrow!()
+    expect((await asked).isError).toBe(true)
+    expect(await work.level()).toBe('read')
+    expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'default' })
+    expect(h.liveOf(work.id).record).toMatchObject({ botWorkPermission: { level: 'read' } })
+    if (saves) {
+      await vi.waitFor(() =>
+        expect(h.seen.at(-1)).toMatchObject({ mode: 'default', level: 'read' }),
+      )
+    }
+
+    // Nothing of it stands in the way of the next raise.
+    h.hooks.beforeRaise = undefined
+    await vi.waitFor(async () =>
+      expect((await work.change({ mode: 'full-access' })).isError).toBeUndefined(),
+    )
+    expect(await work.level()).toBe('full')
+    expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'bypassPermissions' })
+  },
+)
 
 it('holds a message back until the raise is saved, and runs it no wider when it cannot be', async () => {
   const h = await startHost()

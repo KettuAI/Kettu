@@ -198,7 +198,8 @@ const UNRANKED_WIDEST_MODES: Partial<Record<HarnessId, string>> = {
 export function isUnrankedWidestMode(mode: string, agent: AgentId): boolean {
   const harness = harnessOf(agent)
   if (isRanked(harness)) return false
-  return isUnrankedFullAccessMode(mode, agent) || UNRANKED_WIDEST_MODES[harness] === mode.trim()
+  const id = mode.trim().toLowerCase()
+  return isUnrankedFullAccessMode(mode, agent) || UNRANKED_WIDEST_MODES[harness] === id
 }
 
 /**

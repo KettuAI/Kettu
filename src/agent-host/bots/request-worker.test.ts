@@ -482,6 +482,8 @@ it('raises a read-only order for the mode an unranked agent works freely in (#13
   expect(elevateWorkPermission(raised, { agentId: 'opencode', mode: 'build' })).toBe(true)
   expect(raised.level).toBe('full')
   expect(raised.requestedMode).toBeUndefined()
+  // Matched to the offered mode in any case, so the order counts it alike.
+  expect(elevateWorkPermission(order(), { agentId: 'opencode', mode: 'Build' })).toBe(true)
   // The same id is a narrower mode on ZCode.
   expect(elevateWorkPermission(order(), { agentId: 'zcode', mode: 'build' })).toBe(false)
   expect(elevateWorkPermission(order(), { agentId: 'opencode', mode: 'plan' })).toBe(false)
