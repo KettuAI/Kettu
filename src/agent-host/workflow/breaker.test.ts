@@ -396,4 +396,73 @@ describe('workflow duration circuit breaker reliability (#11664)', () => {
       hs2.engine.close()
     }
   })
+
+  it('pauses the max_duration timer while a task is held by the user and resumes counting on retry', async () => {
+    let clock = 1_000_000
+    const hs = await makeHarness({ now: () => clock })
+    const task = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowId,
+      text: 'Held duration pause test',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+    })
+    await hs.settle()
+    const step1 = hs.engine.get(task.id).rounds[0]!.sessionId!
+
+    // Run actively for 100 minutes (out of 240m limit), then user stops the step.
+    clock += 100 * 60_000
+    hs.engine.turnEnded(step1, { byUser: false, cancelled: true, cancelledByUser: true })
+    await hs.settle()
+    expect(hs.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      heldByUser: 'stopped',
+    })
+
+    // 10 hours pass while held by the user (plus power resume and restart) -> must NOT trip.
+    hs.engine.power('suspend')
+    clock += 10 * 60 * 60_000
+    hs.engine.power('resume')
+    hs.engine.checkCircuitBreakers()
+    await hs.settle()
+    expect(hs.engine.get(task.id).circuitBreaker?.tripped ?? null).toBeNull()
+
+    const persisted = hs.store.get(task.id)!
+    hs.engine.close()
+
+    // Another 5 hours offline before restart -> still held, still not tripped.
+    clock += 5 * 60 * 60_000
+    const hs2 = await makeHarness({
+      now: () => clock,
+      stored: [persisted],
+      live: [step1],
+    })
+    try {
+      await hs2.settle()
+      expect(hs2.engine.get(task.id).circuitBreaker?.tripped ?? null).toBeNull()
+      expect(hs2.engine.get(task.id).rounds[0]?.heldByUser).toBe('stopped')
+
+      // User clicks "Keep going" (retry): timer resumes with 140 minutes remaining.
+      await hs2.engine.retry(task.id, 'plan', null)
+      await hs2.settle()
+      expect(hs2.engine.get(task.id).rounds[0]?.heldByUser).toBeUndefined()
+
+      // 130 active minutes later (total active = 230m < 240m): still not tripped.
+      clock += 130 * 60_000
+      hs2.engine.checkCircuitBreakers()
+      await hs2.settle()
+      expect(hs2.engine.get(task.id).circuitBreaker?.tripped ?? null).toBeNull()
+
+      // 15 more active minutes (total active = 245m >= 240m): trips max_duration now.
+      clock += 15 * 60_000
+      hs2.engine.checkCircuitBreakers()
+      await hs2.settle()
+      expect(hs2.engine.get(task.id).circuitBreaker?.tripped).toMatchObject({
+        kind: 'max_duration',
+        limit: 240,
+      })
+    } finally {
+      hs2.engine.close()
+    }
+  })
 })

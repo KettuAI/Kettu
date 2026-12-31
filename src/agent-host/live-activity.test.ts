@@ -2012,4 +2012,38 @@ describe('buildHostActivitySnapshot follow metadata and entity catalog (#9844)',
       vi.useRealTimers()
     }
   })
+
+  it('omits user-held workflow tasks from running, error, and needs-you live activity', () => {
+    const heldTask = makeTask({
+      running: false,
+      needsYou: false,
+      needKinds: [],
+      error: false,
+      steps: [
+        makeStep({
+          id: 'design',
+          name: 'Design',
+          state: 'waiting',
+          heldByUser: 'stopped',
+          rounds: 1,
+          agentId: 'claude-code',
+          sessionId: 'step-design-1',
+        }),
+        makeStep({ id: 'build', name: 'Build', state: 'not_reached' }),
+        makeStep({ id: 'ship', name: 'Ship it', state: 'not_reached' }),
+      ],
+      rounds: [makeRound({ state: 'working', heldByUser: 'stopped', stuck: null })],
+      needs: [],
+    })
+
+    const snap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [heldTask],
+    })
+
+    expect(snap.running).toEqual([])
+    expect(snap.error).toEqual([])
+    expect(snap.ended).toEqual([])
+  })
 })

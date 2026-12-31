@@ -26,6 +26,7 @@ import {
   Note01Icon,
   NotificationOff01Icon,
   RefreshIcon,
+  StopCircleIcon,
   Tick02Icon,
   TickDouble02Icon,
   TimeScheduleIcon,
@@ -66,6 +67,7 @@ import { SessionView } from '@renderer/features/session/session-view'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useOutputs } from '@renderer/features/sidebar/use-outputs'
 import { NeedCards } from '@renderer/features/tasks/needs'
+import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { errorMessage, host } from '@renderer/lib/host'
 import { rowGlide } from '@renderer/lib/row-glide'
@@ -75,6 +77,7 @@ import { agentName } from '@renderer/stores/agents'
 import { resolveShownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { markSessionsRead, markSessionUnread } from '@renderer/stores/sessions'
+import { openTaskOn } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import {
@@ -82,7 +85,6 @@ import {
   openBot,
   openRoutine,
   openSession,
-  openTask,
   setInboxShownBot,
 } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
@@ -1249,13 +1251,14 @@ function WaitingTaskReader({
   pager: InboxWaitingPager | null
   onBack: () => void
 }) {
-  const { t, i18n } = useTranslation('overview')
+  const { t, i18n } = useTranslation(['overview', 'tasks'])
   const now = useNow()
   const hostName = useHostName()
   const otherHosts = useOtherHosts()
   const task = item.task!
   const taskView = useTasksStore((s) => s.views[task.id])
   const [settled, setSettled] = useState(false)
+  const [stopping, setStopping] = useState(false)
 
   useEffect(() => {
     if (taskView) return
@@ -1350,7 +1353,11 @@ function WaitingTaskReader({
           <section className="k-oi-more" aria-label={t('inbox.thisWork.heading')}>
             <h2>{t('inbox.thisWork.heading')}</h2>
             <div ref={THIS_WORK_GLIDE} className="k-ib-rows">
-              <button type="button" className="k-ib-att" onClick={() => openTask(task.id)}>
+              <button
+                type="button"
+                className="k-ib-att"
+                onClick={() => openTaskOn(task.id, item.hostId)}
+              >
                 <span className="k-ib-att__icon" aria-hidden="true">
                   <Icon icon={FlowIcon} size={17} stroke={1.6} />
                 </span>
@@ -1362,8 +1369,17 @@ function WaitingTaskReader({
                   <Icon icon={ArrowUpRight01Icon} size={14} stroke={1.9} />
                 </span>
               </button>
+              {task.status === 'running' && (
+                <button type="button" className="k-ib-att" onClick={() => setStopping(true)}>
+                  <span className="k-ib-att__icon" aria-hidden="true">
+                    <Icon icon={StopCircleIcon} size={17} stroke={1.6} />
+                  </span>
+                  <span className="k-ib-att__name">{t('tasks:stepTray.stopWorkflow')}</span>
+                </button>
+              )}
             </div>
           </section>
+          <CancelTaskDialog task={task} open={stopping} onOpenChange={setStopping} />
         </article>
       </div>
     </div>

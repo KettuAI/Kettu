@@ -135,10 +135,10 @@ function installTarget(params: unknown) {
   return { ...installedPlugin(params), ...(undoInstall ? { undoInstall } : {}) }
 }
 
-/** Checks the parameters of the `mcp.*`, `market.*`, `avatarPacks.*`, `plugins.*`, `star.*` methods. */
+/** Checks the parameters of the `mcp.*`, `market.*`, `avatarPacks.*`, `cards.*`, `botTemplates.*`, `plugins.*`, `star.*` methods. */
 export function marketValidators(
   platform: Platform,
-): ValidatorsOf<'mcp' | 'market' | 'avatarPacks' | 'cards' | 'plugins' | 'star'> {
+): ValidatorsOf<'mcp' | 'market' | 'avatarPacks' | 'cards' | 'botTemplates' | 'plugins' | 'star'> {
   return {
     'mcp.status': none,
     'mcp.retry': none,
@@ -816,6 +816,26 @@ export function marketValidators(
       return { ref: cardRef(o), enabled: o.enabled }
     },
     'cards.remove': (params) => ({ ref: cardRef(fields(params)) }),
+    'botTemplates.list': (params) => {
+      if (params !== undefined && params !== null) fields(params)
+      return undefined
+    },
+    'botTemplates.preview': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'botTemplates.installMarketplace': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'botTemplates.installFolder': (params) => ({
+      path: absolutePath(fields(params), 'path', platform),
+    }),
+    'botTemplates.remove': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'botTemplates.exportFromBot': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        targetDir: absolutePath(o, 'targetDir', platform),
+      }
+    },
+    'botTemplates.preparePublishFromBot': (params) => ({
+      botId: string(fields(params), 'botId', ID_CHARS),
+    }),
     'avatarPacks.list': (params) => {
       if (params !== undefined && params !== null) fields(params)
       return undefined

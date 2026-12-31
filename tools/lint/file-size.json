@@ -92,7 +92,7 @@
   "src/renderer/src/stores/sessions.ts": 4550,
   "src/renderer/src/stores/threads.ts": 2300,
   "src/renderer/src/stores/view.ts": 6050,
-  "src/renderer/src/styles/globals.css": 3000,
+  "src/renderer/src/styles/globals.css": 2950,
   "src/renderer/src/styles/tokens.css": 3300,
   "src/shared/agent-host.ts": 6300,
   "src/shared/bots.ts": 5350,

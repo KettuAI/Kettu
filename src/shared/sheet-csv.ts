@@ -2,8 +2,8 @@
 // not change keeps the file's own bytes, such as its quotes and line ends, so only edits differ.
 
 import {
-  normalFormula,
   resolveCells,
+  SHEET_LIMITS,
   usedRange,
   type Workbook,
   type WorkbookSheet,
@@ -119,7 +119,9 @@ function rowsOf(source: string): Row[] {
 const same = (field: Field | undefined, cell: CsvCell | undefined): boolean => {
   const { text, formula } = cell ?? EMPTY
   const value = field?.value ?? ''
-  if (formula !== null && value.startsWith('=')) return normalFormula(value) === formula
+  if (formula !== null) return value === formula
+  // Only oversized '=' fields import as text. Replacing a formula with its text is an edit.
+  if (value.startsWith('=') && value.length <= SHEET_LIMITS.formula) return false
   return value === text
 }
 
@@ -206,9 +208,10 @@ export function csvOver(file: string, cells: readonly CsvCell[][]): string {
       const was = from?.fields[col]
       const cell = line[col] ?? EMPTY
       if (was && same(was, cell)) return was
-      const raw = csvField(cell.text)
+      const value = exportedCsvText(cell)
+      const raw = csvField(value)
       const quote = was?.raw.startsWith('"') && !raw.startsWith('"')
-      return { raw: quote ? `"${raw}"` : raw, value: cell.text }
+      return { raw: quote ? `"${raw}"` : raw, value }
     })
     return { fields, end: from?.end ?? lineEnd }
   })

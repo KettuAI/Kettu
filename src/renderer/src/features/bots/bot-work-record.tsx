@@ -2,6 +2,7 @@
 // it ran and how it went, with search, filters by source and result, and single/bulk deletion for
 // finished records.
 
+import '@renderer/styles/affect/settings-archived.css'
 import {
   memo,
   useCallback,

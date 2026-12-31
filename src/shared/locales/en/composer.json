@@ -278,6 +278,7 @@
       "used": "Context used",
       "summary": "{{percent}}% used · {{used}} / {{size}}",
       "autoCompactAt": "Auto-compacts at {{size}}",
+      "autoCompactLimit": "Auto-compact limit · {{size}} model context",
       "session": "This session",
       "input": "Input",
       "output": "Output",

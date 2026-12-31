@@ -2,6 +2,8 @@
 // and in the full-sheet narrow-window Inbox view. Uses four groups (To do, New, Later, Seen),
 // one shared gliding hover fill, and the bottom-left 6-second Undo bar.
 
+import './inbox.css'
+import '@renderer/features/overview/overview.css'
 import { useCallback, useMemo } from 'react'
 import {
   ArrowDown01Icon,

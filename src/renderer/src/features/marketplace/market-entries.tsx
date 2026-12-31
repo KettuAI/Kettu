@@ -68,6 +68,12 @@ import { serverSubject, skillSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
 import { useGetCard, useListingCard } from './card-get'
 import { CardCover } from './card-sample'
+import {
+  useGetBotTemplate,
+  useGetMarketRole,
+  useListingBotTemplate,
+  useListingMarketRole,
+} from './template-get'
 import { MarketTips } from './tip-coin'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
 import { useListingText } from './use-item-text'
@@ -522,6 +528,10 @@ function ListingCard({ item, view }: { item: CommunityItem; view: EntryView }) {
       return <PackCard item={item} view={view} />
     case 'card':
       return <ReplyCard item={item} view={view} />
+    case 'bot-template':
+      return <BotTemplateCard item={item} view={view} />
+    case 'role':
+      return <RoleTemplateCard item={item} view={view} />
     case 'workflow':
       return <ListedWorkflowCard item={item} view={view} />
     case 'skill':
@@ -893,6 +903,88 @@ function ReplyCard({ item, view }: { item: CommunityItem; view: EntryView }) {
             deed={newer ? 'new' : 'get'}
             busy={busy}
             label={busy && !newer ? t('market.is.installing') : verb}
+            ariaLabel={label(verb)}
+            disabled={offline}
+            onClick={() => void get(item.id)}
+          />
+        )
+      }
+    />
+  )
+}
+
+function BotTemplateCard({ item, view }: { item: CommunityItem; view: EntryView }) {
+  const { t } = useTranslation('marketplace')
+  const offline = useHostAway(useHostScope().hostId) !== null
+  const listed = useListed(item, view)
+  const cached = useListingBotTemplate(item.id)
+  const { busy, startFromTemplate } = useGetBotTemplate()
+  const label = useActionLabel(listed.name)
+  const newer = cached && item.version && item.version !== cached.version ? item.version : null
+  const verb = t(newer ? 'market.do.review' : 'market.do.use')
+  return (
+    <MarketCard
+      {...listed}
+      note={newer ? { tone: 'new', text: t('market.is.updateReady', { version: newer }) } : null}
+      action={
+        newer ? (
+          <CardButton
+            deed="new"
+            label={verb}
+            ariaLabel={label(verb)}
+            disabled={offline}
+            onClick={listed.onOpen}
+          />
+        ) : (
+          <CardButton
+            deed={cached ? 'own' : 'get'}
+            busy={busy}
+            label={busy ? t('market.is.installing') : verb}
+            ariaLabel={label(verb)}
+            disabled={offline}
+            onClick={() => void startFromTemplate(item.id, cached)}
+          />
+        )
+      }
+    />
+  )
+}
+
+function RoleTemplateCard({ item, view }: { item: CommunityItem; view: EntryView }) {
+  const { t } = useTranslation('marketplace')
+  const offline = useHostAway(useHostScope().hostId) !== null
+  const listed = useListed(item, view)
+  const role = useListingMarketRole(item.id)
+  const { busy, get } = useGetMarketRole()
+  const label = useActionLabel(listed.name)
+  const newer = role && item.version && item.version !== role.version ? item.version : null
+  const verb = t(newer ? 'market.do.review' : 'market.do.install')
+  return (
+    <MarketCard
+      {...listed}
+      note={
+        newer
+          ? { tone: 'new', text: t('market.is.updateReady', { version: newer }) }
+          : role && !role.enabled
+            ? OFF(t)
+            : null
+      }
+      action={
+        role && !newer ? (
+          <Here />
+        ) : newer ? (
+          <CardButton
+            deed="new"
+            label={verb}
+            ariaLabel={label(verb)}
+            disabled={offline}
+            onClick={listed.onOpen}
+          />
+        ) : (
+          <CardButton
+            deed="get"
+            busy={busy}
+            label={busy ? t('market.is.installing') : verb}
             ariaLabel={label(verb)}
             disabled={offline}
             onClick={() => void get(item.id)}

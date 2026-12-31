@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -15,77 +16,21 @@ import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { SegmentedControl } from '@renderer/components/segmented-control'
 import { copyOrTell } from '@renderer/lib/clipboard'
-import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { cn } from '@renderer/lib/utils'
+import {
+  computeBreakout,
+  findBreakoutViewport,
+  MIN_PICTURE_SCALE,
+  observePictureElements,
+  pictureInlineSizes,
+  retainWidePicture,
+  sameBreakout,
+  type BreakoutLayout,
+} from './picture-layout'
 
-/**
- * Minimum inline scale floor relative to natural SVG width. Wide diagrams stop shrinking at 80%
- * of their intrinsic width so node labels remain legible and scroll smoothly within the stage.
- */
-const MIN_PICTURE_SCALE = 0.8
 const DRAG_THRESHOLD_PX = 3
 
 type PictureOverflow = { left: boolean; right: boolean }
-
-interface PictureInlineSize {
-  border: number
-  content: number
-}
-
-const pictureMeasures = new Map<Element, () => void>()
-const pictureInlineSizes = new Map<Element, PictureInlineSize>()
-let sharedPictureObserver: ResizeObserver | null = null
-const deferredPictureMeasures = new Set<() => void>()
-let stopPictureResizeWatch: (() => void) | null = null
-
-function observePictureStage(targets: Element[], onResize: () => void): () => void {
-  if (typeof ResizeObserver !== 'function') return () => {}
-  sharedPictureObserver ??= new ResizeObserver((entries) => {
-    const callbacks = new Set<() => void>()
-    for (const entry of entries) {
-      const border = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
-      const content = entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
-      const prev = pictureInlineSizes.get(entry.target)
-      if (prev && prev.border === border && prev.content === content) continue
-      pictureInlineSizes.set(entry.target, { border, content })
-      const cb = pictureMeasures.get(entry.target)
-      if (cb) callbacks.add(cb)
-    }
-    if (callbacks.size === 0) return
-    if (isShellResizing()) {
-      for (const cb of callbacks) deferredPictureMeasures.add(cb)
-      stopPictureResizeWatch ??= observeShellResize(null, (resizing) => {
-        if (resizing) return
-        stopPictureResizeWatch?.()
-        stopPictureResizeWatch = null
-        if (deferredPictureMeasures.size === 0) return
-        const batch = [...deferredPictureMeasures]
-        deferredPictureMeasures.clear()
-        for (const cb of batch) cb()
-      })
-      return
-    }
-    for (const cb of callbacks) cb()
-  })
-  for (const target of targets) {
-    pictureMeasures.set(target, onResize)
-    sharedPictureObserver.observe(target)
-  }
-  return () => {
-    deferredPictureMeasures.delete(onResize)
-    for (const target of targets) {
-      sharedPictureObserver?.unobserve(target)
-      pictureMeasures.delete(target)
-      pictureInlineSizes.delete(target)
-    }
-    if (pictureMeasures.size === 0 && sharedPictureObserver) {
-      sharedPictureObserver.disconnect()
-      sharedPictureObserver = null
-      stopPictureResizeWatch?.()
-      stopPictureResizeWatch = null
-    }
-  }
-}
 
 function measureStageOverflow(el: HTMLElement): PictureOverflow {
   const max = el.scrollWidth - el.clientWidth
@@ -125,11 +70,11 @@ export function BlockFrame({
 }
 
 /**
- * A picture drawn from a block, an SVG or a diagram: transparent and borderless in the prose, with
- * a dedicated non-overlapping action strip above the diagram stage so hover controls never cover
- * diagram nodes. Wide diagrams clamp at a readable minimum scale floor and scroll horizontally
- * inside the bounded stage with edge fades and mouse drag-pan support. With `open`, double
- * clicking the picture or clicking the expand icon opens the frameless canvas viewer.
+ * A picture drawn from a block, an SVG or a diagram: transparent and borderless in the prose,
+ * centered at natural width and breaking out past the reading column in session replies up to
+ * 24 px from the pane edges. Hover controls float in a frosted top-right pill. Wide pictures clamp
+ * at a 75% scale floor and scroll horizontally across the full pane width with edge fades and
+ * mouse drag-pan support.
  */
 export function BlockPicture({
   actions,
@@ -146,13 +91,15 @@ export function BlockPicture({
   actions: ReactNode
   open?: { label: string; onOpen: (picture: HTMLImageElement) => void }
   paper?: boolean
-  /** Intrinsic CSS pixel width of the diagram or SVG, used to enforce the readable scale floor. */
+  /** Intrinsic CSS pixel width of the diagram or SVG, used for breakout and scale floor math. */
   naturalWidth?: number
 }) {
+  const root = useRef<HTMLDivElement>(null)
   const picture = useRef<HTMLImageElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const scrolledRef = useRef(false)
   const [loaded, setLoaded] = useState<{ src: string | undefined; width: number } | null>(null)
+  const [breakout, setBreakout] = useState<BreakoutLayout | null>(null)
   const [overflow, setOverflow] = useState<PictureOverflow>({ left: false, right: false })
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<{
@@ -166,6 +113,17 @@ export function BlockPicture({
     positiveWidth(naturalWidth) ??
     positiveWidth(width) ??
     (loaded !== null && loaded.src === props.src ? loaded.width : null)
+
+  const updateBreakout = useCallback(() => {
+    const el = root.current
+    if (!el || intrinsicWidth === null) {
+      setBreakout((prev) => (prev === null ? prev : null))
+      return
+    }
+    const viewport = findBreakoutViewport(el)
+    const next = viewport ? computeBreakout(el, viewport, intrinsicWidth) : null
+    setBreakout((prev) => (sameBreakout(prev, next) ? prev : next))
+  }, [intrinsicWidth])
 
   const updateOverflow = useCallback((forceDomRead = false) => {
     const el = stage.current
@@ -191,11 +149,33 @@ export function BlockPicture({
     setOverflow((prev) => (prev.left === next.left && prev.right === next.right ? prev : next))
   }, [])
 
+  useLayoutEffect(() => {
+    updateBreakout()
+  }, [updateBreakout])
+
+  const hasBreakout = breakout !== null
+  useLayoutEffect(() => {
+    const el = root.current
+    if (!el || !hasBreakout) return
+    const cleanups: (() => void)[] = []
+    const item = el.closest('[data-slot="message-scroller-item"]')
+    if (item) cleanups.push(retainWidePicture(item))
+    const chunk = el.closest('.markdown-chunk')
+    if (chunk) cleanups.push(retainWidePicture(chunk))
+    return () => {
+      for (const cleanup of cleanups) cleanup()
+    }
+  }, [hasBreakout])
+
   useEffect(() => {
     const el = stage.current
-    if (!el) return
+    const host = root.current
+    if (!el || !host) return
     let frame = 0
-    const onResize = () => updateOverflow(false)
+    const onResize = () => {
+      updateBreakout()
+      updateOverflow(false)
+    }
     const onScroll = () => {
       scrolledRef.current = true
       if (frame !== 0) return
@@ -206,14 +186,22 @@ export function BlockPicture({
     }
     const targets: Element[] = [el]
     if (picture.current) targets.push(picture.current)
-    const stopObserving = observePictureStage(targets, onResize)
+    if (host.parentElement) targets.push(host.parentElement)
+    const viewport = findBreakoutViewport(host)
+    if (viewport) targets.push(viewport)
+    const stopObserving = observePictureElements(targets, onResize)
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => {
       if (frame !== 0) cancelAnimationFrame(frame)
       stopObserving()
       el.removeEventListener('scroll', onScroll)
     }
-  }, [updateOverflow, intrinsicWidth, props.src])
+  }, [updateBreakout, updateOverflow, intrinsicWidth, props.src])
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => updateOverflow(true))
+    return () => cancelAnimationFrame(frame)
+  }, [breakout, updateOverflow])
 
   const scrollable = overflow.left || overflow.right
   const opened = () => picture.current && open?.onOpen(picture.current)
@@ -231,7 +219,10 @@ export function BlockPicture({
           : { src: props.src, width: measured },
       )
     }
-    requestAnimationFrame(() => updateOverflow(true))
+    requestAnimationFrame(() => {
+      updateBreakout()
+      updateOverflow(true)
+    })
     onLoad?.(event)
   }
 
@@ -283,31 +274,37 @@ export function BlockPicture({
     dragRef.current = null
   }
 
+  const rootStyle: CSSProperties | undefined = breakout
+    ? { width: `${breakout.width}px`, marginLeft: `${breakout.marginLeft}px` }
+    : undefined
+
   const pictureStyle: CSSProperties | undefined =
     intrinsicWidth !== null
       ? ({
           ...style,
-          '--picture-width': `${Math.round(intrinsicWidth)}px`,
-          '--picture-min-width': `${Math.round(intrinsicWidth * MIN_PICTURE_SCALE)}px`,
+          '--picture-width': `${Math.round(breakout ? breakout.displayWidth : intrinsicWidth)}px`,
+          '--picture-min-width': `${Math.round(breakout ? breakout.displayWidth : intrinsicWidth * MIN_PICTURE_SCALE)}px`,
         } as CSSProperties)
       : style
 
   return (
     <div
+      ref={root}
       data-block-frame=""
       data-paper={paper || undefined}
+      data-breakout={breakout ? '' : undefined}
+      data-bleed={breakout?.bleed ? '' : undefined}
       data-scrollable={scrollable || undefined}
       className="block-picture"
+      style={rootStyle}
     >
-      <div className="block-picture-bar">
-        <div className="block-picture-actions">
-          {open && (
-            <BlockAction label={open.label} onClick={opened}>
-              <HugeiconsIcon icon={ArrowExpand01Icon} strokeWidth={1.9} aria-hidden />
-            </BlockAction>
-          )}
-          {actions}
-        </div>
+      <div className="block-picture-actions">
+        {open && (
+          <BlockAction label={open.label} onClick={opened}>
+            <HugeiconsIcon icon={ArrowExpand01Icon} strokeWidth={1.9} aria-hidden />
+          </BlockAction>
+        )}
+        {actions}
       </div>
       <div
         ref={stage}

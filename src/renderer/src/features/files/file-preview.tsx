@@ -158,7 +158,7 @@ import { PreviewSelectionToolbar } from './preview-selection-toolbar'
 import type { DocumentFailure } from './document-failure'
 import { toLocalDesktopPath, useIsLocallyOpenablePath } from './wsl-local'
 
-const CodeEditor = lazyPart(() => import('./code-editor'))
+const CodeEditor = lazyPart(() => import('./load-code-editor').then((m) => m.loadCodeEditor()))
 const PdfStage = lazyPart(() => import('./pdf-viewer'))
 const WordStage = lazyPart(() => import('./word-viewer'))
 const SheetStage = lazyPart(() => import('./sheet-viewer'))

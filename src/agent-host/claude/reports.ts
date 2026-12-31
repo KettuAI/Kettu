@@ -435,9 +435,16 @@ export function mapContextUsage(
     override.autoCompactWindow < size
       ? override.autoCompactWindow
       : undefined
-  const share = (tokens: number): number | null => (size > 0 ? tokens / size : null)
+  const effectiveCap = autoCompactWindow ?? size
+  const sourceCap =
+    typeof answer.maxTokens === 'number' &&
+    Number.isFinite(answer.maxTokens) &&
+    answer.maxTokens > 0
+      ? answer.maxTokens
+      : reportedSize
+  const share = (tokens: number): number | null => (effectiveCap > 0 ? tokens / effectiveCap : null)
   const visible = answer.categories.filter((category) => !category.isDeferred)
-  const resized = size !== reportedSize
+  const resized = effectiveCap !== sourceCap
   const occupied = resized
     ? visible.reduce(
         (sum, category) => sum + (FREE_SPACE.test(category.name) ? 0 : category.tokens),
@@ -446,7 +453,9 @@ export function mapContextUsage(
     : 0
   const categories = visible.map((category) => {
     const tokens =
-      resized && FREE_SPACE.test(category.name) ? Math.max(0, size - occupied) : category.tokens
+      resized && FREE_SPACE.test(category.name)
+        ? Math.max(0, effectiveCap - occupied)
+        : category.tokens
     return {
       name: category.name,
       tokens,

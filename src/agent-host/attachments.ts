@@ -462,8 +462,11 @@ export class Attachments {
    */
   async add(source: AttachmentSource, thumb: string | null): Promise<Attachment> {
     if ('grantId' in source) return this.addGranted(source.grantId, thumb)
-    const mimeType = TYPE_ALIASES[source.mimeType] ?? source.mimeType
+    const claimed = TYPE_ALIASES[source.mimeType] ?? source.mimeType
     const data = new Uint8Array(source.bytes)
+    const mimeType = MODEL_IMAGE_TYPES.includes(claimed)
+      ? (modelImageType(data) ?? 'application/octet-stream')
+      : claimed
     if (isTextType(mimeType) && data.byteLength <= EMBED_BYTES) {
       const text = textOf(data)
       if (text !== null) return this.addTextBytes({ name: source.name, mimeType }, data, text)
@@ -766,12 +769,15 @@ export class Attachments {
       throw invalidParams(`${scaled.mimeType} is not an image type a model takes`)
     }
     const data = new Uint8Array(scaled.bytes)
-    const named = { type: 'image', name: record.name, mimeType: scaled.mimeType } as const
+    const mimeType = modelImageType(data)
+    if (!mimeType) throw invalidParams('Unsupported scaled image data')
+    const named = { type: 'image', name: record.name, mimeType } as const
     const hash = createHash('sha256').update(data).digest('hex')
     const name = fileName({ ...named, hash })
     await this.withFileLock(name, async () => {
       await this.writeBytesFile(data, name)
-      next = { ...next, mimeType: scaled.mimeType, size: data.byteLength, hash }
+      next = { ...next, mimeType, size: data.byteLength, hash }
+      if (mimeType === 'image/gif' && isAnimatedGif(data)) next.animated = true
       // Removed while the bytes were written: drop only if no other record holds them.
       if (this.records.get(id) !== record) {
         if (!this.isNameHeld(name)) await this.removeFile(path.join(this.dir, name))

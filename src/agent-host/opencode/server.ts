@@ -242,8 +242,11 @@ type ServerLaunch = Pick<HostedContext, 'def' | 'spec' | 'env' | 'spawn'>
 export const startServer: StartServer = (context, signal) => launch(context, signal, false)
 
 /** An account operation has no session to stop its process if it ignores EOF. */
-export function startAccountServer(context: ServerLaunch): Promise<RunningServer> {
-  return launch(context, undefined, true)
+export function startAccountServer(
+  context: ServerLaunch,
+  signal?: AbortSignal,
+): Promise<RunningServer> {
+  return launch(context, signal, true)
 }
 
 /**
@@ -255,6 +258,7 @@ async function launch(
   signal: AbortSignal | undefined,
   temporary: boolean,
 ): Promise<RunningServer> {
+  signal?.throwIfAborted()
   const { spec, env } = context
   const password = randomBytes(32).toString('base64url')
   addLogSecret(password)
@@ -271,7 +275,8 @@ async function launch(
       command: spec.command,
       args: [...prefix, 'serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'],
       env: { ...env, ...spec.env, OPENCODE_PASSWORD: password },
-      signal: signal ? AbortSignal.any([signal, abandoned.signal]) : abandoned.signal,
+      // The manager stops account children itself and waits for their process trees.
+      signal: signal && !temporary ? AbortSignal.any([signal, abandoned.signal]) : abandoned.signal,
     })
   } catch (error) {
     removeLogSecret(password)
@@ -299,9 +304,14 @@ async function launch(
     const settle = (result: string | Error): void => {
       clearTimeout(timer)
       child.stdout?.off('data', read)
+      signal?.removeEventListener('abort', onAbort)
       if (typeof result === 'string') resolve(result)
       else reject(result)
     }
+    const onAbort = (): void =>
+      settle(
+        signal?.reason instanceof Error ? signal.reason : new Error('OpenCode startup cancelled'),
+      )
     const read = (chunk: Buffer | string): void => {
       buffer += chunk.toString()
       let end: number
@@ -318,6 +328,8 @@ async function launch(
       if (temporary && !child.pid) removeLogSecret(password)
       settle(error)
     })
+    if (signal?.aborted) onAbort()
+    else signal?.addEventListener('abort', onAbort, { once: true })
   }).catch((error: unknown) => {
     abandon()
     throw error

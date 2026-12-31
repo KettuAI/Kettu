@@ -91,7 +91,7 @@ export function MarketNav({
   const input = useRef<HTMLInputElement>(null)
   const nav = useRef<HTMLElement>(null)
   // Where the row has no room for the field, a click on its mark puts it over the places.
-  const [finding, setFinding] = useState(false)
+  const [finding, setFinding] = useState(() => Boolean(query.trim()))
   // Anchor tabs whose text is currently hidden by container queries need a hover tooltip.
   const [iconOnly, setIconOnly] = useState<ReadonlySet<MarketplaceTab>>(() => new Set())
 

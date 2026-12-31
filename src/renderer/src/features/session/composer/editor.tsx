@@ -178,13 +178,13 @@ function attributes(label: string, popover: PopoverAria | null): Extension {
 }
 
 // 输入框正文与会话区 .ks-thread 统一使用 --thread-prose-size，并与 .markdown 样式保持一致。
-// 用户拖拽后通过 --box-height 固定高度；未拖拽时随内容自动撑高。
+// 用户拖拽后通过 --box-height 固定高度；未拖拽时随内容自动撑高，上限可由页面用 --box-most 改写。
 const theme = EditorView.theme({
   '&': {
     flex: '0 1 auto',
     minHeight: '0',
     height: 'var(--box-height, auto)',
-    maxHeight: 'var(--box-height, min(40svh, 24rem))',
+    maxHeight: 'var(--box-height, var(--box-most, min(40svh, 24rem)))',
     overflow: 'hidden',
     color: 'var(--text-primary)',
   },

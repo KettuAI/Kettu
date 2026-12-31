@@ -363,9 +363,16 @@
       "wide": "Wide screens",
       "last": "Last used"
     },
+    "questionLayout": {
+      "name": "How several questions are shown",
+      "description": "When an agent asks several questions at once, show them one at a time or all in one card.",
+      "keywords": "question card ask layout one at a time stepped all at once tiled list",
+      "steps": "One at a time",
+      "all": "All at once"
+    },
     "guidedQuestions": {
-      "name": "Auto-advance and review questions",
-      "description": "Advance automatically on single-choice answers, with a final review before submitting.",
+      "name": "Go to the next question after a single choice",
+      "description": "Move on as soon as you pick a single choice, and review your answers before submitting.",
       "keywords": "question card ask single select auto advance next review summary"
     },
     "autoTranslateThoughts": {
@@ -7253,7 +7260,11 @@
     "keywords": "role roles persona prompt instructions template custom",
     "groups": {
       "custom": "Custom roles",
+      "marketplace": "Roles from Marketplace",
       "plugins": "Roles from plugins"
+    },
+    "marketplace": {
+      "description": "Installed from the Kettu Marketplace. Toggle on/off or copy to customize."
     },
     "custom": {
       "description": "Saved in marketplace/roles/*.md and synced with Cloud Sync.",
@@ -7269,13 +7280,18 @@
     "needsMcp": "MCP: {{items}}",
     "actions": {
       "openFolder": "Open folder",
+      "getFromMarketplace": "Get more from Marketplace",
       "new": "New role",
       "edit": "Edit",
       "copyAsCustom": "Copy as custom",
+      "publishToMarketplace": "Publish to Marketplace",
+      "viewInMarketplace": "View in Marketplace",
+      "uninstall": "Uninstall",
       "duplicate": "Duplicate",
       "delete": "Delete",
       "moreAria": "More actions for {{title}}"
     },
+    "publishWarnings": "Review warnings before publishing",
     "editor": {
       "newTitle": "New role",
       "editTitle": "Edit role",
@@ -7330,7 +7346,8 @@
     "toast": {
       "created": "Role created",
       "updated": "Role saved",
-      "deleted": "Role deleted"
+      "deleted": "Role deleted",
+      "uninstalled": "Role uninstalled"
     },
     "templates": {
       "reviewer": {

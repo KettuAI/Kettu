@@ -9,6 +9,7 @@ import {
   collectVisibleSidebarOrder,
   hasAnyCollapsedSidebarGroup,
   hasAnyOpenSidebarGroup,
+  isStoppedWorkflowStepsExpanded,
   resolveParentRowExpansion,
   setSidebarGroupsCollapsed,
   toggleSidebarGroupCollapse,
@@ -643,6 +644,62 @@ describe('collectVisibleSidebarOrder (visibleOrder)', () => {
     })
 
     expect(order).toEqual(['parent', 'child-wait', 'task-1', 'origin-s', 'step-build'])
+  })
+
+  it('keeps nested stopped workflow steps collapsed by default even when viewing a step, and shows them when explicitly expanded', () => {
+    const project = makeProject({ path: '/work/a' })
+    const originNode = makeNode({ id: 'origin-s', status: 'ready' })
+    const stoppedTask = makeTask({
+      id: 'task-stopped',
+      status: 'cancelled',
+      running: false,
+      from: { sessionId: 'origin-s' },
+      steps: [
+        makeStep({
+          id: 'build',
+          state: 'not_reached',
+          sessionId: 'step-build',
+          rounds: 1,
+          startedAt: 1000,
+        }),
+      ],
+    })
+    const row: CollapsedSidebarRow = {
+      kind: 'session',
+      id: 'origin-s',
+      node: originNode,
+      stoppedTasks: [stoppedTask],
+    }
+
+    expect(isStoppedWorkflowStepsExpanded({}, 'task-stopped')).toBe(false)
+    expect(isStoppedWorkflowStepsExpanded({ 'task-stopped': false }, 'task-stopped')).toBe(false)
+    expect(isStoppedWorkflowStepsExpanded({ 'task-stopped': true }, 'task-stopped')).toBe(true)
+
+    expect(
+      runOrder({
+        view: {
+          main: { kind: 'session', sessionId: 'step-build' },
+          hosts: [null],
+          collapsedProjects: {},
+          expandedParents: {},
+        },
+        hostEntries: { '': [{ kind: 'project', key: '/work/a', project }] },
+        byProject: { '/work/a': [row] },
+      }),
+    ).toEqual(['origin-s', 'task-stopped'])
+
+    expect(
+      runOrder({
+        view: {
+          main: { kind: 'session', sessionId: 'step-build' },
+          hosts: [null],
+          collapsedProjects: {},
+          expandedParents: { 'task-stopped': true },
+        },
+        hostEntries: { '': [{ kind: 'project', key: '/work/a', project }] },
+        byProject: { '/work/a': [row] },
+      }),
+    ).toEqual(['origin-s', 'task-stopped', 'step-build'])
   })
 })
 

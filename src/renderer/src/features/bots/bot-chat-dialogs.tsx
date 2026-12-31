@@ -34,6 +34,7 @@ import { DialogLedger } from '@renderer/components/ui/dialog-parts'
 import { Input } from '@renderer/components/ui/input'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
+import { selectRenameText } from '@renderer/lib/rename-selection'
 
 export function BotChatRenameDialog({
   target,
@@ -52,6 +53,7 @@ export function BotChatRenameDialog({
   )
   const inFlightRef = useRef(false)
   const generationRef = useRef(0)
+  const selectedTargetIdRef = useRef<string | null>(null)
 
   const targetId = target?.id ?? null
   if (targetId !== state.targetId) {
@@ -61,9 +63,11 @@ export function BotChatRenameDialog({
   useEffect(() => {
     inFlightRef.current = false
     generationRef.current += 1
+    if (targetId === null) selectedTargetIdRef.current = null
     return () => {
       inFlightRef.current = false
       generationRef.current += 1
+      selectedTargetIdRef.current = null
     }
   }, [targetId])
 
@@ -113,6 +117,11 @@ export function BotChatRenameDialog({
             placeholder={t('chats.renamePlaceholder')}
             maxLength={120}
             disabled={state.saving}
+            onFocus={(event) => {
+              if (targetId === null || selectedTargetIdRef.current === targetId) return
+              selectedTargetIdRef.current = targetId
+              selectRenameText(event.currentTarget)
+            }}
             onChange={(event) => {
               const nextDraft = event.target.value
               setState((prev) => ({ ...prev, draft: nextDraft }))

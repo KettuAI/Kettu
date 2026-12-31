@@ -89,6 +89,7 @@ import {
   receiveBotPrepared,
 } from '@renderer/features/bots/bot-prepared'
 import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
+import { followFirstProject } from '@renderer/features/session/new-session/draft-transfer'
 import {
   hostRestarted,
   preparedRemoved,
@@ -148,6 +149,7 @@ import {
   marketPluginsChanged,
 } from '@renderer/stores/marketplace'
 import { cardsChanged } from '@renderer/stores/market-cards'
+import { botTemplatesChanged, marketRolesChanged } from '@renderer/stores/market-templates'
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { receivePluginUiEvent } from '@renderer/features/slots/ui-events'
@@ -592,6 +594,11 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   }
   if (event.type === 'memory.changed') memoryChanged(hostId)
   if (event.type === 'cards.changed') cardsChanged(hostId)
+  if (event.type === 'botTemplates.changed') botTemplatesChanged(hostId)
+  if (event.type === 'roles.changed') {
+    marketRolesChanged(hostId)
+    void loadKettuRoles(hostId)
+  }
   if (event.type === 'memory.forgotten') pluginForgotMemory(event, hostId)
   if (event.type === 'plugins.changed') {
     refreshHostPlugins(hostId)
@@ -1211,6 +1218,7 @@ export function bootstrap(): Promise<unknown> {
   watchDrafts()
   watchViewerEdits()
   watchMissingProjects()
+  followFirstProject()
   followShownSession()
   followUsageHosts()
   // A project list that fills after launch, as after a failed first read, leaves the launch view.

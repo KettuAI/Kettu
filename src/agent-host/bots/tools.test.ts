@@ -3094,3 +3094,29 @@ describe('update_bot partial updates, get_bot grant round-trip, and unified gran
     expect(h.getBot().grants).toHaveLength(3)
   })
 })
+
+describe('bot avatar tool docs and get_bot summary (#8514, #9929)', () => {
+  it('documents UI upload/pack selection and summarizes pack and image avatars', async () => {
+    for (const name of [CREATE_BOT, UPDATE_BOT]) {
+      const tool = BOT_TOOLS.find((t) => t.name === name)!
+      expect(tool.description).toMatch(/custom image.*avatar pack.*Kettu UI/i)
+      const props = tool.inputSchema.properties as Record<string, { description?: string }>
+      expect(props.avatarPreset?.description).toMatch(/custom image.*avatar pack/i)
+      expect(props.avatarPalette?.description).toMatch(/custom image.*avatar pack/i)
+    }
+    const base = { kind: 'pack' as const, packId: 'p', avatarId: 'a', file: 'avatar-idle.webp' }
+    const cases: Array<[BotView['avatar'], string]> = [
+      [{ ...base, mode: 'tinted', palette: 'amber' }, 'Avatar: pack(p/a)/amber'],
+      [{ ...base, mode: 'fullBleed' }, 'Avatar: pack(p/a)'],
+      [{ kind: 'image', file: 'avatar.webp' }, 'Avatar: image(avatar.webp)'],
+    ]
+    for (const [avatar, expected] of cases) {
+      const h = createHarness(makeBotView({ id: 'bot-av', handle: 'av', avatar }))
+      const res = await new BotTools(h.deps).call(h.caller, GET_BOT, { bot: '@av' })
+      expect(res.isError).toBeUndefined()
+      const text = resultText(res)
+      expect(text.split('\n')).toContain(expected)
+      if (avatar.kind === 'pack') expect(text).not.toContain('image(avatar-idle.webp)')
+    }
+  })
+})

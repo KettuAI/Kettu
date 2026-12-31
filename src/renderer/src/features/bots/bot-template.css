@@ -1,0 +1,40 @@
+.kbn__market-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  cursor: pointer;
+}
+.kbn__market-link:hover {
+  text-decoration: underline;
+}
+.kbn-tpl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 20px;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg, 12px);
+  background: var(--card);
+  border: var(--hairline) solid var(--line);
+}
+.kbn-tpl-card__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--strong);
+}
+.kbn-tpl-card__head code {
+  font-family: var(--font-mono);
+  font-size: calc(11.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--muted);
+}
+.kbn-tpl-card__line {
+  margin: 0;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: 1.45;
+  color: var(--muted);
+}

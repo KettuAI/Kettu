@@ -129,7 +129,7 @@ export function resolveBotLiveSidebarState(input: BotLiveSidebarInput): BotLiveS
   for (const task of workflowTasks) {
     if (task.archivedAt || task.status !== 'running') continue
     if (task.needsYou) waitingWorkflows.push(task)
-    else runningWorkflows.push(task)
+    else if (task.running) runningWorkflows.push(task)
   }
 
   const pendingSlot = hasPendingSend && runningChats === 0 ? 1 : 0

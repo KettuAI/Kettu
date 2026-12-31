@@ -3,8 +3,10 @@
 
 import type { CSSProperties } from 'react'
 import type { InstalledAvatarPack } from '@shared/avatar-packs'
+import type { MarketBotTemplateAvatar } from '@shared/bot-templates'
 import type { CommunityItem } from '@shared/market-community'
 import type { ThemeColors } from '@shared/themes'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { previewColors } from '@renderer/features/settings/theme-colors'
 import { packStage, themeAccent } from './look-colors'
 import { CommunitySampleThumb, PackAvatarThumb } from './pack-faces'
@@ -84,9 +86,51 @@ export function PackTile({
   )
 }
 
+/** A Bot template's tile: its preset/static Bot avatar cleanly framed at tile scale. */
+export function BotTemplateTile({
+  name,
+  avatar,
+  staticDataUrl,
+  size = 'row',
+}: {
+  name: string
+  avatar?: MarketBotTemplateAvatar | null
+  staticDataUrl?: string | null
+  size?: TileSize
+}) {
+  const px = size === 'big' ? 56 : size === 'small' ? 28 : size === 'compact' ? 32 : 40
+  if (staticDataUrl) {
+    return (
+      <span className="k-mkt-tile" data-size={sized(size)} data-filled="" aria-hidden>
+        <BotAvatar
+          avatar={{ kind: 'preset', preset: 'fox', palette: 'fox' }}
+          name={name}
+          imageDataUrl={staticDataUrl}
+          size={px}
+        />
+      </span>
+    )
+  }
+  if (avatar?.mode === 'preset') {
+    return (
+      <span className="k-mkt-tile" data-size={sized(size)} data-filled="" aria-hidden>
+        <BotAvatar
+          avatar={{ kind: 'preset', preset: avatar.preset, palette: avatar.palette }}
+          name={name}
+          size={px}
+        />
+      </span>
+    )
+  }
+  return <ItemTile subject={{ kind: 'bot-template', name }} size={size} />
+}
+
 /** What of a listing its tile is drawn from. */
 export type ListingLooks = Parameters<typeof communitySubject>[0] &
-  Pick<CommunityItem, 'theme' | 'avatarPack' | 'avatarPackPreviews'>
+  Pick<
+    CommunityItem,
+    'theme' | 'avatarPack' | 'avatarPackPreviews' | 'botTemplate' | 'botTemplateAvatar'
+  > & { name?: string }
 
 export function ListingTile({ item, size = 'row' }: { item: ListingLooks; size?: TileSize }) {
   const pack = useListingPack(item.kind === 'avatar-pack' ? item.id : null)
@@ -97,6 +141,16 @@ export function ListingTile({ item, size = 'row' }: { item: ListingLooks; size?:
   }
   if (item.kind === 'avatar-pack' && (pack || item.avatarPack?.sample.length)) {
     return <PackTile item={item} pack={pack} size={size} />
+  }
+  if (item.kind === 'bot-template' && (item.botTemplateAvatar || item.botTemplate?.avatar)) {
+    return (
+      <BotTemplateTile
+        name={item.name ?? item.slug}
+        avatar={item.botTemplate?.avatar ?? null}
+        staticDataUrl={item.botTemplateAvatar ?? null}
+        size={size}
+      />
+    )
   }
   return <ItemTile subject={communitySubject(item)} size={size} />
 }

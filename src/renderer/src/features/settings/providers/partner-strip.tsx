@@ -12,13 +12,10 @@ const LOCKUPS: Readonly<Record<string, string>> = { packycode: packycodeLockup }
 export function PartnerStrip({
   preset,
   banner,
-  added,
   onPick,
 }: {
   preset: ProviderPreset
   banner: ProviderPresetBanner
-  /** Says how many of it were added, once there are any. */
-  added?: string
   onPick: (preset: ProviderPreset) => void
 }) {
   const zh = isZhLocale()
@@ -53,7 +50,6 @@ export function PartnerStrip({
             {(zh && fact.zhLabel) || fact.label}
           </span>
         ))}
-        {added && <span className="kmp-strip__added">{added}</span>}
         {offer && (
           <span className="kmp-strip__offer">
             {/* The figure of an offer is set larger than the words around it. */}

@@ -1,5 +1,14 @@
+import '@renderer/styles/affect/settings-appearance.css'
+import '@renderer/styles/affect/settings-shortcuts.css'
+import '@renderer/styles/affect/settings-remote.css'
+import '@renderer/styles/affect/settings-harnesses.css'
+import '@renderer/styles/affect/settings-ssh.css'
+import '@renderer/styles/affect/settings-archived.css'
+import '@renderer/styles/affect/settings-model-line.css'
+import '@renderer/styles/sync-settings.css'
 import {
   Fragment,
+  useDeferredValue,
   useEffect,
   useId,
   useLayoutEffect,
@@ -17,6 +26,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { popupOpen } from '@renderer/app/shortcuts'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { css as modelsCss } from '@renderer/components/affect/settings-models'
 import { css as prefsCss } from '@renderer/components/affect/settings-preferences'
@@ -230,25 +240,29 @@ function SettingsLayout({
   }, [searching, needle, sections, hasEnglish])
   const shown = useViewStore((s) => s.settings.section)
   const active = shown ?? 'general'
+  const item = useViewStore((s) => (s.settings.section === active ? s.settings.item : null))
+  // Keep sidebar selection immediate while deferring heavy section mounts so clicks paint first.
+  const deferredActive = useDeferredValue(active)
+  const deferredItem = useDeferredValue(item)
   const phone = usePhoneWindow()
   // A phone shows one screen at a time: the list, the search over it with its results, or a page.
   const phoneView = searching ? 'results' : shown ? 'page' : 'list'
-  const page = sections.find((s) => s.id === active) ?? sections[0]!
+  const selectedSection = sections.find((s) => s.id === active) ?? sections[0]!
+  const page = sections.find((s) => s.id === deferredActive) ?? sections[0]!
   const hostPage = HOST_SECTIONS.has(page.id)
   // Another host's values show once it sent them, never the defaults in their place.
   const waiting = scope.useSettingsStore((s) => !s.loaded) && hostPage && scope.hostId !== null
   const readError = scope.useSettingsStore((s) => s.error ?? null)
   const unread = hostPage && scope.hostId !== null ? readError : null
-  const item = useViewStore((s) => (s.settings.section === active ? s.settings.item : null))
   const scroller = useRef<HTMLDivElement>(null)
   const navList = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
   useSettingsNavGlide(navList, !phone && !themedNav)
   const [jump, setJump] = useState<string | null>(null)
   const [flash, setFlash] = useState<string | null>(null)
-  const lastItem = useRef(item)
+  const lastItem = useRef(deferredItem)
   // What the page showed when it last moved, so a flashed row's jump ending keeps its place.
-  const lastShown = useRef({ active, item, searching })
+  const lastShown = useRef({ active: deferredActive, item: deferredItem, searching })
 
   // Opening a section from elsewhere, such as the app menu, leaves the results behind.
   const [seen, setSeen] = useState(active)
@@ -420,14 +434,17 @@ function SettingsLayout({
   useLayoutEffect(() => {
     const view = scroller.current
     const left = lastItem.current
-    lastItem.current = item
+    lastItem.current = deferredItem
     const shown = lastShown.current
-    const moved = shown.active !== active || shown.item !== item || shown.searching !== searching
-    lastShown.current = { active, item, searching }
+    const moved =
+      shown.active !== deferredActive ||
+      shown.item !== deferredItem ||
+      shown.searching !== searching
+    lastShown.current = { active: deferredActive, item: deferredItem, searching }
     if (!view) return
     const row = jump ? view.querySelector<HTMLElement>(`[data-setting-row="${jump}"]`) : null
     const found =
-      left && !item && !searching
+      left && !deferredItem && !searching
         ? view.querySelector<HTMLElement>(`[data-item-row="${left}"]`)
         : null
     if (row) {
@@ -443,7 +460,7 @@ function SettingsLayout({
     } else if (moved && !jump) {
       view.scrollTop = 0
     }
-  }, [active, item, searching, jump, scope.hostId, waiting, page])
+  }, [deferredActive, deferredItem, searching, jump, scope.hostId, waiting, page])
 
   useEffect(() => {
     if (!flash) return
@@ -455,7 +472,7 @@ function SettingsLayout({
     if (searching) return
     const activeNav = navList.current?.querySelector<HTMLElement>('[aria-current="page"]')
     activeNav?.scrollIntoView({ block: 'nearest' })
-  }, [page.id, searching])
+  }, [selectedSection.id, searching])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -506,7 +523,7 @@ function SettingsLayout({
                   <NavRow
                     key={section.id}
                     section={section}
-                    selected={!searching && section.id === page.id}
+                    selected={!searching && section.id === selectedSection.id}
                     dim={searching && count === 0}
                     count={searching && count > 0 ? count : null}
                     onChoose={() => choose(section.id)}
@@ -533,7 +550,7 @@ function SettingsLayout({
       }
       listRef={navList}
       groups={arranged}
-      current={searching ? null : page.id}
+      current={searching ? null : selectedSection.id}
       counts={searching ? new Map(hits.map((hit) => [hit.id, hit.rows.length])) : null}
       phone={phone}
       title={
@@ -592,39 +609,42 @@ function SettingsLayout({
           <AgentMarkHost.Provider value={hostPage ? scope.hostId : null}>
             <div
               key={
-                (item ? `${page.id}/${item}` : page.id) + (hostPage ? `@${scope.hostId ?? ''}` : '')
+                (deferredItem ? `${page.id}/${deferredItem}` : page.id) +
+                (hostPage ? `@${scope.hostId ?? ''}` : '')
               }
               className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body"
-              data-section={!searching && !item ? page.id : undefined}
+              data-section={!searching && !deferredItem ? page.id : undefined}
             >
               {searching && <SearchResults query={needle} hits={hits} count={hitCount} onGo={go} />}
               {/* Keep the active settings page/editor mounted during search so unsaved drafts survive typing. */}
               <div hidden={searching}>
-                {item && page.itemPage ? (
-                  waiting ? (
-                    <SettingsSkeleton />
-                  ) : unread !== null ? (
-                    <SettingsUnread hostId={scope.hostId!} error={unread} />
-                  ) : (
-                    page.itemPage(item)
-                  )
-                ) : (
-                  <section aria-labelledby={`settings-${page.id}`}>
-                    {page.hero ?? (
-                      <PageHeader id={`settings-${page.id}`} title={page.title}>
-                        {page.description}
-                      </PageHeader>
-                    )}
-                    {waiting ? (
+                <PartBoundary fallback={<SettingsSkeleton />}>
+                  {deferredItem && page.itemPage ? (
+                    waiting ? (
                       <SettingsSkeleton />
                     ) : unread !== null ? (
                       <SettingsUnread hostId={scope.hostId!} error={unread} />
                     ) : (
-                      <SectionBody section={page} />
-                    )}
-                    {!waiting && unread === null && page.footer}
-                  </section>
-                )}
+                      page.itemPage(deferredItem)
+                    )
+                  ) : (
+                    <section aria-labelledby={`settings-${page.id}`}>
+                      {page.hero ?? (
+                        <PageHeader id={`settings-${page.id}`} title={page.title}>
+                          {page.description}
+                        </PageHeader>
+                      )}
+                      {waiting ? (
+                        <SettingsSkeleton />
+                      ) : unread !== null ? (
+                        <SettingsUnread hostId={scope.hostId!} error={unread} />
+                      ) : (
+                        <SectionBody section={page} />
+                      )}
+                      {!waiting && unread === null && page.footer}
+                    </section>
+                  )}
+                </PartBoundary>
               </div>
             </div>
           </AgentMarkHost.Provider>

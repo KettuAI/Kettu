@@ -2427,6 +2427,7 @@ const GroupRow = memo(function GroupRow({
     return (
       <SessionRow
         node={row.node}
+        stoppedTasks={row.stoppedTasks}
         indent={indent}
         tabStopDisabled={tabStopDisabled}
         showHost={showHost}
