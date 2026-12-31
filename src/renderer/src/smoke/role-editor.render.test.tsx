@@ -792,17 +792,37 @@ describe('The role editor', () => {
     act(() => void fireEvent.click(screen.getByRole('button', { name: /Start from a template/i })))
     await settle()
     expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).not.toBeNull()
+
+    // Applying a template over edits before the copy source resolves is preserved (along with Undo and slug dedup) when roles.listEditable arrives.
+    type(/^Role instructions/, 'Draft typed while copy loads.')
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Fill from Code Reviewer' })))
+    await settle()
+    expect(field(/^Name/).value).toBe('Code Reviewer')
+    expect(field(/^Slug/).value).toBe('code-reviewer')
+
     act(() => void fireEvent.click(screen.getByRole('button', { name: /Start from a template/i })))
     await settle()
     expect(readJson(ROLE_TEMPLATES_OPEN_KEY, null)).toBeNull()
 
     await act(async () => {
       resolveLateList?.({
-        roles: [role('alpha', 'Alpha Role'), role('beta', 'Beta Role')],
+        roles: [
+          role('alpha', 'Alpha Role'),
+          role('code-reviewer', 'Existing Reviewer'),
+          role('beta', 'Beta Role'),
+        ],
         rolesDir: null,
       })
     })
     await settle()
+
+    expect(field(/^Name/).value).toBe('Code Reviewer')
+    expect(field(/^Slug/).value).toBe('code-reviewer-2')
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('New role')
+
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Undo' })))
+    await settle()
+    expect(field(/^Role instructions/).value).toBe('Draft typed while copy loads.')
 
     act(() => void fireEvent.click(screen.getByRole('button', { name: /Start from a template/i })))
     await settle()

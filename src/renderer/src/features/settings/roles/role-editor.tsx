@@ -271,8 +271,30 @@ export function RoleEditorPage({
 
   const itemChanged = itemKey !== item
   const currentKey = `${item}:${initial.previousSlug ?? ''}:${initial.mode}`
-  const resettingDraft = itemChanged || (persistedSlug === null && draftKey !== currentKey)
-  if (resettingDraft) {
+  const keyChanged = persistedSlug === null && draftKey !== currentKey
+  const preserveDraftOnLateCopy =
+    !itemChanged &&
+    keyChanged &&
+    item.startsWith(ROLE_EDITOR_ITEM_COPY_PREFIX) &&
+    (appliedTemplate !== null ||
+      isRoleDraftDirty(
+        {
+          title,
+          slug,
+          description,
+          agent,
+          model,
+          effort,
+          skills: skillsText,
+          mcp: mcpText,
+          instructions,
+        },
+        baseline,
+      ))
+  const resettingDraft = itemChanged || (keyChanged && !preserveDraftOnLateCopy)
+  if (preserveDraftOnLateCopy) {
+    setDraftKey(currentKey)
+  } else if (resettingDraft) {
     if (itemChanged) {
       setItemKey(item)
       setPersistedSlug(null)
@@ -481,6 +503,7 @@ export function RoleEditorPage({
   )
   if (
     !resettingDraft &&
+    !preserveDraftOnLateCopy &&
     !isEdit &&
     !saving &&
     !deleting &&
@@ -539,7 +562,7 @@ export function RoleEditorPage({
     }
   }, [clearUndoToast])
 
-  useEffect(() => () => clearUndoToast(), [draftKey, clearUndoToast])
+  useEffect(() => () => clearUndoToast(), [item, clearUndoToast])
 
   // Settings keeps its place when it closes. The page is keyed by that place, so it can take the
   // saved slug only once the editor is gone, or what was typed since the save would be lost.
