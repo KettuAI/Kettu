@@ -5981,7 +5981,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     await rm(tmpDir, { recursive: true, force: true })
   })
 
-  async function makeBot(manager: BotManager) {
+  async function makeBot(manager: BotManager, maxConcurrent = 1) {
     const bot = await manager.create({
       name: 'Dev',
       handle: 'dev',
@@ -5990,7 +5990,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         { kind: 'computer', hostId: null, level: 'commands' },
         { kind: 'computer', hostId: 'devbox', level: 'commands' },
       ],
-      limits: { maxConcurrent: 1, maxDaily: 50, timeLimitMinutes: 60, maxUnattendedRounds: 10 },
+      limits: { maxConcurrent, maxDaily: 50, timeLimitMinutes: 60, maxUnattendedRounds: 10 },
     })
     // A main conversation, so notifications have somewhere to open.
     await manager.sendMain({ botId: bot.id, text: 'Hello' })
@@ -6006,7 +6006,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       prompt: title,
     })
 
-  async function setupAttachments() {
+  async function setupAttachments(maxConcurrent = 1) {
     const store = new Attachments({ userDataPath: tmpDir, log: () => {} })
     stores.push(store)
     const bridge = vi.fn<(call: HostBridgeCall) => Promise<HostBridgeAnswer>>()
@@ -6017,7 +6017,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     const toolFiles = new SessionToolFiles(store, 'darwin', () => null, bridge)
     const manager = makeManager({ toolFiles })
     await manager.load()
-    const bot = await makeBot(manager)
+    const bot = await makeBot(manager, maxConcurrent)
     const files = await Promise.all(
       ['a.txt', 'b.txt'].map((name) =>
         store.add(
@@ -6157,6 +6157,50 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toMatchObject([
       { prompt: 'Hello' },
     ])
+  })
+
+  it('keeps the retry slot and writer guard when a cancelled upload finishes late', async () => {
+    online = true
+    const { manager, params, files, bridge } = await setupAttachments(2)
+    const pauseUpload = () => {
+      let finish!: (answer: HostBridgeAnswer) => void
+      const upload = new Promise<HostBridgeAnswer>((resolve) => {
+        finish = resolve
+      })
+      bridge.mockResolvedValueOnce({ ok: true, data: files[0] }).mockReturnValueOnce(upload)
+      return () => finish({ ok: true, data: files[1] })
+    }
+    const finishFirst = pauseUpload()
+    const first = manager.dispatch({ ...devbox, ...params, currentBranch: true })
+    await vi.waitFor(() => expect(bridge).toHaveBeenCalledTimes(2))
+    const [request] = await manager.workOf(params.botId)
+    await manager.cancelRequest(request!.id)
+    const finishRetry = pauseUpload()
+    const retry = manager.retryPending(request!.id)
+    await vi.waitFor(() => expect(bridge).toHaveBeenCalledTimes(4))
+    finishFirst()
+    await first
+
+    const local = {
+      botId: params.botId,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true as const,
+    }
+    const spare = await manager.dispatch({ ...local, title: 'Spare', prompt: 'Spare' })
+    const overflow = await manager.dispatch({ ...local, title: 'Overflow', prompt: 'Overflow' })
+    const writer = await manager.dispatch({
+      ...devbox,
+      botId: params.botId,
+      currentBranch: true,
+      title: 'Writer',
+      prompt: 'Writer',
+    })
+    finishRetry()
+    expect((await retry).status).toBe('running')
+    expect(spare.status).toBe('running')
+    expect(overflow.status).toBe('queued')
+    expect(writer).toMatchObject({ status: 'queued', waitsForWriter: true, waitsFor: request!.id })
   })
 
   it('wakes a same-folder writer when the preceding upload was cancelled', async () => {

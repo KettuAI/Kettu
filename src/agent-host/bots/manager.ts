@@ -590,8 +590,6 @@ export class BotManager {
       },
     },
   )
-  /** Work that may change files starting now, before it is known whether it got a worktree. */
-  private readonly launchingWriters = new Set<string>()
   /** Folders a started session got a worktree in, so starting there needs no wait. */
   private readonly gitFolders = new Set<string>()
   /** In-flight @Bot handoffs tracked independently by handoff ID and persisted across restarts. */
@@ -766,8 +764,8 @@ export class BotManager {
   private readonly webhookTraffic = new WebhookTraffic()
   /** The sessions webhook calls with a key go on in. */
   private readonly webhookSessions = new WebhookSessions(this.webhookSessionsHost())
-  /** Work whose session is being created, by request ID. */
-  private readonly launching = new Set<string>()
+  /** The current attempt owns both the concurrency slot and any writer reservation. */
+  private readonly launching = new Map<string, { writer: boolean }>()
   /** Work whose session's latest state is being recorded, by request ID, with how often at once. */
   private readonly recordingState = new Map<string, number>()
   /** Tracked pending permission/question/plan/elicitation requests from Bot work sessions. */
@@ -1085,7 +1083,7 @@ export class BotManager {
         this.resumingInFlight.has(req.id) ||
         this.finishingRequests.has(req.id),
       isProtectedFromLocalReconcile: (req) =>
-        this.resumingInFlight.has(req.id) || this.launchingWriters.has(req.id),
+        this.resumingInFlight.has(req.id) || this.launching.get(req.id)?.writer === true,
       isLocalRunning: (sessionId) => this.deps.sessions.isSessionRunning(sessionId),
       isLocalWaiting: (sessionId) => this.deps.sessions.isSessionWaiting?.(sessionId) === true,
       hasHandlingWorkPermission: (sessionId) => this.hasHandlingWorkPermission(sessionId),
@@ -11044,7 +11042,10 @@ export class BotManager {
    */
   private holdsFolder(request: BotRequest): boolean {
     if (!this.writesFiles(request)) return false
+    // A retry can still have its previous terminal status while it prepares the prompt.
+    const starting = this.launching.get(request.id)?.writer === true
     if (
+      !starting &&
       request.status !== 'received' &&
       request.status !== 'running' &&
       request.status !== 'waiting_user'
@@ -11052,7 +11053,7 @@ export class BotManager {
       return false
     }
     if (request.inPlace) return true
-    return this.launchingWriters.has(request.id) && !this.gitFolders.has(this.folderKey(request))
+    return starting && !this.gitFolders.has(this.folderKey(request))
   }
 
   /** The work changing files in the same folder that `work` must wait for, if it changes files. */
@@ -11716,8 +11717,8 @@ export class BotManager {
       ...(inboundId ? { channelMessage: inboundId } : {}),
     }
     const writer = this.writesFiles(request)
-    if (writer) this.launchingWriters.add(request.id)
-    this.launching.add(request.id)
+    const attempt = { writer }
+    this.launching.set(request.id, attempt)
     let postLaunchRemoteUpdate: ObservedSession | null = null
     const { attachmentIds: ids, targetHostId, prompt: body, status } = request
     const generation = this.requestGenerationOf(request.id)
@@ -11914,12 +11915,11 @@ export class BotManager {
         request.endedAt = this.now()
       }
     } finally {
-      this.launching.delete(request.id)
-      if (writer) {
-        this.launchingWriters.delete(request.id)
-        this.noteFolderKind(request)
+      if (this.launching.get(request.id) === attempt) {
+        this.launching.delete(request.id)
+        if (writer) this.noteFolderKind(request)
+        if (skipped && !this.disposed) this.wakeAfterLaunch(request, writer, true)
       }
-      if (skipped && !this.disposed) this.wakeAfterLaunch(request, writer, true)
       if (copies.length && (skipped || !request.sessionId))
         await files?.releaseCopies(copies, targetHostId)
     }
