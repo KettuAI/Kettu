@@ -132,6 +132,32 @@ describe('session-groups officialDisabled filtering (#6702)', () => {
   })
 })
 
+it('keeps Bot work listed without letting its unread reply take a finished slot', () => {
+  const done = makeSummary('done', { origin: 'bot_work', attention: 'unread', updatedAt: 200 })
+  const chat = makeSummary('chat', { origin: 'bot_main', attention: 'unread' })
+  const failed = makeSummary('failed', { origin: 'bot_work', status: 'failed', attention: 'error' })
+  const running = makeSummary('running', { origin: 'bot_work', status: 'running' })
+  const waiting = makeSummary('waiting', {
+    origin: 'bot_work',
+    status: 'awaiting_permission',
+    attention: 'permission',
+    permissionCount: 1,
+    directPermissionCount: 1,
+  })
+  const background = makeSummary('background', {
+    origin: 'bot_work',
+    attention: 'unread',
+    stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+  })
+
+  const groups = groupSessions([done, chat, failed, running, waiting, background], { finished: 2 })
+  expect(groups.finished).toEqual([chat, failed])
+  expect(groups.running).toEqual([running])
+  expect(groups.needsYou).toEqual([waiting])
+  expect(groups.background).toEqual([background])
+  expect(groupSessions([done]).recent).toEqual([done])
+})
+
 describe('session-groups waiting_background sub-agent handling (#7220)', () => {
   it('keeps isActivelyRunning false for waiting_background while isGroupRunning distinguishes active sub-agents', () => {
     const waitingBg = makeSummary('s-bg', {
