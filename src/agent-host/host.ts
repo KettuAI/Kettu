@@ -637,6 +637,7 @@ import { imageHandlers } from './host/image-handlers'
 import { sideHandlers } from './host/side-handlers'
 import { fromThere, startTaskOnce } from './host/sent-once'
 import { taskStepHandlers } from './host/task-step-handlers'
+import { workflowTaskTools } from './host/workflow-task-tools'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { ThreadStore } from './threads/store'
 import { UsageManager } from './usage/manager'
@@ -2792,39 +2793,12 @@ export class AgentHost {
           inspectDraft: (sessionId, draftId, options) =>
             this.workflowSuggestions.inspectDraft(sessionId, draftId, options),
         },
-        tasks: {
-          list: () => this.tasks.list(),
-          get: (taskId) => this.tasks.get(taskId),
-          syncBreakers: () => this.tasks.syncCircuitBreakers(),
-          canAccess: (caller, task) => {
-            if (caller.external) return false
-            const callerBotId =
-              this.bots.botIdOfMainSession(caller.sessionId) ??
-              this.sessions.botIdOfSession(caller.sessionId)
-            if (callerBotId) {
-              if (task.from?.sessionId) {
-                const taskBotId =
-                  this.bots.botIdOfMainSession(task.from.sessionId) ??
-                  this.sessions.botIdOfSession(task.from.sessionId)
-                if (taskBotId === callerBotId) return true
-                if (taskBotId !== null) return false
-              }
-              if (caller.project !== '' && samePath(task.projectPath, caller.project, platform)) {
-                return true
-              }
-              return (
-                this.bots.userSessionLevel(
-                  callerBotId,
-                  caller.sessionId,
-                  this.sessions.botRefOf(caller.sessionId),
-                  { hostId: null, projectPath: task.projectPath, platform },
-                ) !== null
-              )
-            }
-            if (task.from?.sessionId === caller.sessionId) return true
-            return caller.project !== '' && samePath(task.projectPath, caller.project, platform)
-          },
-        },
+        tasks: workflowTaskTools({
+          tasks: () => this.tasks,
+          sessions: () => this.sessions,
+          bots: () => this.bots,
+          platform,
+        }),
         isStep: (sessionId) =>
           (this.tasks?.refOf(sessionId) ?? null) !== null ||
           this.sessions.isTaskStepSession(sessionId),
@@ -3143,6 +3117,7 @@ export class AgentHost {
           this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
         isOwnerDirectBot: (sessionId) => this.sessions.isOwnerDirectBotMain(sessionId),
         isDirectUserTurn: (sessionId) => this.sessions.isDirectUserSessionTurn(sessionId),
+        stepAsksUser: (sessionId, hostId) => this.tasks.asksUser(sessionId, hostId),
         setBotWorkVisibility: (sessionId, visibility) => {
           this.sessions.setBotWorkVisibility(sessionId, visibility)
         },
