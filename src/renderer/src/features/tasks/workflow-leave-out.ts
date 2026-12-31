@@ -121,11 +121,6 @@ export function canSkipTaskStep(
   return workflow !== null && canSkipStep(workflow, stepId, skippedStepIds(task))
 }
 
-/** Whether a task can end here as done, which takes a finished step: without one, it is a stop. */
-export function canFinishTaskEarly(task: TaskSummary): boolean {
-  return task.status === 'running' && task.steps.some((s) => s.state === 'done' && !s.skipped)
-}
-
 /** The steps an arrow to `to` leads to, past those left out; none when the task ends there. */
 export function stepsReached(
   workflow: Workflow,

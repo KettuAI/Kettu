@@ -243,7 +243,8 @@ type PageView =
   // the session whose side panel opened the listing, which its Back returns to.
   | MarketplaceRouteView
   // A task's page, opened from its row in the sidebar: its flowchart (default) or timeline.
-  | { kind: 'task'; taskId: string; flow?: true }
+  // `stepId` is the step it was opened for, at what waits for the user there.
+  | { kind: 'task'; taskId: string; flow?: true; stepId?: string }
   // Hybrid dual-mode workflow editor (visual canvas <-> YAML <-> AI rewrite), opened on demand.
   | { kind: 'workflow-editor'; workflowId: string | null; hostId?: string | null }
   // Unified Remote Desktop hub listing active/paused connections, paired desktop hosts, and local status.
@@ -3190,13 +3191,21 @@ export function replaceMarketplaceItem(item: string, next: string): void {
 const marketplaceView = makeMarketplaceView
 
 /** A task's page, on its flowchart by default unless `flow: false` asks for its timeline. */
-export function openTask(taskId: string, { flow = true }: { flow?: boolean } = {}): void {
+export function openTask(
+  taskId: string,
+  { flow = true, stepId }: { flow?: boolean; stepId?: string } = {},
+): void {
   const before = useViewStore.getState()
   guardViewChange(
     () => {
       if (shownTaskId(useViewStore.getState()) === taskId) openAgainListener?.({ taskId })
       useViewStore.setState((s) => ({
-        main: flow ? { kind: 'task', taskId, flow: true } : { kind: 'task', taskId },
+        main: {
+          kind: 'task',
+          taskId,
+          ...(flow ? { flow: true as const } : {}),
+          ...(stepId ? { stepId } : {}),
+        },
         settings: { ...s.settings, open: false },
       }))
     },
