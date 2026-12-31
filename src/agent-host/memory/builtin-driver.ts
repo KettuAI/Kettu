@@ -529,13 +529,20 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
    * Removes an entry file after updating `MEMORY.md` so an index write failure leaves the entry
    * file intact. If unlinking fails afterwards, restores `MEMORY.md` to include the entry again.
    */
-  removeEntry(layer: BuiltinLayer, id: string): Promise<void> {
+  removeEntry(layer: BuiltinLayer, target: string | MemoryEntry): Promise<void> {
     return inLayerTurn(layer, async () => {
+      const id = typeof target === 'string' ? target : target.id
       if (!isValidBuiltinMemoryId(id)) {
         throw new MemoryError('not_found', `No memory entry has the id ${id}.`)
       }
       const file = path.join(layer.dir, `${id}.md`)
       const entries = await this.readLayer(layer)
+      // The scan skips unreadable files. Keep the pre-delete entry for sync and index rollback.
+      const scanned = entries.find((entry) => entry.id === id)
+      const gone =
+        scanned ?? (typeof target === 'string' ? await this.readEntry(layer, id) : target)
+      if (!gone) return
+      if (!scanned) entries.push(gone)
       const remaining = entries.filter((other) => other.id !== id)
       await this.writeIndex(layer, remaining)
       try {
@@ -549,8 +556,6 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
         })
         throw error
       }
-      const gone = entries.find((entry) => entry.id === id)
-      if (!gone) return
       await this.noteDeletions(layer, (noted) => {
         noted[id] = { at: this.deps.now(), content: sha256(contentKey(gone)) }
       })
@@ -564,7 +569,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       if (!found) {
         throw new MemoryError('not_found', `No memory entry has the id ${id}.`)
       }
-      await this.removeEntry(layer, id)
+      await this.removeEntry(layer, found.entry)
       return { title: found.entry.title, before: found.raw }
     })
   }
@@ -641,8 +646,9 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
   async delete(scope: MemoryDriverScope, id: string): Promise<boolean> {
     const layer = this.layerFor(scope)
     return inLayerTurn(layer, async () => {
-      if (!(await this.readEntry(layer, id))) return false
-      await this.removeEntry(layer, id)
+      const entry = await this.readEntry(layer, id)
+      if (!entry) return false
+      await this.removeEntry(layer, entry)
       return true
     })
   }
