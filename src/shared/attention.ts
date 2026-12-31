@@ -46,6 +46,8 @@ export type SessionAttentionCommand =
       fromDeepLink?: boolean
       /** The reminder this handles, whose notice was opened. */
       reminderId?: string
+      /** An artifact to open beside the thread. */
+      artifactId?: string
     }
   | {
       kind: 'snooze-reminder'

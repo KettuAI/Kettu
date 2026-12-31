@@ -8,6 +8,7 @@ import { setTaskArchived, updateTask } from '@renderer/features/tasks/actions'
 import { offerWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
+import { ownSession } from '@renderer/lib/window-role'
 import { listedSubSessions, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { confirmArchive } from './archive-confirm-model'
@@ -189,7 +190,13 @@ function titleOf(
     : archivedTitle(sessionTitle(first))
 }
 
-function archiveNow(ids: readonly string[], subSessions: boolean, quick = false): void {
+/** Archives the sessions as the user said to; a session's own window leaves it to the main one. */
+export function archiveNow(ids: readonly string[], subSessions: boolean, quick = false): void {
+  const own = ownSession()
+  if (own && ids.includes(own.sessionId)) {
+    window.kettu.sessionWindows?.archive(subSessions)
+    return
+  }
   // Read before archiving: the question names the sessions as they were, and Undo restores pins.
   const { byId } = useSessionsStore.getState()
   const before = ids.flatMap((id) => (byId[id] ? [byId[id]] : []))
