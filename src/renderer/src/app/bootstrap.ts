@@ -430,7 +430,13 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       void takeReturnedMessages(event.sessionId, hostId)
       return
     case 'session.returnedCleared':
-      clearReturnedDraft(event.sessionId, event.text, event.attachmentIds)
+      clearReturnedDraft(
+        event.sessionId,
+        event.text,
+        event.attachmentIds,
+        undefined,
+        event.browserNotes,
+      )
       return
     case 'session.viewers':
       receiveViewers(event.sessionId, event.viewers)

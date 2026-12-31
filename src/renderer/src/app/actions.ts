@@ -12,6 +12,7 @@ import { PLUGIN_REF_ID, PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import { PLUGIN_ID } from '@shared/plugins'
 import { referencedDraftQuotes, referencedDraftSessionMentions } from '@shared/prompt-stash'
 import { randomId } from '@shared/random-id'
+import { browserRegionNoteText } from '@shared/attachments'
 import { userContentText as promptText } from '@shared/composer-restore'
 import { formatRewoundDraftMetadata, splitRewoundDraftMetadata } from '@shared/rewound-draft'
 import {
@@ -1037,6 +1038,7 @@ export function clearReturnedDraft(
   expectedText: string | undefined,
   expectedAttachmentIds: readonly string[] | undefined,
   retryContent?: readonly UserContent[],
+  expectedBrowserNotes?: readonly { id: string; note: string }[],
 ): void {
   if (expectedText === undefined) return
   hydrateDraftAttachments(sessionId)
@@ -1053,11 +1055,51 @@ export function clearReturnedDraft(
     browserAnnotations: draftBrowserAnnotations(sessionId),
     artifacts: draftArtifactAttachments(sessionId),
   })
-  const normalizedExpected = stripLegacyBotContext(expectedText).trim()
+  const heldItems = draftAttachments(sessionId)
+  const expectedNotes = retryContent
+    ? new Map(
+        contentAttachments(retryContent).flatMap((attachment) =>
+          attachment.browserNote ? [[attachment.id, attachment.browserNote] as const] : [],
+        ),
+      )
+    : expectedBrowserNotes
+      ? new Map(expectedBrowserNotes.flatMap(({ id, note }) => (note ? [[id, note] as const] : [])))
+      : null
+  let normalizedExpected = stripLegacyBotContext(expectedText).trim()
+  if (expectedNotes === null) {
+    const draftNotes = new Map(
+      heldItems.flatMap((item) => {
+        const id = item.attachment?.id
+        return id && item.browserNote ? [[id, item.browserNote] as const] : []
+      }),
+    )
+    const suffix = (expectedAttachmentIds ?? [])
+      .flatMap((id) => {
+        const note = draftNotes.get(id)
+        return note ? [browserRegionNoteText(id, note)] : []
+      })
+      .join('\n\n')
+    if (suffix) {
+      if (!normalizedExpected.endsWith(suffix)) return
+      normalizedExpected = normalizedExpected.slice(0, -suffix.length).replace(/\n\n$/, '').trim()
+    }
+  }
   if (draftIsEmpty(sessionId) || composed.trim() !== normalizedExpected) return
   // One still being added or no longer available has no id, so it matches none.
-  const held = draftAttachments(sessionId).map((item) => item.attachment?.id ?? '')
+  const held = heldItems.map((item) => item.attachment?.id ?? '')
   if (held.sort().join('\n') !== [...(expectedAttachmentIds ?? [])].sort().join('\n')) return
+  if (expectedNotes !== null) {
+    const draftNotes = new Map(
+      heldItems.flatMap((item) => {
+        const id = item.attachment?.id
+        return id ? [[id, item.browserNote ?? ''] as const] : []
+      }),
+    )
+    const ids = new Set([...draftNotes.keys(), ...(expectedAttachmentIds ?? [])])
+    for (const id of ids) {
+      if ((draftNotes.get(id) ?? '') !== (expectedNotes.get(id) ?? '')) return
+    }
+  }
   // Neither comes back with a message, so the user added it since.
   if (commentsOf(sessionId).length > 0 || draftDelegateTarget(sessionId)) return
   clearDraftPromptRefs(sessionId)

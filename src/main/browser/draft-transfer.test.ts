@@ -414,11 +414,11 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
     expect(token).toBeDefined()
     const capturePage = vi.fn()
     Object.assign(webContents, { capturePage })
-    const send = (rect: object, executionContextId = 101, pageScale: unknown = 2) =>
+    const send = (rect: object, executionContextId = 101, pageScale: unknown = 2, request = 1) =>
       webContents.debugger.emit('message', {}, 'Runtime.bindingCalled', {
         name: '__kettuAnnotateReport',
         executionContextId,
-        payload: JSON.stringify({ token, type: 'region', rect, pageScale, request: 1 }),
+        payload: JSON.stringify({ token, type: 'region', rect, pageScale, request }),
       })
     const rect = { x: 200, y: 120, width: 40, height: 40 }
     send({ ...rect, x: -0.1 })
@@ -443,13 +443,27 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
 
     let finish!: (value: typeof image) => void
     capturePage.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
-    send(rect)
+    send(rect, 101, 2, 2)
     await vi.waitFor(() => expect(capturePage).toHaveBeenCalledTimes(2))
+    webContents.debugger.emit('message', {}, 'Runtime.bindingCalled', {
+      name: '__kettuAnnotateReport',
+      executionContextId: 101,
+      payload: JSON.stringify({ token, type: 'cancel-region', request: 2 }),
+    })
+    finish(image)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(annotated).toHaveLength(1)
+    expect(states.at(-1)?.annotatingRegion).toBe(true)
+
+    let finishAfterEscape!: (value: typeof image) => void
+    capturePage.mockReturnValueOnce(new Promise((resolve) => (finishAfterEscape = resolve)))
+    send(rect)
+    await vi.waitFor(() => expect(capturePage).toHaveBeenCalledTimes(3))
     const escape = { preventDefault: vi.fn() }
     webContents.emit('before-input-event', escape, { type: 'keyDown', key: 'Escape' })
     expect(escape.preventDefault).toHaveBeenCalled()
     expect(states.at(-1)?.annotating).toBe(false)
-    finish(image)
+    finishAfterEscape(image)
     await new Promise((resolve) => setImmediate(resolve))
     expect(annotated).toHaveLength(1)
   })

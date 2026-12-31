@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   attachmentPromptParts,
   browserRegionCaption,
+  browserRegionNoteText,
   readTextThumb,
   restoreBrowserRegionNotes,
   textThumb,
@@ -27,9 +28,9 @@ it('sends older hosts ordered screenshot captions without relying on unknown att
     ...attachmentPromptParts({ ...second, browserNote: '右边' }, false),
   ]
   expect(wire).toEqual([
-    { type: 'text', text: browserRegionCaption('左边') },
+    { type: 'text', text: browserRegionNoteText('first', '左边') },
     { type: 'ref', ref: { kind: 'attachment', attachment: image } },
-    { type: 'text', text: browserRegionCaption('右边') },
+    { type: 'text', text: browserRegionNoteText('second', '右边') },
     { type: 'ref', ref: { kind: 'attachment', attachment: second } },
   ])
   expect(attachmentPromptParts(annotated, true)).toEqual([
@@ -50,6 +51,25 @@ it('sends older hosts ordered screenshot captions without relying on unknown att
     ),
   ).toEqual([body, ...wire])
   expect(restoreBrowserRegionNotes([wire[0]!, body])).toEqual([wire[0], body])
+})
+
+it('keeps literal user text that resembles a region caption', () => {
+  const image: Attachment = {
+    id: 'first',
+    type: 'image',
+    name: 'ordinary.png',
+    mimeType: 'image/png',
+    size: 42,
+    uri: null,
+    sent: null,
+    thumb: null,
+    blob: null,
+  }
+  const imageRef: UserContent = { type: 'ref', ref: { kind: 'attachment', attachment: image } }
+  const typed: UserContent = { type: 'text', text: browserRegionCaption('Review this') }
+  expect(restoreBrowserRegionNotes([typed, imageRef])).toEqual([typed, imageRef])
+  const wrongId: UserContent = { type: 'text', text: browserRegionNoteText('other', 'Review this') }
+  expect(restoreBrowserRegionNotes([wrongId, imageRef])).toEqual([wrongId, imageRef])
 })
 
 describe('textThumb', () => {

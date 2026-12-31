@@ -471,6 +471,8 @@ export class BrowserViews {
   private readonly certExceptions = new BrowserCertExceptions()
   private readonly navReplay = new NavigationReplayTracker()
   private readonly mediaRange = new LocalMediaRangeTracker()
+  /** Region captures awaiting their screenshot, keyed by tab id, so viewport changes can cancel them. */
+  private readonly regionCaptures = new Map<string, { request: number; cancel: () => void }>()
   private nextDialogId = 1
   private nextCertErrorId = 1
 
@@ -4818,6 +4820,11 @@ export class BrowserViews {
     const message = parseBindingMessage(payload, token)
     if (!message) return
     if (message.type === 'exit') return this.disableAnnotate(tab)
+    if (message.type === 'cancel-region') {
+      const active = this.regionCaptures.get(tabId)
+      if (active?.request === message.request) active.cancel()
+      return
+    }
     const sessionId = tab.sessionId
     const focusHost = () => {
       const window = tab.hostWindow ?? this.deps.window(tab.sessionId)
@@ -4828,32 +4835,45 @@ export class BrowserViews {
       if (!tab.annotatingRegion || !contents || !tab.view || context === null) return
       const url = contents.getURL()
       const op = tab.annotateOp
-      const isSameOverlay = () =>
-        tab.annotateOp === op &&
-        tab.annotateContextId === context &&
-        this.contentsOf(tab) === contents &&
-        contents.debugger.isAttached()
-      const isCurrent = () =>
-        isSameOverlay() &&
-        tab.sessionId === sessionId &&
-        contents.getURL() === url &&
-        this.isShown(tab) &&
-        this.canAnnotate(tab)
-      const bytes = await captureAnnotationRegion({
-        contents,
-        view: tab.view,
-        rect: message.rect,
-        pageScale: message.pageScale,
-        contextId: context,
-        token,
+      let cancelled = false
+      const capture = {
         request: message.request,
-        drawnScale: () => this.drawnScale(tab),
-        isSameOverlay,
-        isCurrent,
-      })
-      if (bytes && isCurrent()) {
-        focusHost()
-        this.deps.annotated?.({ sessionId, tabId, url, bytes })
+        cancel: () => {
+          cancelled = true
+        },
+      }
+      this.regionCaptures.set(tabId, capture)
+      try {
+        const isSameOverlay = () =>
+          tab.annotateOp === op &&
+          tab.annotateContextId === context &&
+          this.contentsOf(tab) === contents &&
+          contents.debugger.isAttached()
+        const isCurrent = () =>
+          !cancelled &&
+          isSameOverlay() &&
+          tab.sessionId === sessionId &&
+          contents.getURL() === url &&
+          this.isShown(tab) &&
+          this.canAnnotate(tab)
+        const bytes = await captureAnnotationRegion({
+          contents,
+          view: tab.view,
+          rect: message.rect,
+          pageScale: message.pageScale,
+          contextId: context,
+          token,
+          request: message.request,
+          drawnScale: () => this.drawnScale(tab),
+          isSameOverlay,
+          isCurrent,
+        })
+        if (bytes && isCurrent()) {
+          focusHost()
+          this.deps.annotated?.({ sessionId, tabId, url, bytes })
+        }
+      } finally {
+        if (this.regionCaptures.get(tabId) === capture) this.regionCaptures.delete(tabId)
       }
       return
     }

@@ -657,6 +657,7 @@ export function sanitizeAnnotatedPayload(
 export type AnnotateBindingMessage =
   | { type: 'pick'; element: unknown }
   | { type: 'region'; rect: BrowserElementRect; pageScale: number; request: number }
+  | { type: 'cancel-region'; request: number }
   | { type: 'exit' }
 
 /** Maps visual-viewport CSS pixels to view DIPs and clips them to the capture surface. */
@@ -688,6 +689,12 @@ export function parseBindingMessage(
   if (parsed.type === 'exit') return { type: 'exit' }
   if (parsed.type === 'pick' && isRecord(parsed.element)) {
     return { type: 'pick', element: parsed.element }
+  }
+  if (parsed.type === 'cancel-region') {
+    const { request } = parsed
+    if (typeof request === 'number' && Number.isSafeInteger(request) && request > 0)
+      return { type: 'cancel-region', request }
+    return null
   }
   if (parsed.type === 'region' && isRecord(parsed.rect)) {
     const { x, y, width, height } = parsed.rect
@@ -743,6 +750,7 @@ function buildRegionInstallScript(token: string): string {
   const capture = { capture: true, signal: listeners.signal };
   let drag = null;
   let pending = 0;
+  let sent = 0;
   let disposed = false;
   const stop = (event) => {
     event.preventDefault();
@@ -757,6 +765,17 @@ function buildRegionInstallScript(token: string): string {
   };
   const clamp = (n, max) => Math.max(0, Math.min(n, max));
   const reset = () => { drag = null; box.hidden = true; };
+  const invalidate = () => {
+    reset();
+    if (!pending) return;
+    const request = pending;
+    clearTimeout(pending);
+    pending = 0;
+    if (sent === request) {
+      sent = 0;
+      send({ type: 'cancel-region', request });
+    }
+  };
   function selection(event) {
     const v = viewport();
     const x = clamp(event.clientX - v.x, v.width);
@@ -805,11 +824,12 @@ function buildRegionInstallScript(token: string): string {
     const { v, left, top, right, bottom } = selection(event);
     reset();
     if (right - left < 2 || bottom - top < 2) return;
-    pending = window.setTimeout(() => { pending = 0; }, ${ANNOTATION_CAPTURE_TIMEOUT_MS + 1000});
+    pending = window.setTimeout(() => { pending = 0; sent = 0; }, ${ANNOTATION_CAPTURE_TIMEOUT_MS + 1000});
     const request = pending;
     // Wait until the frame without a drag rectangle has been painted.
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (disposed || pending !== request) return;
+      sent = request;
       send({ type: 'region', request, pageScale: v.scale, rect: {
         x: left, y: top, width: right - left, height: bottom - top
       } });
@@ -826,13 +846,14 @@ function buildRegionInstallScript(token: string): string {
     try { send({ type: 'exit' }); } finally { cleanup(); }
   };
   window.addEventListener('keydown', onEscape, capture);
-  window.visualViewport.addEventListener('resize', reset, { signal: listeners.signal });
-  window.visualViewport.addEventListener('scroll', reset, { signal: listeners.signal });
+  window.visualViewport.addEventListener('resize', invalidate, { signal: listeners.signal });
+  window.visualViewport.addEventListener('scroll', invalidate, { signal: listeners.signal });
   window.addEventListener('blur', reset, { signal: listeners.signal });
   globalThis.__kettuRegionReady = (owner, request) => {
     if (owner !== token || request !== pending) return;
     clearTimeout(pending);
     pending = 0;
+    sent = 0;
   };
   return true;
 })()`

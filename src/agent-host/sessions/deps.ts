@@ -229,7 +229,14 @@ export interface SessionEvents {
    */
   returned(sessionId: string | null, portIds?: readonly string[]): void
   /** A failed turn was retried; tells online clients to clear an untouched returned draft. */
-  returnedCleared?(sessionId: string, match?: { text?: string; attachmentIds?: string[] }): void
+  returnedCleared?(
+    sessionId: string,
+    match?: {
+      text?: string
+      attachmentIds?: string[]
+      browserNotes?: { id: string; note: string }[]
+    },
+  ): void
   /** Who shows the session in front changed, or a port began to watch it: `showing` are their ports. */
   viewers(sessionId: string, showing: readonly string[], to: readonly string[]): void
   /**

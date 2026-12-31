@@ -131,7 +131,13 @@ import {
 } from '@shared/permission-modes'
 import { readStartValues } from '@shared/bot-read-agents'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
-import { browserRegionCaption, PROMPT_BYTES, promptShare } from '@shared/attachments'
+import {
+  browserRegionCaption,
+  PROMPT_BYTES,
+  promptShare,
+  restoreBrowserRegionNotes,
+} from '@shared/attachments'
+import { userContentText as composerContentText } from '@shared/composer-restore'
 import {
   classifyProtectedPath,
   type FileAccessCopiedFile,
@@ -12482,13 +12488,20 @@ export class SessionManager {
       }
     }
     const resolved = content ?? fallback
-    const text = resolved
-      ? resolved.flatMap((item) => (item.type === 'text' ? [item.text] : [])).join('\n\n')
-      : undefined
-    const ids = resolved ? attachmentIds(resolved) : undefined
+    const restored = resolved ? restoreBrowserRegionNotes(resolved) : undefined
+    const text = restored ? composerContentText(restored) : undefined
+    const ids = restored ? attachmentIds(restored) : undefined
+    const browserNotes = restored?.flatMap((item) =>
+      item.type === 'ref' &&
+      item.ref.kind === 'attachment' &&
+      item.ref.attachment.browserNote !== undefined
+        ? [{ id: item.ref.attachment.id, note: item.ref.attachment.browserNote }]
+        : [],
+    )
     this.deps.events.returnedCleared?.(sessionId, {
       ...(text !== undefined ? { text } : {}),
       ...(ids !== undefined ? { attachmentIds: ids } : {}),
+      ...(browserNotes && browserNotes.length > 0 ? { browserNotes } : {}),
     })
   }
 

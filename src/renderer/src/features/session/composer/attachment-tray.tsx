@@ -270,7 +270,12 @@ export function AttachmentTray({
         </div>
       )}
       {items
-        .filter((item) => item.browserNote || item.key === editingNote)
+        .filter(
+          (item) =>
+            item.browserCapture === true ||
+            item.browserNote !== undefined ||
+            item.key === editingNote,
+        )
         .map((item) =>
           editingNote === item.key ? (
             <Input
@@ -298,7 +303,8 @@ export function AttachmentTray({
               aria-label={t('attachments.editRegionNote', { name: item.name })}
               onClick={() => setEditingNote(item.key)}
             >
-              {t('attachments.editRegionNote', { name: item.name })}: {item.browserNote}
+              {t('attachments.editRegionNote', { name: item.name })}
+              {item.browserNote ? `: ${item.browserNote}` : ''}
             </button>
           ),
         )}

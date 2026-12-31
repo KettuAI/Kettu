@@ -157,7 +157,11 @@ export function attachBrowserRegion(
     items.map((item) => item.name),
   )
   const file = new File([new Uint8Array(bytes)], name, { type: 'image/png' })
-  const item = { ...addingTile(name, file.size, false), kind: 'image' as const }
+  const item = {
+    ...addingTile(name, file.size, false),
+    kind: 'image' as const,
+    browserCapture: true as const,
+  }
   setDraftAttachments(draft, [...items, item])
   void addImage(draft, item, file, hostId)
   return item
@@ -970,7 +974,13 @@ function attachmentWithNote(item: DraftAttachment): Attachment | null {
 }
 
 /** An attachment the host holds, as a ready tile. */
-function readyTile({ attachment, pixels, scaled, hostId }: SavedAttachment): DraftAttachment {
+function readyTile({
+  attachment,
+  pixels,
+  scaled,
+  hostId,
+  browserCapture,
+}: SavedAttachment): DraftAttachment {
   if (hostId) learnAttachmentHost(attachment.id, hostId)
   return {
     key: `a${nextKey++}`,
@@ -979,6 +989,9 @@ function readyTile({ attachment, pixels, scaled, hostId }: SavedAttachment): Dra
     status: 'ready',
     attachment,
     browserNote: attachment.browserNote,
+    ...(browserCapture === true || attachment.browserNote !== undefined
+      ? { browserCapture: true as const }
+      : {}),
     thumb: attachment.thumb,
     size: attachment.size,
     pixels,
@@ -1114,7 +1127,14 @@ export function savedAttachmentsOf(items: readonly DraftAttachment[]): SavedAtta
     const attachment = attachmentWithNote(item)
     if (item.status !== 'ready' || !attachment) return []
     const hostId = attachmentHost(attachment.id)
-    const saved = { attachment, pixels: item.pixels, scaled: item.scaled }
+    const saved = {
+      attachment,
+      pixels: item.pixels,
+      scaled: item.scaled,
+      ...(item.browserCapture === true || attachment.browserNote !== undefined
+        ? { browserCapture: true as const }
+        : {}),
+    }
     return [hostId === null ? saved : { ...saved, hostId }]
   })
 }
@@ -1175,6 +1195,9 @@ async function cloneSentAttachment(
         : fresh,
       pixels: item.pixels,
       scaled: item.scaled,
+      ...(item.browserCapture === true || attachment.browserNote !== undefined
+        ? { browserCapture: true as const }
+        : {}),
       ...(targetHostId !== null ? { hostId: targetHostId } : {}),
     }
   }
@@ -1477,8 +1500,8 @@ export function releaseUnusedSavedAttachments(saved: readonly SavedAttachment[])
 
 const idsOf = (saved: readonly SavedAttachment[]) =>
   saved
-    .map(({ attachment, hostId }) =>
-      JSON.stringify([hostId, attachment.id, attachment.browserNote]),
+    .map(({ attachment, hostId, browserCapture }) =>
+      JSON.stringify([hostId, attachment.id, attachment.browserNote, browserCapture === true]),
     )
     .join('\n')
 

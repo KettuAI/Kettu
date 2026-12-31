@@ -82,6 +82,8 @@ export interface SavedAttachment {
   pixels: { width: number; height: number } | null
   scaled: { width: number; height: number } | null
   hostId?: string
+  /** A region screenshot captured from the built-in browser. */
+  browserCapture?: true
 }
 
 /**
@@ -212,7 +214,8 @@ export function isSavedAttachment(value: unknown): value is SavedAttachment {
     isAttachment(value.attachment) &&
     isSize(value.pixels) &&
     isSize(value.scaled) &&
-    (value.hostId === undefined || typeof value.hostId === 'string')
+    (value.hostId === undefined || typeof value.hostId === 'string') &&
+    (value.browserCapture === undefined || value.browserCapture === true)
   )
 }
 

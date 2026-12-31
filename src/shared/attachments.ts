@@ -93,9 +93,18 @@ export function browserRegionCaption(note: string): string {
   return `Note for the following browser region screenshot: ${note}`
 }
 
+/** Distinguishes a fallback caption generated for an older host from text typed by the user. */
+function browserRegionNotePrefix(attachmentId: string): string {
+  return `[Kettu browser region note ${attachmentId}] ${browserRegionCaption('')}`
+}
+
+/** Text placed before an image when an older host drops attachment.browserNote. */
+export function browserRegionNoteText(attachmentId: string, note: string): string {
+  return `${browserRegionNotePrefix(attachmentId)}${note}`
+}
+
 /** Decode an older host's adjacent caption and image before displaying or editing a message. */
 export function restoreBrowserRegionNotes(content: readonly UserContent[]): readonly UserContent[] {
-  const prefix = browserRegionCaption('')
   let restored: UserContent[] | undefined
   for (let index = 0; index < content.length; index++) {
     const part = content[index]!
@@ -103,14 +112,14 @@ export function restoreBrowserRegionNotes(content: readonly UserContent[]): read
     if (
       part.type === 'text' &&
       !part.command &&
-      part.text.startsWith(prefix) &&
       next?.type === 'ref' &&
       next.ref.kind === 'attachment' &&
       next.ref.attachment.type === 'image' &&
       next.ref.attachment.browserNote === undefined
     ) {
+      const prefix = browserRegionNotePrefix(next.ref.attachment.id)
       const browserNote = part.text.slice(prefix.length)
-      if (browserNote && isBrowserNote(browserNote)) {
+      if (part.text.startsWith(prefix) && browserNote && isBrowserNote(browserNote)) {
         restored ??= content.slice(0, index)
         restored.push({
           type: 'ref',
@@ -135,7 +144,7 @@ export function attachmentPromptParts(
     return [{ type: 'ref', ref: { kind: 'attachment', attachment } }]
   }
   return [
-    { type: 'text', text: browserRegionCaption(browserNote) },
+    { type: 'text', text: browserRegionNoteText(attachment.id, browserNote) },
     { type: 'ref', ref: { kind: 'attachment', attachment: legacyAttachment } },
   ]
 }

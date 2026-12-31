@@ -15,7 +15,7 @@ import type { FileDiff, ProjectWorktreeSettings } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
 import { resolveRoutineBot } from '@shared/routine-bot'
 import { rawSessionId, sessionKey } from '@shared/session-keys'
-import { ATTACHMENT_LIMIT, attachmentPromptParts } from '@shared/attachments'
+import { ATTACHMENT_LIMIT, attachmentPromptParts, browserRegionNoteText } from '@shared/attachments'
 import type {
   AgentId,
   Attachment,
@@ -19035,6 +19035,109 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       await app.finishRetry()
       expect(app.snapshot()).toEqual(EMPTY)
+    })
+
+    it('keeps an edited screenshot note and clears an untouched one', async () => {
+      const actions = await import('@renderer/app/actions')
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const tiles = await import('@renderer/stores/attachments')
+      hostMock.mockResolvedValue(undefined)
+      const image: Attachment = {
+        id: 'img-note-1',
+        type: 'image',
+        name: 'region.png',
+        uri: null,
+        mimeType: 'image/png',
+        size: 128,
+        sent: null,
+        thumb: null,
+        blob: null,
+        browserNote: 'Original note',
+      }
+      const prepare = (sessionId: string) => {
+        drafts.writeDraft(sessionId, 'Look')
+        attachmentsMod.restoreAttachments(sessionId, [
+          { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+        ])
+        return tiles.draftAttachments(sessionId)[0]!.key
+      }
+      const edited = 'retry-note-edited'
+      const editedKey = prepare(edited)
+      attachmentsMod.setDraftRegionNote(edited, editedKey, 'Edited note')
+      actions.clearReturnedDraft(edited, 'Look', [image.id], undefined, [
+        { id: image.id, note: 'Original note' },
+      ])
+      expect(drafts.readDraft(edited)).toBe('Look')
+      expect(tiles.draftAttachments(edited)).toHaveLength(1)
+
+      const untouched = 'retry-note-untouched'
+      prepare(untouched)
+      actions.clearReturnedDraft(untouched, 'Look', [image.id], undefined, [
+        { id: image.id, note: 'Original note' },
+      ])
+      expect(drafts.readDraft(untouched)).toBe('')
+      expect(tiles.draftAttachments(untouched)).toEqual([])
+
+      const localEdited = 'retry-local-note-edited'
+      const localKey = prepare(localEdited)
+      attachmentsMod.setDraftRegionNote(localEdited, localKey, 'Edited note')
+      const retryContent: UserContent[] = [
+        { type: 'text', text: 'Look' },
+        { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+      ]
+      actions.clearReturnedDraft(localEdited, 'Look', [image.id], retryContent)
+      expect(drafts.readDraft(localEdited)).toBe('Look')
+    })
+
+    it('normalizes legacy caption text for an untouched returned draft', async () => {
+      const actions = await import('@renderer/app/actions')
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const tiles = await import('@renderer/stores/attachments')
+      hostMock.mockResolvedValue(undefined)
+      const image: Attachment = {
+        id: 'img-legacy-1',
+        type: 'image',
+        name: 'region.png',
+        uri: null,
+        mimeType: 'image/png',
+        size: 128,
+        sent: null,
+        thumb: null,
+        blob: null,
+        browserNote: 'Original note',
+      }
+      const sessionId = 'retry-legacy-caption'
+      drafts.writeDraft(sessionId, 'Look')
+      attachmentsMod.restoreAttachments(sessionId, [
+        { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+      ])
+      actions.clearReturnedDraft(
+        sessionId,
+        `Look\n\n${browserRegionNoteText(image.id, 'Original note')}`,
+        [image.id],
+      )
+      expect(drafts.readDraft(sessionId)).toBe('')
+      expect(tiles.draftAttachments(sessionId)).toEqual([])
+
+      const editedSession = 'retry-legacy-caption-edited'
+      drafts.writeDraft(editedSession, 'Look')
+      attachmentsMod.restoreAttachments(editedSession, [
+        { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+      ])
+      attachmentsMod.setDraftRegionNote(
+        editedSession,
+        tiles.draftAttachments(editedSession)[0]!.key,
+        'Edited note',
+      )
+      actions.clearReturnedDraft(
+        editedSession,
+        `Look\n\n${browserRegionNoteText(image.id, 'Original note')}`,
+        [image.id],
+      )
+      expect(drafts.readDraft(editedSession)).toBe('Look')
+      expect(tiles.draftAttachments(editedSession)).toHaveLength(1)
     })
 
     it.each<[string, (app: SetUp) => void]>([

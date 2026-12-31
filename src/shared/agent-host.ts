@@ -6096,6 +6096,7 @@ export type HostEvent =
       sessionId: string
       text?: string
       attachmentIds?: string[]
+      browserNotes?: { id: string; note: string }[]
     }
   // To a port that watches the session: the others that have it in front, never the port's own
   // computer or device.
