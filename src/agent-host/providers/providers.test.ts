@@ -1548,6 +1548,31 @@ describe('a saved key and the addresses it was entered for (#9003, #9080)', () =
     }
   })
 
+  describe.each(['qunaapi', 'packycode'])('%s preset routes', (presetId) => {
+    const routes = loadBundledProviderManifest().presets.find((p) => p.id === presetId)!.routes!
+    it.each([0, 1])('keeps an address edit to route %i across restarts', async (index) => {
+      const dir = await makeTempDir()
+      const from = routes[1 - index]!
+      const { id: routeId, endpoints } = routes[index]!
+      const saved = { name: presetId, presetId, routeId: from.id, endpointsModified: false }
+      const providers = [
+        { ...saved, id: 'moved', kind: 'preset', followPresetUpdates: true, endpoints: OLD },
+        { ...saved, id: 'stale', kind: 'preset', followPresetUpdates: true, endpoints },
+        { ...saved, id: 'pinned', kind: 'preset', followPresetUpdates: false, endpoints },
+      ]
+      await mkdir(path.join(dir, 'state'))
+      const file = path.join(dir, 'state', 'providers.json')
+      await writeFile(file, JSON.stringify({ version: 1, providers }))
+      const { library } = await open(dir, new Map())
+      expect(library.get('moved')).toMatchObject({ routeId: from.id, endpoints: from.endpoints })
+      expect.soft(library.get('stale')).toMatchObject({ routeId, endpoints })
+      expect.soft(library.get('pinned')).toMatchObject({ routeId, endpoints })
+      expect.soft((await library.update('moved', { endpoints })).routeId).toBe(routeId)
+      const { library: restarted } = await open(dir, new Map())
+      expect(restarted.get('moved')).toMatchObject({ routeId, endpoints })
+    })
+  })
+
   it('takes the route of a synced provider, given or found by its address', async () => {
     const { library } = await open(await makeTempDir(), new Map())
     const preset = loadBundledProviderManifest().presets.find((p) => (p.routes?.length ?? 0) > 1)!

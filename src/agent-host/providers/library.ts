@@ -956,6 +956,15 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
     }
     for (const stored of this.entries.values()) {
+      const { presetId, routeId, endpoints } = stored
+      if (!stored.followPresetUpdates && presetId && routeId) {
+        const preset = this.findPreset(presetId)
+        const match = preset && inferPresetRoute(preset, endpoints, routeId)
+        if (match && match.id !== routeId && endpointsMatchRoute(endpoints, match.endpoints)) {
+          stored.routeId = match.id
+          healed = true
+        }
+      }
       const models = this.catchUpModels(stored)
       if (JSON.stringify(models) === JSON.stringify(stored.models)) continue
       stored.models = models
@@ -1178,7 +1187,9 @@ export class ProviderLibrary implements ProviderLibraryService {
         : null
       const nextRouteId =
         patch.routeId !== undefined
-          ? patch.routeId
+          ? patch.routeId && patch.endpoints
+            ? (inferredRoute?.id ?? patch.routeId)
+            : patch.routeId
           : patch.endpoints && preset
             ? (inferredRoute?.id ?? null)
             : (current.routeId ?? null)
@@ -1549,7 +1560,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           !(preset && this.isPresetStandardEndpoints(preset, endpoints))
     const routeId =
       typeof item.routeId === 'string' && PROVIDER_ID_RE.test(item.routeId)
-        ? item.routeId
+        ? ((preset && inferPresetRoute(preset, endpoints, item.routeId)?.id) ?? item.routeId)
         : preset
           ? (inferPresetRoute(preset, endpoints)?.id ?? null)
           : null
