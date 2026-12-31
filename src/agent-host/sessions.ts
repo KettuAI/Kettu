@@ -27779,7 +27779,10 @@ export class SessionManager {
       live,
       carry,
       entryId,
-      connection.historyWindow?.(record.acpSessionId) ?? undefined,
+      // A resumed thread's window does not say how much of it is still free.
+      this.isUnpromptedCarry(record)
+        ? (connection.historyWindow?.(record.acpSessionId) ?? undefined)
+        : undefined,
     )
     let out = wire
     if (carried) {

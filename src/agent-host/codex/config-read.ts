@@ -129,19 +129,26 @@ function extractLayeredPositiveNumber(
   return readPositiveNumberKey(response.config, snake, camel)
 }
 
-/** The receiving thread's own configured window, never borrowed from a different provider. */
+// A configured window can exceed the model's actual limit; don't use it at face value
+// until Codex reports what it resolved.
+const MAX_UNVERIFIED_HISTORY_WINDOW = 128_000
+
+/** A conservative estimate from the receiving thread's configuration. */
 export function configuredHistoryWindow(
   built: BuiltSessionConfig,
   options: SessionOptions,
 ): number | null {
-  if (options.providerLaunch?.codexThreadConfig) return built.window?.expected?.usable ?? null
-  if (!built.configResponse) return null
-  return extractLayeredPositiveNumber(
-    built.configResponse,
-    options.projectTrusted === true,
-    'model_context_window',
-    'modelContextWindow',
-  )
+  const configured = options.providerLaunch?.codexThreadConfig
+    ? (built.window?.expected?.usable ?? null)
+    : built.configResponse
+      ? extractLayeredPositiveNumber(
+          built.configResponse,
+          options.projectTrusted === true,
+          'model_context_window',
+          'modelContextWindow',
+        )
+      : null
+  return configured === null ? null : Math.min(configured, MAX_UNVERIFIED_HISTORY_WINDOW)
 }
 
 /**

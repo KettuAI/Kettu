@@ -6858,18 +6858,22 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     })
   })
 
-  it('reads the receiving window from a Codex-native provider configuration', async () => {
+  it('caps an unverified receiving window and honors a lower auto-compaction limit', async () => {
     const { server, connection } = await connect()
+    let autoCompactLimit = 600_000
     server.on('config/read', () => ({
       config: {
         model_provider: 'native-relay',
         model_context_window: 1_000_000,
-        model_auto_compact_token_limit: 600_000,
+        model_auto_compact_token_limit: autoCompactLimit,
       },
       layers: [],
     }))
     const opened = await connection.newSession('/project', { codexModelProvider: 'native-relay' })
-    expect(connection.historyWindow(opened.sessionId)).toBe(600_000)
+    expect(connection.historyWindow(opened.sessionId)).toBe(128_000)
+    autoCompactLimit = 64_000
+    const limited = await connection.newSession('/project', { codexModelProvider: 'native-relay' })
+    expect(connection.historyWindow(limited.sessionId)).toBe(64_000)
   })
 
   it('parses Codex missing and mismatched model_provider resume errors (#5518, #5523)', () => {
