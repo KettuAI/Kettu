@@ -206,6 +206,8 @@ export interface PerfSummary {
   /** How long each measured step of the last start took, by process. */
   startupTook: Record<string, Record<string, number>>
   memory: MemoryPoint[]
+  /** The processes the host started, by kind and by what they were started for. */
+  started: { minutes: number; byKind: Record<string, Record<string, number>> }
   incidents: PerfIncident[]
 }
 
@@ -396,6 +398,7 @@ export function summarizePerfLogs(
   let startup: Record<string, number> = {}
   const startupTook: PerfSummary['startupTook'] = {}
   const memory: MemoryPoint[] = []
+  const started: PerfSummary['started'] = { minutes: 0, byKind: {} }
   const incidents: PerfIncident[] = []
 
   let totalFrames = 0
@@ -516,6 +519,17 @@ export function summarizePerfLogs(
         peakHeapUsedMb = Math.max(peakHeapUsedMb, point.heapMb ?? 0)
         peakEntries = Math.max(peakEntries, point.entries)
         peakSessions = Math.max(peakSessions, num(rec['sessions']) ?? 0)
+        break
+      }
+      case 'spawns': {
+        started.minutes += num(rec['minutes']) ?? 0
+        for (const [kind, causes] of Object.entries(rec)) {
+          if (!isObject(causes)) continue
+          const total = (started.byKind[kind] ??= {})
+          for (const [cause, count] of Object.entries(numbers(causes))) {
+            total[cause] = (total[cause] ?? 0) + count
+          }
+        }
         break
       }
       case 'proc': {
@@ -1169,6 +1183,7 @@ export function summarizePerfLogs(
     startup,
     startupTook,
     memory,
+    started,
     incidents,
   }
 }
@@ -1330,6 +1345,12 @@ export function formatPerfSummaryText(summary: PerfSummary): string {
       lines.push(
         `  ${m.time} (window ${m.window ?? '?'}, ${m.reason}, up ${m.upMin} min): heap=${m.heapMb ?? '?'}MB, process=${m.processMb ?? '?'}MB, host heap=${m.hostHeapMb ?? '?'}MB, nodes=${m.nodes}, entries=${m.entries}, kept=${m.keptSessions}`,
       )
+    }
+  }
+  if (Object.keys(summary.started.byKind).length > 0) {
+    lines.push('', `Processes Started (${summary.started.minutes} min):`)
+    for (const [kind, causes] of Object.entries(summary.started.byKind)) {
+      lines.push(`  ${kind}: ${listed(causes)}`)
     }
   }
 

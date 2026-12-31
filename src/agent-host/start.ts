@@ -23,6 +23,7 @@ import type { ProtocolBridgeAnswer } from './bridge'
 import { createGitService } from './git'
 import { AgentHost } from './host'
 import type { HostOptions } from './host/options'
+import { because } from './spawn-counts'
 import { nodeThreadWorker } from './threads/store'
 import { nodeUsageWorker } from './usage/store'
 
@@ -181,7 +182,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
   control.onMessage((message) => {
     switch (message.type) {
       case 'host:init':
-        init(message)
+        because('start', () => init(message))
         break
       case 'host:alive':
         noteHostAliveProbe()

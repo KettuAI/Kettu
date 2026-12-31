@@ -60,6 +60,22 @@ export interface RendererFrameRecord {
   view: string
 }
 
+/** What some work was done for: the window coming to the front, a turn that ended, and so on. */
+export type WorkCause = 'focus' | 'turn' | 'timer' | 'user' | 'start' | 'other'
+
+const WORK_CAUSES: ReadonlySet<unknown> = new Set<WorkCause>([
+  'focus',
+  'turn',
+  'timer',
+  'user',
+  'start',
+  'other',
+])
+
+export function isWorkCause(value: unknown): value is WorkCause {
+  return WORK_CAUSES.has(value)
+}
+
 /** One script of a long frame, named by our own bundle or by the browser. */
 export interface LongFrameScript {
   ms: number
