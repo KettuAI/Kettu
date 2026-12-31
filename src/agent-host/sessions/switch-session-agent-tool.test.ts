@@ -448,56 +448,67 @@ describe('SessionManager.switchAgentFromTool + switch_session_agent integration 
     },
   )
 
-  it('rejects partial totals again after putting back a provider switch (#13097)', async () => {
-    const { sessions, repoDir } = await createUsageHarness()
-    const { id } = await sessions.create({
-      agentId: 'claude-code',
-      projectPath: repoDir,
-      prompt: [{ type: 'text', text: 'first' }],
-    })
-    await waitForStatus(sessions, id, 'ready')
-    const live = sessions['live'].get(id)!
-    const notice = {
-      kind: 'notice' as const,
-      id: 'switch',
-      severity: 'info' as const,
-      title: 'Switch',
-    }
-    sessions['emit'](live, [
-      { op: 'entry.add', entry: notice },
-      { op: 'entry.update', id: notice.id, changes: { runsOn: { providerId: 'managed' } } },
-    ])
-    const usage = { used: 10, size: 100_000, tokens: null, cost: { amount: 2, currency: 'USD' } }
-    const truncate = (entryId: string) =>
-      live.target.apply({
-        patches: [
-          { op: 'thread.truncate', id: entryId },
-          { op: 'session.update', changes: { usage } },
-        ],
-        effects: [],
+  it.each([10, null])(
+    'rejects partial totals after putting back a provider switch with used=%s (#13097)',
+    async (used) => {
+      const { sessions, repoDir } = await createUsageHarness()
+      const { id } = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repoDir,
+        prompt: [{ type: 'text', text: 'first' }],
       })
-    const first = live.thread.order[0]!
-    live.setAside = live.thread.order.map((key) => ({
-      pos: live.positions.get(key)!,
-      entry: live.thread.byId[key]!,
-    }))
-    live.record.rewound = {
-      entryId: first,
-      turns: 1,
-      draft: [],
-      used: 10,
-      point: { ref: 'first', text: 'first', occurrence: 1 },
-    }
-    truncate(notice.id)
-    expect(live.thread.session.usage?.cost).toBeNull()
-    truncate(first)
-    expect(live.thread.session.usage?.cost).toEqual(usage.cost)
-    await sessions.putBack(id)
-    expect(live.thread.byId[notice.id]).toMatchObject({ runsOn: { providerId: 'managed' } })
-    expect(live.thread.session.usage?.cost).toBeNull()
-    live.target.apply({ patches: [{ op: 'session.update', changes: { usage } }], effects: [] })
-    expect(live.thread.session.usage?.cost).toBeNull()
-  })
+      await waitForStatus(sessions, id, 'ready')
+      const live = sessions['live'].get(id)!
+      const notice = {
+        kind: 'notice' as const,
+        id: 'switch',
+        severity: 'info' as const,
+        title: 'Switch',
+      }
+      sessions['emit'](live, [
+        { op: 'entry.add', entry: notice },
+        { op: 'entry.update', id: notice.id, changes: { runsOn: { providerId: 'managed' } } },
+      ])
+      const usage = { used: 10, size: 100_000, tokens: null, cost: { amount: 2, currency: 'USD' } }
+      const truncate = (entryId: string) =>
+        live.target.apply({
+          patches: [
+            { op: 'thread.truncate', id: entryId },
+            { op: 'session.update', changes: { usage } },
+          ],
+          effects: [],
+        })
+      const first = live.thread.order[0]!
+      live.setAside = live.thread.order.map((key) => ({
+        pos: live.positions.get(key)!,
+        entry: live.thread.byId[key]!,
+      }))
+      live.record.rewound = {
+        entryId: first,
+        turns: 1,
+        draft: [],
+        used,
+        point: { ref: 'first', text: 'first', occurrence: 1 },
+      }
+      truncate(notice.id)
+      expect(live.thread.session.usage?.cost).toBeNull()
+      truncate(first)
+      expect(live.thread.session.usage?.cost).toEqual(usage.cost)
+      const update = vi.spyOn(live.queue, 'push')
+      await sessions.putBack(id)
+      expect(live.thread.byId[notice.id]).toMatchObject({ runsOn: { providerId: 'managed' } })
+      expect(live.thread.session.usage?.cost).toBeNull()
+      expect(update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          op: 'session.update',
+          changes: expect.objectContaining({ usage: expect.objectContaining({ cost: null }) }),
+        }),
+      )
+      update.mockRestore()
+      live.target.apply({ patches: [{ op: 'session.update', changes: { usage } }], effects: [] })
+      expect(live.thread.session.usage?.cost).toBeNull()
+    },
+  )
 
   it.each([false, true])(
     'keeps ignoring totals when truncating a takeover (partial: %s) (#13097)',

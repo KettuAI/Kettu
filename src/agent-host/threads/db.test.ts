@@ -3456,7 +3456,7 @@ describe("the thread database's token counts", () => {
 
   it.each(['default', 'legacy'] as const)(
     'clears costs after a provider notice in %s storage (#13097)',
-    (format) => {
+    async (format) => {
       const file = tempFile()
       const writer = open(file, format === 'legacy' ? LEGACY : undefined)
       const cost = { amount: 8, currency: 'USD' }
@@ -3476,6 +3476,28 @@ describe("the thread database's token counts", () => {
       try {
         expect(db.head('switched')?.session.usage).toEqual({ ...usage, cost: null })
         expect(db.usages(['switched']).switched?.cost).toBeNull()
+        expect(db.head('switched')).not.toHaveProperty('costCleared')
+        expect(db.page('switched', null)?.head).toEqual(head)
+        expect(db.load('switched')?.head).toEqual(head)
+        for (const result of [db.windowEncoded('switched', true), db.loadEncoded('switched')]) {
+          expect(result).toMatchObject({ kind: 'parsed', thread: { costCleared: true } })
+          if (result?.kind === 'parsed') expect(result.thread.head).toEqual(head)
+        }
+        db.write('switched', {
+          head,
+          entries: [
+            { pos: 3, entry: user('long', false) },
+            { pos: 4, entry: { ...notice, id: 'extra', title: 'x'.repeat(32_000) } },
+          ],
+        })
+        for (const result of [db.windowEncoded('switched', true), db.loadEncoded('switched')]) {
+          if (result?.kind !== 'raw') throw new Error('Expected a chunked load')
+          expect(result.payload.head).toEqual(head)
+          const thread = await decodeThreadLoad(result.payload, () => {})
+          expect(thread?.costCleared).toBe(true)
+          expect(thread?.head).toEqual(head)
+          expect(thread?.session).not.toHaveProperty('costCleared')
+        }
       } finally {
         db.close()
       }
@@ -3499,12 +3521,20 @@ describe("the thread database's token counts", () => {
     const raw = new DatabaseSync(file)
     try {
       const update = raw.prepare('UPDATE entries SET json = ?, json_zstd = ? WHERE entry_id = ?')
-      update.run('{', null, 'bad')
+      update.run('{"runsOn":', null, 'bad')
       update.run('', null, 'empty')
       update.run('', Buffer.from('not zstd'), 'broken')
       const compressed = zstdCompressSync(JSON.stringify({ ...notice, id: 'compressed' }))
       update.run('{"runsOn":{"providerId":"ignored"}}', compressed, 'compressed')
       expect(db.head('bad-notices')?.session.usage?.cost).toEqual(cost)
+      expect(logs).toEqual([])
+      update.run(
+        '{"kind":"notice","runsOn":{"providerId":"managed"},"severity":"future"}',
+        null,
+        'switch',
+      )
+      expect(db.head('bad-notices')?.session.usage?.cost).toBeNull()
+      expect(logs).toEqual([])
       const switched = { ...notice, id: 'switch', runsOn: { providerId: null } }
       update.run('', zstdCompressSync(JSON.stringify(switched)), 'switch')
       const restored = db.head('bad-notices')!
@@ -3599,7 +3629,8 @@ describe("the thread database's token counts", () => {
     })
     expect(db.page('s-switched', null)?.session.usage?.cost).toBeNull()
     expect(db.page('s-switched', null)?.session).not.toHaveProperty('costCleared')
-    expect(db.load('s-switched')?.head).toMatchObject({ costCleared: true })
+    expect(db.load('s-switched')).toMatchObject({ costCleared: true })
+    expect(db.load('s-switched')?.head).not.toHaveProperty('costCleared')
     expect(db.load('s-switched')?.session).not.toHaveProperty('costCleared')
     expect(db.usages(['s-switched'])['s-switched']?.cost).toEqual({
       amount: 0.75,
@@ -4774,7 +4805,7 @@ describe('entries_by_kind query plans', () => {
       expect(costs.join(' '), label).toContain(
         'SEARCH entries USING COVERING INDEX entries_by_kind (session_id=? AND kind=?)',
       )
-      expect(conn.explainQueryPlan('ofKind').join(' '), label).toContain(
+      expect(conn.explainQueryPlan('providerNotices').join(' '), label).toContain(
         'SEARCH entries USING INDEX entries_by_kind (session_id=? AND kind=?)',
       )
       expect(costs.join(' '), label).not.toMatch(/SCAN entries|USING PRIMARY KEY/)

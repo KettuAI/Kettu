@@ -848,6 +848,8 @@ function prepareAll(db: DatabaseSync) {
     ),
     hasTakeover: sql(`SELECT 1 FROM entries INDEXED BY entries_by_kind
       WHERE session_id = ? AND kind = 'takeover' LIMIT 1`),
+    providerNotices: sql(`SELECT json, json_zstd FROM entries INDEXED BY entries_by_kind
+      WHERE session_id = ? AND kind = 'notice' AND (json_zstd IS NOT NULL OR instr(json, '"runsOn"') > 0)`),
     ofKind: sql(
       'SELECT pos, json, json_zstd FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = ? ORDER BY pos DESC',
     ),
@@ -1429,6 +1431,7 @@ export class ThreadDb {
 
   // Reading.
 
+  private readonly loadFlags = new WeakMap<StoredSession, { costCleared: true }>()
   private headOfWithMark(
     sql: Statements,
     sessionId: string,
@@ -1440,16 +1443,20 @@ export class ThreadDb {
       this.log('error', `The stored session view of ${sessionId} does not parse`)
       return null
     }
-    const costCleared =
-      !!session.usage?.cost &&
-      (!!sql.hasTakeover.get(sessionId) ||
-        Iterator.from(sql.ofKind.iterate(sessionId, 'notice')).some((row) => {
-          const entry = this.entryOf(sql, sessionId, row, 'refs')
-          return entry?.kind === 'notice' && entry.runsOn != null
-        }))
-    if (costCleared && session.usage) session.usage.cost = null
+    const switched = (row: Row) => {
+      try {
+        const entry = JSON.parse(decodeStoredEntryRow(row.json, row.json_zstd) ?? 'null')
+        return entry?.kind === 'notice' && entry.runsOn != null
+      } catch {
+        return false
+      }
+    }
+    const notices = () => Iterator.from(sql.providerNotices.iterate(sessionId)).some(switched)
+    if (session.usage?.cost && (sql.hasTakeover.get(sessionId) || notices())) {
+      session.usage.cost = null
+      this.loadFlags.set(session, { costCleared: true })
+    }
     return {
-      ...(costCleared && { costCleared: true }),
       agentId: String(row.agent_id) as ThreadHead['agentId'],
       acpSessionId: String(row.acp_session_id),
       session,
@@ -1464,7 +1471,6 @@ export class ThreadDb {
     const head = this.headOfWithMark(sql, sessionId)
     if (!head) return null
     return {
-      ...('costCleared' in head && { costCleared: true }),
       agentId: head.agentId,
       acpSessionId: head.acpSessionId,
       session: head.session,
@@ -2136,7 +2142,7 @@ export class ThreadDb {
         if (entry) setAside.push({ pos: Number(row.pos), entry })
       }
       const { session, ...rest } = head
-      return { head: rest, session, entries, setAside }
+      return { head: rest, session, entries, setAside, ...this.loadFlags.get(session) }
     }, null)
   }
 
@@ -2221,6 +2227,7 @@ export class ThreadDb {
       if (entry) setAside.push({ pos: Number(row.pos), entry })
     }
     const { session, ...rest } = head
+    const flags = this.loadFlags.get(session)
 
     const targetBytes = Math.max(1024, chunkTargetBytes)
     const entryChunks: Uint8Array[] = []
@@ -2278,19 +2285,20 @@ export class ThreadDb {
     flushChunk()
 
     if (entryCount === 0) {
-      return { kind: 'parsed', thread: { head: rest, session, entries: [], setAside } }
+      return { kind: 'parsed', thread: { head: rest, session, entries: [], setAside, ...flags } }
     }
 
     if (totalBytes < TRANSFER_THRESHOLD_BYTES && entryChunks.length === 1) {
       const entries = parseEncodedChunkEntries(entryChunks[0]!, sessionId, this.log)
       if (!entries || entries.length !== entryCount) return null
-      return { kind: 'parsed', thread: { head: rest, session, entries, setAside } }
+      return { kind: 'parsed', thread: { head: rest, session, entries, setAside, ...flags } }
     }
 
     return {
       kind: 'raw',
       payload: {
         sessionId,
+        ...flags,
         head: rest,
         session,
         entryChunks,

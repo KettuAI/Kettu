@@ -15524,7 +15524,7 @@ export class SessionManager {
       swarm,
     } = stored.session ?? {}
     const clearCost = usage && live.costFromTurns
-    if (clearCost && (usage.cost || 'costCleared' in stored.head)) live.sessionDirty = true
+    if (clearCost && (usage.cost || stored.costCleared)) live.sessionDirty = true
     const isSubagent = live.record.origin === 'subagent'
     const staleSubagent = !isSubagent && subagent != null
     const restoredConfig = this.deps.agents.restoreConfig(live.record.agentId, config, live.record)
@@ -18054,8 +18054,8 @@ export class SessionManager {
         provider: record.provider ? { ...record.provider } : null,
         config: this.takeoverConfig.previewTakeoverConfig(agentId, cached, record.carry),
         commands: [],
-        // The totals stay the session's; the context is the new agent's, unknown until it reports.
-        usage: usage ? { used: 0, size: 0, cost: usage.cost, tokens: usage.tokens } : null,
+        // Tokens span agents, but the new agent's cost only covers its own turns.
+        usage: usage ? { used: 0, size: 0, cost: null, tokens: usage.tokens } : null,
         context: undefined,
         // The new agent says whether it reports background tasks once it attaches.
         background: undefined,

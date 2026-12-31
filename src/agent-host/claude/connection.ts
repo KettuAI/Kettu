@@ -132,7 +132,7 @@ import { replayHistory } from './replay'
 import { lastRunningTotal } from './running-total'
 import { isOutsideStepAllowedPaths } from '../routines/scope'
 import { applyEntrypoint, usesCustomClaudeEndpoint } from './entrypoint'
-import { ignoreSdkCostOnOpen, isNonClaudeModel } from './result-usage'
+import { ignoreSdkCostOnOpen, isNonClaudeModel as nonClaude } from './result-usage'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
 import { applyHiddenUserSettings } from './hidden-settings'
 import {
@@ -523,7 +523,6 @@ interface Session {
   /** Tells its model provider apart from others that may serve a model of the same id. */
   provider: string
   ignoreSdkCost?: boolean
-  prior?: Promise<void>
   /** Whether Claude Code sends its state changes, which end a turn. */
   states: boolean
   /** Claude Code has not gone idle since it last ran, as while background agents hold it. */
@@ -1754,8 +1753,7 @@ export class ClaudeConnection implements AgentConnection {
       foregroundSteer: createForegroundSteerState(),
     }
     // A fork that reads another session's history keeps no log of its own to go on from.
-    if (how.resume && !how.from)
-      session.prior = this.inheritTotals(session, previous?.totals ?? null)
+    const prior = how.resume && !how.from && this.inheritTotals(session, previous?.totals ?? null)
     const providerFlagEnv = options.providerLaunch?.claudeFlagEnv
       ? {
           ...buildForeignClaudeCompactWindowClear(settings.values, this.env, cliPlatform),
@@ -2169,7 +2167,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     session.query = query
     this.context.hooks.traffic('out', { method: 'query', sessionId, resume: how.resume })
-    const reading = this.read(session, query)
+    const reading = this.read(session, query, prior)
     const diskSkills = bare
       ? Promise.resolve(new Set<string>())
       : scanClaudeSkillsOnDisk(cwd, home, configDir, options.localPlugins).catch(
@@ -2318,7 +2316,7 @@ export class ClaudeConnection implements AgentConnection {
     })
   }
 
-  private async read(session: Session, query: Query): Promise<void> {
+  private async read(session: Session, query: Query, prior: Promise<void> | false): Promise<void> {
     let failure: unknown = null
     try {
       for await (const message of query) {
@@ -2326,10 +2324,7 @@ export class ClaudeConnection implements AgentConnection {
         this.context.hooks.traffic('in', message)
         const replayed = this.gate.released(session.id)
         if (replayed) await replayed
-        if (message.type === 'result' && session.prior) {
-          await session.prior
-          delete session.prior
-        }
+        if (message.type === 'result' && prior) prior = (await prior, false)
         if (session.query !== query) break
         this.handle(session, message)
       }
@@ -2546,9 +2541,9 @@ export class ClaudeConnection implements AgentConnection {
           return
         }
       }
+      session.ignoreSdkCost ||= nonClaude(assistant.message.model ?? null)
       if (top && !synthetic) {
         if (assistant.message.model) session.model = assistant.message.model
-        session.ignoreSdkCost ||= isNonClaudeModel(session.model)
         if (typeof assistant.uuid === 'string' && assistant.uuid !== '') {
           const rawId = assistant.message.id
           const rememberedId = typeof rawId === 'string' && rawId !== '' ? rawId : assistant.uuid
@@ -2886,8 +2881,7 @@ export class ClaudeConnection implements AgentConnection {
         ? spentSinceResume(totals, session.inherited, result.usage, session.model)
         : spentSince(totals, session.totals ?? {})
     session.totals = totals
-    const models = [session.model, ...Object.keys(totals), ...Object.keys(session.inherited ?? {})]
-    session.ignoreSdkCost ||= models.some(isNonClaudeModel)
+    session.ignoreSdkCost ||= Object.keys({ ...session.inherited, ...totals }).some(nonClaude)
     for (const [model, usage] of Object.entries(totals)) {
       const size = positiveContextWindow(usage.contextWindow)
       // A window equal to the auto-compact one may be clamped to it, so it says nothing sure.
@@ -2897,10 +2891,7 @@ export class ClaudeConnection implements AgentConnection {
     const mainModel = mainModelWithSuffix(session, session.model)
     const resolved = mainModel ? this.resolveWindow(session, mainModel, true) : null
     const cost = session.ignoreSdkCost ? null : (result.total_cost_usd ?? undefined)
-    this.deliver({
-      sessionId: session.id,
-      map: (ctx) => usageOutput(ctx, cost, resolved),
-    })
+    this.deliver({ sessionId: session.id, map: (ctx) => usageOutput(ctx, cost, resolved) })
     for (const delivery of session.mapper.resized()) this.deliver(delivery)
     const claimed = turn?.models ?? session.unclaimed
     for (const [model, tokens] of spent) {
@@ -4934,10 +4925,24 @@ function usageOutput(
     window !== null ? window.autoCompactWindow : (previous?.autoCompactWindow ?? null)
   const autoCompactWindow =
     rawCompact !== null && rawCompact > 0 && rawCompact < size ? rawCompact : undefined
-  const known = typeof cost === 'number' && Number.isFinite(cost)
-  const fallback = cost === null ? null : (previous?.cost ?? null)
-  const total = known ? { amount: cost, currency: 'USD' } : fallback
-  const usage = { ...(previous ?? { used: 0, tokens: null }), size, autoCompactWindow, cost: total }
-  if (autoCompactWindow === undefined) delete usage.autoCompactWindow
-  return { patches: [{ op: 'session.update', changes: { usage } }], effects: [] }
+  const old = cost === null ? null : (previous?.cost ?? null)
+  return {
+    patches: [
+      {
+        op: 'session.update',
+        changes: {
+          usage: {
+            used: previous?.used ?? 0,
+            size,
+            ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
+            cost: cost != null && Number.isFinite(cost) ? { amount: cost, currency: 'USD' } : old,
+            tokens: previous?.tokens ?? null,
+            ...(previous?.cache ? { cache: previous.cache } : {}),
+            ...(previous?.pending ? { pending: true } : {}),
+          },
+        },
+      },
+    ],
+    effects: [],
+  }
 }
