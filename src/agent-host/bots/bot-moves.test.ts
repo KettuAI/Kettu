@@ -39,7 +39,6 @@ import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { BotManager } from './manager'
-import { collectMoveFiles, MoveFileChangedError } from './move-files'
 import * as moveFiles from './move-files'
 import * as botStorage from './storage'
 import type { BotSessionBridge } from './manager-deps'
@@ -355,7 +354,7 @@ describe('collectMoveFiles', () => {
     await writeFile(path.join(root, 'a'), 'abc')
     await writeFile(path.join(root, 'b'), 'def')
     const budget = { left: 5 }
-    await expect(collectMoveFiles(root, budget)).rejects.toThrow(/larger than/)
+    await expect(moveFiles.collectMoveFiles(root, budget)).rejects.toThrow(/larger than/)
     expect(budget.left).toBe(2)
   })
 
@@ -364,7 +363,7 @@ describe('collectMoveFiles', () => {
     await writeFile(path.join(root, 'a'), bytes)
     await writeFile(path.join(root, 'b'), '')
     const budget = { left: bytes.length }
-    expect(await collectMoveFiles(root, budget)).toMatchObject([
+    expect(await moveFiles.collectMoveFiles(root, budget)).toMatchObject([
       { path: 'a', data: bytes.toString('base64') },
       { path: 'b', data: '' },
     ])
@@ -698,7 +697,7 @@ describe('moving workspace entries, verification and pack avatars', () => {
   it('reports a changed file during export instead of a size limit', async () => {
     const collect = vi.spyOn(botStorage, 'collectMoveFiles')
     try {
-      collect.mockRejectedValueOnce(new MoveFileChangedError('notes.md'))
+      collect.mockRejectedValueOnce(new moveFiles.MoveFileChangedError('notes.md'))
       await expect(studio.bots.export(BOT)).rejects.toMatchObject({
         code: 'conflict',
         message: expect.stringMatching(/notes\.md.*changed.*try again/i),
@@ -706,6 +705,24 @@ describe('moving workspace entries, verification and pack avatars', () => {
     } finally {
       collect.mockRestore()
     }
+  })
+
+  it('skips a missing avatar file during export and move', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64')
+    const { avatar } = await studio.bots.avatars.upload(BOT, 'image/png', png)
+    if (avatar.kind !== 'image') throw new Error('Expected an uploaded avatar')
+    await rm(path.join(studio.dir, 'bots', BOT, avatar.file))
+
+    const exported = await studio.bots.export(BOT)
+    const zip = await JSZip.loadAsync(exported.bytes)
+    expect(zip.file(avatar.file)).toBeNull()
+
+    const send = vi.fn(deliver)
+    deliver = send
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(send).toHaveBeenCalledOnce()
+    expect(send.mock.calls[0]?.[0].avatar).toBeNull()
+    expect(send.mock.calls[0]?.[0].avatarFiles).toBeUndefined()
   })
 
   it('preserves executable bits, empty directories and symlinks (without following outside targets)', async () => {
