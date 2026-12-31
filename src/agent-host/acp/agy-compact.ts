@@ -7,7 +7,7 @@
 import { AGY_AUTO_COMPACT_DEFAULT_PERCENT } from '@shared/auto-compact'
 import type { SessionUpdate as V1SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import { SessionUpdate as V2SessionUpdate } from '@agentclientprotocol/sdk/experimental/v2/unstable'
-import type { Patch } from '@shared/thread'
+import type { Patch, ThreadState } from '@shared/thread'
 import type { PromptBlock, SessionTarget } from '../connection'
 import {
   addEntry,
@@ -92,15 +92,60 @@ export function classifyAgyCompactText(text: string): 'bare' | 'with_args' | nul
   return null
 }
 
-/** Builds the compaction divider + pending post-compact usage patches for an Antigravity compaction. */
-export function createAgyCompactionOutput(ctx: MapperContext): MapperOutput {
+/** The compaction that runs in the thread's last turn, if any. */
+function runningCompaction(thread: ThreadState): string | null {
+  for (let i = thread.order.length - 1; i >= 0; i--) {
+    const entry = thread.byId[thread.order[i]!]
+    if (entry?.kind === 'turn_end') return null
+    if (entry?.kind === 'compaction' && entry.status === 'in_progress') return entry.id
+  }
+  return null
+}
+
+/**
+ * The sessions whose `/compact` runs. agy takes up to a minute for it and says nothing meanwhile,
+ * so the divider shows as running from when agy took the command until it ends.
+ */
+export class AgyRunningCompacts {
+  private readonly sessions = new Set<string>()
+
+  constructor(private readonly targetOf: (sessionId: string) => SessionTarget | undefined) {}
+
+  add(sessionId: string): void {
+    this.sessions.add(sessionId)
+    // A steered command joins the thread right after this, and its divider goes below it.
+    setTimeout(() => {
+      const target = this.sessions.has(sessionId) ? this.targetOf(sessionId) : undefined
+      const ctx = target?.context()
+      if (!target || !ctx || runningCompaction(ctx.thread) !== null) return
+      const out: MapperOutput = { patches: [], effects: [] }
+      const id = `c:${ctx.nextId()}`
+      addEntry(ctx, out, { kind: 'compaction', id, status: 'in_progress', summary: '' })
+      target.apply(out)
+    }, 0)
+  }
+
+  delete(sessionId: string): boolean {
+    return this.sessions.delete(sessionId)
+  }
+
+  clear(): void {
+    this.sessions.clear()
+  }
+}
+
+/** Ends the running compaction, or adds one that is over, with the pending post-compact usage. */
+export function createAgyCompactionOutput(
+  ctx: MapperContext,
+  status: 'completed' | 'failed' = 'completed',
+): MapperOutput {
   const out: MapperOutput = { patches: [], effects: [] }
-  addEntry(ctx, out, {
-    kind: 'compaction',
-    id: `c:${ctx.nextId()}`,
-    status: 'completed',
-    summary: '',
-  })
+  const running = runningCompaction(ctx.thread)
+  if (running !== null) out.patches.push({ op: 'entry.update', id: running, changes: { status } })
+  if (status === 'failed') return out
+  if (running === null) {
+    addEntry(ctx, out, { kind: 'compaction', id: `c:${ctx.nextId()}`, status, summary: '' })
+  }
   const previous = ctx.thread.session.usage
   out.patches.push({
     op: 'session.update',

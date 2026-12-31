@@ -254,8 +254,9 @@ describe("agy's /compact", () => {
     for (const text of ['go on', 'run /compact now', '/compactor', '/plan']) {
       expect(dividers((await compactTurn('1.5.9', text)).entries()), text).toEqual([])
     }
+    // The host ends the divider of a turn that was stopped, which shows as cancelled.
     const stopped = await compactTurn('1.5.9', '/compact', 'cancelled')
-    expect(dividers(stopped.entries())).toEqual([])
+    expect(dividers(stopped.entries()).filter((e) => e.status === 'completed')).toEqual([])
   })
 
   it('adds none on a version it was not checked on', async () => {
@@ -6884,6 +6885,10 @@ describe("agy's steered /compact and error notices", () => {
     expect(await connection.steer(sessionId, text('/compact'))).toBe('injected')
     await vi.waitFor(() => expect(prompts).toHaveLength(2))
     expect(prompts[1]!.text).toBe('/compact')
+    // agy says nothing while it compacts, so the divider shows it running from the start.
+    const compactions = () => base.entries().filter((entry) => entry.kind === 'compaction')
+    await vi.waitFor(() => expect(compactions()).toMatchObject([{ status: 'in_progress' }]))
+    expect(base.usage()).toMatchObject({ used: 1_050_000 })
     await prompts[1]!.client.notify(
       methods.client.session.update,
       update(sessionId, {
@@ -6893,12 +6898,12 @@ describe("agy's steered /compact and error notices", () => {
       }),
     )
     await vi.waitFor(() => expect(waitingChanges).toEqual([true]))
-    expect(base.entries().filter((entry) => entry.kind === 'compaction')).toHaveLength(1)
+    expect(compactions()).toMatchObject([{ status: 'completed' }])
     expect(base.usage()).toMatchObject({ used: 0, size: 1_048_576, pending: true })
 
     active!.resolve('end_turn')
     await turn1
-    expect(base.entries().filter((entry) => entry.kind === 'compaction')).toHaveLength(1)
+    expect(compactions()).toHaveLength(1)
 
     // Case 2: steered /compact ends the prompt chain directly -> divider emitted on end_turn.
     const turn2 = connection.prompt(sessionId, text('second turn'))

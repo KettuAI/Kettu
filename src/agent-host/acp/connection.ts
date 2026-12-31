@@ -161,6 +161,7 @@ import {
 } from './agy-clean'
 import {
   AgyReplayCompactionState,
+  AgyRunningCompacts,
   compactsAgy,
   createAgyCompactionOutput,
   pendingCompactionUsagePatches,
@@ -1179,7 +1180,9 @@ export class AcpConnection implements AgentConnection {
   /** Trailing inline warning notice observed during the current agy prompt (`id` is null while suppressed for auto-retry). */
   private readonly agyTurnNotice = new Map<string, { id: string | null; message: string }>()
   /** agy sessions whose current prompt or steered segment is a `/compact` awaiting completion. */
-  private readonly agyPendingCompact = new Set<string>()
+  private readonly agyPendingCompact = new AgyRunningCompacts((id) =>
+    compactsAgy(this.version) ? this.targets.get(id) : undefined,
+  )
   /** Replayed `/compact` tracking during `session/load` for Antigravity. */
   private readonly agyReplayCompaction = new AgyReplayCompactionState()
   /** Active per-turn transient 404 retry budget and backoff timer for each agy session. */
@@ -5020,8 +5023,8 @@ export class AcpConnection implements AgentConnection {
     this.agyMetrics?.onPromptEnd(sessionId, result.stopReason)
     this.acpMetrics?.onPromptEnd(sessionId, result.stopReason, result.tokens)
     if (planning && result.stopReason === 'end_turn') await this.showPlan(sessionId)
-    if (this.agy && result.stopReason === 'end_turn' && compactsAgy(this.version)) {
-      if (ranCompact) this.showCompaction(sessionId)
+    if (ranCompact && result.stopReason !== 'cancelled' && compactsAgy(this.version)) {
+      this.showCompaction(sessionId, result.stopReason === 'end_turn' ? 'completed' : 'failed')
     }
     if (this.agy && result.stopReason === 'end_turn' && capturedUsageText) {
       const observedAt = Date.now()
@@ -5574,9 +5577,9 @@ export class AcpConnection implements AgentConnection {
   }
 
   /** The divider for a compaction agy ran without saying so, as the entry every agent gets. */
-  private showCompaction(sessionId: string): void {
+  private showCompaction(sessionId: string, status?: 'completed' | 'failed'): void {
     const target = this.targets.get(sessionId)
-    if (target) target.apply(createAgyCompactionOutput(target.context()))
+    if (target) target.apply(createAgyCompactionOutput(target.context(), status))
   }
 
   /** Notes a call that writes a session's plan file (agy artifacts or OMP `local://*.md`). */
