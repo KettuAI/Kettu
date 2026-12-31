@@ -3,6 +3,7 @@
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { localClockOfInstant } from '@shared/routine-schedule-editor'
 import type { PermissionScope, Schedule } from '@shared/routines'
+import { scheduleTimeZone } from '@shared/schedule'
 import { i18n } from '@renderer/lib/i18n'
 
 export const ROUTINE_EXAMPLES = [
@@ -89,7 +90,14 @@ function sameExampleSchedule(a: Schedule, b: Schedule): boolean {
   if (a.kind !== b.kind) return false
   switch (a.kind) {
     case 'weekly': {
-      if (b.kind !== 'weekly' || a.time !== b.time || a.days.length !== b.days.length) return false
+      if (
+        b.kind !== 'weekly' ||
+        a.time !== b.time ||
+        a.days.length !== b.days.length ||
+        scheduleTimeZone(a) !== scheduleTimeZone(b)
+      ) {
+        return false
+      }
       const left = [...a.days].sort((x, y) => x - y)
       const right = [...b.days].sort((x, y) => x - y)
       return left.every((day, index) => day === right[index])
@@ -97,9 +105,13 @@ function sameExampleSchedule(a: Schedule, b: Schedule): boolean {
     case 'every':
       return b.kind === 'every' && sameEveryAnchor(a, b)
     case 'once':
-      return b.kind === 'once' && a.at === b.at
+      return b.kind === 'once' && a.at === b.at && scheduleTimeZone(a) === scheduleTimeZone(b)
     case 'cron':
-      return b.kind === 'cron' && a.expression === b.expression
+      return (
+        b.kind === 'cron' &&
+        a.expression === b.expression &&
+        scheduleTimeZone(a) === scheduleTimeZone(b)
+      )
   }
 }
 

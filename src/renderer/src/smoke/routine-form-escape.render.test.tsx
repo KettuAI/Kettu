@@ -3,7 +3,7 @@ import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newRoutineDraftKey } from '@shared/routine-new-draft'
 import type { Schedule } from '@shared/routines'
-import { nextRuns } from '@shared/schedule'
+import { nextRuns, systemTimeZone } from '@shared/schedule'
 import type { AgentId } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { Toaster } from '@renderer/components/ui/toast'
@@ -597,5 +597,34 @@ describe('new routine examples Escape and permission reset', () => {
         readRoots: ['/tmp/extra'],
       }),
     ).toBeNull()
+
+    // Explicit system timeZone still matches, while a different IANA timeZone does not.
+    const triage = routineExample('triage')
+    if (triage.schedule.kind === 'weekly') {
+      const localZone = systemTimeZone()
+      const foreignZone = localZone === 'UTC' ? 'America/New_York' : 'UTC'
+      expect(
+        matchingRoutineExampleId({
+          name: triage.name,
+          prompt: triage.prompt,
+          schedule: { ...triage.schedule, timeZone: localZone },
+          scope: triage.scope,
+          permissionMode: null,
+          allowSubsessions: false,
+          readRoots: [],
+        }),
+      ).toBe('triage')
+      expect(
+        matchingRoutineExampleId({
+          name: triage.name,
+          prompt: triage.prompt,
+          schedule: { ...triage.schedule, timeZone: foreignZone },
+          scope: triage.scope,
+          permissionMode: null,
+          allowSubsessions: false,
+          readRoots: [],
+        }),
+      ).toBeNull()
+    }
   })
 })
