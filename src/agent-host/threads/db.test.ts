@@ -11,6 +11,7 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { zstdCompressSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import { isPending } from '@shared/artifact-comments'
 import type { ContextBreakdown } from '@shared/context'
@@ -3446,6 +3447,35 @@ describe("the thread database's token counts", () => {
     db.close()
   })
 
+  it('skips malformed and compressed notice JSON when checking provider changes (#13097)', () => {
+    const file = tempFile()
+    const db = open(file)
+    const notice = { kind: 'notice', severity: 'info', title: 'Info' } as const
+    const cost = { amount: 1, currency: 'USD' }
+    const usage = { used: 10, size: 200_000, tokens: null, cost }
+    db.write('bad-notices', {
+      head,
+      session: { ...EMPTY_SESSION, usage },
+      entries: ['bad', 'empty', 'compressed'].map((id, pos) => ({ pos, entry: { ...notice, id } })),
+    })
+    const raw = new DatabaseSync(file)
+    try {
+      const update = raw.prepare('UPDATE entries SET json = ?, json_zstd = ? WHERE entry_id = ?')
+      update.run('{', null, 'bad')
+      update.run('', null, 'empty')
+      const compressed = zstdCompressSync(JSON.stringify({ ...notice, id: 'compressed' }))
+      update.run('{"runsOn":{"providerId":"ignored"}}', compressed, 'compressed')
+      expect(db.head('bad-notices')?.session.usage?.cost).toEqual(cost)
+      update.run('{"runsOn":{"providerId":"managed"}}', null, 'empty')
+      const restored = db.head('bad-notices')!
+      expect(restored.session.usage?.cost).toBeNull()
+      expect(restored.session).not.toHaveProperty('costCleared')
+    } finally {
+      raw.close()
+      db.close()
+    }
+  })
+
   it('在 session.usage.cost 缺失时按有效时间线各轮 turn_end.usage.costUsd 兜底估算，并妥善处理实报优先与无定价边界', () => {
     const db = open()
     const makeTurnEnd = (id: string, costUsd: number | null, partialCost?: true): ThreadEntry => ({
@@ -3525,6 +3555,9 @@ describe("the thread database's token counts", () => {
       ],
     })
     expect(db.page('s-switched', null)?.session.usage?.cost).toBeNull()
+    expect(db.page('s-switched', null)?.session).not.toHaveProperty('costCleared')
+    expect(db.load('s-switched')?.head).toMatchObject({ costCleared: true })
+    expect(db.load('s-switched')?.session).not.toHaveProperty('costCleared')
     expect(db.usages(['s-switched'])['s-switched']?.cost).toEqual({
       amount: 0.75,
       currency: 'USD',

@@ -499,6 +499,40 @@ describe('SessionManager.switchAgentFromTool + switch_session_agent integration 
     expect(live.thread.session.usage?.cost).toBeNull()
   })
 
+  it.each([false, true])(
+    'keeps ignoring totals when truncating a takeover (partial: %s) (#13097)',
+    async (partial) => {
+      const { sessions, repoDir } = await createUsageHarness()
+      const { id } = await sessions.create({
+        agentId: 'codex',
+        projectPath: repoDir,
+        prompt: [{ type: 'text', text: 'Start' }],
+      })
+      await waitForStatus(sessions, id, 'ready')
+      await sessions.switchAgentFromTool(id, { agentId: 'claude-code', text: 'Continue' })
+      await waitForStatus(sessions, id, 'ready')
+      const live = sessions['live'].get(id)!
+      const takeover = live.thread.order.find((key) => live.thread.byId[key]?.kind === 'takeover')!
+      const first = live.thread.order[0]!
+      const cost = { amount: 9, currency: 'USD' }
+      const usage = { used: 10, size: 200_000, cost, tokens: null }
+      live.partial = partial
+      sessions['emit'](live, [
+        { op: 'thread.truncate', id: partial ? first : takeover },
+        { op: 'session.update', changes: { usage } },
+      ])
+      expect(live.thread.byId[takeover]).toBeUndefined()
+      expect(live.thread.session.usage?.cost).toBeNull()
+      if (!partial) {
+        sessions['emit'](live, [
+          { op: 'thread.truncate', id: first },
+          { op: 'session.update', changes: { usage } },
+        ])
+        expect(live.thread.session.usage?.cost).toEqual(cost)
+      }
+    },
+  )
+
   it('ignores an agent total during takeover replay (#13097)', async () => {
     const h = await createUsageHarness()
     const { id } = await h.sessions.create({
@@ -515,6 +549,10 @@ describe('SessionManager.switchAgentFromTool + switch_session_agent integration 
     await h.sessions['replays'].load(live, live.connection!, [], true, async () => {
       expect(live.target.context().replaying).toBe(true)
       expect(live.thread.byId[takeover]).toBeUndefined()
+      h.sessions['emit'](live, [
+        { op: 'entry.add', entry: { kind: 'user', id: 'temporary', content: [] } },
+        { op: 'thread.truncate', id: 'temporary' },
+      ])
       const cost = { amount: 3, currency: 'USD' }
       const usage = { used: 120, size: 200_000, tokens: null, cost }
       live.target.apply({ patches: [{ op: 'session.update', changes: { usage } }], effects: [] })

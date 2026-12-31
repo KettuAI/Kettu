@@ -498,74 +498,77 @@ describe('dangling deleted-provider recovery across harnesses (#12785)', () => {
     },
   )
 
-  it('drops a managed provider total on switch and reload before the next turn (#13097)', async () => {
-    const id = 'managed-switch'
-    const model = 'claude-sonnet-4-6'
-    const relay = makeProvider('relay', 'Relay', model)
-    const official = makeProvider('official', 'Anthropic', model)
-    official.endpoints.anthropic = 'https://api.anthropic.com'
-    const providers = [relay, official]
-    const target = { providerId: official.id, model, protocol: 'anthropic' as const }
-    const legacyUsage = {
-      used: 42,
-      size: 100_000,
-      tokens: null,
-      cost: { amount: 8, currency: 'USD' },
-    }
-    const load = (providerId: string, entries: ThreadEntry[]) =>
-      createMultiHarness({
-        reportCost: true,
-        providers,
-        agentConfigs: {
-          'claude-code': {
-            bindings: providers.map((p) => ({ providerId: p.id, mainModel: model })),
+  it.each([100_000, 200_000])(
+    'drops a managed provider total on switch and reload from a %i window (#13097)',
+    async (size) => {
+      const id = 'managed-switch'
+      const model = 'claude-sonnet-4-6'
+      const relay = makeProvider('relay', 'Relay', model)
+      const official = makeProvider('official', 'Anthropic', model)
+      official.endpoints.anthropic = 'https://api.anthropic.com'
+      const providers = [relay, official]
+      const target = { providerId: official.id, model, protocol: 'anthropic' as const }
+      const legacyUsage = {
+        used: 42,
+        size,
+        tokens: null,
+        cost: { amount: 8, currency: 'USD' },
+      }
+      const load = (providerId: string, entries: ThreadEntry[]) =>
+        createMultiHarness({
+          reportCost: true,
+          providers,
+          agentConfigs: {
+            'claude-code': {
+              bindings: providers.map((p) => ({ providerId: p.id, mainModel: model })),
+            },
           },
-        },
-        seedSessions: (projectPath) => [
-          {
-            id,
-            projectPath,
-            agentId: 'claude-code',
-            acpSessionId: 'native',
-            provider: { ...target, providerId },
-            title: 'Managed switch',
-            createdAt: 1,
-            updatedAt: 1,
-            lastViewedAt: 1,
-            parentId: null,
-            origin: 'user',
-            description: null,
-            branch: null,
+          seedSessions: (projectPath) => [
+            {
+              id,
+              projectPath,
+              agentId: 'claude-code',
+              acpSessionId: 'native',
+              provider: { ...target, providerId },
+              title: 'Managed switch',
+              createdAt: 1,
+              updatedAt: 1,
+              lastViewedAt: 1,
+              parentId: null,
+              origin: 'user',
+              description: null,
+              branch: null,
+            },
+          ],
+          seedThreads: {
+            [id]: { entries, usage: legacyUsage },
           },
-        ],
-        seedThreads: {
-          [id]: { entries, usage: legacyUsage },
-        },
-      })
-    const first = await load(relay.id, [
-      { kind: 'user', id: 'e:1', content: [{ type: 'text', text: 'Start' }] },
-      { kind: 'agent', id: 'e:2', markdown: 'Done', attachments: [], streaming: false },
-    ])
-    await first.sessions.setProvider(id, target, true)
-    const switched = await first.sessions.open(id)
-    expect(switched.session.provider?.providerId).toBe(official.id)
-    expect.soft(switched.session.usage).toMatchObject({ used: 42, cost: null })
+        })
+      const first = await load(relay.id, [
+        { kind: 'user', id: 'e:1', content: [{ type: 'text', text: 'Start' }] },
+        { kind: 'agent', id: 'e:2', markdown: 'Done', attachments: [], streaming: false },
+      ])
+      await first.sessions.setProvider(id, target, true)
+      const switched = await first.sessions.open(id)
+      expect(switched.session.provider?.providerId).toBe(official.id)
+      expect.soft(switched.session.usage).toMatchObject({ used: 42, size: 200_000, cost: null })
 
-    // A pre-fix snapshot may still carry the first provider's total.
-    const restored = await load(official.id, switched.entries)
-    await restored.sessions.attachEarly(id)
-    expect(legacyUsage.cost).toEqual({ amount: 8, currency: 'USD' })
-    expect
-      .soft((await restored.sessions.open(id)).session.usage)
-      .toMatchObject({ used: 42, cost: null })
-    for (const h of [first, restored]) {
-      await h.sessions.prompt(id, [{ type: 'text', text: 'Continue' }])
-      await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
+      // A pre-fix snapshot may still carry the first provider's total.
+      const restored = await load(official.id, switched.entries)
+      await restored.sessions.attachEarly(id)
+      expect(legacyUsage.cost).toEqual({ amount: 8, currency: 'USD' })
       expect
-        .soft((await h.sessions.open(id)).session.usage)
-        .toMatchObject({ used: 100, cost: null })
-    }
-  })
+        .soft((await restored.sessions.open(id)).session.usage)
+        .toMatchObject({ used: 42, cost: null })
+      for (const h of [first, restored]) {
+        await h.sessions.prompt(id, [{ type: 'text', text: 'Continue' }])
+        await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
+        expect
+          .soft((await h.sessions.open(id)).session.usage)
+          .toMatchObject({ used: 100, cost: null })
+      }
+    },
+  )
 
   it.each(['deleted source', 'stored takeover', 'provider switch'] as const)(
     'ignores a partial Claude total after %s (#13097)',

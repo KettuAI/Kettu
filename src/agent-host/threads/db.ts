@@ -848,7 +848,8 @@ function prepareAll(db: DatabaseSync) {
     ),
     hasTakeover: sql(`SELECT 1 FROM entries INDEXED BY entries_by_kind WHERE session_id = ?
       AND kind = 'takeover' UNION ALL SELECT 1 FROM entries INDEXED BY entries_by_kind
-      WHERE session_id = ? AND kind = 'notice' AND json_valid(json) AND json_type(json, '$.runsOn') = 'object' LIMIT 1`),
+      WHERE session_id = ? AND kind = 'notice'
+      AND CASE WHEN json_zstd IS NULL AND json_valid(json) THEN json_type(json, '$.runsOn') END = 'object' LIMIT 1`),
     ofKind: sql(
       'SELECT pos, json, json_zstd FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = ? ORDER BY pos DESC',
     ),
@@ -1438,11 +1439,10 @@ export class ThreadDb {
       this.log('error', `The stored session view of ${sessionId} does not parse`)
       return null
     }
-    if (session.usage?.cost && sql.hasTakeover.get(sessionId, sessionId)) {
-      session.usage.cost = null
-      session.costCleared = true
-    }
+    const costCleared = !!session.usage?.cost && !!sql.hasTakeover.get(sessionId, sessionId)
+    if (costCleared && session.usage) session.usage.cost = null
     return {
+      ...(costCleared && { costCleared: true }),
       agentId: String(row.agent_id) as ThreadHead['agentId'],
       acpSessionId: String(row.acp_session_id),
       session,
@@ -1457,6 +1457,7 @@ export class ThreadDb {
     const head = this.headOfWithMark(sql, sessionId)
     if (!head) return null
     return {
+      ...('costCleared' in head && { costCleared: true }),
       agentId: head.agentId,
       acpSessionId: head.acpSessionId,
       session: head.session,

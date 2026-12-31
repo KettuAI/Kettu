@@ -8511,8 +8511,10 @@ export class SessionManager {
         break
       case 'thread.truncate':
         trackTruncate(live, patch.id)
-        live.hasTakeover = live.thread.order.some((id) => live.thread.byId[id]?.kind === 'takeover')
-        if (!live.partial && !live.replaying && !this.userMessages(live)) delete live.leftProvider
+        if (!live.partial && !live.replaying && !this.userMessages(live)) {
+          live.hasTakeover = false
+          live.leftProvider = false
+        }
         break
     }
   }
@@ -15484,7 +15486,7 @@ export class SessionManager {
       swarm,
     } = stored.session ?? {}
     const clearCost = usage && (live.hasTakeover || live.leftProvider)
-    if (clearCost && (usage.cost || stored.session.costCleared)) live.sessionDirty = true
+    if (clearCost && (usage.cost || 'costCleared' in stored.head)) live.sessionDirty = true
     const isSubagent = live.record.origin === 'subagent'
     const staleSubagent = !isSubagent && subagent != null
     const restoredConfig = this.deps.agents.restoreConfig(live.record.agentId, config, live.record)
@@ -17116,10 +17118,12 @@ export class SessionManager {
       live.contextOverflowNoticeShown = false
       live.agyAutoCompact = createAgyAutoCompactState()
     }
+    const usage = live.thread.session.usage
     this.update(live, {
       provider: live.record.provider ? { ...live.record.provider } : null,
       pendingProvider: null,
       ...(nextConfig ? { config: nextConfig } : {}),
+      ...(hasTurns && prevPid !== nextPid && usage?.cost ? { usage } : {}),
       ...(prevPid !== nextPid ? { cacheDrop: null } : {}),
       ...(modelChanged ? contextAfterSwitch(this.deps, live) : {}),
     })
@@ -23447,7 +23451,8 @@ export class SessionManager {
           if (cleared && (live.partial || this.userMessages(live))) {
             const name = this.deps.agents.name(live.record.agentId)
             this.emit(live, [providerLine(live.thread, this.nextId(live), null, name)])
-            this.update(live, { usage: live.thread.session.usage })
+            const { usage } = live.thread.session
+            if (usage?.cost) this.update(live, { usage })
           }
         } else if (
           codexModelSwitch &&

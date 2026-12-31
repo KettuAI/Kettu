@@ -2523,6 +2523,29 @@ describe('a turn', () => {
     expect(isNonClaudeModel(' glm-5 ')).toBe(true)
   })
 
+  it('remembers a non-Claude reply omitted from the final model breakdown (#13097)', async () => {
+    s.sdk.script = (query) => {
+      query.running()
+      for (const model of ['glm-5', 'claude-sonnet-4-6']) {
+        const content = [{ type: 'text', text: 'ok' }]
+        query.emit(assistant(query, model, content, { message: { id: model, model, content } }))
+      }
+      query.finish({
+        modelUsage: {
+          'claude-sonnet-4-6': {
+            inputTokens: 10,
+            outputTokens: 2,
+            cacheReadInputTokens: 0,
+            cacheCreationInputTokens: 0,
+          },
+        },
+        total_cost_usd: 8,
+      })
+    }
+    await s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+    expect(target.thread.session.usage?.cost).toBeNull()
+  })
+
   it('keeps official cost when the SDK also counts a synthetic model (#13097)', async () => {
     const usage = {
       inputTokens: 10,
