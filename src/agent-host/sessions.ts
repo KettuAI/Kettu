@@ -1770,7 +1770,9 @@ export class SessionManager {
         live: this.live,
         records: this.records,
         botWorkRequestState: deps.botWorkRequestState,
-        settleStaleCard: (sessionId, entryId) => this.settleStaleFolderCard(sessionId, entryId),
+        botWorkSessionActive: (sessionId) => this.isWorkSessionActive(sessionId),
+        settleStaleCard: (sessionId, entryId, options) =>
+          this.settleStaleFolderCard(sessionId, entryId, options),
         touch: (sessionId) => this.touch(sessionId),
       },
       folderQuestionsFile(path.dirname(deps.file.file), (level, message) =>
@@ -2733,11 +2735,20 @@ export class SessionManager {
 
   /** Rechecks pending Bot work folder questions after their requests were recalled from storage. */
   recheckFolderQuestions(): void {
-    for (const id of this.folderQuestions.botWorkSessionIds()) this.folderQuestions.asks(id)
+    this.pruneStaleFolderQuestions()
   }
 
-  private settleStaleFolderCard(sessionId: string, entryId: string): void {
-    this.projectGate.settleStaleCard(sessionId, entryId)
+  /** Cleans folder questions whose Bot work request has ended. */
+  pruneStaleFolderQuestions(sessionId?: string): void {
+    this.folderQuestions.pruneStale(sessionId === undefined ? undefined : [sessionId])
+  }
+
+  private settleStaleFolderCard(
+    sessionId: string,
+    entryId: string,
+    options?: { deferTouch?: boolean },
+  ): void {
+    this.projectGate.settleStaleCard(sessionId, entryId, options)
   }
 
   // Lookups.
@@ -8173,6 +8184,7 @@ export class SessionManager {
 
   /** Re-evaluates idle-release timers for a live session (e.g. when Bot dispatched work settles). */
   refreshSessionRelease(sessionId: string): void {
+    this.folderQuestions.pruneStale([sessionId])
     const live = this.live.get(sessionId)
     if (live) this.refreshRelease(live)
   }

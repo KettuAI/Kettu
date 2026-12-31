@@ -703,6 +703,7 @@ import { BridgeCalls } from './host/bridge-calls'
 import { mainPausedCheck } from './host/main-paused'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
+import { loadBotsForStartup } from './host/startup-bots'
 import { SessionSkills } from './host/session-skills'
 import { projectOwnSkills } from './project-skills'
 import { type HostOptions, harnessesFolder } from './host/options'
@@ -5441,14 +5442,7 @@ export class AgentHost {
     await startup.measure('external-bots', () => host.externalBots.accounts.load())
     const botsStep = await startup.run(
       'bots',
-      async () => {
-        await host.bots.load({ deferChannelSync: true })
-        const pendingBotFolderQuestions = host.sessions.pendingBotWorkFolderQuestionIds()
-        if (pendingBotFolderQuestions.length > 0) {
-          await host.bots.recallBotWorkRequestsForSessions(pendingBotFolderQuestions)
-          host.sessions.recheckFolderQuestions()
-        }
-      },
+      () => loadBotsForStartup(host, () => host.stopping !== null),
       {
         onLateSuccess: () => {
           host.housekeeping.sendFolders()

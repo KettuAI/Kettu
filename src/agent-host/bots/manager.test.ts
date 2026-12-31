@@ -5291,6 +5291,7 @@ describe('folder question Bot request state', () => {
     ({
       id: `req-state-${sessionId}`,
       sessionId,
+      targetHostId: null,
       status: 'delivered',
       archivedAt: null,
       ...over,
@@ -5374,6 +5375,7 @@ describe('folder question Bot request state', () => {
           added: 1,
           removed: 0,
           files: 1,
+          reportedAt: Date.now(),
         },
       }),
     )
@@ -5381,12 +5383,51 @@ describe('folder question Bot request state', () => {
       'req-limit',
       stateRequest('limit', { status: 'running', continuesAt: Date.now() + 60_000 }),
     )
+    internal.requests.set(
+      'req-remote',
+      stateRequest('remote-only', { status: 'running', targetHostId: 'host-2' }),
+    )
+    internal.requests.set(
+      'req-superseded-waiting',
+      stateRequest('superseded-waiting', {
+        status: 'running',
+        continuesAt: Date.now() + 60_000,
+        supersededBy: 'next',
+      }),
+    )
 
     expect(manager.botWorkRequestStateForSession('archived-only')).toBe('terminal')
     expect(manager.botWorkRequestStateForSession('superseded-only')).toBe('terminal')
+    expect(manager.botWorkRequestStateForSession('superseded-waiting')).toBe('terminal')
+    expect(manager.botWorkRequestStateForSession('remote-only')).toBe('unknown')
     expect(manager.botWorkRequestStateForSession('mixed')).toBe('active')
     expect(manager.botWorkRequestStateForSession('delivering')).toBe('active')
     expect(manager.botWorkRequestStateForSession('limit')).toBe('active')
     expect(manager.botWorkRequestStateForSession('unknown-session')).toBe('unknown')
+  })
+
+  it('refreshes the work session when a request is cancelled so stale folder questions clear', async () => {
+    const refreshRelease = vi.fn()
+    const manager = h.makeManager({ sessions: { ...h.bridge, refreshRelease } })
+    const bot = await manager.create({
+      name: 'Refresh Bot',
+      handle: 'refresh',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'commands' },
+      ],
+    })
+    const request = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Work',
+      prompt: 'Work',
+    })
+    expect(request.sessionId).toBeTruthy()
+    refreshRelease.mockClear()
+
+    await manager.cancelRequest(request.id)
+    expect(refreshRelease).toHaveBeenCalledWith(request.sessionId)
   })
 })

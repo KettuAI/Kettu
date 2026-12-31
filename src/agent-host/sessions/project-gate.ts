@@ -422,18 +422,21 @@ export class ProjectGate {
   }
 
   /** Settles the live card of a folder question dropped as stale, without touching the list. */
-  settleStaleCard(sessionId: string, entryId: string): void {
+  settleStaleCard(sessionId: string, entryId: string, options?: { deferTouch?: boolean }): void {
     const live = this.host.live.get(sessionId)
-    if (live) this.settleCard(live, entryId, { decision: 'timeout' })
+    if (live) this.settleCard(live, entryId, { decision: 'timeout' }, options)
   }
 
   private settleCard(
     live: Live,
     entryId: string,
     changes: Partial<Pick<ProjectMcpEntry, 'decision' | 'device'>>,
+    options?: { deferTouch?: boolean },
   ): void {
-    if (live.thread.byId[entryId]?.kind !== 'project_mcp') return
-    this.host.emit(live, [{ op: 'entry.update', id: entryId, changes }])
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'project_mcp') return
+    if (changes.decision === 'timeout' && entry.decision !== null) return
+    this.host.emit(live, [{ op: 'entry.update', id: entryId, changes }], options)
   }
 
   /** Shows the answer on the card of a session that is not in memory, or holds only its end. */
