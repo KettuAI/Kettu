@@ -376,7 +376,7 @@
   line-height: calc(22px * var(--flow-u));
   overflow-wrap: anywhere;
 }
-.ks-flow__result > * + * {
+.ks-flow__result > :not(:first-child) {
   margin-top: calc(9px * var(--flow-u));
 }
 .ks-flow__files {
