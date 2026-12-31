@@ -9,6 +9,7 @@
 
 import os from 'node:os'
 import path from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import {
   inferSwarmWorkerRole,
@@ -22,7 +23,12 @@ import {
 import type { SessionTarget } from '../connection'
 import { addEntry, toLf, type MapperOutput, type SubagentState } from '../session-updates'
 import { compareVersions } from '../versions'
-import { sqliteWalStatSignature, statSqliteWithWal, withAgySqliteReadOnly } from './agy-sqlite'
+import {
+  BACKGROUND_AGY_SQLITE_OPTIONS,
+  sqliteWalStatSignature,
+  statSqliteWithWal,
+  withAgySqliteReadOnly,
+} from './agy-sqlite'
 import { DEFAULT_AGY_APP_DATA_DIR, isSafeAgyAppDataDir } from './agy-store'
 import { expandSwarmAddNames } from './agy-swarm'
 
@@ -153,7 +159,7 @@ async function readChildrenFromFile(
     entry = undefined
   }
 
-  const result = await withAgySqliteReadOnly(file, (db) => {
+  const read = (db: DatabaseSync) => {
     const placeholders = parentIds.map(() => '?').join(', ')
     const rows = db
       .prepare(
@@ -208,7 +214,8 @@ async function readChildrenFromFile(
     }
 
     return [...byId.values()]
-  })
+  }
+  const result = await withAgySqliteReadOnly(file, read, BACKGROUND_AGY_SQLITE_OPTIONS)
   if (result === null) return []
   const targetEntry = entry ?? touchChildrenFileCache(file, { statSig, byParents: new Map() })
   targetEntry.byParents.delete(parentsKey)
@@ -224,7 +231,9 @@ async function readChildrenFromFile(
 /**
  * Reads agy's store as a read-only connection, which takes agy's write-ahead log as it is and never
  * writes the database. A lookup in a table of one row per conversation takes about a millisecond,
- * so it runs in the host; a store agy holds locked fails at once and is read again later.
+ * so it runs in the host; a store agy holds locked uses `BACKGROUND_AGY_SQLITE_OPTIONS` for bounded
+ * busy waits and async backoff retries before rejecting, leaving callers to read it again on the
+ * next poll.
  */
 export function agyStore(
   file = agyStoreFile(),

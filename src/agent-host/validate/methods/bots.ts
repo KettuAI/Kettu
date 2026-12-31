@@ -4,6 +4,7 @@ import {
   string,
   ID_CHARS,
   optionalString,
+  optionalLanguageTag,
   optionalRequestId,
   optionalFlag,
   none,
@@ -399,10 +400,12 @@ export function botsValidators(
         throw invalidParams(t('validate.promptEmpty'))
       }
       const preparedId = optionalString(o, 'preparedId', ID_CHARS)
+      const language = optionalLanguageTag(o)
       return {
         botId: string(o, 'botId', ID_CHARS),
         chatId: string(o, 'chatId', ID_CHARS),
         text,
+        ...(language !== undefined ? { language } : {}),
         ...(content === undefined ? {} : { content }),
         ...(o.start === undefined ? {} : { start: botChatStart(o.start) }),
         ...(preparedId === undefined ? {} : { preparedId }),
