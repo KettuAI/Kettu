@@ -296,6 +296,7 @@ describe('kettu proxy reporting, credential redaction, and ownRelay NO_PROXY (#5
       ],
       [{ HTTP_PROXY: 'http://alice:s3cr3t@127.0.0.1:99999' }, /1 to 65535/i],
       [{ HTTPS_PROXY: 'socks4://127.0.0.1:1080' }, /not supported/i],
+      [{ HTTPS_PROXY: 'http://alice:p#ss@proxy.test:8' }, /http.*https.*socks5/i],
     ] as Array<[NodeJS.ProcessEnv, RegExp]>) {
       const offline = await runProxyCommand({
         socketPath,
@@ -312,6 +313,7 @@ describe('kettu proxy reporting, credential redaction, and ownRelay NO_PROXY (#5
       expect(offline.warning).toMatch(expectedPattern)
       expect(offline.warning).not.toContain('alice')
       expect(offline.warning).not.toContain('s3cr3t')
+      expect(offline.warning).not.toContain('p#ss')
       expect(offline.text).toMatch(/Effective proxy:\s*direct \(environment proxy is not active/i)
       expect(offline.text).not.toContain('not a url')
       expect(offline.text).not.toContain('alice')

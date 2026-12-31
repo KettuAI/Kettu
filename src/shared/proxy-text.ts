@@ -22,6 +22,16 @@ export function hasCredentials(url: string): boolean {
 /** Masks inline proxy credentials (both `scheme://user:pass@host` and bare `user:pass@host`). */
 export function redactProxyCredentials(url: string): string {
   const trimmed = url.trim()
+  // A malformed single proxy value may hide credentials past a raw hash, even after an `@`.
+  // Keep valid fragments and delimited URL lists on the existing paths below.
+  const address = trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)?[^#]*@/i, '$1')
+  if (
+    trimmed.includes('#') &&
+    !/\s|[,;][a-z][a-z0-9+.-]*:\/\//i.test(trimmed) &&
+    !URL.parse(address.replace(/^([a-z][a-z0-9+.-]*:\/\/)?/i, 'http://'))
+  ) {
+    return trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)?.*@/i, '$1•••@')
+  }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
     const masked = trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#\\]*@/i, '$1•••@')
     if (masked !== trimmed) return masked
