@@ -2648,8 +2648,20 @@ export class UsageLimits {
     } else if (usage.tier && !gateway) {
       slot.account =
         slot.account && slot.account.kind !== 'none'
-          ? { ...slot.account, label: usage.tier, email: slot.account.email ?? slot.agyEmail }
-          : { kind: 'account', label: usage.tier, email: slot.agyEmail }
+          ? slot.def.id === 'codebuddy'
+            ? {
+                ...slot.account,
+                label: slot.account.label || usage.tier,
+                tier: usage.tier,
+                email: slot.account.email ?? slot.agyEmail,
+              }
+            : { ...slot.account, label: usage.tier, email: slot.account.email ?? slot.agyEmail }
+          : {
+              kind: 'account',
+              label: usage.tier,
+              ...(slot.def.id === 'codebuddy' ? { tier: usage.tier } : {}),
+              email: slot.agyEmail,
+            }
     } else if (slot.account?.kind === 'none') {
       slot.account = null
     }
