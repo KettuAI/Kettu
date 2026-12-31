@@ -4446,20 +4446,35 @@ describe('strict session host resolution and no silent local fallback (#11158)',
       await host('sessions.show', { sessionIds: [], focused: true, opened: [] })
       expect(remoteReq).not.toHaveBeenCalled()
 
-      // Remote Bot workbench with no chat session (`bots.show`) also registers its host for blur/refocus `sessions.show`.
+      // Remote Bot workbench with no chat session (`bots.show`) stays tracked in `botShowing` across focused local `sessions.show`
+      // updates until `bots.show({ botId: null })` or `forgetHostSessions`.
       await hostAt(HOST_A, 'bots.show', { botId: 'bot-blank-chat', opened: true })
       remoteReq.mockClear()
-      await host('sessions.show', { sessionIds: [], focused: false, opened: [] })
+      await host('sessions.show', {
+        sessionIds: ['known-local-1'],
+        focused: true,
+        opened: ['known-local-1'],
+      })
+      expect(remoteReq).toHaveBeenCalledWith(HOST_A, 'sessions.show', {
+        sessionIds: [],
+        focused: true,
+      })
+      remoteReq.mockClear()
+      await host('sessions.show', { sessionIds: ['known-local-1'], focused: false, opened: [] })
       expect(remoteReq).toHaveBeenCalledWith(HOST_A, 'sessions.show', {
         sessionIds: [],
         focused: false,
       })
+      await hostAt(HOST_A, 'bots.show', { botId: null })
       remoteReq.mockClear()
       await host('sessions.show', { sessionIds: [], focused: true, opened: [] })
       expect(remoteReq).toHaveBeenCalledWith(HOST_A, 'sessions.show', {
         sessionIds: [],
         focused: true,
       })
+      remoteReq.mockClear()
+      await host('sessions.show', { sessionIds: [], focused: false, opened: [] })
+      expect(remoteReq).not.toHaveBeenCalled()
     } finally {
       followRemoteHosts(() => true)
       followPairedRemoteHosts(() => false)

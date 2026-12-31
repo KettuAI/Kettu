@@ -997,6 +997,69 @@ describe("a device's notifications", () => {
     await resumed.first
     await expect.poll(() => t.server.showing(t.phone.id, session.id)).toBe(true)
     expect(localWindow.summary(session.id)?.attention).toBe('unread')
+
+    // 4. Malformed non-array `sessionIds` sent while backgrounded is still rejected by `agent-host`.
+    await resumed.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    await expect(
+      resumed.port.request('sessions.show', { sessionIds: 'invalid' as unknown as string[] }),
+    ).rejects.toThrow()
+    await resumed.send({ type: 'pace', ms: 0 })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
+
+    // 5. Chatless Bot (`shown.size === 0`, `hostShownBot === true`) clears `bot.unread` when returning from background pace,
+    // but preserves `bot.unread` on passive transient network resume (`paceMs === 0`).
+    await resumed.port.request('sessions.show', { sessionIds: [], focused: true })
+    const bot = await localWindow.request('bots.create', {
+      name: 'Remote Chatless Bot',
+      handle: 'remotechatless',
+      agentId: 'fake-agent',
+      grants: [{ kind: 'project', hostId: null, path: t.agent.project, level: 'commands' }],
+    })
+    await resumed.port.request('bots.show', { botId: bot.id, opened: true })
+    await resumed.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    const job1 = await localWindow.request('bots.dispatch', {
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: t.agent.project,
+      worktree: false,
+      title: 'Backgrounded chatless job',
+      prompt: 'Run job while away',
+    })
+    await expect.poll(() => localWindow.summary(job1.sessionId!)?.status).toBe('ready')
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
+      .toBe(true)
+    await resumed.send({ type: 'pace', ms: 0 })
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
+      .toBe(false)
+
+    // Transient network drop (`paceMs === 0`) on the chatless Bot preserves `bot.unread` upon passive resume.
+    const receivedBeforeBotDrop = resumed.received()
+    resumed.close()
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    const job2 = await localWindow.request('bots.dispatch', {
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: t.agent.project,
+      worktree: false,
+      title: 'Transient drop chatless job',
+      prompt: 'Run job during drop',
+    })
+    await expect.poll(() => localWindow.summary(job2.sessionId!)?.status).toBe('ready')
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
+      .toBe(true)
+    const resumed2 = await t.connect(undefined, {
+      protocol: { min: 1, max: PROTOCOL_VERSION },
+      resume: { token: hello.resume, received: receivedBeforeBotDrop },
+    })
+    await resumed2.first
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect((await localWindow.request('bots.get', { botId: bot.id })).unread).toBe(true)
   })
 })
 

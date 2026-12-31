@@ -40509,7 +40509,8 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     sessions.show([s1.id], 'phone-port', true, [s1.id])
     expect(sessions.summary(s1.id).attention).toBe('none')
 
-    // (i) Remote-sender passive reconnect (`portClosed` -> `show([id], port, true, [])`) preserves unread despite matching `live.sender`.
+    // (i) Remote-sender passive reconnect (`portClosed` -> `show([id], port, true, [])`) preserves unread despite matching `live.sender`,
+    // both when reconnecting BEFORE turn end (`inFrontForUnread` sender branch) and AFTER turn end (`show` / `syncShown`).
     sessions.show([], 'phone-port', true, [])
     await sessions.prompt(
       s1.id,
@@ -40519,60 +40520,88 @@ describe('multi-device inFront() unread protection (#5160)', () => {
       { id: 'phone-1', name: 'iPhone' } as never,
     )
     sessions.portClosed('phone-port')
-    await endActiveTurn(s1.id)
-    expect(sessions.summary(s1.id).attention).toBe('unread')
     sessions.show([s1.id], 'phone-port', true, [])
+    await endActiveTurn(s1.id)
     expect(sessions.summary(s1.id).attention).toBe('unread')
     sessions.show([s1.id], 'phone-port', true, [])
     expect(sessions.summary(s1.id).attention).toBe('unread')
     sessions.show([s1.id], 'phone-port', true, [s1.id])
     expect(sessions.summary(s1.id).attention).toBe('none')
 
-    // (j) canRead respects unfocusedPorts, headless active Bot views, and one-shot refocusedPorts.
+    // (j) `sees` respects unfocusedPorts, headless active Bot views, legacy `dev` clients, blank-Bot first chat, and non-Bot refocus.
     localConnected = true
     sessions.show([s1.id], 'local-win-1', false, [])
-    expect(sessions.canRead('local-win-1', true, true, true)).toBe(false)
+    expect(sessions.sees('local-win-1', true, true)).toBe(false)
     sessions.show([], 'local-win-1', true, [])
-    expect(sessions.canRead('phone-port', false, true)).toBe(false)
+    expect(sessions.sees('phone-port', false, null)).toBe(false)
     localConnected = false
-    expect(sessions.canRead('phone-port', false, true)).toBe(true)
-    expect(sessions.canRead('phone-port', false, false)).toBe(false)
-    localConnected = true
+    expect(sessions.sees('phone-port', false, null)).toBe(true)
+    expect(sessions.sees('phone-port')).toBe(false)
+    // Legacy `dev` client (`s.m` unset or cleared by empty `sessions.show([])` without `focused`) opening a chatless Bot clears unread,
+    // and opening a Bot with an active chat `sessions.show([id], port, true, [id])` followed by `bots.show(..., opened: false)` stays active.
+    sessions.portClosed('phone-port')
+    expect(sessions.sees('phone-port', false, false)).toBe(true)
+    expect(sessions.sees('phone-port', false, null)).toBe(true)
+    sessions.show([], 'phone-port')
+    expect(sessions.sees('phone-port', false, false)).toBe(true)
+    sessions.portClosed('phone-port')
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    expect(sessions.sees('phone-port', false, false)).toBe(true)
+    expect(sessions.sees('phone-port', false, null)).toBe(true)
+    // Modern refocus on a non-Bot session must NOT leave any stale refocus token for a later passive chatless `bots.show`.
+    sessions.sees('phone-port', null, false)
     sessions.show([s1.id], 'phone-port', false, [])
+    sessions.show([s1.id], 'phone-port', true, [])
+    sessions.show([], 'phone-port', true)
+    expect(sessions.sees('phone-port', false, false)).toBe(false)
+    // Modern active blank Bot (`sees(port, true, false)`) loading its first unread chat with `opened: []` stays active and clears unread,
+    // whereas a brand-new split-pane `show([s1, s2], port, true, [s2])` does NOT clear passive `s1`.
     await sessions.prompt(
       s1.id,
-      [{ type: 'text', text: 'Refocus bot+session unread' }],
-      'local-win-1',
+      [{ type: 'text', text: 'Blank bot first chat unread' }],
+      'mac-remote-port',
     )
     await endActiveTurn(s1.id)
     expect(sessions.summary(s1.id).attention).toBe('unread')
-    expect(sessions.canRead('phone-port', false, false, true)).toBe(false)
+    sessions.portClosed('phone-port')
+    sessions.show([], 'phone-port', true)
+    expect(sessions.sees('phone-port', true, false)).toBe(true)
     sessions.show([s1.id], 'phone-port', true, [])
     expect(sessions.summary(s1.id).attention).toBe('none')
-    expect(sessions.canRead('phone-port', false, false, true)).toBe(true)
-    expect(sessions.canRead('phone-port', false, false, true)).toBe(false)
+    expect(sessions.sees('phone-port', false, true)).toBe(true)
+    // Brand-new split-pane `[s1, s2]` with `opened: [s2]` keeps `s1` unread.
+    sessions.portClosed('phone-port')
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Brand-new split pane passive s1' }],
+      'mac-remote-port',
+    )
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id, s2.id], 'phone-port', true, [s2.id])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
 
     // (k) Headless cold Bot chat session supplied via `showingPorts` (`showingPortsForMainSession`)
-    // excludes passive Bot ports (`once === 'new'`, `open === false`) from `inFrontForUnread`, while
-    // preserving eligible direct session views (`sessions.show([id], port, true, [id])`).
+    // excludes passive Bot ports from `inFrontForUnread`, while preserving eligible direct session views.
     localConnected = false
     await sessions.close(s2.id)
     sessions.portClosed('phone-port')
     sessions.portClosed('mac-remote-port')
     extraPorts.set(s2.id, ['phone-port'])
-    expect(sessions.canRead('phone-port', false, false, 'new')).toBe(false)
-    expect(sessions.inFrontForUnread(s2.id)).toBe(false)
-    // Empty `sessions.show([], port, true)` (omitting `opened`, as `showOnHosts` does for empty lists)
-    // must preserve passive Bot state rather than promoting the port to active, while preserving active state after explicit open.
     sessions.show([], 'phone-port', true)
-    expect(sessions.canRead('phone-port', false, true)).toBe(false)
+    expect(sessions.sees('phone-port', false, false)).toBe(false)
     expect(sessions.inFrontForUnread(s2.id)).toBe(false)
-    expect(sessions.canRead('phone-port', true, false, true)).toBe(true)
+    // Empty `sessions.show([], port, true)` preserves passive Bot state, and preserves active state after explicit open.
     sessions.show([], 'phone-port', true)
-    expect(sessions.canRead('phone-port', false, true)).toBe(true)
+    expect(sessions.sees('phone-port', false, null)).toBe(false)
+    expect(sessions.inFrontForUnread(s2.id)).toBe(false)
+    expect(sessions.sees('phone-port', true, true)).toBe(true)
+    sessions.show([], 'phone-port', true)
+    expect(sessions.sees('phone-port', false, null)).toBe(true)
     // Reset phone-port back to passive for direct-view checks below.
     sessions.portClosed('phone-port')
-    expect(sessions.canRead('phone-port', false, false, 'new')).toBe(false)
+    sessions.show([], 'phone-port', true)
+    expect(sessions.sees('phone-port', false, false)).toBe(false)
     expect(sessions.inFrontForUnread(s2.id)).toBe(false)
     // Direct active session view on another remote port (or explicit open on the same port) remains eligible.
     sessions.show([s2.id], 'mac-remote-port', true, [s2.id])

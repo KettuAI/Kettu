@@ -234,6 +234,7 @@ function learnDeviceHomeHost(deviceId: string, botId: string, requestId: unknown
 
 /** The other hosts that last heard which of their sessions the window shows. */
 const showing = new Set<string>()
+const botShowing = new Set<string>()
 
 /** Deeper than any request, result or event nests. */
 const MAX_DEPTH = 64
@@ -251,7 +252,6 @@ export function learnAttachmentHost(id: string, hostId: string): void {
 /** Forgets every session of a host this computer no longer connects to. */
 export function forgetHostSessions(hostId: string): void {
   forgetAllHostSessions(hostId)
-  showing.delete(hostId)
   for (const [id, on] of terminalHosts) if (on === hostId) terminalHosts.delete(id)
   for (const [id, on] of artifactHosts) {
     if (on === hostId && artifactHosts.delete(id)) saveArtifactHosts()
@@ -269,6 +269,7 @@ export function forgetHostSessions(hostId: string): void {
   for (const [id, on] of botRequestHosts) if (on === hostId) botRequestHosts.delete(id)
   for (const [id, on] of deviceHomeHosts) if (on === hostId) deviceHomeHosts.delete(id)
   showing.delete(hostId)
+  botShowing.delete(hostId)
 }
 
 /** The other host a terminal runs on, or null for this computer's and the unknown. */
@@ -580,9 +581,9 @@ export function hostAt<M extends HostMethod>(
     }, rethrowPortError)
     return noteHostRequest(method, given, request)
   }
-  const g = given as { botId?: unknown; focused?: unknown }
-  const keep = method === 'bots.show' ? g.botId : method === 'sessions.show' && g.focused === false
-  if (keep && knownRemoteHost(hostId)) showing.add(hostId)
+  const g = given as { botId?: string | null; focused?: boolean }
+  if (method === 'bots.show') botShowing[g.botId ? 'add' : 'delete'](hostId)
+  if (g.focused === false && knownRemoteHost(hostId)) showing.add(hostId)
   const request = window.kettu.hosts
     .request(hostId, method, toHost(method, params, 0))
     .then(
@@ -606,6 +607,7 @@ async function showOnHosts(
       ? { opened: opened.filter((id) => ids.includes(id)) }
       : {}),
   })
+  for (const id of botShowing) if (knownRemoteHost(id)) showing.add(id)
   await dispatchShowOnHosts(sessionIds, showing, {
     sendLocal: (ids) =>
       window.kettu.agents.request('sessions.show', payload(ids)).catch(rethrowPortError),

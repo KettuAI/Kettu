@@ -1853,16 +1853,19 @@ export class BotManager {
     chatSessionId?: string | null,
     opened?: boolean,
   ): Promise<void> {
-    const sameBot = this.shownBots.get(portId) === botId
+    const same = this.shownBots.get(portId) === botId
     const previous = this.shownSessionOf(portId)
     if (botId === null) {
       this.shownBots.delete(portId)
       this.shownChats.delete(portId)
+      this.deps.sessions.sees?.(portId, null, false)
       if (previous) this.deps.sessions.shownChanged?.(previous)
       return
     }
     this.shownBots.set(portId, botId)
     const expectedChat = chatSessionId || undefined
+    const open = opened ?? (!same || this.shownChats.get(portId) !== expectedChat)
+    const mayRead = this.deps.sessions.sees?.(portId, open, same) ?? true
     if (expectedChat) this.shownChats.set(portId, expectedChat)
     else this.shownChats.delete(portId)
     await this.load()
@@ -1873,14 +1876,10 @@ export class BotManager {
     if (previous && previous !== shown) this.deps.sessions.shownChanged?.(previous)
     const bot = this.bots.get(botId)
     if (!bot) return
-    const wasOpen = opened ?? previous !== shown
-    const mayRead = this.deps.sessions.canRead?.(portId, wasOpen, false, sameBot || 'new') ?? true
-    if (mayRead && bot.unread) {
-      await this.setBotUnread(botId, false)
-    }
+    if (mayRead && bot.unread) await this.setBotUnread(botId, false)
     if (mayRead) await this.failures.botSeen(botId)
     if (shown) {
-      if (mayRead && wasOpen) this.deps.sessions.opened?.(shown)
+      if (mayRead && (opened ?? (!same || previous !== shown))) this.deps.sessions.opened?.(shown)
       if (mayRead) this.deps.sessions.markRead?.(shown)
       if (previous !== shown) this.deps.sessions.shownChanged?.(shown)
     }
@@ -1982,7 +1981,7 @@ export class BotManager {
 
   private isBotInFront(bot: Bot): boolean {
     for (const [p, id] of this.shownBots) {
-      if (id === bot.id && this.deps.sessions.canRead?.(p, false, true) !== false) return true
+      if (id === bot.id && this.deps.sessions.sees?.(p, false, null) !== false) return true
     }
     return this.openChatSessions(bot).some(
       (sessionId) => this.deps.sessions.isSessionInFront?.(sessionId) === true,

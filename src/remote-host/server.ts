@@ -2523,6 +2523,7 @@ class DeviceSession {
     }
     if (this.hostShownBot) {
       this.hostShownBot = false
+      this.openedBotAway ||= this.paceMs >= BACKGROUND_PACE_MS && !this.shown.size
       void this.ask('bots.show', { botId: null }).catch(() => {})
     }
   }
@@ -2552,7 +2553,7 @@ class DeviceSession {
       this.server.setFocusedSessions(this.device.id, list)
       if (!this.foreground) {
         this.hostShown = false
-        outgoing = { ...request, params: { sessionIds: [], focused: false } }
+        if (list.length) outgoing = { ...request, params: { sessionIds: [], focused: false } }
         this.server.options.notifications?.()?.deviceChanged()
       } else {
         this.hostShown = list.length > 0
