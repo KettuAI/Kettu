@@ -84,30 +84,45 @@ export async function runBoundedDaemonStop(
   timeouts: DaemonShutdownTimeouts,
   log: Pick<Logger, 'warn'>,
 ): Promise<void> {
-  if (steps.flushConfigSync) {
-    await boundShutdownStep('config-sync', steps.flushConfigSync, timeouts.configSyncFlushMs, log)
+  const failures: unknown[] = []
+  const recordFailure = (name: string, error: unknown): void => {
+    failures.push(error)
+    log.warn(
+      `Shutdown step "${name}" failed: ${error instanceof Error ? error.message : String(error)}`,
+    )
   }
-  steps.stopSyncAndAccount()
-  await Promise.all([
-    steps.stopRelayEnv
-      ? boundShutdownStep('relay-env', steps.stopRelayEnv, timeouts.relayEnvStopMs, log)
-      : Promise.resolve(),
-    steps.flushAccount
-      ? boundShutdownStep('account', steps.flushAccount, timeouts.accountFlushMs, log)
-      : Promise.resolve(),
-    boundShutdownStep(
-      'native-plugins',
-      steps.disposeNativePlugins,
-      timeouts.nativePluginsDisposeMs,
-      log,
-    ),
-    boundShutdownStep('hosts', steps.stopHosts, timeouts.hostsStopMs, log),
-  ])
+  const run = async (
+    name: string,
+    work: (() => Promise<void>) | undefined,
+    timeoutMs: number,
+  ): Promise<void> => {
+    if (!work) return
+    try {
+      await boundShutdownStep(name, work, timeoutMs, log)
+    } catch (error) {
+      recordFailure(name, error)
+    }
+  }
+
+  await run('config-sync', steps.flushConfigSync, timeouts.configSyncFlushMs)
   try {
-    await boundShutdownStep('stores', steps.flushStores, timeouts.storesFlushMs, log)
-  } finally {
-    await boundShutdownStep('control-socket', steps.releaseControl, timeouts.releaseControlMs, log)
+    steps.stopSyncAndAccount()
+  } catch (error) {
+    recordFailure('sync-and-account', error)
   }
+  // Each step captures its own failure so stores and control wait for every bounded stop.
+  await Promise.all([
+    run('relay-env', steps.stopRelayEnv, timeouts.relayEnvStopMs),
+    run('account', steps.flushAccount, timeouts.accountFlushMs),
+    run('native-plugins', steps.disposeNativePlugins, timeouts.nativePluginsDisposeMs),
+    run('hosts', steps.stopHosts, timeouts.hostsStopMs),
+  ])
+  await run('stores', steps.flushStores, timeouts.storesFlushMs)
+  await run('control-socket', steps.releaseControl, timeouts.releaseControlMs)
+
+  if (failures.length === 1) throw failures[0]
+  if (failures.length > 1)
+    throw new AggregateError(failures, 'Multiple daemon shutdown steps failed')
 }
 
 export interface StartupRollbackSteps {
