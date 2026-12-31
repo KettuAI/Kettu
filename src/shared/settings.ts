@@ -343,6 +343,8 @@ export interface SettingsFile {
   startedSessionsLimitsVersion?: 1
   /** Set once Usage on this computer was turned on for a file from when it defaulted to off. */
   usageLogsVersion?: 1
+  /** Set once closing the side panel with its last tab was turned on for a file from when it defaulted to off. */
+  closeSidePanelWithLastTabVersion?: 1
   /** The changes of a project's folder the settings have followed, by id. */
   projectMoves?: string[]
   initialSetup: InitialSetup
@@ -1462,6 +1464,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   remoteDirectVersion: 1,
   startedSessionsLimitsVersion: 1,
   usageLogsVersion: 1,
+  closeSidePanelWithLastTabVersion: 1,
   initialSetup: { done: false },
   general: {
     language: 'system',
@@ -1558,7 +1561,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarHover: true,
     sidebarAutoFollow: true,
     sidebarActivityTime: true,
-    closeSidePanelWithLastTab: false,
+    closeSidePanelWithLastTab: true,
     sidebarArrangement: 'byHost',
     projectSort: 'manual',
     thisComputerName: 'thisComputer',
