@@ -12,6 +12,7 @@ import { agentAddedNothing } from './thread-activity'
 import { agentValues } from './config-values'
 import { settingsKey } from './kept-settings'
 import { backInLine } from './step-messages'
+import { turnIsQuietWhileWaiting } from './turn-end-attention'
 
 const UNSURE_NOTE =
   'The last message may not have reached you before that. If the conversation so far lacks it, it follows here and is yours to work on. If you already have it, ignore this copy and do nothing twice.'
@@ -103,6 +104,7 @@ export class RunningTurns {
         item.waitingForUser,
         item.waitingBackground === true,
         item.scheduled === true,
+        item.quietWhileWaiting === true,
         item.origin,
         item.parentId,
         item.message?.entryId,
@@ -156,7 +158,9 @@ export class RunningTurns {
     const entry = openingOf(live, turn)
     const channelMessage = entry?.from?.channelMessage
     const held = !turn.byAgent && turn.autoCompact === undefined && turn.handover !== 'given'
+    const quietWhileWaiting = turnIsQuietWhileWaiting(live.thread, turn)
     return {
+      ...(quietWhileWaiting ? { quietWhileWaiting: true } : {}),
       ...(turn.took ? { took: turn.took } : {}),
       ...(turn.unread?.length ? { unread: turn.unread } : {}),
       ...(channelMessage ? { channelMessage } : {}),
@@ -266,11 +270,14 @@ export class RunningTurns {
   restore(previous: RunningSessionsFile | null): boolean {
     let changed = false
     for (const item of previous?.sessions ?? []) {
-      const { message, took, unread, starting, channelMessage, sessionId } = item
+      const { message, took, unread, starting, channelMessage, quietWhileWaiting, sessionId } = item
       if (starting && !this.host.records.has(sessionId)) this.host.add(starting)
       const record = this.host.records.get(sessionId)
       if (!record) continue
-      if (starting || channelMessage || took || unread || message) changed = true
+      if (starting || channelMessage || took || unread || message || quietWhileWaiting) {
+        changed = true
+      }
+      if (quietWhileWaiting) record.interruptedQuietWhileWaiting = true
       if (channelMessage) {
         record.channelMessage = channelMessage
         this.cut.set(sessionId, channelMessage)
