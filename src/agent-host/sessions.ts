@@ -27735,7 +27735,8 @@ export class SessionManager {
   private carriedFor(
     live: Live,
     carry: PendingCarry,
-    stopAtEntryId: string | null = null,
+    stopAtEntryId: string | null,
+    window: number | undefined,
   ): CarriedContext | null {
     const { order, byId } = live.thread
     const markerId = forkCarryNoticeId(carry) ?? carry.entryId
@@ -27755,6 +27756,7 @@ export class SessionManager {
       firstAgent: this.firstAgentOf(live.record),
       agentName: (id) => this.deps.agents.name(id),
       fromTurn: carry.fromTurn,
+      window,
       summarize: carry.summarize === true,
       historyTool: !this.deps.mcp?.builtinsOff?.(live.id),
     })
@@ -27773,7 +27775,12 @@ export class SessionManager {
   ): Promise<PromptBlock[]> {
     const { record } = live
     await this.ensureWhole(live)
-    const carried = this.carriedFor(live, carry, entryId)
+    const carried = this.carriedFor(
+      live,
+      carry,
+      entryId,
+      connection.historyWindow?.(record.acpSessionId) ?? undefined,
+    )
     let out = wire
     if (carried) {
       let injected = false

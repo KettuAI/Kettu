@@ -2,9 +2,11 @@
 // untrusted project layers cannot override user-configured values.
 
 import type { SessionUsage } from '@shared/thread'
+import type { SessionOptions } from '../connection'
 import { isRecord } from './configured-mcp'
 import { readCodexReasoningConfig } from './originator'
 import type { ConfigReadResponse } from './protocol'
+import type { BuiltSessionConfig } from './resume-mcp'
 
 function activeProfileLayer(value: Record<string, unknown>): Record<string, unknown> {
   const profileName =
@@ -125,6 +127,21 @@ function extractLayeredPositiveNumber(
     if (resolved !== null || ignoredProject) return resolved
   }
   return readPositiveNumberKey(response.config, snake, camel)
+}
+
+/** The receiving thread's own configured window, never borrowed from a different provider. */
+export function configuredHistoryWindow(
+  built: BuiltSessionConfig,
+  options: SessionOptions,
+): number | null {
+  if (options.providerLaunch?.codexThreadConfig) return built.window?.expected?.usable ?? null
+  if (!built.configResponse) return null
+  return extractLayeredPositiveNumber(
+    built.configResponse,
+    options.projectTrusted === true,
+    'model_context_window',
+    'modelContextWindow',
+  )
 }
 
 /**

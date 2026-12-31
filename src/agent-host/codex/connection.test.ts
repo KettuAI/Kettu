@@ -6858,6 +6858,20 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     })
   })
 
+  it('reads the receiving window from a Codex-native provider configuration', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: {
+        model_provider: 'native-relay',
+        model_context_window: 1_000_000,
+        model_auto_compact_token_limit: 600_000,
+      },
+      layers: [],
+    }))
+    const opened = await connection.newSession('/project', { codexModelProvider: 'native-relay' })
+    expect(connection.historyWindow(opened.sessionId)).toBe(600_000)
+  })
+
   it('parses Codex missing and mismatched model_provider resume errors (#5518, #5523)', () => {
     expect(
       parseCodexResumeProviderError(

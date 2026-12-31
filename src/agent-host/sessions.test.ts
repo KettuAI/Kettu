@@ -53436,6 +53436,107 @@ describe('remote Bot work session create deduplication (#7705)', () => {
   })
 })
 
+describe('Codex handoff history', () => {
+  it('injects earlier decisions into the new provider thread without replaying the new prompt', async () => {
+    const server = new FakeAppServer()
+    server.on('config/read', () => ({
+      config: { model_context_window: 1_000_000, model_auto_compact_token_limit: 600_000 },
+      layers: [],
+    }))
+    server.on('thread/inject_items', () => ({}))
+    const connection = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'codex' as const, init, connection }
+    const provider = { providerId: 'relay', protocol: 'responses' as const, model: 'gpt-5.5' }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          ids: () => ['codex'],
+          has: (id: AgentId) => id === 'codex',
+          name: () => 'Codex',
+          signedIn: () => {},
+          status: () => ({ capabilities: init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+        },
+        agentProviders: {
+          inspectCodexManagedProvider: () => null,
+          library: {},
+          getConfig: () => ({
+            bindings: [{ providerId: provider.providerId, mainModel: provider.model }],
+          }),
+          getProvider: async () => ({ id: provider.providerId, name: 'Relay', models: [] }),
+          prepareSessionLaunch: async () => ({
+            ...provider,
+            launch: {
+              env: {},
+              codexThreadConfig: {
+                modelProvider: 'kettu_relay',
+                model: provider.model,
+                config: { model_provider: 'kettu_relay' },
+              },
+            },
+          }),
+        } as never,
+      },
+    )
+    try {
+      await sessions.load()
+      const created = await sessions.create({ agentId: 'codex', projectPath: '/repo', provider })
+      for (const [index, reply] of [
+        'Use the existing review branch.',
+        ...Array(3).fill('界'.repeat(2_000)),
+      ].entries()) {
+        await sessions.prompt(created.id, [{ type: 'text', text: `Request ${index + 1}` }])
+        await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(index + 1))
+        const threadId = 'thread-1'
+        const turnId = `turn-${index + 1}`
+        server.notify('turn/started', { threadId, turn: codexTurn(turnId) })
+        server.notify('item/completed', {
+          threadId,
+          turnId,
+          item: { type: 'agentMessage', id: `msg-${index + 1}`, text: reply, phase: null },
+        })
+        server.notify('turn/completed', { threadId, turn: codexTurn(turnId, 'completed') })
+        await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      }
+
+      await sessions.switchAgent({
+        sessionId: created.id,
+        agentId: 'codex',
+        provider: null,
+        content: [{ type: 'text', text: 'Continue with the agreed branch.' }],
+      })
+      await vi.waitFor(async () => {
+        const { error } = (await sessions.open(created.id)).session
+        expect(error).toBeNull()
+        expect(server.sent('turn/start')).toHaveLength(5)
+      })
+      const [injected] = server.sent('thread/inject_items')
+      expect(injected).toMatchObject({ threadId: 'thread-2' })
+      expect(JSON.stringify(injected)).toContain('Use the existing review branch.')
+      expect(JSON.stringify(injected)).not.toContain('Continue with the agreed branch.')
+      expect((await sessions.open(created.id)).entries).toContainEqual(
+        expect.objectContaining({ kind: 'takeover', turns: 4, omitted: 0 }),
+      )
+      server.notify('turn/completed', {
+        threadId: 'thread-2',
+        turn: codexTurn('turn-5', 'completed'),
+      })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    } finally {
+      await sessions.shutdown()
+      connection.close()
+    }
+  })
+})
+
 describe('Codex compaction failure model switch recovery (#7200)', () => {
   it('renews the Codex thread with carried history when switching models after a stopped or failed compaction', async () => {
     const server = new FakeAppServer()

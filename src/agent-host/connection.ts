@@ -1211,6 +1211,8 @@ export interface AgentConnection {
    * where this agent's version takes none, and the host sends them with the prompt instead.
    */
   injectHistory?(sessionId: string, messages: readonly HistoryMessage[]): Promise<boolean>
+  /** The receiving context limit for handoff history, or null before it is known. */
+  historyWindow?(sessionId: string): number | null
   setMode(sessionId: string, modeId: string): Promise<void>
   setConfigOption(
     sessionId: string,

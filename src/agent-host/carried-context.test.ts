@@ -156,6 +156,33 @@ describe('carried-context history formatting for settled request_user_input call
   })
 })
 
+describe('carried context for a known receiving window', () => {
+  const entries = Array.from({ length: 110 }, (_, i): ThreadEntry[] => [
+    { kind: 'user', id: `u:${i}`, content: [{ type: 'text', text: `Requirement ${i}.` }] },
+    {
+      kind: 'agent',
+      id: `m:${i}`,
+      markdown: i < 108 ? `Decision ${i}.` : '界'.repeat(2_000),
+      attachments: [],
+      streaming: false,
+    },
+  ]).flat()
+  const options = { firstAgent: 'codex' as const, agentName: () => 'Codex' }
+
+  it('retains early decisions when a long history fits the receiving window', () => {
+    const carried = carriedContext(entries, { ...options, window: 600_000 })!
+    expect(carried).toMatchObject({ turns: 110, omitted: 0 })
+    expect(carried.text).toContain('Decision 1.')
+    expect(carried.text).toContain('Requirement 109.')
+  })
+
+  it('retains the conservative budget when no receiving window is known', () => {
+    const carried = carriedContext(entries, options)!
+    expect(carried.omitted).toBeGreaterThan(0)
+    expect(carried.text).not.toContain('Decision 1.')
+  })
+})
+
 describe('carried-context failed diagnostics, undone file changes, and tool omission (#11500)', () => {
   const baseTool = {
     kind: 'tool' as const,
