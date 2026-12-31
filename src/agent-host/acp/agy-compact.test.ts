@@ -18,6 +18,7 @@ import {
   sentCompact,
   shouldTriggerAgyAutoCompact,
 } from './agy-compact'
+import type { SessionTarget } from '../connection'
 import { newTurnScope, type MapperContext } from '../session-updates'
 import { isKnownContextUsage } from '../sessions/compact-usage'
 
@@ -27,7 +28,13 @@ describe('AgyRunningCompacts', () => {
   it('shows each command once, and none that ended or was closed by then', () => {
     vi.useFakeTimers()
     const shown: string[] = []
-    const compacts = new AgyRunningCompacts((id) => shown.push(id))
+    const thread = { order: [], byId: {} }
+    const context = () => ({ thread, scope: newTurnScope(), now: 0, nextId: () => 'e:1' })
+    const targets = ['twice', 'ended', 'closed'].map((id): [string, SessionTarget] => [
+      id,
+      { context, apply: () => shown.push(id) } as unknown as SessionTarget,
+    ])
+    const compacts = new AgyRunningCompacts(new Map(targets))
     for (const id of ['twice', 'twice', 'ended']) compacts.add(id)
     expect(compacts.delete('ended')).toBe('hidden')
     vi.runAllTimers()

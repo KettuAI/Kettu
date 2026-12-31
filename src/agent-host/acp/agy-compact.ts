@@ -109,16 +109,23 @@ export class AgyRunningCompacts {
   /** Each with the timer that shows its divider, or null once that shows. */
   private readonly sessions = new Map<string, ReturnType<typeof setTimeout> | null>()
 
-  constructor(private readonly show: (sessionId: string) => void) {}
+  constructor(private readonly targets: ReadonlyMap<string, SessionTarget>) {}
 
   add(sessionId: string): void {
     this.delete(sessionId)
     // A steered command joins the thread right after this, and its divider goes below it.
     const timer = setTimeout(() => {
       this.sessions.set(sessionId, null)
-      this.show(sessionId)
+      this.show(sessionId, 'in_progress')
     }, 0)
     this.sessions.set(sessionId, timer)
+  }
+
+  /** Gives the running divider this status. `add` is false when the host may have ended it. */
+  show(sessionId: string, status: AgyCompactStatus, add = true): void {
+    const target = this.targets.get(sessionId)
+    const output = target && createAgyCompactionOutput(target.context(), status, add)
+    if (output?.patches.length) target?.apply(output)
   }
 
   /** Forgets the session's command, if it has one, and says whether its divider shows yet. */
