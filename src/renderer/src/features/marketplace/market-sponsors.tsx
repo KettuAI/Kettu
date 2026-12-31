@@ -1,5 +1,6 @@
-import { Add01Icon, ArrowRight01Icon, ArrowRight02Icon } from '@hugeicons/core-free-icons'
+import { ArrowRight01Icon, ArrowRight02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import apikeyFanIcon from '@renderer/assets/providers/apikey-fan.svg'
 import hualongIcon from '@renderer/assets/providers/hualong.svg'
 import lcayunIcon from '@renderer/assets/providers/lcayun.svg'
 import modelgoLockupBlack from '@renderer/assets/providers/modelgo-lockup-black.svg'
@@ -13,7 +14,7 @@ export const MARKET_LCAYUN_URL = 'https://www.kettu.sh/go/lcayun/market-desktop'
 
 export const MARKET_HUALONG_URL = 'https://www.kettu.sh/go/hualong-ai/market-desktop'
 
-const PLACEHOLDER_SLOTS = [3] as const
+export const MARKET_APIKEY_FAN_URL = 'https://www.kettu.sh/go/apikey-fan/market-desktop'
 
 /** Featured sponsors shown at the top of the Marketplace discover home page. */
 export function MarketSponsors() {
@@ -193,28 +194,35 @@ export function MarketSponsors() {
           </span>
         </button>
 
-        {PLACEHOLDER_SLOTS.map((slot) => (
-          <button
-            key={slot}
-            type="button"
-            className="mkt-sp-empty"
-            onClick={() => openExternalUrl(PARTNER_APPLY_URL)}
-            aria-label={
-              zh ? '虚位以待，成为市场合作伙伴' : 'Open slot — Become a marketplace partner'
-            }
-          >
-            <span className="mkt-sp-empty__ic" aria-hidden="true">
-              <Icon icon={Add01Icon} size={14} />
+        <button
+          type="button"
+          className="mkt-sp-card"
+          onClick={() => openExternalUrl(MARKET_APIKEY_FAN_URL)}
+          aria-label={
+            zh
+              ? 'APIKEY.FAN — 企业级 AI 网关，Claude、GPT、Gemini 低至 0.7 折，可开票'
+              : 'APIKEY.FAN — Access Claude, GPT, and Gemini through our enterprise AI gateway, with invoicing and up to 93% off.'
+          }
+        >
+          <img className="mkt-sp-card__ic" src={apikeyFanIcon} alt="APIKEY.FAN" draggable={false} />
+          <span className="mkt-sp-card__body">
+            <span className="mkt-sp-card__row1">
+              <b>APIKEY.FAN</b>
+              <span className="mkt-sp-card__badge">
+                {zh ? '送¥1 · 可开票' : '¥1 Bonus · Invoice'}
+              </span>
             </span>
-            <span className="mkt-sp-empty__body">
-              <b>{zh ? '虚位以待' : 'Open slot'}</b>
-              <small>{zh ? '成为市场合作伙伴' : 'Become a marketplace partner'}</small>
+            <span className="mkt-sp-card__row2">
+              <span className="mkt-sp-card__desc">
+                {zh ? '企业级 AI 网关，低至 0.7 折' : 'Enterprise AI gateway · Up to 93% off'}
+              </span>
+              <span className="mkt-sp-card__cta">
+                {zh ? '去看看' : 'Explore'}
+                <Icon icon={ArrowRight01Icon} size={12} />
+              </span>
             </span>
-            <span className="mkt-sp-empty__go" aria-hidden="true">
-              <Icon icon={ArrowRight01Icon} size={14} />
-            </span>
-          </button>
-        ))}
+          </span>
+        </button>
       </div>
     </section>
   )
