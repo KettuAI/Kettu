@@ -682,12 +682,11 @@ export function inferPresetRoute(
 ): ProviderPresetRoute | null {
   const routes = preset.routes
   if (!routes || routes.length === 0) return null
-  const preferred = routes.find((r) => r.id === preferredRouteId)
+  const preferred = preferredRouteId ? routes.find((r) => r.id === preferredRouteId) : undefined
   if (preferred && endpointsMatchRoute(endpoints, preferred.endpoints)) return preferred
   for (const route of routes) {
     if (endpointsMatchRoute(endpoints, route.endpoints)) return route
   }
-  // A manifest can move the selected route to an entirely new host.
   if (preferred) return preferred
   const currentHosts = new Set<string>()
   for (const proto of PROVIDER_PROTOCOLS) {

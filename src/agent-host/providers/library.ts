@@ -222,6 +222,11 @@ function sameBalanceSpec(
   )
 }
 
+function exactRouteId(preset: ProviderPreset | null, urls: ProviderEndpoints, id: string): string {
+  const match = preset && inferPresetRoute(preset, urls, id)
+  return match && endpointsMatchRoute(urls, match.endpoints) ? match.id : id
+}
+
 function sameEndpoints(a: ProviderEndpoints, b: ProviderEndpoints): boolean {
   for (const proto of PROVIDER_PROTOCOLS) {
     if ((a[proto]?.trim() ?? '') !== (b[proto]?.trim() ?? '')) return false
@@ -958,12 +963,9 @@ export class ProviderLibrary implements ProviderLibraryService {
     for (const stored of this.entries.values()) {
       const { presetId, routeId, endpoints } = stored
       if (!stored.followPresetUpdates && presetId && routeId) {
-        const preset = this.findPreset(presetId)
-        const match = preset && inferPresetRoute(preset, endpoints, routeId)
-        if (match && match.id !== routeId && endpointsMatchRoute(endpoints, match.endpoints)) {
-          stored.routeId = match.id
-          healed = true
-        }
+        const preset = manifest.presets.find((p) => p.id === presetId)
+        if (preset) stored.routeId = exactRouteId(preset, endpoints, routeId)
+        if (stored.routeId !== routeId) healed = true
       }
       const models = this.catchUpModels(stored)
       if (JSON.stringify(models) === JSON.stringify(stored.models)) continue
@@ -1188,7 +1190,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       const nextRouteId =
         patch.routeId !== undefined
           ? patch.routeId && patch.endpoints
-            ? (inferredRoute?.id ?? patch.routeId)
+            ? exactRouteId(preset, nextEndpoints, patch.routeId)
             : patch.routeId
           : patch.endpoints && preset
             ? (inferredRoute?.id ?? null)
@@ -1560,7 +1562,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           !(preset && this.isPresetStandardEndpoints(preset, endpoints))
     const routeId =
       typeof item.routeId === 'string' && PROVIDER_ID_RE.test(item.routeId)
-        ? ((preset && inferPresetRoute(preset, endpoints, item.routeId)?.id) ?? item.routeId)
+        ? exactRouteId(preset, endpoints, item.routeId)
         : preset
           ? (inferPresetRoute(preset, endpoints)?.id ?? null)
           : null
