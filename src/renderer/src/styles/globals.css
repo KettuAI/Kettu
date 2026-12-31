@@ -1,7 +1,6 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
-@import 'streamdown/styles.css';
 @import '@fontsource-variable/inter/opsz.css';
 @import '@fontsource-variable/inter/opsz-italic.css';
 @import '@fontsource-variable/source-serif-4/opsz.css';
@@ -808,9 +807,7 @@ html[data-window-translucent] .ui-as-side {
   .animate-breathe,
   .animate-sheen,
   .shimmer,
-  [data-caret],
-  [data-sd-animate],
-  [data-sd-animate-marker]::marker {
+  [data-caret] {
     animation: none !important;
   }
   /* The jump button's dots hold their frame and change at once; it neither nudges nor shakes. */
@@ -838,8 +835,6 @@ html[data-window-translucent] .ui-as-side {
   & .animate-sheen,
   & .shimmer,
   & [data-caret],
-  & [data-sd-animate],
-  & [data-sd-animate-marker]::marker,
   & .ui-tcc__spinner,
   & .ui-ansc__mark-big,
   & .ui-ansc__mark-small,
@@ -895,8 +890,6 @@ html[data-window-translucent] .ui-as-side {
   & .animate-sheen,
   & .shimmer,
   & [data-caret],
-  & [data-sd-animate],
-  & [data-sd-animate-marker]::marker,
   & [data-jump],
   & [data-jump-dots],
   & .kettu-ring-in > svg,
@@ -1049,22 +1042,6 @@ html[data-window-translucent] .ui-as-side {
    cuts its sheets. */
 [data-slot='resizable-panel-group'][data-sliding] > [data-panel] {
   transition: flex-grow var(--duration-slow) var(--ease-out-quart);
-}
-
-/* 覆盖 Streamdown 的 sd-blurIn 为纯 opacity 淡入，彻底消除流式文本滤镜合成层光栅化开销。 */
-@keyframes sd-blurIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-/* Release finished Streamdown word-reveal animations whose end keyframes match base styles. */
-[data-sd-animate],
-[data-sd-animate-marker]::marker {
-  animation-fill-mode: backwards;
 }
 
 /* Agent prose, rendered by Streamdown, set to the thread's measurements. These rules are not in a layer, so they win over the utility
