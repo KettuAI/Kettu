@@ -597,6 +597,19 @@
       "created_at": "2026-12-31T14:20:00.020Z",
       "commentId": 8256440629,
       "commentUrl": "https://github.com/KettuAI/Kettu/pull/14700#issuecomment-8256440629"
+    },
+    {
+      "name": "nekopara-ai",
+      "id": 174870142,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 14716,
+      "prHeadSha": "5304a4b51968c8bc8446c29c1b54270527d7cec2",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2026-12-31T15:47:33.563Z",
+      "commentId": 8258639592,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/14716#issuecomment-8258639592"
     }
   ]
 }
