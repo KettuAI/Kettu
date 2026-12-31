@@ -134,8 +134,15 @@ export function parseAutoFilter(
       let valid = true
       for (const f of items) {
         const op = OPERATOR_IN[f.attrs.operator ?? 'equal']
-        const raw = f.attrs.val ?? ''
-        if (!op || raw.length > limits.filterValue) {
+        let raw = f.attrs.val ?? ''
+        // Even a fully escaped literal cannot exceed twice the limit before decoding.
+        if ((op === '=' || op === '!=') && raw.length <= 2 * limits.filterValue) {
+          raw = raw.replace(/~[~*?]|[*?]/g, (token) => {
+            if (token.length === 1) valid = false
+            return token.slice(1)
+          })
+        }
+        if (!valid || !op || raw.length > limits.filterValue) {
           valid = false
           break
         }
