@@ -61,19 +61,22 @@ function namedInPicker(modelPicker: unknown): ReadonlySet<string> {
 
 /**
  * The models of a session whose launch points the aliases elsewhere than the user's settings do,
- * as on a model provider. The name their `modelPicker` gives an alias is of the model it stands
- * for in those settings, so here the alias goes by the name of the model it runs.
+ * as on a model provider. The name their `modelPicker` or the alias's `_NAME` variable, which
+ * `envOf` reads, gives it is of the model it stands for in those settings, so here the alias goes
+ * by the name of the model it runs.
  */
 export function namedAsLaunched(
   models: readonly ModelInfo[],
   modelPicker: unknown,
   launchEnv: Readonly<Record<string, string>>,
+  envOf: (name: string) => string | null,
 ): ModelInfo[] {
   const named = namedInPicker(modelPicker)
   return models.map((model) => {
-    const { value, resolvedModel } = model
+    const { value, resolvedModel, displayName } = model
     const variable = ALIAS_VARIABLES[canonicalClaudeModel(value)]
-    if (!variable || !(variable in launchEnv) || !resolvedModel || !named.has(value)) return model
+    if (!variable || !(variable in launchEnv) || !resolvedModel) return model
+    if (!named.has(value) && displayName.trim() !== envOf(`${variable}_NAME`)) return model
     const own = models.find((other) => other.value === resolvedModel)
     return {
       ...model,

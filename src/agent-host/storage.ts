@@ -2397,6 +2397,7 @@ function accountOf(value: unknown): AgentAccount | null {
     label: value.label,
     email: isString(value.email) ? value.email : null,
     ...(isString(value.tier) ? { tier: value.tier } : {}),
+    ...(value.nicknameLabel === true ? { nicknameLabel: true } : {}),
     ...(isString(value.id) && value.id ? { id: value.id } : {}),
   }
 }

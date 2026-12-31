@@ -9450,6 +9450,11 @@ export class SessionManager {
     return live.record.origin === 'user'
   }
 
+  /** Whether the user's own message set off the turn the session runs, with nobody else's in it. */
+  runsUsersOwnTurn(sessionId: string): boolean {
+    return this.ownerTurns.isUsers(this.live.get(sessionId))
+  }
+
   /**
    * Whether `sessionId` is a child sub-session (`parentId`) or an agent-derived session
    * (`startedBy` / `remoteStartedBy`).

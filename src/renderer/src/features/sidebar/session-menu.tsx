@@ -1,5 +1,6 @@
 import { ReminderMenu } from '@renderer/features/reminders/reminder-menu'
 import { useRemindable } from '@renderer/features/reminders/use-remindable'
+import { StepLeaveOutMenu } from '@renderer/features/tasks/leave-out-menu'
 import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import {
   Add01Icon,
@@ -926,7 +927,6 @@ export function SessionMenuItems({
             </DropdownMenuItem>
           )
         }
-        const title = t('row.archived', { title: sessionTitle(summary) })
         const archiveIcon = archivePending ? (
           <RingSpinner aria-hidden className="size-3.5" />
         ) : (
@@ -938,7 +938,7 @@ export function SessionMenuItems({
               key={name}
               {...props}
               disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title)}
+              onClick={() => archiveWithUndo([id])}
             >
               {archiveIcon}
               {t('row.archive')}
@@ -951,7 +951,7 @@ export function SessionMenuItems({
             <DropdownMenuItem
               {...props}
               disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title, true)}
+              onClick={() => archiveWithUndo([id], true)}
             >
               {archiveIcon}
               {t('row.archiveAll')}
@@ -960,7 +960,7 @@ export function SessionMenuItems({
             <DropdownMenuItem
               data-accelerator={ARCHIVE_ALONE}
               disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title, false)}
+              onClick={() => archiveWithUndo([id], false)}
             >
               {archiveIcon}
               {t('row.archiveAlone')}
@@ -1064,18 +1064,23 @@ export function SessionMenuItems({
     <>
       {what && <MenuWhat name={sessionTitle(summary)} hostId={hostId} />}
       {groups.map((group, index) => (
-        <DropdownMenuGroup key={group[0]}>
-          {index === groups.length - 1 && (
-            <MenuSlot
-              place="session"
-              hostId={hostId}
-              sessionId={id}
-              subject={() => ({ kind: 'session', id })}
-            />
+        <Fragment key={group[0]}>
+          {index === groups.length - 1 && summary.task && (
+            <StepLeaveOutMenu summary={summary} disabled={hostAway} />
           )}
-          {index > 0 && <DropdownMenuSeparator />}
-          {group.map(item)}
-        </DropdownMenuGroup>
+          <DropdownMenuGroup>
+            {index === groups.length - 1 && (
+              <MenuSlot
+                place="session"
+                hostId={hostId}
+                sessionId={id}
+                subject={() => ({ kind: 'session', id })}
+              />
+            )}
+            {index > 0 && <DropdownMenuSeparator />}
+            {group.map(item)}
+          </DropdownMenuGroup>
+        </Fragment>
       ))}
     </>
   )
@@ -1358,7 +1363,7 @@ export function MultiSessionMenuItems({
               case 'archive': {
                 const archive = (subSessions?: boolean) => () => {
                   clearSelection()
-                  archiveWithUndo(listed, t('row.archivedCount', { count }), subSessions)
+                  archiveWithUndo(listed, subSessions)
                 }
                 const archiveIcon = archivePending ? (
                   <RingSpinner aria-hidden className="size-3.5" />
@@ -1778,12 +1783,7 @@ function DeleteSessionDialogInner({
               onClick={() => {
                 onOpenChange(false)
                 clearSelection()
-                archiveWithUndo(
-                  targetIds,
-                  several
-                    ? t('row.archivedCount', { count: targets.length })
-                    : t('row.archived', { title }),
-                )
+                archiveWithUndo(targetIds)
               }}
             >
               {archivePending && <RingSpinner aria-hidden />}

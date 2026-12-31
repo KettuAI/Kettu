@@ -647,6 +647,8 @@
     "archiveCount": "Archive {{count}}",
     "archivedCount_one": "Archived {{count}} session",
     "archivedCount_other": "Archived {{count}} sessions",
+    "archivedItems_one": "Archived {{count}} item",
+    "archivedItems_other": "Archived {{count}} items",
     "archivedSome": "Archived {{done}} of {{total}} sessions. {{error}}",
     "deleteCount": "Delete {{count}}…",
     "moreFor": "More for {{title}}",

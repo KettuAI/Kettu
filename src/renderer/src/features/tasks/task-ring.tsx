@@ -14,12 +14,13 @@ const STROKE: Record<Segment, string> = {
   off: 'stroke-(--shell-faint)',
 }
 
-/** The segments of a task's ring, one per step of its workflow in order. */
+/** The segments of a task's ring, one per step in order; gray for one the user left out. */
 function taskSegments(task: Pick<TaskSummary, 'steps' | 'status'>): Segment[] {
   const ended = task.status === 'dropped' || task.status === 'cancelled'
-  return task.steps.map((step) =>
-    ended && step.state !== 'done' && step.state !== 'error' ? 'off' : step.state,
-  )
+  return task.steps.map((step) => {
+    if (step.skipped) return 'not_reached'
+    return ended && step.state !== 'done' && step.state !== 'error' ? 'off' : step.state
+  })
 }
 
 /**
@@ -29,15 +30,17 @@ function taskSegments(task: Pick<TaskSummary, 'steps' | 'status'>): Segment[] {
 export function TaskRing({
   task,
   size = 14,
+  gap,
   className,
 }: {
   task: Pick<TaskSummary, 'steps' | 'status'>
   size?: number
+  gap?: number
   className?: string
 }) {
   const steps = taskSegments(task).map((segment): RingStep => ({
     state: segment === 'not_reached' ? 'waiting' : segment,
     look: STROKE[segment],
   }))
-  return <StepRing steps={steps} size={size} className={className} />
+  return <StepRing steps={steps} size={size} gap={gap} className={className} />
 }

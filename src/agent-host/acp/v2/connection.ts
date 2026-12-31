@@ -182,6 +182,7 @@ import { runWithCursorWorkspaceTrust } from '../cursor-trust'
 import { resolveCrowMcpSessionError } from '../crow-mcp'
 import { nameDevinModels } from '../devin-models'
 import { forkPointMeta, forksAtMessage } from '../fork-point'
+import { removeUnpromptedOmpSession } from '../../omp/hidden-session'
 import { initModelConfig } from '../init-models'
 import {
   describeHiddenDeniedTool,
@@ -190,6 +191,7 @@ import {
 } from '../hidden-permission'
 import {
   CODEBUDDY_NO_PERSIST_FLAG,
+  closesHidden,
   DELETE_AGAIN_MS,
   hiddenRemoval,
   offersSessionFlag,
@@ -4114,8 +4116,11 @@ export class AcpV2Connection implements AgentConnection {
       }
       return
     }
-    if (removal === 'close' || removal === 'close-unprompted' || removal === 'close-and-clean') {
+    if (closesHidden(removal)) {
       await this.closeSession(sessionId).catch(failed)
+      if (removal === 'close-unprompted-file') {
+        await removeUnpromptedOmpSession(sessionId, this.hooks).catch(failed)
+      }
       return
     }
     await this.deleteSession(sessionId).catch(failed)

@@ -444,7 +444,7 @@
   height: calc(40px * var(--ui-scale));
   border-radius: 10px;
 }
-.mkt .k-mkt-tile svg {
+.mkt .k-mkt-tile > svg {
   width: calc(22px * var(--ui-scale));
   height: calc(22px * var(--ui-scale));
 }
@@ -559,7 +559,7 @@
   height: calc(44px * var(--ui-scale));
   border-radius: 11px;
 }
-.mkt .mkt-kind .k-mkt-tile svg {
+.mkt .mkt-kind .k-mkt-tile > svg {
   width: 24px;
   height: calc(24px * var(--ui-scale));
 }

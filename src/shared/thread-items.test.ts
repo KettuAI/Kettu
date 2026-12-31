@@ -654,3 +654,33 @@ describe('finished replies before steered messages', () => {
     })
   })
 })
+
+describe('workflow cards (#14724)', () => {
+  const rows = (order: string[], signature: string, live: boolean) =>
+    buildItems(order, signature, live, false).map((item) =>
+      item.type === 'entry' ? item.id : item.type,
+    )
+
+  it('shows the card after what its agent says, while it still writes as once it ended', () => {
+    expect(rows(['u1', 'f1', 'a1'], 'ufa', true).slice(0, 3)).toEqual(['u1', 'a1', 'f1'])
+    const items = buildItems(['u1', 'a1', 'f1', 'a2', 'e1'], 'uafae', false, false)
+    expect(items.slice(0, 4)).toMatchObject([
+      { id: 'u1' },
+      { id: 'a1' },
+      { id: 'a2' },
+      { id: 'f1', char: 'f' },
+    ])
+    expect(findItemForEntry(items, 'f1')).toBe(3)
+  })
+
+  it('keeps the card above what the user writes next', () => {
+    const order = ['u1', 'f1', 'a1', 'e1', 'u2', 'a2', 'e2']
+    expect(rows(order, 'ufaeuae', false).filter((id) => /^[uaf]/.test(id))).toEqual([
+      'u1',
+      'a1',
+      'f1',
+      'u2',
+      'a2',
+    ])
+  })
+})

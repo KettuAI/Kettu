@@ -555,6 +555,7 @@ import { approveForAgent, saveForAgent } from './workflow/agent-approval'
 import { WorkflowLibrary, workflowsFile } from './workflow/library'
 import { WorkflowSuggestions, suggestionsFile } from './workflow/suggestions'
 import { needsYouBody } from './workflow/ask-user'
+import { endedBody } from './workflow/brought-about'
 import { publishWorkflowPrompt } from './workflow/prompts'
 import {
   finalStepDisplayName,
@@ -633,8 +634,11 @@ import {
   type LogFn,
 } from './storage'
 import { sendsFile } from './sends'
+import { imageHandlers } from './host/image-handlers'
 import { sideHandlers } from './host/side-handlers'
 import { fromThere, startTaskOnce } from './host/sent-once'
+import { taskStepHandlers } from './host/task-step-handlers'
+import { workflowTaskTools } from './host/workflow-task-tools'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { ThreadStore } from './threads/store'
 import { SessionToolFiles } from './session-tools/attachments'
@@ -2798,39 +2802,12 @@ export class AgentHost {
           inspectDraft: (sessionId, draftId, options) =>
             this.workflowSuggestions.inspectDraft(sessionId, draftId, options),
         },
-        tasks: {
-          list: () => this.tasks.list(),
-          get: (taskId) => this.tasks.get(taskId),
-          syncBreakers: () => this.tasks.syncCircuitBreakers(),
-          canAccess: (caller, task) => {
-            if (caller.external) return false
-            const callerBotId =
-              this.bots.botIdOfMainSession(caller.sessionId) ??
-              this.sessions.botIdOfSession(caller.sessionId)
-            if (callerBotId) {
-              if (task.from?.sessionId) {
-                const taskBotId =
-                  this.bots.botIdOfMainSession(task.from.sessionId) ??
-                  this.sessions.botIdOfSession(task.from.sessionId)
-                if (taskBotId === callerBotId) return true
-                if (taskBotId !== null) return false
-              }
-              if (caller.project !== '' && samePath(task.projectPath, caller.project, platform)) {
-                return true
-              }
-              return (
-                this.bots.userSessionLevel(
-                  callerBotId,
-                  caller.sessionId,
-                  this.sessions.botRefOf(caller.sessionId),
-                  { hostId: null, projectPath: task.projectPath, platform },
-                ) !== null
-              )
-            }
-            if (task.from?.sessionId === caller.sessionId) return true
-            return caller.project !== '' && samePath(task.projectPath, caller.project, platform)
-          },
-        },
+        tasks: workflowTaskTools({
+          tasks: () => this.tasks,
+          sessions: () => this.sessions,
+          bots: () => this.bots,
+          platform,
+        }),
         isStep: (sessionId) =>
           (this.tasks?.refOf(sessionId) ?? null) !== null ||
           this.sessions.isTaskStepSession(sessionId),
@@ -3150,6 +3127,7 @@ export class AgentHost {
           this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
         isOwnerDirectBot: (sessionId) => this.sessions.isOwnerDirectBotMain(sessionId),
         isDirectUserTurn: (sessionId) => this.sessions.isDirectUserSessionTurn(sessionId),
+        stepAsksUser: (sessionId, hostId) => this.tasks.asksUser(sessionId, hostId),
         setBotWorkVisibility: (sessionId, visibility) => {
           this.sessions.setBotWorkVisibility(sessionId, visibility)
         },
@@ -5778,9 +5756,7 @@ export class AgentHost {
             ? t('tasks.done', { title: task.title })
             : t('tasks.dropped', { title: task.title })
     const body =
-      kind === 'needs-you'
-        ? needsYouBody(task, step)
-        : t('tasks.endedBody', { workflow: task.workflowName, steps: task.steps.length })
+      kind === 'needs-you' ? needsYouBody(task, step) : endedBody(task.workflowName, task.steps)
     this.attend({
       type: 'host:attention',
       kind: kind === 'needs-you' ? 'task-needs-you' : 'task-ended',
@@ -12056,7 +12032,7 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return this.userSends.run(sessionId, () => sessions.resumeQueue(sessionId))
       },
-      'sessions.blob': ({ sessionId, hash }) => sessions.blob(sessionId, hash),
+      ...imageHandlers(this.pluginNet.binary, this.options.userDataPath, sessions),
       'sessions.setConfigOption': ({ sessionId, optionId, value, remember }) => {
         sessions.assertUserWritable(sessionId)
         if (remember !== false) sessions.pluginRouting.userPicked(sessionId)
@@ -12505,14 +12481,8 @@ export class AgentHost {
         this.tasks.answer(taskId, roundId, outcome, note ?? null),
       'tasks.triggerInput': ({ taskId, ...rest }) => this.tasks.triggerInput(taskId, rest),
       'tasks.completeStep': ({ taskId, ...rest }) => this.tasks.completeStep(taskId, rest),
-      'tasks.retriggerStep': ({ taskId, requestId, ...rest }) => {
-        const send = () => this.tasks.retriggerStep(taskId, rest)
-        return sessions.sends.onceFor(taskId, requestId, send, () => this.tasks.get(taskId))
-      },
-      'tasks.retry': ({ taskId, stepId, note }) => this.tasks.retry(taskId, stepId, note ?? null),
+      ...taskStepHandlers(this.tasks, sessions),
       'tasks.clearAsking': ({ taskId, roundId }) => this.tasks.clearAsking(taskId, roundId),
-      'tasks.reopenRound': ({ taskId, roundId, note }) =>
-        this.tasks.reopenRound(taskId, roundId, note ?? null),
       'tasks.runLocal': ({ taskId, stepId }) => this.tasks.runLocal(taskId, stepId),
       'tasks.extendSendBackLimit': ({ taskId, stepId }) =>
         this.tasks.extendSendBackLimit(taskId, stepId),

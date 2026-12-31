@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next'
 import type { AgentOptions, AgentStatus, EditableKettuRole } from '@shared/agent-host'
 import { decodeProviderModelChoice, type AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
+import { roleText } from '@shared/template-view'
 import type { AgentId } from '@shared/thread'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -195,7 +196,7 @@ export function resolveRolesViewState(
 }
 
 export function useRolesSection(): SectionDef {
-  const { t } = useTranslation(['settings', 'common'])
+  const { t, i18n } = useTranslation(['settings', 'common'])
   const levelName = useLevelName()
   const line = useModelLine()
   const onHost = useHostContext()
@@ -616,6 +617,7 @@ export function useRolesSection(): SectionDef {
             render: () => (
               <div className="kro-list">
                 {marketRoles.map((role) => {
+                  const text = roleText(role, i18n.language)
                   const origin = role.origin.kind === 'marketplace' ? role.origin : null
                   return (
                     <div key={role.ref} className="k-row" data-item-row={roleCopyItem(role.ref)}>
@@ -625,7 +627,7 @@ export function useRolesSection(): SectionDef {
                             mark={<Icon icon={UserStar01Icon} size={16} />}
                             name={
                               <>
-                                <span className="k-name">{role.title}</span>
+                                <span className="k-name">{text.name}</span>
                                 {origin && (
                                   <Pill>
                                     @{origin.handle} · v{origin.version}
@@ -635,14 +637,14 @@ export function useRolesSection(): SectionDef {
                               </>
                             }
                           >
-                            {role.description && <ItemLine wrap>{role.description}</ItemLine>}
+                            {text.description && <ItemLine wrap>{text.description}</ItemLine>}
                             {renderRoleMetaPills(role, hostId, metaLabels)}
                           </Thing>
                         }
                       >
                         {origin && (
                           <SettingSwitch
-                            label={role.title}
+                            label={text.name}
                             checked={role.enabled !== false}
                             onChange={(next) => void handleToggleMarketRole(origin.listingId, next)}
                           />
@@ -687,7 +689,7 @@ export function useRolesSection(): SectionDef {
                             <SetButton
                               variant="ghost"
                               size="md"
-                              aria-label={t('roles.actions.moreAria', { title: role.title })}
+                              aria-label={t('roles.actions.moreAria', { title: text.name })}
                               aria-haspopup="menu"
                               aria-expanded={open}
                               icon={<Icon icon={MoreHorizontalIcon} size={15} />}

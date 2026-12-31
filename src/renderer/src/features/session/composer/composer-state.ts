@@ -131,7 +131,7 @@ export type ComposerPlaceholderDescriptor =
     }
   | { key: 'prompt.placeholder.editWorkflow'; params: { agent: string } }
   | { key: 'prompt.placeholder.denied' }
-  | { key: 'prompt.placeholder.taskRunning' }
+  | { key: 'prompt.placeholder.taskRunning' | 'prompt.placeholder.taskChangeable' }
 
 /** Picks the composer placeholder text or i18n key for the current turn state. */
 export function composerPlaceholderDescriptor(params: {
@@ -152,7 +152,8 @@ export function composerPlaceholderDescriptor(params: {
   hasSide: boolean
   sideRunningLine: string | null
   runningPlaceholder: string
-  taskRunning: boolean
+  /** A task the conversation started still runs, and whether its agent can change it. */
+  startedTask: 'running' | 'changeable' | null
   idleLine: string
 }): ComposerPlaceholderDescriptor {
   if (params.starting) {
@@ -194,6 +195,7 @@ export function composerPlaceholderDescriptor(params: {
   if (params.activeRunning) {
     return { literal: params.hasSide ? (params.sideRunningLine ?? '') : params.runningPlaceholder }
   }
-  if (params.taskRunning) return { key: 'prompt.placeholder.taskRunning' }
+  if (params.startedTask === 'changeable') return { key: 'prompt.placeholder.taskChangeable' }
+  if (params.startedTask) return { key: 'prompt.placeholder.taskRunning' }
   return { literal: params.idleLine }
 }

@@ -533,8 +533,9 @@ export function serviceInstructions(
     const createPart = hasTool('create_workflow')
       ? 'Use create_workflow when the user asks for a workflow to keep. '
       : ''
+    const managePart = hasTool('manage_task') ? 'manage_task changes a task. ' : ''
     return (
-      `Workflows: ${suggestPart}${createPart}A step's session follows its ` +
+      `Workflows: ${suggestPart}${createPart}${managePart}A step's session follows its ` +
       `first message and reports with report_step.${topicSuffix('workflows')}`
     )
   }

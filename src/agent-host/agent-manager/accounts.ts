@@ -149,7 +149,7 @@ export function accountIdentityChanged(before: AccountSnapshot, after: AccountSn
   if (beforeKind !== null && afterKind !== null && beforeKind !== afterKind) return true
   if (beforeKind !== null && afterKind !== null && beforeKind === afterKind) {
     if (before.email !== null && after.email !== null && before.email !== after.email) return true
-    if (before.id !== null && after.id !== null && before.id !== after.id) return true
+    if (before.id && after.id && before.id !== after.id) return true
     if (beforeKind === 'external' && before.label && after.label && before.label !== after.label) {
       return true
     }
@@ -157,6 +157,7 @@ export function accountIdentityChanged(before: AccountSnapshot, after: AccountSn
       beforeKind === 'account' &&
       before.email === null &&
       after.email === null &&
+      (!before.id || !after.id) &&
       before.label &&
       after.label &&
       before.label !== OAUTH_ACCOUNT_LABEL &&
@@ -183,7 +184,11 @@ export function accountModelsMayHaveChanged(
   if (!before || !after) return false
   if (before.kind === 'none' || after.kind === 'none') return false
   if (before.kind !== after.kind) return true
+  // The first nickname read after upgrading can replace an unmarked legacy name.
+  const renamed =
+    slot.def.id === 'codebuddy' && after.nicknameLabel && before.id && before.id === after.id
   if (
+    !renamed &&
     before.label &&
     after.label &&
     before.label !== OAUTH_ACCOUNT_LABEL &&
@@ -193,9 +198,9 @@ export function accountModelsMayHaveChanged(
   }
   if (before.tier && after.tier && before.tier !== after.tier) return true
   if (
-    slot.def.id === 'codex' &&
+    (slot.def.id === 'codex' || slot.def.id === 'codebuddy') &&
     ((before.email !== null && after.email !== null && before.email !== after.email) ||
-      (before.id !== undefined && after.id !== undefined && before.id !== after.id))
+      Boolean(before.id && after.id && before.id !== after.id))
   ) {
     return true
   }

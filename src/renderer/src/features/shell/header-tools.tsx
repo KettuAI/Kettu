@@ -541,7 +541,7 @@ export function SessionMoreMenu({
         </Tooltip>
         <DropdownMenuContent
           align="start"
-          className="w-68"
+          className={summary.task ? 'min-w-68' : 'w-68'}
           finalFocus={menu?.finalFocus}
           onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
         >
