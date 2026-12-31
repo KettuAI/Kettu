@@ -18,11 +18,12 @@ import { browserAnnotationKey } from '@shared/browser'
 import type { Project } from '@shared/agent-host'
 import { resolveBotHomeHost } from '@shared/new-session-targets'
 import type { ToastId } from '@renderer/components/affect/toaster'
-import { dismissToast } from '@renderer/components/ui/toast'
-import { newSessionPane, type PaneView } from '@renderer/features/split/layout'
+import { dismissToast, toast } from '@renderer/components/ui/toast'
+import { newSessionPane, newSessionView, type PaneView } from '@renderer/features/split/layout'
 import { newSessionFolder, newSessionProject } from '@renderer/features/split/new-session-project'
 import { attachmentHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { i18n } from '@renderer/lib/i18n'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import {
   setDraftAttachments,
@@ -38,7 +39,7 @@ import {
   type StashedPrompt,
   type StashedPromptInput,
 } from '@renderer/stores/prompt-stash'
-import { sessionsShown, useViewStore } from '@renderer/stores/view'
+import { chooseNewSessionHost, sessionsShown, useViewStore } from '@renderer/stores/view'
 import {
   setDraftArtifactAttachments,
   type AttachedArtifact,
@@ -67,6 +68,7 @@ import {
   clearDraft,
   flushDraft,
   hasMessage,
+  NEW_SESSION_DRAFT,
   newSessionDraftId,
   readDraft,
   readDraftArtifacts,
@@ -459,6 +461,7 @@ export function transferNewSessionDraft(
 
   if (fromDraftKey === toDraftKey) return noOp
 
+  if (liveText === undefined) flushDraft(fromDraftKey)
   const from = readFullDraftSnapshot(fromDraftKey, liveText)
   const returning = withheldByDraft.get(fromDraftKey)
   if (returning) {
@@ -706,5 +709,35 @@ export function carryActiveNewSessionDraftToProject(
     fromHostId: current.hostId,
     toDraftKey: next.draftKey,
     toHostId: next.hostId,
+  })
+}
+
+/** Moves the draft without a project to the first project, which New session chooses by itself. */
+export function followFirstProject(): () => void {
+  return useProjectsStore.subscribe((state, previous) => {
+    // What a launch lists is not new, unless a failed read has let New session show before it.
+    if ((!previous.loaded && !previous.error) || state.projects === previous.projects) return
+    const { layout, main, newSessionDraft, projectPath } = useViewStore.getState()
+    const view = newSessionPane(layout)?.view ?? newSessionDraft ?? newSessionView()
+    if (main.kind === 'launch' || view.kind !== 'new') return
+    const from = targetFromNewSessionView(view, projectPath, previous.projects)
+    const to = targetFromNewSessionView(view, projectPath, state.projects)
+    if (from?.draftKey !== NEW_SESSION_DRAFT || !to || to.draftKey === from.draftKey) return
+    const { draftKey: fromDraftKey, hostId: fromHostId } = from
+    const { draftKey: toDraftKey, hostId: toHostId } = to
+    if (toHostId !== fromHostId && readFullDraftSnapshot(fromDraftKey).hasContent) {
+      // That project is on a paired computer: the draft stays on this one, and on show.
+      const cleared = { projectOwner: undefined, scratchFolder: undefined }
+      const here = { ...view, ...buildHostTargetChange(fromHostId, null), ...cleared }
+      useViewStore.setState({ newSessionDraft: here })
+      chooseNewSessionHost(fromHostId, null)
+      return
+    }
+    const moved = transferNewSessionDraft({ fromDraftKey, fromHostId, toDraftKey, toHostId })
+    if (!moved.stashedTargetEntryId) return
+    const notice = moved.stashedTargetPersisted
+      ? 'composer:stash.targetDraftStashed'
+      : 'composer:stash.targetDraftStashedMemoryOnly'
+    toast(i18n.t(notice), undefined, { tone: 'info' })
   })
 }

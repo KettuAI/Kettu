@@ -5,14 +5,14 @@ import type { CatalogServer, MarketCatalog, MarketSearch, SkillCategory } from '
 import type { MarketDirectorySort, PublishableKind } from './market-publish'
 
 export type DiscoverSearchKind =
-  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'cards' | 'themes'
+  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'templates' | 'themes'
 
 export const DISCOVER_SEARCH_KINDS: readonly Exclude<DiscoverSearchKind, 'all'>[] = [
   'plugins',
   'skills',
   'mcp',
   'workflow',
-  'cards',
+  'templates',
   'themes',
 ]
 
@@ -50,7 +50,7 @@ export function parseCategorySortPrefs(raw: unknown): Record<SortableMarketCateg
     skills: parseCatalogSort(source.skills),
     mcp: parseCatalogSort(source.mcp),
     workflow: parseCatalogSort(source.workflow),
-    cards: parseCatalogSort(source.cards),
+    templates: parseCatalogSort(source.templates),
     themes: parseCatalogSort(source.themes),
   }
 }
@@ -108,6 +108,30 @@ export function countRecentReadyEntries(
   let count = 0
   for (const entry of entries) {
     if (entry.updatedAt !== null && entry.updatedAt >= oldestServerTimestamp) {
+      count += 1
+    } else {
+      break
+    }
+  }
+  return count
+}
+
+/**
+ * Counts how many leading entries in a descending metric-sorted list (e.g. Most installed /
+ * Most tipped) are finalized before further server pages arrive. Local/catalog entries sit ahead
+ * of server entries on ties, so any leading entry with metric >= `lowestServerMetric` cannot be
+ * overtaken by subsequent server pages.
+ */
+export function countRankedReadyEntries(
+  entries: readonly { metric: number }[],
+  lowestServerMetric: number | null,
+  hasMorePages: boolean,
+): number {
+  if (!hasMorePages) return entries.length
+  if (lowestServerMetric === null) return 0
+  let count = 0
+  for (const entry of entries) {
+    if (entry.metric >= lowestServerMetric) {
       count += 1
     } else {
       break
@@ -707,8 +731,8 @@ export function communityPaginationMeta(
   }
 }
 
-export interface MarketPaginationCalcInput<T> {
-  rawPage: number
+export interface MarketInfiniteSliceInput<T> {
+  visibleCount: number
   entries: readonly T[]
   totalCount: number
   totalIsOpen: boolean
@@ -716,99 +740,91 @@ export interface MarketPaginationCalcInput<T> {
   needsFullBuffer?: boolean
   /**
    * Prefix length of `entries` whose relative order is finalized before further server pages load
-   * (used by `'recent'` when untimed or older local entries follow server-sorted timed items).
+   * (used when merging local catalog entries with cursor-paginated server items).
    */
   readyCount?: number
   loadingMore: boolean
   moreError: string | null
-  pageSize: number
+  batchSize: number
   localCount: number
   loadedCommunityCount: number
 }
 
-export interface MarketPaginationCalcResult<T> {
-  page: number
-  totalPages: number
-  totalCount: number
-  maxNavigablePage: number
+export interface MarketInfiniteSliceResult<T> {
   shown: readonly T[]
-  needsMore: boolean
+  totalCount: number
+  hasMoreLocal: boolean
+  hasMore: boolean
+  needsMoreServer: boolean
   neededCommunity: number
-  pageLoading: boolean
-  pendingSlots: number
-  rangeStart: number
-  rangeEnd: number
-  isLastPage: boolean
+  loadingNext: boolean
+  skeletonCount: number
+  isComplete: boolean
 }
 
-/** Pure pagination slice and cursor-buffer target calculation for Discover kind pages. */
-export function computeMarketPagination<T>({
-  rawPage,
+/** Pure progressive slice and cursor-buffer target calculation for Marketplace infinite scroll. */
+export function computeMarketInfiniteSlice<T>({
+  visibleCount,
   entries,
   totalCount,
-  totalIsOpen,
   hasMorePages,
   needsFullBuffer = false,
   readyCount,
   loadingMore,
   moreError,
-  pageSize,
+  batchSize,
   localCount,
   loadedCommunityCount,
-}: MarketPaginationCalcInput<T>): MarketPaginationCalcResult<T> {
+}: MarketInfiniteSliceInput<T>): MarketInfiniteSliceResult<T> {
+  const safeBatch = Math.max(1, Math.floor(batchSize))
+  const targetCount = Math.max(safeBatch, Math.floor(visibleCount))
   const knownTotal = Math.max(totalCount, entries.length)
-  const totalPages = Math.max(1, Math.ceil(knownTotal / pageSize))
-  const maxNavigablePage = totalIsOpen && hasMorePages ? totalPages + 1 : totalPages
-  const page = Math.min(Math.max(1, rawPage), maxNavigablePage)
-
-  const start = (page - 1) * pageSize
-  const end = start + pageSize
   const finalizedCount =
     hasMorePages && readyCount !== undefined
       ? Math.min(entries.length, Math.max(0, readyCount))
       : entries.length
   const drainingFull = Boolean(needsFullBuffer && hasMorePages)
-  const needsMore = drainingFull || (finalizedCount < end && hasMorePages)
-  const pageLoading = loadingMore || (needsMore && !moreError)
+  const needsMoreServer = drainingFull || (finalizedCount < targetCount && hasMorePages)
+  const loadingNext = loadingMore || (needsMoreServer && !moreError)
+
   // While draining all pages for client-filtered or A-Z views, hold partial slices behind skeletons
-  // so viewed pages never reshuffle as remaining cursor pages arrive (unless an error requires Retry).
-  const shown =
-    drainingFull && !moreError
-      ? []
-      : hasMorePages && !moreError && readyCount !== undefined
-        ? entries.slice(start, Math.min(end, finalizedCount))
-        : entries.slice(start, end)
+  // so viewed cards never reshuffle mid-drain (unless an error requires surfacing buffered items + Retry).
+  const sliceEnd =
+    hasMorePages && !moreError && readyCount !== undefined
+      ? Math.min(targetCount, finalizedCount)
+      : targetCount
+  const shown = drainingFull && !moreError ? [] : entries.slice(0, sliceEnd)
+
   const neededCommunity = needsFullBuffer
     ? Number.POSITIVE_INFINITY
     : readyCount !== undefined
-      ? Math.max(loadedCommunityCount + 1, loadedCommunityCount + Math.max(0, end - finalizedCount))
-      : Math.max(loadedCommunityCount + 1, end - localCount)
+      ? Math.max(
+          loadedCommunityCount + 1,
+          loadedCommunityCount + Math.max(0, targetCount - finalizedCount),
+        )
+      : Math.max(loadedCommunityCount + 1, targetCount - localCount)
 
-  const expectedOnPage =
-    totalIsOpen || drainingFull ? pageSize : Math.min(pageSize, Math.max(0, knownTotal - start))
-  const pendingSlots = pageLoading ? Math.max(0, expectedOnPage - shown.length) : 0
-  const rangeStart = shown.length > 0 ? start + 1 : 0
-  const rangeEnd = shown.length > 0 ? start + shown.length : 0
-  const isLastPage = !hasMorePages && page >= totalPages
+  const hasMoreLocal = entries.length > shown.length
+  const hasMore = hasMorePages || hasMoreLocal
+  const isComplete = !hasMorePages && !hasMoreLocal
+  const skeletonCount = loadingNext ? (shown.length === 0 ? Math.min(12, safeBatch) : 3) : 0
 
   return {
-    page,
-    totalPages,
-    totalCount: knownTotal,
-    maxNavigablePage,
     shown,
-    needsMore,
+    totalCount: knownTotal,
+    hasMoreLocal,
+    hasMore,
+    needsMoreServer,
     neededCommunity,
-    pageLoading,
-    pendingSlots,
-    rangeStart,
-    rangeEnd,
-    isLastPage,
+    loadingNext,
+    skeletonCount,
+    isComplete,
   }
 }
 
 /** Maps a Marketplace navigation tab to its default search scope (`'all'` for Discover/Installed/Published). */
 export function tabToSearchKind(tab: string): DiscoverSearchKind {
+  if (tab === 'cards') return 'themes'
   return (DISCOVER_SEARCH_KINDS as readonly string[]).includes(tab)
     ? (tab as DiscoverSearchKind)
     : 'all'
@@ -852,7 +868,16 @@ export function shouldShowOtherCategoryFallback(opts: {
 }
 
 export type SmartAddKind =
-  'auto' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'cards' | 'themes' | 'avatars'
+  | 'auto'
+  | 'plugins'
+  | 'skills'
+  | 'mcp'
+  | 'workflow'
+  | 'bot-template'
+  | 'role'
+  | 'cards'
+  | 'themes'
+  | 'avatars'
 
 export const SMART_ADD_KINDS: readonly SmartAddKind[] = [
   'auto',
@@ -860,6 +885,8 @@ export const SMART_ADD_KINDS: readonly SmartAddKind[] = [
   'skills',
   'mcp',
   'workflow',
+  'bot-template',
+  'role',
   'cards',
   'themes',
   'avatars',
@@ -912,6 +939,10 @@ export function smartAddKindToPublishableKind(kind: SmartAddKind): PublishableKi
       return 'avatar-pack'
     case 'cards':
       return 'card'
+    case 'bot-template':
+      return 'bot-template'
+    case 'role':
+      return 'role'
     default:
       return null
   }

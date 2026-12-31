@@ -46,7 +46,7 @@ import { readSkippedUpdates } from './skipped-updates-store'
 /** One update that Update all can apply. */
 export interface UpdateCandidate {
   key: string
-  kind: MarketplaceUpdateKind | 'cards'
+  kind: MarketplaceUpdateKind
   name: string
   /** The version that is here and the one it would become, where its source has versions. */
   from?: string | null
@@ -259,7 +259,7 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
     if (isSkippedUpdateVersion(skippedUpdates, key, nextVer)) continue
     list.push({
       key,
-      kind: 'cards',
+      kind: 'themes',
       name: cardName(card, src.locale),
       from: card.version,
       to: nextVer,

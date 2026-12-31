@@ -245,6 +245,33 @@ describe('Attachments.addFile', () => {
     return { root, store }
   }
 
+  it.each([
+    ['voice.opus', null, 'audio/ogg'],
+    ['voice.oga', null, 'audio/ogg'],
+    ['voice.weba', null, 'audio/webm'],
+    ['VOICE.OPUS', null, 'audio/ogg'],
+    ['voice.ogg', null, 'audio/ogg'],
+    ['voice.bin', 'audio/opus', 'audio/opus'],
+    ['voice.bin', 'audio/ogg; codecs=opus', 'audio/ogg'],
+    ['voice.bin', 'audio/webm;codecs=opus', 'audio/webm'],
+    ['voice.bin', 'audio/x-m4a', 'audio/mp4'],
+    ['voice.bin', 'audio/x-wav', 'audio/wav'],
+  ])('sends %s (%s) as audio only when supported', async (name, mime, mimeType) => {
+    const { root, store } = await makeStore()
+    const file = path.join(root, name)
+    const bytes = new ArrayBuffer(name === 'VOICE.OPUS' ? 2 * 1024 * 1024 : 32)
+    if (!mime) await writeFile(file, new Uint8Array(bytes))
+    const { id } = mime
+      ? await store.add({ name, bytes, mimeType: mime }, null)
+      : await store.addPath(file, 'file', null)
+    const prompt = { image: false, audio: true, embeddedContext: true }
+    const sent = await sendAttachment(store, store.get(id), prompt)
+    const linked = await sendAttachment(store, store.get(id), { ...prompt, audio: false })
+    await store.flush()
+    expect(sent.block).toMatchObject({ type: 'audio', mimeType })
+    expect(linked.block).toMatchObject({ type: 'resource_link', mimeType: mime ?? mimeType })
+  })
+
   it('attaches a readable outside text file, canonicalizes its path, embeds when supported, and releases cleanly', async () => {
     const { root, store } = await makeStore()
     const folder = path.join(root, 'outside-docs')
@@ -379,6 +406,36 @@ describe('Attachments.addFile', () => {
       name: 'screenshot.png',
       mimeType: 'image/png',
     })
+    await store.flush()
+  })
+
+  it.each([
+    ['image/jpeg', Buffer.from([0xff, 0xd8, 0xff])],
+    ['image/webp', Buffer.from('RIFF....WEBP')],
+    ['image/gif', makeGifBuffer(1)],
+  ] as const)('sends uploaded %s bytes with their actual type', async (mimeType, data) => {
+    const { store } = await makeStore()
+    const source = { name: 'photo.png', mimeType: 'image/png', bytes: toArrayBuffer(data) }
+    const added = await store.add(source, null)
+    expect(added.mimeType).toBe(mimeType)
+    const sent = await sendAttachment(store, store.get(added.id), {
+      image: true,
+      audio: false,
+      embeddedContext: true,
+    })
+    expect(sent.block).toMatchObject({ type: 'image', mimeType, data: data.toString('base64') })
+    expect(sent.blob?.mime).toBe(mimeType)
+    await store.flush()
+  })
+
+  it('keeps unrecognized uploads out of image blocks and rejects invalid scaled bytes', async () => {
+    const { store } = await makeStore()
+    const fake = { name: 'a.png', mimeType: 'image/png', bytes: toArrayBuffer(Buffer.from('text')) }
+    expect((await store.add(fake, null)).type).toBe('file')
+    const image = await store.add({ ...fake, bytes: toArrayBuffer(PNG_BYTES) }, null)
+    await expect(store.update(image.id, null, fake)).rejects.toThrow()
+    const scaled = { ...fake, bytes: toArrayBuffer(Buffer.from('RIFF....WEBP')) }
+    expect((await store.update(image.id, null, scaled)).mimeType).toBe('image/webp')
     await store.flush()
   })
 

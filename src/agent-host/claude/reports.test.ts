@@ -401,7 +401,7 @@ describe('configuredClaudeAccount', () => {
 })
 
 describe('mapContextUsage', () => {
-  it('separates model max context size from autoCompactWindow and rescales category shares', () => {
+  it('measures Free space and category shares against autoCompactWindow while preserving model max size', () => {
     const breakdown = mapContextUsage(
       {
         model: 'group/ds-auto[1m]',
@@ -423,10 +423,36 @@ describe('mapContextUsage', () => {
     expect(breakdown.autoCompactWindow).toBe(160_000)
     expect(breakdown.used).toBe(25_000)
     const free = breakdown.categories.find((c) => c.name === 'Free space')
-    expect(free?.tokens).toBe(1_048_576 - 58_000)
-    expect(free?.share).toBeCloseTo((1_048_576 - 58_000) / 1_048_576)
+    expect(free?.tokens).toBe(102_000)
+    expect(free?.share).toBeCloseTo(102_000 / 160_000)
     const messages = breakdown.categories.find((c) => c.name === 'Messages')
-    expect(messages?.share).toBeCloseTo(20_000 / 1_048_576)
+    expect(messages?.share).toBeCloseTo(20_000 / 160_000)
+  })
+
+  it('recomputes Free space when autoCompactWindow differs from answer.maxTokens', () => {
+    const breakdown = mapContextUsage(
+      {
+        model: 'claude-opus-5-6',
+        totalTokens: 467_000,
+        maxTokens: 1_000_000,
+        categories: [
+          { name: 'Messages', tokens: 467_000 },
+          { name: 'Autocompact buffer', tokens: 33_000 },
+          { name: 'Free space', tokens: 500_000 },
+        ],
+      },
+      1_700_000_000_000,
+      undefined,
+      { size: 1_000_000, autoCompactWindow: 500_000 },
+    )
+
+    expect(breakdown.size).toBe(1_000_000)
+    expect(breakdown.autoCompactWindow).toBe(500_000)
+    const free = breakdown.categories.find((c) => c.name === 'Free space')
+    expect(free?.tokens).toBe(0)
+    expect(free?.share).toBe(0)
+    const messages = breakdown.categories.find((c) => c.name === 'Messages')
+    expect(messages?.share).toBeCloseTo(467_000 / 500_000)
   })
 
   it('omits autoCompactWindow when not strictly smaller than size', () => {

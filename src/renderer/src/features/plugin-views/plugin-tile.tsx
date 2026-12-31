@@ -1,8 +1,9 @@
 // A plugin's tile: the icon its package carries, else a glyph on a color its name picks, as the
 // Marketplace draws it. Small, for a tab, a row of the side panel's list and a group of Search.
 
+import { PuzzleIcon } from '@hugeicons/core-free-icons'
 import { SiteIconImage } from '@renderer/components/site-icon-image'
-import { kettuPluginSubject, tileArt } from '@renderer/features/marketplace/tile-art'
+import { tileColorFor } from '@renderer/features/marketplace/tile-color'
 import { Glyph } from '@renderer/features/shell/glyph'
 import './plugin-views.css'
 
@@ -17,23 +18,21 @@ export function PluginTile({
   icon: string | null
   size?: number
 }) {
-  const art = tileArt(kettuPluginSubject({ name, icon }))
-  if (art.type === 'image') {
+  if (icon) {
     return (
       <span aria-hidden className="kpv-tile" style={{ width: size, height: size }}>
-        <SiteIconImage className="kpv-tile__logo" src={art.src} />
+        <SiteIconImage className="kpv-tile__logo" src={icon} />
       </span>
     )
   }
-  if (art.type !== 'glyph') return null
   return (
     <span
       aria-hidden
       className="kpv-tile"
       data-filled=""
-      style={{ width: size, height: size, background: art.color }}
+      style={{ width: size, height: size, background: tileColorFor(name) }}
     >
-      <Glyph icon={art.icon} size={Math.round(size * 0.66)} />
+      <Glyph icon={PuzzleIcon} size={Math.round(size * 0.66)} />
     </span>
   )
 }

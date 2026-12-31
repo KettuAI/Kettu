@@ -142,4 +142,23 @@ describe('ReplyToSelection quote and reply popover timing (#10985)', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull())
     expect(document.getSelection()?.toString().trim() ?? '').toBe('')
   })
+
+  it('skips selection scans and rAF scheduling when typing with a collapsed selection outside the thread', () => {
+    mountSelection()
+    const input = document.createElement('textarea')
+    document.body.append(input)
+    input.focus()
+
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame')
+    try {
+      act(() => {
+        fireEvent.keyUp(input, { key: 'a' })
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      expect(rafSpy).not.toHaveBeenCalled()
+      expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull()
+    } finally {
+      rafSpy.mockRestore()
+    }
+  })
 })

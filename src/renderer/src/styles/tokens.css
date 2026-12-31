@@ -271,12 +271,12 @@
   --svg-paper-hover: var(--bg-hover);
   /* Diagram semantic palette for Mermaid flowcharts: soft blue primary nodes on clean surfaces. */
   --diagram-node-bg: #ffffff;
-  --diagram-node-border: #d5dae3;
-  --diagram-primary-bg: #eef4fe;
-  --diagram-primary-border: #adc9f7;
-  --diagram-primary-ink: #164999;
-  --diagram-cluster-bg: #f7f8fa;
-  --diagram-edge: #9ca5b4;
+  --diagram-node-border: #dfe2e8;
+  --diagram-primary-bg: #e2f2ff;
+  --diagram-primary-border: #80afee;
+  --diagram-primary-ink: #224d85;
+  --diagram-cluster-bg: #f8f8f9;
+  --diagram-edge: #8a919e;
   --diagram-label-bg: #ffffff;
   /* A search match marked in its text. */
   --mark: oklch(0.88 0.14 92 / 55%);
@@ -1342,11 +1342,11 @@
     --svg-paper-hover: rgb(from var(--canvas-ink) r g b / 7%);
     --diagram-node-bg: #202026;
     --diagram-node-border: #34363f;
-    --diagram-primary-bg: #1b2538;
-    --diagram-primary-border: #324d78;
-    --diagram-primary-ink: #9bc0fb;
-    --diagram-cluster-bg: #1a1b20;
-    --diagram-edge: #626977;
+    --diagram-primary-bg: #1e3048;
+    --diagram-primary-border: #4b73a8;
+    --diagram-primary-ink: #bcd8ff;
+    --diagram-cluster-bg: #1b1c1d;
+    --diagram-edge: #7f8693;
     --diagram-label-bg: #141416;
     --mark: oklch(0.8 0.13 88 / 32%);
     --checker: rgb(230 236 245 / 7%);
@@ -2093,11 +2093,11 @@
   --svg-paper-hover: rgb(from var(--canvas-ink) r g b / 7%);
   --diagram-node-bg: #202026;
   --diagram-node-border: #34363f;
-  --diagram-primary-bg: #1b2538;
-  --diagram-primary-border: #324d78;
-  --diagram-primary-ink: #9bc0fb;
-  --diagram-cluster-bg: #1a1b20;
-  --diagram-edge: #626977;
+  --diagram-primary-bg: #1e3048;
+  --diagram-primary-border: #4b73a8;
+  --diagram-primary-ink: #bcd8ff;
+  --diagram-cluster-bg: #1b1c1d;
+  --diagram-edge: #7f8693;
   --diagram-label-bg: #141416;
   --mark: oklch(0.8 0.13 88 / 32%);
   --checker: rgb(230 236 245 / 7%);

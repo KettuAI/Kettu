@@ -6,7 +6,8 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import type { TileSubject } from './tile-art'
 import { ItemTile } from './tiles'
 
-export type ItemKind = 'mcp' | 'plugin' | 'skill' | 'workflow' | 'theme' | 'avatarPack' | 'card'
+export type ItemKind =
+  'mcp' | 'plugin' | 'skill' | 'workflow' | 'theme' | 'avatarPack' | 'card' | 'botTemplate' | 'role'
 
 /**
  * A row: its tile, name, facts and line open its listing, when it has one; `end` sits at the

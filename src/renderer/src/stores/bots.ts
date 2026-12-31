@@ -72,6 +72,7 @@ import {
   type StashedPrompt,
 } from '@shared/prompt-stash'
 import { isPermissionScope } from '@shared/routines'
+import { i18n } from '@renderer/lib/i18n'
 import { scopeBotRequestForWindow } from '@renderer/lib/host-session-qualify'
 import type { UserContent } from '@shared/thread'
 import {
@@ -1257,6 +1258,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         botId,
         chatId,
         text,
+        ...(i18n.language ? { language: i18n.language } : {}),
         ...(options?.content ? { content: options.content } : {}),
         ...(options?.start ? { start: options.start } : {}),
         ...(options?.preparedId ? { preparedId: options.preparedId } : {}),
@@ -1393,6 +1395,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         botId,
         chatId,
         text,
+        ...(i18n.language ? { language: i18n.language } : {}),
         ...(options?.content ? { content: options.content } : {}),
         ...(options?.start ? { start: options.start } : {}),
         ...(options?.preparedId ? { preparedId: options.preparedId } : {}),

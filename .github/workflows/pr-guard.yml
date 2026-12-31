@@ -3,8 +3,11 @@ name: PR Guard
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
+  pull_request_review:
+    types: [submitted, dismissed]
 
 permissions:
+  actions: write
   pull-requests: read
 
 jobs:

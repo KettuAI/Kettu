@@ -298,6 +298,7 @@ export function createWindowsProcessReader(
     if (!current) return
     current.stdout.removeAllListeners?.('data')
     current.stdin.removeAllListeners?.('error')
+    current.stdin.on?.('error', () => {})
     current.removeAllListeners?.('exit')
     current.removeAllListeners?.('error')
     if (graceful) {

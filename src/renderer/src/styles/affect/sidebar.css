@@ -62,13 +62,27 @@
   color: var(--on-fill);
   font-variant-numeric: tabular-nums;
 }
+.kettu-overview-badge__pill[data-clickable] {
+  cursor: pointer;
+  transition: filter var(--duration-xs, 100ms) ease;
+}
+.kettu-overview-badge__pill[data-clickable]:hover {
+  filter: brightness(1.08);
+}
 .kettu-overview-badge__dot {
   display: none;
 }
 .ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__pill {
   display: none;
 }
-.ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__dot {
+.ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__pill[data-clickable] {
+  cursor: pointer;
+  transition: filter var(--duration-xs, 100ms) ease;
+}
+.kettu-overview-badge__pill[data-clickable]:hover {
+  filter: brightness(1.08);
+}
+.kettu-overview-badge__dot {
   display: block;
   position: absolute;
   top: 4px;
@@ -88,6 +102,14 @@
   width: 16px;
   height: 16px;
   margin-left: auto;
+  border-radius: 50%;
+}
+.kettu-market-signal__slot[data-clickable] {
+  cursor: pointer;
+  transition: background-color var(--duration-xs, 100ms) ease;
+}
+.kettu-market-signal__slot[data-clickable]:hover {
+  background: color-mix(in srgb, var(--shell-accent) 16%, transparent);
 }
 .kettu-market-signal__dot {
   display: block;
@@ -1338,4 +1360,18 @@ li[data-row-exit='dust'] > * {
   > .kettu-pg-section
   + .kettu-pg-project-slot {
   margin-top: 0;
+}
+
+/* Sidebar Projects header icon button matches AddProjectButton. */
+.kettu-import-sessions-btn {
+  flex: none;
+  margin: -4px 0;
+}
+
+.ui-as-app[data-collapsed] .kettu-import-sessions-btn {
+  display: none;
+}
+
+.kettu-ab-view__tools > .kettu-import-sessions-btn {
+  margin: 0;
 }

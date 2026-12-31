@@ -19,8 +19,13 @@ import {
   useMemoryQuery,
   type ProjectMemoryItem,
 } from './memory-data'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { memoryItemKey } from './memory-items'
-import { MemoryEntryPage, ReadFailed } from './memory-page'
+import { ReadFailed } from './memory-page'
+
+const MemoryEntryPage = lazyPart(() =>
+  import('./memory-page').then((m) => ({ default: m.MemoryEntryPage })),
+)
 import {
   backendDisplayName,
   countLayerOverrides,

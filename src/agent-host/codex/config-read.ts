@@ -1,7 +1,9 @@
 // Extracts effective Codex settings from `config/read` responses, honoring `projectTrusted` so
 // untrusted project layers cannot override user-configured values.
 
+import type { SessionUsage } from '@shared/thread'
 import { isRecord } from './configured-mcp'
+import { readCodexReasoningConfig } from './originator'
 import type { ConfigReadResponse } from './protocol'
 
 function activeProfileLayer(value: Record<string, unknown>): Record<string, unknown> {
@@ -87,6 +89,113 @@ export function extractConfiguredReasoningEffort(
     'model_reasoning_effort',
     'modelReasoningEffort',
   )
+}
+
+function readPositiveNumberKey(value: unknown, snake: string, camel: string): number | null {
+  if (!isRecord(value)) return null
+  const effective = activeProfileLayer(value)
+  const raw =
+    typeof effective[snake] === 'number' || typeof effective[snake] === 'bigint'
+      ? Number(effective[snake])
+      : typeof effective[camel] === 'number' || typeof effective[camel] === 'bigint'
+        ? Number(effective[camel])
+        : null
+  return raw !== null && Number.isFinite(raw) && raw > 0 ? Math.round(raw) : null
+}
+
+function extractLayeredPositiveNumber(
+  response: ConfigReadResponse,
+  projectTrusted: boolean,
+  snake: string,
+  camel: string,
+): number | null {
+  if (Array.isArray(response.layers) && response.layers.length > 0) {
+    let resolved: number | null = null
+    let ignoredProject = false
+    for (const layer of [...response.layers].reverse()) {
+      const value = readPositiveNumberKey(layer.config, snake, camel)
+      if (value === null) continue
+      const active = projectTrusted || layer.name?.type !== 'project'
+      if (!active) {
+        ignoredProject = true
+        continue
+      }
+      resolved = value
+    }
+    if (resolved !== null || ignoredProject) return resolved
+  }
+  return readPositiveNumberKey(response.config, snake, camel)
+}
+
+/**
+ * Extracts the effective `model_auto_compact_token_limit` from `config/read`, honoring
+ * `projectTrusted` so untrusted project layers cannot override the user's `config.toml` setting.
+ */
+export function extractConfiguredAutoCompactTokenLimit(
+  response: ConfigReadResponse,
+  projectTrusted: boolean,
+): number | null {
+  return extractLayeredPositiveNumber(
+    response,
+    projectTrusted,
+    'model_auto_compact_token_limit',
+    'modelAutoCompactTokenLimit',
+  )
+}
+
+/** Effective Codex auto-compact window for `size`, or undefined when unset or not narrower. */
+export function codexAutoCompactWindow(limit: number | null, size: number): number | undefined {
+  return limit !== null && limit > 0 && limit < size ? limit : undefined
+}
+
+/** Returns the updated `SessionUsage` when rollout calibration changes used/size/cap, else null. */
+export function codexCalibratedUsageUpdate(
+  currentUsage: SessionUsage | null,
+  calibrated: number,
+  size: number,
+  autoCompactLimit: number | null,
+): SessionUsage | null {
+  const autoCompactWindow = codexAutoCompactWindow(autoCompactLimit, size)
+  if (
+    currentUsage &&
+    currentUsage.used === calibrated &&
+    currentUsage.size === size &&
+    currentUsage.autoCompactWindow === autoCompactWindow
+  ) {
+    return null
+  }
+  return {
+    used: calibrated,
+    size,
+    ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
+    cost: currentUsage?.cost ?? null,
+    tokens: currentUsage?.tokens ?? null,
+    ...(currentUsage?.cache ? { cache: currentUsage.cache } : {}),
+  }
+}
+
+/** Resolves Codex session defaults from `config/read` or the `config.toml` disk fallback. */
+export async function readCodexSessionDefaults(
+  configResponse: ConfigReadResponse | null,
+  projectTrusted: boolean,
+  diskFallback: {
+    env: NodeJS.ProcessEnv
+    platform: NodeJS.Platform
+    specEnv?: Record<string, string>
+  } | null,
+): Promise<{ summary: string | null; effort: string | null; autoCompactLimit: number | null }> {
+  if (configResponse !== null) {
+    return {
+      summary: extractConfiguredReasoningSummary(configResponse, projectTrusted),
+      effort: extractConfiguredReasoningEffort(configResponse, projectTrusted),
+      autoCompactLimit: extractConfiguredAutoCompactTokenLimit(configResponse, projectTrusted),
+    }
+  }
+  if (!diskFallback) return { summary: null, effort: null, autoCompactLimit: null }
+  return readCodexReasoningConfig(diskFallback.env, {
+    platform: diskFallback.platform,
+    specEnv: diskFallback.specEnv,
+  })
 }
 
 /**

@@ -1,0 +1,135 @@
+/* An SVG or a diagram, transparent and borderless directly in the prose; hover controls float in a
+   frosted top-right pill without reserving permanent vertical whitespace. Wide pictures in thread
+   replies break out past the reading column up to 24 px from the pane edges, then pan/scroll
+   smoothly across the full pane width with edge fades. */
+.block-picture-host {
+  min-width: 0;
+}
+.block-picture {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  margin: 10px 0 14px;
+  border-radius: var(--radius-code);
+  background: transparent;
+  transition: background-color var(--duration-fast);
+}
+.block-picture[data-breakout] {
+  max-width: none;
+}
+.block-picture[data-paper] {
+  background: var(--svg-paper);
+}
+.block-picture-actions {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--bg-app) 88%, transparent);
+  box-shadow: 0 0 0 var(--hairline) var(--border-subtle);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity var(--duration-fast);
+}
+.block-picture[data-bleed] .block-picture-actions {
+  right: 24px;
+}
+.block-picture[data-paper] .block-picture-actions {
+  top: 6px;
+  right: 8px;
+  background: color-mix(in srgb, var(--svg-paper) 88%, transparent);
+}
+.block-picture:hover .block-picture-actions,
+.block-picture:focus-within .block-picture-actions,
+.block-picture-actions[data-has-copied] {
+  opacity: 1;
+  pointer-events: auto;
+}
+.block-picture[data-paper] .block-picture-actions .block-frame-action {
+  color: var(--svg-paper-muted);
+  &:hover {
+    background: var(--svg-paper-hover);
+    color: var(--svg-paper-ink);
+  }
+}
+.block-picture-stage {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: var(--scrollbar-width);
+  &:focus-visible {
+    outline: var(--border-width-focus) solid var(--focus-ring-color);
+    outline-offset: -1.5px;
+    border-radius: var(--radius-code);
+  }
+  &[data-scrollable] {
+    cursor: grab;
+    user-select: none;
+  }
+  &[data-dragging] {
+    cursor: grabbing;
+  }
+  &[data-fade-right] {
+    mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
+  }
+  &[data-fade-left] {
+    mask-image: linear-gradient(to left, black calc(100% - 24px), transparent);
+  }
+  &[data-fade-left][data-fade-right] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      black 24px,
+      black calc(100% - 24px),
+      transparent
+    );
+  }
+  & > img {
+    display: block;
+    flex: 0 0 auto;
+    margin-inline: auto;
+    max-width: 100%;
+    height: auto;
+  }
+  & > img[data-sized] {
+    width: clamp(var(--picture-min-width, 0px), 100%, var(--picture-width, 100%));
+    max-width: none;
+  }
+}
+.block-picture[data-bleed] .block-picture-stage {
+  padding: 6px 24px;
+  &[data-fade-right] {
+    mask-image: linear-gradient(to right, black calc(100% - 48px), transparent);
+  }
+  &[data-fade-left] {
+    mask-image: linear-gradient(to left, black calc(100% - 48px), transparent);
+  }
+  &[data-fade-left][data-fade-right] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      black 48px,
+      black calc(100% - 48px),
+      transparent
+    );
+  }
+}
+.block-picture[data-paper] .block-picture-stage {
+  padding: 14px 18px 18px;
+}

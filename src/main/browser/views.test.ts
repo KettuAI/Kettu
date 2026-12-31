@@ -3318,6 +3318,35 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     ).toEqual([{ method: 'Emulation.clearDeviceMetricsOverride', params: {} }])
   })
 
+  it('rechecks tabs that become idle while another tab is being released', async () => {
+    const { views } = await setup(new FakeBrowserWindow(), { idleReleaseMs: 50 })
+    const sessionId = 'idle-during-release'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
+    const open = () => {
+      views.newTab(sessionId)
+      views.navigate(sessionId, 'https://idle.example/')
+      const contents = createdViews.at(-1)!.webContents
+      contents.emit('did-stop-loading')
+      return contents
+    }
+    vi.useFakeTimers()
+    try {
+      const first = open()
+      const second = open()
+      vi.advanceTimersByTime(1)
+      const selected = open()
+      // Closing the first tab takes the last millisecond of the second tab's idle period.
+      first.once('destroyed', () => vi.setSystemTime(Date.now() + 1))
+      vi.advanceTimersByTime(51)
+      expect(first.isDestroyed()).toBe(true)
+      expect(second.isDestroyed()).toBe(true)
+      expect(selected.isDestroyed()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps background tabs with active uploads alive across releaseFor() eviction and idle release until upload finishes (#12506)', async () => {
     const win = new FakeBrowserWindow()
     const { views, states } = await setup(win, { idleReleaseMs: 50 })

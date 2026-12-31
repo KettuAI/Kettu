@@ -425,7 +425,7 @@ To start from:
   </span>
   <span class="actions" data-single="{count == 1}">
     <button k-if="canSend" k-action="send"><k-icon name="ArrowTurnBackward" size="14" /></button>
-    <button k-if="canEdit" k-action="edit"><k-icon name="Undo03" size="14" /></button>
+    <button k-if="canEdit" k-action="edit"><k-icon name="Edit02" size="14" /></button>
     <button k-action="remove"><k-icon name="Cancel01" size="14" /></button>
   </span>
 </div>

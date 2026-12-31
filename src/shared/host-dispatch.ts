@@ -542,6 +542,8 @@ export type RemoteSessionSummary = Omit<SessionSummary, 'pinnedAt'> &
 export interface RemoteSessionInspect {
   summary: RemoteSessionSummary
   lastReply: string | null
+  /** Latest own-user message text in the session when present; absent on older hosts. */
+  lastUserText?: string | null
   mode: RemoteToolOption | null
   /** Effective Bot work permission ceiling when enforced by Kettu; omitted/null otherwise. */
   permission?: RemoteSessionPermission | null

@@ -96,6 +96,8 @@ export class Harness {
   installedCli: string | null = null
   /** How the user's CLI was installed, told by where it lives. */
   cliMethod: ProgramMethod | null = null
+  /** The file selected with the update route, before a launcher can switch Node versions. */
+  cliInstallTarget: string | null = null
   /** The package manager's global install it lies in, and the folder its commands name. */
   cliGlobal: GlobalInstall | null = null
   /** The Homebrew cask token the user's CLI lives under in Caskroom (e.g. `claude-code@latest`). */
@@ -260,6 +262,8 @@ export class Slot {
   providersNextReadAt = 0
   modelProviders: ModelProvider[] | null = null
   providerActionRun: Promise<void> | null = null
+  /** Invalidate account clients before replacing the CLI or removing this agent's folder. */
+  openCodeAccountAbort: AbortController | null = null
   /** DeepSeek Harness's balance at DeepSeek, on an API key or a DeepSeek account. */
   balance: ProviderUsage | null = null
   /** The DeepSeek Harness sign-in route the balance was read for. */

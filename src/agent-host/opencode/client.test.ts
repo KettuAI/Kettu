@@ -193,19 +193,42 @@ describe('OpenCodeClient.providers', () => {
     },
   )
 
-  it('retries a read in standalone mode when its server exits during the request', async () => {
+  it.each([false, true])('retries a read after exit (delayed: %s)', async (delayed) => {
     const routes = runner({ integrations: [{ id: 'anthropic', connections: [] }] })
     const request = vi.fn()
     const options: OpenCodeClientOptions = { ...cli, api: { request }, runProgram: routes.run }
     const client = new OpenCodeClient(options)
     request.mockImplementationOnce(async () => {
-      options.api = undefined
+      const exit = () => {
+        options.api = undefined
+      }
+      if (delayed) setImmediate(exit)
+      else exit()
       throw new TypeError('closed')
     })
     await expect(client.providers()).resolves.toMatchObject([{ id: 'anthropic', accounts: [] }])
     expect(routes.calls.map((call) => call.args)).toEqual([
       ['api', 'get', '/api/integration', '--standalone'],
     ])
+  })
+
+  it('returns null when a read is cancelled while waiting for the server to exit', async () => {
+    const cancel = new AbortController()
+    const request = vi.fn().mockRejectedValue(new TypeError('socket closed'))
+    const runProgram = vi.fn()
+    const options: OpenCodeClientOptions = {
+      ...cli,
+      api: { request },
+      signal: cancel.signal,
+      runProgram,
+    }
+    const read = new OpenCodeClient(options).session('ses_test')
+    await Promise.resolve()
+    options.api = undefined
+    cancel.abort()
+    await expect(read).resolves.toBeNull()
+    expect(request).toHaveBeenCalledOnce()
+    expect(runProgram).not.toHaveBeenCalled()
   })
 
   it('cancels an account request on quit without starting a fallback CLI', async () => {
@@ -285,10 +308,32 @@ describe('OpenCodeClient.providers', () => {
   it('keeps CLI requests standalone when a private server cannot start', async () => {
     const routes = runner({ integrations: [OPENROUTER] })
     const startServer = vi.fn().mockRejectedValue(new Error('unsupported'))
-    const client = new OpenCodeClient({ ...cli, startServer, runProgram: routes.run })
+    const onStartError = vi.fn()
+    const client = new OpenCodeClient({ ...cli, startServer, runProgram: routes.run, onStartError })
     await expect(client.providers()).resolves.toMatchObject([{ id: 'openrouter' }])
     expect(startServer).toHaveBeenCalledOnce()
+    expect(onStartError.mock.calls).toEqual([[]])
     expect(routes.calls.every((call) => call.args.at(-1) === '--standalone')).toBe(true)
+  })
+
+  it('skips startup diagnostics and fallback when the account request was cancelled', async () => {
+    const quit = new AbortController()
+    const onStartError = vi.fn()
+    const runProgram = vi.fn()
+    const startServer = async () => {
+      quit.abort()
+      throw new Error('cancelled')
+    }
+    const client = new OpenCodeClient({
+      ...cli,
+      startServer,
+      runProgram,
+      onStartError,
+      signal: quit.signal,
+    })
+    await expect(client.providers()).rejects.toThrow()
+    expect(onStartError).not.toHaveBeenCalled()
+    expect(runProgram).not.toHaveBeenCalled()
   })
 
   it('does not treat a cold standalone fallback as a signed-out account', async () => {
@@ -885,6 +930,26 @@ describe('OpenCodeClient.action', () => {
     expect(request.mock.calls[1]?.slice(0, 2)).toEqual(['POST', '/api/credential/cred_a/activate'])
     expect(stop).toHaveBeenCalledOnce()
     expect(runProgram).not.toHaveBeenCalled()
+  })
+
+  it('never repeats a key import or activation after losing the activation response', async () => {
+    const routes = runner({ integrations: [ANTHROPIC] })
+    const request = vi.fn().mockResolvedValueOnce({ data: [ANTHROPIC] })
+    const options: OpenCodeClientOptions = { ...cli, api: { request }, runProgram: routes.run }
+    request.mockImplementationOnce(async () => {
+      options.api = undefined
+      throw new TypeError('closed')
+    })
+    await expect(
+      new OpenCodeClient(options).action({
+        providerId: 'anthropic',
+        action: 'set-key',
+        key: 'test-key',
+      }),
+    ).rejects.toThrow()
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(request.mock.calls[1]?.[0]).toBe('POST')
+    expect(routes.calls.map((call) => call.args)).toEqual([['auth', 'import', '--standalone']])
   })
 
   it('imports a key on stdin and activates it through the running server', async () => {

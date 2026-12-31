@@ -11,17 +11,17 @@ import type { MarketplaceTab } from '@renderer/stores/view'
 export function backLabelForTab(tab: MarketplaceTab, t: TFunction<'marketplace'>): string {
   switch (tab) {
     case 'plugins':
-      return t('page.tabs.plugins')
+      return t('market.kinds.plugins')
     case 'skills':
-      return t('page.tabs.skills')
+      return t('market.kinds.skills')
     case 'mcp':
-      return t('sections.mcp')
+      return t('market.kinds.mcp')
     case 'workflow':
-      return t('page.tabs.workflow')
-    case 'cards':
-      return t('page.tabs.cards')
+      return t('market.kinds.workflow')
+    case 'templates':
+      return t('market.kinds.templates')
     case 'themes':
-      return t('page.tabs.themes')
+      return t('market.kinds.themes')
     case 'installed':
       return t('v2.spaces.installed')
     case 'published':

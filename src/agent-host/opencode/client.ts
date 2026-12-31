@@ -10,6 +10,7 @@ import { runProgram, type ProgramOptions, type ProgramRun } from '../adapter-ins
 import { getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
 import { fetchThrough } from '../network'
+import { sleepWithAbort } from '../spawn-retry'
 import {
   failedUsage,
   hasUsageEndpoint,
@@ -23,6 +24,7 @@ import { ServerError, type RunningServer, type ServerApi } from './server'
 
 const READ_TIMEOUT = 30_000
 const ACTION_TIMEOUT = 30_000
+const EXIT_GRACE_MS = 100
 const SESSION_ID = /^ses_[A-Za-z0-9]+$/
 const MESSAGE_ID = /^msg_[A-Za-z0-9_]+$/
 // OpenCode's cursors are base64url.
@@ -53,12 +55,13 @@ export interface OpenCodeClientOptions {
   program: string
   env: Env
   platform: Platform
-  /** A quit must not let a failed server request start a new CLI process. */
+  /** A cancelled request must not start another CLI process. */
   signal?: AbortSignal
   /** Read on each request, as the private server can stop or restart between calls. */
   api?: Pick<ServerApi, 'request'>
   /** A checked OpenCode version can serve the whole operation in one private process. */
   startServer?(): Promise<RunningServer>
+  onStartError?(): void
   runProgram?(options: ProgramOptions): Promise<ProgramRun>
   /** Injected by tests; the host's goes through the proxy `env` names. */
   fetch?: typeof globalThis.fetch
@@ -202,6 +205,10 @@ export class OpenCodeClient {
     this.cwd = options.cwd ?? os.homedir()
   }
 
+  get cancelled(): boolean {
+    return this.options.signal?.aborted ?? false
+  }
+
   /**
    * A page of a session's messages, newest first: the first page, or the one before `cursor`.
    * Null when OpenCode cannot answer.
@@ -236,7 +243,10 @@ export class OpenCodeClient {
   private async withAccountServer<T>(use: (client: OpenCodeClient) => Promise<T>): Promise<T> {
     this.options.signal?.throwIfAborted()
     if (this.options.api || !this.options.startServer) return use(this)
-    const server = await this.options.startServer().catch(() => null)
+    const server = await this.options.startServer().catch(() => {
+      if (!this.options.signal?.aborted) this.options.onStartError?.()
+      return null
+    })
     try {
       this.options.signal?.throwIfAborted()
       if (!server) return use(this)
@@ -575,8 +585,12 @@ export class OpenCodeClient {
           return { kind: error.status === 404 ? 'missing' : 'error' }
         }
         // Retry only a read whose server went away. A lost response can hide a completed write.
-        if (method !== 'GET' || signal?.aborted || this.options.api === api)
-          return { kind: 'error' }
+        if (method !== 'GET' || signal?.aborted) return { kind: 'error' }
+        // A socket can close just before the child reports its exit.
+        if (error instanceof TypeError && this.options.api === api) {
+          await sleepWithAbort(EXIT_GRACE_MS, signal)
+        }
+        if (signal?.aborted || this.options.api === api) return { kind: 'error' }
       }
     }
     const run = await this.runTool(['api', method.toLowerCase(), path], undefined, timeoutMs)

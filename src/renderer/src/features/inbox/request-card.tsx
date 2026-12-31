@@ -48,6 +48,7 @@ import {
 import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import { WorkflowSuggestionCard } from '@renderer/features/session/entries/suggestion-card'
 import { ContentBlock } from '@renderer/features/session/entries/tool-parts'
+import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { basename } from '@renderer/lib/format'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -69,7 +70,7 @@ import {
   openRequestSession,
   refreshSessionRequests,
 } from './use-requests'
-import type { InboxEntryItem, InboxRequestItem } from './requests-model'
+import type { InboxEntryItem, InboxRequestItem, InboxTaskItem } from './requests-model'
 import './request-card-more.css'
 
 const OPTS_GLIDE = rowGlide('.k-ib-opt', '[data-picked]')
@@ -223,6 +224,9 @@ export function RequestCard({
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+        if (document.querySelector('[role="alertdialog"], [data-slot="alert-dialog-overlay"]')) {
+          return
+        }
         event.preventDefault()
         closeCard()
       }
@@ -234,7 +238,9 @@ export function RequestCard({
       if (anchorRef.current?.contains(target)) return
       if (
         target instanceof Element &&
-        target.closest('[data-kettu-region="decision-enlarge"], [role="menu"], [role="listbox"]')
+        target.closest(
+          '[data-kettu-region="decision-enlarge"], [role="menu"], [role="listbox"], [role="alertdialog"], [data-slot="alert-dialog-overlay"]',
+        )
       ) {
         return
       }
@@ -319,7 +325,9 @@ export function RequestCard({
       <span className="k-ib-last__title" dir="auto">
         {lastAnswered.title}
       </span>
-      <span>{lastAnswered.label}</span>
+      <span className="max-w-1/2 shrink-0 truncate" dir="auto">
+        {lastAnswered.label}
+      </span>
       <button type="button" className="k-ib-last__undo" onClick={() => void handleUndo()}>
         {t('inbox.actions.undo')}
       </button>
@@ -474,8 +482,6 @@ export function RequestCardBody({
   onEnlargeDecision: (sessionId: string, entryId: string) => void
   onClose: () => void
 }) {
-  const { t } = useTranslation('overview')
-
   if (item.source === 'loading') {
     return (
       <div className="flex flex-col gap-2 py-2" aria-busy="true">
@@ -486,40 +492,7 @@ export function RequestCardBody({
   }
 
   if (item.source === 'task') {
-    const question = item.task.steps.find((s) => s.question)?.question
-    return (
-      <div>
-        <div className="k-ib-ask">
-          <div className="k-ib-ask__top">
-            <span className="k-ib-ask__icon">
-              <Icon icon={FlowIcon} size={16} stroke={1.7} />
-            </span>
-            <span className="k-ib-ask__label" dir="auto">
-              {item.title}
-            </span>
-          </div>
-          {question && (
-            <p className="k-ib-note" dir="auto">
-              {question}
-            </p>
-          )}
-        </div>
-        <footer className="k-ib-pop__foot">
-          <span className="flex-1" />
-          <button
-            type="button"
-            className="k-ib-btn"
-            data-kind="main"
-            onClick={() => {
-              onClose()
-              openRequestSession(item)
-            }}
-          >
-            {t('inbox.requests.openTask')}
-          </button>
-        </footer>
-      </div>
-    )
+    return <TaskRequestBody item={item} onClose={onClose} />
   }
 
   if (item.source === 'suggestion') {
@@ -541,6 +514,56 @@ export function RequestCardBody({
       onEnlargeDecision={onEnlargeDecision}
       onClose={onClose}
     />
+  )
+}
+
+function TaskRequestBody({ item, onClose }: { item: InboxTaskItem; onClose: () => void }) {
+  const { t } = useTranslation(['overview', 'tasks'])
+  const [stopping, setStopping] = useState(false)
+  const question = item.task.steps.find((s) => s.question)?.question
+  return (
+    <div>
+      <div className="k-ib-ask">
+        <div className="k-ib-ask__top">
+          <span className="k-ib-ask__icon">
+            <Icon icon={FlowIcon} size={16} stroke={1.7} />
+          </span>
+          <span className="k-ib-ask__label" dir="auto">
+            {item.title}
+          </span>
+        </div>
+        {question && (
+          <p className="k-ib-note" dir="auto">
+            {question}
+          </p>
+        )}
+      </div>
+      <footer className="k-ib-pop__foot">
+        {item.task.status === 'running' && (
+          <button type="button" className="k-ib-btn" onClick={() => setStopping(true)}>
+            {t('tasks:stepTray.stopWorkflow')}
+          </button>
+        )}
+        <span className="flex-1" />
+        <button
+          type="button"
+          className="k-ib-btn"
+          data-kind="main"
+          onClick={() => {
+            onClose()
+            openRequestSession(item)
+          }}
+        >
+          {t('inbox.requests.openTask')}
+        </button>
+      </footer>
+      <CancelTaskDialog
+        task={item.task}
+        open={stopping}
+        onOpenChange={setStopping}
+        onCancelled={onClose}
+      />
+    </div>
   )
 }
 

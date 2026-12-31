@@ -74,11 +74,9 @@ function stepState(task: TaskRecord, stepId: string): StepState {
     case 'starting':
     case 'working':
     case 'picking':
-      return round.pausedByCircuitBreaker ||
-        round.asking ||
-        round.limited ||
-        round.awaitingUser ||
-        round.question !== undefined
+      if (round.pausedByCircuitBreaker) return 'needs_you'
+      if (round.heldByUser) return 'waiting'
+      return round.asking || round.limited || round.awaitingUser || round.question !== undefined
         ? 'needs_you'
         : 'running'
     case 'reviewing':
@@ -126,6 +124,8 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
   for (const round of task.rounds) {
     // The merge its end waits on is what this round needs now.
     if (endMerge && round.id === task.ending!.roundId) continue
+    // A step held by the user is not an error and does not enter needs.
+    if (WORKING.has(round.state) && round.heldByUser) continue
     if (round.state === 'person') {
       needs.push({ kind: 'person', stepId: round.stepId, roundId: round.id })
     } else if (round.state === 'reviewing') {
@@ -201,6 +201,9 @@ export function summaryOf(task: TaskRecord): TaskSummary {
       mode: stepModeOf(step),
       ...(generatedTitle ? { generatedTitle } : {}),
       state: stepState(task, step.id),
+      ...(task.status === 'running' && last && WORKING.has(last.state) && last.heldByUser
+        ? { heldByUser: last.heldByUser }
+        : {}),
       ...(task.status === 'running' && last?.question ? { question: last.question } : {}),
       rounds: rounds.length,
       agentId: last?.by?.agentId ?? latestWithSession?.agentId ?? null,
@@ -263,6 +266,7 @@ export function summaryOf(task: TaskRecord): TaskSummary {
           (WORKING.has(round.state) &&
             !round.limited &&
             !round.awaitingUser &&
+            !round.heldByUser &&
             !round.question &&
             !round.pausedByCircuitBreaker) ||
           round.state === 'queued',
@@ -315,6 +319,7 @@ function roundView(task: TaskRecord, round: RoundRecord): RoundView {
     stuck: round.stuck ? { ...round.stuck } : null,
     asking: round.asking || round.question !== undefined,
     ...(round.awaitingUser || round.question ? { awaitingUser: true } : {}),
+    ...(round.heldByUser ? { heldByUser: round.heldByUser } : {}),
     ...(round.question ? { question: round.question } : {}),
     ...(round.pausedByCircuitBreaker ? { pausedByCircuitBreaker: true } : {}),
     ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
@@ -473,6 +478,7 @@ export function canPinStep(task: TaskRecord, stepId: string): boolean {
       round.stepId === stepId &&
       LIVE.has(round.state) &&
       !heldWorking(round) &&
+      !round.heldByUser &&
       round.state !== 'stuck',
   )
 }

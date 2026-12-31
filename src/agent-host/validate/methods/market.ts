@@ -69,6 +69,7 @@ import {
 import { type AgentId, isAgentId } from '@shared/thread'
 import {
   PUBLISH_VISIBILITIES,
+  PUBLISHABLE_KINDS,
   LISTING_NOTES_CHARS,
   HANDLE,
   type PublishVisibility,
@@ -130,10 +131,10 @@ function shownTools(value: unknown): McpShownTool[] {
   })
 }
 
-/** Checks the parameters of the `mcp.*`, `market.*`, `avatarPacks.*`, `plugins.*`, `star.*` methods. */
+/** Checks the parameters of the `mcp.*`, `market.*`, `avatarPacks.*`, `cards.*`, `botTemplates.*`, `plugins.*`, `star.*` methods. */
 export function marketValidators(
   platform: Platform,
-): ValidatorsOf<'mcp' | 'market' | 'avatarPacks' | 'cards' | 'plugins' | 'star'> {
+): ValidatorsOf<'mcp' | 'market' | 'avatarPacks' | 'cards' | 'botTemplates' | 'plugins' | 'star'> {
   return {
     'mcp.status': none,
     'mcp.retry': none,
@@ -462,7 +463,7 @@ export function marketValidators(
       if (q !== undefined && /\p{Cc}/u.test(q)) throw invalidParams('q must be on one line')
       const kind = o.kind
       if (kind !== undefined && !isPublishableKind(kind)) {
-        throw invalidParams('kind must be skill, workflow, mcp-server, agent-plugin or theme')
+        throw invalidParams(`kind must be one of ${PUBLISHABLE_KINDS.join(', ')}`)
       }
       const cursor = optionalString(o, 'cursor', 256)
       if (cursor !== undefined && !DIRECTORY_CURSOR.test(cursor)) {
@@ -811,6 +812,26 @@ export function marketValidators(
       return { ref: cardRef(o), enabled: o.enabled }
     },
     'cards.remove': (params) => ({ ref: cardRef(fields(params)) }),
+    'botTemplates.list': (params) => {
+      if (params !== undefined && params !== null) fields(params)
+      return undefined
+    },
+    'botTemplates.preview': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'botTemplates.installMarketplace': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'botTemplates.installFolder': (params) => ({
+      path: absolutePath(fields(params), 'path', platform),
+    }),
+    'botTemplates.remove': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'botTemplates.exportFromBot': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        targetDir: absolutePath(o, 'targetDir', platform),
+      }
+    },
+    'botTemplates.preparePublishFromBot': (params) => ({
+      botId: string(fields(params), 'botId', ID_CHARS),
+    }),
     'avatarPacks.list': (params) => {
       if (params !== undefined && params !== null) fields(params)
       return undefined

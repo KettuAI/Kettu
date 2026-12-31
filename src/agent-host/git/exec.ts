@@ -86,7 +86,7 @@ export const CHILD_ENV: NodeJS.ProcessEnv = {
   GH_PROMPT_DISABLED: '1',
   GH_NO_UPDATE_NOTIFIER: '1',
   GLAB_CHECK_UPDATE: 'false',
-  NO_PROMPT: '1',
+  GLAB_NO_PROMPT: '1',
   LC_ALL: 'C',
 }
 
@@ -360,6 +360,10 @@ export function createExec(
     if (ready && (poolKind === 'network' || poolKind === 'gh')) await ready()
     const startedAt = Date.now()
     const baseEnv = { ...getEnv(), ...CHILD_ENV, ...options.env }
+    const baseName = file.replace(/^.*[\\/]/, '').toLowerCase()
+    if ((baseName === 'glab' || baseName === 'glab.exe') && options.env?.NO_PROMPT === undefined) {
+      delete baseEnv.NO_PROMPT
+    }
     const { args: execArgs, env } = isGitExecutable(file)
       ? hardenGitExec(args, baseEnv, options.cwd, options.env)
       : { args, env: baseEnv }

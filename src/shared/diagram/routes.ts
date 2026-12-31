@@ -140,6 +140,18 @@ function over(a: Point, b: Point, line: Line): boolean {
   )
 }
 
+export interface Zone extends Box {
+  has: ReadonlySet<string>
+}
+
+/** How much of a level or upright line lies in a box or along its edge. */
+function inside(a: Point, b: Point, box: Box, near: number): number {
+  if (!crosses(a, b, box, near)) return 0
+  const x = Math.min(Math.max(a.x, b.x), box.x + box.w) - Math.max(Math.min(a.x, b.x), box.x)
+  const y = Math.min(Math.max(a.y, b.y), box.y + box.h) - Math.max(Math.min(a.y, b.y), box.y)
+  return Math.max(0, x) + Math.max(0, y)
+}
+
 class Router {
   private readonly nodes: Map<string, PlacedNode>
   private readonly solid: PlacedNode[]
@@ -149,6 +161,8 @@ class Router {
   private budget = SEARCH_BUDGET
   /** The words of the other edges, once they have their places. */
   words: readonly Box[] = []
+  /** Groups, each with the nodes in it: a line that belongs to neither end's group goes around. */
+  zones: readonly Zone[] = []
 
   constructor(
     page: { nodes: readonly PlacedNode[] },
@@ -225,6 +239,12 @@ class Router {
     }
     for (const border of this.borders) cost += this.together(a, b, border, BORDER) * ON_BORDER
     for (const box of this.words) if (crosses(a, b, box, 3)) cost += OVER_WORDS
+    for (const zone of this.zones) {
+      if (!zone.has.has(edge.from) && !zone.has.has(edge.to)) cost += inside(a, b, zone, 6) * 3
+      for (const [p, q] of borders(zone)) {
+        cost += this.together(a, b, { a: p, b: q, from: '', to: '' }, BORDER) * ON_BORDER
+      }
+    }
     if (this.fine) {
       for (const lines of this.drawn.values()) {
         for (const line of lines) {
@@ -440,7 +460,7 @@ class Router {
     const a = { x: start.x + OUT[out].x * CLEAR, y: start.y + OUT[out].y * CLEAR }
     const b = { x: end.x + OUT[into].x * CLEAR, y: end.y + OUT[into].y * CLEAR }
     const sorted = (values: number[]): number[] => [...new Set(values)].sort((p, q) => p - q)
-    const beside = [...boxes, ...this.words]
+    const beside = [...boxes, ...this.words, ...this.zones]
     const xs = sorted([a.x, b.x, ...beside.flatMap((n) => [n.x - CLEAR, n.x + n.w + CLEAR])])
     const ys = sorted([a.y, b.y, ...beside.flatMap((n) => [n.y - CLEAR, n.y + n.h + CLEAR])])
     const wide = xs.length
@@ -697,13 +717,19 @@ function sidesOf(
 }
 
 /** Every edge of the page with the way it takes. */
-export function routeEdges(page: Pick<PlacedPage, 'nodes' | 'edges' | 'direction'>): EdgePath[] {
+export function routeEdges(
+  page: Pick<PlacedPage, 'nodes' | 'edges' | 'direction'>,
+  apart = false,
+  zones: readonly Zone[] = [],
+): EdgePath[] {
   const fine = page.edges.length <= FINE_EDGES
   const plain = page.nodes.every((node) => node.shape !== 'lane')
   const router = new Router(page, fine, plain)
-  const trees = plain
-    ? treeWays(page, (points, edge) => router.clear(points, edge))
-    : new Map<number, TreeWay>()
+  router.zones = zones
+  const trees =
+    plain && !apart
+      ? treeWays(page, (points, edge) => router.clear(points, edge))
+      : new Map<number, TreeWay>()
   const drawTrees = (): void => {
     for (const [i, { points }] of trees) router.draw(page.edges[i]!, points)
   }

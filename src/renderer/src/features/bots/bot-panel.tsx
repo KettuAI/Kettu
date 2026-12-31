@@ -3218,7 +3218,7 @@ function WorkflowDetail({
         <div className="kbp-td-bar">
           <Button
             type="button"
-            variant="destructive-tint"
+            variant="default"
             size="dialog"
             className="min-w-0 flex-1"
             onClick={() => setStopping(true)}

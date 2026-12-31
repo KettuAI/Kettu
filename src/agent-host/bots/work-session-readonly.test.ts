@@ -587,6 +587,12 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     expect(h.sessions.summary(workId).origin).toBe('bot_work')
     expect(h.sessions.summary(workId).bot?.botId).toBe(bot.id)
     expect(() => h.sessions.assertUserWritable(copied.id)).not.toThrow()
+    // The Bot may not answer what must be asked, even where its level allows the call (#13979).
+    const entry = { ...riskyTool, id: 'ask', rawInput: 'ls' }
+    const output = { patches: [{ op: 'entry.add' as const, entry }], effects: [] }
+    const asked = { ...permReq, toolCallId: 'ask', toolEntryId: 'ask', output, risk: undefined }
+    void workTarget.requestPermission({ ...asked, mustAsk: true }, new AbortController().signal)
+    expect(h.requestedWorkPerms.at(-1)).toMatchObject({ reason: 'other', requiresUser: true })
   })
 
   it('allows project-side archive and unarchive of finished bot_work while blocking archive of running bot_work (#4449)', async () => {
@@ -3264,6 +3270,12 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       requestId: 'full-exec-1',
       answer: { optionId: 'allow-once' },
     })
+    // 4. What must be asked is left to the user, even if the work's host says otherwise (#13979).
+    const asked = makePermissionSnapshot({ botId: bot.id, workSessionId: fullWork.sessionId! })
+    const permission = { ...asked.permission, mustAsk: true as const }
+    await h.manager.onWorkPermissionRequested({ ...asked, permission, requiresUser: false })
+    const own = h.manager.answerWorkRequestFromBot({ ...asked, answer: { optionId: 'allow-once' } })
+    await expect(own).rejects.toMatchObject({ code: 'restricted' })
   })
 
   it('narrows BotRequest.level, receipts, writesFiles, workspace, and deferred retries for explicit modes (#7424)', async () => {

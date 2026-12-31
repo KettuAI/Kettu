@@ -29,7 +29,7 @@ export function MarketTrouble({
   home?: boolean
   /** What the MCP Registry was asked for, on the page of a search. */
   registry?: string | null
-  community: CommunityScope
+  community: CommunityScope | readonly CommunityScope[]
   src: DiscoverSources
 }) {
   const { t } = useTranslation('marketplace')
@@ -42,9 +42,19 @@ export function MarketTrouble({
   const store = useMarketplaceStore.getState
 
   const failures: Failure[] = []
-  const page = src.communityPages[communityScopeKey(community)]
-  const down = page?.error ?? null
-  if (down) failures.push({ line: down, retry: () => store().loadCommunity(community, true) })
+  const scopes = Array.isArray(community) ? community : [community]
+  const failedScopes = scopes.flatMap((target) => {
+    const error = src.communityPages[communityScopeKey(target)]?.error ?? null
+    return error ? [{ scope: target, error }] : []
+  })
+  const down = failedScopes[0]?.error ?? null
+  if (down) {
+    failures.push({
+      line: down,
+      retry: () =>
+        Promise.all(failedScopes.map(({ scope: target }) => store().loadCommunity(target, true))),
+    })
+  }
 
   if (!home && (kind === 'all' || kind === 'skills')) {
     const { skills } = src

@@ -12,4 +12,6 @@ export const KIND_OF_LISTING: Record<CommunityItem['kind'], MarketCardKind> = {
   theme: 'theme',
   'avatar-pack': 'avatarPack',
   card: 'card',
+  'bot-template': 'botTemplate',
+  role: 'role',
 }

@@ -161,7 +161,10 @@
   background: var(--bg-selected);
   color: var(--text-primary);
 }
-.k-present__tab:focus-visible,
+.k-present__tab:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
 .k-present__item:focus-visible {
   outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
   outline-offset: 2px;

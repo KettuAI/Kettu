@@ -184,12 +184,40 @@ describe('readOnlyCommand', () => {
     )
     expect(readOnlyCommand('Select-String user@example.com a.txt', 'powershell')).toBe(true)
     expect(readOnlyCommand('git status', 'powershell')).toBe(true)
+    expect(readOnlyCommand('Get-Location\nGet-ChildItem src', 'powershell')).toBe(true)
+    expect(readOnlyCommand('Get-Location\r\nGet-Date', 'powershell')).toBe(true)
+    expect(readOnlyCommand('Get-ChildItem src |\n  Select-Object Name', 'powershell')).toBe(true)
+    expect(
+      readOnlyCommand(
+        'Get-CimInstance Win32_OperatingSystem | Select-Object Caption',
+        'powershell',
+      ),
+    ).toBe(true)
+    expect(readOnlyCommand('Join-Path C:\\Users demo', 'powershell')).toBe(true)
+    expect(readOnlyCommand('Split-Path C:\\Users\\demo -Leaf', 'powershell')).toBe(true)
+    expect(readOnlyCommand('Get-FileHash a.txt | ConvertTo-Json', 'powershell')).toBe(true)
+    expect(readOnlyCommand('Get-Service | Select-Object Name', 'powershell')).toBe(true)
     expect(readOnlyCommand('Remove-Item a', 'powershell')).toBe(false)
+    expect(readOnlyCommand('Get-ChildItem src\nRemove-Item a', 'powershell')).toBe(false)
     expect(readOnlyCommand('Get-Content a > b', 'powershell')).toBe(false)
+    expect(readOnlyCommand('Get-Content "a\nRemove-Item b"', 'powershell')).toBe(false)
     expect(readOnlyCommand('sort.exe -o a', 'powershell')).toBe(false)
     expect(readOnlyCommand('gc (Remove-Item a)', 'powershell')).toBe(false)
     expect(readOnlyCommand('gci | sort {Remove-Item a}', 'powershell')).toBe(false)
     expect(readOnlyCommand('gci | select @{n=1;e={Remove-Item a}}', 'powershell')).toBe(false)
+    expect(readOnlyCommand('gci | Where-Object { $_.Length -gt 0 }', 'powershell')).toBe(false)
+    expect(readOnlyCommand('gci | Where-Object "Remove-Item a"', 'powershell')).toBe(false)
+    expect(readOnlyCommand('gci | ForEach-Object "Remove-Item a"', 'powershell')).toBe(false)
+    expect(
+      readOnlyCommand('Get-CimInstance -ComputerName remote Win32_OperatingSystem', 'powershell'),
+    ).toBe(false)
+    expect(readOnlyCommand('Get-CimInstance -cn remote Win32_OperatingSystem', 'powershell')).toBe(
+      false,
+    )
+    expect(readOnlyCommand('Get-Service -ComputerName remote', 'powershell')).toBe(false)
+    expect(readOnlyCommand('Get-ChildItem src |', 'powershell')).toBe(false)
+    expect(readOnlyCommand('| Get-ChildItem src', 'powershell')).toBe(false)
+    expect(readOnlyCommand('Get-ChildItem src &&', 'powershell')).toBe(false)
     expect(readOnlyCommand('git status @opts', 'powershell')).toBe(false)
     expect(readOnlyCommand('rg pattern @opts', 'powershell')).toBe(false)
     expect(readOnlyCommand('Get-Content @params', 'powershell')).toBe(false)

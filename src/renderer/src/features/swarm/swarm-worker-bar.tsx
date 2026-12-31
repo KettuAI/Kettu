@@ -8,6 +8,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { SessionSummary } from '@shared/agent-host'
+import { effectiveContextWindow } from '@shared/context'
 import {
   assignSwarmMemberColors,
   swarmMemberColorOf,
@@ -229,7 +230,7 @@ export function SwarmWorkerKilledBar({
     swarmMember.coordinatorSessionId,
     swarmMember.model ?? session?.subagent?.model,
   )
-  const usage = session?.usage && session.usage.size > 0 ? session.usage : null
+  const usage = session?.usage && effectiveContextWindow(session.usage) > 0 ? session.usage : null
   const hostId = hostOfSession(summary)
 
   return (

@@ -190,6 +190,8 @@ export function withProject(global: GlobalInstall | null, file: string): GlobalI
 /** How a program was installed, and where. */
 export interface ProgramRoute {
   method: ProgramMethod | null
+  /** The file that identified the installation, which may be behind a shim or proxy. */
+  target?: string
   global: GlobalInstall | null
   brewCask: string | null
   externallyManaged: boolean

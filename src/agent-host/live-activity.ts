@@ -292,6 +292,7 @@ function isRoundActivelyWorking(round: RoundView, limitedStepIds: ReadonlySet<st
   return (
     WORKING.has(round.state) &&
     !round.awaitingUser &&
+    !round.heldByUser &&
     !round.pausedByCircuitBreaker &&
     !limitedStepIds.has(round.stepId)
   )
@@ -619,7 +620,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       (w) => w.blocked !== null && w.blocked.kind !== 'picking',
     )
     const askingRounds = task.rounds.filter((r) => {
-      if (!WORKING.has(r.state)) return false
+      if (!WORKING.has(r.state) || r.heldByUser) return false
       if (r.asking) return true
       const localSid = usableLocalSessionId(r)
       if (!localSid || !stepSessionSummary) return false
@@ -645,6 +646,9 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       limitedWorkingRounds.length > 0 ||
       blockedWaitings.length > 0
     const errNeed = taskErrorNeed(task)
+
+    // A task held by the user with no active work, pending wait, or error stays out of live activity.
+    if (!hasActiveWork && !hasHumanOrBlockedWait && !errNeed) continue
 
     // 2c. 纯失败卡死态（无任何活跃运行或人工审核/交互步骤，仅有 stuck / end_merge 错误）：
     // 按与普通会话一致的 15 分钟窗口纳入 `error`，避免卡死任务永久伪装为运行中。

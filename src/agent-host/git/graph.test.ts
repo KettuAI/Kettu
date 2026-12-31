@@ -537,6 +537,22 @@ describe('readBranchGraph', () => {
     expect(coAuthorArgs).toContain('--grep=--exec=bad')
   })
 
+  it('finds a displayed author when log.mailmap remaps their email', async () => {
+    const fixture = await createFixture()
+    cleanups.push(() => fixture.cleanup())
+    const { repo, exec } = fixture
+    const oid = await commitFile(repo, 'one.txt', 'one', 'one', { authorEmail: 'old@example.com' })
+    await writeFile(path.join(repo, '.mailmap'), 'Mapped <new@example.com> <old@example.com>\n')
+    gitSync(repo, 'config', 'log.mailmap', 'true')
+    expect(gitSync(repo, 'log', '-1', '--format=%aE')).toBe('new@example.com')
+
+    const page = await readBranchGraph(exec, repo, {})
+    const email = page.commits[0]!.authorEmail
+    expect(email).toBe('old@example.com')
+    const filtered = await readBranchGraph(exec, repo, { filter: { authors: [email] } })
+    expect(filtered.commits.map((commit) => commit.oid)).toEqual([oid])
+  })
+
   it('filters commits by message, author and co-author, path, -S, dates, and combinations', async () => {
     const fixture = await createFixture()
     cleanups.push(() => fixture.cleanup())

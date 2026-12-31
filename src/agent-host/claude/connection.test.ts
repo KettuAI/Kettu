@@ -2097,7 +2097,7 @@ describe('a turn', () => {
       autoCompactWindow: 160_000,
     })
     expect(breakdown!.categories.find((c) => c.name === 'Free space')?.tokens).toBe(
-      1_000_000 - 25_500,
+      160_000 - 25_500,
     )
 
     // Switching to a model with `autoCompactWindow: "auto"` clears the threshold while keeping 1M max.
@@ -5067,6 +5067,26 @@ describe('a turn', () => {
       kind: 'auth_required',
       message: 'Not logged in. Please run /login',
     })
+  })
+
+  it('asks for the events of every hook only from a CLI known to take the option (#13980)', async () => {
+    let cli = '/opt/claude/bin/claude'
+    const { sdk, connection } = await setup({}, {}, { currentCli: async () => cli })
+    const asks = async (claude_code_version: string, options = {}) => {
+      sdk.init = { ...sdk.init, claude_code_version }
+      await connection.newSession('/repo', options)
+      return sdk.last.options.includeHookEvents
+    }
+    expect(await asks('2.1.89', { hidden: 'side' })).toBe(false)
+    const olderCliMeanwhile = async () => {
+      cli = '/older/claude'
+      expect(await asks('2.1.88')).toBe(false)
+      sdk.init = { ...sdk.init, claude_code_version: '2.1.89' }
+      return '/repo'
+    }
+    expect(await asks('2.1.89', { resolveClaudeCwd: olderCliMeanwhile })).toBe(true)
+    sdk.last.emit({ type: 'system', subtype: 'init' } as SdkMessage)
+    expect(await asks('2.1.88')).toBe(false)
   })
 })
 
