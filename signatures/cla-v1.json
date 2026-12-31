@@ -428,6 +428,19 @@
       "created_at": "2026-12-31T05:33:46.944Z",
       "commentId": 8245398214,
       "commentUrl": "https://github.com/KettuAI/Kettu/pull/14576#issuecomment-8245398214"
+    },
+    {
+      "name": "manuelm02",
+      "id": 54424448,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 14569,
+      "prHeadSha": "1942136fc9cdcbaa9b2c2ac00bc1e7b38daef4af",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2026-12-31T06:22:10.041Z",
+      "commentId": 8246314888,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/14569#issuecomment-8246314888"
     }
   ]
 }
