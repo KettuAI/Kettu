@@ -2,7 +2,7 @@
 // and per-host serialized / cross-host parallel idle-aware queue orchestration.
 
 import type { AgentCliManual, AgentStatus, AgentTask } from './agent-host'
-import { updateAgents, updateOffer, type AgentUpdateOffer } from './agent-update-offer'
+import { retryRoute, updateAgents, updateOffer, type AgentUpdateOffer } from './agent-update-offer'
 import { browserExtensionDismissId } from './browser-extension-updates'
 import type { Platform } from './platform'
 import { harnessOf, isDefaultAgent, type AgentId, type HarnessId } from './thread'
@@ -65,7 +65,7 @@ export interface FleetHarnessFailure {
   harnessId: HarnessId
   name: string
   error: string
-  retry: FleetHarnessRoute
+  retry: FleetHarnessRoute | null
   command: string | null
   output: string[]
   /** Nothing came through the network, so the proxy may help. */
@@ -470,7 +470,7 @@ function failureOfStatus(
       harnessId: status.harnessId,
       name: status.harnessName,
       error: task.error ?? task.command,
-      retry: task.method ? 'cli' : 'package',
+      retry: retryRoute(status),
       command: task.command,
       output: task.progress,
       ...(task.network ? { network: true } : {}),
@@ -485,7 +485,7 @@ function failureOfStatus(
       harnessId: status.harnessId,
       name: status.harnessName,
       error: taskError.message,
-      retry: status.cli?.update ? 'cli' : 'package',
+      retry: retryRoute(status),
       command: null,
       output: [],
     }
@@ -643,7 +643,7 @@ export function deriveFleetHarnessSummary(input: FleetHarnessSummaryInput): Flee
               harnessId: status.harnessId,
               name: status.harnessName,
               error: 'Update failed',
-              retry: route ?? 'package',
+              retry: route,
               command,
               output: [],
             })

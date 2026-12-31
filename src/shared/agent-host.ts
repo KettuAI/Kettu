@@ -973,6 +973,7 @@ export interface AgentTask {
   state: 'running' | 'failed'
   command: string // what runs, quoted for the platform
   method: ProgramMethod | null // the route a binary agent's install or a program's update took
+  updateRoute?: 'cli' | 'package'
   progress: string[] // the latest output lines
   error: string | null // why it failed, in the user's terms
   network?: boolean // nothing came through the network, so a retry or the proxy may help

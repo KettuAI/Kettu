@@ -12,6 +12,7 @@ import {
   fleetTaskRowId,
   type FleetHarnessItem,
   type FleetHarnessRoute,
+  type FleetHarnessTarget,
 } from '@shared/fleet-harness-updates'
 import {
   canAnswerUpdateConfirmation,
@@ -49,7 +50,7 @@ export interface FleetProgramDetail {
 
 export type FleetTaskAction =
   | { kind: 'retry-client'; hostId: string | null }
-  | { kind: 'retry-harness'; hostId: string | null; agentId: AgentId; route: FleetHarnessRoute }
+  | (FleetHarnessTarget & { kind: 'retry-harness'; route: FleetHarnessRoute | null })
   | { kind: 'confirm-commands'; items: FleetHarnessItem[] }
   | { kind: 'restart-self' }
   | { kind: 'restart-remote'; hostId: string }

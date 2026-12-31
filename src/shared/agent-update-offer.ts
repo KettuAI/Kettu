@@ -67,10 +67,14 @@ export function skippedAgentVersion(status: AgentStatus): string | null {
 }
 
 /** The update a harness offers through this agent, or null when it is up to date. */
-export function updateOffer(status: AgentStatus): AgentUpdateOffer | null {
+export function updateOffer(
+  status: AgentStatus,
+  route?: 'cli' | 'package' | null,
+): AgentUpdateOffer | null {
+  if (route === null || status.uninstalled) return null
   const base = { agentId: status.id, name: status.harnessName }
   const cli = status.cli
-  if (cli?.update) {
+  if (route !== 'package' && cli?.installed && cli.update) {
     return {
       ...base,
       from: cli.installed?.version ?? null,
@@ -81,6 +85,7 @@ export function updateOffer(status: AgentStatus): AgentUpdateOffer | null {
       path: cli.installed?.path ?? null,
     }
   }
+  if (route === 'cli') return null
   const { update } = status
   // A release Kettu installed from the registry moves to the version the registry lists.
   if (update && status.release) {
@@ -95,7 +100,7 @@ export function updateOffer(status: AgentStatus): AgentUpdateOffer | null {
       path: null,
     }
   }
-  if (!update || !status.package) return null
+  if (!update || !status.package?.installed) return null
   const current = cli ? (cli.installed?.version ?? null) : status.version
   // An update that brings no newer agent changes only the package, so it names the package's
   // versions.
@@ -109,4 +114,15 @@ export function updateOffer(status: AgentStatus): AgentUpdateOffer | null {
     package: { name: status.package.name, versions: !agent },
     path: null,
   }
+}
+
+export function retryRoute(status: AgentStatus): 'cli' | 'package' | null {
+  const { task, cli } = status
+  if (task?.kind === 'update') {
+    if (task.updateRoute) return task.updateRoute
+    if (task.method || (cli?.update && task.command === cli.update.command)) return 'cli'
+    if (status.package?.installed || status.release) return 'package'
+  }
+  const offer = updateOffer(status)
+  return offer ? (offer.command === null ? 'package' : 'cli') : null
 }

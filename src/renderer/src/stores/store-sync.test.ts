@@ -3370,6 +3370,144 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       } as unknown as AgentStatus
     }
 
+    it.each([null, 'host-a'])(
+      'retries the current harness update on %s (#13253)',
+      async (hostId) => {
+        const { useAgentsStore, createAgentsStore, setHostAgents, setHostTaskError } =
+          await import('./agents')
+        const { useHostsStore } = await import('./hosts')
+        const { retryHarnessUpdate } =
+          await import('@renderer/features/settings/harness-update-actions')
+        const { useCommandQuestion } =
+          await import('@renderer/features/updates/command-confirm-model')
+        const { useViewStore } = await import('./view')
+        const { useSettingsHostStore } = await import('./host-scope')
+        const { computeFleetHarnessSummary } = await import('./fleet-updates')
+        const { retryFleetHarnessUpdate } =
+          await import('@renderer/features/updates/harness-updates')
+        const request = vi.fn(async (method: string) =>
+          method === 'sessions.list' ? [] : undefined,
+        )
+        hostMock.mockImplementation(request)
+        hostAtMock.mockImplementation((target, method) => {
+          expect(target).toBe(hostId)
+          return request(method)
+        })
+        useHostsStore.setState({
+          status: {
+            self: { name: 'Local' },
+            hosts: [{ id: 'host-a', name: 'Remote', connection: { state: 'online' } }],
+          } as never,
+        })
+        const store = hostId ? createAgentsStore(request as never) : useAgentsStore
+        const error = { kind: 'update', message: 'request failed' } as const
+        const retry = async (fleet = false) => {
+          store.getState().setAll([status])
+          if (hostId) setHostAgents(hostId, [status])
+          if (!status.task) {
+            store.setState({ taskErrors: { [status.id]: error } })
+            if (hostId) setHostTaskError(hostId, status.id, error)
+          }
+          request.mockClear()
+          if (fleet) {
+            const failure = computeFleetHarnessSummary().items.find(
+              (item) => item.hostId === hostId && item.agentId === status.id,
+            )?.failure
+            expect(failure).toBeTruthy()
+            retryFleetHarnessUpdate(hostId, status.id, failure!.retry)
+          } else retryHarnessUpdate(store, hostId, status)
+          await flushMicrotasks()
+          await flushMicrotasks()
+          return request.mock.calls
+            .map(([method]) => method)
+            .filter((method) => method.startsWith('agents.'))
+        }
+        const cli = {
+          command: 'codex',
+          installed: { path: '/bin/codex', version: '1.0.0', variable: null, problem: null },
+          method: null,
+          update: { version: '1.1.0', command: '/bin/codex update' },
+        }
+        let status = makeAgentStatus('codex', {
+          cli,
+          task: {
+            kind: 'update',
+            state: 'failed',
+            command: cli.update.command,
+            method: null,
+            progress: [],
+            error: 'failed',
+          },
+        })
+        expect(await retry()).toContain('agents.updateCli')
+        expect(await retry(true)).toContain('agents.updateCli')
+        status = { ...status, task: null }
+        expect(await retry()).toEqual([])
+        const question = useCommandQuestion.getState().question
+        expect(question?.commands[0]?.command).toBe(cli.update.command)
+        question!.answer(false)
+        await flushMicrotasks()
+        expect(request.mock.calls.flat()).not.toContain('agents.updateCli')
+        expect(await retry(true)).toEqual([])
+        useCommandQuestion.getState().question!.answer(true)
+        await flushMicrotasks()
+        await flushMicrotasks()
+        expect(request.mock.calls.flat()).toContain('agents.updateCli')
+
+        for (const missing of [null, { ...cli, installed: null }, { ...cli, update: null }]) {
+          status = { ...status, cli: missing }
+          expect(await retry(true)).toEqual(['agents.cancelTask'])
+          expect(useSettingsHostStore.getState().hostId).toBe(hostId)
+          expect(useViewStore.getState().settings).toMatchObject({
+            open: true,
+            section: 'harnesses',
+            item: 'codex',
+          })
+          const state = useAgentsStore.getState()
+          expect((hostId ? state.hostsTaskErrors[hostId] : state.taskErrors)?.codex).toBeUndefined()
+        }
+        const update = { adapterVersion: '1.1.0', cliVersion: null }
+        status = makeAgentStatus('claude-code', {
+          update,
+          package: { name: 'sdk', installed: true, version: '1.0.0' },
+        })
+        expect(await retry()).toContain('agents.update')
+        status = {
+          ...status,
+          cli: {
+            ...cli,
+            command: 'claude',
+            update: { version: '1.1.0', command: 'claude update' },
+          },
+          task: {
+            kind: 'update',
+            state: 'failed',
+            command: 'update sdk',
+            method: null,
+            updateRoute: 'package',
+            progress: [],
+            error: 'failed',
+          },
+        }
+        expect(await retry(true)).toContain('agents.update')
+        status = {
+          ...status,
+          task: null,
+          cli: null,
+          package: null,
+          release: { version: '1.0.0', registry: true },
+        }
+        expect(await retry()).toContain('agents.update')
+        status = {
+          ...status,
+          release: null,
+          package: { name: 'sdk', installed: false, version: '1.0.0' },
+        }
+        expect(await retry()).toEqual(['agents.cancelTask'])
+        expect(useViewStore.getState().settings.item).toBe('claude-code')
+      },
+    )
+
     it('coalesces concurrent cancelTask RPCs per harness in createAgentsStore and allows retries after settling', async () => {
       const { createAgentsStore } = await import('./agents')
       const claudeFirst = deferred<void>()
