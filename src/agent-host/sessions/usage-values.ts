@@ -60,25 +60,33 @@ export function sumModelTokens(models: ModelTokens[], usage: TokenTotals | null)
 }
 
 /**
- * Adds a request that ended to the session's tokens. An agent counts a turn only as it ends, so in
- * a long one the session would show fewer tokens than its latest request alone. A newer count of
- * the same request replaces it.
+ * Keeps the session's tokens up with the turn that runs. An agent counts a turn only as it ends, so
+ * in a long one the session would show fewer tokens than its latest request alone. Each request is
+ * added as it ends, and a newer count of the same one replaces it. A connection's own usage update
+ * brings the tokens the connection last saw, so the count goes into that too.
  */
 export function countRequest(live: Live, patch: SessionPatch): SessionPatch {
-  const { turn, replaying } = live
-  const request = patch.changes.lastRequest
-  const usage = patch.changes.usage ?? live.thread.session.usage
-  if (!turn || turn.ended || replaying || !usage || !request || request.output === null)
+  const { turn } = live
+  const { lastRequest: request, usage: update } = patch.changes
+  const usage = update ?? live.thread.session.usage
+  if (!turn || turn.ended || live.replaying) return patch
+  // A request from before the turn comes late from the turn before, which is counted already.
+  if (request && request.output !== null && request.at >= turn.startedAt) {
+    const { at, output, cacheRead, cacheWrite } = request
+    const input = request.input ?? 0
+    const total = input + (cacheRead ?? 0) + (cacheWrite ?? 0) + output
+    const tokens = { total, input, output, thought: null, cacheRead, cacheWrite }
+    const { counted } = turn
+    const shown = usage?.tokens ?? null
+    const before = counted?.at === at ? counted.before : (counted?.now ?? shown)
+    const base = counted ? counted.base : shown
+    turn.counted = { at, base, before, now: addTokenTotals(before, tokens) }
+  } else if (!update) {
     return patch
-  const { at, output, cacheRead, cacheWrite } = request
-  const input = request.input ?? 0
-  const base = turn.counted ? turn.counted.base : usage.tokens
-  const before = turn.counted?.at === at ? turn.counted.before : usage.tokens
-  turn.counted = { base, before, at }
-  const total = input + (cacheRead ?? 0) + (cacheWrite ?? 0) + output
-  const tokens = { total, input, output, thought: null, cacheRead, cacheWrite }
-  const counted = { ...usage, tokens: addTokenTotals(before, tokens) }
-  return { ...patch, changes: { ...patch.changes, usage: counted } }
+  }
+  if (!turn.counted || !usage) return patch
+  const tokens = turn.counted.now
+  return { ...patch, changes: { ...patch.changes, usage: { ...usage, tokens } } }
 }
 
 /** The session's model option, for an agent that names no model per turn. */
