@@ -57,6 +57,7 @@ import { opens } from './market-rows'
 import { PackPicture } from './pack-faces'
 import { ComponentPackPreview, ThemeComponentsMix } from './theme-components'
 import { useFirstLoadable, useListingCover, useThemePreviewImages } from './theme-preview-image'
+import { useNear } from './use-near'
 
 type ThemeThing = Extract<HereThing, { is: 'theme' }>
 type PackThing = Extract<HereThing, { is: 'pack' }>
@@ -129,7 +130,8 @@ function LookPicture({ thing }: { thing: ThemeThing }) {
     hostId === null
       ? resolveEffectiveTheme(state, item?.id ?? BUILTIN_THEME_ID)
       : (item?.theme ?? null)
-  const cover = useListingCover(item?.marketplace?.listingId)
+  const { ref: frame, near } = useNear(true)
+  const cover = useListingCover(item?.marketplace?.listingId, near)
   const { image } = useFirstLoadable(
     useThemePreviewImages(hostId === null ? (item?.id ?? null) : null, theme, cover),
   )
@@ -137,7 +139,7 @@ function LookPicture({ thing }: { thing: ThemeThing }) {
   const colors = (mode: ThemeMode) =>
     // Kettu's own look is no theme file, and has both modes.
     theme === null || themeVariant(theme, mode) ? themeColors(theme, mode) : undefined
-  return <ThemePicture light={colors('light')} dark={colors('dark')} image={image} />
+  return <ThemePicture light={colors('light')} dark={colors('dark')} image={image} frame={frame} />
 }
 
 function InUse({ thing, work }: { thing: ThemeThing; work: InstalledWork }) {

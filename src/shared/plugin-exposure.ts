@@ -702,6 +702,7 @@ export const HOST_METHODS_CLOSED = {
     'roles.previewMarketplace',
     'avatarPacks.readAvatar',
     'avatarPacks.previewAsset',
+    'market.communityTexts',
     'bots.checkFolder',
     'bots.agentHandoff',
     'bots.agentHandoffResult',

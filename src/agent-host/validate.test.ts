@@ -1174,6 +1174,24 @@ describe('createValidators', () => {
     expect(shot(`/api/v1/marketplace/listings/${id}/screenshots/${sha}`).shot.sha256).toBe(sha)
     rejects(() => shot(`https://example.com/${sha}`))
     rejects(() => shot(`/api/v1/marketplace/listings/${id}/screenshots/../icon`))
+    // So do a version's icon and preview image, in full or in the size a list names.
+    const image = (rest: string) => shot(`/api/v1/marketplace/listings/${id}/versions/${rest}`)
+    expect(image('1.0.0-rc.1/icon').shot.sha256).toBe(sha)
+    expect(image('1.0.0/preview/card').shot.sha256).toBe(sha)
+    rejects(() => image('../icon'))
+    rejects(() => image('1.0.0/files/theme.json'))
+    rejects(() => image('1.0.0/icon/../../2.0.0/files/a'))
+
+    // A list may be asked for without its pictures, and the workflows' own texts a page at a time.
+    expect(posix['market.community']({ textOnly: true })).toEqual({ textOnly: true })
+    expect(posix['market.community']({ textOnly: false })).toEqual({})
+    rejects(() => posix['market.community']({ textOnly: 1 }))
+    const texts = (items: unknown) => posix['market.communityTexts']({ items })
+    expect(texts([{ id, version: '1.0.0', other: 1 }])).toEqual({
+      items: [{ id, version: '1.0.0' }],
+    })
+    rejects(() => texts([{ id, version: '../1' }]))
+    rejects(() => texts(Array.from({ length: 51 }, () => ({ id, version: '1.0.0' }))))
 
     // A first publish's screenshots: the folder's by path and new ones by their bytes, in order.
     const first = (screenshots: unknown) =>
