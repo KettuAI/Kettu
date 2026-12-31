@@ -356,7 +356,10 @@ function isUnreadCompletedSummary(
   )
 }
 
-function isUnreadCompletedTask(task: TaskSummary, activeTaskIds?: ReadonlySet<string>): boolean {
+export function isUnreadCompletedTask(
+  task: TaskSummary,
+  activeTaskIds?: ReadonlySet<string>,
+): boolean {
   const shown = !task.manualUnread && activeTaskIds?.has(task.id)
   return task.archivedAt === null && task.unread && !shown
 }

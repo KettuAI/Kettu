@@ -31,8 +31,8 @@ export type SearchKind = GlobalSearchKind
 
 export type SearchAction =
   | 'newSession'
-  | 'markAllRead'
   | 'restartSession'
+  | 'markAllRead'
   | 'newBot'
   | 'newWorkflow'
   | 'manageRoles'
@@ -62,8 +62,8 @@ export type SearchAction =
 
 export const SEARCH_ACTIONS: readonly SearchAction[] = [
   'newSession',
-  'markAllRead',
   'restartSession',
+  'markAllRead',
   'newBot',
   'newWorkflow',
   'manageRoles',

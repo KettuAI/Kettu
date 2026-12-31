@@ -1053,12 +1053,40 @@ describe('markAllRead shortcut', () => {
     })
   })
 
-  it('uses the configured binding in the sessions group', () => {
+  it.each([true, false])('lists the configured sessions binding (desktop: %s)', (desktop) => {
     const overrides = { markAllRead: 'Mod+Alt+M' }
-    const list = buildShortcutList({ sendKey: 'enter', overrides })
+    const list = buildShortcutList({ sendKey: 'enter', overrides, desktop })
     expect(list).toContainEqual({ group: 'sessions', action: 'markAllRead', keys: 'Mod+Alt+M' })
     expect(CATALOG['shortcuts.markAllRead'].row).toBe('shortcut-markAllRead')
   })
+
+  it.each(['darwin', 'win32', 'linux'])(
+    'respects recording and terminal focus on %s',
+    (platform) => {
+      const base: ShortcutFocusContext = {
+        recording: false,
+        inTerminal: false,
+        inCodeEditor: false,
+        inTextInput: false,
+        inComposer: false,
+      }
+      const binding = resolveShortcut('markAllRead', {})
+      const allowed = (focus: Partial<ShortcutFocusContext>) =>
+        shouldAllowShortcutInFocus('markAllRead', binding, { ...base, ...focus }, platform, false)
+      expect(allowed({ inComposer: true })).toBe(true)
+      expect(allowed({ recording: true })).toBe(false)
+      expect(allowed({ inTerminal: true })).toBe(platform === 'darwin')
+      expect(
+        shouldAllowShortcutInFocus(
+          'markAllRead',
+          'Mod+Alt+M',
+          { ...base, inTerminal: true },
+          platform,
+          true,
+        ),
+      ).toBe(false)
+    },
+  )
 })
 
 describe('toggleSidePanel shortcut (#6440)', () => {

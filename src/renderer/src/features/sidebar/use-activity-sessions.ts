@@ -1,6 +1,9 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
+import { showsFailure } from '@shared/agent-host'
 import { ONLINE_HOSTS_FILTER } from '@shared/host-workspaces'
+import * as groups from '@shared/session-groups'
 import { updateTask } from '@renderer/features/tasks/actions'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { useBotsStore } from '@renderer/stores/bots'
 import {
   isAway,
@@ -12,6 +15,7 @@ import {
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
   activityBucketVersion,
+  hostOfSession,
   markSessionsRead,
   useSessionsStore,
 } from '@renderer/stores/sessions'
@@ -21,10 +25,9 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import { shownDoc, shownLayoutSessions, shownPanel, useViewStore } from '@renderer/stores/view'
 import {
   activityItems,
-  collectUnreadSessionIds,
-  collectUnreadTaskIds,
   countActivityItems,
   countActivitySessions,
+  isUnreadCompletedTask,
   keepSameActivityItems,
   sameActivityCounts,
   shownBotChatSessionId,
@@ -207,7 +210,7 @@ export function useActivitySessions(): {
 /** Take a fresh snapshot across online hosts even when Activity is closed or filtered. */
 export function markAllRead(): void {
   const view = useViewStore.getState()
-  const { byId: bots, requestsById, chatShown } = useBotsStore.getState()
+  const { byId: bots, chatShown } = useBotsStore.getState()
   const { summaries, hosts: taskHosts } = useTasksStore.getState()
   const activeKey = activeSessionIdsKey(view)
   const sideKey = activeSideIdsKey(activeKey, useSidesStore.getState().bySession, view)
@@ -217,17 +220,31 @@ export function markAllRead(): void {
   if (botChat) activeIds.add(botChat)
   const taskId = activeTaskIdKey(view)
   const activeTaskIds = taskId ? new Set([taskId]) : undefined
-  const { byId } = useSessionsStore.getState()
-  const completed = activityItems(byId, summaries, useProjectsStore.getState().projects, {
-    hosts: shownHosts(otherHosts(useHostsStore.getState()), ONLINE_HOSTS_FILTER),
-    taskHosts,
-    activeIds,
-    activeTaskIds,
-    bots,
-    requestsById,
-  }).filter((item) => item.bucket === 'completed')
-  void markSessionsRead(collectUnreadSessionIds(completed, activeIds))
-  for (const id of collectUnreadTaskIds(completed, activeTaskIds)) {
+  const hosts = shownHosts(otherHosts(useHostsStore.getState()), ONLINE_HOSTS_FILTER)
+  // Routine runs and finished children of busy parents have no Completed row.
+  const sessions = Object.values(useSessionsStore.getState().byId)
+  const counts = groups.runningSubagentCounts(sessions)
+  const sessionIds: string[] = []
+  for (const s of sessions) {
+    if (s.attention !== 'unread' || !groups.listed(s) || s.origin === 'bot_work') continue
+    if (!hosts.includes(hostOfSession(s)) || activeIds.has(s.id)) continue
+    if (groups.needsYou(s) || showsFailure(s)) continue
+    if (s.status === 'starting' || s.status === 'auth_required') continue
+    const count = groups.activeSubagentCount(s, counts.get(s.id) ?? 0)
+    if (groups.isGroupRunning(s, count) || groups.waitsForBackground(s, count)) continue
+    sessionIds.push(s.id)
+  }
+  const taskIds: string[] = []
+  for (const task of Object.values(summaries)) {
+    if (task.status === 'running' || !isUnreadCompletedTask(task, activeTaskIds)) continue
+    if (hosts.includes(taskHosts[task.id] ?? hostOfPath(task.projectPath))) taskIds.push(task.id)
+  }
+  markCompletedRead(sessionIds, taskIds)
+}
+
+export function markCompletedRead(sessionIds: string[], taskIds: string[]): void {
+  void markSessionsRead(sessionIds)
+  for (const id of taskIds) {
     void updateTask(id, { unread: false }).catch(() => {})
   }
 }
