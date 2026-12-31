@@ -887,6 +887,30 @@ describe('hook lifecycle events (#7029)', () => {
     expect(rows('Stop', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest')).toHaveLength(4)
   })
 
+  it.each([
+    ['*', 'TaskCreate'],
+    ['Task.*', 'TaskUpdate'],
+    ['mcp__kettu__.*', 'mcp__kettu__set_plan'],
+    ['TaskCreate|Bash', 'TaskCreate'],
+    ['^(?:Bash|TaskCreate)$', 'TaskCreate'],
+    ['^mcp__kettu__', 'mcp__kettu__set_plan'],
+    ['*', 'Bash'],
+    ['TaskCreate|Bash', 'Bash'],
+  ])('shows one rejection when %s blocks %s (#14462)', (matcher, name) => {
+    const use = { type: 'tool_use', id: 't', name, input: {} }
+    const hook = { type: 'system', hook_id: 'h', hook_name: `PreToolUse:${matcher}` }
+    const result = { type: 'tool_result', tool_use_id: 't', is_error: true, content: 'blocked' }
+    const { entries } = run([
+      { type: 'assistant', message: { content: [use] } },
+      { ...hook, subtype: 'hook_started' },
+      { ...hook, subtype: 'hook_response', exit_code: 2, stderr: 'blocked' },
+      { type: 'user', message: { content: [result] } },
+    ])
+    const title = name === 'Bash' ? 'Terminal' : expect.stringMatching(/^Hook failed/)
+    const content = [{ markdown: expect.stringContaining('blocked') }]
+    expect(entries).toMatchObject([{ title, content, status: 'failed' }])
+  })
+
   it('preserves full PowerShell command, exit code, stderr, and stdout on failed hook_response', () => {
     const stderr =
       '& : File C:\\Users\\alice\\.claude\\hooks\\check-workflow.ps1 cannot be loaded because running scripts is disabled on this system.'

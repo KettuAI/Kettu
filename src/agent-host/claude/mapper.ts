@@ -303,6 +303,7 @@ export class ClaudeMapper {
   private readonly streamed = new Set<string>()
   private readonly replies = new RepliesByUuid()
   private readonly tools = new Map<string, Tool>()
+  private readonly pendingTools = new WeakMap<MapperContext['scope'], Map<string, string>>()
   /** The task id of the subagent each Agent call started, by the call's id. */
   private readonly subagents = new Map<string, string>()
   /** The session each running subagent's state goes to, by its task id. */
@@ -978,6 +979,11 @@ export class ClaudeMapper {
     const out = output()
     const { name } = block
     if (!preview) this.tools.set(block.id, { name, input: block.input, sessionId })
+    if (!preview && !ctx.replaying) {
+      const pending = this.pendingTools.get(ctx.scope) ?? new Map<string, string>()
+      pending.set(block.id, name)
+      this.pendingTools.set(ctx.scope, pending)
+    }
     // The host wrote the plan or the report from the call itself; a call that waits for an answer keeps its row.
     if (isClaudeRowlessCall(name) && !asked) return out
     if (name === 'TodoWrite') {
@@ -1131,6 +1137,7 @@ export class ClaudeMapper {
     structured: unknown,
   ): MapperOutput {
     const out = output()
+    this.pendingTools.get(ctx.scope)?.delete(block.tool_use_id)
     if (block.is_error === true && this.unreported.delete(block.tool_use_id)) {
       // A refused command started nothing; the list or an end would say so if Claude Code sent one.
       if (this.unreported.size === 0 && this.working.size === 0 && this.told === null) {
@@ -1732,9 +1739,11 @@ export class ClaudeMapper {
     })
     const { hookEvent, command } = hook
     const tool = hookEvent === 'PreToolUse' ? hook.hookMatcher : ''
-    const rowless = tool === null || PLAN_TOOLS.has(tool) || isClaudeRowlessCall(tool)
-    const shown = !rowless || isClaudeRowWhenFailed(tool ?? '')
-    if (exitCode === 2 && shown && EXIT_2_SHOWN.has(hookEvent ?? '')) return []
+    const shown = (name: string) =>
+      !PLAN_TOOLS.has(name) && (!isClaudeRowlessCall(name) || isClaudeRowWhenFailed(name))
+    const blocked = exitCode === 2 && EXIT_2_SHOWN.has(hookEvent ?? '') && tool !== null
+    const pattern = blocked && /[^\w-]/.test(tool)
+    if (blocked && !pattern && shown(tool)) return []
     const source = hookString(message.source) ?? tracked?.source ?? null
     const stderr = hookString(message.stderr) ?? (tracked?.stderr.trim() ? tracked.stderr : null)
     const stdout = hookString(message.stdout) ?? (tracked?.stdout.trim() ? tracked.stdout : null)
@@ -1760,6 +1769,13 @@ export class ClaudeMapper {
         sessionId: targetSession,
         map: (ctx) => {
           const out = output()
+          if (pattern) {
+            // Hooks carry no call id. Only suppress patterns if every possible call has a row.
+            const names = tool.length <= 256 && tool.replace(/^\^([\w-]+)\$$/, '$1')
+            if (names && names.split('|').every((n) => /^[\w-]+$/.test(n) && shown(n))) return out
+            const calls = this.pendingTools.get(ctx.scope)
+            if (calls?.size && calls.values().every(shown)) return out
+          }
           const previous = this.failedHooks.get(dedupeKey)
           if (
             previous &&
