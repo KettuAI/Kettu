@@ -65,6 +65,14 @@ export async function settleRefreshes(
  */
 export async function prepareSlotForRemoval(deps: PrepareRemoveDeps, slot: Slot): Promise<void> {
   slot.removing = true
+  slot.removalRun = runRemoval(deps, slot)
+  return slot.removalRun
+}
+
+async function runRemoval(deps: PrepareRemoveDeps, slot: Slot) {
+  const released = slot.releasedRemoval
+  await slot.removalRun?.catch(() => {})
+  if (slot.releasedRemoval !== released) return
   cancelOpenCodeAccounts([slot])
   deps.cancelAgyLogin(slot.id)
   if (slot.resetsRetry) {
@@ -76,7 +84,9 @@ export async function prepareSlotForRemoval(deps: PrepareRemoveDeps, slot: Slot)
     deps.stopAccountServers(slot),
     deps.cancelAntigravityUsage(slot),
   ])
+  if (slot.releasedRemoval !== released) return
   await settleRefreshes(inFlightRefreshes(slot))
+  if (slot.releasedRemoval !== released) return
   // Stop once more in case an in-flight refresh raced a spawn right before `slot.removing` flipped.
   if (slot.launched || slot.starting || slot.stopping) {
     await deps.stopProcess(slot).catch(() => {})
@@ -84,7 +94,11 @@ export async function prepareSlotForRemoval(deps: PrepareRemoveDeps, slot: Slot)
 }
 
 /** Clears the removal hold when folder deletion fails so the still-registered agent stays usable. */
-export function releaseSlotRemoval(slot: Slot): void {
+export async function releaseSlotRemoval(slot: Slot): Promise<void> {
+  const run = slot.removalRun
+  slot.releasedRemoval = run
+  await run?.catch(() => {})
+  if (slot.removalRun !== run) return
   slot.removing = false
 }
 

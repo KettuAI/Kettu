@@ -1,4 +1,7 @@
 import '@renderer/styles/affect/settings-appearance.css'
+import '@renderer/styles/affect/settings-harnesses.css'
+import '@renderer/styles/affect/settings-remote.css'
+import '@renderer/styles/affect/settings-shortcuts.css'
 import '@renderer/styles/affect/settings-ssh.css'
 import '@renderer/styles/affect/settings-model-line.css'
 import '@renderer/styles/sync-settings.css'

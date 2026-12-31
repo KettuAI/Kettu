@@ -75,7 +75,7 @@ describe('prepareSlotForRemoval (#12892)', () => {
     expect(cancelAntigravityUsage).toHaveBeenCalledWith(slot)
     expect(order[0]).toBe('cancelAgyLogin')
 
-    releaseSlotRemoval(slot)
+    await releaseSlotRemoval(slot)
     expect(slot.removing).toBe(false)
   })
 })

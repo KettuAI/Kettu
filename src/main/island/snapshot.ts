@@ -20,6 +20,7 @@ import type { PendingRequest, PendingTool } from '@shared/pending-requests'
 import type { LimitView } from '@shared/plan-limits'
 import {
   activeSubagentCount,
+  hasUnreadReply,
   isGroupRunning,
   listed,
   needsYou,
@@ -441,7 +442,7 @@ export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnap
         !isSignIn &&
         !isRunning &&
         !isStarting &&
-        summary.attention === 'unread' &&
+        hasUnreadReply(summary) &&
         !waitsForBackground(summary, subagents)
 
       if (isWaiting || isSignIn) waiting++

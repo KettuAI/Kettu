@@ -104,6 +104,7 @@ export class AgentFolders {
    * existing ones an agent may be given.
    */
   private readonly picked = new Set<string>()
+  private readonly removing = new Set<AgentId>()
 
   constructor(
     private readonly settings: SettingsStore,
@@ -306,6 +307,12 @@ export class AgentFolders {
    */
   async remove(agentId: unknown, trash: unknown, options?: unknown): Promise<void> {
     if (!isAgentId(agentId)) throw new SettingsError(`Unknown agent "${String(agentId)}"`)
+    if (this.removing.has(agentId)) throw new SettingsError(`${agentId} is already being removed`)
+    this.removing.add(agentId)
+    return this.removeAgent(agentId, trash, options).finally(() => this.removing.delete(agentId))
+  }
+
+  private async removeAgent(agentId: AgentId, trash: unknown, options?: unknown): Promise<void> {
     if (typeof trash !== 'boolean') throw new SettingsError('"trash" must be a boolean')
     let permanent = false
     if (options !== undefined && options !== null) {

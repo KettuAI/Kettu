@@ -22,6 +22,7 @@ import type { Platform } from '@shared/platform'
 import type { PermissionScope } from '@shared/routines'
 import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import type { ConfigOption, ToolEntry } from '@shared/thread'
+import type { AgentOptionsStore } from '../agent-options'
 import { isInside, pathKey, samePath } from '../paths'
 import { withinResolvedScope } from '../routines/scope'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
@@ -52,7 +53,17 @@ function savedValuesOf(
   return record.carry.values
 }
 
-/** Reads the permission mode persisted for a session, if any. */
+/** Looks up the cached permission mode option id for an unranked agent; null for ranked agents. */
+export function cachedModeIdOf(
+  agentId: AgentId,
+  options: Pick<AgentOptionsStore, 'get'> | undefined,
+): string | null | undefined {
+  return modeOptionIdFor(agentId) === null
+    ? options?.get(agentId)?.config.find((o) => o.category === 'mode')?.id
+    : null
+}
+
+/** Reads the permission mode string persisted for a session, if any. */
 export function storedModeOfRecord(
   record: Pick<SessionRecord, 'agentId' | 'config' | 'carry'>,
   cachedModeId: string | null | undefined,

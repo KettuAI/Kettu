@@ -3157,6 +3157,7 @@
       "targetNeedsUpdate": "请先把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本，再把 Bot 搬过去。两边都没有改动。",
       "unverifiedKept": "「{{name}}」已搬到 {{host}}，但对方未返回文件核对结果。本机原目录保留在 {{path}}。",
       "verifyFailedKept": "「{{name}}」已搬到 {{host}}，但文件核对不一致（{{detail}}）。本机原目录保留在 {{path}}。",
+      "fileChanged": "读取「{{path}}」时文件发生了变化，请重试。",
       "unsupportedEntry": "无法搬运不支持的文件类型「{{path}}」，已保留本机原目录。",
       "symlinkWindowsPermission": "无法在 Windows 上创建符号链接「{{path}}」：权限不足。请开启 Windows 开发者模式或以管理员身份运行后再试。",
       "symlinkFailed": "无法创建符号链接「{{path}}」：{{reason}}。"

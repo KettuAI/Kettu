@@ -1294,6 +1294,7 @@ import { KimiGoalController } from './sessions/kimi-goal'
 import { computeBackgroundWork, computeRunningWork } from './sessions/running-work'
 import {
   buildBotWorkPermissionSnapshot as buildBotWorkPermissionSnapshotHelper,
+  cachedModeIdOf as resolveCachedModeIdOf,
   resolveBotWorkspaceAdditionalDirectories,
   resolveNativeCallerLevel,
   savedModeRankOfRecord as resolveSavedModeRankOfRecord,
@@ -40453,9 +40454,7 @@ export class SessionManager {
   }
 
   private cachedModeIdOf(agentId: AgentId): string | null | undefined {
-    return modeOptionIdFor(agentId) === null
-      ? this.deps.options?.get(agentId)?.config.find((o) => o.category === 'mode')?.id
-      : null
+    return resolveCachedModeIdOf(agentId, this.deps.options)
   }
 
   /** Reads the saved mode rank from `record.config` and reports whether a mode key was persisted. */

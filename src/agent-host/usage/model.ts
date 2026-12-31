@@ -43,6 +43,8 @@ export interface UsageRow {
   usageUnknown?: boolean
   /** Read from a line a fork copied; the session it was copied from keeps the row. Not stored. */
   copied?: boolean
+  /** A backfill may add missing keys but must not replace existing rows. Not stored. */
+  insertOnly?: boolean
 }
 
 /** One model's part of a running total. */

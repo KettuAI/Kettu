@@ -1,3 +1,5 @@
+import '@renderer/styles/affect/settings-harnesses.css'
+import '@renderer/styles/affect/settings-remote.css'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isWeb } from '@renderer/lib/platform'

@@ -2632,6 +2632,7 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (bot.relocatedTo) return []
     return this.channels
       .listPairedTargets(bot.id, botChats(bot))
       .map((target) => ({ ...target, outboundFiles: this.channels.takesFiles(target.channelKey) }))
@@ -2685,7 +2686,7 @@ export class BotManager {
       )
     }
     const bot = this.bots.get(params.botId)
-    if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    if (!bot || bot.relocatedTo) throw notFound(`Bot ${params.botId} not found`)
 
     const files = await this.channelReplies.files.readPaths(
       { sessionId: params.callerSessionId, botId: bot.id, channelKey: params.channelKey },
@@ -3563,10 +3564,10 @@ export class BotManager {
   }
 
   /** Finds a Bot by its unique lowercase handle. */
-  findByHandle(handle: string): Bot | null {
+  findByHandle(handle: string, activeOnly = false): Bot | null {
     const clean = handle.trim().toLowerCase()
     for (const bot of this.bots.values()) {
-      if (bot.handle === clean) return bot
+      if ((!activeOnly || !bot.relocatedTo) && bot.handle === clean) return bot
     }
     return null
   }
@@ -3583,7 +3584,7 @@ export class BotManager {
     const seen = new Set<string>()
     const out: BotMentionTarget[] = []
     for (const handle of handles) {
-      const bot = this.findByHandle(handle)
+      const bot = this.findByHandle(handle, true)
       if (!bot || seen.has(bot.id) || !this.canSeeBot(sessionId, bot.id)) continue
       seen.add(bot.id)
       out.push({
@@ -9153,7 +9154,7 @@ export class BotManager {
     await this.load()
     await this.recallWorkOf(params.sessionId)
     const bot = this.bots.get(params.botId)
-    if (!bot || (!params.byUser && !this.canSeeBot(params.sessionId, bot.id))) {
+    if (!bot || bot.relocatedTo || (!params.byUser && !this.canSeeBot(params.sessionId, bot.id))) {
       throw notFound(`Bot ${params.botId} not found`)
     }
     const trail = this.handoffTrailOf(params.sessionId)
