@@ -83,6 +83,7 @@ export function folderQuestionsFile(stateDir: string, log: LogFn): JsonFile<Fold
 export interface FolderQuestionsHost {
   readonly live: Map<string, Live>
   readonly records: Map<string, SessionRecord>
+  botWorkRequestState?(sessionId: string): 'active' | 'terminal' | 'unknown'
   touch(sessionId: string): void
 }
 
@@ -109,7 +110,7 @@ export class FolderQuestions {
     const { sessions } = await this.file.load()
     for (const [id, question] of Object.entries(sessions)) {
       const record = this.host.records.get(id)
-      if (!record || record.archivedAt !== undefined) continue
+      if (!record || record.archivedAt !== undefined || this.staleBotWork(id, record)) continue
       if (workDir(record) !== question.cwd || answered(question)) continue
       this.open.set(id, question)
     }
@@ -121,16 +122,23 @@ export class FolderQuestions {
   }
 
   get(sessionId: string): FolderQuestion | undefined {
+    this.dropStale(sessionId)
     return this.open.get(sessionId)
   }
 
   /** The entry of the card that waits in the session's thread. */
   entryOf(sessionId: string): string | undefined {
+    this.dropStale(sessionId)
     return this.open.get(sessionId)?.entryId
   }
 
   ofFolder(folder: string): [string, FolderQuestion][] {
-    return [...this.open].filter(([, question]) => question.folder === folder)
+    const questions: [string, FolderQuestion][] = []
+    for (const [id, question] of this.open) {
+      if (question.folder !== folder || this.dropStale(id)) continue
+      questions.push([id, question])
+    }
+    return questions
   }
 
   set(sessionId: string, question: FolderQuestion): void {
@@ -148,11 +156,32 @@ export class FolderQuestions {
 
   /** Where a card waits: in the session itself, or only below, in one started from it. */
   asks(sessionId: string): SessionSummary['folderAsk'] {
+    this.dropStale(sessionId)
     if (this.open.has(sessionId) && this.shown(sessionId)) return 'here'
-    for (const id of this.open.keys()) {
+    for (const id of [...this.open.keys()]) {
+      if (this.dropStale(id)) continue
       if (this.shown(id) && this.starters(id).includes(sessionId)) return 'below'
     }
     return undefined
+  }
+
+  private staleBotWork(sessionId: string, record: SessionRecord): boolean {
+    if (record.origin !== 'bot_work') return false
+    if (record.worktree?.removed !== undefined) return true
+    return this.host.botWorkRequestState?.(sessionId) === 'terminal'
+  }
+
+  private dropStale(sessionId: string): boolean {
+    const question = this.open.get(sessionId)
+    if (!question) return false
+    const record = this.recordOf(sessionId)
+    if (record && this.staleBotWork(sessionId, record)) {
+      this.open.delete(sessionId)
+      this.save()
+      this.touchFrom(sessionId)
+      return true
+    }
+    return false
   }
 
   /**

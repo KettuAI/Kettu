@@ -15,11 +15,17 @@ import type { FolderDeclared } from '../project-settings'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
-import { projectHooksFile, projectMcpFile, returnedFile, sessionsFile } from '../storage'
+import {
+  projectHooksFile,
+  projectMcpFile,
+  returnedFile,
+  sessionsFile,
+  type SessionRecord,
+} from '../storage'
 import { inThreadWorker } from '../testing/thread-worker'
 import { ThreadStore } from '../threads/store'
-import type { SessionEvents } from './deps'
-import { parseFolderQuestionsFile } from './folder-questions'
+import type { BotWorkRequestState, SessionEvents } from './deps'
+import { FolderQuestions, folderQuestionsFile, parseFolderQuestionsFile } from './folder-questions'
 
 let dir = ''
 /** Declares nothing; the sessions that start others work here. */
@@ -275,6 +281,77 @@ describe('a card about a folder that waits for an answer', () => {
     expect((await sessions.requests(child)).entries).toMatchObject([{ kind: 'project_mcp' }])
     expect(await cards(child)).toMatchObject([{ decision: null }])
     expect(projectHooks.snapshot()).toEqual({})
+  })
+
+  it('clears a terminal Bot work ask but keeps an active request protected', async () => {
+    let state: BotWorkRequestState = 'unknown'
+    const records = new Map<string, SessionRecord>()
+    const touched: string[] = []
+    const makeQuestions = () =>
+      new FolderQuestions(
+        {
+          live: new Map(),
+          records,
+          botWorkRequestState: () => state,
+          touch: (sessionId) => touched.push(sessionId),
+        },
+        folderQuestionsFile(path.join(dir, 'state'), () => {}),
+      )
+    const questions = makeQuestions()
+    const question = {
+      entryId: 'entry:synthetic',
+      folder: repo,
+      cwd: repo,
+      servers: [],
+      settings: { harness: 'codex', digest: 'd-1' },
+    }
+    const record = (id: string, origin: SessionRecord['origin']): SessionRecord =>
+      ({ id, projectPath: repo, origin }) as SessionRecord
+
+    records.set('bot-work', record('bot-work', 'bot_work'))
+    questions.set('bot-work', question)
+    records.set('ordinary', record('ordinary', 'user'))
+    questions.set('ordinary', { ...question, entryId: 'entry:ordinary' })
+    state = 'active'
+    expect(questions.asks('bot-work')).toBe('here')
+    await questions.flush()
+
+    state = 'terminal'
+    const terminalReload = makeQuestions()
+    await terminalReload.load(() => false)
+    expect(terminalReload.asks('bot-work')).toBeUndefined()
+    expect(terminalReload.asks('ordinary')).toBe('here')
+    await terminalReload.flush()
+
+    state = 'unknown'
+    terminalReload.set('bot-work', question)
+    await terminalReload.flush()
+    const unknownReload = makeQuestions()
+    await unknownReload.load(() => false)
+    expect(unknownReload.asks('bot-work')).toBe('here')
+    state = 'terminal'
+    expect(unknownReload.asks('bot-work')).toBeUndefined()
+
+    records.set('removed-work', {
+      ...record('removed-work', 'bot_work'),
+      worktree: {
+        path: repo,
+        branch: 'synthetic',
+        base: 'dev',
+        baseOid: '0'.repeat(40),
+        removed: 'branch',
+      },
+    })
+    unknownReload.set('removed-work', { ...question, entryId: 'entry:removed' })
+    state = 'unknown'
+    expect(unknownReload.asks('removed-work')).toBeUndefined()
+
+    await unknownReload.flush()
+    const stored = JSON.parse(
+      await readFile(path.join(dir, 'state', 'folder-questions.json'), 'utf8'),
+    )
+    expect(Object.keys(stored.sessions)).toEqual(['ordinary'])
+    expect(touched).toContain('bot-work')
   })
 
   it('is answered after its session left memory, for the next session of the folder', async () => {

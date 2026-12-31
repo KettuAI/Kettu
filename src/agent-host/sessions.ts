@@ -1766,7 +1766,12 @@ export class SessionManager {
   constructor(private readonly deps: SessionManagerDeps) {
     this.sessionIndexes = new SessionIndexes(deps.platform)
     this.folderQuestions = new FolderQuestions(
-      { live: this.live, records: this.records, touch: (sessionId) => this.touch(sessionId) },
+      {
+        live: this.live,
+        records: this.records,
+        botWorkRequestState: deps.botWorkRequestState,
+        touch: (sessionId) => this.touch(sessionId),
+      },
       folderQuestionsFile(path.dirname(deps.file.file), (level, message) =>
         deps.diagnostics.log(level, message),
       ),

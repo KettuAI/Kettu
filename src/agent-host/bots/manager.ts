@@ -3302,6 +3302,22 @@ export class BotManager {
   }
 
   /**
+   * Returns an explicit request state for startup-safe cleanup of stale folder questions. Before
+   * BotManager has loaded its ledger, or when the session belongs to no known request, the state
+   * is unknown rather than terminal so a transient false cannot discard a live ask.
+   */
+  botWorkRequestStateForSession(sessionId: string): 'active' | 'terminal' | 'unknown' {
+    if (!this.loaded) return 'unknown'
+    let found = false
+    for (const req of this.requests.values()) {
+      if (req.sessionId !== sessionId || req.archivedAt !== null || req.supersededBy) continue
+      found = true
+      if (!canDeleteBotRequest(req)) return 'active'
+    }
+    return found ? 'terminal' : 'unknown'
+  }
+
+  /**
    * Whether a local `bot_work` session is linked only to superseded `BotRequest` attempts, so
    * plan-limit auto-continuation never wakes an older attempt after a retry replaced it.
    */
