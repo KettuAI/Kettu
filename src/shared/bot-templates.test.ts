@@ -137,6 +137,45 @@ defaults:
     }
   })
 
+  it('takes the limits a Bot can have and refuses the rest', () => {
+    const read = (limits: string) =>
+      validateBotTemplateFiles(
+        makeFiles(`format: 1\nname: Bot\ndescription: Runs\ndefaults:\n  limits: { ${limits} }\n`),
+      )
+    const good = read('maxConcurrent: 2, maxDailyRuns: 5, maxRunMinutes: 30')
+    expect(good.ok && good.manifest.defaults?.limits).toEqual({
+      maxConcurrent: 2,
+      maxDailyRuns: 5,
+      maxRunMinutes: 30,
+    })
+    for (const limits of [
+      'maxConcurrent: -1',
+      'maxConcurrent: 1.5',
+      'maxConcurrent: .inf',
+      'maxDailyRuns: 0',
+      'maxDailyRuns: .nan',
+      'maxRunMinutes: 31',
+      'maxRunMinutes: "30"',
+    ]) {
+      const refused = read(limits)
+      expect(refused.ok, limits).toBe(false)
+      if (!refused.ok) expect(JSON.stringify(refused.problems)).toContain(limits.split(':')[0])
+    }
+  })
+
+  it('keeps the starters of every language', () => {
+    const read = validateBotTemplateFiles(
+      makeFiles(
+        'format: 1\nname: Bot\ndescription: Runs\nstarters:\n  zh-CN: [开始]\n  en: [Start, Stop]\n',
+      ),
+    )
+    expect(read.ok && read.manifest.starters).toEqual(['Start', 'Stop'])
+    expect(read.ok && read.manifest.startersByLanguage).toEqual({
+      'zh-CN': ['开始'],
+      en: ['Start', 'Stop'],
+    })
+  })
+
   it('rejects YAML aliases and non-allowlisted file paths', () => {
     const aliased = validateBotTemplateFiles(
       makeFiles(`

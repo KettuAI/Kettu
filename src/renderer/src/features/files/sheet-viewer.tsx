@@ -36,7 +36,6 @@ import { isEditable } from '@renderer/features/artifacts/keys'
 import { readMedia } from '@renderer/lib/media-bytes'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { SheetChartView } from '@renderer/viewers/sheet/chart'
 import type { DocumentFailure } from './document-failure'
 import { Lines } from './file-preview'
@@ -421,16 +420,11 @@ function SheetGrid({
   useEffect(() => {
     const el = box.current
     if (!el) return
-    const resizeDefer = createShellResizeDeferrer(el, measure)
     const observer = new ResizeObserver(() => {
-      if (resizeDefer.defer()) return
       measure()
     })
     observer.observe(el)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [measure])
 
   const { rows, cols, metrics } = layout

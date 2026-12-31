@@ -2690,4 +2690,36 @@ describe('Bot remote dispatch on-demand SSH wake', () => {
     expect(ensureHostOnline).toHaveBeenCalledWith(standbyHost.id)
     expect(sent).toEqual({ ok: true, data: { delivered: 'sent' } })
   })
+
+  it('filters relocated former-host stubs from list_remote_bots responses (#14116)', async () => {
+    const host = makeHost()
+    const liveBot = { id: 'bot-live', name: 'Live', handle: 'live' }
+    const relocatedStub = {
+      id: 'bot-stub',
+      name: 'Relocated',
+      handle: 'relocated',
+      paused: true,
+      relocatedTo: { hostId: 'host-a', hostName: 'Host A', at: 10 },
+    }
+    const res = await handleBotRemoteCall({
+      call: { kind: 'list_remote_bots' },
+      hosts: [host],
+      openHostIds: new Set([host.id]),
+      getAccountContext: accountContext,
+      callHost: async (_hostId, method) =>
+        method === 'bots.list' ? { bots: [liveBot, relocatedStub], requests: [] } : null,
+    })
+    expect(res).toEqual({
+      ok: true,
+      data: [
+        {
+          hostId: host.id,
+          hostName: host.name,
+          platform: host.platform,
+          online: true,
+          bots: [liveBot],
+        },
+      ],
+    })
+  })
 })

@@ -17,7 +17,8 @@ import { useModelLine } from '@renderer/features/agents/model-line'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { press } from '@renderer/features/theme-components/press'
 import { Themed } from '@renderer/features/theme-components/themed'
-import { SessionMenuItems } from '@renderer/features/sidebar/session-menu'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import { SessionMenuItems } from '@renderer/features/sidebar/session-menu-lazy'
 import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
@@ -307,11 +308,13 @@ function SubagentBlock({
           onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
         >
           {/* A sub-agent's menu has no Delete: it goes when its parent goes. */}
-          <SessionMenuItems
-            summary={child}
-            onNewSubSession={rename.menu.onLeave}
-            onDelete={() => {}}
-          />
+          <PartBoundary>
+            <SessionMenuItems
+              summary={child}
+              onNewSubSession={rename.menu.onLeave}
+              onDelete={() => {}}
+            />
+          </PartBoundary>
         </ContextMenuContent>
       )}
     </ContextMenu>

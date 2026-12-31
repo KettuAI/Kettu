@@ -7,6 +7,8 @@
   "list": ", ",
   "or": " or ",
   "and": " and ",
+  "andQuoted": "” and “",
+  "sentences": " ",
   "row": {
     "startedHere": "Started here",
     "stoppedWorkflow": "Workflow",
@@ -31,7 +33,8 @@
     "needsYou": "Needs you",
     "failed": "Stuck",
     "waiting": "Waiting",
-    "stopped": "Stopped"
+    "stopped": "Stopped",
+    "skipped": "Left out"
   },
   "ended": {
     "running": "Running",
@@ -47,6 +50,11 @@
     "cancelBodyBranch": "Running steps stop, and the steps after them are not done. The changed files and every step's session stay.",
     "cancelConfirm": "Stop workflow",
     "keepRunning": "Keep running",
+    "skipStep": "Skip “{{step}}”",
+    "skipTo": "Go straight to “{{next}}”",
+    "skipToEnd": "The last step, so the task is done",
+    "finishEarly": "Good as it is",
+    "finishEarlyHint": "Leave out the rest and count it as done",
     "restartStep": "Restart this step",
     "deleteBody": "The task and its steps’ sessions will be deleted and can’t be recovered. Archive keeps them.",
     "deleteBodyBranch": "The task and its steps’ sessions will be deleted and can’t be recovered. Branch {{branch}} and its worktree stay.",
@@ -69,7 +77,52 @@
     "workflowStoppedNote": "You can still chat here",
     "keepGoing": "Keep going",
     "stopWorkflow": "Stop workflow",
-    "backToOrigin": "Back to the conversation"
+    "backToOrigin": "Back to the conversation",
+    "skip": "Skip this step",
+    "skippedTitle": "Skipped “{{step}}”",
+    "skippedNote": "Now on “{{next}}”, with every change so far",
+    "skippedDoneNote": "The workflow is done and every changed file is kept",
+    "undo": "Undo",
+    "open": "Open “{{step}}”",
+    "openWorkflow": "Open the workflow"
+  },
+  "leaveOut": {
+    "tip": "Leave this step out",
+    "step": "Leave “{{step}}” out",
+    "bringBack": "Bring back",
+    "bringBackStep": "Bring back “{{step}}”",
+    "bringBackTitle": "Bring back “{{step}}”?",
+    "kept": "The changed files and every step's session stay."
+  },
+  "outcome": {
+    "change": "The outcome is “{{outcome}}”. Change it",
+    "to": {
+      "back": "Back to “{{step}}”",
+      "on": "On to “{{step}}”",
+      "done": "Task done",
+      "dropped": "Task ends"
+    },
+    "title": "Change the outcome to “{{outcome}}”?",
+    "reopens": "The task opens again.",
+    "stops": {
+      "back_one": "“{{step}}” stops, and the workflow goes on from “{{target}}”.",
+      "back_other": "“{{step}}” stop, and the workflow goes on from “{{target}}”.",
+      "on_one": "“{{step}}” stops, and the workflow goes on to “{{target}}”.",
+      "on_other": "“{{step}}” stop, and the workflow goes on to “{{target}}”.",
+      "done_one": "“{{step}}” stops, and the task counts as done.",
+      "done_other": "“{{step}}” stop, and the task counts as done.",
+      "dropped_one": "“{{step}}” stops, and the task ends there.",
+      "dropped_other": "“{{step}}” stop, and the task ends there."
+    },
+    "goes": {
+      "back": "The workflow goes on from “{{target}}”.",
+      "on": "The workflow goes on to “{{target}}”.",
+      "done": "The task counts as done.",
+      "dropped": "The task ends there."
+    },
+    "noteBack": "Tell “{{step}}” what to change (optional)",
+    "noteOn": "Anything “{{step}}” should know (optional)",
+    "confirm": "Change to “{{outcome}}”"
   },
   "sentBack": {
     "byYou": "Sent back by you",

@@ -12,7 +12,6 @@ import { CenterFocusIcon, Download04Icon, PlayIcon } from '@hugeicons/core-free-
 import { animate, type AnimationPlaybackControls } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { reveal } from '@shared/artifact-sight'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { glide } from '@renderer/lib/motion'
 import { cn } from '@renderer/lib/utils'
 import { ArtifactIframe } from './artifact-iframe'
@@ -317,19 +316,12 @@ export const CanvasView = memo(function CanvasView({
         draw()
       }
     }
-    const resizeDefer = createShellResizeDeferrer(el, () => {
-      syncSize(el.clientWidth, el.clientHeight)
-    })
     const observer = new ResizeObserver(([entry]) => {
-      if (resizeDefer.defer()) return
       if (!entry) return
       syncSize(entry.contentRect.width, entry.contentRect.height)
     })
     observer.observe(el)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [fitAll, draw])
 
   // A new version may hold other pages: the camera stays, or fits them all if it was fitted; the
@@ -826,19 +818,12 @@ export function FocusedPage({
   useLayoutEffect(() => {
     const el = area.current
     if (!el) return
-    const resizeDefer = createShellResizeDeferrer(el, () => {
-      setSize({ width: el.clientWidth, height: el.clientHeight })
-    })
     const observer = new ResizeObserver(([entry]) => {
-      if (resizeDefer.defer()) return
       if (entry) setSize({ width: entry.contentRect.width, height: entry.contentRect.height })
     })
     observer.observe(el)
     el.focus({ preventScroll: true })
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [])
 
   const scale = size

@@ -9,11 +9,15 @@ import { communitySubject, type TileSize } from './tile-art'
 import { ItemTile } from './tiles'
 import { useListingLooks } from './use-work'
 
-/** Known by its looks where it is a theme or a pack, for which its listing is read once. */
+/** Known by its looks where it is a theme, a pack or a Bot, for which its listing is read once. */
 export function WorkTile({ work, size = 'row' }: { work: MarketListingRef; size?: TileSize }) {
   const { useMarketplaceStore } = useHostScope()
   const item = useListingLooks(work.id)
-  const looks = work.kind === 'theme' || work.kind === 'avatar-pack' || work.kind === 'agent-plugin'
+  const looks =
+    work.kind === 'theme' ||
+    work.kind === 'avatar-pack' ||
+    work.kind === 'bot-template' ||
+    work.kind === 'agent-plugin'
   useEffect(() => {
     if (!item && looks) void useMarketplaceStore.getState().loadCommunityListing(work.id)
   }, [item, looks, work.id, useMarketplaceStore])

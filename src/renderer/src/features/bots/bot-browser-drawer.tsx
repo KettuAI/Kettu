@@ -23,16 +23,18 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { addressText } from '@renderer/features/browser/address'
 import { SiteMark } from '@renderer/features/browser/site-mark'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { beginShellResize, createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { beginShellResize } from '@renderer/features/shell/shell-resize'
 import { BarRoom } from '@renderer/features/shell/top-bar'
 import { cn } from '@renderer/lib/utils'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import {
-  DEFAULT_BOT_BROWSER_WIDTH,
+  botDrawerWidth,
   MAX_BOT_BROWSER_WIDTH,
   MIN_BOT_BROWSER_CHAT_WIDTH,
   MIN_BOT_BROWSER_WIDTH,
   resolveBotBrowserLayout,
+  setBotDrawerWidth,
+  useBotPanelStore,
 } from '@renderer/stores/bot-panel'
 import {
   markTakenOverBrowserTabClosing,
@@ -64,7 +66,7 @@ export function BotBrowserDrawer({
   const { t } = useTranslation(['bots', 'browser'])
   const state = useBrowserStore((s) => s.bySession[sessionId])
   const externalState = useBrowserStore((s) => s.externalBySession[sessionId])
-  const [preferredWidth, setPreferredWidth] = useState(DEFAULT_BOT_BROWSER_WIDTH)
+  const preferredWidth = useBotPanelStore((s) => botDrawerWidth(s, 'browser'))
   const [sheetWidth, setSheetWidth] = useState(0)
   const [maximized, setMaximized] = useState(false)
   const [resizing, setResizing] = useState(false)
@@ -81,16 +83,11 @@ export function BotBrowserDrawer({
     }
     sync(el.clientWidth)
     if (typeof ResizeObserver === 'undefined') return
-    const resizeDefer = createShellResizeDeferrer(el, () => sync(el.clientWidth))
     const observer = new ResizeObserver(([entry]) => {
-      if (resizeDefer.defer()) return
       if (entry) sync(entry.contentRect.width)
     })
     observer.observe(el)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [containerRef])
 
   const layout = resolveBotBrowserLayout(sheetWidth, preferredWidth)
@@ -244,7 +241,7 @@ export function BotBrowserDrawer({
 
       if (commit && moved) {
         drawerEl.style.setProperty('--kbp-browser-w', `${lastAppliedWidth}px`)
-        setPreferredWidth(lastAppliedWidth)
+        setBotDrawerWidth('browser', lastAppliedWidth)
       } else if (!commit && moved) {
         drawerEl.style.setProperty('--kbp-browser-w', `${startWidth}px`)
         handle.setAttribute('aria-valuenow', String(startWidth))
@@ -461,7 +458,7 @@ export function BotBrowserDrawer({
             className="kbp-divider-handle app-region-no-drag"
             data-separator={resizing ? 'active' : undefined}
             onPointerDown={handleResizePointerDown}
-            onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_BROWSER_WIDTH)}
+            onDoubleClick={() => setBotDrawerWidth('browser', null)}
           />
         )}
       </section>

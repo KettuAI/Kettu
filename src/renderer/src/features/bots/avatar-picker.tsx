@@ -11,13 +11,12 @@ import {
   type InstalledAvatarPack,
 } from '@shared/avatar-packs'
 import { collectAvatarRigAssets } from '@shared/avatar-rig'
-import { BOT_AVATAR_EXT, BOT_AVATAR_TARGET_PX, encodeSquareAvatar } from '@shared/bot-avatar-image'
+import { BOT_AVATAR_EXT } from '@shared/bot-avatar-image'
 import {
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
   botAvatarPreset,
   type BotAvatar as BotAvatarSpec,
-  type BotAvatarMimeType,
   type BotAvatarPalette,
 } from '@shared/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -29,6 +28,7 @@ import {
   useAvatarPacksStore,
 } from '@renderer/stores/avatar-packs'
 import { openMarketplace } from '@renderer/stores/view'
+import { avatarFromFile, type PendingAvatarUpload } from './avatar-image'
 import { BotAvatar, BotPresetGlyph } from './bot-avatar'
 import { BotRig } from './bot-rig'
 import './bot-editor.css'
@@ -156,12 +156,6 @@ function PickerPackTile({
   )
 }
 
-export interface PendingAvatarUpload {
-  mimeType: BotAvatarMimeType
-  dataBase64: string
-  previewUrl: string
-}
-
 export interface PendingPackAvatarSelection {
   packId: string
   avatarId: string
@@ -170,65 +164,6 @@ export interface PendingPackAvatarSelection {
   previewUrl: string | null
   /** Host where the selected pack is installed (`null` for this computer / local host). */
   sourceHostId?: string | null
-}
-
-function drawSquareCanvas(bitmap: ImageBitmap, size: number): HTMLCanvasElement | null {
-  const side = Math.min(bitmap.width, bitmap.height)
-  const sx = Math.floor((bitmap.width - side) / 2)
-  const sy = Math.floor((bitmap.height - side) / 2)
-  const canvas = document.createElement('canvas')
-  canvas.width = size
-  canvas.height = size
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return null
-  ctx.imageSmoothingEnabled = true
-  ctx.imageSmoothingQuality = 'high'
-  ctx.clearRect(0, 0, size, size)
-  ctx.drawImage(bitmap, sx, sy, side, side, 0, 0, size, size)
-  return canvas
-}
-
-function canvasHasTransparency(canvas: HTMLCanvasElement): boolean {
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return true
-  try {
-    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
-    for (let i = 3; i < data.length; i += 4) {
-      if (data[i]! < 255) return true
-    }
-    return false
-  } catch {
-    return true
-  }
-}
-
-/** Center-crops an uploaded image to 160x160 and compresses it to <= 64 KB on canvas. */
-async function compressSquareAvatar(file: File): Promise<PendingAvatarUpload | null> {
-  const bitmap = await createImageBitmap(file)
-  try {
-    const primary = drawSquareCanvas(bitmap, BOT_AVATAR_TARGET_PX)
-    if (!primary) return null
-    const canvases = new Map<number, HTMLCanvasElement>([[BOT_AVATAR_TARGET_PX, primary]])
-    let transparent: boolean | null = null
-    return encodeSquareAvatar({
-      hasTransparency: () => {
-        transparent ??= canvasHasTransparency(primary)
-        return transparent
-      },
-      toDataURL: (size, mime, quality) => {
-        let canvas = canvases.get(size)
-        if (!canvas) {
-          const drawn = drawSquareCanvas(bitmap, size)
-          if (!drawn) return ''
-          canvas = drawn
-          canvases.set(size, canvas)
-        }
-        return quality === undefined ? canvas.toDataURL(mime) : canvas.toDataURL(mime, quality)
-      },
-    })
-  } finally {
-    bitmap.close()
-  }
 }
 
 export function AvatarPicker({
@@ -322,7 +257,7 @@ export function AvatarPicker({
     if (!file) return
     setUploadError(null)
     try {
-      const compressed = await compressSquareAvatar(file)
+      const compressed = await avatarFromFile(file)
       if (!compressed) {
         setUploadError(t('avatar.uploadTooLarge'))
         return

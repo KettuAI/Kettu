@@ -52,22 +52,34 @@ export function openCodeExecutable(h: Harness): string | null {
   return h.cliInstallTarget ?? binaryProgramOf(h.def, h.detection)
 }
 
+interface OpenCodeUpdateTarget {
+  command: string | null
+  versionProbe: Promise<void> | null
+}
+
+export function openCodeUpdateTarget(h: Harness): OpenCodeUpdateTarget {
+  return { command: openCodeExecutable(h), versionProbe: h.binaryVersionAsked }
+}
+
 /** An update must refuse to replace a locked executable, even after all known processes exit. */
 export async function waitForOpenCodeRelease(
   slots: readonly Slot[],
   platform: Platform,
-  command: string | null,
+  target: OpenCodeUpdateTarget,
   signal?: AbortSignal,
 ): Promise<void> {
   const [slot] = slots
   if (platform !== 'win32' || slot?.def.id !== 'opencode' || !updating(slot)) return
-  // Standalone CLI children are not in the account server map.
+  // The harness version probe and standalone CLI children are not in the server map.
   const runs = slots.flatMap((s) => [s.providersRun, s.providerActionRun])
+  runs.push(slot.h.binaryVersionAsked)
+  if (target.versionProbe !== slot.h.binaryVersionAsked) runs.push(target.versionProbe)
   await settleRefreshes(
     runs.filter((run) => run !== null),
     signal,
   )
-  if (!(await waitForOpenCodeUnlock(command, { signal }))) {
+  if (!(await waitForOpenCodeUnlock(target.command, { signal }))) {
+    signal?.throwIfAborted()
     throw new HostError('busy', t('agent.stillRunning', { agent: slot.def.name }))
   }
 }
@@ -77,16 +89,14 @@ export async function waitForOpenCodeUnlock(
   command: string | null,
   { inUse, signal }: { inUse?: () => boolean; signal?: AbortSignal },
 ): Promise<boolean> {
-  signal?.throwIfAborted()
-  if (inUse?.()) return false
+  if (signal?.aborted || inUse?.()) return false
   if (!command || !path.win32.isAbsolute(command)) return true
   const program = await unwrapDelegatedCommand(command)
   if (!/\.exe$/i.test(program) || isNodeBinary(program, 'win32')) return true
   // Windows can keep the file locked briefly after the child reports both exit and close.
   for (const wait of [0, 25, 50, 100, 200, 400]) {
     if (wait) await sleepWithAbort(wait, signal)
-    signal?.throwIfAborted()
-    if (inUse?.()) return false
+    if (signal?.aborted || inUse?.()) return false
     try {
       const handle = await open(program, 'r+')
       await handle.close()

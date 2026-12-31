@@ -39,8 +39,15 @@
   "examples": {
     "heading": "从示例开始",
     "hint": "打开填好这些的新建定时任务，创建之前什么都不运行。",
+    "fillHint": "点击即可填入下方的名称、提示词、计划和权限，创建之前不会运行。",
     "use": "使用",
+    "selected": "已填入",
+    "collapse": "收起",
+    "expand": "展开",
+    "appliedToast": "已填入「{{name}}」",
+    "undo": "撤销",
     "open": "从 {{name}} 开始",
+    "fill": "填入 {{name}} 示例",
     "triage": {
       "name": "早间整理",
       "prompt": "总结上次运行以来新开或更新的 issue 和 PR，标出紧急的。"

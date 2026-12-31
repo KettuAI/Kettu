@@ -520,6 +520,33 @@ export function dayKey(ts: number) {
 }
 `
 
+// The web images scenario's reply. Nothing is asked for them until a click.
+const PICTURES = 'https://raw.githubusercontent.com/KettuAI/Kettu/main/assets'
+export const WEB_IMAGES_REPLY = `两张截图的对比：
+
+| 浅色 | 深色 |
+| --- | --- |
+| ![浅色工作台](${PICTURES}/workbench-light.webp) | ![深色工作台](${PICTURES}/workbench-dark.webp) |
+
+单独一张，下面还有一句话：
+![Marketplace 首页，说明文字很长时只显示一行，后面的省略掉](${PICTURES}/marketplace-light.webp)
+这句话紧跟在图片后面。
+
+没有说明文字的，和要跳转的：
+
+![](${PICTURES}/mobile-light.webp)
+
+![从 github.com 跳转过来的图片](https://github.com/KettuAI/Kettu/raw/main/assets/workflows-light.webp)
+
+已经不在的，和多人共用的存储地址：
+
+![上周的截图](${PICTURES}/not-there.png)
+
+![存储桶里的图片](https://s3.amazonaws.com/kettu-example-bucket/report.png)
+
+最近一次构建 ![构建状态](https://img.shields.io/badge/build-passing-green) 已通过，可以发布。
+`
+
 // The media scenario's reply: pictures, a video and a file that cannot play, which it expects in
 // the project's `media` folder; any that is missing shows as such.
 export const MEDIA_REPLY = `修复后的 Usage 页：

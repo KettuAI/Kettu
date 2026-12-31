@@ -38,7 +38,7 @@ export interface NormalizedRoleDraft {
 }
 
 /** What names a role and where it is kept; the rest of it is configuration that a copy takes along. */
-type RoleIdentity = 'ref' | 'slug' | 'origin' | 'file' | 'enabled'
+type RoleIdentity = 'ref' | 'slug' | 'origin' | 'file' | 'enabled' | 'locales'
 
 /**
  * A role as the editor's fields. The records are typed by the role's own keys, so a field added to

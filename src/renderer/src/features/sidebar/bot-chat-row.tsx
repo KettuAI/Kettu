@@ -61,6 +61,7 @@ export const BotSubChatRow = memo(function BotSubChatRow({
   isWaiting,
   isWorking,
   isUnread,
+  hasOpenWork,
   at,
   channelView,
   handleRef,
@@ -88,6 +89,8 @@ export const BotSubChatRow = memo(function BotSubChatRow({
   /** A message is on its way in this chat. */
   isWorking: boolean
   isUnread: boolean
+  /** Work sent from this chat is still open. Only marked for themes: the work has a row of its own. */
+  hasOpenWork: boolean
   at: number
   channelView: BotChannelView | undefined
   /** Picks the row up to move it; the main chat has none. */
@@ -136,6 +139,7 @@ export const BotSubChatRow = memo(function BotSubChatRow({
       type="button"
       data-sidebar-row=""
       data-row-title={title}
+      data-open-work={hasOpenWork ? '' : undefined}
       tabIndex={-1}
       title={title}
       aria-current={selected ? 'page' : undefined}

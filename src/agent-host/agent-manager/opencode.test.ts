@@ -11,7 +11,7 @@ import type { Detection } from '../catalog'
 import { Diagnostics } from '../diagnostics'
 import { EnvironmentService } from '../shell-env'
 import { tempFolder } from '../testing/temp'
-import { openCodeExecutable, waitForOpenCodeRelease } from './opencode'
+import { openCodeUpdateTarget, waitForOpenCodeRelease } from './opencode'
 import { Harness, Slot } from './slot'
 
 const open = vi.hoisted(() => vi.fn())
@@ -45,7 +45,7 @@ describe('OpenCode executable release on Windows', () => {
   }
 
   function release(slot = updateSlot(), platform: Platform = 'win32') {
-    return waitForOpenCodeRelease([slot], platform, openCodeExecutable(slot.h))
+    return waitForOpenCodeRelease([slot], platform, openCodeUpdateTarget(slot.h))
   }
 
   function fakeTimeouts() {
@@ -140,16 +140,43 @@ describe('OpenCode executable release on Windows', () => {
     return { agents, runProgram, binary: path.win32.join(root, target) }
   }
 
+  it('waits for the planned version probe even if detection changes', async () => {
+    const { agents, runProgram } = await shimManager()
+    const version = Promise.withResolvers<{ version: string }>()
+    agents['deps'].detect = async () => detected(command)
+    agents['deps'].probeCli = () => version.promise
+    await agents.detectAll()
+    const plan = agents['cliUpdatePlan'].bind(agents)
+    agents['cliUpdatePlan'] = async (h) => {
+      h.binaryVersionAsked = null
+      return plan(h)
+    }
+    fakeTimeouts()
+    open.mockRejectedValue({ code: 'EBUSY' })
+    const rejected = expect(agents.updateCli('opencode')).rejects.toMatchObject({ code: 'busy' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect.soft(open).not.toHaveBeenCalled()
+    version.resolve({ version: '2.6.7' })
+    await vi.runAllTimersAsync()
+    await rejected
+    expect(open).toHaveBeenCalledWith(command, 'r+')
+    expect(runProgram).not.toHaveBeenCalled()
+  })
+
   it('blocks the installer when the native executable behind opencode.cmd stays busy', async () => {
     const { agents, runProgram, binary } = await shimManager()
     await agents.detectAll()
     fakeTimeouts()
-    open.mockRejectedValue({ code: 'EBUSY' })
+    const attempted = Promise.withResolvers<void>()
+    open.mockImplementation(async () => {
+      attempted.resolve()
+      throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+    })
     const rejected = expect(agents.updateCli('opencode')).rejects.toMatchObject({
       code: 'busy',
       data: { agentId: 'opencode' },
     })
-    await vi.waitFor(() => expect(open).toHaveBeenCalled(), { interval: 5 })
+    await Promise.race([attempted.promise, rejected])
     await vi.runAllTimersAsync()
     await rejected
     expect(runProgram).not.toHaveBeenCalled()
@@ -240,12 +267,13 @@ describe('OpenCode executable release on Windows', () => {
     },
   )
 
-  it.each(['provider', 'lock'])('cancels an update during the %s wait', async (phase) => {
+  it.each(['provider', 'version', 'lock'])('cancels during the %s wait', async (phase) => {
     const { agents, runProgram } = await shimManager()
     await agents.detectAll()
     const slot = agents['slot']('opencode')
     slot.h.cliInstallTarget = command
     if (phase === 'provider') slot.providersRun = new Promise(() => {})
+    if (phase === 'version') slot.h.binaryVersionAsked = new Promise(() => {})
     open.mockRejectedValue({ code: 'EBUSY' })
     fakeTimeouts()
     const finished = vi.fn()
@@ -362,6 +390,24 @@ describe('OpenCode executable release on Windows', () => {
     await vi.runAllTimersAsync()
     await removing
     expect(open.mock.calls.length).toBeGreaterThan(1)
+  })
+
+  it('ends a pending removal lock wait immediately on quit', async () => {
+    const { agents, slot } = await removingAccount()
+    slot.h.cliInstallTarget = command
+    open.mockRejectedValue({ code: 'EBUSY' })
+    fakeTimeouts()
+    const finished = vi.fn()
+    const removing = agents.prepareRemove(slot.id).then(finished)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(open).toHaveBeenCalledOnce()
+    expect(finished).not.toHaveBeenCalled()
+    await agents.stopAll()
+    await vi.advanceTimersByTimeAsync(0)
+    expect.soft(finished).toHaveBeenCalledOnce()
+    await vi.runAllTimersAsync()
+    await removing
+    expect(open).toHaveBeenCalledOnce()
   })
 
   it('does not probe when the removed account was idle', async () => {

@@ -87,7 +87,8 @@ export function endMergeRefusal(task: TaskRecord, round: RoundRecord): string {
   const files = ending.conflicts.map((file) => `\`${file}\``).join(', ')
   if (ending.roundId !== round.id) {
     const other = task.rounds.find((r) => r.id === ending.roundId)
-    const step = task.workflow.steps.find((s) => s.id === other?.stepId)
+    const stepId = ending.stepId ?? other?.stepId
+    const step = task.workflow.steps.find((s) => s.id === stepId)
     return (
       `The task has not ended: the step "${step?.name ?? ending.lane}" is still resolving a merge ` +
       `in \`${folder}\`. Leave that merge alone, and report again once it is committed.`

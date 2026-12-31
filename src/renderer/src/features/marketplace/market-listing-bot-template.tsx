@@ -16,6 +16,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BotTemplatePreview } from '@shared/bot-templates'
+import { templateStarters } from '@shared/template-view'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -49,7 +50,7 @@ export function ListedBotTemplatePage({
   back,
   preview = false,
 }: ListedPageProps) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
   const { hostId } = scope
   const offline = useHostAway(hostId) !== null
@@ -84,6 +85,7 @@ export function ListedBotTemplatePage({
   const needs = installed && !newer ? null : item.needs
   const summary = listing.botTemplate
   const manifest = bundlePreview?.manifest ?? installed?.manifest ?? null
+  const starters = manifest ? templateStarters(manifest, i18n.language) : []
   const roleMarkdown = bundlePreview?.roleMarkdown ?? installed?.roleMarkdown ?? null
   const hasDelivery =
     bundlePreview?.hasDeliveryRule ??
@@ -309,10 +311,10 @@ export function ListedBotTemplatePage({
             </Shelf>
           )}
 
-        {manifest && manifest.starters.length > 0 && (
+        {starters.length > 0 && (
           <Shelf title={t('templates.starters')}>
             <Tray>
-              {manifest.starters.map((starter, idx) => (
+              {starters.map((starter, idx) => (
                 <TrayLine key={idx} icon={File02Icon} title={starter} />
               ))}
             </Tray>

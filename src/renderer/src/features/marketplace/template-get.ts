@@ -4,11 +4,16 @@
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { InstalledBotTemplate } from '@shared/bot-templates'
-import { DEFAULT_BOT_LIMITS, type BotAvatar, type BotView } from '@shared/bots'
+import { BOT_AVATAR_EXT } from '@shared/bot-avatar-image'
+import { DEFAULT_BOT_LIMITS, type BotAvatar, type BotLimits, type BotView } from '@shared/bots'
 import type { InstalledMarketRole } from '@shared/role-templates'
+import { isTimeLimit } from '@shared/routines'
+import { roleText, templateAnimal, templateRoutines, templateText } from '@shared/template-view'
 import type { AgentId } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
+import { avatarFromDataUrl } from '@renderer/features/bots/avatar-image'
 import { errorMessage } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
@@ -65,45 +70,42 @@ export function useBotsFromTemplate(
 }
 
 /** Builds a clean, prefilled New Bot draft from an installed Bot template and opens New Bot. */
-export function openNewBotFromTemplate(
+export async function openNewBotFromTemplate(
   template: InstalledBotTemplate,
   hostId: string | null,
   fallbackAgentId: AgentId,
-): void {
+): Promise<void> {
   const { manifest } = template
+  const text = templateText(template, currentLocale())
+  const routines = templateRoutines(manifest.suggestedEntries.routines)
   const avatarSpec = manifest.identity?.avatar
+  const animal = templateAnimal(avatarSpec)
+  const upload = template.staticAvatarDataUrl
+    ? await avatarFromDataUrl(template.staticAvatarDataUrl)
+    : null
   let avatar: BotAvatar = { kind: 'preset', preset: 'fox', palette: 'fox' }
-  if (avatarSpec?.mode === 'preset') {
-    avatar = { kind: 'preset', preset: avatarSpec.preset, palette: avatarSpec.palette }
-  } else if (avatarSpec?.mode === 'pack' && avatarSpec.fallback) {
-    avatar = {
-      kind: 'preset',
-      preset: avatarSpec.fallback.preset,
-      palette: avatarSpec.fallback.palette,
-    }
-  } else if (avatarSpec?.mode === 'static' && avatarSpec.fallback) {
-    avatar = {
-      kind: 'preset',
-      preset: avatarSpec.fallback.preset,
-      palette: avatarSpec.fallback.palette,
-    }
+  if (upload) {
+    avatar = { kind: 'image', file: `avatar.${BOT_AVATAR_EXT[upload.mimeType]}` }
+  } else if (animal) {
+    avatar = animal
+  } else if (avatarSpec && avatarSpec.mode !== 'preset' && avatarSpec.fallback) {
+    avatar = { kind: 'preset', ...avatarSpec.fallback }
   }
 
-  const limits = {
+  const { maxConcurrent, maxDailyRuns, maxRunMinutes } = manifest.defaults?.limits ?? {}
+  const limits: BotLimits = {
     ...DEFAULT_BOT_LIMITS,
-    ...(manifest.defaults?.limits?.maxConcurrent !== undefined
-      ? { maxConcurrent: manifest.defaults.limits.maxConcurrent }
-      : {}),
-    ...(manifest.defaults?.limits?.maxDailyRuns !== undefined
-      ? { maxDaily: manifest.defaults.limits.maxDailyRuns }
-      : {}),
+    ...(maxConcurrent !== undefined ? { maxConcurrent } : {}),
+    ...(maxDailyRuns !== undefined ? { maxDaily: maxDailyRuns } : {}),
+    ...(isTimeLimit(maxRunMinutes) ? { timeLimitMinutes: maxRunMinutes } : {}),
   }
 
   const prefill: BotPrefillDraft = {
-    name: manifest.name,
+    name: text.name,
     handle: manifest.identity?.handle ?? template.slug,
-    description: manifest.description,
+    description: text.description,
     avatar,
+    ...(upload ? { upload } : {}),
     agentId: (manifest.defaults?.agent as AgentId | undefined) ?? fallbackAgentId,
     model: manifest.defaults?.model ?? null,
     effort: manifest.defaults?.effort ?? null,
@@ -124,20 +126,17 @@ export function openNewBotFromTemplate(
       installedAt: Date.now(),
     },
     templateMeta: {
-      templateName: manifest.name,
+      templateName: text.name,
       templateVersion: template.version,
       ...(template.source.kind === 'marketplace' ? { listingId: template.source.listingId } : {}),
-      ...(avatarSpec?.mode === 'pack'
+      ...(avatarSpec?.mode === 'pack' && !animal
         ? { packRef: avatarSpec.pack, packAvatarId: avatarSpec.avatarId }
-        : {}),
-      ...(template.staticAvatarDataUrl
-        ? { staticAvatarDataUrl: template.staticAvatarDataUrl }
         : {}),
       grants: manifest.grants,
       skills: manifest.tools.skills,
       mcp: manifest.tools.mcp,
-      routines: manifest.suggestedEntries.routines,
-      starters: manifest.starters,
+      routines: routines.ready,
+      incompleteRoutines: routines.incomplete,
     },
   }
 
@@ -167,7 +166,7 @@ export function useGetBotTemplate(): {
         const template = await installBotTemplate(hostId, listingId)
         readyToast(
           t(before ? 'market.get.updated' : 'market.get.installed', {
-            name: template.name,
+            name: templateText(template, currentLocale()).name,
             version: template.version,
           }),
           t('templates.botWhere'),
@@ -190,7 +189,7 @@ export function useGetBotTemplate(): {
       const fallbackAgent = (Object.values(agentsById).find(
         (a) => a !== undefined && a.registered !== false && a.uninstalled !== true,
       )?.id ?? 'claude-code') as AgentId
-      openNewBotFromTemplate(ready, hostId, fallbackAgent)
+      await openNewBotFromTemplate(ready, hostId, fallbackAgent)
     },
     [agentsById, get, hostId],
   )
@@ -206,9 +205,8 @@ export function useRemoveBotTemplate(): (template: InstalledBotTemplate) => Prom
     async (template) => {
       try {
         await removeBotTemplate(hostId, template.id)
-        toast(t('templates.botCacheRemoved', { name: template.name }), undefined, {
-          tone: 'success',
-        })
+        const { name } = templateText(template, currentLocale())
+        toast(t('templates.botCacheRemoved', { name }), undefined, { tone: 'success' })
         return true
       } catch (error) {
         toast(errorMessage(error), undefined, { tone: 'warning' })
@@ -239,7 +237,7 @@ export function useGetMarketRole(): {
         const undo = () => void uninstallMarketRole(hostId, role.id).catch(() => {})
         readyToast(
           t(before ? 'market.get.updated' : 'market.get.installed', {
-            name: role.title,
+            name: roleText(role, currentLocale()).name,
             version: role.version,
           }),
           t('templates.roleWhere'),
@@ -266,10 +264,11 @@ export function useRemoveMarketRole(): (role: InstalledMarketRole) => Promise<bo
   return useCallback(
     async (role) => {
       const { source } = role
+      const { name } = roleText(role, currentLocale())
       const back = async (id: string) => {
         try {
           await installMarketRole(hostId, id)
-          toast(t('market.get.back', { name: role.title }), undefined, { tone: 'success' })
+          toast(t('market.get.back', { name }), undefined, { tone: 'success' })
         } catch (error) {
           toast(errorMessage(error), undefined, { tone: 'warning' })
         }
@@ -277,7 +276,7 @@ export function useRemoveMarketRole(): (role: InstalledMarketRole) => Promise<bo
       try {
         await uninstallMarketRole(hostId, role.id)
         toast(
-          t('market.get.gone', { name: role.title }),
+          t('market.get.gone', { name }),
           source.kind === 'marketplace'
             ? { label: t('market.do.undo'), onClick: () => void back(source.listingId) }
             : undefined,

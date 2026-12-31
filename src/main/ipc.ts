@@ -164,6 +164,7 @@ import { registerCaretIpc } from './caret-ipc'
 import { registerUnreadFilesIpc } from './unread-files-ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
 import { locateOutsideItem, openLocalFile, showLocalItem } from './open-file'
+import { withOwnFolder } from './own-folders'
 import { registerQuitConfirmationIpc, type QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
 import type { HostSessions } from './host-sessions'
@@ -1564,11 +1565,11 @@ export function registerIpcHandlers({
   }
 
   // Revealing selects the item in the file manager and never runs it, unlike shell.openPath.
-  handle('shell:show-item', 2, (_, target, withinRoot) => {
+  handle('shell:show-item', 2, async (_, target, withinRoot) => {
     if (withinRoot !== undefined) {
       return showLocalItem(target, { withinRoot, allowedWslDistros: allowedWslDistros() })
     }
-    shell.showItemInFolder(absolutePath(target))
+    shell.showItemInFolder(await withOwnFolder(absolutePath(target), app.getPath('userData')))
   })
   handle('shell:locate-item', 1, (_, target) => locateOutsideItem(target))
   // Opens an existing local regular file in its default app after validating it is not a folder or executable.

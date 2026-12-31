@@ -7,6 +7,7 @@ import type { InstalledAvatarPack } from '@shared/avatar-packs'
 import type { InstalledBotTemplate } from '@shared/bot-templates'
 import { cardDescription, cardName, type InstalledCard } from '@shared/market-cards'
 import type { InstalledMarketRole } from '@shared/role-templates'
+import { roleText, templateText } from '@shared/template-view'
 import { listingIdOf, type CommunityItem } from '@shared/market-community'
 import {
   catalogSkillId,
@@ -448,22 +449,22 @@ export function useHereThings({ builtIn = false }: { builtIn?: boolean } = {}): 
     }
     for (const template of botTemplates ?? []) {
       const { source } = template
-      const av = template.manifest.identity?.avatar
+      const text = templateText(template, locale)
       things.push({
         is: 'botTemplate',
         key: `bot-template:${template.id}`,
         kind: 'templates',
-        name: template.name,
-        line: template.description || null,
-        words: [template.name, template.slug, template.description],
+        name: text.name,
+        line: text.description || null,
+        words: [text.name, text.description, template.name, template.slug, template.description],
         maker:
           source.kind === 'marketplace'
             ? makers.listed(source.listingId, source.handle)
             : makers.you,
         tile: (
           <BotTemplateTile
-            name={template.name}
-            avatar={av?.mode === 'preset' ? av : null}
+            name={text.name}
+            avatar={template.manifest.identity?.avatar}
             staticDataUrl={template.staticAvatarDataUrl ?? null}
           />
         ),
@@ -480,13 +481,14 @@ export function useHereThings({ builtIn = false }: { builtIn?: boolean } = {}): 
     }
     for (const role of marketRoles ?? []) {
       const { source } = role
+      const text = roleText(role, locale)
       things.push({
         is: 'role',
         key: `role:${role.id}`,
         kind: 'templates',
-        name: role.title,
-        line: role.description || null,
-        words: [role.title, role.slug, role.description],
+        name: text.name,
+        line: text.description || null,
+        words: [text.name, text.description, role.title, role.slug, role.description],
         maker:
           source.kind === 'marketplace'
             ? makers.listed(source.listingId, source.handle)

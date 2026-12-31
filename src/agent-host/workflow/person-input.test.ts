@@ -146,6 +146,7 @@ async function createEngineHarness() {
       merging: async () => false,
       conflicts: async () => [],
       merge: async () => ({ merged: true, conflicts: [], error: null }),
+      abortMerge: async () => {},
       contains: async () => false,
       snapshot: async () => 'before',
       changedSince: async () => [],

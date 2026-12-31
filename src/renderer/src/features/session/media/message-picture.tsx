@@ -48,6 +48,7 @@ export function MessagePicture({
   picture,
   onAdd = addToSession,
   buttons = true,
+  menu,
   className,
   children,
   ...props
@@ -57,6 +58,8 @@ export function MessagePicture({
   onAdd?: (picture: MessagePictureRef) => void
   /** False for one too small for buttons, as a row's thumbnail. */
   buttons?: boolean
+  /** What more its menu holds, under its own items. */
+  menu?: ReactNode
   children: ReactNode
 } & Omit<ComponentProps<'span'>, 'children'>) {
   const { t } = useTranslation(['session', 'common'])
@@ -149,6 +152,7 @@ export function MessagePicture({
           <Glyph icon={Copy01Icon} />
           {t('viewer.copy')}
         </ContextMenuItem>
+        {menu}
       </ContextMenuContent>
     </ContextMenu>
   )

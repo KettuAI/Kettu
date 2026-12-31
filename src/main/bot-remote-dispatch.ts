@@ -1193,7 +1193,7 @@ export async function listRemoteHostBots(params: {
         hostName: hostDisplayName(h),
         platform: h.platform,
         online: true,
-        bots: listRes.value.bots,
+        bots: listRes.value.bots.filter((b) => !b.relocatedTo),
       }
     }),
   )

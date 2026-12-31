@@ -1,7 +1,7 @@
 // What the page of a thing is made of, whatever the thing is: sentences to try, its publisher's
 // pictures and description, the computers that have it, and the rows of its facts.
 
-import { useState, type ReactNode } from 'react'
+import { memo, useId, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { languageTag, pickLocalized } from '@shared/listing-locale'
 import { Markdown } from '@renderer/features/session/markdown'
@@ -9,6 +9,7 @@ import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { errorCode, errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { openViewer } from '@renderer/stores/viewer'
 import { ComputerRail } from './computer-rail'
 import { languageName, type ReadmeVersion } from './item-page-facts'
 import { MarketButton, MarketChoice, MarketPick, Shelf } from './market-ui'
@@ -50,17 +51,46 @@ export function AskShelf({
   )
 }
 
+const SCREENSHOT_URL = /^data:(image\/(?:png|webp|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/
+
+interface ShotsProps {
+  images: readonly { src: string; alt: string }[]
+}
+
+// Listing pages rebuild the array for translated captions. Avoid parsing unchanged data URLs.
+function sameShots({ images: a }: ShotsProps, { images: b }: ShotsProps) {
+  return a.length === b.length && a.every(({ src, alt }, i) => src === b[i].src && alt === b[i].alt)
+}
+
 /** The publisher's own pictures, in the order they gave them. */
-export function ShotsShelf({ images }: { images: readonly { src: string; alt: string }[] }) {
-  if (images.length === 0) return null
+export const ShotsShelf = memo(function ShotsShelf({ images }: ShotsProps) {
+  const id = useId()
+  const shots = images.flatMap(({ src, alt }, index) => {
+    const [, mimeType, data] = SCREENSHOT_URL.exec(src) ?? []
+    if (!mimeType || !data || data.length % 4 !== 0) return []
+    const source = { kind: 'bytes', media: 'image', mimeType, data } as const
+    return [{ src, item: { key: `market-shot:${id}:${index}`, name: null, alt, source } }]
+  })
+  if (shots.length === 0) return null
+  const items = shots.map(({ item }) => item)
   return (
-    <div className="mkt-shots" data-one={images.length === 1 || undefined}>
-      {images.map((image) => (
-        <img key={image.src} src={image.src} alt={image.alt} draggable={false} />
+    <div className="mkt-shots">
+      {shots.map(({ src, item }) => (
+        <button
+          key={item.key}
+          data-viewer-key={item.key}
+          type="button"
+          className="focus-ring"
+          onClick={({ currentTarget: from }) =>
+            openViewer({ sessionId: null, projectPath: null, draft: null, item, items, from })
+          }
+        >
+          <img src={src} alt={item.alt} draggable={false} />
+        </button>
       ))}
     </div>
   )
-}
+}, sameShots)
 
 /** The key of the publisher's own text, whatever its language; no language tag has a colon. */
 const ORIGINAL = ':original'

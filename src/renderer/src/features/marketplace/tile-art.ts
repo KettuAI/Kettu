@@ -49,6 +49,7 @@ import type { McpSpec, PluginHarness } from '@shared/marketplace'
 import { inferSkillScenario, type SkillScenario } from '@shared/marketplace-discover'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import { kettuId, type CommunityItem } from '@shared/market-community'
+import type { MarketIcon } from '@shared/market-publish'
 import klingUrl from '@lobehub/icons-static-svg/icons/kling-color.svg'
 import { brandMark, type Mark } from './brand-marks'
 import { pluginName } from './model'
@@ -91,6 +92,8 @@ export type TileSubject =
       marks: boolean
       /** The package's own icon, as a data URL. */
       icon: string | null
+      /** Where a listing's icon is read from while `icon` is not here. */
+      image?: MarketIcon | null
     }
 
 export type TileSize = 'small' | 'compact' | 'row' | 'big'
@@ -133,11 +136,13 @@ export const kettuPluginSubject = (plugin: {
   name: string
   official?: boolean
   icon?: string | null
+  image?: MarketIcon | null
 }): TileSubject => ({
   kind: 'kettu-plugin',
   name: plugin.name,
   marks: plugin.official === true,
   icon: plugin.icon ?? null,
+  ...(plugin.image ? { image: plugin.image } : {}),
 })
 
 export const workflowSubject = (workflow: {
@@ -163,7 +168,7 @@ export const roleSubject = (name: string): TileSubject => ({ kind: 'role', name 
  * own publisher, since anyone else may take a name.
  */
 export function communitySubject(
-  item: Pick<CommunityItem, 'id' | 'kind' | 'harness' | 'slug' | 'icon'> & {
+  item: Pick<CommunityItem, 'id' | 'kind' | 'harness' | 'slug' | 'icon' | 'iconImage'> & {
     official?: boolean
     description?: string
     category?: string | null
@@ -189,7 +194,12 @@ export function communitySubject(
   if (item.kind === 'workflow') return workflowSubject({ id: item.slug, source: 'community' })
   if (item.kind === 'theme' || item.kind === 'avatar-pack') return themeSubject(item.slug)
   if (item.kind === 'agent-plugin') {
-    return kettuPluginSubject({ name: item.slug, official, icon: item.icon })
+    return kettuPluginSubject({
+      name: item.slug,
+      official,
+      icon: item.icon,
+      image: item.iconImage,
+    })
   }
   if (item.kind === 'plugin') {
     return pluginSubject({

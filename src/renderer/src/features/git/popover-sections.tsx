@@ -1,3 +1,4 @@
+import '@renderer/styles/git-controls.css'
 import { useState, type MouseEvent, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,

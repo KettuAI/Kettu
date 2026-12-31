@@ -39,6 +39,8 @@ import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { BotManager } from './manager'
+import * as moveFiles from './move-files'
+import * as botStorage from './storage'
 import type { BotSessionBridge } from './manager-deps'
 import { BOT_ID_RE, BotStorage, isSafeMovePath, validateMoveFiles, writeMoveFiles } from './storage'
 import { isValidBotMemoryId } from '../memory/builtin-driver'
@@ -346,6 +348,28 @@ async function expectReturned(computer: Computer): Promise<void> {
   }
   expect(computer.sessions.summary('chat-old').archivedAt).toBe(50)
 }
+
+describe('collectMoveFiles', () => {
+  it('rejects a file larger than the remaining budget before charging it', async () => {
+    await writeFile(path.join(root, 'a'), 'abc')
+    await writeFile(path.join(root, 'b'), 'def')
+    const budget = { left: 5 }
+    await expect(moveFiles.collectMoveFiles(root, budget)).rejects.toThrow(/larger than/)
+    expect(budget.left).toBe(2)
+  })
+
+  it('keeps all bytes at the exact limit and accepts an empty file after it', async () => {
+    const bytes = Buffer.from([0, 127, 128, 255])
+    await writeFile(path.join(root, 'a'), bytes)
+    await writeFile(path.join(root, 'b'), '')
+    const budget = { left: bytes.length }
+    expect(await moveFiles.collectMoveFiles(root, budget)).toMatchObject([
+      { path: 'a', data: bytes.toString('base64') },
+      { path: 'b', data: '' },
+    ])
+    expect(budget.left).toBe(0)
+  })
+})
 
 describe('moving a Bot to another computer', () => {
   let studio: Computer
@@ -670,6 +694,37 @@ describe('moving workspace entries, verification and pack avatars', () => {
     }
   })
 
+  it('reports a changed file during export instead of a size limit', async () => {
+    const collect = vi.spyOn(botStorage, 'collectMoveFiles')
+    try {
+      collect.mockRejectedValueOnce(new moveFiles.MoveFileChangedError('notes.md'))
+      await expect(studio.bots.export(BOT)).rejects.toMatchObject({
+        code: 'conflict',
+        message: expect.stringMatching(/notes\.md.*changed.*try again/i),
+      })
+    } finally {
+      collect.mockRestore()
+    }
+  })
+
+  it('skips a missing avatar file during export and move', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64')
+    const { avatar } = await studio.bots.avatars.upload(BOT, 'image/png', png)
+    if (avatar.kind !== 'image') throw new Error('Expected an uploaded avatar')
+    await rm(path.join(studio.dir, 'bots', BOT, avatar.file))
+
+    const exported = await studio.bots.export(BOT)
+    const zip = await JSZip.loadAsync(exported.bytes)
+    expect(zip.file(avatar.file)).toBeNull()
+
+    const send = vi.fn(deliver)
+    deliver = send
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(send).toHaveBeenCalledOnce()
+    expect(send.mock.calls[0]?.[0].avatar).toBeNull()
+    expect(send.mock.calls[0]?.[0].avatarFiles).toBeUndefined()
+  })
+
   it('preserves executable bits, empty directories and symlinks (without following outside targets)', async () => {
     const srcSpace = path.join(studio.dir, 'bots', BOT, 'workspace')
     const outsideFile = path.join(root, 'outside-secret.txt')
@@ -992,6 +1047,14 @@ describe('moving workspace entries, verification and pack avatars', () => {
       applied.avatar.rigFile!,
       ...applied.avatar.rigAssets!,
     ]
+
+    const read = vi.spyOn(moveFiles, 'readMoveFile')
+    try {
+      await expect(studio.bots.export(BOT, 1)).rejects.toMatchObject({ code: 'conflict' })
+      expect(read).toHaveBeenCalledWith(expect.any(String), applied.avatar.file, 1, 1)
+    } finally {
+      read.mockRestore()
+    }
 
     // Export zip must contain all pack avatar files.
     const exported = await studio.bots.export(BOT)
