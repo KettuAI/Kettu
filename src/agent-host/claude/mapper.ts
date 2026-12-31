@@ -483,7 +483,7 @@ export class ClaudeMapper {
         if (lane !== '') return []
         // The first content block arrives with message_start, so it times the first output.
         this.timing = { startedAt: Date.now(), sentAt: this.lastSentAt, tokens: 0 }
-        const usage = event.message.usage
+        const usage = event.message.usage ?? {} // One that names no counts is a request too.
         const model =
           event.message.model && event.message.model !== SYNTHETIC_MODEL
             ? event.message.model
@@ -622,7 +622,6 @@ export class ClaudeMapper {
   ): MapperOutput {
     const out = output()
     if (ctx.replaying) return out
-    this.requests++
     const previous = ctx.thread.session.usage
     const { size, autoCompactWindow, cap } = streamingWindow(window, previous)
     const placeholder =
@@ -654,7 +653,7 @@ export class ClaudeMapper {
         ...(counts && usage
           ? {
               lastRequest: {
-                id: this.requests,
+                id: ++this.requests,
                 at: latestTime(sentAt, ctx.thread.session.turnStartedAt) ?? ctx.now,
                 input: placeholder ? null : (usage.input_tokens ?? null),
                 cacheRead: placeholder ? null : (usage.cache_read_input_tokens ?? null),
@@ -934,10 +933,8 @@ export class ClaudeMapper {
     meta?: StreamingUsageMeta,
   ): MapperOutput {
     const out = output()
-    const last = ctx.thread.session.lastRequest
     const patch = assistantLastRequestPatch(
-      // It is the one that runs, also when its start named no counts to note it by.
-      last && { ...last, id: this.requests },
+      ctx.thread.session.lastRequest,
       ctx.thread.session.usage,
       usage,
       window,

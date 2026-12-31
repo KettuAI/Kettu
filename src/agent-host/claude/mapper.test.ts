@@ -1,7 +1,7 @@
 // What the Claude Code mapper makes of the SDK's messages, against the same thread model ACP fills.
 
 import os from 'node:os'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   applyPatches,
   threadEntries,
@@ -1462,6 +1462,27 @@ describe('thought closing on content_block_stop', () => {
     }
   }
 
+  afterEach(() => vi.useRealTimers())
+
+  it('notes a request whose start names no counts with its own time and output', () => {
+    vi.useFakeTimers()
+    const s = stepper()
+    const event = (fields: object, now: number) => {
+      vi.setSystemTime(now)
+      s.feed({ type: 'stream_event', event: fields }, now)
+    }
+    const request = (message: object, output: number, now: number) => {
+      event({ type: 'message_start', message }, now)
+      event({ type: 'message_delta', delta: {}, usage: { output_tokens: output } }, now + 500)
+      event({ type: 'message_stop' }, now + 1_000)
+    }
+    request({ id: 'm1', usage: { input_tokens: 5_000 } }, 200, 1_000)
+    expect(s.thread().session.lastRequest).toMatchObject({ id: 1, at: 1_000, output: 200 })
+    // It went out as the one before it ended.
+    request({ id: 'm2' }, 30, 5_000)
+    expect(s.thread().session.lastRequest).toMatchObject({ id: 2, at: 2_000, output: 30 })
+  })
+
   it('closes a streamed thought at content_block_stop even when followed by a rowless tool', () => {
     const s = stepper()
     s.feed({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm1' } } }, 1_000)
@@ -1858,9 +1879,10 @@ describe('streaming context usage', () => {
     const second = [start({ input_tokens: 5_300, output_tokens: 1 }), ...end(30)]
     expect(last(...first, ...second)).toMatchObject({ id: 2, output: 30 })
     expect(last(...first, ...second, whole(5_400))).toMatchObject({ id: 2, input: 5_400 })
-    // One whose start names no counts shows only by its whole message, and is no new count either.
-    expect(last(...first, start(), ...end(30))).toMatchObject({ id: 1, output: 200 })
-    expect(last(...first, start(), ...end(30), whole(5_400))).toMatchObject({ id: 2, input: 5_400 })
+    // One whose start names no counts has them from its whole message, and an output of its own.
+    const unnamed = [...first, start(), ...end(30)]
+    expect(last(...unnamed)).toMatchObject({ id: 2, input: null, output: 30 })
+    expect(last(...unnamed, whole(5_400))).toMatchObject({ id: 2, input: 5_400, output: 30 })
   })
 
   it.each([
