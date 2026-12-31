@@ -26353,6 +26353,7 @@ export class SessionManager {
     channel?: FromChannel,
     recoverGoneWorktree?: boolean,
     commentBatch?: CommentBatchMessage,
+    activatePort = true,
   ): void {
     // Preserve intentional handoff-owned sends (e.g. `switchAgent()`), while blocking all other
     // active history, branch, rewind, undo, or teardown transitions.
@@ -26398,7 +26399,17 @@ export class SessionManager {
       { deferTouch: true, commentBatch },
     )
     if (live.userTurn) this.decisions.settleWaitingDecisionsForPrompt(live, true, { notify: false })
-    this.startTurn(live, content, now, entryId, portId, interSession ?? false, recoverGoneWorktree)
+    this.startTurn(
+      live,
+      content,
+      now,
+      entryId,
+      portId,
+      interSession ?? false,
+      recoverGoneWorktree,
+      null,
+      activatePort,
+    )
     commentBatches.bindTurnCommentBatch(live, commentBatch, this.deps.commentBatches)
     // 用户在空闲态亲自发送文字消息回复时，同步结案此前遗留的非阻塞异步提问卡，避免持续阻塞工作流 report_step（#4270）。
     if (live.userTurn) this.skipQuestions(live, true)
@@ -26435,6 +26446,7 @@ export class SessionManager {
       channel,
       undefined,
       commentBatch,
+      false,
     )
     if (live.turn) live.turn.took = [item.id]
     markStepStopTurn(live, item.id)
@@ -28657,7 +28669,11 @@ export class SessionManager {
       if (!this.has(live.id) || this.isArchived(live.record)) {
         throw busyError(live.thread.session.status)
       }
-      if (portId !== undefined) live.queuedBy.set(item.id, portId)
+      if (portId !== undefined) {
+        live.queuedBy.set(item.id, portId)
+        if (!item.approval && !item.kettu && !item.from)
+          this.portFocus.activateSession(portId, live.id)
+      }
       if (language !== undefined) live.queuedLanguages.set(item.id, language)
       this.update(live, { queue: [item, ...live.thread.session.queue] })
       this.persist(live)
@@ -29184,6 +29200,7 @@ export class SessionManager {
     const attempts = this.steeringInFlightOf(live)
     const existing = attempts.get(itemId)
     if (existing && !existing.cancelled) {
+      if (byUser) existing.byUser = true
       if (portId) existing.portId ??= portId
       return existing.promise
     }
@@ -29217,6 +29234,7 @@ export class SessionManager {
       item,
       phase: 'preparing',
       cancelled: false,
+      byUser,
       ...(portId ? { portId } : {}),
       promise: Promise.resolve('cancelled'),
     }
@@ -29378,7 +29396,7 @@ export class SessionManager {
         commentBatches.bindTurnCommentBatch(live, item.commentBatch, this.deps.commentBatches)
         this.commitAttachments(live, resolved)
         if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
-        if (isUserMessage)
+        if (isUserMessage && attempt.byUser)
           this.portFocus.activateSession(attempt.portId ?? live.queuedBy.get(itemId), live.id)
         live.queuedBy.delete(itemId)
         live.queuedLanguages.delete(itemId)
@@ -29687,6 +29705,7 @@ export class SessionManager {
     interSession: false | InterSessionKind = false,
     recoverGoneWorktree?: boolean,
     retryNoticeId: string | null = null,
+    activatePort = true,
   ): void {
     this.outsideTail.cancelSettle(live.id)
     const turn = this.openTurn(
@@ -29699,6 +29718,7 @@ export class SessionManager {
       interSession,
       recoverGoneWorktree,
       retryNoticeId,
+      activatePort,
     )
     this.pluginRouting.turnStarted(live.id)
     this.noticeMcp(live, null)
@@ -29728,6 +29748,7 @@ export class SessionManager {
     interSession: false | InterSessionKind = false,
     recoverGoneWorktree?: boolean,
     retryNoticeId: string | null = null,
+    activatePort = true,
   ): Turn {
     const account = this.deps.agents.has(live.record.agentId)
       ? (this.deps.agents.status(live.record.agentId).account ?? null)
@@ -29809,7 +29830,7 @@ export class SessionManager {
     // A running turn has no ending, so a list never shows the last one's on it.
     delete live.record.lastTurn
     if (!byAgent && live.userTurn) {
-      this.portFocus.activateSession(portId, live.id)
+      if (activatePort) this.portFocus.activateSession(portId, live.id)
       // 用户主动发起新一轮消息时清除此前取消自动继续的限额窗口签名。
       delete live.record.cancelledLimit
       delete live.record.manualContinue

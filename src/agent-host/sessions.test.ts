@@ -40350,11 +40350,17 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     await mkdir(repo, { recursive: true })
 
     let acpCounter = 0
+    let steerCalls = 0
     const finishTurn = new Map<string, () => void>()
+    const targets = new Map<string, { apply(update: unknown): void }>()
     const connection = {
       isClosed: false,
-      register: () => {},
-      unregister: () => {},
+      register: (acpId: string, target: { apply(update: unknown): void }) => {
+        targets.set(acpId, target)
+      },
+      unregister: (acpId: string) => {
+        targets.delete(acpId)
+      },
       reopen: () => {},
       newSession: async () => ({ sessionId: `acp-14144-${++acpCounter}`, config: [] }),
       resumeSession: async () => ({ config: [] }),
@@ -40362,7 +40368,10 @@ describe('multi-device inFront() unread protection (#5160)', () => {
         await new Promise<{ stopReason: StopReason; tokens: null }>((resolve) => {
           finishTurn.set(acpSessionId, () => resolve({ stopReason: 'end_turn', tokens: null }))
         }),
-      steer: async () => 'steered' as const,
+      steer: async () => {
+        steerCalls++
+        return 'steered' as const
+      },
       cancel: async () => {},
       close: () => {},
     }
@@ -40721,6 +40730,59 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     finishFirst()
     // Auto-drained follow-up turn is now running; `phone-port` must still be passive.
     await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    // Even when the agent-host port survives a transient hide/restore WITHOUT calling `portClosed`
+    // (`queuedBy` still holds `'phone-port'`), automatic queue drain and automatic background-wait
+    // steering keep `'phone-port'` passive instead of promoting it via `queuedBy`.
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Phone turn before transient hide without portClosed' }],
+      'phone-port',
+      undefined,
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    const intactDrainQueued = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Queued before hide, auto-drained with queuedBy intact' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(intactDrainQueued.itemId).not.toBeNull()
+    // Simulate `remote-host` hiding and passively restoring without calling `portClosed`.
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    const finishPreDrain = finishTurn.get(acpId)!
+    finishTurn.delete(acpId)
+    finishPreDrain()
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+
+    // Queue another item while running, hide and passively restore without `portClosed`,
+    // then transition to `waitingBackground` so `drainWaitingQueue` auto-steers with `queuedBy` intact.
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    const intactWaitQueued = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Queued before hide, auto-steered on waitingBackground' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(intactWaitQueued.itemId).not.toBeNull()
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    const steersBefore = steerCalls
+    targets.get(acpId)?.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    await vi.waitFor(() => expect(steerCalls).toBe(steersBefore + 1))
     expect(sessions.inFrontForUnread(s1.id)).toBe(false)
     await endActiveTurn(s1.id)
     expect(sessions.summary(s1.id).attention).toBe('unread')

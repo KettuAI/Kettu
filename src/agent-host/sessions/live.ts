@@ -730,6 +730,7 @@ export interface Live {
       item: QueuedPrompt
       phase: 'preparing' | 'sending'
       cancelled: boolean
+      byUser?: boolean
       portId?: string
       promise: Promise<SteerOutcome>
     }

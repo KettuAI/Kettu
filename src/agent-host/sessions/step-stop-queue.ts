@@ -96,8 +96,8 @@ async function cancelToSendNext(
     live.sendNext = false
     throw error
   }
-  if (portId && item && !item.approval && !item.kettu && !item.from) {
-    host.activatePort?.(portId, live.id)
+  if (item && !item.approval && !item.kettu && !item.from) {
+    host.activatePort?.(portId ?? live.queuedBy.get(item.id), live.id)
   }
   return 'interrupted'
 }
@@ -190,6 +190,7 @@ export async function enqueueQueuedPrompt(
 ): Promise<{ itemId: string | null }> {
   const { kettu, from, portId, language, stepStop } = params
   if (!kettu && !from) {
+    if (!item.approval) host.activatePort?.(portId, live.id)
     host.onUserPrompt?.(live.id)
     const excludeTurnId = live.turn && !live.turn.ended ? live.turn.turnId : undefined
     host.resolveInboxOnContinuation(live.id, excludeTurnId)

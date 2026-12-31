@@ -4598,21 +4598,31 @@ describe('strict session host resolution and no silent local fallback (#11158)',
           expect(payloadsLocal).toHaveLength(1)
         })
         const sA2 = hostAt(HOST_A, 'bots.show', { botId: 'bot-before-blur', opened: true })
+        const staleScopedA = `kettu-host:${HOST_A}:stale-before-blur`
+        // Pre-blur `sessions.show` includes `staleScopedA`; later blur removes it.
         const sShowFg = host('sessions.show', {
-          sessionIds: ['known-local-1', scopedA],
+          sessionIds: ['known-local-1', scopedA, staleScopedA],
           focused: true,
-          opened: ['known-local-1', scopedA],
+          opened: ['known-local-1', scopedA, staleScopedA],
         })
         const sBlur = host('sessions.show', {
           sessionIds: ['known-local-1', scopedA],
           focused: false,
           opened: [],
         })
+        // Focus loss propagates immediately without waiting for stalled `sA1` / `sL1`.
+        await vi.waitFor(() => {
+          expect(payloadsA).toHaveLength(2)
+          expect(payloadsLocal).toHaveLength(2)
+        })
         const sRefocus = host('sessions.show', {
           sessionIds: ['known-local-1', scopedA],
           focused: true,
           opened: [],
         })
+        // Later refocus stays ordered behind the stalled queue + blur rather than overtaking blur.
+        expect(payloadsA).toHaveLength(2)
+        expect(payloadsLocal).toHaveLength(2)
 
         releaseStallA()
         releaseStallLocal()
@@ -4620,15 +4630,11 @@ describe('strict session host resolution and no silent local fallback (#11158)',
 
         expect(payloadsA).toEqual([
           { method: 'bots.show', params: { botId: 'bot-stall-a', opened: true } },
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['shared-id'], reminders: true, focused: false, opened: [] },
+          },
           { method: 'bots.show', params: { botId: 'bot-before-blur', opened: false } },
-          {
-            method: 'sessions.show',
-            params: { sessionIds: ['shared-id'], reminders: true, focused: false, opened: [] },
-          },
-          {
-            method: 'sessions.show',
-            params: { sessionIds: ['shared-id'], reminders: true, focused: false, opened: [] },
-          },
           {
             method: 'sessions.show',
             params: { sessionIds: ['shared-id'], reminders: true, focused: true, opened: [] },
@@ -4636,10 +4642,6 @@ describe('strict session host resolution and no silent local fallback (#11158)',
         ])
         expect(payloadsLocal).toEqual([
           { method: 'bots.show', params: { botId: 'bot-stall-l', opened: true } },
-          {
-            method: 'sessions.show',
-            params: { sessionIds: ['known-local-1'], reminders: true, focused: false, opened: [] },
-          },
           {
             method: 'sessions.show',
             params: { sessionIds: ['known-local-1'], reminders: true, focused: false, opened: [] },
