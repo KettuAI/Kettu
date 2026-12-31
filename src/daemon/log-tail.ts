@@ -3,7 +3,9 @@
 // renamed or removed; the files that came after it are read whole.
 
 import { promises as fs, type BigIntStats } from 'node:fs'
+import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { LOG_LIMITS } from '@shared/log/process-log'
 
 const READ_BYTES = 64 * 1024
 /** Default byte cap per `read()` / `readBatch()` call so large backlogs emit incrementally. */
@@ -78,10 +80,10 @@ export class LogTail {
     const found: OpenFile[] = []
     // Rotation shifts files to higher indexes, so scanning upward meets every file without
     // missing one that rotates while scanning.
-    for (let index = 0; ; index++) {
+    for (const index of await this.candidates(rotations, LOG_LIMITS.files + 2)) {
       const file = await this.open(index)
       if (!file) {
-        if (index > rotations + 1) break
+        if (typeof index === 'number' && index > rotations + 1) break
         continue
       }
       if (found.some(({ stat }) => same(stat, file.stat))) {
@@ -90,6 +92,7 @@ export class LogTail {
         found.push(file)
       }
     }
+    if (!this.handle && found.length === 0) this.since = 0n
     const ordered = found.reverse()
     let taken = 0
     try {
@@ -192,8 +195,39 @@ export class LogTail {
     if (tail !== '') onLine(tail)
   }
 
-  private async open(index: number): Promise<OpenFile | null> {
-    const handle = await fs.open(this.fileAt(index), 'r').catch(() => null)
+  private async candidates(rotations: number, limit = rotations + 2): Promise<(number | string)[]> {
+    if (rotations < LOG_LIMITS.files) return [...Array(limit).keys()]
+    const slots = [...Array(LOG_LIMITS.files).keys()]
+
+    const { dir, base } = path.parse(this.fileAt(1))
+    const second = path.basename(this.fileAt(2))
+    const offset = base.split('').findIndex((char, i) => char !== second[i])
+    const prefix = base.slice(0, offset)
+    const suffix = base.slice(offset + 1)
+    const format = (i: number | bigint) => path.join(dir, `${prefix}${i}${suffix}`)
+    if (![1, 10, rotations].every((i) => format(i) === path.normalize(this.fileAt(i)))) return slots
+
+    const list = () => fs.readdir(dir || '.')
+    const onError = (e: NodeJS.ErrnoException) => (e.code === 'ENOENT' ? null : Promise.reject(e))
+    const names = await list().catch(list).catch(onError)
+    if (!names) return []
+    const indexes = new Set(slots.map(BigInt))
+    for (const file of names) {
+      if (!file.startsWith(prefix) || !file.endsWith(suffix)) continue
+      const digits = file.slice(offset, file.length - suffix.length)
+      if (!/^[1-9]\d*$/.test(digits)) continue
+      const index = BigInt(digits)
+      indexes.add(index)
+      indexes.add(index + 1n)
+    }
+    const sorted = [...indexes].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    const exact = (i: bigint, n = Number(i)) => String(n) === String(i) && BigInt(n) === i
+    return sorted.map((i) => (exact(i) ? this.fileAt(Number(i)) : format(i)))
+  }
+
+  private async open(index: number | string): Promise<OpenFile | null> {
+    const file = typeof index === 'number' ? this.fileAt(index) : index
+    const handle = await fs.open(file, 'r').catch(() => null)
     const stat = await handle?.stat({ bigint: true }).catch(() => null)
     if (handle && stat) return { handle, stat }
     await handle?.close().catch(() => undefined)
@@ -206,10 +240,14 @@ export class LogTail {
    */
   private async newer(rotations: number): Promise<OpenFile[]> {
     const own = (await this.handle?.stat({ bigint: true }).catch(() => null)) ?? null
+    if (own && rotations >= LOG_LIMITS.files) {
+      const active = await fs.stat(this.fileAt(0), { bigint: true }).catch(() => null)
+      if (active && same(active, own)) return []
+    }
     const found: (OpenFile & { index: number })[] = []
     // One more than was listed, as another rotation may have happened since.
-    for (let index = 0; index <= rotations + 1; index++) {
-      const file = await this.open(index)
+    for (const [index, candidate] of (await this.candidates(rotations)).entries()) {
+      const file = await this.open(candidate)
       if (!file) continue
       if (own !== null && same(file.stat, own)) {
         await file.handle.close().catch(() => undefined)
