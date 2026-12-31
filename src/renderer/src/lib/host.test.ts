@@ -4637,7 +4637,12 @@ describe('strict session host resolution and no silent local fallback (#11158)',
           { method: 'bots.show', params: { botId: 'bot-before-blur', opened: false } },
           {
             method: 'sessions.show',
-            params: { sessionIds: ['shared-id'], reminders: true, focused: true, opened: [] },
+            params: {
+              sessionIds: ['shared-id'],
+              reminders: true,
+              focused: true,
+              opened: ['shared-id'],
+            },
           },
         ])
         expect(payloadsLocal).toEqual([
@@ -4646,6 +4651,32 @@ describe('strict session host resolution and no silent local fallback (#11158)',
             method: 'sessions.show',
             params: { sessionIds: ['known-local-1'], reminders: true, focused: false, opened: [] },
           },
+          {
+            method: 'sessions.show',
+            params: {
+              sessionIds: ['known-local-1'],
+              reminders: true,
+              focused: true,
+              opened: ['known-local-1'],
+            },
+          },
+        ])
+
+        // Once that focused report succeeds, retained openings are cleared for subsequent passive updates.
+        payloadsA.length = 0
+        payloadsLocal.length = 0
+        await host('sessions.show', {
+          sessionIds: ['known-local-1', scopedA],
+          focused: true,
+          opened: [],
+        })
+        expect(payloadsA).toEqual([
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['shared-id'], reminders: true, focused: true, opened: [] },
+          },
+        ])
+        expect(payloadsLocal).toEqual([
           {
             method: 'sessions.show',
             params: { sessionIds: ['known-local-1'], reminders: true, focused: true, opened: [] },

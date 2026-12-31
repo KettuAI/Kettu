@@ -16613,6 +16613,8 @@ export class SessionManager {
   ): Promise<void> {
     this.refuseWhileHeld()
     this.atLimit.assertRegisteredOrPreSendRescuable(sessionId)
+    const entryPortEpoch =
+      portId !== undefined ? this.portFocus.captureEpoch(portId, sessionId) : undefined
     await this.swarmWorkers.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     this.reportsSent.delete(sessionId)
@@ -16636,7 +16638,10 @@ export class SessionManager {
     try {
       this.refuseIfClosing(sessionId)
       if (this.restarts.restartHoldsTurns(revived)) {
-        await this.queue(sessionId, content, portId, device, undefined, { language })
+        await this.queue(sessionId, content, portId, device, undefined, {
+          language,
+          ...(entryPortEpoch !== undefined ? { portEpoch: entryPortEpoch } : {}),
+        })
         return
       }
       if (this.hasActiveTransition(revived)) {
@@ -16672,8 +16677,19 @@ export class SessionManager {
         heldLive = live
         heldLive.promptSubmitHolds += 1
       }
+      const targetEpoch =
+        entryPortEpoch === undefined
+          ? undefined
+          : live.id === sessionId
+            ? entryPortEpoch
+            : entryPortEpoch === 0
+              ? 0
+              : undefined
       if (this.restarts.restartHoldsTurns(live) || this.outsideTurns.waitsForHelpers(live, {})) {
-        await this.queue(sessionId, content, portId, device, undefined, { language })
+        await this.queue(sessionId, content, portId, device, undefined, {
+          language,
+          ...(targetEpoch !== undefined ? { portEpoch: targetEpoch } : {}),
+        })
         return
       }
       if (
@@ -16697,6 +16713,10 @@ export class SessionManager {
         undefined,
         undefined,
         language,
+        undefined,
+        undefined,
+        undefined,
+        targetEpoch ?? true,
       )
     } finally {
       releaseSubmitHold()
@@ -18684,19 +18704,38 @@ export class SessionManager {
       channel?: FromChannel
       requestId?: string
       commentBatch?: CommentBatchMessage
+      portEpoch?: number
     },
   ): Promise<{ itemId: string | null }> {
     const isAutoReport = options?.kettu === true && options?.from?.ended !== undefined
     const settleOwed = isAutoReport ? this.workReports.oweReport(sessionId) : null
     try {
       this.atLimit.assertRegisteredOrPreSendRescuable(sessionId)
+      const entryPortEpoch =
+        options?.portEpoch ??
+        (isOwnPrompt(options) && portId !== undefined
+          ? this.portFocus.captureEpoch(portId, sessionId)
+          : undefined)
+      const forwardedOptions =
+        entryPortEpoch !== undefined && options?.portEpoch === undefined
+          ? { ...options, portEpoch: entryPortEpoch }
+          : options
       await this.swarmWorkers.assertSubagentCanPrompt(sessionId)
       const itemId = await this.sends.once(
         sessionId,
         options?.requestId,
         async () =>
-          (await this.queueOnce(sessionId, input, portId, device, comments, options, settleOwed))
-            .itemId,
+          (
+            await this.queueOnce(
+              sessionId,
+              input,
+              portId,
+              device,
+              comments,
+              forwardedOptions,
+              settleOwed,
+            )
+          ).itemId,
       )
       return { itemId }
     } finally {
@@ -18717,6 +18756,7 @@ export class SessionManager {
       channel?: FromChannel
       requestId?: string
       commentBatch?: CommentBatchMessage
+      portEpoch?: number
     },
     settleOwed?: (() => void) | null,
   ): Promise<{ itemId: string | null }> {
@@ -18727,10 +18767,10 @@ export class SessionManager {
     const from = options?.from && this.withOrigin(options.from)
     const language = options?.language
     const channel = options?.channel
-    let entryPortEpoch: number | undefined
+    let entryPortEpoch = options?.portEpoch
     if (isOwnPrompt(options)) {
       if (portId !== undefined) {
-        entryPortEpoch = this.portFocus.activateSession(portId, sessionId) ?? 0
+        entryPortEpoch = this.portFocus.activateSession(portId, sessionId, entryPortEpoch) ?? 0
       }
       this.reportsSent.delete(sessionId)
       const active = this.live.get(sessionId)
@@ -18890,7 +18930,14 @@ export class SessionManager {
         comments,
         workflowStepActive: this.deps.workflowStepActive,
       })
-      const sameSessionEpoch = live.id === sessionId ? entryPortEpoch : undefined
+      const sameSessionEpoch =
+        entryPortEpoch === undefined
+          ? undefined
+          : live.id === sessionId
+            ? entryPortEpoch
+            : entryPortEpoch === 0
+              ? 0
+              : undefined
       // While the agent is idle waiting on background work, steer the follow-up straight in instead
       // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
       if (!stepStop && queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
@@ -19185,8 +19232,11 @@ export class SessionManager {
     portId?: string,
   ): Promise<void> {
     this.assertRegistered(sessionId)
+    const entryPort = portId ?? this.live.get(sessionId)?.queuedBy.get(itemId)
+    const portEpoch =
+      entryPort !== undefined ? this.portFocus.captureEpoch(entryPort, sessionId) : undefined
     const live = await this.revive(sessionId)
-    await steerQueuedOrInterrupt(this.stepStopQueueHost(), live, itemId, options, portId)
+    await steerQueuedOrInterrupt(this.stepStopQueueHost(), live, itemId, options, portId, portEpoch)
     this.checkpoints.flushPatches(live)
   }
 
@@ -19604,8 +19654,11 @@ export class SessionManager {
    */
   async sendNow(sessionId: string, itemId: string, portId?: string): Promise<void> {
     this.assertRegistered(sessionId)
+    const entryPort = portId ?? this.live.get(sessionId)?.queuedBy.get(itemId)
+    const portEpoch =
+      entryPort !== undefined ? this.portFocus.captureEpoch(entryPort, sessionId) : undefined
     const live = await this.revive(sessionId)
-    await sendQueuedItemNow(this.stepStopQueueHost(), live, itemId, portId)
+    await sendQueuedItemNow(this.stepStopQueueHost(), live, itemId, portId, true, portEpoch)
     this.checkpoints.flushPatches(live)
   }
 

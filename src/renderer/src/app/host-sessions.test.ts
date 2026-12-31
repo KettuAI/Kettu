@@ -1405,6 +1405,7 @@ describe('web page-visibility focus guards and bootstrap Bot focus sync (#14144)
     vi.stubGlobal('localStorage', storage)
     let stallFirstBotShow: Promise<void> | null = null
     let releaseStall!: () => void
+    let failNextFocusShow = false
     const localCalls: Array<{ method: string; params: unknown }> = []
     vi.stubGlobal('window', {
       addEventListener: () => {},
@@ -1415,6 +1416,14 @@ describe('web page-visibility focus guards and bootstrap Bot focus sync (#14144)
           request: vi.fn(async (method: string, params?: unknown) => {
             if (method === 'sessions.show' || method === 'bots.show') {
               localCalls.push({ method, params })
+              if (
+                method === 'sessions.show' &&
+                failNextFocusShow &&
+                (params as { focused?: boolean })?.focused === true
+              ) {
+                failNextFocusShow = false
+                throw new Error('focus sync failed')
+              }
               if (
                 method === 'bots.show' &&
                 (params as { botId?: string })?.botId === 'bot-x' &&
@@ -1497,9 +1506,21 @@ describe('web page-visibility focus guards and bootstrap Bot focus sync (#14144)
       params: { botId: 'bot-a', opened: true },
     })
 
-    // 4. Refocusing Bot A replays its pending explicit opening (`opened: true`), then clears the pending flag.
+    // 4. If `sessions.show(focused: true)` fails while `bots.show(bot-a, opened: true)` succeeds,
+    // `pendingBotOpen` is retained until focus sync AND `bots.show` both succeed together.
     localCalls.length = 0
+    failNextFocusShow = true
     setWindowBlurred(false)
+    showFront()
+    await vi.waitFor(() => {
+      expect(localCalls).toContainEqual({
+        method: 'bots.show',
+        params: { botId: 'bot-a', opened: true },
+      })
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    localCalls.length = 0
     showFront()
     await vi.waitFor(() => {
       expect(localCalls).toContainEqual({

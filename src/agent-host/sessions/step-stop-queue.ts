@@ -199,9 +199,10 @@ export async function sendQueuedItemNow(
   itemId: string,
   portId?: string,
   byUser = true,
+  entryEpoch?: number,
 ): Promise<'steered' | 'interrupted' | 'queued'> {
   const entryItem = byUser ? live.thread.session.queue.find((i) => i.id === itemId) : undefined
-  let portEpoch: number | undefined
+  let portEpoch = entryEpoch
   if (
     entryItem &&
     live.turn &&
@@ -213,8 +214,8 @@ export async function sendQueuedItemNow(
     const due = live.kettuQueued.get(itemId)?.due
     if (!due || due()) {
       portEpoch = host.activatePort
-        ? (host.activatePort(portId ?? live.queuedBy.get(itemId), live.id) ?? 0)
-        : undefined
+        ? (host.activatePort(portId ?? live.queuedBy.get(itemId), live.id, portEpoch) ?? 0)
+        : portEpoch
     }
   }
   if (live.applyingPendingSwitch) await live.applyingPendingSwitch.catch(() => {})

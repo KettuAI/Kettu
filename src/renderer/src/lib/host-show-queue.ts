@@ -4,6 +4,7 @@ const showQueues = new Map<string | null, Promise<unknown>>()
 const blurQueues = new Map<string | null, Promise<unknown>>()
 const blurEpochs = new Map<string | null, number>()
 const sessionShowSeqs = new Map<string | null, number>()
+const pendingOpened = new Map<string | null, Map<string, number>>()
 
 export function nextSessionShowSeq(hostId: string | null): number {
   const seq = (sessionShowSeqs.get(hostId) ?? 0) + 1
@@ -13,6 +14,50 @@ export function nextSessionShowSeq(hostId: string | null): number {
 
 export function isCurrentSessionShow(hostId: string | null, seq: number): boolean {
   return sessionShowSeqs.get(hostId) === seq
+}
+
+function recordOpened(
+  hostId: string | null,
+  opened: readonly string[] | undefined,
+  seq: number,
+): void {
+  if (!opened || opened.length === 0) return
+  let map = pendingOpened.get(hostId)
+  if (!map) {
+    map = new Map()
+    pendingOpened.set(hostId, map)
+  }
+  for (const id of opened) map.set(id, seq)
+}
+
+function mergeOpened(
+  hostId: string | null,
+  shownIds: readonly string[],
+  opened: readonly string[] | undefined,
+): string[] | undefined {
+  const pending = pendingOpened.get(hostId)
+  if ((!pending || pending.size === 0) && opened === undefined) return undefined
+  if (shownIds.length === 0) return undefined
+  const shownSet = new Set(shownIds)
+  const merged = new Set<string>()
+  for (const id of opened ?? []) {
+    if (shownSet.has(id)) merged.add(id)
+  }
+  if (pending) {
+    for (const id of pending.keys()) {
+      if (shownSet.has(id)) merged.add(id)
+    }
+  }
+  return [...merged]
+}
+
+function settleOpened(hostId: string | null, seq: number): void {
+  const pending = pendingOpened.get(hostId)
+  if (!pending) return
+  for (const [id, addedSeq] of pending) {
+    if (addedSeq <= seq) pending.delete(id)
+  }
+  if (pending.size === 0) pendingOpened.delete(hostId)
 }
 
 export function isBlurShow(method: string, params: unknown): boolean {
@@ -73,24 +118,53 @@ export function dispatchHostShow<T>(
   return enqueueInMap(showQueues, hostId, () => run(() => (blurEpochs.get(hostId) ?? 0) !== epoch))
 }
 
+export function dispatchSessionShow<T>(
+  hostId: string | null,
+  params: HostParams<'sessions.show'>,
+  send: (effective: HostParams<'sessions.show'>) => Promise<T>,
+): Promise<T> {
+  const seq = nextSessionShowSeq(hostId)
+  const blur = params.focused === false
+  if (blur) {
+    const passive: HostParams<'sessions.show'> = { ...params }
+    if (params.opened !== undefined && params.sessionIds.length > 0) passive.opened = []
+    else delete passive.opened
+    return dispatchHostShow(hostId, true, () => send(passive))
+  }
+  recordOpened(hostId, params.opened, seq)
+  return dispatchHostShow(hostId, false, async (isSuperseded) => {
+    if (isSuperseded()) return undefined as T
+    const merged = mergeOpened(hostId, params.sessionIds, params.opened)
+    const effective: HostParams<'sessions.show'> = { ...params }
+    if (merged !== undefined && params.sessionIds.length > 0) effective.opened = merged
+    else delete effective.opened
+    const result = await send(effective)
+    settleOpened(hostId, seq)
+    return result
+  })
+}
+
 export function dispatchLocalSessionShow(params: {
   ids: readonly string[]
   blur: boolean
+  opened?: readonly string[]
   isKnownLocal: (id: string) => boolean
   probeLocal: (id: string) => Promise<boolean>
-  send: (ids: string[]) => Promise<unknown>
+  send: (ids: string[], opened: string[] | undefined) => Promise<unknown>
 }): Promise<unknown> {
-  const { ids, blur, isKnownLocal, probeLocal, send } = params
+  const { ids, blur, opened, isKnownLocal, probeLocal, send } = params
   const seq = nextSessionShowSeq(null)
   if (blur) {
     const known = ids.filter(isKnownLocal)
+    const passiveOpened = (kept: readonly string[]): string[] | undefined =>
+      opened !== undefined && kept.length > 0 ? [] : undefined
     const keepPromise =
       known.length < ids.length
         ? Promise.all(
             ids.map((id) => (isKnownLocal(id) ? true : probeLocal(id).catch(() => false))),
           )
         : null
-    const blurSent = dispatchHostShow(null, true, () => send(known))
+    const blurSent = dispatchHostShow(null, true, () => send(known, passiveOpened(known)))
     if (!keepPromise) return blurSent
     return blurSent.then(async () => {
       const keep = await keepPromise
@@ -99,21 +173,24 @@ export function dispatchLocalSessionShow(params: {
       if (kept.length === known.length) return
       return dispatchHostShow(null, false, async (isSuperseded) => {
         if (isSuperseded() || !isCurrentSessionShow(null, seq)) return
-        return send(kept)
+        return send(kept, passiveOpened(kept))
       })
     })
   }
+  recordOpened(null, opened, seq)
   return dispatchHostShow(null, false, async (isSuperseded) => {
-    if (isSuperseded() || !isCurrentSessionShow(null, seq)) return
+    if (isSuperseded()) return
     let kept = [...ids]
     if (!ids.every(isKnownLocal)) {
       const keep = await Promise.all(
         ids.map((id) => (isKnownLocal(id) ? true : probeLocal(id).catch(() => false))),
       )
-      if (isSuperseded() || !isCurrentSessionShow(null, seq)) return
+      if (isSuperseded()) return
       kept = ids.filter((_, i) => keep[i])
     }
-    return send(kept)
+    const result = await send(kept, mergeOpened(null, kept, opened))
+    settleOpened(null, seq)
+    return result
   })
 }
 
@@ -122,4 +199,5 @@ export function forgetHostShowQueue(hostId: string): void {
   blurQueues.delete(hostId)
   blurEpochs.delete(hostId)
   sessionShowSeqs.delete(hostId)
+  pendingOpened.delete(hostId)
 }

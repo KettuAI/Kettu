@@ -40357,6 +40357,7 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     let steerCalls = 0
     let steeringSupported = true
     let steerHook: ((acpSessionId: string) => Promise<'steered' | 'promptRequired'>) | null = null
+    let resumeHook: (() => Promise<void>) | null = null
     const finishTurn = new Map<string, () => void>()
     const targets = new Map<string, { apply(update: unknown): void }>()
     const connection = {
@@ -40369,7 +40370,10 @@ describe('multi-device inFront() unread protection (#5160)', () => {
       },
       reopen: () => {},
       newSession: async () => ({ sessionId: `acp-14144-${++acpCounter}`, config: [] }),
-      resumeSession: async () => ({ config: [] }),
+      resumeSession: async () => {
+        if (resumeHook) await resumeHook()
+        return { config: [] }
+      },
       prompt: async (acpSessionId: string) =>
         await new Promise<{ stopReason: StopReason; tokens: null }>((resolve) => {
           finishTurn.set(acpSessionId, () => resolve({ stopReason: 'end_turn', tokens: null }))
@@ -40948,6 +40952,63 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     expect(sessions.inFrontForUnread(s1.id)).toBe(true)
     await endActiveTurn(s1.id)
     expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // (n) Direct `sessions.prompt` captures the port epoch before async revival/preparation so hiding
+    // and passively restoring during revival (or starting unshown with sentinel `0` and passively
+    // restoring during revival) never activates the passively restored port.
+    await sessions.close(s1.id)
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    let releaseResume1!: () => void
+    const resumeGate1 = new Promise<void>((resolve) => {
+      releaseResume1 = resolve
+    })
+    let resumeEntered1 = false
+    resumeHook = async () => {
+      resumeEntered1 = true
+      await resumeGate1
+    }
+    const pendingDirectPrompt1 = sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Direct prompt across passive restore during revival' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    await vi.waitFor(() => expect(resumeEntered1).toBe(true))
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    releaseResume1()
+    resumeHook = null
+    await pendingDirectPrompt1
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    await sessions.close(s1.id)
+    sessions.show([], 'phone-port', true)
+    let releaseResume2!: () => void
+    const resumeGate2 = new Promise<void>((resolve) => {
+      releaseResume2 = resolve
+    })
+    let resumeEntered2 = false
+    resumeHook = async () => {
+      resumeEntered2 = true
+      await resumeGate2
+    }
+    const pendingDirectPrompt2 = sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Direct prompt sent while unshown then passively restored' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    await vi.waitFor(() => expect(resumeEntered2).toBe(true))
+    sessions.show([s1.id], 'phone-port', true, [])
+    releaseResume2()
+    resumeHook = null
+    await pendingDirectPrompt2
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
   })
 })
 

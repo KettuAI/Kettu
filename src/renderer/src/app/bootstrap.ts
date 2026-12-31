@@ -1078,13 +1078,17 @@ export function showFront(again = false): void {
     activeBotId !== null &&
     botMainSessionId !== null &&
     unreadByItself(sessionsState.byId[botMainSessionId])
+  let sentSessionsPromise: Promise<unknown> | null = null
   const sentSessions = frontSessions.sync({
     sessionIds,
     key,
     unreadSessionIds: unreadShownSessions,
     openedSessionIds: opened,
     force: again || flip,
-    send: (ids) => host('sessions.show', { sessionIds: ids, focused, opened }),
+    send: (ids) => {
+      sentSessionsPromise = host('sessions.show', { sessionIds: ids, focused, opened })
+      return sentSessionsPromise
+    },
     onClearUnread: (ids) => {
       const store = useSessionsStore.getState()
       for (const id of ids) {
@@ -1128,8 +1132,12 @@ export function showFront(again = false): void {
         'bots.show',
         params.botId !== null ? { ...params, opened: botOpen } : params,
       )
+      const combined = focusPromise ? Promise.all([focusPromise, botPromise]) : botPromise
       if (openSeq !== null) {
-        void botPromise.then(
+        const settleGate = sentSessionsPromise
+          ? Promise.all([sentSessionsPromise, combined])
+          : combined
+        void settleGate.then(
           () => {
             if (pendingBotOpen?.seq === openSeq) pendingBotOpen = null
           },
@@ -1138,7 +1146,7 @@ export function showFront(again = false): void {
           },
         )
       }
-      return focusPromise ? Promise.all([focusPromise, botPromise]) : botPromise
+      return combined
     },
     onClearUnread: () => {
       if (!mayClear()) return

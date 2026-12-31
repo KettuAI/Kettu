@@ -148,5 +148,19 @@ describe('PortFocus (#14144)', () => {
     focus.syncSessions('remote-2', new Set(['s-steer']), true, [])
     expect(focus.activateSession('remote-2', 's-steer', steerEpoch2)).toBeUndefined()
     expect(focus.canReadSession('remote-2', 's-steer')).toBe(false)
+
+    // `captureEpoch` stamps an epoch without prematurely activating `state.on`, returns sentinel `0`
+    // when unshown or unfocused, and invalidates if the session hides before `activateSession` runs.
+    expect(focus.captureEpoch('remote-2', 'unshown-session')).toBe(0)
+    expect(focus.activateSession('remote-2', 's-steer', 0)).toBeUndefined()
+    const capturedEpoch = focus.captureEpoch('remote-2', 's-steer')
+    expect(capturedEpoch).toBeGreaterThan(0)
+    expect(focus.canReadSession('remote-2', 's-steer')).toBe(false)
+    focus.syncSessions('remote-2', new Set(), true, [])
+    focus.syncSessions('remote-2', new Set(['s-steer']), true, [])
+    expect(focus.activateSession('remote-2', 's-steer', capturedEpoch)).toBeUndefined()
+    const capturedEpoch2 = focus.captureEpoch('remote-2', 's-steer')
+    expect(focus.activateSession('remote-2', 's-steer', capturedEpoch2)).toBe(capturedEpoch2)
+    expect(focus.canReadSession('remote-2', 's-steer')).toBe(true)
   })
 })

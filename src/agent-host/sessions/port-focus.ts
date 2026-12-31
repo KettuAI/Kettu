@@ -19,6 +19,7 @@ export interface PortFocus {
   isFocused(portId: string): boolean
   delete(portId: string): void
   clearBot(portId: string): void
+  captureEpoch(portId: string | null | undefined, sessionId: string): number
   activateSession(
     portId: string | null | undefined,
     sessionId: string,
@@ -66,9 +67,15 @@ export function createPortFocus(
   const isLocal = (portId: string): boolean => !deps.portDevice?.(portId)
   const isInShownBot = (portId: string, sessionId: string): boolean =>
     !!deps.showingPorts?.(sessionId)?.includes(portId)
-  const pruneEpochs = (portId: string, state: PortState): void => {
+  const pruneEpochs = (
+    portId: string,
+    state: PortState,
+    shownNow: ReadonlySet<string> | undefined,
+    keepPassiveBot = false,
+  ): void => {
     for (const id of state.epochs.keys()) {
-      if (!state.on.has(id) && !(state.bot && isInShownBot(portId, id))) {
+      const keptInBot = (state.bot || keepPassiveBot) && isInShownBot(portId, id)
+      if (!shownNow?.has(id) && !keptInBot) {
         state.epochs.delete(id)
       }
     }
@@ -89,7 +96,18 @@ export function createPortFocus(
       for (const id of state.on) {
         if (!shown?.get(portId)?.has(id)) state.on.delete(id)
       }
-      pruneEpochs(portId, state)
+      pruneEpochs(portId, state, shown?.get(portId), false)
+    },
+    captureEpoch(portId, sessionId) {
+      if (!portId || ports.get(portId)?.off) return 0
+      if (!isInShownBot(portId, sessionId) && !shown?.get(portId)?.has(sessionId)) return 0
+      const state = stateOf(portId)
+      let epoch = state.epochs.get(sessionId)
+      if (epoch === undefined) {
+        epoch = ++nextEpoch
+        state.epochs.set(sessionId, epoch)
+      }
+      return epoch
     },
     activateSession(portId, sessionId, expectedEpoch) {
       if (!portId) return undefined
@@ -138,7 +156,7 @@ export function createPortFocus(
       for (const id of state.on) {
         if (!next.has(id)) state.on.delete(id)
       }
-      pruneEpochs(portId, state)
+      if (!state.off) pruneEpochs(portId, state, next, true)
       return !state.off && next.size > 0 && wasOff
     },
     canReadSession(portId, sessionId, options) {
@@ -173,7 +191,7 @@ export function createPortFocus(
       const modernActive = !!(state.bot && sameBot) || hasActiveChat
       state.bot =
         isLocal(portId) || open || woke || (state.modern ? modernActive : state.bot !== false)
-      pruneEpochs(portId, state)
+      pruneEpochs(portId, state, shown?.get(portId), false)
       return state.bot
     },
     isBotInFront(portId) {
