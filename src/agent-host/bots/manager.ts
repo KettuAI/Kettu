@@ -2611,6 +2611,7 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (bot.relocatedTo) return []
     return this.channels
       .listPairedTargets(bot.id, botChats(bot))
       .map((target) => ({ ...target, outboundFiles: this.channels.takesFiles(target.channelKey) }))

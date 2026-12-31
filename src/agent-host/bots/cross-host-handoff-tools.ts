@@ -161,9 +161,13 @@ export async function findActiveLocalBot(
 ): Promise<BotView | null> {
   const h = await deps.findByHandle(clean)
   if (h && !h.relocatedTo) return h
-  const listed = (await deps.list()).bots.find((b) => !b.relocatedTo && matchesBotRef(b, clean))
-  const found = listed ?? (await deps.get(clean).catch(() => null))
-  return found && !found.relocatedTo ? found : null
+  if (h) {
+    const all = await deps.list().catch(() => ({ bots: [] as BotView[] }))
+    const live = all.bots.find((b) => !b.relocatedTo && matchesBotRef(b, clean))
+    if (live) return live
+  }
+  const byId = await deps.get(clean).catch(() => null)
+  return byId && !byId.relocatedTo ? byId : null
 }
 
 /**

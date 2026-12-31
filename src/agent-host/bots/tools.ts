@@ -3094,7 +3094,8 @@ export class BotTools {
         }
         botsToInspect = [requested]
       } else {
-        botsToInspect = [await this.deps.get(ownBotId)]
+        const own = await this.deps.get(ownBotId)
+        botsToInspect = own.relocatedTo ? [] : [own]
       }
     } else if (o.bot !== undefined) {
       botsToInspect = [await this.resolveBot(o.bot, caller)]
@@ -3176,6 +3177,8 @@ export class BotTools {
             'unauthorized',
           )
         }
+      } else {
+        await this.resolveBot(ownBotId, caller)
       }
       botId = ownBotId
     } else {

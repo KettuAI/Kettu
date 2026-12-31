@@ -213,6 +213,8 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     listBotChannelTargets?: BotToolsDeps['listBotChannelTargets']
     canSendBotChannelMessage?: BotToolsDeps['canSendBotChannelMessage']
     sendBotChannelMessage?: BotToolsDeps['sendBotChannelMessage']
+    botIdOfSession?: BotToolsDeps['botIdOfSession']
+    listImpl?: BotToolsDeps['list']
     gate?: BotToolsDeps['gate']
   }) {
     const localBots = options.localBots ?? []
@@ -225,7 +227,7 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     let pendingResolver: ((answer: BotTargetAccessAnswer) => void) | null = null
 
     const deps: BotToolsDeps = {
-      list: async () => ({ bots: localBots, requests: [], channels: [] }),
+      list: options.listImpl ?? (async () => ({ bots: localBots, requests: [], channels: [] })),
       get: async (id) => {
         const found = localBots.find((b) => b.id === id)
         if (!found) throw new Error(`Bot ${id} not found`)
@@ -273,7 +275,7 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
         }),
       countSessions: () => 0,
       allowAgentHandoff: () => options.allowAgentHandoff !== false,
-      botIdOfSession: () => null,
+      botIdOfSession: options.botIdOfSession ?? (() => null),
       sessionAgent: () => null,
       agents: () => [],
       ask: () => null,
@@ -541,6 +543,84 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     expect(shadowTargets.isError).toBeUndefined()
     expect(resultText(shadowTargets)).toContain('chatId=chat-bot-live-2')
     expect(resultText(shadowTargets)).not.toContain('chat-bot-1')
+
+    // 7. A running chat turn of a Bot relocated mid-turn contributes no channel targets and cannot send.
+    let currentOwnId = stub.id
+    const ownTurnH = makeToolsHarness({
+      localBots: [stub, liveLocal],
+      botIdOfSession: () => currentOwnId,
+      canSendBotChannelMessage: () => true,
+      sendBotChannelMessage: sendChannelSpy,
+      listBotChannelTargets: async (botId) => [
+        {
+          botId,
+          channelKey: 'plugin:tg:main',
+          channelId: 'main',
+          channelTitle: 'Telegram',
+          channelShortLabel: 'TG',
+          connectionId: null,
+          sendAs: '@bot',
+          chatId: `chat-${botId}`,
+          threadId: null,
+          chatTitle: 'DM',
+          isDirect: true,
+          active: true,
+          proactiveSend: true,
+        },
+      ],
+    })
+    const ownStubTargets = await ownTurnH.tools.call(ownTurnH.caller, LIST_BOT_CHANNEL_TARGETS, {})
+    expect(ownStubTargets.isError).toBeUndefined()
+    expect(resultText(ownStubTargets)).toContain('No paired or allowlisted external Bot channel')
+    const ownStubSend = await ownTurnH.tools.call(ownTurnH.caller, SEND_BOT_CHANNEL_MESSAGE, {
+      channelKey: 'plugin:tg:main',
+      chatId: 'chat-bot-1',
+      body: 'Should not send from relocated own turn',
+    })
+    expect(ownStubSend.isError).toBe(true)
+    expect(sendChannelSpy).not.toHaveBeenCalled()
+
+    currentOwnId = liveLocal.id
+    const ownLiveTargets = await ownTurnH.tools.call(ownTurnH.caller, LIST_BOT_CHANNEL_TARGETS, {})
+    expect(ownLiveTargets.isError).toBeUndefined()
+    expect(resultText(ownLiveTargets)).toContain('chatId=chat-bot-live-2')
+
+    // 8. When no local handle matches, handoff_to_bot and get_bot do not depend on deps.list().
+    const listBroken = vi.fn(async () => {
+      throw new Error('EACCES reading unrelated ROLE.md')
+    })
+    const brokenListH = makeToolsHarness({
+      localBots: [liveLocal],
+      remoteHosts: [
+        { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', online: true, bots: [active] },
+      ],
+      listImpl: listBroken,
+    })
+    const remoteBot2 = makeBotView({ id: 'bot-remote-only', name: 'Remote', handle: 'remote-only' })
+    const remoteOnlyH = makeToolsHarness({
+      localBots: [liveLocal],
+      remoteHosts: [
+        {
+          hostId: 'host-b',
+          hostName: 'Host B',
+          platform: 'darwin',
+          online: true,
+          bots: [remoteBot2],
+        },
+      ],
+      listImpl: listBroken,
+    })
+    const remoteRes = await remoteOnlyH.tools.call(remoteOnlyH.caller, HANDOFF_TO_BOT, {
+      bot: '@remote-only',
+      text: 'Still succeeds when unrelated local list() fails',
+    })
+    expect(remoteRes.isError).toBeUndefined()
+    expect(listBroken).not.toHaveBeenCalled()
+    const byIdRes = await brokenListH.tools.call(brokenListH.caller, GET_BOT, {
+      bot: 'bot-live-2',
+    })
+    expect(byIdRes.isError).toBeUndefined()
+    expect(listBroken).not.toHaveBeenCalled()
   })
 
   it('routes unique remote @handle directly, requires host when ambiguous, and disambiguates with host parameter', async () => {
