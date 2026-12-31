@@ -928,6 +928,76 @@ describe("a device's notifications", () => {
     await expect.poll(latestViewers).toEqual([])
     expect(t.server.focusedSessions(t.phone.id)).toEqual([session.id])
   })
+
+  it('clears unread when a backgrounded web/remote device returns to foreground, but not on passive network resume (#14144)', async () => {
+    const t = await setup({ resumeMs: 5_000, backgroundResumeMs: 5_000, withAgent: true })
+    const localWindow = t.agent.connect()
+    const device = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
+    const hello = (await device.first) as { resume: string }
+
+    const session = await localWindow.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: t.agent.project,
+    })
+    await localWindow.open(session.id)
+    await device.port.open(session.id)
+    await localWindow.request('sessions.show', { sessionIds: [], focused: true, opened: [] })
+
+    // 1. Web/remote page hides before blur timer fires (only `pace: BACKGROUND_PACE_MS` reaches server).
+    await device.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+
+    // Local desktop starts and finishes a turn while neither local window nor backgrounded page shows it.
+    await localWindow.request('sessions.prompt', {
+      sessionId: session.id,
+      content: [{ type: 'text', text: 'Turn while web tab is hidden' }],
+    })
+    await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('unread')
+
+    // Returning the web/remote device to foreground (`pace: 0`) clears unread even with `opened: []`.
+    await device.send({ type: 'pace', ms: 0 })
+    await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('none')
+
+    // 2. Also clears unread when a late `focused: false` arrived while backgrounded and `focused: true` follows `pace: 0`.
+    await device.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    await device.port.request('sessions.show', {
+      sessionIds: [session.id],
+      focused: false,
+      opened: [],
+    })
+    await localWindow.request('sessions.prompt', {
+      sessionId: session.id,
+      content: [{ type: 'text', text: 'Second turn while hidden' }],
+    })
+    await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('unread')
+
+    await device.send({ type: 'pace', ms: 0 })
+    await device.port.request('sessions.show', {
+      sessionIds: [session.id],
+      focused: true,
+      opened: [],
+    })
+    await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('none')
+
+    // 3. A transient network drop/resume while `paceMs === 0` (passive reconnect) does NOT clear unread.
+    const receivedBeforeDrop = device.received()
+    device.close()
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    await localWindow.request('sessions.prompt', {
+      sessionId: session.id,
+      content: [{ type: 'text', text: 'Turn during transient disconnect' }],
+    })
+    await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('unread')
+
+    const resumed = await t.connect(undefined, {
+      protocol: { min: 1, max: PROTOCOL_VERSION },
+      resume: { token: hello.resume, received: receivedBeforeDrop },
+    })
+    await resumed.first
+    await expect.poll(() => t.server.showing(t.phone.id, session.id)).toBe(true)
+    expect(localWindow.summary(session.id)?.attention).toBe('unread')
+  })
 })
 
 describe('a device session after its connection drops', () => {

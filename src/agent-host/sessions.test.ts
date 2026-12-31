@@ -40473,6 +40473,17 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     expect(sessions.summary(s1.id).attention).toBe('unread')
     sessions.show([s1.id], 'phone-port', true, [s1.id])
     expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // (h) forBotsShowing.canMarkRead respects unfocusedPorts and consumes one-shot refocusedPorts.
+    localConnected = true
+    sessions.show([s1.id], 'local-win-1', false, [])
+    expect(sessions.forBotsShowing.canMarkRead('local-win-1', s1.id, true, true)).toBe(false)
+    sessions.show([], 'local-win-1', true, [])
+    sessions.show([s1.id], 'phone-port', false, [])
+    expect(sessions.forBotsShowing.canMarkRead('phone-port', s1.id, false, true)).toBe(false)
+    sessions.show([], 'phone-port', true, [])
+    expect(sessions.forBotsShowing.canMarkRead('phone-port', s1.id, false, true)).toBe(true)
+    expect(sessions.forBotsShowing.canMarkRead('phone-port', s1.id, false, true)).toBe(false)
   })
 })
 

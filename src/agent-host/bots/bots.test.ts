@@ -4692,6 +4692,73 @@ describe('BotManager & BotTools', () => {
     expect((await manager.get(bot.id)).unread).toBe(false)
   })
 
+  it('guards bots.show and isBotInFront against unfocused and passive ports while clearing on open or refocus (#14144)', async () => {
+    const openedSessions: string[] = []
+    const shownChangedCalls: Array<{ sessionId: string; markRead?: boolean }> = []
+    const unfocusedPorts = new Set<string>(['port-unfocused'])
+    const refocusedPorts = new Set<string>()
+    const remotePorts = new Set<string>(['port-remote'])
+
+    sessions.bridge.opened = (sid) => openedSessions.push(sid)
+    sessions.bridge.shownChanged = (sid, markRead) =>
+      shownChangedCalls.push({ sessionId: sid, markRead })
+    sessions.bridge.canMarkRead = (port, _sid, active, consume) => {
+      if (consume && refocusedPorts.delete(port)) active = true
+      if (unfocusedPorts.has(port)) return false
+      if (!remotePorts.has(port) || active) return true
+      return false
+    }
+
+    const bot = await manager.create({
+      name: 'Focus Guard Bot',
+      handle: 'focusguard',
+      agentId: 'claude-code',
+    })
+    const { sessionId } = await manager.sendMain({ botId: bot.id, text: 'Initial message' })
+
+    // Unfocused local port and passive remote port in shownBots must NOT suppress turn-end unread.
+    await manager.show(bot.id, 'port-unfocused', sessionId, false)
+    await manager.show(bot.id, 'port-remote', sessionId, false)
+    sessions.markedRead.length = 0
+    openedSessions.length = 0
+    shownChangedCalls.length = 0
+
+    sessions.runningSessions.add(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+    sessions.runningSessions.delete(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    expect((await manager.get(bot.id)).unread).toBe(true)
+
+    // Reconnecting an unfocused window (or passive remote port) must preserve Bot and session unread.
+    await manager.show(bot.id, 'port-unfocused', sessionId, false)
+    await manager.show(bot.id, 'port-unfocused', sessionId, true)
+    await manager.show(bot.id, 'port-remote', sessionId, false)
+    expect((await manager.get(bot.id)).unread).toBe(true)
+    expect(sessions.markedRead).toEqual([])
+    expect(openedSessions).toEqual([])
+
+    // Refocusing (opened: false with one-shot refocused flag) clears Bot and turn-end unread without clearing manualUnread (`opened`).
+    refocusedPorts.add('port-remote')
+    await manager.show(bot.id, 'port-remote', sessionId, false)
+    expect((await manager.get(bot.id)).unread).toBe(false)
+    expect(sessions.markedRead).toEqual([sessionId])
+    expect(openedSessions).toEqual([])
+
+    // Mark unread again, then explicitly open (opened: true) on a focused port -> clears both and calls sessions.opened.
+    await manager.sendMain({ botId: bot.id, text: 'Second turn' })
+    sessions.runningSessions.add(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+    sessions.runningSessions.delete(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    expect((await manager.get(bot.id)).unread).toBe(true)
+
+    sessions.markedRead.length = 0
+    await manager.show(bot.id, 'port-remote', sessionId, true)
+    expect((await manager.get(bot.id)).unread).toBe(false)
+    expect(sessions.markedRead).toEqual([sessionId])
+    expect(openedSessions).toEqual([sessionId])
+  })
+
   it('tracks showingPortsForMainSession and notifies shownChanged across bots.show, ensureMainSession, resetMain, and portClosed (#3825)', async () => {
     const shownChanges: string[] = []
     sessions.bridge.shownChanged = (sid) => shownChanges.push(sid)

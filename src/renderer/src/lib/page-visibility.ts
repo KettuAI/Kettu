@@ -213,7 +213,8 @@ export function followWindowFocus(
   }
   const unsubVisibility = subscribePageVisibility((hidden) => {
     clearBlurTimer()
-    if (!hidden && (hasDocumentFocus() || isEmbeddedFrameFocused())) {
+    if (hidden) setWindowBlurred(true)
+    else if (hasDocumentFocus() || isEmbeddedFrameFocused()) {
       setWindowBlurred(false)
     }
   })

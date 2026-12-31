@@ -4716,8 +4716,7 @@ export class AgentHost {
             ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
           }
         },
-        isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
-        shownChanged: (sessionId) => this.sessions.syncShown(sessionId),
+        ...this.sessions.forBotsShowing,
         markRead: (sessionId) => this.sessions.noteSeen(sessionId),
         opened: (sessionId) => this.sessions.noteOpened(sessionId),
         messaged: (sessionId) => this.sessions.dropUnreadMark(sessionId),

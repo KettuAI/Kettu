@@ -1850,6 +1850,7 @@ export class BotManager {
     chatSessionId?: string | null,
     opened?: boolean,
   ): Promise<void> {
+    const previousBot = this.shownBots.get(portId)
     const previous = this.shownSessionOf(portId)
     if (botId === null) {
       this.shownBots.delete(portId)
@@ -1869,14 +1870,16 @@ export class BotManager {
     if (previous && previous !== shown) this.deps.sessions.shownChanged?.(previous)
     const bot = this.bots.get(botId)
     if (!bot) return
-    if (bot.unread) {
+    const wasOpened = opened ?? (previousBot !== botId || previous !== shown)
+    const mayRead = this.deps.sessions.canMarkRead?.(portId, shown, wasOpened, true) ?? true
+    if (mayRead && bot.unread) {
       await this.setBotUnread(botId, false)
     }
-    await this.failures.botSeen(botId)
+    if (mayRead) await this.failures.botSeen(botId)
     if (shown) {
-      if (opened ?? previous !== shown) this.deps.sessions.opened?.(shown)
-      this.deps.sessions.markRead?.(shown)
-      if (previous !== shown) this.deps.sessions.shownChanged?.(shown)
+      if (mayRead && wasOpened) this.deps.sessions.opened?.(shown)
+      if (mayRead) this.deps.sessions.markRead?.(shown)
+      if (previous !== shown) this.deps.sessions.shownChanged?.(shown, mayRead)
     }
     if (bot.external) this.external.shown(bot, shown)
     // Self-heal any finished local work or stale holds when viewing this Bot.
@@ -1975,8 +1978,9 @@ export class BotManager {
   }
 
   private isBotInFront(bot: Bot): boolean {
-    for (const shownId of this.shownBots.values()) {
-      if (shownId === bot.id) return true
+    for (const [p, id] of this.shownBots) {
+      if (id !== bot.id) continue
+      if (this.deps.sessions.canMarkRead?.(p, this.shownSessionOf(p), false) !== false) return true
     }
     return this.openChatSessions(bot).some(
       (sessionId) => this.deps.sessions.isSessionInFront?.(sessionId) === true,

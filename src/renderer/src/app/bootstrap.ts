@@ -892,6 +892,7 @@ const frontBot = new FrontBotTracker()
 const openedSessions = new OpenedSessionsTracker()
 let lastShownTask: string | null = null
 let lastShownBot: { botId: string | null; chat: string | null } = { botId: null, chat: null }
+let lastFrontFocused = true
 // Keep main-window hidden state so minimized/hidden windows do not report foreground sessions.
 let windowHidden = false
 
@@ -996,12 +997,13 @@ function showFront(again = false): void {
     ...shownSides(layoutIds),
   ])
   const focused = !windowHidden && !isWindowUnfocused()
+  const refocused = !lastFrontFocused && focused
+  lastFrontFocused = focused
   const key =
-    sessionIds.length === 0
-      ? focused
-        ? ''
-        : '0'
+    sessionIds.length === 0 && focused
+      ? ''
       : `${focused ? '1' : '0'}\n${sessionIds.map((id) => `${sessionHost(id) ?? ''}\0${id}`).join('\n')}`
+  const prevBotId = lastShownBot.botId
   const opened = noteOpened()
   if (opened.length > 0) {
     clearOpenedMarks(opened)
@@ -1024,10 +1026,9 @@ function showFront(again = false): void {
     force: again,
     send: (ids) => host('sessions.show', { sessionIds: ids, focused, opened }),
     onClearUnread: (ids) => {
-      if (!focused) return
       const store = useSessionsStore.getState()
       for (const id of ids) {
-        if ((isWeb || sessionHost(id) !== null) && !opened.includes(id)) continue
+        if ((isWeb || sessionHost(id) !== null) && !opened.includes(id) && !refocused) continue
         const currentSummary = store.byId[id]
         if (currentSummary && unreadByItself(currentSummary)) {
           store.upsert({ ...currentSummary, attention: 'none' })
@@ -1036,22 +1037,19 @@ function showFront(again = false): void {
     },
   })
   const botUnreadWhileShown = focused && activeBotId !== null && activeBot?.unread === true
+  const botOpened =
+    (!isAutomaticNavigation() && prevBotId !== activeBotId) ||
+    Boolean(botMainSessionId && opened.includes(botMainSessionId))
   frontBot.sync({
     hostId: botHome,
     botId: activeBotId,
     chatSessionId: botMainSessionId,
     unread: botUnreadWhileShown || shownChatUnread,
-    force: again,
+    force: again || (refocused && activeBotId !== null),
     // `sessions.show` tells which chat was opened.
-    send: (targetHost, params) => hostAt(targetHost, 'bots.show', { ...params, opened: false }),
+    send: (targetHost, params) => hostAt(targetHost, 'bots.show', { ...params, opened: botOpened }),
     onClearUnread: () => {
-      if (!focused) return
-      if (
-        (isWeb || botHome !== null) &&
-        (botMainSessionId === null || !opened.includes(botMainSessionId))
-      ) {
-        return
-      }
+      if (!focused || ((isWeb || botHome !== null) && !botOpened && !refocused)) return
       if (activeBotId !== null) {
         botsState.clearUnreadLocal(activeBotId)
       }
