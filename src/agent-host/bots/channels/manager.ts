@@ -3244,12 +3244,11 @@ export class BotChannelManager {
     }
     const policyIgnored =
       !res.accepted && res.reason !== undefined && POLICY_IGNORED_ROUTE_REASONS.has(res.reason)
-    if (res.accepted || policyIgnored || res.permanent) {
-      commitDedup?.()
-    } else {
+    if (res.accepted || policyIgnored || res.permanent) commitDedup?.()
+    if (!res.accepted && !policyIgnored) {
       this.deps.log(
         'warn',
-        `Inbound channel delivery was not accepted; skipping 24h dedup to allow retry (channel=${installed.channelKey} bot=${bot.id} chat=${m.chatId} dedupId=${m.dedupId}${res.reason ? ` reason=${res.reason}` : ''})`,
+        `Inbound channel delivery was not accepted; ${res.permanent ? 'permanent error; committed 24h dedup' : 'skipping 24h dedup to allow retry'} (channel=${installed.channelKey} bot=${bot.id} chat=${m.chatId} dedupId=${m.dedupId}${res.reason ? ` reason=${res.reason}` : ''})`,
       )
     }
     if (res.reply) {

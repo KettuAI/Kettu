@@ -147,7 +147,7 @@ const TOLD_OR_MEANT = new Set([
   'paused',
   'private',
 ])
-const PERMANENT_REASONS = new Set(['agent_gone', 'agent_unknown', 'agent_unusable'])
+const PERMANENT_REASONS = new Set(['agent_gone', 'agent_unknown'])
 function permanentTag(error: unknown): { permanent?: true } {
   const reason = error instanceof HostError ? (error.data as { reason?: unknown })?.reason : null
   return typeof reason === 'string' && PERMANENT_REASONS.has(reason) ? { permanent: true } : {}
@@ -636,7 +636,7 @@ export class ChannelInbound {
       const reply = `Accepted by ${bot.name}. Working in an isolated session…`
       return { accepted: true, ...(later ? {} : { reply }) }
     } catch (error) {
-      const reason = (error as Error).message
+      const reason = error instanceof Error ? error.message : String(error)
       const reply = this.unavailable(bot, message, reason)
       return { accepted: false, reply, reason, ...permanentTag(error) }
     }
@@ -704,7 +704,7 @@ export class ChannelInbound {
       return {
         accepted: false,
         ...(turn.later ? {} : { reply: outsideReason(error) }),
-        reason: cause ?? (error as Error).message,
+        reason: cause ?? (error instanceof Error ? error.message : String(error)),
         ...permanentTag(error),
       }
     }

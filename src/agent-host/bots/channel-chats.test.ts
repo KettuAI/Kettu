@@ -24,6 +24,7 @@ import { agentGone } from '../agent-manager/errors'
 import { HostError, invalidParams } from '../errors'
 import { setLocale } from '../i18n'
 import type { InstalledBotChannel } from '../plugins/service'
+import { assertBotAgentUsable } from './agent-checks'
 import {
   channelReplyText,
   chatTurnOf,
@@ -355,6 +356,7 @@ describe('channel chats of a Bot', () => {
   let sendsFiles: boolean
   let lent: OutboundFile[]
   let openError: Error | null
+  let sendError: unknown = null
   let manager: BotManager
 
   function makeManager(over: Partial<BotManagerDeps> = {}): BotManager {
@@ -367,6 +369,7 @@ describe('channel chats of a Bot', () => {
       }),
       createWorkSession: vi.fn(async () => ({ sessionId: `work-${++seq}`, branch: null })),
       sendMessage: vi.fn(async (sessionId, content, options) => {
+        if (sendError !== null) throw sendError
         const text = content.map((c: UserContent) => (c.type === 'text' ? c.text : '')).join('\n')
         sent.push({ sessionId, text, channel: options?.channel })
       }),
@@ -480,6 +483,7 @@ describe('channel chats of a Bot', () => {
     sendsFiles = true
     lent = []
     openError = null
+    sendError = null
     manager = makeManager()
     await manager.load()
   })
@@ -549,20 +553,204 @@ describe('channel chats of a Bot', () => {
     await manager.load()
   }
 
-  it('commits 24h dedup on permanent agent errors and retries transient ones', async () => {
-    const { say } = await botWithTelegram()
+  const usableError = (settings: HostSettings): Error => {
+    try {
+      assertBotAgentUsable('claude-code', [], settings)
+    } catch (error) {
+      return error as Error
+    }
+    throw new Error('expected assertBotAgentUsable to throw')
+  }
+
+  it('commits 24h dedup only on permanent agent errors and keeps warn logs in toChat', async () => {
+    const { botId, say } = await botWithTelegram()
     const attempt = async (err: Error, dedupId: string) => {
+      logged = []
       openError = err
       const first = await say('hi', { dedupId })
       openError = null
       const second = await say('hi', { dedupId })
-      return [first.accepted, second.accepted, second.action] as const
+      for (const chat of await chatsOf(botId)) {
+        if (chat.kind === 'channel' && !chat.archived) await manager.archiveChat(botId, chat.id)
+      }
+      return { res: [first.accepted, second.accepted, second.action] as const, logs: [...logged] }
     }
-    expect(await attempt(agentGone('claude-code'), 'p-gone')).toEqual([false, false, 'deduped'])
-    const unknown = invalidParams('Unknown agent x', { reason: 'agent_unknown' })
-    expect(await attempt(unknown, 'p-unknown')).toEqual([false, false, 'deduped'])
-    const transient = new HostError('agent_unavailable', 'stopped')
-    expect(await attempt(transient, 't-1')).toEqual([false, true, 'routed'])
+    const gone = await attempt(agentGone('claude-code'), 'p-gone')
+    expect(gone.res).toEqual([false, false, 'deduped'])
+    expect(gone.logs.some((line) => line.includes('permanent error; committed 24h dedup'))).toBe(
+      true,
+    )
+    const unknown = await attempt(
+      invalidParams('Unknown agent x', { reason: 'agent_unknown' }),
+      'p-unknown',
+    )
+    expect(unknown.res).toEqual([false, false, 'deduped'])
+    expect(unknown.logs.some((line) => line.includes('permanent error; committed 24h dedup'))).toBe(
+      true,
+    )
+    const settings = hostSettings()
+    const disabled = await attempt(
+      usableError({ ...settings, disabledAgents: ['claude-code'] }),
+      'r-disabled',
+    )
+    expect(disabled.res).toEqual([false, true, 'routed'])
+    expect(disabled.logs.some((line) => line.includes('skipping 24h dedup to allow retry'))).toBe(
+      true,
+    )
+    const transient = await attempt(new HostError('agent_unavailable', 'stopped'), 't-1')
+    expect(transient.res).toEqual([false, true, 'routed'])
+    expect(transient.logs.some((line) => line.includes('skipping 24h dedup to allow retry'))).toBe(
+      true,
+    )
+  })
+
+  it('commits 24h dedup only on permanent errors in toWork and goOn without dropping warn logs', async () => {
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+    })
+    await manager.configureChannel(GH_KEY, { enabled: true, defaultBotId: bot.id })
+    await manager.bindChannel(bot.id, GH_KEY, { enabled: true, replyMode: 'review_first' })
+    const post = (dedupId: string, threadId: string) =>
+      manager.channels.handlePluginInbound(GH, {
+        channel: 'github',
+        dedupId,
+        chatId: 'KettuAI/Kettu',
+        threadId,
+        messageId: `comment-${dedupId}`,
+        senderId: 'octo',
+        senderLabel: 'octo',
+        isDirect: false,
+        text: '@dev please review',
+      })
+    const settings = hostSettings()
+    const disabledErr = usableError({ ...settings, disabledAgents: ['claude-code'] })
+    const mcpOffErr = usableError({
+      ...settings,
+      mcp: { ...settings.mcp, kettu: { ...settings.mcp.kettu, off: ['claude-code'] } },
+    })
+
+    // toWork catch path
+    const dispatchSpy = vi.spyOn(manager, 'dispatch')
+    try {
+      const workAttempt = async (err: unknown, dedupId: string) => {
+        logged = []
+        dispatchSpy.mockRejectedValueOnce(err)
+        const first = await post(dedupId, `pr-${dedupId}`)
+        const second = await post(dedupId, `pr-${dedupId}`)
+        return { first, second, logs: [...logged] }
+      }
+      const wGone = await workAttempt(agentGone('claude-code'), 'w-gone')
+      expect([wGone.first.accepted, wGone.second.accepted, wGone.second.action]).toEqual([
+        false,
+        false,
+        'deduped',
+      ])
+      expect(wGone.logs.some((line) => line.includes('permanent error; committed 24h dedup'))).toBe(
+        true,
+      )
+      const wUnknown = await workAttempt(
+        invalidParams('Unknown agent x', { reason: 'agent_unknown' }),
+        'w-unknown',
+      )
+      expect([wUnknown.first.accepted, wUnknown.second.accepted, wUnknown.second.action]).toEqual([
+        false,
+        false,
+        'deduped',
+      ])
+      const wDisabled = await workAttempt(disabledErr, 'w-disabled')
+      expect([
+        wDisabled.first.accepted,
+        wDisabled.second.accepted,
+        wDisabled.second.action,
+      ]).toEqual([false, true, 'routed'])
+      expect(
+        wDisabled.logs.some((line) => line.includes('skipping 24h dedup to allow retry')),
+      ).toBe(true)
+      const wTransient = await workAttempt(
+        new HostError('agent_unavailable', 'stopped'),
+        'w-transient',
+      )
+      expect([
+        wTransient.first.accepted,
+        wTransient.second.accepted,
+        wTransient.second.action,
+      ]).toEqual([false, true, 'routed'])
+      const wNonError = await workAttempt('raw dispatch failure', 'w-string')
+      expect(wNonError.first.reason).toBe('raw dispatch failure')
+      expect([wNonError.second.accepted, wNonError.second.action]).toEqual([true, 'routed'])
+    } finally {
+      dispatchSpy.mockRestore()
+    }
+
+    // goOn catch path with turn.later === true (review_first)
+    expect(await post('gh-open', 'pr-goon')).toMatchObject({ accepted: true, action: 'routed' })
+    const goOnWork = (await manager.workOf(bot.id)).find((r) => r.source.threadId === 'pr-goon')!
+    const waitGoOnFree = async () => {
+      await turnEnds(goOnWork.sessionId!)
+      await vi.waitFor(async () =>
+        expect((await manager.workOf(bot.id)).find((r) => r.id === goOnWork.id)?.status).toBe(
+          'delivered',
+        ),
+      )
+    }
+    await waitGoOnFree()
+    const goOnAttempt = async (err: unknown, dedupId: string) => {
+      delivered = []
+      logged = []
+      sendError = err
+      const first = await post(dedupId, 'pr-goon')
+      sendError = null
+      const second = await post(dedupId, 'pr-goon')
+      if (second.accepted) await waitGoOnFree()
+      return { first, second, replies: [...delivered], logs: [...logged] }
+    }
+    const gGone = await goOnAttempt(agentGone('claude-code'), 'g-gone')
+    expect([gGone.first.accepted, gGone.second.accepted, gGone.second.action]).toEqual([
+      false,
+      false,
+      'deduped',
+    ])
+    expect(gGone.replies).toEqual([])
+    expect(gGone.logs.some((line) => line.includes('permanent error; committed 24h dedup'))).toBe(
+      true,
+    )
+    const gUnknown = await goOnAttempt(
+      invalidParams('Unknown agent x', { reason: 'agent_unknown' }),
+      'g-unknown',
+    )
+    expect([gUnknown.first.accepted, gUnknown.second.accepted, gUnknown.second.action]).toEqual([
+      false,
+      false,
+      'deduped',
+    ])
+    expect(gUnknown.replies).toEqual([])
+    expect(
+      gUnknown.logs.some((line) => line.includes('permanent error; committed 24h dedup')),
+    ).toBe(true)
+    const gMcpOff = await goOnAttempt(mcpOffErr, 'g-mcp-off')
+    expect([gMcpOff.first.accepted, gMcpOff.second.accepted, gMcpOff.second.action]).toEqual([
+      false,
+      true,
+      'routed',
+    ])
+    expect(gMcpOff.logs.some((line) => line.includes('skipping 24h dedup to allow retry'))).toBe(
+      true,
+    )
+    const gTransient = await goOnAttempt(
+      new HostError('agent_unavailable', 'stopped'),
+      'g-transient',
+    )
+    expect([
+      gTransient.first.accepted,
+      gTransient.second.accepted,
+      gTransient.second.action,
+    ]).toEqual([false, true, 'routed'])
+    const gNonError = await goOnAttempt('raw send failure', 'g-string')
+    expect(gNonError.first.reason).toBe('raw send failure')
+    expect([gNonError.second.accepted, gNonError.second.action]).toEqual([true, 'routed'])
   })
 
   it('keeps one chat for the private chat, carrying on until it is archived', async () => {

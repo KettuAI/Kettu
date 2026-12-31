@@ -54205,4 +54205,43 @@ describe('creating new top-level sessions on an existing worktree (#5763)', () =
     ).rejects.toMatchObject({ code: 'restricted' })
     await sessions.flush()
   })
+
+  it('throws invalid_params with agent_unknown data when createBotMainSession receives an unknown agentId', async () => {
+    const { sessions } = manager({}, { agents: { has: () => false } })
+    await sessions.load()
+    const error = await sessions
+      .createBotMainSession({
+        bot: {
+          id: 'bot-unknown',
+          name: 'Dev Bot',
+          handle: 'devbot',
+          description: '',
+          avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+          agentId: 'missing-agent' as AgentId,
+          model: null,
+          effort: null,
+          grants: [],
+          limits: {
+            maxConcurrent: 3,
+            maxDaily: 50,
+            timeLimitMinutes: 60,
+            maxUnattendedRounds: 10,
+          },
+          paused: false,
+          mainSessionId: null,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        workspaceDir: path.join(dir, 'bot-unknown-ws'),
+        workspaceScoped: false,
+        title: 'Main',
+        mode: 'default',
+      })
+      .catch((err: unknown) => err)
+    expect(error).toBeInstanceOf(HostError)
+    expect(error).toMatchObject({
+      code: 'invalid_params',
+      data: { reason: 'agent_unknown' },
+    })
+  })
 })
