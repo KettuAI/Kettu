@@ -1,5 +1,6 @@
 import { ReminderMenu } from '@renderer/features/reminders/reminder-menu'
 import { useRemindable } from '@renderer/features/reminders/use-remindable'
+import { StepLeaveOutMenu } from '@renderer/features/tasks/leave-out-menu'
 import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import {
   Add01Icon,
@@ -1063,18 +1064,23 @@ export function SessionMenuItems({
     <>
       {what && <MenuWhat name={sessionTitle(summary)} hostId={hostId} />}
       {groups.map((group, index) => (
-        <DropdownMenuGroup key={group[0]}>
-          {index === groups.length - 1 && (
-            <MenuSlot
-              place="session"
-              hostId={hostId}
-              sessionId={id}
-              subject={() => ({ kind: 'session', id })}
-            />
+        <Fragment key={group[0]}>
+          {index === groups.length - 1 && summary.task && (
+            <StepLeaveOutMenu summary={summary} disabled={hostAway} />
           )}
-          {index > 0 && <DropdownMenuSeparator />}
-          {group.map(item)}
-        </DropdownMenuGroup>
+          <DropdownMenuGroup>
+            {index === groups.length - 1 && (
+              <MenuSlot
+                place="session"
+                hostId={hostId}
+                sessionId={id}
+                subject={() => ({ kind: 'session', id })}
+              />
+            )}
+            {index > 0 && <DropdownMenuSeparator />}
+            {group.map(item)}
+          </DropdownMenuGroup>
+        </Fragment>
       ))}
     </>
   )

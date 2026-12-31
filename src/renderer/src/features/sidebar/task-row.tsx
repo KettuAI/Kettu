@@ -34,6 +34,7 @@ import { isGloballyPinned, isProjectPinned, sessionPinScope } from '@shared/sess
 import { isStoppedWorkflowStepsExpanded } from '@shared/sidebar-collapsed'
 import { planPinMenu } from '@shared/sidebar-pin-model'
 import { nodeHasDraft } from '@shared/sidebar-drafts'
+import { taskStepPlace } from '@shared/task-steps'
 import type { TaskSummary, TaskView } from '@shared/workflow'
 import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -277,10 +278,7 @@ export const TaskRow = memo(function TaskRow({
     showProjectPinMark ||
     (!away && hasSessionIndicator(status, null))
   const stepCount = steps.length + (originId !== undefined ? 1 : 0)
-  const progress =
-    folded && task.status === 'running' && task.at !== null
-      ? { at: task.at, total: task.steps.length }
-      : null
+  const progress = folded && task.status === 'running' ? taskStepPlace(task) : null
   const tabStop = useIsSessionTabStop(task.id, !tabStopDisabled)
   // Archive is the rightmost tool where the menu offers it, never on a computer that is away.
   const archiveTool = task.status !== 'running' && task.archivedAt == null && !away && !selecting
@@ -1309,7 +1307,9 @@ const StepRowItem = memo(function StepRowItem({
     view,
     roundNumber: row.roundNumber,
   })
-  const name = titleParts.full
+  const name = titleParts.skipped
+    ? `${titleParts.full}${t('separator')}${t('state.skipped')}`
+    : titleParts.full
   const hasDraft = useDraftedSelector((ids) => Boolean(sessionId && ids.has(sessionId)), false)
   const hasEndContent =
     hasDraft || Boolean(hostName) || (!away && hasSessionIndicator(status, expiring))
@@ -1381,7 +1381,7 @@ const StepRowItem = memo(function StepRowItem({
                       hostId={hostId}
                       className={cn(
                         'transition-[filter,opacity] duration-(--duration-base)',
-                        cacheGone(cache) && 'opacity-40 grayscale',
+                        (cacheGone(cache) || titleParts.skipped) && 'opacity-40 grayscale',
                       )}
                     />
                   ) : (
