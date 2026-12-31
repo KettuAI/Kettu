@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { motion, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { EMBED_BYTES, embedsText, readTextThumb } from '@shared/attachments'
+import { MAX_BROWSER_NOTE_CHARS } from '@shared/browser'
+import { Input } from '@renderer/components/ui/input'
 import { ATTACHMENT_IMAGE_TILE_LAYOUT } from '@shared/attachment-tile-layout'
 import type { AgentId } from '@shared/thread'
 import type { AttachmentRemovalKey } from '@shared/composer-attachments'
@@ -22,6 +24,7 @@ import { AttachmentTile, type TileView } from '../attachments/attachment-tile'
 import { openAttachmentPath } from '../attachments/open-attachment'
 import type { TextDialogTarget } from '../attachments/text-dialog'
 import { draftKey } from '../media/viewer-items'
+import { setDraftRegionNote } from './attachments'
 
 const EASE_OUT_QUART = [0.165, 0.84, 0.44, 1] as const
 
@@ -88,6 +91,7 @@ export function AttachmentTray({
   const reduceMotion = useReducedMotionConfig()
   const row = useRef<HTMLDivElement>(null)
   const [active, setActive] = useState(0)
+  const [editingNote, setEditingNote] = useState<string | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const seen = useRef(new Set(items.map((item) => item.key)))
   const index = Math.min(active, Math.max(0, items.length - 1))
@@ -251,7 +255,9 @@ export function AttachmentTray({
                   data-viewer-key={item.kind === 'image' ? draftKey(draft, item.key) : undefined}
                   selected={item.key === selected}
                   aria-selected={selected === null ? i === index : item.key === selected}
-                  aria-label={`${item.name}, ${view(item).tooltip.split('\n').at(-1)}`}
+                  aria-label={[item.name, item.browserNote, view(item).tooltip.split('\n').at(-1)]
+                    .filter(Boolean)
+                    .join(', ')}
                   tabIndex={i === index ? 0 : -1}
                   onFocus={() => setActive(i)}
                   onClick={(event) => open(item, event.currentTarget)}
@@ -263,6 +269,39 @@ export function AttachmentTray({
           </VisitPresence>
         </div>
       )}
+      {items
+        .filter((item) => item.browserNote || item.key === editingNote)
+        .map((item) =>
+          editingNote === item.key ? (
+            <Input
+              key={item.key}
+              autoFocus
+              aria-label={t('attachments.editRegionNote', { name: item.name })}
+              value={item.browserNote ?? ''}
+              maxLength={MAX_BROWSER_NOTE_CHARS}
+              onChange={(event) => setDraftRegionNote(draft, item.key, event.currentTarget.value)}
+              onBlur={() => setEditingNote(null)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || !['Enter', 'Escape'].includes(event.key))
+                  return
+                event.preventDefault()
+                event.stopPropagation()
+                setEditingNote(null)
+                focusAt(items.indexOf(item))
+              }}
+            />
+          ) : (
+            <button
+              key={item.key}
+              type="button"
+              className="max-w-full truncate text-left text-small text-secondary focus-ring"
+              aria-label={t('attachments.editRegionNote', { name: item.name })}
+              onClick={() => setEditingNote(item.key)}
+            >
+              {t('attachments.editRegionNote', { name: item.name })}: {item.browserNote}
+            </button>
+          ),
+        )}
       <span className="sr-only" aria-live="polite">
         {announcement}
       </span>

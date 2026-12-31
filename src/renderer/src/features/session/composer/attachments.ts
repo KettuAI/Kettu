@@ -11,6 +11,7 @@ import {
   PASTED_TEXT_CHARS,
   PROMPT_BYTES,
   promptShare,
+  restoreBrowserRegionNotes,
   textThumb,
   type GrantedAttachment,
 } from '@shared/attachments'
@@ -36,7 +37,7 @@ import {
 import { hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import type { Incoming } from '@renderer/features/files/upload'
-import { hostPlatform, isWeb } from '@renderer/lib/platform'
+import { hostPlatform } from '@renderer/lib/platform'
 import {
   draftAttachments,
   findAttachmentDraft,
@@ -952,7 +953,7 @@ export function attachmentContent(items: readonly DraftAttachment[]): UserConten
 
 function supportsBrowserNotes(id: string): boolean {
   const hostId = attachmentHost(id)
-  if (hostId === null && !isWeb) return true
+  if (hostId === null && !onWeb()) return true
   const connection =
     hostId === null
       ? useWebHostStore.getState().host?.connection
@@ -988,7 +989,7 @@ function readyTile({ attachment, pixels, scaled, hostId }: SavedAttachment): Dra
 
 /** The attachment refs of a message, as they were before it was sent. */
 export function contentAttachments(content: readonly UserContent[]): Attachment[] {
-  return content.flatMap((c) =>
+  return restoreBrowserRegionNotes(content).flatMap((c) =>
     c.type === 'ref' && c.ref.kind === 'attachment' ? [c.ref.attachment] : [],
   )
 }

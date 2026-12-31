@@ -18526,7 +18526,14 @@ export class SessionManager {
       attach(sent.block)
       shown.push({
         type: 'ref',
-        ref: { kind: 'attachment', attachment: { ...item.ref.attachment, ...sent.changes } },
+        ref: {
+          kind: 'attachment',
+          attachment: {
+            ...store.view(record.id),
+            ...sent.changes,
+            ...(browserNote ? { browserNote } : {}),
+          },
+        },
       })
     }
     const toolSkills = this.deps.toolSkills?.(live.record)
@@ -22790,7 +22797,7 @@ export class SessionManager {
           { bytes: data, mimeType, name: attachment.name },
           attachment.thumb,
         )
-        return { ...copy, ...note }
+        return copy.type === 'image' ? { ...copy, ...note } : copy
       }
     }
     if (!attachment.uri) return null

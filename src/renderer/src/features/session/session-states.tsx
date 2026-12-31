@@ -36,6 +36,7 @@ import { TrayStyles } from './composer/affect-styles'
 import { contentAttachments } from './composer/attachments'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { SentAttachments, UserContentView } from './entries/user-content'
+import { restoreBrowserRegionNotes } from '@shared/attachments'
 import { StatusGlint, TurnDots } from './turn-dots'
 import { TurnClock } from './turn-status'
 
@@ -299,7 +300,9 @@ export function FirstMessage({
   const sdk = useInstallsSdk(agentId, hostId)
   const label = doing ?? startLine(t, state, sdk, agentId, hostId)
   const attachments = contentAttachments(content)
-  const rest = content.filter((c) => c.type !== 'ref' || c.ref.kind !== 'attachment')
+  const rest = restoreBrowserRegionNotes(content).filter(
+    (c) => c.type !== 'ref' || c.ref.kind !== 'attachment',
+  )
   return (
     <ColumnScroller className="ks-thread">
       <div className="ks-thread__column mx-auto flex w-full flex-col px-8 pt-8">

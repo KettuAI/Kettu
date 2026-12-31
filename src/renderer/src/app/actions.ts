@@ -12,6 +12,7 @@ import { PLUGIN_REF_ID, PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import { PLUGIN_ID } from '@shared/plugins'
 import { referencedDraftQuotes, referencedDraftSessionMentions } from '@shared/prompt-stash'
 import { randomId } from '@shared/random-id'
+import { userContentText as promptText } from '@shared/composer-restore'
 import { formatRewoundDraftMetadata, splitRewoundDraftMetadata } from '@shared/rewound-draft'
 import {
   failedAfterTurnEnd,
@@ -424,9 +425,6 @@ function newSessionStart(
     resolvedHost,
   ]
 }
-
-const promptText = (content: readonly UserContent[]): string =>
-  content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('\n\n')
 
 /** Resolves the draft key for the currently shown or remembered New session target. */
 export function resolveCurrentNewSessionDraft(

@@ -279,7 +279,10 @@ function mergeEntryMetadata(
     const itemHostId = item.hostId ?? hostId
     return {
       ...item,
-      attachment: committed,
+      attachment:
+        committed.browserNote === undefined && item.attachment.browserNote !== undefined
+          ? { ...committed, browserNote: item.attachment.browserNote }
+          : committed,
       ...(itemHostId !== null ? { hostId: itemHostId } : {}),
     }
   })

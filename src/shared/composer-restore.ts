@@ -1,4 +1,5 @@
 import type { Platform } from './platform'
+import { restoreBrowserRegionNotes } from './attachments'
 import {
   isOptimisticSendingId,
   type ThreadEntry,
@@ -102,7 +103,9 @@ export type CancelRestoreDecision<TAttachment = unknown, TExtras = Record<string
 
 /** Joins text blocks from a `UserContent` array in the same shape as composer wire text. */
 export function userContentText(content: readonly UserContent[]): string {
-  return content.flatMap((item) => (item.type === 'text' ? [item.text] : [])).join('\n\n')
+  return restoreBrowserRegionNotes(content)
+    .flatMap((item) => (item.type === 'text' ? [item.text] : []))
+    .join('\n\n')
 }
 
 /** Extracts attachment IDs in order from a `UserContent` array. */

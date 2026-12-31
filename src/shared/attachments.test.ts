@@ -3,9 +3,10 @@ import {
   attachmentPromptParts,
   browserRegionCaption,
   readTextThumb,
+  restoreBrowserRegionNotes,
   textThumb,
 } from './attachments'
-import type { Attachment } from './thread'
+import type { Attachment, UserContent } from './thread'
 
 it('sends older hosts ordered screenshot captions without relying on unknown attachment fields', () => {
   const image: Attachment = {
@@ -21,10 +22,11 @@ it('sends older hosts ordered screenshot captions without relying on unknown att
   }
   const annotated = { ...image, browserNote: '左边' }
   const second = { ...image, id: 'second' }
-  expect([
+  const wire = [
     ...attachmentPromptParts(annotated, false),
     ...attachmentPromptParts({ ...second, browserNote: '右边' }, false),
-  ]).toEqual([
+  ]
+  expect(wire).toEqual([
     { type: 'text', text: browserRegionCaption('左边') },
     { type: 'ref', ref: { kind: 'attachment', attachment: image } },
     { type: 'text', text: browserRegionCaption('右边') },
@@ -33,6 +35,21 @@ it('sends older hosts ordered screenshot captions without relying on unknown att
   expect(attachmentPromptParts(annotated, true)).toEqual([
     { type: 'ref', ref: { kind: 'attachment', attachment: annotated } },
   ])
+  const body: UserContent = { type: 'text', text: 'Element annotations stay in the main text' }
+  const edited = restoreBrowserRegionNotes([body, ...wire])
+  expect(edited).toEqual([
+    body,
+    { type: 'ref', ref: { kind: 'attachment', attachment: annotated } },
+    { type: 'ref', ref: { kind: 'attachment', attachment: { ...second, browserNote: '右边' } } },
+  ])
+  expect(
+    edited.flatMap((part): UserContent[] =>
+      part.type === 'ref' && part.ref.kind === 'attachment'
+        ? attachmentPromptParts(part.ref.attachment, false)
+        : [part],
+    ),
+  ).toEqual([body, ...wire])
+  expect(restoreBrowserRegionNotes([wire[0]!, body])).toEqual([wire[0], body])
 })
 
 describe('textThumb', () => {

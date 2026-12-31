@@ -15,7 +15,7 @@ import type { FileDiff, ProjectWorktreeSettings } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
 import { resolveRoutineBot } from '@shared/routine-bot'
 import { rawSessionId, sessionKey } from '@shared/session-keys'
-import { ATTACHMENT_LIMIT } from '@shared/attachments'
+import { ATTACHMENT_LIMIT, attachmentPromptParts } from '@shared/attachments'
 import type {
   AgentId,
   Attachment,
@@ -18142,7 +18142,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       blob: null,
     })
 
-    it('restores artifact chips (including sheet), browser annotations, attachments, and clean user text without dumping internal prompt blocks', async () => {
+    it.each([true, false])('restores a mixed annotation message (native: %s)', async (native) => {
       const actionsMod = await import('@renderer/app/actions')
       const eventsMod = await import('@renderer/app/events')
       const draftsMod = await import('@renderer/features/session/composer/drafts')
@@ -18192,8 +18192,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             id: 'q-1',
             content: [
               { type: 'text', text: wireText },
-              { type: 'ref', ref: { kind: 'attachment', attachment: fileAtt } },
-              { type: 'ref', ref: { kind: 'attachment', attachment: secondAtt } },
+              ...attachmentPromptParts(fileAtt, native),
+              ...attachmentPromptParts(secondAtt, native),
             ],
           },
           null,

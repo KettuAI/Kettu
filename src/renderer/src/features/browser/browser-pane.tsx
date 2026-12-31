@@ -143,7 +143,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const state = useBrowserStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
   const noteTarget = useBrowserNoteTarget((s) => (sessionId ? s.bySession[sessionId] : undefined))
   const annotateBar = useRef<HTMLDivElement>(null)
-  const noteBar = useRef<HTMLFormElement>(null)
+  const [noteBar, setNoteBar] = useState<HTMLFormElement | null>(null)
   const externalState = useBrowserStore((s) =>
     sessionId ? s.externalBySession[sessionId] : undefined,
   )
@@ -710,6 +710,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     state?.annotating,
     state?.annotatingRegion,
     noteTarget,
+    noteBar,
     readOnly,
     maximized,
     state?.notice,
@@ -729,7 +730,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     const observer = new ResizeObserver(frameChanged)
     observer.observe(element)
     if (annotateBar.current) observer.observe(annotateBar.current)
-    if (noteBar.current) observer.observe(noteBar.current)
+    if (noteBar) observer.observe(noteBar)
     const main = element.closest('.ui-as-main')
     if (main && main !== element) observer.observe(main)
     window.addEventListener('resize', frameChanged)
@@ -737,7 +738,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       observer.disconnect()
       window.removeEventListener('resize', frameChanged)
     }
-  }, [frameChanged, showsPage, state?.annotating, noteTarget])
+  }, [frameChanged, showsPage, state?.annotating, noteBar])
 
   useEffect(() => {
     checkCover()
@@ -1126,7 +1127,11 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                   </div>
                 </div>
                 {noteTarget?.tabId === state.selected && (
-                  <BrowserAnnotationNote formRef={noteBar} target={noteTarget} onDone={closeNote} />
+                  <BrowserAnnotationNote
+                    formRef={setNoteBar}
+                    target={noteTarget}
+                    onDone={closeNote}
+                  />
                 )}
               </>
             )}

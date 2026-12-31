@@ -739,8 +739,8 @@ function buildRegionInstallScript(token: string): string {
   box.hidden = true;
   surface.append(box);
   shadow.append(style, surface);
-  root.append(host);
-
+  const listeners = new AbortController();
+  const capture = { capture: true, signal: listeners.signal };
   let drag = null;
   let pending = 0;
   let disposed = false;
@@ -766,25 +766,39 @@ function buildRegionInstallScript(token: string): string {
       right: Math.max(x, drag.x), bottom: Math.max(y, drag.y)
     };
   }
-  surface.addEventListener('pointerdown', (event) => {
+  const cleanup = (owner) => {
+    if (owner !== undefined && owner !== token) return;
+    disposed = true;
+    clearTimeout(pending);
+    listeners.abort();
+    host.remove();
+    if (globalThis[key] === cleanup) {
+      delete globalThis.__kettuRegionReady;
+      delete globalThis[key];
+    }
+  };
+  globalThis[key] = cleanup;
+  root.append(host);
+  window.addEventListener('pointerdown', (event) => {
     if (!event.isTrusted) return;
     stop(event);
     if (pending || drag || event.button !== 0) return;
     const v = viewport();
     surface.setPointerCapture(event.pointerId);
     drag = { id: event.pointerId, x: clamp(event.clientX - v.x, v.width), y: clamp(event.clientY - v.y, v.height) };
-  });
-  surface.addEventListener('pointermove', (event) => {
-    if (!event.isTrusted || drag?.id !== event.pointerId) return;
+  }, capture);
+  window.addEventListener('pointermove', (event) => {
+    if (!event.isTrusted) return;
     stop(event);
+    if (drag?.id !== event.pointerId) return;
     const { v, left, top, right, bottom } = selection(event);
     Object.assign(box.style, {
       left: (left + v.x) + 'px', top: (top + v.y) + 'px',
       width: (right - left) + 'px', height: (bottom - top) + 'px'
     });
     box.hidden = false;
-  });
-  surface.addEventListener('pointerup', (event) => {
+  }, capture);
+  window.addEventListener('pointerup', (event) => {
     if (!event.isTrusted) return;
     stop(event);
     if (drag?.id !== event.pointerId) return;
@@ -800,37 +814,26 @@ function buildRegionInstallScript(token: string): string {
         x: left, y: top, width: right - left, height: bottom - top
       } });
     }));
-  });
-  surface.addEventListener('pointercancel', reset);
-  surface.addEventListener('lostpointercapture', reset);
-  surface.addEventListener('click', stop);
-  surface.addEventListener('contextmenu', stop);
+  }, capture);
+  window.addEventListener('pointercancel', reset, capture);
+  surface.addEventListener('lostpointercapture', reset, capture);
+  for (const type of ['mousedown', 'mouseup', 'mousemove', 'click', 'auxclick', 'contextmenu']) {
+    window.addEventListener(type, stop, capture);
+  }
   const onEscape = (event) => {
     if (!event.isTrusted || event.key !== 'Escape') return;
     stop(event);
-    try { send({ type: 'exit' }); } finally { globalThis[key](); }
+    try { send({ type: 'exit' }); } finally { cleanup(); }
   };
-  window.addEventListener('keydown', onEscape, true);
-  window.visualViewport.addEventListener('resize', reset);
-  window.visualViewport.addEventListener('scroll', reset);
-  window.addEventListener('blur', reset);
+  window.addEventListener('keydown', onEscape, capture);
+  window.visualViewport.addEventListener('resize', reset, { signal: listeners.signal });
+  window.visualViewport.addEventListener('scroll', reset, { signal: listeners.signal });
+  window.addEventListener('blur', reset, { signal: listeners.signal });
   globalThis.__kettuRegionReady = (owner, request) => {
     if (owner !== token || request !== pending) return;
     clearTimeout(pending);
     pending = 0;
   };
-  globalThis[key] = () => {
-    disposed = true;
-    clearTimeout(pending);
-    window.removeEventListener('keydown', onEscape, true);
-    window.visualViewport.removeEventListener('resize', reset);
-    window.visualViewport.removeEventListener('scroll', reset);
-    window.removeEventListener('blur', reset);
-    host.remove();
-    delete globalThis.__kettuRegionReady;
-    delete globalThis[key];
-  };
-  globalThis[key].token = token;
   return true;
 })()`
 }
@@ -872,7 +875,6 @@ export function buildAnnotateInstallScript(token: string, region = false): strin
   const cursorStyle = document.createElement('style');
   cursorStyle.setAttribute(STYLE_ATTR, '1');
   cursorStyle.textContent = 'html, body, body * { cursor: crosshair !important; }';
-  rootEl.appendChild(cursorStyle);
 
   const host = document.createElement('div');
   host.setAttribute(HOST_ATTR, '1');
@@ -902,7 +904,6 @@ export function buildAnnotateInstallScript(token: string, region = false): strin
   shadow.appendChild(hoverBox);
   shadow.appendChild(flashBox);
   shadow.appendChild(badge);
-  rootEl.appendChild(host);
 
   function truncate(text, max) {
     if (typeof text !== 'string') return null;
@@ -1344,6 +1345,9 @@ export function buildAnnotateInstallScript(token: string, region = false): strin
     cleanup();
   }
 
+  let cleaned = false;
+  GLOBAL[CLEANUP_KEY] = cleanup;
+  rootEl.append(cursorStyle, host);
   window.addEventListener('pointermove', onPointerMove, true);
   window.addEventListener('pointerdown', blockPointerAction, true);
   window.addEventListener('pointerup', blockPointerAction, true);
@@ -1358,9 +1362,8 @@ export function buildAnnotateInstallScript(token: string, region = false): strin
   window.addEventListener('scroll', scheduleReposition, { capture: true, passive: true });
   document.addEventListener('mouseout', onMouseOut, true);
 
-  let cleaned = false;
-  function cleanup() {
-    if (cleaned) return;
+  function cleanup(owner) {
+    if (cleaned || (owner !== undefined && owner !== TOKEN)) return;
     cleaned = true;
     cancelAnimationFrame(rafId);
     clearTimeout(flashTimer);
@@ -1385,8 +1388,6 @@ export function buildAnnotateInstallScript(token: string, region = false): strin
     }
   }
 
-  GLOBAL[CLEANUP_KEY] = cleanup;
-  cleanup.token = TOKEN;
   return true;
 })()`
 }
@@ -1395,6 +1396,6 @@ export function buildAnnotateInstallScript(token: string, region = false): strin
 export function buildAnnotateTeardownScript(token: string): string {
   return `(() => {
   const cleanup = globalThis.__kettuAnnotateCleanup;
-  if (typeof cleanup === 'function' && cleanup.token === ${JSON.stringify(token)}) cleanup();
+  if (typeof cleanup === 'function') cleanup(${JSON.stringify(token)});
 })()`
 }

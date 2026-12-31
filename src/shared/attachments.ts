@@ -4,6 +4,7 @@
 import { cutText, repairCutText } from './whole-text'
 import { utf8ByteLength } from './file-name'
 import type { Attachment, UserContent } from './thread'
+import { isBrowserNote } from './browser'
 
 /** Attachments in one prompt. */
 export const ATTACHMENT_LIMIT = 20
@@ -90,6 +91,38 @@ interface Sendable {
 /** Caption placed immediately before the associated region image in the agent's prompt. */
 export function browserRegionCaption(note: string): string {
   return `Note for the following browser region screenshot: ${note}`
+}
+
+/** Decode an older host's adjacent caption and image before displaying or editing a message. */
+export function restoreBrowserRegionNotes(content: readonly UserContent[]): readonly UserContent[] {
+  const prefix = browserRegionCaption('')
+  let restored: UserContent[] | undefined
+  for (let index = 0; index < content.length; index++) {
+    const part = content[index]!
+    const next = content[index + 1]
+    if (
+      part.type === 'text' &&
+      !part.command &&
+      part.text.startsWith(prefix) &&
+      next?.type === 'ref' &&
+      next.ref.kind === 'attachment' &&
+      next.ref.attachment.type === 'image' &&
+      next.ref.attachment.browserNote === undefined
+    ) {
+      const browserNote = part.text.slice(prefix.length)
+      if (browserNote && isBrowserNote(browserNote)) {
+        restored ??= content.slice(0, index)
+        restored.push({
+          type: 'ref',
+          ref: { kind: 'attachment', attachment: { ...next.ref.attachment, browserNote } },
+        })
+        index++
+        continue
+      }
+    }
+    restored?.push(part)
+  }
+  return restored ?? content
 }
 
 /** Preserve the note on the wire even when an older host strips attachment metadata. */

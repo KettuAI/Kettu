@@ -458,6 +458,7 @@
   },
   "attachments": {
     "label": "附件",
+    "editRegionNote": "编辑 {{name}} 的备注",
     "imageName": "图片 {{number}}",
     "pastedTextName": "粘贴的文本 {{number}}",
     "lines_other": "{{count, number}} 行",

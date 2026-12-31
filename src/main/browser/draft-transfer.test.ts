@@ -547,10 +547,53 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
       .slice(previous)
       .filter(({ method }) => method === 'Runtime.evaluate')
     expect(evaluates.map(({ params }) => params?.contextId)).toEqual([undefined, 102, 102])
-    expect(evaluates[0]?.params?.expression).toContain('cleanup.token ===')
-    expect(evaluates[2]?.params?.expression).toContain('cleanup.token ===')
+    expect(evaluates[0]?.params?.expression).toContain('cleanup("')
+    expect(evaluates[2]?.params?.expression).toContain('cleanup("')
     expect(states.at(-1)?.annotating).toBe(false)
     expect(states.at(-1)?.annotatingRegion).toBeUndefined()
+  })
+
+  it('honors the last pick mode when a region install is still pending', async () => {
+    const { views, states } = await setup()
+    const session = 'overlapping-modes'
+    views.show(session, null, false)
+    views.newTab(session)
+    views.navigate(session, 'https://preview.example.com/')
+    const contents = createdViews[0]!.webContents
+    contents.emit('did-stop-loading')
+    expect(await views.setAnnotate(session, true)).toBe(true)
+    const cdp = contents.debugger
+    const start = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const send = cdp.sendCommand.bind(cdp)
+    vi.spyOn(cdp, 'sendCommand').mockImplementation(async (method, params) => {
+      const reply = await send(method, params)
+      if (
+        method === 'Runtime.evaluate' &&
+        String(params?.expression).includes('setPointerCapture')
+      ) {
+        start.resolve()
+        await finish.promise
+      }
+      return reply
+    })
+    const region = views.setAnnotate(session, 'region')
+    await start.promise
+    expect(await views.setAnnotate(session, true)).toBe(true)
+    finish.resolve()
+    expect(await region).toBe(false)
+    expect(states.at(-1)?.annotating).toBe(true)
+    expect(states.at(-1)?.annotatingRegion).toBeUndefined()
+    const previous = cdp.commands.length
+    contents.emit('unresponsive')
+    expect(states.at(-1)?.annotating).toBe(false)
+    expect(cdp.commands.slice(previous)).toContainEqual({
+      method: 'Runtime.evaluate',
+      params: expect.objectContaining({
+        contextId: 101,
+        expression: expect.stringContaining('cleanup("'),
+      }),
+    })
   })
 
   it('returns false when transferring a draft key that has no open browser', async () => {

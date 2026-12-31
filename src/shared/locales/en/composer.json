@@ -470,6 +470,7 @@
   },
   "attachments": {
     "label": "Attachments",
+    "editRegionNote": "Edit note for {{name}}",
     "imageName": "Image {{number}}",
     "pastedTextName": "Pasted text {{number}}",
     "lines_one": "{{count, number}} line",

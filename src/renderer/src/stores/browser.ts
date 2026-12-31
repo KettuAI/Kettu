@@ -19,10 +19,7 @@ import {
 } from '@shared/browser'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
-import {
-  attachBrowserRegion,
-  attachmentsOverMessage,
-} from '@renderer/features/session/composer/attachments'
+import { attachBrowserRegion } from '@renderer/features/session/composer/attachments'
 import { addDraftBrowserAnnotation } from '@renderer/features/session/composer/browser-annotations'
 import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { allPanes, focusedPane } from '@renderer/features/split/layout'
@@ -606,7 +603,7 @@ function addBrowserPick(
   } else {
     const item = attachBrowserRegion(draft, event.url, event.bytes, hostId)
     if (!item) {
-      toast(attachmentsOverMessage(1), undefined, { tone: 'warning' })
+      toast(i18n.t('composer:attachments.limit'), undefined, { tone: 'warning' })
       return false
     }
     target = { draft, tabId: event.tabId, id: item.key, kind: 'region' }

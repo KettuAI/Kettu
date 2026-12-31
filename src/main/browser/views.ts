@@ -1803,6 +1803,8 @@ export class BrowserViews {
     const previousToken = tab.annotateToken
     const previousContextId = tab.annotateContextId
     const token = randomUUID()
+    tab.annotating = false
+    tab.annotateContextId = null
     tab.annotateToken = token
     const current = () =>
       tab.annotateOp === op && this.contentsOf(tab) === contents && this.canAnnotate(tab)
@@ -4042,7 +4044,7 @@ export class BrowserViews {
     })
     // A crashed or hung page shows as it was; the pane says so, with Reload.
     const fail = (kind: 'crashed' | 'unresponsive', message: string): void => {
-      void this.disableAnnotate(tab, false)
+      void this.disableAnnotate(tab, kind === 'unresponsive')
       tab.notice = { kind }
       tab.loading = false
       emit()
