@@ -72,6 +72,9 @@ const DIRECTORIES = 30
 const SEARCH_MS = 20_000
 const MAX_PATH = 512
 const PARALLEL = 4
+const TEXTS_PARALLEL = 8
+/** How long a list with its pictures inside waits for the workflow files that only name its rows. */
+const TEXTS_WAIT_MS = 8_000
 const DOWNLOAD_PARALLEL = 16
 const PROGRESS_MS = 100
 const SHA256 = /^[0-9a-f]{64}$/
@@ -288,6 +291,7 @@ function itemOf(listing: MarketListing): CommunityItem {
     ...(listing.kind === 'workflow' ? flowOf(listing) : {}),
     ...(listing.kind === 'agent-plugin' && listing.adds ? { adds: listing.adds } : {}),
     ...(listing.kind === 'agent-plugin' && listing.native ? { native: listing.native } : {}),
+    ...(listing.kind === 'agent-plugin' && listing.icon ? { iconImage: listing.icon } : {}),
     ...(listing.kind === 'theme' && listing.theme ? { theme: listing.theme } : {}),
     ...(listing.kind === 'avatar-pack' && listing.avatarPack
       ? { avatarPack: listing.avatarPack }
@@ -314,6 +318,7 @@ function mineItem(listing: MineListing): CommunityItem {
     version: listing.current,
     installs: null,
     updatedAt: listing.updatedAt,
+    ...(listing.kind === 'agent-plugin' && listing.icon ? { iconImage: listing.icon } : {}),
     ...(listing.kind === 'theme' && listing.theme ? { theme: listing.theme } : {}),
     ...(listing.kind === 'avatar-pack' && listing.avatarPack
       ? { avatarPack: listing.avatarPack }
@@ -393,6 +398,17 @@ function inSearchTime<T>(call: Promise<T>): Promise<T> {
   return Promise.race([call, late]).finally(() => clearTimeout(timer))
 }
 
+/** What a page of the directory is asked for. */
+interface DirectoryQuery {
+  q?: string
+  kind?: PublishableKind
+  category?: string
+  publisher?: string
+  sort?: MarketDirectorySort
+  runtimeTier?: MarketRuntimeTier
+  cursor?: string
+}
+
 export class MarketCommunityService {
   private readonly directories = new Map<string, { at: number; result: CommunityDirectory }>()
   private featuredPicks: { at: number; items: CommunityItem[] } | null = null
@@ -404,6 +420,11 @@ export class MarketCommunityService {
   private readonly workflowSummaries = new Map<
     string,
     { version: string; summary: Promise<WorkflowSummary | null> }
+  >()
+  /** The names and lines of the workflow files read so far, for rows shown before their file. */
+  private readonly fileTexts = new Map<
+    string,
+    { version: string; locales: CommunityItem['locales'] }
   >()
   private readonly standings = new Map<string, { at: number; standing: CommunityStanding }>()
   private readonly now: () => number
@@ -422,15 +443,21 @@ export class MarketCommunityService {
     this.featuredPicks = null
     this.workflowCatalog = null
     this.workflowSummaries.clear()
+    this.fileTexts.clear()
     this.standings.clear()
   }
 
   /**
    * What a person at Kettu picked for Featured, in order, as rows of the directory; read again
    * after five minutes or on `refresh`. Empty when nobody picked anything, while the catalog is
-   * off, and when the service cannot be reached, so Discover hides the section.
+   * off, and when the service cannot be reached, so Discover hides the section. `textOnly` as for
+   * `directory`.
    */
-  async featured(refresh = false): Promise<CommunityItem[]> {
+  async featured(refresh = false, textOnly = false): Promise<CommunityItem[]> {
+    return this.shown(await this.readFeatured(refresh), textOnly)
+  }
+
+  private async readFeatured(refresh: boolean): Promise<CommunityItem[]> {
     if (!this.isCatalogEnabled()) return []
     const hit = this.featuredPicks
     if (hit && !refresh && this.now() - hit.at < DIRECTORY_MS) return hit.items
@@ -440,11 +467,9 @@ export class MarketCommunityService {
     } catch {
       return hit?.items ?? []
     }
-    const items = await this.withIcons(
-      picks
-        .filter((listing) => listing.visibility === 'public' && listing.kind !== 'plugin')
-        .map((listing) => [itemOf(listing), listing.icon, listing.theme?.image] as const),
-    )
+    const items = picks
+      .filter((listing) => listing.visibility === 'public' && listing.kind !== 'plugin')
+      .map(itemOf)
     this.featuredPicks = { at: this.now(), items }
     return items
   }
@@ -452,18 +477,25 @@ export class MarketCommunityService {
   /**
    * A page of the public listings, and on the first one the account's own Only me listings, each
    * matching `q` and of `kind` when given; read again after five minutes or on `refresh`.
+   * With `textOnly` it is there as soon as the service answered: pictures are only named, and a
+   * workflow has the text of its own file once `texts` read it.
    */
   async directory(
-    query: {
-      q?: string
-      kind?: PublishableKind
-      category?: string
-      publisher?: string
-      sort?: MarketDirectorySort
-      runtimeTier?: MarketRuntimeTier
-      cursor?: string
-    },
+    query: DirectoryQuery,
     refresh = false,
+    textOnly = false,
+  ): Promise<CommunityDirectory> {
+    const page = await this.readDirectory(query, refresh)
+    const [items, yours] = await Promise.all([
+      this.shown(page.items, textOnly),
+      this.shown(page.yours, textOnly),
+    ])
+    return { ...page, items, yours }
+  }
+
+  private async readDirectory(
+    query: DirectoryQuery,
+    refresh: boolean,
   ): Promise<CommunityDirectory> {
     if (!this.isCatalogEnabled()) {
       return { signedIn: false, items: [], next: null, yours: [], error: null }
@@ -532,27 +564,23 @@ export class MarketCommunityService {
     const reason = unsupportedOptionalKind ? mineFailure : (pageFailure ?? mineFailure)
     const items =
       page.status === 'fulfilled'
-        ? await this.withIcons(
-            page.value.items
-              .filter((listing) => listing.visibility === 'public' && listing.kind !== 'plugin')
-              .map((listing) => [itemOf(listing), listing.icon, listing.theme?.image] as const),
-          )
+        ? page.value.items
+            .filter((listing) => listing.visibility === 'public' && listing.kind !== 'plugin')
+            .map(itemOf)
         : []
     const yours =
       mine.status === 'fulfilled' && mine.value
-        ? await this.withIcons(
-            mine.value.listings
-              .filter(
-                (listing) =>
-                  listing.visibility === 'private' &&
-                  listing.kind !== 'plugin' &&
-                  listing.current !== null &&
-                  listing.takenDown === null,
-              )
-              .map((listing) => [mineItem(listing), listing.icon, listing.theme?.image] as const)
-              .filter(([item]) => (query.kind ? item.kind === query.kind : true))
-              .filter(([item]) => matchesQuery(item, query.q ?? '')),
-          )
+        ? mine.value.listings
+            .filter(
+              (listing) =>
+                listing.visibility === 'private' &&
+                listing.kind !== 'plugin' &&
+                listing.current !== null &&
+                listing.takenDown === null,
+            )
+            .map(mineItem)
+            .filter((item) => (query.kind ? item.kind === query.kind : true))
+            .filter((item) => matchesQuery(item, query.q ?? ''))
         : []
     const total =
       page.status === 'fulfilled' &&
@@ -581,67 +609,83 @@ export class MarketCommunityService {
   }
 
   /**
-   * The rows, a plugin's with its icon, a theme's with its preview image as data URLs, and a
-   * workflow whose listing has other text than its author's enriched from its cached
-   * `workflow.yaml`, so its card has the name its page has.
+   * The rows as a client gets them. A list is kept without its pictures, so one that did not come
+   * in time is there the next time the list is asked for.
    */
-  private async withIcons(
-    rows: readonly (readonly [
-      CommunityItem,
-      MarketIcon | null | undefined,
-      MarketIcon | null | undefined,
-    ])[],
+  private async shown(
+    items: readonly CommunityItem[],
+    textOnly: boolean,
   ): Promise<CommunityItem[]> {
-    const enriched = await Promise.all(
-      rows.map(async ([item, icon, themeImg]) => {
-        if (item.kind === 'agent-plugin') return { ...item, icon: await this.iconOf(icon) }
-        if (item.kind === 'theme') {
-          const themeImage = await this.themeImageOf(themeImg)
-          return themeImage !== null ? { ...item, themeImage } : item
-        }
-        if (item.kind === 'avatar-pack') {
-          const avatarPackPreviews = await this.avatarPackPreviewsOf(item.avatarPack)
-          return avatarPackPreviews ? { ...item, avatarPackPreviews } : item
-        }
-        if (item.kind === 'bot-template' && item.botTemplate?.avatar?.mode === 'static') {
-          const av = item.botTemplate.avatar
-          const botTemplateAvatar = await this.botTemplateAvatarOf({
-            url: av.idleUrl,
-            type: av.idleType,
-            sha256: av.idleSha256,
-          })
-          return botTemplateAvatar ? { ...item, botTemplateAvatar } : item
-        }
-        return item
-      }),
-    )
-    const missingWorkflowIndexes: number[] = []
-    for (let i = 0; i < enriched.length; i++) {
-      const item = enriched[i]!
-      if (
-        item.kind === 'workflow' &&
-        lacksAuthorText(item.locales) &&
+    if (textOnly) return items.map((item) => this.named(item))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, TEXTS_WAIT_MS)
+    })
+    const [pictured] = await Promise.all([
+      Promise.all(items.map((item) => this.pictured(item))),
+      Promise.race([this.texts(items), late]).finally(() => clearTimeout(timer)),
+    ])
+    return pictured.map((item) => this.named(item))
+  }
+
+  /** The row with its pictures as data URLs, without those that did not come in time. */
+  private async pictured(item: CommunityItem): Promise<CommunityItem> {
+    if (item.kind === 'agent-plugin') return { ...item, icon: await this.iconOf(item.iconImage) }
+    if (item.kind === 'theme') {
+      const themeImage = await this.themeImageOf(item.theme?.image)
+      return themeImage !== null ? { ...item, themeImage } : item
+    }
+    if (item.kind === 'avatar-pack') {
+      const avatarPackPreviews = await this.avatarPackPreviewsOf(item.avatarPack)
+      return avatarPackPreviews ? { ...item, avatarPackPreviews } : item
+    }
+    if (item.kind === 'bot-template' && item.botTemplate?.avatar?.mode === 'static') {
+      const av = item.botTemplate.avatar
+      const botTemplateAvatar = await this.botTemplateAvatarOf({
+        url: av.idleUrl,
+        type: av.idleType,
+        sha256: av.idleSha256,
+      })
+      return botTemplateAvatar ? { ...item, botTemplateAvatar } : item
+    }
+    return item
+  }
+
+  /** A workflow with the text of its own file where its author wrote no other, once it was read. */
+  private named(item: CommunityItem): CommunityItem {
+    const read = this.fileTexts.get(item.id)
+    return read?.locales && read.version === item.version && lacksAuthorText(item.locales)
+      ? mergeCommunityLocales(item, read.locales)
+      : item
+  }
+
+  /**
+   * The names and lines of the workflows among `items` as their own `workflow.yaml` has them, so
+   * a card has the name its page has; by listing id, without those that have none or did not come.
+   */
+  async texts(
+    items: readonly (Pick<CommunityItem, 'id' | 'version'> &
+      Partial<Pick<CommunityItem, 'kind' | 'locales'>>)[],
+  ): Promise<Record<string, NonNullable<CommunityItem['locales']>>> {
+    const found: Record<string, NonNullable<CommunityItem['locales']>> = {}
+    if (!this.isCatalogEnabled()) return found
+    const wanted = items.filter(
+      (item) =>
+        (item.kind === undefined || (item.kind === 'workflow' && lacksAuthorText(item.locales))) &&
         item.version !== null &&
-        VERSION.test(item.version)
-      ) {
-        missingWorkflowIndexes.push(i)
+        VERSION.test(item.version),
+    )
+    let next = 0
+    const worker = async (): Promise<void> => {
+      while (next < wanted.length) {
+        const { id, version } = wanted[next++]!
+        const locales = await this.workflowLocalesOf(id, version!)
+        this.fileTexts.set(id, { version: version!, locales })
+        if (locales) found[id] = locales
       }
     }
-    if (missingWorkflowIndexes.length > 0) {
-      let next = 0
-      const worker = async (): Promise<void> => {
-        while (next < missingWorkflowIndexes.length) {
-          const idx = missingWorkflowIndexes[next++]!
-          const item = enriched[idx]!
-          const locales = await this.workflowLocalesOf(item.id, item.version!)
-          if (locales) enriched[idx] = mergeCommunityLocales(item, locales)
-        }
-      }
-      await Promise.all(
-        Array.from({ length: Math.min(PARALLEL, missingWorkflowIndexes.length) }, worker),
-      )
-    }
-    return enriched
+    await Promise.all(Array.from({ length: Math.min(TEXTS_PARALLEL, wanted.length) }, worker))
+    return found
   }
 
   private async workflowLocalesOf(
@@ -821,8 +865,8 @@ export class MarketCommunityService {
     return summary
   }
 
-  /** A listing's page; nothing of its files is read. */
-  async listing(id: string): Promise<CommunityListing> {
+  /** A listing's page; nothing of its files is read. `textOnly` as for `directory`. */
+  async listing(id: string, textOnly = false): Promise<CommunityListing> {
     const found = await this.read(id)
     if (found.state !== 'listed') return found
     let { listing } = found
@@ -847,6 +891,7 @@ export class MarketCommunityService {
       )
       bundle = uploadedBundle(version.files) ?? urlBundle(listing.server)
     }
+    if (textOnly) return { state: 'listed', listing, server, bundle }
     const icon = listing.kind === 'agent-plugin' ? await this.iconOf(listing.icon) : null
     const themeImage =
       listing.kind === 'theme' ? await this.themeImageOf(listing.theme?.image) : null
@@ -1238,7 +1283,7 @@ export class MarketCommunityService {
    * Publishers, feedback, counts and tips. A failure is an answer: a client leaves out a part the
    * service has not, and says why another could not be read.
    */
-  async people(call: MarketPeopleCall): Promise<MarketPeopleAnswer> {
+  async people(call: MarketPeopleCall, textOnly = false): Promise<MarketPeopleAnswer> {
     if (!this.isCatalogEnabled()) {
       return {
         error: { code: 'catalog_off', status: null, message: t('marketCommunity.signedOut') },
@@ -1254,9 +1299,7 @@ export class MarketCommunityService {
       return {
         result: {
           author,
-          listings: await this.withIcons(
-            shown.map((listing) => [itemOf(listing), listing.icon, listing.theme?.image] as const),
-          ),
+          listings: await this.shown(shown.map(itemOf), textOnly),
         },
       }
     } catch (error) {

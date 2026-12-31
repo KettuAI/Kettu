@@ -1,10 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { InstalledAvatarPack, MarketAvatarPackAsset } from '@shared/avatar-packs'
+import type { InstalledAvatarPack } from '@shared/avatar-packs'
 import {
   MAX_AVATAR_PACK_ASSETS,
-  MAX_AVATAR_PACK_PREVIEW_ASSETS,
   retainAvatarPackAssets,
-  retainAvatarPackPreviewAssets,
   useAvatarPacksStore,
 } from '@renderer/stores/avatar-packs'
 
@@ -51,7 +49,6 @@ describe('avatar-packs asset cache invalidation and bounds (#11949)', () => {
       packsByHost: {},
       loadingByHost: {},
       assets: {},
-      previewAssets: {},
     })
   })
 
@@ -141,15 +138,11 @@ describe('avatar-packs asset cache invalidation and bounds (#11949)', () => {
     expect(await store.ensureAsset('pack-a', 'idle.png')).toBe('data:image/png;base64,FRESH-V2')
   })
 
-  it('bounds both assets and previewAssets caches', async () => {
+  it('bounds the assets cache', async () => {
     localReq.mockImplementation(async (method, params) => {
       if (method === 'avatarPacks.asset') {
         const p = params as { packId: string; path: string }
         return { dataUrl: `data:image/png;base64,${p.packId}-${p.path}` }
-      }
-      if (method === 'avatarPacks.previewAsset') {
-        const p = params as { asset: MarketAvatarPackAsset }
-        return { dataUrl: `data:image/png;base64,${p.asset.sha256}` }
       }
       return {}
     })
@@ -157,18 +150,10 @@ describe('avatar-packs asset cache invalidation and bounds (#11949)', () => {
     const store = useAvatarPacksStore.getState()
     for (let i = 0; i < 240; i++) {
       await store.ensureAsset('pack-many', `img-${i}.png`)
-      await store.ensurePreviewAsset({
-        url: `https://example.invalid/${i}.png`,
-        sha256: i.toString(16).padStart(64, '0'),
-        mime: 'image/png',
-      } as unknown as MarketAvatarPackAsset)
     }
 
     expect(Object.keys(useAvatarPacksStore.getState().assets).length).toBeLessThanOrEqual(
       MAX_AVATAR_PACK_ASSETS,
-    )
-    expect(Object.keys(useAvatarPacksStore.getState().previewAssets).length).toBeLessThanOrEqual(
-      MAX_AVATAR_PACK_PREVIEW_ASSETS,
     )
   })
 
@@ -178,52 +163,28 @@ describe('avatar-packs asset cache invalidation and bounds (#11949)', () => {
         const p = params as { packId: string; path: string }
         return { dataUrl: `data:image/png;base64,${p.packId}-${p.path}` }
       }
-      if (method === 'avatarPacks.previewAsset') {
-        const p = params as { asset: MarketAvatarPackAsset }
-        return { dataUrl: `data:image/png;base64,${p.asset.sha256}` }
-      }
       return {}
     })
 
     const store = useAvatarPacksStore.getState()
     const pinnedAssetKey = 'local:pack-shown:idle.png'
-    const pinnedPreviewSha = 'a'.repeat(64)
-    const pinnedPreviewKey = `local:${pinnedPreviewSha}`
 
     await store.ensureAsset('pack-shown', 'idle.png')
-    await store.ensurePreviewAsset({
-      url: 'https://example.invalid/pinned.png',
-      sha256: pinnedPreviewSha,
-      mime: 'image/png',
-    } as unknown as MarketAvatarPackAsset)
 
     const releaseAsset = retainAvatarPackAssets([pinnedAssetKey])
-    const releasePreview = retainAvatarPackPreviewAssets([pinnedPreviewKey])
 
     for (let i = 0; i < MAX_AVATAR_PACK_ASSETS + 25; i++) {
       await store.ensureAsset('pack-browse', `tile-${i}.png`)
-      await store.ensurePreviewAsset({
-        url: `https://example.invalid/browse-${i}.png`,
-        sha256: i.toString(16).padStart(64, '0'),
-        mime: 'image/png',
-      } as unknown as MarketAvatarPackAsset)
     }
 
     // Retained displayed assets remain cached without flickering or needing a refetch.
     expect(useAvatarPacksStore.getState().assets[pinnedAssetKey]).toBe(
       'data:image/png;base64,pack-shown-idle.png',
     )
-    expect(useAvatarPacksStore.getState().previewAssets[pinnedPreviewKey]).toBe(
-      `data:image/png;base64,${pinnedPreviewSha}`,
-    )
     expect(Object.keys(useAvatarPacksStore.getState().assets).length).toBeLessThanOrEqual(
       MAX_AVATAR_PACK_ASSETS,
     )
-    expect(Object.keys(useAvatarPacksStore.getState().previewAssets).length).toBeLessThanOrEqual(
-      MAX_AVATAR_PACK_PREVIEW_ASSETS,
-    )
 
     releaseAsset()
-    releasePreview()
   })
 })

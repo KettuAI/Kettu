@@ -1,13 +1,14 @@
 // The tile of a listing known by its looks: a theme by its two grounds and what it colors, a pack
 // of Bot avatars by its first face. Everything else has its own icon, or its kind's.
 
-import type { CSSProperties } from 'react'
+import { useMemo, type CSSProperties } from 'react'
 import type { InstalledAvatarPack } from '@shared/avatar-packs'
 import type { MarketBotTemplateAvatar } from '@shared/bot-templates'
 import type { CommunityItem } from '@shared/market-community'
 import type { ThemeColors } from '@shared/themes'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { previewColors } from '@renderer/features/settings/theme-colors'
+import { useMarketFace } from '@renderer/stores/market-pictures'
 import { packStage, themeAccent } from './look-colors'
 import { CommunitySampleThumb, PackAvatarThumb } from './pack-faces'
 import { useListingPack } from './use-listing-pack'
@@ -99,13 +100,22 @@ export function BotTemplateTile({
   size?: TileSize
 }) {
   const px = size === 'big' ? 56 : size === 'small' ? 28 : size === 'compact' ? 32 : 40
-  if (staticDataUrl) {
+  const face = useMemo(
+    () =>
+      avatar?.mode === 'static' && !staticDataUrl
+        ? { url: avatar.idleUrl, type: avatar.idleType, sha256: avatar.idleSha256 }
+        : null,
+    [avatar, staticDataUrl],
+  )
+  const read = useMarketFace(face)
+  const image = staticDataUrl ?? read
+  if (image) {
     return (
       <span className="k-mkt-tile" data-size={sized(size)} data-filled="" aria-hidden>
         <BotAvatar
           avatar={{ kind: 'preset', preset: 'fox', palette: 'fox' }}
           name={name}
-          imageDataUrl={staticDataUrl}
+          imageDataUrl={image}
           size={px}
         />
       </span>
