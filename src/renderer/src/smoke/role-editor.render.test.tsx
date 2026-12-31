@@ -625,4 +625,75 @@ describe('The role editor', () => {
     await settle()
     expect(() => fireEvent.click(undoBeforeUnmount)).not.toThrow()
   })
+
+  it('keeps the original custom Undo snapshot when occupied slugs arrive asynchronously after applying a template', async () => {
+    roles = []
+    act(() => openSettings('roles'))
+    act(() => openSettingsItem('roles', 'new'))
+    let resolveLateList: ((value: { roles: EditableKettuRole[]; rolesDir: null }) => void) | null =
+      null
+    const delayedRequest = ((method: string) => {
+      if (method === 'roles.listEditable') {
+        return new Promise<{ roles: EditableKettuRole[]; rolesDir: null }>((resolve) => {
+          resolveLateList = resolve
+        })
+      }
+      return new Promise(() => {})
+    }) as unknown as HostRequest
+
+    function DelayedHost({ children }: PropsWithChildren) {
+      return (
+        <HostScopeContext value={{ ...useHostScope(), request: delayedRequest }}>
+          {children}
+        </HostScopeContext>
+      )
+    }
+
+    render(
+      <>
+        <Toaster />
+        <DelayedHost>
+          <Page />
+        </DelayedHost>
+      </>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    type(/^Name/, 'Custom Planner')
+    type(/^Role instructions/, 'Keep my original custom instructions.')
+    expect(hasDirtyUnsavedGuard('settings')).toBe(true)
+
+    // Apply Code Reviewer before roles.listEditable resolves -> slug is initially 'code-reviewer'.
+    const reviewerCard = screen.getByRole('button', { name: 'Fill from Code Reviewer' })
+    act(() => void fireEvent.click(reviewerCard))
+    await settle()
+    expect(field(/^Slug/).value).toBe('code-reviewer')
+    expect(reviewerCard.getAttribute('aria-current')).toBe('true')
+
+    // Late host response arrives reporting 'code-reviewer' already exists on disk.
+    await act(async () => {
+      resolveLateList?.({ roles: [role('code-reviewer', 'Existing Reviewer')], rolesDir: null })
+    })
+    await settle()
+
+    expect(reviewerCard.getAttribute('aria-current')).toBeNull()
+
+    // Switching to Architecture Reviewer (or re-clicking Code Reviewer) must preserve 'Custom Planner' in Undo.
+    act(
+      () =>
+        void fireEvent.click(
+          screen.getByRole('button', { name: 'Fill from Architecture Reviewer' }),
+        ),
+    )
+    await settle()
+    expect(field(/^Name/).value).toBe('Architecture Reviewer')
+
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Undo' })))
+    await settle()
+
+    expect(field(/^Name/).value).toBe('Custom Planner')
+    expect(field(/^Role instructions/).value).toBe('Keep my original custom instructions.')
+    expect(hasDirtyUnsavedGuard('settings')).toBe(true)
+  })
 })

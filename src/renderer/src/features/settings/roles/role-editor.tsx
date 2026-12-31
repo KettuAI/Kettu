@@ -248,6 +248,9 @@ export function RoleEditorPage({
   const [mcpText, setMcpText] = useState(initial.mcp)
   const [instructions, setInstructions] = useState(initial.instructions)
   const [fromCopySource, setFromCopySource] = useState(initial.mode === 'copy')
+  const [appliedTemplate, setAppliedTemplate] = useState<RoleDraftFields | null>(() =>
+    item.startsWith(ROLE_EDITOR_ITEM_TEMPLATE_PREFIX) ? toRoleDraftFields(initial) : null,
+  )
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -273,6 +276,9 @@ export function RoleEditorPage({
     setMcpText(initial.mcp)
     setInstructions(initial.instructions)
     setFromCopySource(initial.mode === 'copy')
+    setAppliedTemplate(
+      item.startsWith(ROLE_EDITOR_ITEM_TEMPLATE_PREFIX) ? toRoleDraftFields(initial) : null,
+    )
     setError(null)
   }
   const effectivePreviousSlug = persistedSlug ?? initial.previousSlug
@@ -468,6 +474,7 @@ export function RoleEditorPage({
   const undoSnapshotRef = useRef<{
     draft: RoleDraftFields
     baseline: RoleDraftFields
+    appliedTemplate: RoleDraftFields | null
     slugTouched: boolean
     fromCopySource: boolean
   } | null>(null)
@@ -612,17 +619,22 @@ export function RoleEditorPage({
       slug.trim().length > 0 ||
       description.trim().length > 0 ||
       instructions.trim().length > 0
-    const hadCustomDraft = activeTemplateKey === null && hasAnyContent
+    const onUneditedTemplate =
+      activeTemplateKey !== null ||
+      (appliedTemplate !== null && !isRoleDraftDirty(currentDraft, appliedTemplate))
+    const hadCustomDraft = !onUneditedTemplate && hasAnyContent
     const snapshot = hadCustomDraft
       ? {
           draft: { ...currentDraft },
           baseline: { ...baseline },
+          appliedTemplate,
           slugTouched,
           fromCopySource,
         }
       : undoSnapshotRef.current
     undoSnapshotRef.current = snapshot
 
+    setAppliedTemplate(nextDraft)
     setBaseline(nextDraft)
     baselineRef.current = nextDraft
     setTitle(nextDraft.title)
@@ -653,6 +665,7 @@ export function RoleEditorPage({
             undoSnapshotRef.current = null
             const restored = { ...snapshot.draft }
             const restoredBaseline = { ...snapshot.baseline }
+            setAppliedTemplate(snapshot.appliedTemplate)
             setBaseline(restoredBaseline)
             baselineRef.current = restoredBaseline
             setTitle(restored.title)
