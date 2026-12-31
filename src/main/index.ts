@@ -2327,9 +2327,6 @@ async function start(): Promise<void> {
     call: (hostId, method, params) => hostSessions.call(hostId, method, params),
     dir: remoteArtifactsDir,
   })
-  await startupStep('remoteArtifacts', () => remoteArtifacts.prune()).catch((error: unknown) => {
-    log.warn(`Could not prune the files kept from other hosts: ${String(error)}`)
-  })
   /** An artifact a window names, on this computer or on another host. */
   const artifactOn = (ref: string): { hostId: string | null; id: string } => {
     const parsed = parseArtifactRef(ref)
@@ -3929,6 +3926,7 @@ async function start(): Promise<void> {
     }
     browserExtensionUpdater.start()
     betaVerification.start()
+    remoteArtifacts.schedulePrune()
     // Remembers access that works now, so that a later refusal reads as stale.
     void fullDiskAccessStatus()
     scheduleShortcutSync()
