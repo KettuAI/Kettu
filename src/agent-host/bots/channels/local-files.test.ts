@@ -44,6 +44,22 @@ describe('files a Bot may send to a channel', () => {
     })
   })
 
+  it.each([
+    ['voice.opus', 'audio/ogg'],
+    ['voice.oga', 'audio/ogg'],
+    ['voice.aac', 'audio/aac'],
+    ['voice.flac', 'audio/flac'],
+    ['voice.weba', 'audio/webm'],
+    ['voice.ogg', 'audio/ogg'],
+    ['voice.mp3', 'audio/mpeg'],
+    ['voice.m4a', 'audio/mp4'],
+    ['voice.wav', 'audio/wav'],
+    ['voice.unknown', 'application/octet-stream'],
+  ])('reports the channel file type for %s', async (name, mimeType) => {
+    await writeFile(path.join(place.folder, name), 'data')
+    expect(await find(name)).toMatchObject({ mimeType, kind: 'file' })
+  })
+
   it('refuses files elsewhere, however the path gets there', async () => {
     await symlink(path.join(root, 'secret/id_rsa'), path.join(root, 'work/link.txt'))
     await symlink(path.join(root, 'secret'), path.join(root, 'work/folder'))
