@@ -14729,6 +14729,7 @@ export class SessionManager {
       this.bridgeLeases.releaseLiveBridgeLease(live)
       // Its background work and ephemeral extension UI ended with its process.
       const hadActiveTurn = live.turn?.ended === false
+      if (!hadActiveTurn) this.idleReports.interruptWork(live.id, null)
       if (!hadActiveTurn && live.record.pendingIdleReports?.length) {
         this.idleReports.flush(live.id, null, { reason: 'agent_stopped' }, { writeNow: true })
       }
@@ -21128,9 +21129,7 @@ export class SessionManager {
     this.restarts.restartSoon(live)
     this.restarts.fillRestartLine(live)
     this.updateResume.releaseUpdateAutoResumeSlot(live.id)
-    if (stopReason === null || (stopReason === 'cancelled' && !live.sendNextInterSession)) {
-      this.idleReports.interruptWork(live.id, stopReason)
-    }
+    if (stopReason === null) this.idleReports.interruptWork(live.id, null)
     live.sendNext = false
     live.sendNextInterSession = false
     if (turn.attachments.length > 0) void this.deps.attachments?.release(turn.attachments)
@@ -21619,6 +21618,7 @@ export class SessionManager {
     }
     if (autoCompact) {
       if (stopReason !== 'end_turn') {
+        this.idleReports.interruptWork(live.id, stopReason === 'cancelled' ? 'cancelled' : null)
         this.pauseQueue(live)
         if (
           autoCompact.replay?.entryId &&
@@ -21630,6 +21630,7 @@ export class SessionManager {
         this.touch(live.id)
         this.applyPendingSwitchAfterTurn(live)
       } else if (autoCompactFailed) {
+        this.idleReports.interruptWork(live.id, null)
         this.pauseQueue(live)
         this.compactions.emitContextOverflowNotice(live, {
           compactFailed: true,
@@ -21698,6 +21699,7 @@ export class SessionManager {
       ) {
         this.compactions.startAutoCompact(live, { chosen, chosenInterSession })
       } else if (hasInterSession || hasQueue || stopReason === 'max_tokens' || wasManualCompact) {
+        this.idleReports.interruptWork(live.id, null)
         this.pauseQueue(live)
         this.compactions.emitContextOverflowNotice(live, {
           compactFailed: wasManualCompact || live.contextOverflowCompactTried,
@@ -21720,6 +21722,7 @@ export class SessionManager {
       const next = () => this.interSession.drainNextAfterTurn(live)
       if (!this.applyPendingSwitchAfterTurn(live, next)) next()
     } else {
+      this.idleReports.interruptWork(live.id, stopReason === 'cancelled' ? 'cancelled' : null)
       this.pauseQueue(live)
       this.applyPendingSwitchAfterTurn(live)
     }
@@ -24193,7 +24196,6 @@ export class SessionManager {
         outcome: 'Session archived',
       })
       for (const item of all) {
-        this.idleReports.interruptWork(item.id, 'cancelled', true)
         this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
         this.projectGate.withdraw(item.id)
@@ -26989,6 +26991,8 @@ export class SessionManager {
       if (existing) prev.set(record.id, existing)
       const live = this.live.get(record.id)
       if (live) {
+        if (!options?.keepQueueState && !live.closing)
+          this.idleReports.interruptWork(record.id, 'cancelled', true)
         live.closing = true
         if (!kept) live.removing = true
       }
@@ -27128,7 +27132,6 @@ export class SessionManager {
       if (!this.has(sessionId)) return
       const all = [...this.descendants(sessionId), record]
       for (const item of all) {
-        this.idleReports.interruptWork(item.id, 'cancelled', true)
         this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
         this.atLimit.clearSession(item.id)

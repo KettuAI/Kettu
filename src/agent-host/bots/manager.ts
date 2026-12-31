@@ -3300,7 +3300,9 @@ export class BotManager {
     if (!request) return false
     if (request.archivedAt !== null) return false
     if (request.parentRequestId) {
-      return this.requests.get(request.parentRequestId)?.sessionId === callerSessionId
+      const parent = this.requests.get(request.parentRequestId)
+      if (parent?.sessionId !== callerSessionId) return false
+      return parent.archivedAt === null && !BOT_TERMINAL_STATUSES.has(parent.status)
     }
     if (request.source.kind === 'handoff') return false
     if (targetHostId === null && this.deps.sessions.botRefOf) {

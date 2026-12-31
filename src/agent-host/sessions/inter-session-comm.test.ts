@@ -228,7 +228,7 @@ function setup(
     planLimits?: PlanLimit[]
     now?: () => number
     attachments?: unknown
-    botWorkHasActiveRequest?: (id: string) => boolean
+    botWorkHasUnfinishedRequest?: (id: string) => boolean
     hasOpenReportingDispatchFrom?: (id: string) => boolean
     botWorkReportsTo?: (workSessionId: string, callerSessionId: string) => boolean
     modeChoices?: Array<{ value: string; name: string }>
@@ -309,8 +309,8 @@ function setup(
     ...(extra?.now ? { now: extra.now } : {}),
     ...(extra?.attachments ? { attachments: extra.attachments as never } : {}),
     ...(extra?.botWorkReportsTo ? { botWorkReportsTo: extra.botWorkReportsTo } : {}),
-    ...(extra?.botWorkHasActiveRequest
-      ? { botWorkHasActiveRequest: extra.botWorkHasActiveRequest }
+    ...(extra?.botWorkHasUnfinishedRequest
+      ? { botWorkHasUnfinishedRequest: extra.botWorkHasUnfinishedRequest }
       : {}),
     ...(extra?.hasOpenReportingDispatchFrom
       ? { hasOpenReportingDispatchFrom: extra.hasOpenReportingDispatchFrom }
@@ -337,7 +337,7 @@ describe('independent inter-session communication channel', () => {
   async function waitingHandoff() {
     const state = { active: true, remote: false }
     const { sessions, fake } = setup(false, undefined, {
-      botWorkHasActiveRequest: () => state.active,
+      botWorkHasUnfinishedRequest: () => state.active,
       hasOpenReportingDispatchFrom: () => state.remote,
     })
     await sessions.load()
@@ -424,18 +424,49 @@ describe('independent inter-session communication channel', () => {
     await finish(5, false)
   })
 
-  it.each(['failed', 'stop'])('settles a queued revision on %s (#14508)', async (outcome) => {
+  it.each(['failed', 'stop', 'close', 'max_tokens', 'max_turn_requests', 'refusal'] as const)(
+    'settles a queued revision on %s (#14508)',
+    async (outcome) => {
+      const { sessions, fake, target, send, finish, reports } = await waitingHandoff()
+      const id = await target()
+      await sessions.prompt(id, [{ type: 'text', text: 'Earlier turn' }])
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+      expect((await send(id)).delivered).toBe('queued')
+      await finish(0, true)
+      if (outcome === 'stop') await sessions.stopFromTool(id)
+      else if (outcome === 'close') await sessions.close(id)
+      else if (outcome === 'failed') fake.prompts[1]!.done.reject(new Error('Earlier turn failed'))
+      else fake.prompts[1]!.done.resolve({ stopReason: outcome })
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+      expect((await reports()).map((e) => e.from)).toMatchObject([
+        {
+          sessionId: id,
+          ended: { stopReason: outcome === 'stop' || outcome === 'close' ? 'cancelled' : null },
+        },
+      ])
+      await finish(2, false)
+    },
+  )
+
+  it('keeps a revision queued while Send now replaces the earlier turn (#14508)', async () => {
     const { sessions, fake, target, send, finish, reports } = await waitingHandoff()
     const id = await target()
     await sessions.prompt(id, [{ type: 'text', text: 'Earlier turn' }])
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
     expect((await send(id)).delivered).toBe('queued')
     await finish(0, true)
-    if (outcome === 'stop') await sessions.stopFromTool(id)
-    else fake.prompts[1]!.done.reject(new Error('Earlier turn failed'))
+    const user = await sessions.queue(id, [{ type: 'text', text: 'User turn' }])
+    await sessions.sendNow(id, user.itemId!)
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
-    expect((await reports()).map((e) => e.from?.sessionId)).toEqual([id])
-    await finish(2, false)
+    expect(fake.prompts[2]!.text).toBe('User turn')
+    expect(sessions.pendingInterSessionOf(id)[0]?.from?.report).not.toBe(false)
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(4))
+    expect(fake.prompts[3]!.text).toContain('Revise')
+    fake.prompts[3]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(5))
+    expect((await reports()).map((e) => e.from?.ended?.stopReason)).toEqual(['end_turn'])
+    await finish(4, false)
   })
 
   it.each([true, false])(

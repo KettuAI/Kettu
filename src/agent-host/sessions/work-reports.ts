@@ -55,9 +55,10 @@ export class WorkReports {
     if (record.origin !== 'bot_work') return true
     if (record.lastTurn?.reason === 'cancelled' && !this.host.live.get(record.id)?.turn)
       return false
+    const { botWorkHasUnfinishedRequest, botWorkHasActiveRequest } = this.host.deps
     return (
       record.bot?.homeHostId != null ||
-      this.host.deps.botWorkHasActiveRequest?.(record.id) !== false
+      (botWorkHasUnfinishedRequest ?? botWorkHasActiveRequest)?.(record.id) !== false
     )
   }
 

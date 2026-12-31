@@ -4730,6 +4730,8 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       botWorkReportsTo: (workSessionId, callerSessionId) =>
         botManagerRef?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
       botWorkHasActiveRequest: (id) => botManagerRef?.hasActiveRequestForWorkSession(id) ?? false,
+      botWorkHasUnfinishedRequest: (id) =>
+        botManagerRef?.hasUnfinishedRequestForWorkSession(id) ?? false,
       botWorkFrom: (bot, level) => botManagerRef?.workFrom(bot, level) ?? null,
     })
 
@@ -4878,6 +4880,7 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       releaseWorkGate()
       await vi.waitFor(async () => expect(await answers()).toEqual(['First answer']))
       expect((await request(first.sessionId)).status).toBe('delivered')
+      expect(botManager.reportsWorkSessionTo(null, child, first.sessionId)).toBe(false)
 
       const second = await handoff('Revisit the files')
       expect(botManager.reportsWorkSessionTo(null, child, second.sessionId)).toBe(false)
