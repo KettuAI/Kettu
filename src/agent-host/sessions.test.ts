@@ -4982,30 +4982,30 @@ describe('agent-given session titles', () => {
     await noFallbackSessions.flush()
   })
 
-  it('auto-titles eligible bot_main personal chats after the first turn with constraints and syncs back (#4736)', async () => {
-    const constraint = '始终使用简体中文，12 字以内，保留英文技术词'
-    const makeBot = (id: string, agentId: AgentId = 'codex') => ({
-      id,
-      name: 'Dev Bot',
-      handle: 'devbot',
-      description: '',
-      avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
-      agentId,
-      model: null,
-      effort: null,
-      grants: [],
-      limits: {
-        maxConcurrent: 3,
-        maxDaily: 50,
-        timeLimitMinutes: 60 as const,
-        maxUnattendedRounds: 10,
-      },
-      paused: false,
-      mainSessionId: null,
-      createdAt: 1,
-      updatedAt: 1,
-    })
+  const botTitleConstraint = '始终使用简体中文，12 字以内，保留英文技术词'
+  const makeTitleBot = (id: string, agentId: AgentId = 'codex') => ({
+    id,
+    name: 'Dev Bot',
+    handle: 'devbot',
+    description: '',
+    avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
+    agentId,
+    model: null,
+    effort: null,
+    grants: [],
+    limits: {
+      maxConcurrent: 3,
+      maxDaily: 50,
+      timeLimitMinutes: 60 as const,
+      maxUnattendedRounds: 10,
+    },
+    paused: false,
+    mainSessionId: null,
+    createdAt: 1,
+    updatedAt: 1,
+  })
 
+  it('auto-titles eligible bot_main personal chats after the first turn with constraints and syncs back (#4736)', async () => {
     // 1. ownTitles: null 智能体（如 Codex）在首轮运行中不提前写标题，首轮结束后按命名约束生成短标题并同步回 Bot 对话。
     let finishFirstTurn!: () => void
     const writtenAgent = titleAgent({
@@ -5025,7 +5025,7 @@ describe('agent-given session titles', () => {
         settings: {
           ...titleSettings,
           locale: 'zh-CN',
-          sessionTitleConstraints: constraint,
+          sessionTitleConstraints: botTitleConstraint,
         },
         botChatAutoTitleEligible: () => true,
         onBotChatTitleChanged: (sessionId, title, source) => {
@@ -5036,7 +5036,7 @@ describe('agent-given session titles', () => {
     await writtenSessions.load()
     const ws = path.join(dir, 'bot-ws-auto-title')
     const { sessionId: botMainId } = await writtenSessions.createBotMainSession({
-      bot: makeBot('bot-1', 'codex'),
+      bot: makeTitleBot('bot-1', 'codex'),
       workspaceDir: ws,
       workspaceScoped: false,
       title: '请帮我详细分析一下当前项目里 WebSocket 断线重连后为什么会出现消息重复消费的问题',
@@ -5063,7 +5063,7 @@ describe('agent-given session titles', () => {
       expect(writtenSessions.summary(botMainId).title).toBe('排查 WebSocket 重连重复消费'),
     )
     expect(writtenAgent.collect).toHaveBeenCalledTimes(1)
-    expect(writtenAgent.collect.mock.calls[0]?.[1]).toContain(JSON.stringify(constraint))
+    expect(writtenAgent.collect.mock.calls[0]?.[1]).toContain(JSON.stringify(botTitleConstraint))
     expect(synced).toEqual([
       { sessionId: botMainId, title: '排查 WebSocket 重连重复消费', source: 'auto' },
     ])
@@ -5089,7 +5089,7 @@ describe('agent-given session titles', () => {
           ...titleSettings,
           localizeUpstreamTitles: true,
           locale: 'zh-CN',
-          sessionTitleConstraints: constraint,
+          sessionTitleConstraints: botTitleConstraint,
         },
         botChatAutoTitleEligible: () => true,
         onBotChatTitleChanged: (sessionId, title, source) => {
@@ -5099,7 +5099,7 @@ describe('agent-given session titles', () => {
     )
     await sentSessions.load()
     const { sessionId: sentBotMainId } = await sentSessions.createBotMainSession({
-      bot: makeBot('bot-2', 'claude-code'),
+      bot: makeTitleBot('bot-2', 'claude-code'),
       workspaceDir: ws,
       workspaceScoped: true,
       title: '帮我查一下线上登录接口频繁超时的原因',
@@ -5114,14 +5114,15 @@ describe('agent-given session titles', () => {
       expect(sentSessions.summary(sentBotMainId).title).toBe('排查接口超时问题'),
     )
     expect(sentAgent.collect).toHaveBeenCalledTimes(1)
-    expect(sentAgent.collect.mock.calls[0]?.[1]).toContain(JSON.stringify(constraint))
+    expect(sentAgent.collect.mock.calls[0]?.[1]).toContain(JSON.stringify(botTitleConstraint))
     expect(sentSynced).toEqual([
       { sessionId: sentBotMainId, title: 'Debug API Timeout Issue', source: 'auto' },
       { sessionId: sentBotMainId, title: '排查接口超时问题', source: 'auto' },
     ])
     await sentSessions.flush()
+  })
 
-    // 3. ownTitles: 'listed' 智能体在首轮结束后读取列表标题、同步并本地化。
+  it.each([undefined, 'zh-CN'] as const)('listed bot title language: %s', async (language) => {
     const listedAgent = titleAgent({
       ownTitles: 'listed',
       listedTitle: 'Investigate Cache Stampede',
@@ -5135,8 +5136,8 @@ describe('agent-given session titles', () => {
         settings: {
           ...titleSettings,
           localizeUpstreamTitles: true,
-          locale: 'en',
-          sessionTitleConstraints: '',
+          locale: language ? 'en' : 'zh-CN',
+          sessionTitleConstraints: language ? '' : botTitleConstraint,
         },
         botChatAutoTitleEligible: () => true,
         onBotChatTitleChanged: (sessionId, title, source) => {
@@ -5146,8 +5147,8 @@ describe('agent-given session titles', () => {
     )
     await listedSessions.load()
     const { sessionId: listedBotMainId } = await listedSessions.createBotMainSession({
-      bot: makeBot('bot-3', 'opencode'),
-      workspaceDir: ws,
+      bot: makeTitleBot('bot-3', 'opencode'),
+      workspaceDir: path.join(dir, 'bot-ws-auto-title'),
       workspaceScoped: false,
       title: '帮我看下缓存击穿怎么解决',
       mode: 'default',
@@ -5159,11 +5160,14 @@ describe('agent-given session titles', () => {
       undefined,
       undefined,
       undefined,
-      { language: 'zh-CN' },
+      language ? { language } : undefined,
     )
     await vi.waitFor(() =>
       expect(listedSessions.summary(listedBotMainId).title).toBe('排查缓存击穿问题'),
     )
+    if (!language) {
+      expect(listedAgent.collect.mock.calls[0]?.[1]).toContain(JSON.stringify(botTitleConstraint))
+    }
     expect(listedSynced).toEqual([
       { sessionId: listedBotMainId, title: 'Investigate Cache Stampede', source: 'auto' },
       { sessionId: listedBotMainId, title: '排查缓存击穿问题', source: 'auto' },

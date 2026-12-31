@@ -12195,7 +12195,11 @@ export class AgentHost {
         }),
       'bots.sendChat': ({ requestId, language, ...params }, { portId, device }) => {
         const send = () =>
-          this.bots.sendChat(params, { portId, device: fromDevice(device), language })
+          this.bots.sendChat(params, {
+            portId,
+            device: fromDevice(device),
+            ...(language !== undefined ? { language } : {}),
+          })
         const again = async (sessionId: string | null) => ({
           sessionId: sessionId!,
           bot: await this.bots.get(params.botId),

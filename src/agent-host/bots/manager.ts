@@ -8293,7 +8293,12 @@ export class BotManager {
     this.siblingOpeningTurns.delete(sessionId)
     this.recordBotWork(bot.id)
     try {
-      if (sender && (sender.portId !== undefined || sender.device !== undefined)) {
+      if (
+        sender &&
+        (sender.portId !== undefined ||
+          sender.device !== undefined ||
+          sender.language !== undefined)
+      ) {
         await this.deps.sessions.sendMessage(sessionId, blocks, sender)
       } else {
         await this.deps.sessions.sendMessage(sessionId, blocks)
@@ -9104,7 +9109,9 @@ export class BotManager {
     try {
       if (
         options.sender &&
-        (options.sender.portId !== undefined || options.sender.device !== undefined)
+        (options.sender.portId !== undefined ||
+          options.sender.device !== undefined ||
+          options.sender.language !== undefined)
       ) {
         await this.deps.sessions.sendMessage(sessionId, blocks, options.sender)
       } else {
