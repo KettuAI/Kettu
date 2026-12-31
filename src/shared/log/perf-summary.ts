@@ -60,6 +60,8 @@ export interface LoafGroupRollup {
   totalMs: number
   totalBlockMs: number
   totalLayoutMs: number
+  /** Style and layout the scripts asked for while they ran. */
+  totalForcedMs: number
 }
 
 /** What a window held at one time, and the agent host with it. */
@@ -549,6 +551,7 @@ export function summarizePerfLogs(
         const ms = num(rec['ms']) ?? 0
         const blockMs = num(rec['blockMs']) ?? Math.max(0, ms - 50)
         const layoutMs = num(rec['layoutMs']) ?? 0
+        const forcedMs = num(rec['forcedMs']) ?? 0
         const view = str(rec['view']) ?? 'unknown'
         const script = str(rec['script']) ?? 'unknown'
         loafCount++
@@ -566,6 +569,7 @@ export function summarizePerfLogs(
             totalMs: 0,
             totalBlockMs: 0,
             totalLayoutMs: 0,
+            totalForcedMs: 0,
           }
           loafGroups.set(gKey, group)
         }
@@ -574,6 +578,7 @@ export function summarizePerfLogs(
         group.totalMs += ms
         group.totalBlockMs += blockMs
         group.totalLayoutMs += layoutMs
+        group.totalForcedMs += forcedMs
         break
       }
       case 'interaction': {
@@ -816,6 +821,7 @@ export function summarizePerfLogs(
       totalMs: Math.round(g.totalMs),
       totalBlockMs: Math.round(g.totalBlockMs),
       totalLayoutMs: Math.round(g.totalLayoutMs),
+      totalForcedMs: Math.round(g.totalForcedMs),
     }))
   topInteractions.sort((a, b) => b.ms - a.ms)
   topInteractions.length = Math.min(topInteractions.length, 10)
@@ -1232,7 +1238,7 @@ export function formatPerfSummaryText(summary: PerfSummary): string {
       )
       for (const g of loaf.topGroups.slice(0, 5)) {
         lines.push(
-          `    - ${g.view} / ${g.script}: ${g.count}x, max=${g.maxMs}ms, total=${g.totalMs}ms, layout=${g.totalLayoutMs}ms`,
+          `    - ${g.view} / ${g.script}: ${g.count}x, max=${g.maxMs}ms, total=${g.totalMs}ms, layout=${g.totalLayoutMs}ms, forced=${g.totalForcedMs}ms`,
         )
       }
     }

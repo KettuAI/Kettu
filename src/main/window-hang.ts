@@ -3,6 +3,7 @@
 // stall worth knowing about, so main asks each visible page for a reply instead.
 
 import type { BrowserWindow, Session, WebContents } from 'electron'
+import { ownScriptFile } from '@shared/app-scheme'
 import type { WindowContent } from '@shared/window-content'
 import { createLogger, type Logger } from './log'
 import { heldByPage } from './memory-log'
@@ -217,7 +218,6 @@ function within(promise: Promise<string | void>, ms: number): Promise<string | v
 }
 
 const FUNCTION_NAME = /^(?:(?:async|new) )*[\w$#.<>]{1,80}$/
-const SCRIPT_FILE = /^[\w.-]{1,100}\.[cm]?[jt]sx?$/
 
 /**
  * The frames of a V8 call stack as `name (file:line:column)`, and nothing else of its text: a
@@ -230,23 +230,12 @@ export function stackFrames(raw: string, pageUrl: string): string[] {
     if (!frame) continue
     const name = frame[1]?.replace(/ \[as .*\]$/, '') ?? '<anonymous>'
     const place = /^(.*):(\d+):(\d+)$/.exec(frame[2]!)
-    const file = place && scriptFile(place[1]!, pageUrl)
+    const file = place && ownScriptFile(place[1]!, pageUrl)
     const where = file ? `${file}:${place[2]}:${place[3]}` : 'elsewhere'
     frames.push(`${FUNCTION_NAME.test(name) ? name : '<unknown>'} (${where})`)
     if (frames.length === MAX_FRAMES) break
   }
   return frames
-}
-
-/** The file name of one of the page's own scripts, or null for any other address. */
-function scriptFile(url: string, pageUrl: string): string | null {
-  const script = URL.parse(url)
-  const base = URL.parse('.', pageUrl)
-  if (!script || !base) return null
-  if (script.protocol !== base.protocol || script.host !== base.host) return null
-  if (!script.pathname.startsWith(base.pathname)) return null
-  const name = script.pathname.split('/').pop() ?? ''
-  return SCRIPT_FILE.test(name) ? name : null
 }
 
 /**

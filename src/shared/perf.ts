@@ -2,6 +2,8 @@
 // Performance logs never leave the computer on their own; they are only included when the user
 // reviews and manually submits or saves a problem report.
 
+import { SCRIPT_FILE } from './app-scheme'
+
 /** Prefix of per-process performance log files in the logs folder (`perf-<process>.log`). */
 export const PERF_PREFIX = 'perf-'
 
@@ -58,15 +60,36 @@ export interface RendererFrameRecord {
   view: string
 }
 
+/** One script of a long frame, named by our own bundle or by the browser. */
+export interface LongFrameScript {
+  ms: number
+  /** Style and layout this script asked for while it ran. */
+  forcedMs?: number
+  /** The bundle's file, and the character in it where the called function starts. */
+  file?: string
+  pos?: number
+  fn?: string
+  /** What called it, such as `BUTTON.onclick` or `TimerHandler:setTimeout`. */
+  by?: string
+}
+
 export interface RendererLoafRecord {
   cat: 'loaf'
   at: number
   ms: number
   blockMs: number
   layoutMs?: number
+  /** Style and layout that all scripts of the frame asked for while they ran. */
+  forcedMs?: number
   view: string
   lastAction?: string
+  /** From that action to the start of the frame; 0 when it came during the frame. */
+  lastActionAgoMs?: number
+  /** The slowest script, as `file:function`. */
   script?: string
+  /** The slowest scripts, slowest first. */
+  scripts?: LongFrameScript[]
+  heapMb?: number
 }
 
 export interface RendererInteractionRecord {
@@ -201,6 +224,11 @@ const MAX_PAST_MS = 5 * 60_000
 const MAX_FUTURE_MS = 60_000
 const SAFE_LABEL = /^[A-Za-z0-9._:@/-]+$/
 const MAX_METRIC = 86_400_000
+/** The most scripts a long frame's record names. */
+export const MAX_FRAME_SCRIPTS = 3
+const FUNCTION_NAME = /^[\w$#.<>]{1,80}$/
+// A kind of call, or an event with its target's tag: never the id or address of an element.
+const CALLER = /^[A-Za-z][\w-]{0,40}(?:[.:][A-Za-z][\w-]{0,40}){0,3}$/
 const MAX_CACHES = 16
 const CACHE_NAME = /^[A-Za-z]{1,32}$/
 
@@ -222,6 +250,26 @@ function safeNonNegInt(value: unknown): number | null {
 function safeOptionalNonNegInt(value: unknown): number | undefined | null {
   if (value === undefined) return undefined
   return safeNonNegInt(value)
+}
+
+/** A script of a long frame with nothing that is not a name of ours, or null when it is not one. */
+export function longFrameScript(raw: unknown): LongFrameScript | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const { ms, forcedMs, file, pos, fn, by } = raw as Record<string, unknown>
+  const duration = safeNonNegInt(ms)
+  if (duration === null) return null
+  const own = typeof file === 'string' && SCRIPT_FILE.test(file)
+  return {
+    ms: duration,
+    ...optionalInt('forcedMs', forcedMs),
+    // A function that is not in our bundle can have any name.
+    ...(own && {
+      file,
+      ...optionalInt('pos', pos),
+      ...(typeof fn === 'string' && FUNCTION_NAME.test(fn) && { fn }),
+    }),
+    ...(typeof by === 'string' && CALLER.test(by) && { by }),
+  }
 }
 
 function optionalInt<K extends string>(key: K, value: unknown): { [P in K]?: number } {
@@ -299,15 +347,23 @@ function parseRecord(raw: unknown, now: number): RendererPerfRecord | null {
       if (ms === null || blockMs === null || layoutMs === null) return null
       const lastAction = safeLabel(item['lastAction'])
       const script = safeLabel(item['script'])
+      const scripts = Array.isArray(item['scripts'])
+        ? item['scripts'].slice(0, MAX_FRAME_SCRIPTS).flatMap((raw) => longFrameScript(raw) ?? [])
+        : []
       return {
         cat: 'loaf',
         at,
         ms,
         blockMs,
         ...(layoutMs !== undefined ? { layoutMs } : {}),
+        ...optionalInt('forcedMs', item['forcedMs']),
         view,
-        ...(lastAction ? { lastAction } : {}),
+        ...(lastAction
+          ? { lastAction, ...optionalInt('lastActionAgoMs', item['lastActionAgoMs']) }
+          : {}),
         ...(script ? { script } : {}),
+        ...(scripts.length > 0 ? { scripts } : {}),
+        ...optionalInt('heapMb', item['heapMb']),
       }
     }
     case 'interaction': {
