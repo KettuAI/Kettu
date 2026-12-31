@@ -323,7 +323,7 @@ function parsePrefixedDraft(trimmed: string, draft = trimmed): PrefixedDraft | n
   }
   // Read the pickaxe value from the original draft before tabs become spaces.
   const text = sanitizeFilterText(draft.slice(draft.search(/[:：]/) + 1), true)
-  return text ? { kind: 'text', value: text } : null
+  return { kind: 'text', value: text }
 }
 
 function matchingDatePresets(query: string): HistoryFilterDatePreset[] {
@@ -425,7 +425,7 @@ export function buildHistoryFilterSuggestions(
           name: prefixed.value,
           email: prefixed.value.includes('@') ? prefixed.value : '',
         })
-      } else {
+      } else if (prefixed.value) {
         pushFilter({ kind: prefixed.kind, value: prefixed.value }, 'offer')
       }
     } else {
