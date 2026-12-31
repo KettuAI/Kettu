@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { ArrowDown01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { MarketHeard, MarketIssueSummary } from '@shared/market-people'
+import { sameGitTree } from '@shared/plugin-git'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -147,7 +148,17 @@ function heldVersion(thing: HereThing | undefined) {
   const { plugin } = thing
   const { held } = plugin
   if (!held) return null
-  return { version: updateVersion(plugin, held), revision: held.revision, local: held.local }
+  return {
+    version: updateVersion(plugin, held),
+    revision: plugin.source.kind === 'git' ? held.revision : null,
+    local: held.local,
+  }
+}
+
+function gitTarget(thing: HereThing | undefined) {
+  return thing?.is === 'plugin' && thing.plugin.source.kind === 'git'
+    ? thing.plugin.availableUpdate?.revision
+    : undefined
 }
 
 /** Adds what is new to what the panel shows, keeping each thing where it was first seen. */
@@ -192,7 +203,14 @@ function Panel({
   const grown = (['waiting', 'updates', 'heard'] as const).some((part) =>
     [...now[part].keys()].some((key) => !shown[part].has(key)),
   )
-  if (afresh || grown) {
+  const changed =
+    [...now.waiting].some(
+      ([key, item]) => item.target?.revision !== shown.waiting.get(key)?.target?.revision,
+    ) ||
+    [...now.updates].some(
+      ([key, item]) => gitTarget(item.thing) !== gitTarget(shown.updates.get(key)?.thing),
+    )
+  if (afresh || grown || changed) {
     setShown(
       afresh
         ? now
@@ -277,9 +295,12 @@ function settledWord(
   if (thing?.is === 'plugin') {
     if (!thing.plugin.enabled) return t('market.is.off')
     if (target?.version) {
-      const applied = target.local
-        ? thing.plugin.skippedUpdate?.revision !== target.revision
-        : thing.plugin.revision === target.revision
+      const applied =
+        thing.plugin.source.kind !== 'git'
+          ? thing.plugin.contents.version === target.version
+          : target.local
+            ? thing.plugin.skippedUpdate?.revision !== target.revision
+            : sameGitTree(thing.plugin.revision, target.revision)
       return t(applied ? 'market.is.updated' : 'market.is.skipped', { version: target.version })
     }
   }
@@ -336,12 +357,11 @@ function Updates({
       {items.map((item) => {
         const live = now.get(item.key)
         const thing = byKey.get(item.key) ?? item.thing
-        const target =
-          item.thing.is === 'plugin' ? item.thing.plugin.availableUpdate?.revision : undefined
+        const target = gitTarget(item.thing)
         const wasSkipped =
           !live &&
           (target && thing.is === 'plugin'
-            ? thing.plugin.revision !== target
+            ? !sameGitTree(thing.plugin.revision, target)
             : skipped.has(item.key))
         return (
           <Need

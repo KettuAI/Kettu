@@ -1,6 +1,6 @@
 // Both kinds of repository go through the same bounded archive and published-package checks.
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { GitPluginSource } from '@shared/plugin-git'
@@ -16,7 +16,9 @@ import {
   readTarball,
   tarballUrl,
 } from '../marketplace/tarball'
-import { readPublished } from './local-package'
+import { modeOf } from '../marketplace/community'
+import { readLocalPackage, readPublished } from './local-package'
+import type { PluginsDeps } from './service'
 import { MANIFEST_FILE, PACKAGE_LIMITS, type PluginPackage } from './package'
 
 /** A source's package as fetched: nothing of it is written or has run. */
@@ -36,11 +38,27 @@ const TAR_LIMITS = {
   timeoutMs: 120_000,
 }
 
-export async function githubPackage(
-  url: string,
-  appVersion: string,
-  fetch?: typeof globalThis.fetch,
-) {
+export async function fetchPackage(source: PluginSource, deps: PluginsDeps): Promise<Fetched> {
+  if (source.kind === 'local') {
+    const read = await readLocalPackage(source, deps.appVersion, deps.unpacked)
+    return { ...read, revision: null, origin: null }
+  }
+  if (source.kind === 'kettu') {
+    const { listing, files } = await deps.kettu(source.id)
+    const copied = files.map((file) => ({ ...file, mode: modeOf(file.data) }))
+    return {
+      pkg: readPublished(copied, deps.appVersion),
+      revision: listing.version,
+      origin: `@${listing.handle}/${listing.slug}`,
+      listed: listing.native,
+    }
+  }
+  return source.kind === 'git'
+    ? gitPackage(source, deps.appVersion, deps.exec)
+    : githubPackage(source.url, deps.appVersion, deps.fetch)
+}
+
+async function githubPackage(url: string, appVersion: string, fetch?: typeof globalThis.fetch) {
   const github = githubSource(url)
   if (!github) throw new HostError('invalid_params', t('marketSkills.needsGithub'))
   try {
@@ -87,6 +105,21 @@ async function sshCommand(exec: Exec, cwd: string) {
   return `${command} -o BatchMode=yes -o StrictHostKeyChecking=yes`
 }
 
+// fetch.unpackLimit=1 keeps fetched objects packed. Count temporary packs too, while Git writes.
+async function checkPackSize(cwd: string): Promise<void> {
+  const dir = path.join(cwd, 'objects', 'pack')
+  let bytes = 0
+  try {
+    for (const name of await readdir(dir)) {
+      bytes += (await stat(path.join(dir, name))).size
+      if (bytes > TAR_LIMITS.downloadBytes) throw new HostError('unavailable', t('plugins.gitSize'))
+    }
+  } catch (error) {
+    // The directory appears during clone and Git renames the temporary pack on completion.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+}
+
 export async function readGit(
   source: GitPluginSource,
   appVersion: string,
@@ -99,7 +132,7 @@ export async function readGit(
     cwd = await mkdtemp(path.join(tmpdir(), 'kettu-plugin-'))
     const https = source.url.startsWith('https://')
     const command = https ? undefined : await sshCommand(exec, cwd)
-    const git = async (args: string[], bytes = false) => {
+    const git = async (args: string[], bytes = false, signal?: AbortSignal) => {
       const result = await exec(
         'git',
         [
@@ -109,15 +142,18 @@ export async function readGit(
           'core.askPass=',
           '-c',
           'http.followRedirects=false',
+          '-c',
+          'fetch.unpackLimit=1',
           ...args,
         ],
         {
           cwd,
+          signal,
           bytes,
           maxBuffer: TAR_LIMITS.downloadBytes,
           timeoutMs: args[0] === 'ls-remote' ? 15000 : TAR_LIMITS.timeoutMs,
           env: {
-            GIT_ALLOW_PROTOCOL: https ? 'https' : 'https:ssh',
+            GIT_ALLOW_PROTOCOL: https ? 'https' : 'ssh',
             GIT_ASKPASS: '',
             SSH_ASKPASS: '',
             SSH_ASKPASS_REQUIRE: 'never',
@@ -126,15 +162,21 @@ export async function readGit(
         },
       )
       // stderr can contain the private remote, including credentials from a Git rewrite.
-      if (result.code !== 0)
-        throw new HostError(
-          'unavailable',
-          t(
-            args[0] === 'rev-parse' && args[2] !== 'HEAD^{commit}' && !result.failure
-              ? 'plugins.gitFolder'
-              : 'plugins.gitUnavailable',
-          ),
+      if (result.code !== 0) {
+        if (args[0] === 'rev-parse' && args[2] !== 'HEAD^{commit}' && !result.failure)
+          throw new HostError('unavailable', t('plugins.gitFolder'))
+        if (/host key verification failed|host identification has changed/i.test(result.stderr))
+          throw new HostError('unavailable', t('plugins.gitHostKey'))
+        if (
+          /authentication failed|permission denied \(publickey|could not read username/i.test(
+            result.stderr,
+          )
         )
+          throw new HostError('unavailable', t('plugins.gitAuth'))
+        if (/repository .*not found|remote branch .*not found/i.test(result.stderr))
+          throw new HostError('unavailable', t('plugins.gitNotFound'))
+        throw new HostError('unavailable', t('plugins.gitUnavailable'))
+      }
       return result
     }
     if (known) {
@@ -146,17 +188,32 @@ export async function readGit(
       if (head?.split('\t')[0] === known.split(':')[0]) return null
     }
     const branch = source.ref ? ['--branch', source.ref] : []
-    await git([
-      'clone',
-      '--bare',
-      '--template=',
-      '--no-local',
-      '--depth=1',
-      ...branch,
-      '--',
-      source.url,
-      '.',
-    ])
+    const controller = new AbortController()
+    const folder = cwd
+    const timer = setInterval(() => {
+      void checkPackSize(folder).catch((error: unknown) => controller.abort(error))
+    }, 200)
+    try {
+      await git(
+        [
+          'clone',
+          '--bare',
+          '--template=',
+          '--no-local',
+          '--depth=1',
+          ...branch,
+          '--',
+          source.url,
+          '.',
+        ],
+        false,
+        controller.signal,
+      )
+    } finally {
+      clearInterval(timer)
+      controller.signal.throwIfAborted()
+    }
+    await checkPackSize(cwd)
     const commit = (await git(['rev-parse', '--verify', 'HEAD^{commit}'])).stdout.trim()
     const tree = (await git(['rev-parse', '--verify', `${commit}:${source.path}`])).stdout.trim()
     const archive = await git(['archive', '--format=tar.gz', '--prefix=plugin/', tree, '--'], true)

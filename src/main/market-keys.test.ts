@@ -630,16 +630,15 @@ describe('the secrets of plugins in the key store', () => {
   const OTHER = 'pba9876543210'
   const SECRET = 'sk-plugin-SECRET-value'
 
-  it('checks a pending plugin sync after queued local clears without blocking other plugins', async () => {
+  it('keeps Git secrets local through restart, sync writes and deletions', async () => {
+    const id = `git:${PLUGIN}`
+    await (await load()).setPluginSecret(id, 'token', SECRET)
     const keys = await load()
-    await keys.setPluginSecret(PLUGIN, 'token', SECRET)
-    const clear = keys.setPluginSecret(PLUGIN, 'token', null)
-    const sync = keys.applySyncSecrets({
-      pluginSecrets: { [PLUGIN]: { token: 'remote' }, [OTHER]: { token: 'other' } },
-      acceptPluginSecret: (id, current) => id !== PLUGIN || current?.token === SECRET,
-    })
-    await Promise.all([clear, sync])
-    expect((await load()).contentsForHost().pluginSecrets).toEqual({ [OTHER]: { token: 'other' } })
+    await keys.applySyncSecrets({ pluginSecrets: { [id]: { token: 'remote' } } })
+    await keys.applySyncSecrets({ pluginSecrets: { [id]: null } })
+    expect(keys.contentsForHost().pluginSecrets[id]).toEqual({ token: SECRET })
+    await keys.setPluginSecret(id, null, null)
+    expect(keys.contentsForHost().pluginSecrets).toEqual({})
   })
 
   it('keeps a secret encrypted by plugin and key, and gives it to the agent host alone', async () => {

@@ -80,10 +80,6 @@ export interface PluginSyncHost<Fetched extends { pkg: PluginPackage }> {
   changed(record: PluginRecord, settings: readonly string[]): Promise<void>
 }
 
-export function localOnlyPlugin(record: PluginRecord): boolean {
-  return record.development || record.source.kind === 'local' || record.source.kind === 'git'
-}
-
 export class PluginSync<Fetched extends { pkg: PluginPackage }> {
   constructor(
     private readonly deps: Pick<PluginsDeps, 'log' | 'count'>,
@@ -91,17 +87,15 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
   ) {}
 
   /** 导出供配置 E2EE 云同步使用的已安装插件快照，并附带原生能力/原生二进制/本地命令特征标记。 */
-  async list(localOnly?: string[]): Promise<HostSyncInstalledPlugin[]> {
+  async list(): Promise<HostSyncInstalledPlugin[]> {
     const file = await this.host.load()
-    if (file.incomplete)
-      throw new Error('The installed plugin inventory could not be read completely')
-    for (const id of file.removedLocalIds ?? []) if (!file.plugins[id]) localOnly?.push(id)
+    if (file.recovering)
+      throw new Error(`Restore the plugin inventory or reinstall: ${file.recovering.join(', ')}`)
     const records = Object.values(file.plugins).sort((a, b) =>
       a.contents.title.localeCompare(b.contents.title),
     )
     const out: HostSyncInstalledPlugin[] = []
     for (const record of records) {
-      if (localOnlyPlugin(record)) localOnly?.push(record.id)
       if (record.source.kind === 'git') continue
       // A recall is this host's own to act on, so what syncs is what the user chose.
       const enabled = record.recall?.wasEnabled ?? record.enabled
@@ -136,6 +130,7 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
       }
     }
     const file = await this.host.load()
+    if (file.recovering) return { status: 'skipped', warning: 'Recover the plugin inventory first' }
     const targetId = this.host.idOf(source)
     let record =
       file.plugins[targetId] ??

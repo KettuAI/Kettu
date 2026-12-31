@@ -47,6 +47,12 @@ export function gitPluginKey({ url, ref, path }: GitPluginSource): string {
   return `git:${JSON.stringify([url, ref, path])}`
 }
 
+/** Commits elsewhere in a monorepo don't change the plugin's tree. */
+export function sameGitTree(a: string | null, b: string | null): boolean {
+  const tree = a?.split(':')[1]
+  return !!tree && tree === b?.split(':')[1]
+}
+
 export function gitPluginLabel(
   { url, ref, path }: GitPluginSource,
   revision?: string | null,

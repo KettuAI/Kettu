@@ -6,6 +6,9 @@ import type { HostsStatus } from '@shared/remote/hosts'
 import { Toaster } from '@renderer/components/ui/toast'
 import { toast } from '@renderer/components/affect/toaster'
 import { PluginAsk } from '@renderer/features/marketplace/plugin-ask'
+import { KETTU_MAKER } from '@renderer/features/marketplace/makers'
+import { TodoButton } from '@renderer/features/marketplace/needs-inbox'
+import { useMarketInboxStore } from '@renderer/features/marketplace/needs-inbox-store'
 import {
   pluginInstallHostClosed,
   usePluginInstall,
@@ -255,6 +258,53 @@ it.each(['first', 'replacement', 'unchanged'])('offers safe Git install undo: %s
     expect(host.request.mock.calls.some(([method]) => method === 'plugins.uninstall')).toBe(false)
   }
 })
+
+it.each([gitSource, SOURCE])(
+  'settles the latest review in the open inbox: $kind',
+  async (source) => {
+    const key = 'plugin:p0123456789ab'
+    const row = { key, kind: 'plugins' as const, name: 'Widgets', tile: null, open: vi.fn() }
+    const show = (revision: string | null) => {
+      const held = revision
+        ? { version: '1.0.0', revision, permissions: ['tools'], script: true, foundAt: 1 }
+        : null
+      const plugin = { ...gitPlugin(), source, held, revision: 'installed:latest' }
+      const waiting = { ...row, maker: null, line: 'Review', action: null }
+      return (
+        <TodoButton
+          work={{
+            waiting: new Map(held ? [[key, waiting]] : []),
+            updates: new Map(),
+            themeUpdates: new Map(),
+            busy: new Set(),
+            offline: false,
+            updateAll: vi.fn(),
+            routine: 0,
+            dialogs: null,
+            asking: false,
+          }}
+          things={[{ ...row, is: 'plugin', plugin, words: [], line: null, maker: KETTU_MAKER }]}
+          heard={[]}
+          check={{ at: null, running: false, disabled: false, start: vi.fn() }}
+        />
+      )
+    }
+    useMarketInboxStore.setState({ open: true })
+    try {
+      const { rerender } = render(show('a:old'))
+      await screen.findByText('Widgets')
+      rerender(show('bbbbbbbb:latest'))
+      rerender(show(null))
+      expect(
+        await screen.findByText(
+          source.kind === 'git' ? 'Updated to 1.0.0 · bbbbbbbb' : 'Updated to 1.0.0',
+        ),
+      ).toBeTruthy()
+    } finally {
+      useMarketInboxStore.setState({ open: false })
+    }
+  },
+)
 
 it('invalidates an open Git review when the same version moves to another commit', async () => {
   const host = makeHost(async () => makePlan())

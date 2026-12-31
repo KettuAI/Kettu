@@ -226,10 +226,8 @@ export function newRecord(
 export interface PluginsFile {
   version: 1
   plugins: Record<string, PluginRecord>
-  /** Opaque IDs only: uninstall may outlive an unavailable key store. */
-  removedLocalIds?: string[]
-  /** IDs lost to a partial read, or true when the whole inventory needs restoring. */
-  incomplete?: true | string[]
+  /** After a corrupt inventory, missing packages are not intentional uninstalls. */
+  recovering?: string[]
   /**
    * Uninstalled plugin ids (`<id>`) or stale version and program folders (`<id>/<dir>`) whose removal
    * failed (e.g. due to a file lock) and awaits retry cleanup.
@@ -956,24 +954,14 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
   const pendingRemovals = Array.isArray(data.pendingRemovals)
     ? sanitizePendingRemovals(data.pendingRemovals, plugins)
     : []
-  const removedLocalIds = Array.isArray(data.removedLocalIds)
-    ? data.removedLocalIds.filter((id) => typeof id === 'string' && PLUGIN_ID.test(id))
+  const recovering = Array.isArray(data.recovering)
+    ? data.recovering.filter((id) => typeof id === 'string' && PLUGIN_ID.test(id) && !plugins[id])
     : []
-  const missing = new Set<string>(Array.isArray(data.incomplete) ? data.incomplete : [])
-  for (const id of Object.keys(data.plugins)) if (!plugins[id]) missing.add(id)
-  for (const id of Object.keys(plugins)) missing.delete(id)
-  const unknown =
-    data.incomplete === true ||
-    [...missing].some((id) => typeof id !== 'string' || !PLUGIN_ID.test(id)) ||
-    (data.removedLocalIds !== undefined &&
-      (!Array.isArray(data.removedLocalIds) ||
-        removedLocalIds.length !== data.removedLocalIds.length))
   return {
     version: 1,
     plugins,
-    ...(unknown ? { incomplete: true } : missing.size ? { incomplete: [...missing] } : {}),
     ...(pendingRemovals.length ? { pendingRemovals } : {}),
-    ...(removedLocalIds.length ? { removedLocalIds } : {}),
+    ...(recovering.length ? { recovering } : {}),
   }
 }
 
@@ -981,22 +969,26 @@ export function emptyPluginsFile(): PluginsFile {
   return { version: 1, plugins: {} }
 }
 
+async function entriesIn(dir: string) {
+  return readdir(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return []
+    throw error
+  })
+}
+
 class PluginInventory extends JsonFile<PluginsFile> {
   override async load(): Promise<PluginsFile> {
     const inventory = await super.load()
-    if (this.status === 'corrupt' || this.readOnly) inventory.incomplete = true
+    const state = path.dirname(this.file)
     if (this.status === 'missing') {
       // Recovery renames the damaged file before returning. The backup survives a failed write.
-      const entries = await readdir(path.dirname(this.file)).catch(
-        (error: NodeJS.ErrnoException) => {
-          if (error.code === 'ENOENT') return []
-          throw error
-        },
-      )
+      const entries = await entriesIn(state)
       const prefix = `${path.basename(this.file)}.corrupt-`
-      if (entries.some((name) => name.startsWith(prefix) && name.endsWith('.json')))
-        inventory.incomplete = true
-    }
+      if (!entries.some((name) => name.startsWith(prefix) && name.endsWith('.json')))
+        return inventory
+    } else if (this.status !== 'corrupt') return inventory
+    const dirs = await entriesIn(path.join(state, '..', 'marketplace', 'kettu-plugins'))
+    inventory.recovering = dirs.filter((id) => PLUGIN_ID.test(id))
     return inventory
   }
 }

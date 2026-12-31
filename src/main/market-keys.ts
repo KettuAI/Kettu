@@ -666,7 +666,9 @@ export class MarketKeys {
    * a plugin declares is the agent host's to check, since the store knows no plugins.
    */
   async setPluginSecret(pluginId: unknown, key: unknown, value: unknown): Promise<void> {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID.test(pluginId)) throw invalid('Not a plugin')
+    // Only the local host may write Git secrets. Sync accepts plain plugin IDs only.
+    if (typeof pluginId !== 'string' || !PLUGIN_ID.test(pluginId.replace(/^git:/, '')))
+      throw invalid('Not a plugin')
     if (
       key !== null &&
       (typeof key !== 'string' || key.length === 0 || key.length > MAX_INPUT_NAME)
@@ -925,8 +927,6 @@ export class MarketKeys {
     mcpOauth?: Record<string, string | null>
     agentEnv?: Record<string, Record<string, string> | null>
     pluginSecrets?: Record<string, Record<string, string> | null>
-    /** Checked in the same queue as setPluginSecret, after any local edits ahead of this write. */
-    acceptPluginSecret?: (id: string, current: Record<string, string> | null) => boolean
     botWebhookSecrets?: Record<string, string | null>
     botChannelSecrets?: Record<string, Record<string, string> | null>
   }): Promise<void> {
@@ -1071,18 +1071,10 @@ export class MarketKeys {
         false,
       )
       applyNested('agentEnv', agentEnv, patch.agentEnv, isServerId, MAX_MARKET_SERVERS, MAX_INPUTS)
-      const { acceptPluginSecret } = patch
-      const updates = Object.entries(patch.pluginSecrets ?? {}).filter(([id]) => {
-        const current = pluginSecrets.get(id)
-        return (
-          !acceptPluginSecret ||
-          acceptPluginSecret(id, current ? Object.fromEntries(current) : null)
-        )
-      })
       applyNested(
         'pluginSecrets',
         pluginSecrets,
-        Object.fromEntries(updates),
+        patch.pluginSecrets,
         (id) => PLUGIN_ID.test(id),
         MAX_SECRET_PLUGINS,
         MAX_INPUTS,

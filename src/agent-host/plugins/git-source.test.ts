@@ -1,11 +1,14 @@
 import { ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdir, truncate, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createExec, type Exec } from '../git/exec'
 import { t } from '../i18n'
 import { pluginSource } from '../validate/marketplace'
 import { pluginId } from './plugin-id'
 import { readGit } from './repository'
-import { sameGitTree } from './update-check'
+import { sameGitTree } from '@shared/plugin-git'
 
 const source = {
   kind: 'git',
@@ -58,6 +61,43 @@ it('only compares non-empty Git tree ids', () => {
   expect(sameGitTree('a', 'b')).toBe(false)
   expect(sameGitTree('a:', 'b:')).toBe(false)
   expect(sameGitTree('a:tree', 'b:tree')).toBe(true)
+})
+
+it('aborts an oversized temporary Git pack and removes it', async () => {
+  let folder = ''
+  const exec: Exec = async (_, args, { cwd, signal }) => {
+    expect(args).toContain('fetch.unpackLimit=1')
+    folder = cwd!
+    const dir = path.join(folder, 'objects', 'pack')
+    await mkdir(dir, { recursive: true })
+    const pack = path.join(dir, 'tmp_pack')
+    await writeFile(pack, '')
+    await truncate(pack, 64 * 1024 * 1024 + 1)
+    if (!signal!.aborted)
+      await new Promise<void>((resolve) =>
+        signal!.addEventListener('abort', () => resolve(), { once: true }),
+      )
+    return { code: null, failure: 'killed', stdout: '', stderr: '', message: '' }
+  }
+  await expect(readGit(source, '0.3.0', exec)).rejects.toMatchObject({
+    message: t('plugins.gitSize'),
+  })
+  expect(existsSync(folder)).toBe(false)
+})
+
+it.each([
+  ['Authentication failed', 'plugins.gitAuth'],
+  ['Host key verification failed', 'plugins.gitHostKey'],
+  ['repository not found', 'plugins.gitNotFound'],
+] as const)('reports %s without disclosing the remote', async (error, key) => {
+  const exec: Exec = async () => ({
+    code: 128,
+    failure: null,
+    stdout: '',
+    stderr: `${error} ${source.url}`,
+    message: '',
+  })
+  await expect(readGit(source, '0.3.0', exec)).rejects.toMatchObject({ message: t(key) })
 })
 
 it('does not consult SSH for HTTPS or report an archive failure as an invalid folder', async () => {

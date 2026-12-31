@@ -2679,7 +2679,7 @@ export class AgentHost {
       scriptState: (id) => this.pluginHost.status().find((p) => p.id === id)?.state ?? 'idle',
       desktop: options.isDesktopApp === true,
       program: (pluginId) => this.pluginNative.programs.status(pluginId),
-      secretsSet: (pluginId) => Object.keys(this.pluginSecrets[pluginId] ?? {}),
+      secretsSet: (id) => Object.keys(this.pluginSecrets[this.plugins.secretId(id)] ?? {}),
       removed: (pluginId, options) => this.pluginRemoved(pluginId, options?.keepSecrets === true),
       purged: (pluginId) => {
         this.heldRouting.delete(pluginId)
@@ -4806,7 +4806,7 @@ export class AgentHost {
       legacyChannelSettings: {
         read: (pluginId, fields) => {
           if (!this.pluginSecretsLoaded) return null
-          const secrets = this.pluginSecrets[pluginId] ?? {}
+          const secrets = this.pluginSecrets[this.plugins.secretId(pluginId)] ?? {}
           const plain = this.plugins.storedValues(pluginId)
           const out: Record<string, string> = {}
           for (const field of fields) {
@@ -4816,9 +4816,10 @@ export class AgentHost {
           return out
         },
         clear: async (pluginId, fields) => {
+          const id = this.plugins.secretId(pluginId)
           for (const field of fields) {
-            if (field.type !== 'secret' || !this.pluginSecrets[pluginId]?.[field.key]) continue
-            await this.askPluginSecret(pluginId, field.key, null)
+            if (field.type !== 'secret' || !this.pluginSecrets[id]?.[field.key]) continue
+            await this.askPluginSecret(id, field.key, null)
           }
         },
       },
@@ -7925,7 +7926,8 @@ export class AgentHost {
           this.memory.invalidateOverviewCache()
           this.hub.broadcast({ type: 'plugins.changed' })
         } else if (external.length > 0) {
-          for (const id of external) {
+          for (const storageId of external) {
+            const id = storageId.replace(/^git:/, '')
             void this.pluginDomains.changed(id, 'settings')
             void this.plugins.secretChanged(id)
           }
@@ -8255,7 +8257,7 @@ export class AgentHost {
     const before = this.marketKeys
     const now = this.settings.marketplace.mcp
     const next = withPluginSecrets(this.marketInputs, now, (pluginId, key) =>
-      this.plugins.usesSecret(pluginId, key) ? (this.pluginSecrets[pluginId]?.[key] ?? null) : null,
+      this.plugins.usesSecret(pluginId, key) ? this.pluginSecret(pluginId, key) : null,
     )
     const values = (held: MarketKeys) => JSON.stringify([...held].map(([id, of]) => [id, ...of]))
     if (servers === now && values(before) === values(next)) return
@@ -8523,7 +8525,7 @@ export class AgentHost {
     if (!this.plugins.declaresSecret(pluginId, key)) {
       throw new Error(t('plugins.noSecret', { key: key.slice(0, 100) }))
     }
-    return this.pluginSecrets[pluginId]?.[key] ?? null
+    return this.pluginSecrets[this.plugins.secretId(pluginId)]?.[key] ?? null
   }
 
   /**
@@ -8581,14 +8583,15 @@ export class AgentHost {
     if (!this.plugins.declaresSecret(pluginId, key)) {
       throw new HostError('invalid_params', t('plugins.noSecret', { key }))
     }
-    const before = this.pluginSecrets[pluginId]?.[key] ?? null
-    this.pendingPluginSecrets.set(pluginId, (this.pendingPluginSecrets.get(pluginId) ?? 0) + 1)
+    const id = this.plugins.secretId(pluginId)
+    const before = this.pluginSecrets[id]?.[key] ?? null
+    this.pendingPluginSecrets.set(id, (this.pendingPluginSecrets.get(id) ?? 0) + 1)
     try {
-      await this.askPluginSecret(pluginId, key, value)
+      await this.askPluginSecret(id, key, value)
     } finally {
-      const left = (this.pendingPluginSecrets.get(pluginId) ?? 1) - 1
-      if (left <= 0) this.pendingPluginSecrets.delete(pluginId)
-      else this.pendingPluginSecrets.set(pluginId, left)
+      const left = (this.pendingPluginSecrets.get(id) ?? 1) - 1
+      if (left <= 0) this.pendingPluginSecrets.delete(id)
+      else this.pendingPluginSecrets.set(id, left)
     }
     if (before !== value) {
       await this.pluginSettingEvent(pluginId, key, true)
@@ -8672,8 +8675,9 @@ export class AgentHost {
 
   /** Clears an uninstalled plugin's secrets from the key store. */
   private clearPluginSecrets(pluginId: string): void {
-    if (this.pluginSecrets[pluginId] === undefined) return
-    this.askPluginSecret(pluginId, null, null).catch((error: unknown) =>
+    const id = this.pluginSecrets[`git:${pluginId}`] ? `git:${pluginId}` : pluginId
+    if (this.pluginSecrets[id] === undefined) return
+    this.askPluginSecret(id, null, null).catch((error: unknown) =>
       writeLog(
         'warn',
         'plugins',

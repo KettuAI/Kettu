@@ -1,18 +1,13 @@
 // Eligibility and cheap upstream change probes for installed plugin update checks.
 
 import type { CommunityListing } from '@shared/market-community'
+import { sameGitTree } from '@shared/plugin-git'
 import { branchHead, githubSource } from '../marketplace/tarball'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { gitPackage, readGit, type Fetched } from './repository'
 import type { PluginsDeps } from './service'
 import type { PluginRecord } from './store'
-
-/** Commits elsewhere in a monorepo don't change the plugin's tree. */
-export function sameGitTree(a: string | null, b: string | null): boolean {
-  const tree = a?.split(':')[1]
-  return !!tree && tree === b?.split(':')[1]
-}
 
 /**
  * Whether `record` should be checked in this update pass.
@@ -94,8 +89,8 @@ export async function checkGitUpdates(
     const { source, dir, held, availableUpdate, declined } = record
     if (source.kind !== 'git' || held?.local || !current(record)) continue
     const last = checkedTrees.get(record)
-    const unchanged = last && sameGitTree(last, record.revision) ? last : record.revision
-    const known = held?.revision ?? availableUpdate?.revision ?? declined ?? unchanged
+    const target = held?.revision ?? availableUpdate?.revision ?? declined ?? record.revision
+    const known = last && sameGitTree(last, target) ? last : target
     const result = await readGit(source, deps.appVersion, deps.exec, known).then(
       (fetched) => ({ fetched }),
       (error: unknown) => ({ error }),
@@ -114,9 +109,12 @@ export async function checkGitUpdates(
       try {
         if ('error' in result) throw result.error
         if (result.fetched) {
-          await update(record, result.fetched)
-          if (sameGitTree(result.fetched.revision, record.revision))
+          if (sameGitTree(result.fetched.revision, target)) {
             checkedTrees.set(record, result.fetched.revision)
+          } else {
+            await update(record, result.fetched)
+            checkedTrees.delete(record)
+          }
         }
         record.updateError = null
       } catch (error) {

@@ -63,6 +63,38 @@ function createHarness(options: { inMarketplace?: boolean } = {}) {
 }
 
 describe('createPluginInstallCoordinator (#12176)', () => {
+  it('lets a reopened form take over a cancelled read of the same Git source', async () => {
+    const h = createHarness()
+    const old = deferred<TestPlan>()
+    const next = deferred<TestPlan>()
+    const endBusy = vi.fn()
+    let active = old
+    const start = (read: typeof old) =>
+      h.coordinator.start(
+        'git',
+        null,
+        { hostId: null },
+        {
+          beginBusy: vi.fn(),
+          endBusy,
+          inspect: () => read.promise,
+          isCurrent: () => active === read,
+        },
+      )
+    const first = start(old)
+    active = next
+    const second = start(next)
+    old.resolve({ token: 'old', name: 'Old' })
+    expect(await first).toBe(false)
+    expect(endBusy).not.toHaveBeenCalled()
+    expect(await start(next)).toBe(false)
+    next.resolve({ token: 'new', name: 'New' })
+    expect(await second).toBe(true)
+    expect(endBusy).toHaveBeenCalledTimes(1)
+    expect(h.discarded).toEqual([{ hostId: null, token: 'old' }])
+    expect(h.coordinator.getSnapshot().queue.entries[0]?.plan.token).toBe('new')
+  })
+
   it('discards a late preview after the source form changed', async () => {
     const h = createHarness()
     const inspect = deferred<TestPlan>()

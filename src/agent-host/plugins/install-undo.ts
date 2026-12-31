@@ -35,11 +35,17 @@ export function serverSwitch(record: Pick<PluginRecord, 'source'>, id: string): 
   return record.source.kind === 'git' ? `mcp:${id}` : id
 }
 
-export function itemAccess(enabled: boolean, kept: ItemAccess): ItemAccess {
+export function itemAccess(
+  record: PluginRecord,
+  kept: ItemAccess & Pick<MarketServer, 'toolsOff' | 'terminal'>,
+) {
+  const git = record.source.kind === 'git'
   return {
-    agents: kept.agents !== 'all' ? [...kept.agents] : 'all',
-    on: enabled && kept.on,
+    agents: kept.agents !== 'all' ? [...kept.agents] : ('all' as const),
+    on: record.enabled && kept.on,
     ...(kept.projects ? { projects: kept.projects } : {}),
+    ...(git && kept.toolsOff?.length ? { toolsOff: kept.toolsOff } : {}),
+    ...(git && kept.terminal !== undefined ? { terminal: kept.terminal } : {}),
   }
 }
 

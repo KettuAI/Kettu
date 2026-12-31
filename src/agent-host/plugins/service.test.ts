@@ -89,6 +89,7 @@ async function host(
   options: {
     userDataPath?: string
     beforeLoad?: () => void
+    readOnly?: boolean
     exec?: Exec
     appVersion?: string
     autoUpdateSafeExtensions?: boolean
@@ -163,6 +164,7 @@ async function host(
     userDataPath: dir,
     exec: options.exec,
     file: {
+      readOnly: options.readOnly,
       load: async () => {
         options.beforeLoad?.()
         return structuredClone(saved)
@@ -225,6 +227,7 @@ async function host(
     path.join(dir, 'marketplace', 'skills', skillFolder(id), name, 'SKILL.md')
   return {
     plugins,
+    exec: options.exec,
     settings,
     library,
     market,
@@ -314,7 +317,7 @@ async function gitFixture(recalls?: RecallSource) {
         expect(args).toContain('--bare')
       } else expect(args).toContain('ls-remote')
       expect(args).toContain('core.hooksPath=/dev/null')
-      expect(options.env?.GIT_ALLOW_PROTOCOL).toBe('https:ssh')
+      expect(options.env?.GIT_ALLOW_PROTOCOL).toBe('ssh')
       if (transport.offline)
         return { code: 128, stdout: '', stderr: source.url, message: source.url, failure: null }
       // Replace only the transport: clone a real local fixture with the same options.
@@ -651,31 +654,86 @@ it('re-reads the original inventory before installing after a temporary read fai
   const added = await install()
   expect(reopened.saved().plugins[plugin.id]).toEqual(original.plugins[plugin.id])
   expect(reopened.saved().plugins[added.id]).toBeDefined()
-  expect(reopened.saved().incomplete).toBeUndefined()
+  expect(reopened.saved().recovering).toBeUndefined()
 })
 
-it('distinguishes a new plugin inventory from a corrupt one across restarts', async () => {
+it('allows a confirmed fresh install after corruption without losing the backup', async () => {
   const file = pluginsFile(root, log)
   expect(await file.load()).toEqual(emptyPluginsFile())
+  const { h: first, source } = await gitFixture()
+  const original = await first.plugins.install((await first.plugins.inspect(fromMarket)).token)
+  first.plugins.stop()
   await mkdir(path.dirname(file.file), { recursive: true })
   await writeFile(file.file, '{')
-  expect((await file.load()).incomplete).toBe(true)
+  expect((await file.load()).recovering).toEqual([original.id])
   await file.flush()
   expect(existsSync(file.file)).toBe(false)
   expect(existsSync(file.backupPath!)).toBe(true)
-  expect((await pluginsFile(root, log).load()).incomplete).toBe(true)
-  await writeFile(file.file, JSON.stringify(emptyPluginsFile()))
-  expect((await pluginsFile(root, log).load()).incomplete).toBeUndefined()
+  const reopened = pluginsFile(root, log)
+  const h = await host(await reopened.load(), { exec: first.exec })
+  await expect(h.plugins.listForSync()).rejects.toThrow(/inventory/)
+  const plan = await h.plugins.inspect(source)
+  expect(h.saved().recovering).toEqual([original.id])
+  await h.plugins.install(plan.token)
+  reopened.save(h.saved())
+  await reopened.flush()
+  const again = await host(await pluginsFile(root, log).load())
+  await expect(again.plugins.listForSync()).rejects.toThrow(original.id)
+  const { id } = await again.plugins.install((await again.plugins.inspect(fromMarket)).token)
+  expect(await readFile(file.backupPath!, 'utf8')).toBe('{')
+  expect(await again.plugins.listForSync()).toMatchObject([{ id }])
 })
 
-it('resumes sync after reinstalling the missing plugin from a partial inventory', async () => {
-  const id = pluginId(fromMarket)
-  const file = parsePluginsFile({ plugins: { [id]: {} } }) as PluginsFile
-  const h = await host(file)
-  await expect(h.plugins.listForSync()).rejects.toThrow(/inventory/)
-  await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
-  expect(h.saved().incomplete).toBeUndefined()
+it('refuses uninstall, edits and installs while the inventory is read-only', async () => {
+  const first = await host()
+  const {
+    plugin: { id },
+  } = await installFolder(first)
+  const dir = first.plugins.packageDirOf(id)!
+  const h = await host(first.saved(), { readOnly: true })
+  await expect(h.plugins.uninstall(id)).rejects.toMatchObject({ code: 'unavailable' })
+  await expect(h.plugins.setEnabled(id, false)).rejects.toMatchObject({ code: 'unavailable' })
+  await expect(h.plugins.inspect(fromMarket)).rejects.toMatchObject({ code: 'unavailable' })
+  expect(h.saved()).toEqual(first.saved())
+  expect(h.told.removed).toEqual([])
+  expect(existsSync(dir)).toBe(true)
+})
+
+it('keeps valid records writable and syncing after dropping an unreadable plugin', async () => {
+  const first = await host()
+  const { id } = await first.plugins.install((await first.plugins.inspect(fromMarket)).token)
+  const h = await restartPlugins(first, {
+    plugins: { ...first.saved().plugins, bad: {}, p123456789abc: {} },
+  })
   expect(await h.plugins.listForSync()).toMatchObject([{ id }])
+  expect(h.plugins.secretId(id)).toBe(id)
+  await h.plugins.uninstall(id)
+  expect(h.saved().plugins).toEqual({})
+})
+
+it('repairs missing Git files and keeps the last working rollback and user data', async () => {
+  const { h, source, commit, repo, run } = await gitFixture()
+  const { id, revision } = await h.plugins.install((await h.plugins.inspect(source)).token)
+  await commit('1.1.0')
+  const pending = (await h.plugins.checkUpdates())[0]!.availableUpdate!
+  await writeTree(repo, { 'elsewhere.txt': 'unrelated' })
+  await commit('1.1.0')
+  expect((await h.plugins.checkUpdates())[0]?.availableUpdate).toEqual(pending)
+  const updated = await h.plugins.applyUpdate(id, pending.revision)
+  expect(updated.revision?.split(':')[0]).toBe(await run('rev-parse', 'HEAD'))
+  h.settings.skills[0]!.on = false
+  const data = path.join(h.plugins.dataDir(id), 'mine')
+  await writeFile(data, 'keep')
+  for (const missing of ['mcp.json', '']) {
+    await rm(path.join(h.plugins.packageDirOf(id)!, missing), { recursive: true, force: true })
+    const repaired = await h.plugins.install((await h.plugins.inspect(source)).token)
+    expect(repaired.undoInstall).toBeUndefined()
+    expect(repaired.previous?.revision).toBe(revision)
+    expect(existsSync(path.join(h.plugins.packageDirOf(id)!, 'mcp.json'))).toBe(true)
+    expect(h.settings.skills[0]!.on).toBe(false)
+    expect(await readFile(data, 'utf8')).toBe('keep')
+  }
+  expect((await h.plugins.rollBack(id)).revision).toBe(revision)
 })
 
 it('preserves restricted packaged items dropped by Git rollback and later restored', async () => {
@@ -750,9 +808,8 @@ it('pins Git consent, isolates folders and keeps the previous package through fa
   expect(plan.commit).toBe(await run('rev-parse', 'HEAD'))
   const { id, revision, undoInstall } = await h.plugins.install(plan.token)
   expect(undoInstall).toBeTruthy()
-  const localOnly: string[] = []
-  expect(await h.plugins.listForSync(localOnly)).toEqual([])
-  expect(localOnly).toEqual([id])
+  expect(await h.plugins.listForSync()).toEqual([])
+  expect(h.plugins.secretId(id)).toBe(`git:${id}`)
   expect(parsePluginsFile({ ...h.saved() })).toMatchObject({
     plugins: { [id]: { source, revision } },
   })
@@ -777,6 +834,12 @@ it('pins Git consent, isolates folders and keeps the previous package through fa
     code: 'conflict',
   })
   transport.onClone = undefined
+  await writeTree(repo, { 'other.txt': 'another change' })
+  await commit('1.1.0')
+  await h.plugins.checkUpdates()
+  const afterSkip = transport.clones
+  await h.plugins.checkUpdates()
+  expect(transport.clones).toBe(afterSkip)
   expect((await h.plugins.restoreUpdate(id)).revision).toBe(revision)
   await run('rm', '--', 'kit/mcp.json')
   await commit('1.2.0', true)
@@ -825,14 +888,12 @@ it('pins Git consent, isolates folders and keeps the previous package through fa
   expect(tagged.contents.version).toBe('1.0.0')
   await h.plugins.uninstall(tagged.id, { undoInstall: tagged.undoInstall, undoable: true })
   expect(h.told.keptSecrets).toEqual([tagged.id])
-  const pendingRemoval: string[] = []
-  await h.plugins.listForSync(pendingRemoval)
-  expect(pendingRemoval).toContain(tagged.id)
+  expect(await h.plugins.listForSync()).toEqual([])
   await h.plugins.restore(tagged.id)
+  expect(h.plugins.secretId(tagged.id)).toBe(`git:${tagged.id}`)
   await h.plugins.uninstall(tagged.id)
   const saved = parsePluginsFile({ ...h.saved() }) as PluginsFile
   expect(saved.pendingRemovals).toBeUndefined()
-  expect(saved.removedLocalIds).toContain(tagged.id)
   const target = await run('hash-object', '-w', 'other.txt')
   await run('update-index', '--add', '--cacheinfo', `120000,${target},kit/link`)
   await run('commit', '--no-gpg-sign', '-m', 'link')
