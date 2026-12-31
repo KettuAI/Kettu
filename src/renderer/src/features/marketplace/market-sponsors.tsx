@@ -205,21 +205,21 @@ export function MarketSponsors() {
           onClick={() => openExternalUrl(MARKET_FLYMUX_URL)}
           aria-label={
             zh
-              ? 'FlyMux — Claude/GPT/DeepSeek 聚合，可开票对公'
-              : 'FlyMux — Claude, GPT & DeepSeek · B2B Invoice'
+              ? 'FlyMux — Claude、GPT、DeepSeek 聚合，新人送 ¥5，可开票对公'
+              : 'FlyMux — Unified Claude, GPT & DeepSeek API, ¥5 credit & invoicing'
           }
         >
           <img className="mkt-sp-card__ic" src={flymuxIcon} alt="FlyMux" draggable={false} />
           <span className="mkt-sp-card__body">
             <span className="mkt-sp-card__row1">
               <b>FlyMux</b>
-              <span className="mkt-sp-card__badge">{zh ? '模型 API' : 'Model API'}</span>
+              <span className="mkt-sp-card__badge">
+                {zh ? '送¥5 · 可开票' : '¥5 Credit · Invoice'}
+              </span>
             </span>
             <span className="mkt-sp-card__row2">
               <span className="mkt-sp-card__desc">
-                {zh
-                  ? 'Claude/GPT/DeepSeek 聚合，可开票对公'
-                  : 'Claude, GPT & DeepSeek · B2B Invoice'}
+                {zh ? 'Claude、GPT、DeepSeek 聚合' : 'Claude, GPT & DeepSeek API'}
               </span>
               <span className="mkt-sp-card__cta">
                 {zh ? '去看看' : 'Explore'}
