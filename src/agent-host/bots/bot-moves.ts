@@ -61,6 +61,14 @@ import type { BotGroups } from './bot-groups'
 import type { RequestLedger } from './request-ledger'
 import type { BotTargets } from './bot-targets'
 
+async function readAvatarFile(file: string, name: string, remaining: number, limit: number) {
+  const result = await readMoveFile(file, name, remaining, limit).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  })
+  return result?.bytes ?? null
+}
+
 /** What it needs of the Bot manager. */
 export interface BotMovesHost {
   readonly deps: BotManagerDeps
@@ -110,11 +118,7 @@ export class BotMoves {
     for (const fileName of new Set(avatarFiles(bot.avatar))) {
       if (!isSafeMovePath(fileName)) continue
       const file = path.join(this.host.storage.botDir(bot.id), fileName)
-      let bytes: Buffer
-      try {
-        bytes = (await readMoveFile(file, fileName, budget.left, limit)).bytes
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      const bytes = await readAvatarFile(file, fileName, budget.left, limit).catch((error) => {
         if (!(error instanceof MoveFileLimitError)) throw error
         throw new HostError(
           'conflict',
@@ -122,7 +126,8 @@ export class BotMoves {
             mb: mebibytes(limit),
           }),
         )
-      }
+      })
+      if (!bytes) continue
       budget.left -= bytes.byteLength
       avatars.push({ path: fileName, data: bytes.toString('base64') })
     }
@@ -220,13 +225,8 @@ export class BotMoves {
     for (const fileName of new Set(avatarFiles(latestBot.avatar))) {
       if (!isSafeMovePath(fileName)) continue
       const file = path.join(this.host.storage.botDir(bot.id), fileName)
-      let bytes: Buffer
-      try {
-        bytes = (await readMoveFile(file, fileName, budget.left, BOT_MOVE_MAX_BYTES)).bytes
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
-        throw error
-      }
+      const bytes = await readAvatarFile(file, fileName, budget.left, BOT_MOVE_MAX_BYTES)
+      if (!bytes) continue
       budget.left -= bytes.byteLength
       collectedAvatars.push({ fileName, data: bytes.toString('base64') })
     }

@@ -171,41 +171,31 @@ export class MoveFileLimitError extends HostError {
   }
 }
 
-function rethrowMoveEntryError(error: NodeJS.ErrnoException, rel: string): never {
-  if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw new MoveFileChangedError(rel)
-  throw error
+function onRace(rel: string, codes = ['ENOENT', 'ENOTDIR']) {
+  return (error: NodeJS.ErrnoException): never => {
+    throw codes.includes(error.code ?? '') ? new MoveFileChangedError(rel) : error
+  }
 }
 
 export async function readMoveFile(file: string, rel: string, remaining: number, limit: number) {
   const info = await lstat(file, { bigint: true })
   if (!info.isFile()) throw new MoveFileChangedError(rel)
   if (info.size > BigInt(remaining)) throw new MoveFileLimitError(limit)
-  const size = Number(info.size)
-
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
-  const handle = await open(file, flags).catch((error: NodeJS.ErrnoException) => {
-    if (
-      ['ENOENT', 'ELOOP', 'ENOTDIR', 'EISDIR', 'ENXIO', 'EOPNOTSUPP'].includes(error.code ?? '')
-    ) {
-      throw new MoveFileChangedError(rel)
-    }
-    throw error
-  })
+  const codes = ['ENOENT', 'ELOOP', 'ENOTDIR', 'EISDIR', 'ENXIO', 'EOPNOTSUPP']
+  const handle = await open(file, flags).catch(onRace(rel, codes))
   try {
     const current = await handle.stat({ bigint: true })
-    if (!current.isFile() || current.dev !== info.dev || current.ino !== info.ino) {
-      throw new MoveFileChangedError(rel)
-    }
-    if (current.size !== info.size) throw new MoveFileChangedError(rel)
-    // Probe one extra byte so a growing file cannot be moved truncated.
-    const bytes = Buffer.allocUnsafe(size + 1)
+    const same = current.dev === info.dev && current.ino === info.ino && current.size === info.size
+    if (!current.isFile() || !same) throw new MoveFileChangedError(rel)
+    const bytes = Buffer.allocUnsafe(Number(info.size) + 1)
     let offset = 0
     while (offset < bytes.length) {
       const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
       if (!bytesRead) break
       offset += bytesRead
     }
-    if (offset !== size) throw new MoveFileChangedError(rel)
+    if (BigInt(offset) !== info.size) throw new MoveFileChangedError(rel)
     return { bytes: bytes.subarray(0, offset), mode: Number(current.mode & 0o777n) }
   } finally {
     await handle.close()
@@ -240,16 +230,16 @@ export async function collectMoveFiles(
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name
       const full = path.join(dir, entry.name)
       if (entry.isSymbolicLink()) {
-        const linkTarget = await readlink(full).catch((error) => rethrowMoveEntryError(error, rel))
+        const linkTarget = await readlink(full).catch(onRace(rel))
         budget.left -= Buffer.byteLength(linkTarget, 'utf8')
-        if (budget.left < 0) throw new MoveFileLimitError(limit)
+        if (budget.left < 0) {
+          throw new MoveFileLimitError(limit)
+        }
         files.push({ path: rel, kind: 'symlink', data: '', linkTarget })
       } else if (entry.isDirectory()) {
         await walk(full, rel)
       } else if (entry.isFile()) {
-        const { bytes, mode } = await readMoveFile(full, rel, budget.left, limit).catch((error) =>
-          rethrowMoveEntryError(error, rel),
-        )
+        const { bytes, mode } = await readMoveFile(full, rel, budget.left, limit).catch(onRace(rel))
         budget.left -= bytes.byteLength
         files.push({
           path: rel,
