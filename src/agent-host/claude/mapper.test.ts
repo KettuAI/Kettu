@@ -17,6 +17,7 @@ function run(
   messages: Record<string, unknown>[],
   usage: ThreadState['session']['usage'] = null,
   initialEntries: ThreadEntry[] = [],
+  plans: string | null = null,
 ) {
   let thread: ThreadState = threadFromSnapshot({
     session: {
@@ -44,7 +45,7 @@ function run(
     entries: initialEntries,
     seq: initialEntries.length,
   })
-  const mapper = new ClaudeMapper('claude-1', os.tmpdir())
+  const mapper = new ClaudeMapper('claude-1', os.tmpdir(), undefined, plans)
   const scope = newTurnScope()
   let n = 0
   const patches: unknown[] = []
@@ -888,27 +889,26 @@ describe('hook lifecycle events (#7029)', () => {
   })
 
   it.each([
-    ['*', 'TaskCreate'],
-    ['Task.*', 'TaskUpdate'],
-    ['mcp__kettu__.*', 'mcp__kettu__set_plan'],
-    ['TaskCreate|Bash', 'TaskCreate'],
-    ['^(?:Bash|TaskCreate)$', 'TaskCreate'],
-    ['^mcp__kettu__', 'mcp__kettu__set_plan'],
-    ['*', 'Bash'],
-    ['TaskCreate|Bash', 'Bash'],
-  ])('shows one rejection when %s blocks %s (#14462)', (matcher, name) => {
-    const use = { type: 'tool_use', id: 't', name, input: {} }
-    const hook = { type: 'system', hook_id: 'h', hook_name: `PreToolUse:${matcher}` }
+    ['PreToolUse:Edit|Write', 'TodoWrite', 'tool_use', 'denied', {}],
+    ['PreToolUse:Bash|Task', 'TaskCreate', 'tool_use', 'denied', {}],
+    ['PreToolUse:mcp__kettu__.*', 'mcp__kettu__set_plan', 'tool_use', 'denied', {}],
+    ['PreToolUse:*', 'Write', 'tool_use', 'denied', { file_path: '/plans/p.md' }],
+    ['PreToolUse:*', 'web_search', 'server_tool_use', 'denied', {}],
+    ['PreToolUse:*', 'mcp__kettu__remember', 'tool_use', 'blocked', {}],
+    ['PreToolUse', 'Bash', 'tool_use', 'blocked', {}],
+  ])('shows one failure for %s with %s (#14462)', (hook_name, name, type, text, input) => {
+    const use = { type, id: 't', name, input }
+    const hook = { type: 'system', subtype: 'hook_response', hook_name, command: 'node policy.js' }
     const result = { type: 'tool_result', tool_use_id: 't', is_error: true, content: 'blocked' }
-    const { entries } = run([
+    const messages: Record<string, unknown>[] = [
       { type: 'assistant', message: { content: [use] } },
-      { ...hook, subtype: 'hook_started' },
-      { ...hook, subtype: 'hook_response', exit_code: 2, stderr: 'blocked' },
-      { type: 'user', message: { content: [result] } },
+      { ...hook, exit_code: 2, stderr: 'denied' },
+    ]
+    if (type === 'tool_use') messages.push({ type: 'user', message: { content: [result] } })
+    const { entries } = run(messages, null, [], '/plans')
+    expect(entries.filter((e) => e.kind === 'tool' && e.status === 'failed')).toMatchObject([
+      { content: [{ markdown: expect.stringContaining(text) }] },
     ])
-    const title = name === 'Bash' ? 'Terminal' : expect.stringMatching(/^Hook failed/)
-    const content = [{ markdown: expect.stringContaining('blocked') }]
-    expect(entries).toMatchObject([{ title, content, status: 'failed' }])
   })
 
   it('preserves full PowerShell command, exit code, stderr, and stdout on failed hook_response', () => {
