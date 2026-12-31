@@ -73,7 +73,7 @@ function sessionOf(hostId: string): RemoteDesktopSessionSnapshot | undefined {
   return useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey(hostId)]
 }
 
-function receive(windows: readonly ScreenWindowState[]): void {
+export function receiveScreenWindows(windows: readonly ScreenWindowState[]): void {
   const { windows: before, returning } = useScreenWindowsStore.getState()
   useScreenWindowsStore.setState({ windows })
   const taken = (list: readonly ScreenWindowState[], hostId: string): boolean =>
@@ -125,7 +125,7 @@ function receive(windows: readonly ScreenWindowState[]): void {
   }
 }
 
-function receiveOpenFailed(hostId: string, error: ScreenWindowError): void {
+export function receiveScreenWindowOpenFailed(hostId: string, error: ScreenWindowError): void {
   const pending = clearPendingOpen(hostId)
   const session = sessionOf(hostId)
   if (pending?.ownedConnect) {
@@ -141,6 +141,12 @@ function receiveOpenFailed(hostId: string, error: ScreenWindowError): void {
   recordRemoteDesktopConnectError(hostId, pending?.hostName ?? session?.hostName ?? '', error)
 }
 
+export function receiveScreenWindowLastFrame(hostId: string, dataUrl: string): void {
+  const win = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
+  const name = win?.hostName ?? takenMeta.get(hostId)?.hostName ?? sessionOf(hostId)?.hostName ?? ''
+  setRemoteDesktopLastFrame(hostId, name, dataUrl)
+}
+
 /** Follows the windows that show a screen. */
 export function initScreenWindows(): void {
   const api = window.kettu.screenWindows
@@ -148,20 +154,17 @@ export function initScreenWindows(): void {
   let changed = false
   api.onChanged((windows) => {
     changed = true
-    receive(windows)
+    receiveScreenWindows(windows)
   })
   api.onOpenFailed(({ hostId, error }) => {
-    receiveOpenFailed(hostId, error)
+    receiveScreenWindowOpenFailed(hostId, error)
   })
   api.onLastFrame(({ hostId, dataUrl }) => {
-    const win = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
-    const name =
-      win?.hostName ?? takenMeta.get(hostId)?.hostName ?? sessionOf(hostId)?.hostName ?? ''
-    setRemoteDesktopLastFrame(hostId, name, dataUrl)
+    receiveScreenWindowLastFrame(hostId, dataUrl)
   })
   api.list().then(
     (windows) => {
-      if (!changed) receive(windows)
+      if (!changed) receiveScreenWindows(windows)
     },
     (error: unknown) => console.error('Could not read the windows that show a screen', error),
   )

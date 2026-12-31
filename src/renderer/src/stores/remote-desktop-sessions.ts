@@ -4,7 +4,6 @@
 // (`video.pause: true`, zero bandwidth) with a 5-minute idle keep-alive timeout instead of tearing
 // down the connection. Explicit disconnect (or idle expiry / window unload) closes cleanly.
 
-import { create } from 'zustand'
 import type { HostConnection } from '@shared/remote/hosts'
 import {
   avcCodecFromConfig,
@@ -53,10 +52,17 @@ import {
   type RemoteDesktopTransportAdapter,
 } from './remote-desktop-session-model'
 
+import {
+  getReenterableRemoteDesktopSession,
+  useRemoteDesktopSessionsStore,
+} from './remote-desktop-session-store'
+
 export {
+  getReenterableRemoteDesktopSession,
   isRemoteDesktopSessionAlive,
   remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
+  useRemoteDesktopSessionsStore,
   type RemoteDesktopAttachOptions,
   type RemoteDesktopCanvasSink,
   type RemoteDesktopCursorState,
@@ -151,11 +157,6 @@ const DEFAULT_TRANSPORT: RemoteDesktopTransportAdapter = {
 
 let transport: RemoteDesktopTransportAdapter = DEFAULT_TRANSPORT
 const managed = new Map<string, ManagedSession>()
-
-export const useRemoteDesktopSessionsStore = create<RemoteDesktopSessionsState>()(() => ({
-  byKey: {},
-  lastActiveKey: null,
-}))
 
 function commitSnapshot(
   entry: ManagedSession,
@@ -1849,19 +1850,6 @@ export async function changeRemoteDesktopQuality(
   } catch {
     // Ignore transient quality failures.
   }
-}
-
-/** Returns the best live/paused session for smart re-entry when clicking the sidebar nav item. */
-export function getReenterableRemoteDesktopSession(): RemoteDesktopSessionSnapshot | null {
-  const state = useRemoteDesktopSessionsStore.getState()
-  if (state.lastActiveKey) {
-    const last = state.byKey[state.lastActiveKey]
-    if (last && (last.phase === 'live' || last.phase === 'paused')) return last
-  }
-  for (const session of Object.values(state.byKey)) {
-    if (session.phase === 'live' || session.phase === 'paused') return session
-  }
-  return null
 }
 
 /** Disconnects every live or suspended session (called on window unload). */
