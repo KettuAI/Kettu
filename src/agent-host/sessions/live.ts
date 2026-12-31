@@ -502,8 +502,7 @@ export interface PendingRestart {
 export interface Live {
   id: string
   record: SessionRecord
-  hasTakeover?: boolean
-  leftProvider?: boolean
+  costFromTurns?: boolean
   /** Bot chat id (`BotChat.id`) used to resolve initial `<kettu-bot-context>` before `chat.sessionId` binds. */
   botChatId?: string
   /** The library as the agent last attached with it, from `SessionMcp.libraryPrint`. */

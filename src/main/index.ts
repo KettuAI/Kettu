@@ -241,6 +241,7 @@ import { sessionWindows } from './session-windows'
 import { watchWindowDrag } from './remote-desktop/window-drag'
 import { RemoteHost } from './remote-host'
 import { RemoteOffers } from './remote-offer'
+import { RemoteStatusPace } from './remote-status-pace'
 import {
   loadDeviceKey,
   loadIdentity,
@@ -2051,9 +2052,10 @@ async function start(): Promise<void> {
       account: remoteHost.account,
     }
   }
+  const windowPace = new RemoteStatusPace(({ status }) => broadcast('remote:changed', status))
   const remoteChanged = (): void => {
     const status = remoteStatus()
-    broadcast('remote:changed', status)
+    windowPace.changed(status)
     tray.setRemote(status)
     hostAdmin?.remoteChanged(status)
     remoteOffers.refresh()
@@ -3621,7 +3623,10 @@ async function start(): Promise<void> {
     remoteOffers,
     hostSessions,
     hostMedia,
-    remoteStatus,
+    remoteStatus: () => {
+      windowPace.read(null)
+      return remoteStatus()
+    },
     userForwardsStatus,
     disconnectAllUserForwards,
     inboxStatus,

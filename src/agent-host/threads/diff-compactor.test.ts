@@ -493,7 +493,13 @@ describe('DiffCompactor background incremental migration', () => {
   it('backfills legacy >=4 KB uncompressed rows under ktgz_backfill_v1 even after diff_compaction_v1 is done while preserving guards (#6539)', async () => {
     const file = tempFile()
     const logs: { level: string; message: string }[] = []
-    const db = ThreadDb.open(file, (level, message) => logs.push({ level, message }))
+    const db = ThreadDb.open(
+      file,
+      (level, message) => logs.push({ level, message }),
+      Date.now,
+      null,
+      { entryFormat: 'legacy', externalBlobs: false },
+    )
 
     const mediumPayload = 'LEGACY_UNCOMPRESSED_4KB_TO_16KB_ROW_CONTENT\n'.repeat(160) // ~7 KB
     const largeNonDiffPayload = 'LEGACY_PRE_KTGZ_24KB_NON_DIFF_TOOL_OUTPUT\n'.repeat(600) // ~25 KB

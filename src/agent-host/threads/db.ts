@@ -846,10 +846,8 @@ function prepareAll(db: DatabaseSync) {
     reverseKinds: sql(
       'SELECT pos, kind, json, json_zstd FROM entries WHERE session_id = ? ORDER BY pos DESC',
     ),
-    hasTakeover: sql(`SELECT 1 FROM entries INDEXED BY entries_by_kind WHERE session_id = ?
-      AND kind = 'takeover' UNION ALL SELECT 1 FROM entries INDEXED BY entries_by_kind
-      WHERE session_id = ? AND kind = 'notice'
-      AND CASE WHEN json_zstd IS NULL AND json_valid(json) THEN json_type(json, '$.runsOn') END = 'object' LIMIT 1`),
+    hasTakeover: sql(`SELECT 1 FROM entries INDEXED BY entries_by_kind
+      WHERE session_id = ? AND kind = 'takeover' LIMIT 1`),
     ofKind: sql(
       'SELECT pos, json, json_zstd FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = ? ORDER BY pos DESC',
     ),
@@ -1188,6 +1186,8 @@ export class ThreadDb {
   status: ThreadDbStatus = 'ok'
   /** False once the content folder could not follow a damaged database aside. */
   private sweeps = true
+  /** The same for the media files. */
+  private sweepsBlobs = true
   /** How many times a damaged file was moved aside and an empty one started. */
   recoveries = 0
   /** Opened only to read, beside the connection that writes and recovers. */
@@ -1204,8 +1204,8 @@ export class ThreadDb {
     storage?: ThreadStorageOptions,
   ) {
     this.blobsDir = storage?.blobsDir === undefined ? blobsDirForDb(file) : storage.blobsDir
-    this.entryFormat = storage?.entryFormat ?? 'legacy'
-    this.externalBlobs = storage?.externalBlobs ?? false
+    this.entryFormat = storage?.entryFormat ?? 'zstd'
+    this.externalBlobs = storage?.externalBlobs ?? true
   }
 
   /**
@@ -1361,9 +1361,10 @@ export class ThreadDb {
           this.log('error', `The thread media blobs were moved to ${path.basename(movedBlobs)}`)
         }
       } catch (moveError) {
+        this.sweepsBlobs = false
         this.log(
           'error',
-          `The thread media blobs could not be moved aside (${(moveError as Error).message})`,
+          `The thread media blobs could not be moved aside (${(moveError as Error).message}); the sweep leaves them alone this run`,
         )
       }
     }
@@ -1439,7 +1440,13 @@ export class ThreadDb {
       this.log('error', `The stored session view of ${sessionId} does not parse`)
       return null
     }
-    const costCleared = !!session.usage?.cost && !!sql.hasTakeover.get(sessionId, sessionId)
+    const costCleared =
+      !!session.usage?.cost &&
+      (!!sql.hasTakeover.get(sessionId) ||
+        Iterator.from(sql.ofKind.iterate(sessionId, 'notice')).some((row) => {
+          const entry = this.entryOf(sql, sessionId, row, 'refs')
+          return entry?.kind === 'notice' && entry.runsOn != null
+        }))
     if (costCleared && session.usage) session.usage.cost = null
     return {
       ...(costCleared && { costCleared: true }),
@@ -2681,6 +2688,11 @@ export class ThreadDb {
   /** The bytes a session keeps under this hash, checking external blobs first then legacy `blobs`. */
   blob(sessionId: string, hash: string): StoredBlob | null {
     return this.guard(() => this.blobs!.get(sessionId, hash), null)
+  }
+
+  /** Removes media files no session names, which a crash leaves between a file and its row. */
+  sweepBlobs(): number {
+    return this.guard((_, db) => (this.sweepsBlobs ? (this.blobs?.sweep(db) ?? 0) : 0), 0)
   }
 
   /** Whether a session holds a readable blob under this hash (external `blob_refs` or legacy `blobs`). */

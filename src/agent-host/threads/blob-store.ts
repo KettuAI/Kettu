@@ -19,6 +19,7 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
+import { isDiskFullError } from '../disk-full'
 import type { StoredBlob } from './model'
 
 const BLOB_HASH_RE = /^[0-9a-f]{64}$/
@@ -26,6 +27,8 @@ const BLOB_SUBDIR_RE = /^[0-9a-f]{2}$/
 const BLOB_TEMP_RE = /^\.[0-9a-f]{64}\.\d+\.[0-9a-f]+\.tmp$/
 const RETRYABLE_RENAME = new Set(['EPERM', 'EACCES', 'EBUSY'])
 const DEFAULT_TEMP_SWEEP_AGE_MS = 60_000
+/** Up to this many unreferenced files are removed however few the database references. */
+const MAX_LONE_ORPHANS = 100
 const pause = new Int32Array(new SharedArrayBuffer(4))
 
 export type BlobStoreLog = (level: 'info' | 'warn' | 'error', message: string) => void
@@ -51,6 +54,8 @@ export interface SweepExternalBlobsOptions {
 export interface SweepExternalBlobsResult {
   removedBlobs: number
   removedTemps: number
+  /** Unreferenced files left alone because there were too many to be a crash's. */
+  keptBlobs: number
 }
 
 export interface KeptBlobRef {
@@ -248,7 +253,9 @@ export function moveBlobsDir(dir: string, target: string): boolean {
 /**
  * Safely sweeps unreferenced blob files and aged leftover `.tmp` files under `blobsDir`.
  * Never follows symlinks, never removes files whose hash is in `referencedHashes`, and leaves
- * recent `.tmp` files (younger than `minTempAgeMs`) and unrelated files untouched.
+ * recent `.tmp` files (younger than `minTempAgeMs`) and unrelated files untouched. A crash leaves
+ * a few files without a row; when most have none, the database is likely another one than they
+ * belong to, such as a restored copy, and they all stay.
  */
 export function sweepExternalBlobs(
   blobsDir: string,
@@ -262,13 +269,15 @@ export function sweepExternalBlobs(
     subdirs = readdirSync(blobsDir, { withFileTypes: true })
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { removedBlobs: 0, removedTemps: 0 }
+      return { removedBlobs: 0, removedTemps: 0, keptBlobs: 0 }
     }
     throw error
   }
 
   let removedBlobs = 0
   let removedTemps = 0
+  const orphans: string[] = []
+  const shards: string[] = []
   const currentNow = now()
 
   for (const subdir of subdirs) {
@@ -286,12 +295,8 @@ export function sweepExternalBlobs(
       if (entry.isSymbolicLink() || !entry.isFile()) continue
       const full = path.join(shardDir, entry.name)
       if (BLOB_HASH_RE.test(entry.name)) {
-        if (!entry.name.startsWith(subdir.name) || referencedHashes.has(entry.name)) continue
-        try {
-          rmSync(full, { force: true })
-          removedBlobs++
-        } catch {
-          // Leave busy files for the next pass.
+        if (entry.name.startsWith(subdir.name) && !referencedHashes.has(entry.name)) {
+          orphans.push(full)
         }
         continue
       }
@@ -307,10 +312,20 @@ export function sweepExternalBlobs(
         }
       }
     }
-    removeDirIfEmpty(shardDir)
+    shards.push(shardDir)
   }
 
-  return { removedBlobs, removedTemps }
+  const keptBlobs = orphans.length > Math.max(MAX_LONE_ORPHANS, referencedHashes.size)
+  for (const file of keptBlobs ? [] : orphans) {
+    try {
+      rmSync(file, { force: true })
+      removedBlobs++
+    } catch {
+      // Leave busy files for the next pass.
+    }
+  }
+  for (const shard of shards) removeDirIfEmpty(shard)
+  return { removedBlobs, removedTemps, keptBlobs: keptBlobs ? orphans.length : 0 }
 }
 
 interface BlobSql {
@@ -323,6 +338,7 @@ interface BlobSql {
   sessionBlobRefHashes: StatementSync
   deleteBlobRef: StatementSync
   hasAnyBlobRef: StatementSync
+  allBlobRefHashes: StatementSync
 }
 
 function prepareBlobSql(db: DatabaseSync): BlobSql {
@@ -341,14 +357,14 @@ function prepareBlobSql(db: DatabaseSync): BlobSql {
     sessionBlobRefHashes: sql('SELECT hash FROM blob_refs WHERE session_id = ?'),
     deleteBlobRef: sql('DELETE FROM blob_refs WHERE session_id = ? AND hash = ?'),
     hasAnyBlobRef: sql('SELECT 1 AS found FROM blob_refs WHERE hash = ? LIMIT 1'),
+    allBlobRefHashes: sql('SELECT DISTINCT hash FROM blob_refs'),
   }
 }
 
 /**
  * Dual-source blob access layer bound to one open `threads.db` connection:
  * - Reads check `blob_refs` + `<blobsDir>/<h0h1>/<hash>` first and fall back to legacy `blobs`.
- * - Writes go to legacy `blobs` by default, or to external `state/blobs/` + `blob_refs` when opted
- *   in.
+ * - Writes go to external `state/blobs/` + `blob_refs`, or to legacy `blobs` when asked to.
  * - Deletions acquire a `BEGIN IMMEDIATE` write lock after commit to verify zero remaining
  *   references in `blob_refs_by_hash` before unlinking any external file, preventing races against
  *   concurrent writers adding a reference to the same hash.
@@ -389,13 +405,20 @@ export class ThreadBlobStore {
    * Stores one blob for `sessionId`. When `external` is true and `blobsDir` is set, writes the
    * external file first (temp -> SHA-256 verify -> atomic rename) and then inserts into `blob_refs`.
    * Records newly created disk hashes in `createdExternal` so rolled-back transactions can clean up.
+   * A file that cannot be written goes into the database instead, unless the disk is full.
    */
   put(sessionId: string, blob: StoredBlob, external: boolean, createdExternal?: Set<string>): void {
     if (external && this.blobsDir) {
-      const wrote = writeExternalBlobFile(this.blobsDir, blob.hash, blob.data)
-      if (wrote) createdExternal?.add(blob.hash)
-      this.sql.insertBlobRef.run(sessionId, blob.hash, blob.mime, blob.data.byteLength)
-      return
+      try {
+        const wrote = writeExternalBlobFile(this.blobsDir, blob.hash, blob.data)
+        if (wrote) createdExternal?.add(blob.hash)
+        this.sql.insertBlobRef.run(sessionId, blob.hash, blob.mime, blob.data.byteLength)
+        return
+      } catch (error) {
+        if (isDiskFullError(error)) throw error
+        // The conversation counts more than where its image is kept.
+        this.log('warn', `Keeping media in the database: ${(error as Error).message}`)
+      }
     }
     this.sql.insertLegacyBlob.run(sessionId, blob.hash, blob.mime, blob.data)
   }
@@ -466,13 +489,36 @@ export class ThreadBlobStore {
     const candidates = [...new Set(hashes)].filter(isValidBlobHash)
     if (candidates.length === 0) return 0
 
-    let removed = 0
-    db.exec('BEGIN IMMEDIATE')
-    try {
+    const { blobsDir } = this
+    return this.whileNoneWrites(db, () => {
+      let removed = 0
       for (const hash of candidates) {
         if (this.sql.hasAnyBlobRef.get(hash) !== undefined) continue
-        if (removeExternalBlobFile(this.blobsDir, hash)) removed++
+        if (removeExternalBlobFile(blobsDir, hash)) removed++
       }
+      return removed
+    })
+  }
+
+  /** Removes the files no session names, a crash's leftovers, and returns how many. */
+  sweep(db: DatabaseSync): number {
+    const { blobsDir } = this
+    if (!blobsDir) return 0
+    return this.whileNoneWrites(db, () => {
+      const referenced = new Set(this.sql.allBlobRefHashes.all().map((row) => String(row.hash)))
+      const { removedBlobs, removedTemps, keptBlobs } = sweepExternalBlobs(blobsDir, referenced)
+      if (keptBlobs > 0) {
+        this.log('warn', `${keptBlobs} media files belong to no session here and were left alone`)
+      }
+      return removedBlobs + removedTemps
+    })
+  }
+
+  /** Runs `run` under SQLite's write lock, so no writer adds a reference meanwhile. */
+  private whileNoneWrites<T>(db: DatabaseSync, run: () => T): T {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      return run()
     } finally {
       try {
         // Read-only lock guard: rollback releases the write lock without writing to the WAL.
@@ -481,6 +527,5 @@ export class ThreadBlobStore {
         // Ignore if SQLite already terminated the transaction.
       }
     }
-    return removed
   }
 }

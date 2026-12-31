@@ -5008,8 +5008,8 @@ export class SessionManager {
     return out
   }
 
-  /** IDs of all unarchived, non-prepared public sessions on this host (for follow liveness). */
-  unarchivedSessionIds(): string[] {
+  /** Sorted IDs of all unarchived, non-prepared public sessions on this host (for follow liveness). */
+  unarchivedSessionIds(): readonly string[] {
     return this.sessionIndexes.unarchivedListedIds()
   }
 
@@ -5523,8 +5523,7 @@ export class SessionManager {
     if (live.replaying) this.replays.note(live, patches)
     for (const rawPatch of patches) {
       let patch = endThinking(live.thread.session, rawPatch)
-      const partialCost = live.hasTakeover || live.leftProvider
-      if (patch.op === 'session.update' && patch.changes.usage?.cost && partialCost) {
+      if (patch.op === 'session.update' && patch.changes.usage?.cost && live.costFromTurns) {
         const usage = { ...patch.changes.usage, cost: null }
         patch = { ...patch, changes: { ...patch.changes, usage } }
       }
@@ -8520,11 +8519,11 @@ export class SessionManager {
   private track(live: Live, patch: Patch): void {
     if (patch.op === 'entry.add' || patch.op === 'entry.update') {
       const entry = patch.op === 'entry.add' ? patch.entry : live.thread.byId[patch.id]
-      if (entry?.kind === 'notice' && entry.runsOn != null) live.leftProvider = true
+      if (entry?.kind === 'notice' && entry.runsOn != null) live.costFromTurns = true
     }
     switch (patch.op) {
       case 'entry.add':
-        if (patch.entry.kind === 'takeover') live.hasTakeover = true
+        if (patch.entry.kind === 'takeover') live.costFromTurns = true
         if (!live.positions.has(patch.entry.id)) live.positions.set(patch.entry.id, live.nextPos++)
         live.dirty.add(patch.entry.id)
         live.emptyReplay = false
@@ -8552,10 +8551,7 @@ export class SessionManager {
         break
       case 'thread.truncate':
         trackTruncate(live, patch.id)
-        if (!live.partial && !live.replaying && !this.userMessages(live)) {
-          live.hasTakeover = false
-          live.leftProvider = false
-        }
+        if (!live.partial && !live.replaying && !this.userMessages(live)) live.costFromTurns = false
         break
     }
   }
@@ -15488,8 +15484,8 @@ export class SessionManager {
     const now = this.now()
     let settledBotTarget = false
     for (const { pos, entry } of entries) {
-      if (entry.kind === 'takeover') live.hasTakeover = true
-      if (entry.kind === 'notice' && entry.runsOn != null) live.leftProvider = true
+      if (entry.kind === 'takeover') live.costFromTurns = true
+      if (entry.kind === 'notice' && entry.runsOn != null) live.costFromTurns = true
       const shown = settled(entry, now, this.folderQuestions.entryOf(live.id))
       if (shown !== entry) {
         live.dirty.add(entry.id)
@@ -15526,7 +15522,7 @@ export class SessionManager {
       subagent,
       swarm,
     } = stored.session ?? {}
-    const clearCost = usage && (live.hasTakeover || live.leftProvider)
+    const clearCost = usage && live.costFromTurns
     if (clearCost && (usage.cost || 'costCleared' in stored.head)) live.sessionDirty = true
     const isSubagent = live.record.origin === 'subagent'
     const staleSubagent = !isSubagent && subagent != null
@@ -17146,7 +17142,7 @@ export class SessionManager {
       }
     }
     if (prevPid !== nextPid) {
-      live.leftProvider ||= hasTurns
+      live.costFromTurns ||= hasTurns
       delete live.record.cache
       live.lastCacheSample = null
     }
@@ -17972,7 +17968,7 @@ export class SessionManager {
       }
       applySwitchedSuggestRoute(record, this.suggestions.wantsPromptSuggestions(record))
       this.sides.onHandOver(live, agentId)
-      live.hasTakeover = true
+      live.costFromTurns = true
       if (earlier.length > 0) record.earlier = earlier
       record.carry = {
         entryId,

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -21,7 +21,7 @@ import { RECENT_RUNS, RUN_DIGEST_OUTPUT_CHARS, type RoutineRun } from '@shared/r
 import type { ContentRef, SessionView, ThreadEntry } from '@shared/thread'
 import { WORKFLOW_SOURCES } from '@shared/workflow'
 import { contentHash, contentPath } from '../artifacts/content'
-import { schemaAt, SCHEMA_VERSION, ThreadDb, ThreadDbError } from './db'
+import { schemaAt, SCHEMA_VERSION, ThreadDb, ThreadDbError, type ThreadStorageOptions } from './db'
 import {
   changesStored,
   EMPTY_SESSION,
@@ -50,11 +50,16 @@ function tempFile(): string {
   return path.join(dir, 'state', 'threads.db')
 }
 
-function open(file = tempFile()): ThreadDb {
+/** The rows and images the versions before 0.1.112 wrote, which every version still reads. */
+const LEGACY: ThreadStorageOptions = { entryFormat: 'legacy', externalBlobs: false }
+
+function open(file = tempFile(), storage?: ThreadStorageOptions): ThreadDb {
   return ThreadDb.open(
     file,
     (level, message) => logs.push({ level, message }),
     () => 0,
+    null,
+    storage,
   )
 }
 
@@ -893,7 +898,7 @@ describe('the thread database', () => {
     db.close()
 
     const raw = new DatabaseSync(file)
-    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs').get()!.n).toBe(1)
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM blob_refs').get()!.n).toBe(1)
     const json = raw.prepare("SELECT json FROM entries WHERE entry_id = 't1'").get()!.json
     raw.close()
     expect(String(json)).not.toContain(big.slice(0, 64))
@@ -930,7 +935,7 @@ describe('the thread database', () => {
 
     const raw = new DatabaseSync(file)
     // The same bytes once, whatever kind each ref says they are.
-    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs').get()!.n).toBe(1)
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM blob_refs').get()!.n).toBe(1)
     const json = String(raw.prepare("SELECT json FROM entries WHERE entry_id = 'a'").get()!.json)
     raw.close()
     expect(json).not.toContain(big.slice(0, 64))
@@ -1523,7 +1528,9 @@ describe('the thread database', () => {
     db.close()
 
     const raw = new DatabaseSync(file)
-    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs WHERE session_id = ?').get('s1')).toEqual({
+    expect(
+      raw.prepare('SELECT COUNT(*) AS n FROM blob_refs WHERE session_id = ?').get('s1'),
+    ).toEqual({
       n: 1,
     })
     expect(
@@ -1542,7 +1549,7 @@ describe('the thread database', () => {
     const long: ThreadEntry = {
       kind: 'agent',
       id: 'a1',
-      markdown: 'x'.repeat(1_000_000),
+      markdown: randomBytes(750_000).toString('base64'),
       attachments: [],
       streaming: false,
     }
@@ -3447,7 +3454,35 @@ describe("the thread database's token counts", () => {
     db.close()
   })
 
-  it('skips malformed and compressed notice JSON when checking provider changes (#13097)', () => {
+  it.each(['default', 'legacy'] as const)(
+    'clears costs after a provider notice in %s storage (#13097)',
+    (format) => {
+      const file = tempFile()
+      const writer = open(file, format === 'legacy' ? LEGACY : undefined)
+      const cost = { amount: 8, currency: 'USD' }
+      const usage = { used: 42, size: 200_000, tokens: null, cost }
+      const notice = { kind: 'notice', severity: 'info', title: 'Switch' } as const
+      writer.write('switched', {
+        head,
+        session: { ...EMPTY_SESSION, usage },
+        entries: [
+          { pos: 0, entry: user('u') },
+          { pos: 1, entry: { ...notice, id: 'n', runsOn: { providerId: 'managed' } } },
+          { pos: 2, entry: { ...notice, id: 'later' } },
+        ],
+      })
+      writer.close()
+      const db = open(file)
+      try {
+        expect(db.head('switched')?.session.usage).toEqual({ ...usage, cost: null })
+        expect(db.usages(['switched']).switched?.cost).toBeNull()
+      } finally {
+        db.close()
+      }
+    },
+  )
+
+  it('finds zstd provider notices past corrupt or unrelated rows (#13097)', () => {
     const file = tempFile()
     const db = open(file)
     const notice = { kind: 'notice', severity: 'info', title: 'Info' } as const
@@ -3456,20 +3491,28 @@ describe("the thread database's token counts", () => {
     db.write('bad-notices', {
       head,
       session: { ...EMPTY_SESSION, usage },
-      entries: ['bad', 'empty', 'compressed'].map((id, pos) => ({ pos, entry: { ...notice, id } })),
+      entries: ['switch', 'bad', 'empty', 'broken', 'compressed'].map((id, pos) => ({
+        pos,
+        entry: { ...notice, id },
+      })),
     })
     const raw = new DatabaseSync(file)
     try {
       const update = raw.prepare('UPDATE entries SET json = ?, json_zstd = ? WHERE entry_id = ?')
       update.run('{', null, 'bad')
       update.run('', null, 'empty')
+      update.run('', Buffer.from('not zstd'), 'broken')
       const compressed = zstdCompressSync(JSON.stringify({ ...notice, id: 'compressed' }))
       update.run('{"runsOn":{"providerId":"ignored"}}', compressed, 'compressed')
       expect(db.head('bad-notices')?.session.usage?.cost).toEqual(cost)
-      update.run('{"runsOn":{"providerId":"managed"}}', null, 'empty')
+      const switched = { ...notice, id: 'switch', runsOn: { providerId: null } }
+      update.run('', zstdCompressSync(JSON.stringify(switched)), 'switch')
       const restored = db.head('bad-notices')!
       expect(restored.session.usage?.cost).toBeNull()
       expect(restored.session).not.toHaveProperty('costCleared')
+      expect(db.usages(['bad-notices'])['bad-notices']?.cost).toBeNull()
+      update.run(JSON.stringify(switched), null, 'switch')
+      expect(db.head('bad-notices')?.session.usage?.cost).toBeNull()
     } finally {
       raw.close()
       db.close()
@@ -3946,7 +3989,7 @@ describe("the thread database's token counts", () => {
 
   it('transparently compresses large settled tool, thought, and agent entries as KTGZ while reading back losslessly across all paths', () => {
     const file = tempFile()
-    const db = open(file)
+    const db = open(file, LEGACY)
     const bigLog = 'BUILD_LOG_TOKEN compiling module alpha-beta-gamma\n'.repeat(1_800)
     const bigTool: ThreadEntry = {
       ...(tool('tool-big') as Extract<ThreadEntry, { kind: 'tool' }>),
@@ -4082,7 +4125,7 @@ describe("the thread database's token counts", () => {
 
   it('compresses 4–16 KB settled tool/thought/agent entries at the 4 KB threshold while skipping <4 KB and incompressible rows (#6539)', () => {
     const file = tempFile()
-    const db = open(file)
+    const db = open(file, LEGACY)
     // ~6 KB payloads (between 4 KB and 16 KB) for settled tool, thought, and agent.
     const mediumLog = 'MEDIUM_TOOL_OUTPUT_LINE_0123456789abcdef\n'.repeat(160)
     const mediumTool: ThreadEntry = {
@@ -4142,7 +4185,7 @@ describe("the thread database's token counts", () => {
 
   it('compresses entries mentioning literal "blob" text while keeping actual stored blob refs uncompressed and serving KTGZ outputs/mentions', () => {
     const file = tempFile()
-    const db = open(file)
+    const db = open(file, LEGACY)
     const bigBlobHash = 'a'.repeat(64)
     const bigImageBase64 = Buffer.alloc(INLINE_MEDIA_LIMIT + 1024, 0x55).toString('base64')
     const codeMentioningBlob = 'const sample = { "blob": "literal-field-name" };\n'.repeat(600)
@@ -4729,10 +4772,10 @@ describe('entries_by_kind query plans', () => {
     const assertPlans = (conn: ThreadDb, label: string) => {
       const costs = conn.explainQueryPlan('hasTakeover')
       expect(costs.join(' '), label).toContain(
-        'USING COVERING INDEX entries_by_kind (session_id=? AND kind=?)',
+        'SEARCH entries USING COVERING INDEX entries_by_kind (session_id=? AND kind=?)',
       )
-      expect(costs.join(' '), label).toContain(
-        'USING INDEX entries_by_kind (session_id=? AND kind=?)',
+      expect(conn.explainQueryPlan('ofKind').join(' '), label).toContain(
+        'SEARCH entries USING INDEX entries_by_kind (session_id=? AND kind=?)',
       )
       expect(costs.join(' '), label).not.toMatch(/SCAN entries|USING PRIMARY KEY/)
       for (const name of indexedStatements) {
