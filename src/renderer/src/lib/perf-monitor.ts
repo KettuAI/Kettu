@@ -1,6 +1,7 @@
 // Local-only renderer performance monitor:
-// - L0 (always on, zero timers): native PerformanceObserver for severe Long Animation Frames /
-//   Long Tasks (>= 200 ms), tagged with current view, last action, and stripped script basename.
+// - L0 (always on): native PerformanceObserver for severe Long Animation Frames / Long Tasks
+//   (>= 200 ms), tagged with current view, last action, and stripped script basename; and one
+//   record of what the page holds every half hour (`memory-log.ts`).
 // - L1 (active only in debug mode, `--perf-log`, or while recording steps, AND only while the
 //   window is visible): rAF frame jank summaries (5 s), slow event interactions, and DOM/JS heap
 //   snapshots (15 s). Sent in batches to main's local log folder; never uploaded automatically.
@@ -8,8 +9,8 @@
 import { PERF_THRESHOLDS, type RendererPerfRecord } from '@shared/perf'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { lastRecordedAction } from '@renderer/lib/action-log'
+import { loadedThreads, startMemoryLog } from '@renderer/lib/memory-log'
 import { startPerfSpans } from '@renderer/lib/perf-navigation'
-import { useThreadsStore } from '@renderer/stores/threads'
 import { placeOf, useViewStore } from '@renderer/stores/view'
 
 const FLUSH_MS = 2_000
@@ -185,19 +186,6 @@ export function startRendererPerfMonitor(): () => void {
 
   const emitDomSnapshot = (): void => {
     if (disposed || !sampling || isPageHidden()) return
-    let sessions = 0
-    let entries = 0
-    let longestSession = 0
-    try {
-      for (const { state } of Object.values(useThreadsStore.getState().replicas)) {
-        const count = state?.order.length ?? 0
-        sessions++
-        entries += count
-        if (count > longestSession) longestSession = count
-      }
-    } catch {
-      // Ignore transient store state during shutdown.
-    }
     const nodes = document.getElementsByTagName('*').length
     const images = document.getElementsByTagName('img').length
     const canvases = document.getElementsByTagName('canvas').length
@@ -212,9 +200,7 @@ export function startRendererPerfMonitor(): () => void {
             heapLimitMb: Math.round(mem.jsHeapSizeLimit / (1024 * 1024)),
           }
         : {}),
-      sessions,
-      entries,
-      longestSession,
+      ...loadedThreads(),
       images,
       canvases,
       view: currentViewKind(),
@@ -337,6 +323,7 @@ export function startRendererPerfMonitor(): () => void {
     }
   }
 
+  const stopMemoryLog = startMemoryLog(enqueue, currentViewKind)
   const unsubVisibility = subscribePageVisibility(() => syncL1())
   const spans = startPerfSpans({
     emit: enqueue,
@@ -369,6 +356,7 @@ export function startRendererPerfMonitor(): () => void {
   return () => {
     disposed = true
     window.removeEventListener('pagehide', onPageHide)
+    stopMemoryLog()
     unsubVisibility()
     unsubSampling()
     spans.stop()

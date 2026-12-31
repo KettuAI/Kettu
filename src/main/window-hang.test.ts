@@ -24,6 +24,7 @@ function setup({ debugged = false, stack = async (): Promise<string | void> => S
       state.blocked ? new Promise<void>((resolve) => waiting.push(resolve)) : Promise.resolve(),
     stack,
     url: () => PAGE,
+    held: () => ({ processMb: 912, heapMb: 412 }),
   }
   watch.add(key, page)
   watch.setContent(key, windowContent('session', 'files')!)
@@ -52,6 +53,8 @@ it('logs a stall by kind with its call stack, then how long it took', async () =
         shows: 'session',
         side: 'files',
         since: '2026-01-01T00:00:02.000Z',
+        afterSwitchMs: 2_000,
+        held: { processMb: 912, heapMb: 412 },
         stack: ['blockPage (index-Bx1.js:12:345)', '<anonymous> (index-Bx1.js:1:2)'],
       },
     },

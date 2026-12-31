@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { HostEvent } from '@shared/agent-host'
 import { setLogLevel, setPerfSampling, setVerboseRecords, writeLog } from '@shared/log/process-log'
-import { emitHostScaleBaseline, noteHostAliveProbe, startAgentHostPerf } from './perf'
+import { emitHostScaleBaseline, hostMemory, noteHostAliveProbe, startAgentHostPerf } from './perf'
 import { ARTIFACT_ID } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
 import { parseSessionBrowserTabs, type SessionBrowserTab } from '@shared/browser'
@@ -185,7 +185,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         break
       case 'host:alive':
         noteHostAliveProbe()
-        send({ type: 'host:alive' })
+        send({ type: 'host:alive', ...hostMemory() })
         break
       case 'host:settings':
         withHost((h) => h.updateSettings(message.settings))

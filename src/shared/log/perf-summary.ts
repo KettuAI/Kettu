@@ -62,6 +62,21 @@ export interface LoafGroupRollup {
   totalLayoutMs: number
 }
 
+/** What a window held at one time, and the agent host with it. */
+export interface MemoryPoint {
+  time: string
+  window: number | null
+  reason: string
+  /** Minutes since the page loaded. */
+  upMin: number
+  heapMb: number | null
+  processMb: number | null
+  hostHeapMb: number | null
+  nodes: number
+  entries: number
+  keptSessions: number
+}
+
 export interface PerfIncident {
   time: string
   kind: 'window_unresponsive' | 'host_silent'
@@ -185,8 +200,12 @@ export interface PerfSummary {
     }
   }
   startup: Record<string, number>
+  memory: MemoryPoint[]
   incidents: PerfIncident[]
 }
+
+/** A day of half-hourly points. */
+const MAX_MEMORY_POINTS = 48
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -360,6 +379,7 @@ export function summarizePerfLogs(
   const dbMap = new Map<string, KeyAcc>()
   const gitMap = new Map<string, KeyAcc>()
   const startup: Record<string, number> = {}
+  const memory: MemoryPoint[] = []
   const incidents: PerfIncident[] = []
 
   let totalFrames = 0
@@ -463,6 +483,27 @@ export function summarizePerfLogs(
             if (ms !== null) startup[k] = Math.round(ms)
           }
         }
+        break
+      }
+      case 'memory': {
+        const point: MemoryPoint = {
+          time: timeStr ?? '',
+          window: num(rec['window']),
+          reason: str(rec['reason']) ?? 'unknown',
+          upMin: num(rec['upMin']) ?? 0,
+          heapMb: num(rec['heapMb']),
+          processMb: num(rec['processMb']),
+          hostHeapMb: num(rec['hostHeapMb']),
+          nodes: num(rec['nodes']) ?? 0,
+          entries: num(rec['entries']) ?? 0,
+          keptSessions: num(rec['keptSessions']) ?? 0,
+        }
+        memory.push(point)
+        if (memory.length > MAX_MEMORY_POINTS) memory.shift()
+        peakNodes = Math.max(peakNodes, point.nodes)
+        peakHeapUsedMb = Math.max(peakHeapUsedMb, point.heapMb ?? 0)
+        peakEntries = Math.max(peakEntries, point.entries)
+        peakSessions = Math.max(peakSessions, num(rec['sessions']) ?? 0)
         break
       }
       case 'proc': {
@@ -1110,6 +1151,7 @@ export function summarizePerfLogs(
       },
     },
     startup,
+    memory,
     incidents,
   }
 }
@@ -1258,6 +1300,15 @@ export function formatPerfSummaryText(summary: PerfSummary): string {
         .map(([k, v]) => `${k}=${v}`)
         .join(', ')}`,
     )
+  }
+
+  if (summary.memory.length > 0) {
+    lines.push('', 'Memory:')
+    for (const m of summary.memory) {
+      lines.push(
+        `  ${m.time} (window ${m.window ?? '?'}, ${m.reason}, up ${m.upMin} min): heap=${m.heapMb ?? '?'}MB, process=${m.processMb ?? '?'}MB, host heap=${m.hostHeapMb ?? '?'}MB, nodes=${m.nodes}, entries=${m.entries}, kept=${m.keptSessions}`,
+      )
+    }
   }
 
   if (summary.incidents.length > 0) {

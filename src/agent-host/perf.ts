@@ -3,6 +3,7 @@
 
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { HostMemory } from '@shared/host-control'
 import { PERF_THRESHOLDS } from '@shared/perf'
 import {
   PerfOpRing,
@@ -193,6 +194,12 @@ export function noteHostAliveProbe(): void {
     { oldestRpcMs: oldest, snapshot: rpcOpRing.snapshot() },
     { urgent: true },
   )
+}
+
+/** What this process holds, which goes along with each sign of life. */
+export function hostMemory(): HostMemory {
+  const { heapUsed, rss } = process.memoryUsage()
+  return { heapMb: Math.round(heapUsed / MB), rssMb: Math.round(rss / MB) }
 }
 
 async function fileSizeMb(filePath: string): Promise<number | null> {

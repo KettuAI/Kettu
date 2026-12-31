@@ -37,6 +37,10 @@ export const PERF_THRESHOLDS = {
   windowMs: 5_000,
   /** Interval for L1 renderer DOM and heap snapshots while visible. */
   domSampleMs: 15_000,
+  /** Interval for the always-on record of what a page holds. */
+  memoryMs: 30 * 60_000,
+  /** How long a window was hidden before that record is also written as it shows again. */
+  memoryAfterHiddenMs: 60_000,
 } as const
 
 export interface RendererFrameRecord {
@@ -132,6 +136,28 @@ export interface RendererWorkerRecord {
   view: string
 }
 
+/** What a page holds, every half hour and when its window shows again after a while. */
+export interface RendererMemoryRecord {
+  cat: 'memory'
+  at: number
+  reason: 'timer' | 'shown'
+  /** Minutes since the page loaded. */
+  upMin: number
+  /** Minutes the window has been hidden for, or was until it showed again just now. */
+  hiddenMin?: number
+  heapMb?: number
+  nodes: number
+  /** Sessions whose entries the page has in memory, those entries, and the most of one session. */
+  sessions: number
+  entries: number
+  longestSession: number
+  /** Sessions still drawn behind the shown ones. */
+  keptSessions: number
+  /** How many things each of the larger caches holds, by the cache's name. */
+  caches: Record<string, number>
+  view: string
+}
+
 export type RendererPerfRecord =
   | RendererFrameRecord
   | RendererLoafRecord
@@ -140,6 +166,7 @@ export type RendererPerfRecord =
   | RendererSpanRecord
   | RendererPatchRecord
   | RendererWorkerRecord
+  | RendererMemoryRecord
 
 /** An active independent local performance recording session (no verbose or debug ports). */
 export interface PerfRecording {
@@ -174,6 +201,8 @@ const MAX_PAST_MS = 5 * 60_000
 const MAX_FUTURE_MS = 60_000
 const SAFE_LABEL = /^[A-Za-z0-9._:@/-]+$/
 const MAX_METRIC = 86_400_000
+const MAX_CACHES = 16
+const CACHE_NAME = /^[A-Za-z]{1,32}$/
 
 function safeLabel(value: unknown, fallback?: string): string | undefined {
   if (typeof value !== 'string') return fallback
@@ -193,6 +222,21 @@ function safeNonNegInt(value: unknown): number | null {
 function safeOptionalNonNegInt(value: unknown): number | undefined | null {
   if (value === undefined) return undefined
   return safeNonNegInt(value)
+}
+
+function optionalInt<K extends string>(key: K, value: unknown): { [P in K]?: number } {
+  const count = safeNonNegInt(value)
+  return count === null ? {} : ({ [key]: count } as { [P in K]?: number })
+}
+
+function safeCaches(value: unknown): Record<string, number> {
+  if (typeof value !== 'object' || value === null) return {}
+  const caches: Record<string, number> = {}
+  for (const [name, size] of Object.entries(value).slice(0, MAX_CACHES)) {
+    const count = safeNonNegInt(size)
+    if (count !== null && CACHE_NAME.test(name)) caches[name] = count
+  }
+  return caches
 }
 
 function clampAt(value: unknown, now: number): number | null {
@@ -411,6 +455,41 @@ function parseRecord(raw: unknown, now: number): RendererPerfRecord | null {
         execMaxMs,
         totalExecMs,
         ...(cacheHits !== undefined ? { cacheHits } : {}),
+        view,
+      }
+    }
+    case 'memory': {
+      const { reason } = item
+      const upMin = safeNonNegInt(item['upMin'])
+      const nodes = safeNonNegInt(item['nodes'])
+      const sessions = safeNonNegInt(item['sessions'])
+      const entries = safeNonNegInt(item['entries'])
+      const longestSession = safeNonNegInt(item['longestSession'])
+      const keptSessions = safeNonNegInt(item['keptSessions'])
+      if (
+        (reason !== 'timer' && reason !== 'shown') ||
+        upMin === null ||
+        nodes === null ||
+        sessions === null ||
+        entries === null ||
+        longestSession === null ||
+        keptSessions === null
+      ) {
+        return null
+      }
+      return {
+        cat: 'memory',
+        at,
+        reason,
+        upMin,
+        ...optionalInt('hiddenMin', item['hiddenMin']),
+        ...optionalInt('heapMb', item['heapMb']),
+        nodes,
+        sessions,
+        entries,
+        longestSession,
+        keptSessions,
+        caches: safeCaches(item['caches']),
         view,
       }
     }
