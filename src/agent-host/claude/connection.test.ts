@@ -2438,6 +2438,13 @@ describe('a turn', () => {
     const result = await s.connection.prompt(sessionId, [{ type: 'text', text: 'two' }])
     expect(result.models).toMatchObject([{ model: 'deepseek-v4.1-flash', tokens: { total: 110 } }])
     expect(target.thread.session.usage?.cost).toBeNull()
+    await s.connection.resumeSession(sessionId, '/repo', { stepAllowedPaths: ['docs/'] })
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({ total_cost_usd: 8, modelUsage: {} })
+    }
+    await s.connection.prompt(sessionId, [{ type: 'text', text: '/compact' }])
+    expect(target.thread.session.usage?.cost).toBeNull()
   })
 
   it.each([
@@ -2456,6 +2463,84 @@ describe('a turn', () => {
     }
     await s.connection.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }])
     expect(other.thread.session.usage?.cost).toEqual(cost)
+  })
+
+  it('keeps ignoring a gateway total after reopening on the official endpoint (#13097)', async () => {
+    const env = { ANTHROPIC_BASE_URL: 'https://gateway.example' }
+    const { sessionId: id } = await s.connection.newSession('/repo', {
+      providerLaunch: { env, claudeFlagEnv: env },
+    })
+    const other = new Target()
+    s.connection.register(id, other)
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({ modelUsage: {}, total_cost_usd: 8 })
+    }
+    await s.connection.prompt(id, [{ type: 'text', text: 'start' }])
+    expect(other.thread.session.usage?.cost).toBeNull()
+    const previous = s.sdk.last
+    await s.connection.resumeSession(id, '/repo', { stepAllowedPaths: ['docs/'] })
+    expect(s.sdk.last).not.toBe(previous)
+    await s.connection.prompt(id, [{ type: 'text', text: '/compact' }])
+    expect(other.thread.session.usage?.cost).toBeNull()
+  })
+
+  it('checks inherited model totals before an immediate /compact on resume (#13097)', async () => {
+    const config = await mkdtemp(path.join(os.tmpdir(), 'kettu-resume-cost-'))
+    try {
+      const id = '11111111-2222-4333-8444-555555555555'
+      const folder = path.join(config, 'projects', '-repo')
+      await mkdir(folder, { recursive: true })
+      const modelUsage = { 'deepseek-v4.1-flash': { inputTokens: 100, outputTokens: 10 } }
+      const line = JSON.stringify({ type: 'cost-state', sessionId: id, modelUsage })
+      await writeFile(path.join(folder, `${id}.jsonl`), line + '\n')
+      const t = await setup({ CLAUDE_CONFIG_DIR: config })
+      const resumed = new Target()
+      await t.connection.resumeSession(id, '/repo')
+      t.connection.register(id, resumed)
+      t.sdk.script = (query) => {
+        query.running()
+        query.finish({ modelUsage: {}, total_cost_usd: 8 })
+      }
+      await t.connection.prompt(id, [{ type: 'text', text: '/compact' }])
+      expect(resumed.thread.session.usage?.cost).toBeNull()
+    } finally {
+      await rm(config, { recursive: true, force: true })
+    }
+  })
+
+  it('checks the observed model when the SDK omits its breakdown (#13097)', async () => {
+    s.sdk.script = (query) => {
+      query.running()
+      const content = [{ type: 'text', text: 'ok' }]
+      query.emit(assistant(query, 'm', content, { message: { id: 'm', model: 'glm-5', content } }))
+      query.finish({ modelUsage: {}, total_cost_usd: 8 })
+    }
+    await s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+    expect(target.thread.session.usage?.cost).toBeNull()
+  })
+
+  it('retains native Bedrock Claude cost when a later total is missing (#13097)', async () => {
+    const t = await setup({ CLAUDE_CODE_USE_BEDROCK: '1' })
+    const { sessionId: id } = await t.connection.newSession('/repo')
+    const other = new Target()
+    t.connection.register(id, other)
+    const model =
+      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6-v1:0'
+    const usage = {
+      inputTokens: 100,
+      outputTokens: 10,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+    }
+    for (const total of [0.25, undefined]) {
+      t.sdk.script = (query) => {
+        query.running()
+        query.finish({ modelUsage: { [model]: usage }, total_cost_usd: total })
+      }
+      await t.connection.prompt(id, [{ type: 'text', text: 'go' }])
+      expect(other.thread.session.usage?.cost).toEqual({ amount: 0.25, currency: 'USD' })
+    }
   })
 
   it("counts each turn's own spend from the running totals", async () => {

@@ -4524,11 +4524,8 @@ export class SessionManager {
     for (const rawPatch of patches) {
       let patch = endThinking(live.thread.session, rawPatch)
       // After a handover even a resumed agent's total covers only its own turns.
-      if (
-        patch.op === 'session.update' &&
-        patch.changes.usage?.cost &&
-        live.record.earlier?.length
-      ) {
+      const partialCost = live.hasTakeover || live.leftClaudeProvider
+      if (patch.op === 'session.update' && patch.changes.usage?.cost && partialCost) {
         const usage = { ...patch.changes.usage, cost: null }
         patch = { ...patch, changes: { ...patch.changes, usage } }
       }
@@ -10241,6 +10238,7 @@ export class SessionManager {
   private track(live: Live, patch: Patch): void {
     switch (patch.op) {
       case 'entry.add':
+        if (patch.entry.kind === 'takeover') live.hasTakeover = true
         if (!live.positions.has(patch.entry.id)) live.positions.set(patch.entry.id, live.nextPos++)
         live.dirty.add(patch.entry.id)
         live.emptyReplay = false
@@ -10259,6 +10257,7 @@ export class SessionManager {
         }
         break
       case 'thread.reset':
+        live.hasTakeover = false
         live.positions.clear()
         live.nextPos = 0
         live.dirty.clear()
@@ -10268,6 +10267,7 @@ export class SessionManager {
         break
       case 'thread.truncate':
         trackTruncate(live, patch.id)
+        live.hasTakeover = live.thread.order.some((id) => live.thread.byId[id]?.kind === 'takeover')
         break
     }
   }
@@ -11367,6 +11367,7 @@ export class SessionManager {
     const live: Live = {
       id: record.id,
       record,
+      hasTakeover: false,
       saved,
       thread: threadFromSnapshot({ session: view, entries: [], seq }),
       seq,
@@ -23688,6 +23689,10 @@ export class SessionManager {
     const now = this.now()
     let settledBotTarget = false
     for (const { pos, entry } of entries) {
+      if (entry.kind === 'takeover') live.hasTakeover = true
+      if (entry.kind === 'notice' && entry.runsOn?.providerId === null) {
+        live.leftClaudeProvider = harnessOf(live.record.agentId) === 'claude-code'
+      }
       const shown = settled(entry, now, this.folderQuestions.entryOf(live.id))
       if (shown !== entry) {
         live.dirty.add(entry.id)
@@ -26608,6 +26613,10 @@ export class SessionManager {
       ...(modelChanged ? contextAfterSwitch(this.deps, live) : {}),
     })
     if (hasTurns && prevPid !== nextPid) {
+      // A same-protocol switch closes the SDK session before resuming it on the user's account.
+      if (prev && !provider && harnessOf(live.record.agentId) === 'claude-code') {
+        live.leftClaudeProvider = true
+      }
       const name = providerName(this.deps.agentProviders, provider)
       const agent = this.deps.agents.name(live.record.agentId)
       const id = this.nextId(live)
@@ -27397,6 +27406,7 @@ export class SessionManager {
       }
       applySwitchedSuggestRoute(record, this.wantsPromptSuggestions(record))
       this.sides.onHandOver(live, agentId)
+      live.hasTakeover = true
       if (earlier.length > 0) record.earlier = earlier
       record.carry = {
         entryId,

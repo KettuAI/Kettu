@@ -4659,6 +4659,9 @@ describe('entries_by_kind query plans', () => {
     ] as const
 
     const assertPlans = (conn: ThreadDb, label: string) => {
+      expect(conn.explainQueryPlan('hasTakeover').join(' '), label).toContain(
+        'USING COVERING INDEX entries_by_kind (session_id=? AND kind=?)',
+      )
       for (const name of indexedStatements) {
         const plan = conn.explainQueryPlan(name)
         expect(plan.length, `${label}:${name} plan`).toBeGreaterThan(0)
