@@ -1,3 +1,4 @@
+import { effectiveContextWindow } from '@shared/context'
 import type { Patch, PromptCache, SessionUsage } from '@shared/thread'
 import type { LastRequest } from '@shared/model-requests'
 import type { ResolvedContextWindow } from './compact-window'
@@ -16,14 +17,16 @@ export function contextTokens(usage: {
   )
 }
 
-export function effectiveAutoCompact(
+export function streamingWindow(
   window: ResolvedContextWindow | null,
-  previous: { autoCompactWindow?: number } | null | undefined,
-  size: number,
-): number | undefined {
-  const candidate =
-    window !== null ? window.autoCompactWindow : (previous?.autoCompactWindow ?? null)
-  return candidate !== null && candidate > 0 && candidate < size ? candidate : undefined
+  previous: SessionUsage | null | undefined,
+) {
+  const size = window?.size ?? previous?.size ?? 0
+  const cap = effectiveContextWindow({
+    size,
+    autoCompactWindow: window ? window.autoCompactWindow : previous?.autoCompactWindow,
+  })
+  return { size, autoCompactWindow: cap < size ? cap : undefined, cap }
 }
 
 export interface StreamingUsageMeta {
@@ -69,12 +72,11 @@ export function assistantLastRequestPatch(
   window: ResolvedContextWindow | null = null,
   meta?: StreamingUsageMeta,
 ): Patch | null {
-  const size = window?.size ?? previous?.size ?? 0
   if (
     !last ||
     contextTokens(usage) === 0 ||
     isStreamingPlaceholderUsage(usage, {
-      size: effectiveAutoCompact(window, previous, size) ?? size,
+      size: streamingWindow(window, previous).cap,
       previousUsed: previous?.used ?? 0,
       fromAssistant: true,
       ...meta,
@@ -102,11 +104,10 @@ export function assistantContextUsedPatch(
   cache: PromptCache | undefined = previous?.cache,
   meta?: StreamingUsageMeta,
 ): Patch | null {
-  const size = window?.size ?? previous?.size ?? 0
-  const autoCompactWindow = effectiveAutoCompact(window, previous, size)
+  const { size, autoCompactWindow, cap } = streamingWindow(window, previous)
   if (
     isStreamingPlaceholderUsage(usage, {
-      size: autoCompactWindow ?? size,
+      size: cap,
       previousUsed: previous?.used ?? 0,
       fromAssistant: true,
       ...meta,
