@@ -1940,6 +1940,7 @@ export class AcpV2Connection implements AgentConnection {
   register(sessionId: string, target: SessionTarget): void {
     this.targets.set(sessionId, target)
     this.unregistered.delete(sessionId)
+    if (this.droid) this.droidConfig.onTargetRegistered(sessionId)
     const run = this.runOf(sessionId)
     if (run.setupCommands !== null) {
       const commands = run.setupCommands
@@ -3512,7 +3513,17 @@ export class AcpV2Connection implements AgentConnection {
     return { pending, settled }
   }
 
-  async prompt(
+  prompt(
+    sessionId: string,
+    prompt: readonly PromptBlock[],
+    sent?: (ref: string) => void,
+  ): Promise<PromptResult> {
+    return this.runPrompt(sessionId, prompt, sent).finally(() => {
+      if (this.droid) this.droidConfig.onPromptEnd(sessionId)
+    })
+  }
+
+  private async runPrompt(
     sessionId: string,
     prompt: readonly PromptBlock[],
     sent?: (ref: string) => void,
@@ -3520,9 +3531,7 @@ export class AcpV2Connection implements AgentConnection {
     if (this.unprompted.has(sessionId)) {
       throw new Error(`${this.hooks.name ?? 'The agent'}'s hidden sessions are never prompted`)
     }
-    if (this.agy && this.agyHidden.has(sessionId)) {
-      this.agyDirtyHidden.add(sessionId)
-    }
+    if (this.agy && this.agyHidden.has(sessionId)) this.agyDirtyHidden.add(sessionId)
     const run = this.runOf(sessionId)
     if (this.agy || (this.codebuddy && this.codebuddyUnsyncedModels.has(sessionId))) {
       const { pending, settled } = this.beginPendingPrompt(run)
@@ -3636,7 +3645,6 @@ export class AcpV2Connection implements AgentConnection {
       throw resolved
     } finally {
       run.agyTurnNotice = null
-      if (this.droid) this.droidConfig.onPromptEnd(sessionId)
       if (this.agy) this.agyRestart.clearCleanResume(sessionId)
       this.agyStreamRetry?.onPromptEnd(sessionId)
     }

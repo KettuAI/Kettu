@@ -1176,6 +1176,23 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     expect(cachedConfig?.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual(
       ['custom:fallback-after-signout'],
     )
+
+    // 9. Queued `noteDroidUsageApplied` started before a newer `authenticated` runtime event never
+    //    overrides the newer authentication even when `FACTORY_API_KEY` is unchanged.
+    currentFactoryApiKey = 'fk-same-key-during-auth'
+    const authRaceSlot = makeSlot(true)
+    authRaceSlot.launched = {} as never
+    const pendingSync = syncDroidLocalConfig(host, authRaceSlot)
+    const queuedEmptyBilling = noteDroidUsageApplied(
+      host,
+      authRaceSlot,
+      { authoritativeEmpty: true, billingQueried: true },
+      false,
+    )
+    noteDroidRuntimeAuthState(host, authRaceSlot, 'authenticated')
+    await Promise.all([pendingSync, queuedEmptyBilling])
+    expect(authRaceSlot.droidNoPlanConfirmed).toBe(false)
+    expect(droidPlanFlag(host, authRaceSlot)).toBe(true)
   })
 
   it('restores official choices on live plan promotion, serializes overlapping reconciles, defers busy turns, and avoids redacting short URL usernames', async () => {
@@ -1233,6 +1250,7 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
         choices: [
           { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
           { value: 'gpt-5.4', name: 'GPT-5.4' },
+          { value: 'local-qwen', name: 'qwen-local' },
         ],
       },
     ]
@@ -1250,17 +1268,36 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
 
     const setCalls: string[] = []
     let releaseFirstSet: (() => void) | null = null
-    const setModel = vi.fn(async (_optId: string, model: string, current?: ConfigOption[]) => {
-      setCalls.push(model)
-      if (model === 'custom:b') {
-        await new Promise<void>((resolve) => {
-          releaseFirstSet = resolve
-        })
-      }
-      return (current ?? liveConfig).map((o) =>
-        o.type === 'select' && o.category === 'model' ? { ...o, value: model } : o,
-      )
-    })
+    const setModel = vi.fn(
+      async (_optId: string, model: string, current?: ConfigOption[]): Promise<ConfigOption[]> => {
+        setCalls.push(model)
+        if (model === 'custom:b') {
+          await new Promise<void>((resolve) => {
+            releaseFirstSet = resolve
+          })
+        }
+        const next = (current ?? liveConfig).map((o) =>
+          o.type === 'select' && o.category === 'model' ? { ...o, value: model } : o,
+        )
+        if (model === 'custom:b') {
+          return [
+            ...next.filter((o) => o.category !== 'thought_level'),
+            {
+              id: 'reasoning_effort',
+              name: 'Reasoning Effort',
+              category: 'thought_level',
+              type: 'select',
+              value: 'high',
+              choices: [
+                { value: 'low', name: 'Low' },
+                { value: 'high', name: 'High' },
+              ],
+            },
+          ]
+        }
+        return next
+      },
+    )
 
     const sessionCfg = new DroidSessionConfig(() => ({
       home: root,
@@ -1292,7 +1329,8 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     ])
 
     // 2. Promote to `planFlag = true` and replace `local-qwen` with `custom:pro-extra`:
-    //    official `claude-opus-4-6` and `gpt-5.4` are restored AND removed non-`custom:` `local-qwen` is pruned!
+    //    official `claude-opus-4-6` and `gpt-5.4` are restored AND removed non-`custom:` `local-qwen`
+    //    stays pruned across repeated reconciliations even though `local-qwen` was in raw choices!
     planFlag = true
     activeSettings = parseDroidSettingsContent(
       JSON.stringify({
@@ -1307,6 +1345,7 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
       }),
     )
     await reconciler!()
+    await reconciler!()
     expect(liveConfig.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual([
       'claude-opus-4-6',
       'gpt-5.4',
@@ -1314,7 +1353,8 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     ])
 
     // 3. Flip to `no-plan` while an active prompt turn is running (`busy = true`):
-    //    choices filter immediately, `setModel` is deferred until `onPromptEnd('s-1')`!
+    //    choices filter immediately, `setModel` is deferred, and calling `onPromptEnd` right before
+    //    the host microtask clears `busy` still runs the deferred switch once idle!
     liveConfig = liveConfig.map((o) =>
       o.type === 'select' && o.category === 'model' ? { ...o, value: 'claude-opus-4-6' } : o,
     )
@@ -1327,14 +1367,15 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
       'custom:pro-extra',
     ])
 
-    busy = false
     sessionCfg.onPromptEnd('s-1')
-    await sessionCfg.reconcileOpenSessions()
-    expect(setCalls).toEqual(['custom:pro-extra'])
+    void Promise.resolve().then(() => {
+      busy = false
+    })
+    await vi.waitFor(() => expect(setCalls).toEqual(['custom:pro-extra']))
     expect(liveConfig.find((o) => o.category === 'model')?.value).toBe('custom:pro-extra')
 
-    // 4. Overlapping settings B -> C while B's `setModel` is pending:
-    //    user concurrently switches `mode` to `auto-high`; C wins and `mode` stays `auto-high`!
+    // 4. Overlapping settings B -> C while B's `setModel` (returning `thought_level`) is pending:
+    //    user concurrently switches `mode` to `auto-high`; C wins and `model`/`mode` stay intact!
     setCalls.length = 0
     activeSettings = parseDroidSettingsContent(
       JSON.stringify({
@@ -1364,7 +1405,57 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     ])
     expect(liveConfig.find((o) => o.category === 'mode')?.value).toBe('auto-high')
 
-    // 5. `clear()` unregisters the slot reconciler (as invoked on transport `connection.closed`).
+    // 5. Settings change arriving before `target` is registered replays on `onTargetRegistered`.
+    const lateHolder: { target?: typeof target } = {}
+    let lateConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'custom:c',
+        choices: [{ value: 'custom:c', name: 'c' }],
+      },
+    ]
+    const lateTarget = {
+      context: () => ({
+        thread: { session: { status: 'idle', config: lateConfig } },
+      }),
+      apply: (out: { patches: { op: string; changes?: { config?: ConfigOption[] } }[] }) => {
+        for (const p of out.patches) {
+          if (p.op === 'session.update' && p.changes?.config) lateConfig = p.changes.config
+        }
+      },
+    }
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [{ id: 'custom:c', model: 'c', baseUrl: 'https://relay.example.com/v1' }],
+      }),
+      'utf8',
+    )
+    lateConfig = await sessionCfg.onSessionOpened(
+      's-late',
+      lateConfig,
+      {},
+      setModel,
+      () => lateHolder.target as never,
+    )
+    activeSettings = parseDroidSettingsContent(
+      JSON.stringify({
+        customModels: [{ id: 'custom:d', model: 'd', baseUrl: 'https://relay.example.com/v1' }],
+      }),
+    )
+    await reconciler!()
+    expect(lateConfig.find((o) => o.category === 'model')?.value).toBe('custom:c')
+
+    lateHolder.target = lateTarget
+    sessionCfg.onTargetRegistered('s-late')
+    await vi.waitFor(() =>
+      expect(lateConfig.find((o) => o.category === 'model')?.value).toBe('custom:d'),
+    )
+
+    // 6. `clear()` unregisters the slot reconciler (as invoked on transport `connection.closed`).
     sessionCfg.clear()
     expect(reconciler).toBeNull()
   })

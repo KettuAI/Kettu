@@ -266,6 +266,7 @@ export async function scanDroidDiscoveredProviders(
   }
 
   const defaultModel = read.settings.defaultModel
+  const usedConfigKeys = new Set<string>()
   const results: DiscoveredSecret[] = []
 
   for (const group of groups.values()) {
@@ -290,10 +291,15 @@ export async function scanDroidDiscoveredProviders(
         name: item.displayName || item.model,
         ...(item.maxContextLimit ? { contextWindow: item.maxContextLimit } : {}),
         ...(hasReasoning ? { reasoning: true } : {}),
+        protocols: [group.protocol],
       })
     }
 
     const primary = orderedEntries[0]!
+    const configKey = usedConfigKeys.has(group.configKey)
+      ? `${group.configKey}#${group.entries[0]!.rawIndex}`
+      : group.configKey
+    usedConfigKeys.add(configKey)
     const primaryFieldPrefix = `customModels[${primary.rawIndex}]`
     const primaryAuth = resolveDroidEntryAuth(primary, group.protocol, primaryFieldPrefix)
     const compatibleExisting = ctx.existingProviders.filter((p) =>
@@ -314,7 +320,7 @@ export async function scanDroidDiscoveredProviders(
     const preset = matchPresetByEndpoint(group.baseUrl, ctx.presets)
 
     const discovered: DiscoveredConfigProvider = {
-      id: `droid:${group.configKey}`,
+      id: `droid:${configKey}`,
       agentId: ctx.agentId,
       harnessId: ctx.harnessId,
       sourceFile,
@@ -332,7 +338,8 @@ export async function scanDroidDiscoveredProviders(
       model: primary.model,
       modelField: `${primaryFieldPrefix}.model`,
       ...(primary.maxContextLimit ? { contextWindow: primary.maxContextLimit } : {}),
-      configKey: group.configKey,
+      configKey,
+      ...(models.length > 0 ? { modelIds: models.map((m) => m.id) } : {}),
       ...(preset ? { matchedPresetId: preset.id, matchedPresetName: preset.name } : {}),
       ...(matchedExisting
         ? { matchedProviderId: matchedExisting.id, matchedProviderName: matchedExisting.name }

@@ -2882,6 +2882,7 @@ export class AcpConnection implements AgentConnection {
     this.targets.set(sessionId, target)
     this.unregistered.delete(sessionId)
     this.healRetryAfter.delete(sessionId)
+    if (this.droid) this.droidConfig.onTargetRegistered(sessionId)
     const early = this.pending.get(sessionId)
     if (!early) return
     this.pending.delete(sessionId)
@@ -4651,17 +4652,22 @@ export class AcpConnection implements AgentConnection {
     return { pending, settled, finish }
   }
 
-  async prompt(sessionId: string, prompt: readonly PromptBlock[]): Promise<PromptResult> {
+  prompt(sessionId: string, prompt: readonly PromptBlock[]): Promise<PromptResult> {
+    return this.runPrompt(sessionId, prompt).finally(() => {
+      if (this.droid) this.droidConfig.onPromptEnd(sessionId)
+    })
+  }
+
+  private async runPrompt(
+    sessionId: string,
+    prompt: readonly PromptBlock[],
+  ): Promise<PromptResult> {
     // Prompted, it would stay in the agent's history after its removal.
     if (this.unprompted.has(sessionId)) {
       throw new Error(`${this.hooks.name ?? 'The agent'}'s hidden sessions are never prompted`)
     }
-    if (this.isClosed) {
-      throw new AgentRequestError('closed', 'The agent connection closed')
-    }
-    if (this.agy && this.agyHidden.has(sessionId)) {
-      this.agyDirtyHidden.add(sessionId)
-    }
+    if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+    if (this.agy && this.agyHidden.has(sessionId)) this.agyDirtyHidden.add(sessionId)
     const { pending, settled, finish } = this.beginPendingPrompt(sessionId)
     const cancelledBeforePrompt = (): PromptResult => {
       finish()
@@ -4976,7 +4982,6 @@ export class AcpConnection implements AgentConnection {
         this.agyNotFoundRetry.delete(sessionId)
         this.clearAgyCleanResume(sessionId)
         this.prompting.delete(sessionId)
-        if (this.droid) this.droidConfig.onPromptEnd(sessionId)
         this.agyWait?.onPromptEnd(sessionId)
         this.agyStreamRetry?.onPromptEnd(sessionId)
         const aborted = failed || answer?.response.stopReason === 'cancelled'

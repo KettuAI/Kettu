@@ -1540,6 +1540,22 @@ describe('AgentOptionsStore per-(agent, model) rememberedEfforts (#10227)', () =
     reloaded.started('droid', [MODE_OPTION, AGY_MODEL_OPTION], '/repo')
     reloaded.seedPinned('droid', ['gemini-3.1-pro'])
     expect(reloaded.get('droid')?.pinned).toBeUndefined()
+
+    // Unpinning an already-unpinned model before initial seeding also persists `pinsSeeded` across reload.
+    const rootNoopUnpin = await tempFolder('kettu-agent-options-noop-unpin-')
+    const openNoop = () =>
+      new AgentOptionsStore({
+        file: agentOptionsFile(rootNoopUnpin, () => {}),
+        changed: () => {},
+      })
+    const beforeSeed = openNoop()
+    beforeSeed.started('droid', [MODE_OPTION, AGY_MODEL_OPTION], '/repo')
+    beforeSeed.pin('droid', 'gemini-3.1-pro', false)
+    await beforeSeed.flush()
+    const reloadedNoop = openNoop()
+    await reloadedNoop.load()
+    reloadedNoop.seedPinned('droid', ['gemini-3.1-pro'])
+    expect(reloadedNoop.get('droid')?.pinned).toBeUndefined()
   })
 
   it('preserves managed-provider levels and startMode on clearCachedConfig while skipping redundant saves', async () => {

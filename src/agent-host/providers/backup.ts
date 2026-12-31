@@ -6,6 +6,7 @@ import {
   matchesEndpointMap,
   normalizeProtocolEndpointUrl,
   providerModelsCleared,
+  type DiscoveredConfigProvider,
   type ModelProvider,
   type ProviderAuthKind,
   type ProviderProtocol,
@@ -231,6 +232,23 @@ export function canReuseProviderForMerge(
   }
   if (existing.authKind !== discovered.authKind) return false
   return equivalentCustomHeaders(existing.headers, discovered.headers)
+}
+
+/**
+ * True when `item` matches a provider already bound to the agent and every discovered model in
+ * `item.modelIds` (when present) is already stored on that provider.
+ */
+export function shouldSuppressBoundDiscoveredProvider(
+  item: Pick<DiscoveredConfigProvider, 'matchedProviderId' | 'modelIds'>,
+  boundIds: ReadonlySet<string>,
+  existingProviders: readonly Pick<ModelProvider, 'id' | 'models'>[],
+): boolean {
+  if (!item.matchedProviderId || !boundIds.has(item.matchedProviderId)) return false
+  if (!item.modelIds || item.modelIds.length === 0) return true
+  const existing = existingProviders.find((p) => p.id === item.matchedProviderId)
+  if (!existing) return false
+  const have = new Set(existing.models.map((m) => m.id))
+  return item.modelIds.every((id) => have.has(id))
 }
 
 /** 为各智能体配置表生成稳定且安全的 Kettu 托管服务商键名。 */

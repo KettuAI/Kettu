@@ -8,6 +8,7 @@ import type {
   ProviderEndpoints,
   ProviderModel,
   ProviderPreset,
+  ProviderProtocol,
 } from '@shared/providers'
 import type { ProviderLibraryService } from './index'
 import { withoutSensitiveHeaders } from './library'
@@ -25,6 +26,7 @@ export interface ImportProviderPayload {
     name?: string
     contextWindow?: number | null
     reasoning?: boolean
+    protocols?: readonly ProviderProtocol[]
   }[]
 }
 
@@ -58,6 +60,7 @@ function toImportedModels(models: NonNullable<ImportProviderPayload['models']>):
     ...(m.name ? { name: m.name } : {}),
     contextWindow: m.contextWindow ?? null,
     ...(m.reasoning !== undefined ? { reasoning: m.reasoning } : {}),
+    ...(m.protocols?.length ? { protocols: [...m.protocols] } : {}),
     price: null,
     enabled: true,
     source: 'custom',

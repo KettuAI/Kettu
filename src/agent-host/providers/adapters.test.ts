@@ -2892,8 +2892,19 @@ describe('Factory Droid customModels discovery', () => {
       contextWindow: 400_000,
     })
     expect(relay.models).toEqual([
-      { id: 'gpt-5.2-codex', name: 'GPT-5.2 Codex', contextWindow: 400_000 },
-      { id: 'grok-4.20', name: 'Grok 4.20', contextWindow: 200_000, reasoning: true },
+      {
+        id: 'gpt-5.2-codex',
+        name: 'GPT-5.2 Codex',
+        contextWindow: 400_000,
+        protocols: ['responses'],
+      },
+      {
+        id: 'grok-4.20',
+        name: 'Grok 4.20',
+        contextWindow: 200_000,
+        reasoning: true,
+        protocols: ['responses'],
+      },
     ])
 
     // Distinct path case `/V1` stays in its own discovered group instead of merging into `/v1`.
@@ -3093,5 +3104,45 @@ describe('Factory Droid customModels discovery', () => {
     expect(unsetAnthropic.discovered.keyField).toBe(
       'UNSET_ANTHROPIC_ENV_KEY (customModels[11].apiKey)',
     )
+
+    // Repeated `model` names without `id` across distinct endpoints reach discovery with distinct IDs.
+    await writeFile(
+      path.join(factoryDir, 'settings.json'),
+      JSON.stringify({
+        customModels: [
+          {
+            model: 'qwen-shared',
+            baseUrl: 'https://endpoint-a.example.com/v1',
+            apiKey: 'sk-endpoint-a-1111',
+            provider: 'generic-chat-completion-api',
+          },
+          {
+            model: 'qwen-shared',
+            baseUrl: 'https://endpoint-b.example.com/v1',
+            apiKey: 'sk-endpoint-b-2222',
+            provider: 'generic-chat-completion-api',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const dupScanned = await scanDiscoveredProvidersWithSecrets({
+      agentId: 'droid',
+      harnessId: 'droid',
+      env: {},
+      platform: process.platform as 'win32' | 'darwin' | 'linux',
+      home: root,
+      presets: [],
+      existingProviders: [],
+    })
+    expect(dupScanned).toHaveLength(2)
+    expect(dupScanned.map((s) => s.discovered.id)).toEqual([
+      'droid:custom:qwen-shared',
+      'droid:custom:qwen-shared#1',
+    ])
+    expect(dupScanned.map((s) => s.discovered.baseUrl)).toEqual([
+      'https://endpoint-a.example.com/v1',
+      'https://endpoint-b.example.com/v1',
+    ])
   })
 })

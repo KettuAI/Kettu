@@ -2385,10 +2385,14 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     await library.load()
     const port = createHostProviderLibraryPort(library)
 
-    // 1. Overlapping concurrent merges onto the same provider retain both additions `[base, m-a, m-b]`.
+    // 1. Overlapping concurrent merges onto the same multi-endpoint provider retain both additions
+    //    and preserve protocol restrictions on newly appended models.
     const base = await port.importProvider({
       name: 'Shared Relay',
-      endpoints: { chat: 'https://relay.example.com/v1' },
+      endpoints: {
+        chat: 'https://relay.example.com/v1',
+        responses: 'https://unrelated-responses.example.com/v1',
+      },
       key: 'sk-shared-relay-1234',
       authKind: 'bearer',
       headers: { 'X-Tenant': 'alpha' },
@@ -2401,12 +2405,14 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     expect(library.get(base.id)?.models.map((m) => m.id)).toEqual(['base-model', 'm-a', 'm-b'])
 
     // 2. Droid discovered groups at the same URL + key:
-    //    - matching protocol (`chat`), `authKind` (`bearer`), and headers (`X-Tenant: alpha`) merges into `base`;
+    //    - matching protocol (`chat`), `authKind` (`bearer`), and headers (`X-Tenant: alpha`) merges into `base`
+    //      with `protocols: ['chat']` so Droid routes `alpha-new` through `chat` rather than `responses`;
     //    - mismatched headers (`X-Tenant: beta`) or `authKind` (`x-api-key`) imports a separate provider!
     const factoryDir = path.join(root, '.factory')
     await mkdir(factoryDir, { recursive: true })
+    const settingsPath = path.join(factoryDir, 'settings.json')
     await writeFile(
-      path.join(factoryDir, 'settings.json'),
+      settingsPath,
       JSON.stringify({
         customModels: [
           {
@@ -2494,6 +2500,65 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       'm-b',
       'alpha-new',
     ])
+    expect(
+      mergedAlpha.provider.models.find((m) => m.id === 'base-model')?.protocols,
+    ).toBeUndefined()
+    expect(mergedAlpha.provider.models.find((m) => m.id === 'alpha-new')?.protocols).toEqual([
+      'chat',
+    ])
+
+    // Once `alpha-new` is merged into bound `base`, `discoverForAgent` / `discoverAll` suppresses the group,
+    // and adding `alpha-later` at the same endpoint exposes the group again until merged!
+    expect(
+      (await manager.discoverForAgent('droid')).some((d) => d.id === 'droid:custom:alpha-extra'),
+    ).toBe(false)
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:alpha-extra',
+            model: 'alpha-new',
+            baseUrl: 'https://relay.example.com/v1',
+            apiKey: 'sk-shared-relay-1234',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { 'x-tenant': 'alpha' },
+          },
+          {
+            id: 'custom:alpha-later',
+            model: 'alpha-later',
+            baseUrl: 'https://relay.example.com/v1',
+            apiKey: 'sk-shared-relay-1234',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { 'x-tenant': 'alpha' },
+          },
+          {
+            id: 'custom:beta-tenant',
+            model: 'beta-only',
+            baseUrl: 'https://relay.example.com/v1',
+            apiKey: 'sk-shared-relay-1234',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { 'X-Tenant': 'beta' },
+          },
+          {
+            id: 'custom:xapikey-mode',
+            model: 'xapi-only',
+            baseUrl: 'https://relay.example.com/v1',
+            apiKey: 'sk-shared-relay-1234',
+            authMode: 'x-api-key',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { 'X-Tenant': 'alpha' },
+          },
+        ],
+      }),
+      'utf8',
+    )
+    expect(
+      (await manager.discoverForAgent('droid')).some((d) => d.id === 'droid:custom:alpha-extra'),
+    ).toBe(true)
+    expect((await manager.discoverAll()).some((d) => d.id === 'droid:custom:alpha-extra')).toBe(
+      true,
+    )
 
     const importedBeta = await manager.importDiscoveredProvider({
       agentId: 'droid',

@@ -101,12 +101,25 @@ export function currentDroidFactoryKeyToken(
   return host.deps.envKeyIsSet?.(slot.id, 'FACTORY_API_KEY') === true ? '__stored__' : ''
 }
 
+export interface DroidLimitsReadGuard {
+  keyToken: string
+  authEpoch: number
+}
+
+export function captureDroidLimitsRead(
+  host: Pick<DroidConfigSyncHost, 'deps' | 'openCodeEnv'>,
+  slot: Slot,
+): DroidLimitsReadGuard | undefined {
+  if (slot.def.id !== 'droid') return undefined
+  return { keyToken: currentDroidFactoryKeyToken(host, slot), authEpoch: slot.droidAuthEpoch }
+}
+
 export function droidKeyChangedSince(
   host: Pick<DroidConfigSyncHost, 'deps' | 'openCodeEnv'>,
   slot: Slot,
-  beforeToken: string | null,
+  guard: DroidLimitsReadGuard | undefined,
 ): boolean {
-  if (beforeToken === null || currentDroidFactoryKeyToken(host, slot) === beforeToken) return false
+  if (!guard || currentDroidFactoryKeyToken(host, slot) === guard.keyToken) return false
   slot.limitsReadVoid = true
   return true
 }
@@ -265,10 +278,16 @@ export function noteDroidUsageApplied(
   slot: Slot,
   usage: Pick<VendorUsage, 'authoritativeEmpty' | 'billingQueried'>,
   hasActiveUsage: boolean,
-  requestKeyToken?: string | null,
+  guard?: DroidLimitsReadGuard | string | null,
 ): Promise<void> {
   if (slot.def.id !== 'droid') return Promise.resolve()
+  const requestKeyToken = typeof guard === 'string' ? guard : guard?.keyToken
+  const expectedAuthEpoch =
+    typeof guard === 'object' && guard !== null ? guard.authEpoch : slot.droidAuthEpoch
   return enqueueDroidSlotOp(slot, async () => {
+    if (!hasActiveUsage && slot.droidAuthEpoch !== expectedAuthEpoch) {
+      return
+    }
     const activeToken = currentDroidFactoryKeyToken(host, slot)
     if (
       requestKeyToken !== undefined &&
@@ -767,6 +786,7 @@ export function noteDroidRuntimeAuthState(
   state: 'authenticated' | 'unauthenticated' | 'not_required' | 'unknown',
 ): boolean {
   if (state === 'authenticated') {
+    slot.droidAuthEpoch++
     slot.authenticatedRun = slot.launched
     slot.droidNoPlanConfirmed = false
     slot.droidConfirmedNoPlanKey = null
@@ -779,10 +799,22 @@ export function noteDroidRuntimeAuthState(
     if (cleared) {
       clearCustomOnlyCatalog(host, slot)
     }
+    void enqueueDroidSlotOp(slot, async () => {
+      if (!hasDroidPlan(slot)) return
+      const fp =
+        slot.droidConfigFingerprint ??
+        host.hooks().optionsMeta?.(slot.id)?.configFingerprint ??
+        null
+      if (isCustomOnlyFingerprint(fp)) {
+        clearCustomOnlyCatalog(host, slot)
+        host.scheduleOptionsRefresh?.(slot)
+      }
+    }).catch(() => {})
     notifyDroidReconcilers(slot)
     return cleared
   }
   if (state === 'unauthenticated') {
+    slot.droidAuthEpoch++
     slot.authenticatedRun = null
     if (slot.limits.size > 0 || slot.balances.length > 0 || slot.account?.kind === 'account') {
       accountMoved(slot)

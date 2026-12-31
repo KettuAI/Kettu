@@ -61,6 +61,7 @@ import {
   canReuseProviderForMerge,
   managedProviderKey,
   resolveManagedModelBinding,
+  shouldSuppressBoundDiscoveredProvider,
   stripManagedProviderPrefix,
   validateModelId,
 } from './backup'
@@ -1508,7 +1509,9 @@ export class AgentProviderManager {
       ...this.discoverMatching(agentId),
     })
     const boundIds = new Set(this.getConfig(agentId).bindings.map((b) => b.providerId))
-    return found.filter((item) => !item.matchedProviderId || !boundIds.has(item.matchedProviderId))
+    return found.filter(
+      (item) => !shouldSuppressBoundDiscoveredProvider(item, boundIds, existingProviders),
+    )
   }
 
   /** 只读扫描所有支持模型服务商的智能体配置目录并按文件与条目去重。 */
@@ -1530,7 +1533,7 @@ export class AgentProviderManager {
         ...this.discoverMatching(agentId),
       }).catch(() => [])
       for (const item of found) {
-        if (item.matchedProviderId && boundIds.has(item.matchedProviderId)) continue
+        if (shouldSuppressBoundDiscoveredProvider(item, boundIds, existingProviders)) continue
         const dedupKey = `${item.sourceFile}\0${item.id}`
         if (seen.has(dedupKey)) continue
         seen.add(dedupKey)
@@ -1540,20 +1543,15 @@ export class AgentProviderManager {
     return results
   }
 
-  /** 列出某智能体的终端配置加密备份列表（按时间倒序）。 */
   listTerminalBackups(agentId: AgentId): Promise<SealedConfigBackupSummary[]> {
     return this.deps.backups.list(agentId)
   }
 
-  /** 从指定加密备份恢复智能体的终端配置文件。 */
   restoreTerminalBackup(agentId: AgentId, backupId: string): Promise<void> {
     return this.deps.backups.restore(agentId, backupId)
   }
 
-  /**
-   * 将只读发现的配置条目导入到 Kettu 服务商库（并默认绑定至该智能体）。
-   * 绝不修改或删除用户的原始配置文件，同时完整保留本机反代的令牌、authKind 与 headers。
-   */
+  /** Imports a read-only discovered provider entry without modifying user config files. */
   async importDiscoveredProvider(params: {
     agentId: AgentId
     discoveredId: string

@@ -479,6 +479,8 @@ export class Slot {
   droidAppliedCustomIds: ReadonlySet<string> = new Set()
   /** SHA-256 hash of `FACTORY_API_KEY` (or `''` for keyless) under which `droidNoPlanConfirmed` was recorded. */
   droidConfirmedNoPlanKey: string | null = null
+  /** Monotonic counter bumped on runtime Droid auth transitions so queued usage updates never override newer auth events. */
+  droidAuthEpoch = 0
   /** Live ACP connection callbacks notified when `.factory/settings.json` or plan status changes. */
   readonly droidReconcilers = new Set<() => Promise<void>>()
   /** True once Factory Droid has been confirmed to have no active Factory subscription plan. */

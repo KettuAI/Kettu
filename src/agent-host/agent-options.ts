@@ -1520,8 +1520,13 @@ export class AgentOptionsStore {
     if (pinned && !has && before.length >= MAX_PINNED_MODELS) {
       throw new HostError('conflict', t('agent.pinsFull', { count: MAX_PINNED_MODELS }))
     }
+    const hadSeeded = this.pinsSeeded.has(agentId)
     this.pinsSeeded.add(agentId)
-    const next = pinned ? (has ? before : [...before, model]) : before.filter((v) => v !== model)
+    if (pinned === has) {
+      if (!hadSeeded) this.saveFile()
+      return
+    }
+    const next = pinned ? [...before, model] : before.filter((v) => v !== model)
     this.put(withList(current, 'pinned', next))
   }
 
