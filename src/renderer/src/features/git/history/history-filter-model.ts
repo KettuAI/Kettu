@@ -61,10 +61,13 @@ const DATE_PRESETS: readonly HistoryFilterDatePreset[] = ['7d', '30d', '90d']
 
 /** Sanitizes user-typed filter text to stay within host validation bounds without control chars. */
 export function sanitizeFilterText(raw: string, allowTab = false): string {
-  const cleaned = raw.replace(allowTab ? STRIP_PICKAXE_CONTROL_RE : STRIP_CONTROL_RE, ' ').trim()
-  return cleaned.length > GIT_GRAPH_FILTER_MAX_VALUE_LENGTH
-    ? cleaned.slice(0, GIT_GRAPH_FILTER_MAX_VALUE_LENGTH).trim()
-    : cleaned
+  // Only pickaxe values can still contain tabs after control character removal.
+  const cleaned = raw
+    .replace(allowTab ? STRIP_PICKAXE_CONTROL_RE : STRIP_CONTROL_RE, ' ')
+    .replace(/^[^\S\t]+/, '')
+    .slice(0, GIT_GRAPH_FILTER_MAX_VALUE_LENGTH)
+    .replace(/[^\S\t]+$/, '')
+  return cleaned.trim() ? cleaned : ''
 }
 
 /** Computes a minute-quantized lower-bound Unix ms timestamp for a relative date preset. */
@@ -428,7 +431,8 @@ export function buildHistoryFilterSuggestions(
     } else {
       pushFilter({ kind: 'message', value: trimmed }, 'offer')
       pushFilter({ kind: 'path', value: trimmed }, 'offer')
-      pushFilter({ kind: 'text', value: sanitizeFilterText(draft, true) }, 'offer')
+      const text = sanitizeFilterText(draft, true)
+      if (text) pushFilter({ kind: 'text', value: text }, 'offer')
 
       // Matching authors (primary authors and co-authors seen in this repository).
       const needle = trimmed.toLowerCase()
