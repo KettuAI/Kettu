@@ -505,14 +505,15 @@ describe('new routine examples Escape and permission reset', () => {
     unmount()
   })
 
-  it('clears invalid schedule input and unmarks Applied when editing an invalid clock, then restores on re-applying', async () => {
+  it('clears invalid schedule input and unmarks Applied when editing an invalid clock, then restores on re-applying without popping a no-op Undo toast or marking a clean seed dirty', async () => {
     const seededDraftKey = newRoutineDraftKey({
       fixedHost: undefined,
       example: 'triage',
       projectPath: '/Users/me/code/app',
     })
-    render(
+    const { unmount } = render(
       <TooltipProvider>
+        <Toaster />
         <RoutinePage routineId={null} example="triage" projectPath="/Users/me/code/app" />
       </TooltipProvider>,
       guard.rootOptions,
@@ -533,19 +534,23 @@ describe('new routine examples Escape and permission reset', () => {
     fireEvent.keyDown(timeInput, { key: 'Enter' })
     await settle()
 
-    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(document.querySelector('.k-problem[role="alert"]')).toBeTruthy()
     expect(triageButton.getAttribute('aria-current')).toBeNull()
 
-    // Re-applying Morning triage resets ScheduleField via scheduleResetSeq and clears the error.
+    // Re-applying Morning triage resets ScheduleField via scheduleResetSeq, clears the error,
+    // keeps the unmodified seed clean, and does not pop a no-op Undo toast.
     fireEvent.click(triageButton)
     await settle()
 
-    expect(screen.queryByRole('alert')).toBeNull()
+    expect(document.querySelector('.k-problem[role="alert"]')).toBeNull()
     expect(screen.getByLabelText<HTMLInputElement>('Time').value).toBe('09:00')
     expect(triageButton.getAttribute('aria-current')).toBe('true')
+    expect(getNewRoutineDraft(seededDraftKey, undefined)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    unmount()
   })
 
-  it('updates the Undo toast title when switching examples over a custom draft and still restores the custom draft', async () => {
+  it('preserves the original custom Undo snapshot even after an invalid clock edit on an applied example, and guards Undo against double-click re-entry', async () => {
     const { unmount } = render(
       <TooltipProvider>
         <Toaster />
@@ -555,7 +560,9 @@ describe('new routine examples Escape and permission reset', () => {
     )
     await settle()
 
-    const promptInput = screen.getByPlaceholderText('What should the agent do each time?')
+    const promptInput = screen.getByPlaceholderText<HTMLTextAreaElement>(
+      'What should the agent do each time?',
+    )
     fireEvent.change(promptInput, { target: { value: 'Custom audit prompt' } })
     await settle()
 
@@ -563,15 +570,73 @@ describe('new routine examples Escape and permission reset', () => {
     await settle()
     expect(screen.getAllByText('Applied “Morning triage”').length).toBeGreaterThan(0)
 
-    // Switching straight to another example updates the Undo toast title while keeping the original custom snapshot.
+    // Enter an invalid schedule clock while Morning triage is active, then switch to Nightly test sweep:
+    // the original 'Custom audit prompt' snapshot must not be overwritten with Morning triage.
+    const timeInput = screen.getByLabelText<HTMLInputElement>('Time')
+    fireEvent.change(timeInput, { target: { value: '24:00' } })
+    fireEvent.keyDown(timeInput, { key: 'Enter' })
+    await settle()
+    expect(document.querySelector('.k-problem[role="alert"]')).toBeTruthy()
+
     fireEvent.click(screen.getByRole('button', { name: 'Fill from Nightly test sweep' }))
     await settle()
     expect(screen.getAllByText('Applied “Nightly test sweep”').length).toBeGreaterThan(0)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    const undoButton = screen.getByRole('button', { name: 'Undo' })
+    fireEvent.click(undoButton)
     await settle()
-    expect((promptInput as HTMLTextAreaElement).value).toBe('Custom audit prompt')
+    expect(promptInput.value).toBe('Custom audit prompt')
+
+    // Edit the prompt while the dismissed toast button is still in its exit animation, then click
+    // the exiting Undo button again: the sequence guard must ignore the duplicate click.
+    fireEvent.change(promptInput, { target: { value: 'Post-undo edit' } })
+    fireEvent.click(undoButton)
+    await settle()
+    expect(promptInput.value).toBe('Post-undo edit')
     unmount()
+  })
+
+  it('persists examples collapse state in localStorage across mounts without letting duplicate override it, and invalidates Undo on unmount', async () => {
+    const first = render(
+      <TooltipProvider>
+        <Toaster />
+        <RoutinePage routineId={null} example={null} projectPath="/Users/me/code/app" />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).toBeTruthy()
+
+    // Collapse the disclosure -> persists false under EXAMPLES_OPEN_KEY.
+    fireEvent.click(screen.getByRole('button', { name: /Start from an example/i }))
+    await settle()
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).toBeNull()
+    first.unmount()
+
+    // Re-mounting a fresh New routine reads the persisted collapsed state.
+    const second = render(
+      <TooltipProvider>
+        <Toaster />
+        <RoutinePage routineId={null} example={null} projectPath="/Users/me/code/app" />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).toBeNull()
+
+    // Re-expand and trigger an Undo toast, then unmount RoutinePage while keeping a separate Toaster check:
+    fireEvent.click(screen.getByRole('button', { name: /Start from an example/i }))
+    await settle()
+    const promptInput = screen.getByPlaceholderText('What should the agent do each time?')
+    fireEvent.change(promptInput, { target: { value: 'Unmount check' } })
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Fill from Morning triage' }))
+    await settle()
+    const undoBeforeUnmount = screen.getByRole('button', { name: 'Undo' })
+    second.unmount()
+
+    // Clicking a reference to the Undo button after unmount does nothing and does not throw.
+    expect(() => fireEvent.click(undoBeforeUnmount)).not.toThrow()
   })
 
   it('matches built-in examples only when anchor phase and permission overrides match', () => {

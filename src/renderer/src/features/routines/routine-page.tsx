@@ -726,6 +726,7 @@ function NewRoutineForm({
   const [name, setName] = useState(initial.form.name)
   const [prompt, setPrompt] = useState(initial.form.prompt)
   const [creating, setCreating] = useState(false)
+  const creatingRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const nameField = useRef<HTMLInputElement>(null)
   const nameBeforeEditRef = useRef(initial.form.name)
@@ -798,6 +799,7 @@ function NewRoutineForm({
     readRoots,
   })
   const shownActiveExampleId = scheduleProblem ? null : activeExampleId
+  const undoToastSeqRef = useRef(0)
   const undoSnapshotRef = useRef<{
     hostId: string | null
     name: string
@@ -821,6 +823,12 @@ function NewRoutineForm({
     }
   } | null>(null)
 
+  const clearUndoToast = () => {
+    undoToastSeqRef.current += 1
+    undoSnapshotRef.current = null
+    dismissToast('routine-example-undo')
+  }
+
   const markDirty = () => {
     dirtyRef.current = true
   }
@@ -834,10 +842,10 @@ function NewRoutineForm({
   }
 
   const applyExample = (id: RoutineExampleId) => {
-    if (id === shownActiveExampleId) return
+    if (creating || creatingRef.current || id === shownActiveExampleId) return
     const chosen = routineExample(id)
     const hadCustomDraft =
-      shownActiveExampleId === null &&
+      activeExampleId === null &&
       (name.trim().length > 0 ||
         prompt.trim().length > 0 ||
         readRoots.length > 0 ||
@@ -872,8 +880,10 @@ function NewRoutineForm({
         }
       : undoSnapshotRef.current
     undoSnapshotRef.current = snapshot
-    markDirty()
-    dirtyBeforeNameEditRef.current = true
+    if (id !== activeExampleId || dirtyRef.current) {
+      markDirty()
+      dirtyBeforeNameEditRef.current = true
+    }
     nameCancelledRef.current = false
     nameBeforeEditRef.current = chosen.name
     setName(chosen.name)
@@ -888,12 +898,20 @@ function NewRoutineForm({
     setScheduleValidatedAt(undefined)
     clearTemplateValidationError()
     if (snapshot) {
+      const toastSeq = ++undoToastSeqRef.current
       undoToast(
         { title: t('examples.appliedToast', { name: chosen.name }) },
         {
           label: t('examples.undo'),
           onClick: () => {
-            if (!mountedRef.current) return
+            if (
+              !mountedRef.current ||
+              creatingRef.current ||
+              undoToastSeqRef.current !== toastSeq
+            ) {
+              return
+            }
+            undoToastSeqRef.current += 1
             undoSnapshotRef.current = null
             const latest = latestDraftRef.current
             const sameHost = latest.hostId === snapshot.hostId
@@ -956,7 +974,10 @@ function NewRoutineForm({
         {
           id: 'routine-example-undo',
           onDismiss: () => {
-            if (undoSnapshotRef.current === snapshot) undoSnapshotRef.current = null
+            if (undoToastSeqRef.current === toastSeq) {
+              undoToastSeqRef.current += 1
+              undoSnapshotRef.current = null
+            }
           },
         },
       )
@@ -989,8 +1010,7 @@ function NewRoutineForm({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      undoSnapshotRef.current = null
-      dismissToast('routine-example-undo')
+      clearUndoToast()
     }
   }, [])
   useLayoutEffect(() => {
@@ -1115,6 +1135,8 @@ function NewRoutineForm({
     }
     const targetHostId = validation.hostId
     const submittedDraft = currentDraft
+    clearUndoToast()
+    creatingRef.current = true
     setCreating(true)
     setError(null)
     try {
@@ -1171,6 +1193,7 @@ function NewRoutineForm({
       if (mountedRef.current) setError(errorMessage(failure))
       else toast(errorMessage(failure), undefined, { tone: 'warning' })
     } finally {
+      creatingRef.current = false
       if (mountedRef.current) setCreating(false)
     }
   }
