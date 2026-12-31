@@ -149,12 +149,13 @@ describe('SessionManager bot_work memory prompt assembly (#4951)', () => {
     const memory: SessionMemoryDeps = {
       enabled: memoryEnabled,
       botEnabled: botMemoryEnabled,
-      index: async (project, tools, botMemory) =>
+      index: async (project, tools, botMemory, botSession) =>
         indexText({
           project: project ? { name: path.basename(project), entries: [] } : null,
           global: [],
           tools,
           botMemory,
+          botSession,
         }),
       botIndex: async () => '- [prefer-concise] Keep updates concise',
       save: async () => {
@@ -536,6 +537,7 @@ describe('SessionManager bot_work memory prompt assembly (#4951)', () => {
     expect(attachCalls).toHaveLength(1)
     const workMemory = attachCalls[0]!.memory?.text ?? ''
     expect(workMemory).toContain('Project memory (project-alpha):')
+    expect(workMemory).toContain("ROLE.md, project files, the owner's requests")
     expect(workMemory).not.toContain('<kettu-bot-memory')
     expect(workMemory).not.toContain('When this work is done, in the same last turn')
   })

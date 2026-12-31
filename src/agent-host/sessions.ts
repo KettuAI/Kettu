@@ -12531,7 +12531,7 @@ export class SessionManager {
     const project = this.owningProjectOf(record)?.path ?? null
     try {
       const text = globalProjectOn
-        ? await memory.index(project, memoryTools, botOn)
+        ? await memory.index(project, memoryTools, botOn, isBotSession)
         : memory.botOnlyIndex
           ? memory.botOnlyIndex(memoryTools)
           : botOnlyIndexText({ tools: memoryTools })

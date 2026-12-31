@@ -454,6 +454,7 @@ export interface SessionMemoryDeps {
     project: string | null,
     tools: boolean | MemoryToolAccess,
     botMemory?: boolean,
+    botSession?: boolean,
   ): Promise<string>
   /** The Bot's own memory index, which its work sessions get ahead of the project's and global. */
   botIndex?(botId: string, tools?: boolean | MemoryToolAccess): Promise<string>
