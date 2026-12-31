@@ -39,7 +39,8 @@ import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { BotManager } from './manager'
-import { collectMoveFiles } from './move-files'
+import { collectMoveFiles, MoveFileChangedError } from './move-files'
+import * as botStorage from './storage'
 import type { BotSessionBridge } from './manager-deps'
 import { BOT_ID_RE, BotStorage, isSafeMovePath, validateMoveFiles, writeMoveFiles } from './storage'
 import { isValidBotMemoryId } from '../memory/builtin-driver'
@@ -690,6 +691,19 @@ describe('moving workspace entries, verification and pack avatars', () => {
       } catch (error) {
         return { ok: false, message: (error as Error).message } as BotRemoteAnswer
       }
+    }
+  })
+
+  it('reports a changed file during export instead of a size limit', async () => {
+    const collect = vi.spyOn(botStorage, 'collectMoveFiles')
+    try {
+      collect.mockRejectedValueOnce(new MoveFileChangedError('notes.md'))
+      await expect(studio.bots.export(BOT)).rejects.toMatchObject({
+        code: 'conflict',
+        message: expect.stringMatching(/notes\.md.*changed.*try again/i),
+      })
+    } finally {
+      collect.mockRestore()
     }
   })
 

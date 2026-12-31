@@ -32,6 +32,7 @@ import { botExportName, botExportZip } from './export'
 import { assertMayLeave } from './external'
 import {
   canonicalMovePath,
+  MoveFileChangedError,
   restoreSetAsideDir,
   setAsideExistingDir,
   validateMoveFiles,
@@ -134,6 +135,7 @@ export class BotMoves {
       memory = memoryDir ? await collectMoveFiles(memoryDir, budget, limit) : []
       space = await collectMoveFiles(this.host.storage.workspaceDir(bot.id), budget, limit)
     } catch (error) {
+      if (error instanceof MoveFileChangedError) throw error
       if (error instanceof UnsupportedMoveEntryError) {
         throw new HostError('conflict', t('bot.move.unsupportedEntry', { path: error.relPath }))
       }

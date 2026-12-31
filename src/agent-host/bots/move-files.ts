@@ -158,6 +158,12 @@ export function validateMoveFiles(
   }
 }
 
+export class MoveFileChangedError extends HostError {
+  constructor(relPath: string) {
+    super('conflict', t('bot.move.fileChanged', { path: relPath }))
+  }
+}
+
 async function readMoveFile(file: string, rel: string, remaining: number, limit: number) {
   const info = await lstat(file)
   if (!info.isFile()) throw new UnsupportedMoveEntryError(rel)
@@ -175,7 +181,7 @@ async function readMoveFile(file: string, rel: string, remaining: number, limit:
       if (!bytesRead) break
       offset += bytesRead
     }
-    if (offset !== info.size) throw new Error(`File changed while reading "${rel}".`)
+    if (offset !== info.size) throw new MoveFileChangedError(rel)
     return { bytes: bytes.subarray(0, offset), mode: info.mode & 0o777 }
   } finally {
     await handle.close()
