@@ -76,6 +76,7 @@ import {
   type FlowLayout,
   type FlowMetrics,
 } from './flow-layout'
+import { useBringBack } from './bring-back'
 import { useEdgeLabelSizes } from './use-edge-label-sizes'
 import {
   latestRound,
@@ -92,6 +93,7 @@ import {
   type Word,
 } from './model'
 import { PinEditor } from './pin-editor'
+import { skippedStepIds, workflowToDraw } from './workflow-leave-out'
 
 /** Rounds that can still go on, so a step with one cannot be pinned. */
 const LIVE = new Set(['queued', 'starting', 'working', 'picking', 'reviewing', 'person', 'stuck'])
@@ -140,6 +142,8 @@ interface StepFacts {
   stepHostId: string | null
   word: Word | null
   state: TaskView['steps'][number]['state']
+  /** The user left the step out. */
+  skipped: boolean
 }
 
 function fallbackStepState(
@@ -201,6 +205,7 @@ function factsOf(view: TaskView, stepId: string, locale?: string): StepFacts | n
     stepHostId: round?.hostId ?? null,
     word: stepWord(summary ?? { id: stepId, state }, view),
     state,
+    skipped: summary?.skipped === true,
   }
 }
 
@@ -218,8 +223,10 @@ function whoLine(
       ? t('session:workflow.card.node.yours')
       : facts.pick
         ? pickLine(line, facts.pick, effectiveHostId, { model: models.model, effort: null })
-        : t('flow.picksAtStart')
-  const parts = [who]
+        : facts.skipped
+          ? null
+          : t('flow.picksAtStart')
+  const parts = who ? [who] : []
   if (facts.remoteHost) parts.push(facts.remoteHost)
   if (facts.reviews.length > 0) parts.push(t('session:workflow.card.node.other'))
   return parts.join(t('separator'))
@@ -311,6 +318,7 @@ type StepNodeData = {
   who: string
   selected: boolean
   onSelect?: (stepId: string) => void
+  onBringBack: ((stepId: string) => void) | null
 }
 type EndNodeData = { end: TaskEnd; reached: boolean }
 type EdgeData = { view: TaskView; edge: FlowEdge }
@@ -347,14 +355,14 @@ function Canvas({
 }) {
   const { t } = useTranslation(['tasks', 'session'])
   const hostId = hostOfPath(view.projectPath)
-  // A step the user sees says so on its node, so its send-back is not drawn as a loop.
   const drawn = useMemo(
-    () => ({
-      ...view.workflow,
-      steps: view.workflow.steps.map((step) => ({ ...step, youReview: false })),
-    }),
-    [view.workflow],
+    () =>
+      workflowToDraw(view.workflow, skippedStepIds(view), (from, outcome) =>
+        view.arrows.some((a) => a.from === from && a.outcome === outcome && a.taken > 0),
+      ),
+    [view],
   )
+  const { bringBack, dialog } = useBringBack(view)
   const line = useModelLine()
   const providersByHost = useAgentProvidersStore((s) => s.byHost)
   const who = useAgentOptionsStore(
@@ -399,6 +407,7 @@ function Canvas({
           who: who[view.workflow.steps.findIndex((s) => s.id === n.id)] ?? '',
           selected: selectedStepId === n.id,
           onSelect: onSelectStep,
+          onBringBack: bringBack,
         } satisfies StepNodeData,
       })),
       ...layout.ends.map((e) => ({
@@ -410,7 +419,7 @@ function Canvas({
         data: { end: e.end, reached: view.end === e.end } satisfies EndNodeData,
       })),
     ],
-    [layout, view, who, selectedStepId, onSelectStep],
+    [layout, view, who, selectedStepId, onSelectStep, bringBack],
   )
   // Quiet arrows first, so the path taken is drawn over them.
   const edges = useMemo<Edge[]>(
@@ -526,6 +535,7 @@ function Canvas({
           <ZoomControls onFit={fit} />
         </ReactFlow>
       )}
+      {dialog}
     </div>
   )
 }
@@ -653,7 +663,7 @@ const EndNode = memo(function EndNode({ data }: NodeProps) {
 })
 
 const StepNode = memo(function StepNode({ data }: NodeProps) {
-  const { view, stepId, index, who, selected, onSelect } = data as StepNodeData
+  const { view, stepId, index, who, selected, onSelect, onBringBack } = data as StepNodeData
   const { i18n } = useTranslation('tasks')
   const facts = factsOf(view, stepId, i18n.language)
   return (
@@ -675,9 +685,30 @@ const StepNode = memo(function StepNode({ data }: NodeProps) {
           onSelect={onSelect}
         />
       )}
+      {facts?.skipped && onBringBack && (
+        <BringBackButton name={facts.name} onClick={() => onBringBack(stepId)} />
+      )}
     </>
   )
 })
+
+/** Beside "Left out" on a step's card, over the button the card itself is. */
+function BringBackButton({ name, onClick }: { name: string; onClick: () => void }) {
+  const { t } = useTranslation('tasks')
+  return (
+    <button
+      type="button"
+      aria-label={t('leaveOut.bringBackStep', { step: name })}
+      onClick={(event) => {
+        event.stopPropagation()
+        onClick()
+      }}
+      className="pointer-events-auto absolute right-2 bottom-2 h-6 rounded-[7px] px-2 text-small font-medium text-secondary outline-none hover:bg-hover hover:text-primary focus-visible:ring-[1.5px] focus-visible:ring-(--focus)"
+    >
+      {t('leaveOut.bringBack')}
+    </button>
+  )
+}
 
 /** Who does a step on its card: its agent's mark, Auto's spark or you. */
 function WhoMark({ facts, hostId }: { facts: StepFacts; hostId: string | null }) {
@@ -686,6 +717,7 @@ function WhoMark({ facts, hostId }: { facts: StepFacts; hostId: string | null })
       className={cn(
         'grid size-6 shrink-0 place-items-center rounded-[7px]',
         facts.by === 'you' ? 'bg-warning-tint text-warning' : 'bg-(--thread-chip)',
+        facts.skipped && 'opacity-40 grayscale',
       )}
     >
       {facts.by === 'you' ? (
@@ -723,7 +755,12 @@ function StepCard({
   const canOpenSession = Boolean(session || (sessionId && facts.round?.hostId))
   const live = view.rounds.some((r) => r.stepId === facts.id && LIVE.has(r.state))
   const canPin =
-    !onSelect && !canOpenSession && view.status === 'running' && facts.by === 'agent' && !live
+    !onSelect &&
+    !canOpenSession &&
+    view.status === 'running' &&
+    facts.by === 'agent' &&
+    !live &&
+    !facts.skipped
   const round = facts.round
   const picked =
     facts.by === 'you'
@@ -766,15 +803,16 @@ function StepCard({
   ]
     .filter(Boolean)
     .join('\n')
-  const notReached = facts.state === 'not_reached' && !round
+  const quiet = facts.skipped || (facts.state === 'not_reached' && !round)
   const className = cn(
     // 显式开启 pointer-events-auto，避免 @xyflow/react 在不可拖拽/不可框选时于外层 NodeWrapper 注入 pointer-events: none 阻断点击与悬停（#4224）。
     'pointer-events-auto relative flex size-full flex-col justify-center gap-1 rounded-[12px] bg-surface px-3 py-2.5 text-left shadow-(--thread-card-shadow) outline-none transition-shadow',
     (onSelect || action) &&
       'cursor-pointer hover:shadow-(--shell-card-shadow-hover) focus-visible:ring-[1.5px] focus-visible:ring-(--focus)',
-    facts.state === 'running' &&
+    !facts.skipped &&
+      facts.state === 'running' &&
       'shadow-[0_0_0_1px_var(--control-on),0_0_0_4px_var(--control-on-tint)]',
-    facts.state === 'waiting' &&
+    (facts.skipped || facts.state === 'waiting') &&
       'bg-transparent shadow-none outline-1 -outline-offset-1 outline-(--thread-line-strong) outline-dashed',
     (selected || pinning) &&
       'shadow-[0_0_0_1.5px_var(--control-on),0_0_0_4.5px_var(--control-on-tint)]',
@@ -786,7 +824,8 @@ function StepCard({
         <span
           className={cn(
             'min-w-0 flex-1 truncate text-[calc(13px*var(--ui-scale))] leading-5 font-medium',
-            notReached ? 'text-(--thread-muted)' : 'text-(--thread-ink)',
+            quiet ? 'text-(--thread-muted)' : 'text-(--thread-ink)',
+            facts.skipped && 'line-through decoration-(--thread-faint)',
           )}
         >
           {facts.prefix || facts.name}
@@ -818,15 +857,19 @@ function StepCard({
       </span>
       <span
         className={cn(
-          'truncate pl-8 text-[calc(12px*var(--ui-scale))] leading-4',
-          facts.by === 'you' ? 'text-warning' : 'text-(--thread-muted)',
+          'min-h-4 truncate pl-8 text-[calc(12px*var(--ui-scale))] leading-4',
+          facts.skipped
+            ? 'text-(--thread-faint)'
+            : facts.by === 'you'
+              ? 'text-warning'
+              : 'text-(--thread-muted)',
         )}
       >
         {round?.generatedTitle?.trim() || who}
       </span>
       <span className="mt-0.5 flex h-5 min-w-0 items-center gap-1.5 pl-8">
         <StateChip facts={facts} />
-        {(see || again) && (
+        {(see || again) && !facts.skipped && (
           <span className="min-w-0 truncate text-caption text-(--thread-muted)">
             {see && <span className="text-warning">{see}</span>}
             {see && again && t('separator')}
@@ -898,6 +941,7 @@ function StateChip({ facts }: { facts: StepFacts }) {
   const round = facts.round
   const time =
     round?.startedAt != null ? runningFor((round.endedAt ?? now) - round.startedAt) : null
+  if (facts.skipped) return <Badge variant="neutral">{t('state.skipped')}</Badge>
   if (facts.state === 'waiting') return <Badge variant="neutral">{t('state.waiting')}</Badge>
   if (!facts.word) return <Badge variant="neutral">{t('flow.notStarted')}</Badge>
   if (facts.word === 'stopped') return <Badge variant="neutral">{t('state.stopped')}</Badge>
