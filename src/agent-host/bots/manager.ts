@@ -144,7 +144,6 @@ import {
   type BotWebhookDelivery,
   type BotWebhookInput,
   type BotWorkPermissionAnswer,
-  type BotWorkRequestState,
   type BotWorkSessionState,
   type BotWorkVisibility,
   type BotWorkspaceFileContent,
@@ -448,6 +447,7 @@ import {
   hasUnfinishedRequestForWorkSession,
   isWorkSessionSuperseded,
   recallBotWorkRequestsForSessions,
+  type BotWorkRequestState,
 } from './work-session-requests'
 import { assertNotReplaced, assertReplaceable, couldStillStart, isInLine } from './replaced-work'
 import {

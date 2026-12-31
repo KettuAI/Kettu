@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectMcpEntry } from '@shared/thread'
-import type { BotWorkRequestState } from '@shared/bots'
+import type { BotWorkRequestState } from '../bots/work-session-requests'
 import type { AgentManager } from '../agents'
 import type { SessionOptions, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -603,7 +603,7 @@ describe('a card about a folder that waits for an answer', () => {
           [sessionId]: {
             entryId: 'entry:gone',
             folder: repo,
-            cwd: repo,
+            cwd: path.join(dir, 'removed-worktree'),
             servers: [],
             settings: { harness: 'codex', digest },
           },
@@ -622,9 +622,7 @@ describe('a card about a folder that waits for an answer', () => {
     } as unknown as SessionManagerDeps['worktrees']
     const app = await launch({ botWorkRequestState: () => 'unknown', worktrees })
     expect(app.sessions.pendingBotWorkFolderQuestionIds()).toEqual([sessionId])
-    await expect(app.sessions.recheckExternallyRemovedBotWorktree(sessionId)).resolves.toBe(
-      'gone',
-    )
+    await expect(app.sessions.recheckExternallyRemovedBotWorktree(sessionId)).resolves.toBe('gone')
     expect(app.sessions.pendingBotWorkFolderQuestionIds()).toEqual([])
     await vi.waitFor(async () => {
       const stored = JSON.parse(

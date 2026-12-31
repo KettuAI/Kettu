@@ -1,7 +1,7 @@
 import path from 'node:path'
 import type { SessionSummary } from '@shared/agent-host'
 import type { HarnessId } from '@shared/agents'
-import type { BotWorkRequestState } from '@shared/bots'
+import type { BotWorkRequestState } from '../bots/work-session-requests'
 import type { AnsweredServer } from '../project-mcp'
 import { JsonFile, type LogFn, type SessionRecord } from '../storage'
 import type { Live, ProjectAsk } from './live'

@@ -1,12 +1,10 @@
 // Read-only lookups over the local Bot work requests that own a `bot_work` session, and the
 // on-demand ledger recall used when a session's request may sit outside the startup window.
 
-import {
-  canDeleteBotRequest,
-  isBotRequestWaitingLimit,
-  type BotRequest,
-  type BotWorkRequestState,
-} from '@shared/bots'
+import { canDeleteBotRequest, isBotRequestWaitingLimit, type BotRequest } from '@shared/bots'
+
+/** Whether a local Bot work session's owning request is still active, ended, or not known yet. */
+export type BotWorkRequestState = 'active' | 'terminal' | 'unknown'
 
 /**
  * Whether `sessionId` is a local `bot_work` session owned by an active unfinished `BotRequest`

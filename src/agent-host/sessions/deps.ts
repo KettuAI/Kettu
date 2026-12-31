@@ -21,9 +21,9 @@ import type {
   BotMentionTarget,
   BotSessionRef,
   BotWorkPermissionAnswer,
-  BotWorkRequestState,
   BotWorkVisibility,
 } from '@shared/bots'
+import type { BotWorkRequestState } from '../bots/work-session-requests'
 import type { PermissionScope } from '@shared/routines'
 import type { HostSettings } from '@shared/settings'
 import type {
