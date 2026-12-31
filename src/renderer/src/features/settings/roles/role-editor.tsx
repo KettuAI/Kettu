@@ -29,6 +29,7 @@ import {
   roleMarkdownBytes,
   roleSaveParams,
   roleSlugError,
+  uniqueRoleSlug,
   validateRoleDraft,
   type RoleDraftFields,
 } from '@shared/role-editor-draft'
@@ -146,6 +147,18 @@ interface InitialDraft extends RoleDraftFields {
   source?: { kind: 'plugin' | 'user'; title: string }
 }
 
+interface AppliedRoleTemplate {
+  key: RoleStarterTemplateKey
+  draft: RoleDraftFields
+}
+
+function resolveInitialTemplate(item: string, initial: InitialDraft): AppliedRoleTemplate | null {
+  if (!item.startsWith(ROLE_EDITOR_ITEM_TEMPLATE_PREFIX)) return null
+  const key = item.slice(ROLE_EDITOR_ITEM_TEMPLATE_PREFIX.length) as RoleStarterTemplateKey
+  const tpl = ROLE_STARTER_TEMPLATES.find((entry) => entry.key === key)
+  return tpl ? { key: tpl.key, draft: toRoleDraftFields(initial) } : null
+}
+
 export function RoleEditorPage({
   item,
   roles,
@@ -248,8 +261,8 @@ export function RoleEditorPage({
   const [mcpText, setMcpText] = useState(initial.mcp)
   const [instructions, setInstructions] = useState(initial.instructions)
   const [fromCopySource, setFromCopySource] = useState(initial.mode === 'copy')
-  const [appliedTemplate, setAppliedTemplate] = useState<RoleDraftFields | null>(() =>
-    item.startsWith(ROLE_EDITOR_ITEM_TEMPLATE_PREFIX) ? toRoleDraftFields(initial) : null,
+  const [appliedTemplate, setAppliedTemplate] = useState<AppliedRoleTemplate | null>(() =>
+    resolveInitialTemplate(item, initial),
   )
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -258,7 +271,8 @@ export function RoleEditorPage({
 
   const itemChanged = itemKey !== item
   const currentKey = `${item}:${initial.previousSlug ?? ''}:${initial.mode}`
-  if (itemChanged || (persistedSlug === null && draftKey !== currentKey)) {
+  const resettingDraft = itemChanged || (persistedSlug === null && draftKey !== currentKey)
+  if (resettingDraft) {
     if (itemChanged) {
       setItemKey(item)
       setPersistedSlug(null)
@@ -276,14 +290,14 @@ export function RoleEditorPage({
     setMcpText(initial.mcp)
     setInstructions(initial.instructions)
     setFromCopySource(initial.mode === 'copy')
-    setAppliedTemplate(
-      item.startsWith(ROLE_EDITOR_ITEM_TEMPLATE_PREFIX) ? toRoleDraftFields(initial) : null,
-    )
+    setAppliedTemplate(resolveInitialTemplate(item, initial))
     setError(null)
   }
   const effectivePreviousSlug = persistedSlug ?? initial.previousSlug
   // Once saved it is a role being edited, though `item` may still name what it was before.
   const mode = persistedSlug === null ? initial.mode : 'edit'
+  const isEdit = mode === 'edit' || item.startsWith(ROLE_EDITOR_ITEM_EDIT_PREFIX)
+  const isCopy = !isEdit && (mode === 'copy' || item.startsWith(ROLE_EDITOR_ITEM_COPY_PREFIX))
 
   const agents = scope.useAgentsStore(
     useShallow((s) => menuAgents(usableAgents(s.order, s.byId), true)),
@@ -465,6 +479,30 @@ export function RoleEditorPage({
     }),
     [title, slug, description, agent, model, effort, skillsText, mcpText, instructions],
   )
+  if (
+    !resettingDraft &&
+    !isEdit &&
+    !saving &&
+    !deleting &&
+    appliedTemplate !== null &&
+    !isRoleDraftDirty(currentDraft, appliedTemplate.draft) &&
+    hasRoleSlugConflict(appliedTemplate.draft.slug, existingUserSlugs, effectivePreviousSlug)
+  ) {
+    const tpl = ROLE_STARTER_TEMPLATES.find((entry) => entry.key === appliedTemplate.key)
+    if (tpl) {
+      const resolvedSlug = uniqueRoleSlug(tpl.slug, existingUserSlugs)
+      if (resolvedSlug !== appliedTemplate.draft.slug) {
+        const updatedDraft = { ...appliedTemplate.draft, slug: resolvedSlug }
+        const wasClean = !isRoleDraftDirty(currentDraft, baseline)
+        setSlug(resolvedSlug)
+        setAppliedTemplate({ key: appliedTemplate.key, draft: updatedDraft })
+        if (wasClean) {
+          setBaseline(updatedDraft)
+        }
+      }
+    }
+  }
+
   const draftRef = useRef<RoleDraftFields>(currentDraft)
   const baselineRef = useRef<RoleDraftFields>(baseline)
   const mountedRef = useRef(true)
@@ -474,9 +512,10 @@ export function RoleEditorPage({
   const undoSnapshotRef = useRef<{
     draft: RoleDraftFields
     baseline: RoleDraftFields
-    appliedTemplate: RoleDraftFields | null
+    appliedTemplate: AppliedRoleTemplate | null
     slugTouched: boolean
     fromCopySource: boolean
+    wasDirty: boolean
   } | null>(null)
 
   const clearUndoToast = useCallback(() => {
@@ -486,8 +525,8 @@ export function RoleEditorPage({
   }, [])
 
   const activeTemplateKey = useMemo(
-    () => (mode === 'edit' ? null : matchingRoleTemplateKey(currentDraft, existingUserSlugs, t)),
-    [mode, currentDraft, existingUserSlugs, t],
+    () => (isEdit ? null : matchingRoleTemplateKey(currentDraft, existingUserSlugs, t)),
+    [isEdit, currentDraft, existingUserSlugs, t],
   )
   const hasDraftProblem = Boolean(titleError || descriptionError || slugError || tooLarge)
   const shownActiveTemplateKey = hasDraftProblem ? null : activeTemplateKey
@@ -526,9 +565,15 @@ export function RoleEditorPage({
     baselineRef.current = baseline
   }, [baseline])
 
-  const patchDraftRef = useCallback((patch: Partial<RoleDraftFields>) => {
-    draftRef.current = { ...draftRef.current, ...patch }
-  }, [])
+  const patchDraftRef = useCallback(
+    (patch: Partial<RoleDraftFields>) => {
+      draftRef.current = { ...draftRef.current, ...patch }
+      if (undoSnapshotRef.current !== null) {
+        clearUndoToast()
+      }
+    },
+    [clearUndoToast],
+  )
 
   const isLiveDirty = useCallback(() => isRoleDraftDirty(draftRef.current, baselineRef.current), [])
   const dirty = useMemo(() => isRoleDraftDirty(currentDraft, baseline), [currentDraft, baseline])
@@ -601,27 +646,16 @@ export function RoleEditorPage({
   )
 
   const applyTemplate = (key: RoleStarterTemplateKey) => {
-    if (
-      mode === 'edit' ||
-      saving ||
-      deleting ||
-      savingRef.current ||
-      key === shownActiveTemplateKey
-    ) {
+    if (isEdit || saving || deleting || savingRef.current || key === shownActiveTemplateKey) {
       return
     }
     const tpl = ROLE_STARTER_TEMPLATES.find((entry) => entry.key === key)
     if (!tpl) return
     const nextDraft = starterRoleTemplateDraft(tpl, existingUserSlugs, t)
-    const hasAnyContent =
-      isRoleDraftDirty(currentDraft, EMPTY_ROLE_DRAFT) ||
-      title.trim().length > 0 ||
-      slug.trim().length > 0 ||
-      description.trim().length > 0 ||
-      instructions.trim().length > 0
+    const hasAnyContent = isRoleDraftDirty(currentDraft, EMPTY_ROLE_DRAFT)
     const onUneditedTemplate =
       activeTemplateKey !== null ||
-      (appliedTemplate !== null && !isRoleDraftDirty(currentDraft, appliedTemplate))
+      (appliedTemplate !== null && !isRoleDraftDirty(currentDraft, appliedTemplate.draft))
     const hadCustomDraft = !onUneditedTemplate && hasAnyContent
     const snapshot = hadCustomDraft
       ? {
@@ -630,13 +664,17 @@ export function RoleEditorPage({
           appliedTemplate,
           slugTouched,
           fromCopySource,
+          wasDirty: dirty,
         }
       : undoSnapshotRef.current
     undoSnapshotRef.current = snapshot
 
-    setAppliedTemplate(nextDraft)
-    setBaseline(nextDraft)
-    baselineRef.current = nextDraft
+    const keepDirty = dirty || Boolean(snapshot?.wasDirty)
+    const nextBaseline = keepDirty ? EMPTY_ROLE_DRAFT : nextDraft
+
+    setAppliedTemplate({ key, draft: nextDraft })
+    setBaseline(nextBaseline)
+    baselineRef.current = nextBaseline
     setTitle(nextDraft.title)
     setSlug(nextDraft.slug)
     setSlugTouched(true)
@@ -780,11 +818,11 @@ export function RoleEditorPage({
         subtitle={pageSubtitle}
       />
 
-      {mode !== 'edit' && (
+      {!isEdit && (
         <NewRoleTemplates
-          key={mode === 'copy' ? 'copy' : 'create'}
+          key={item}
           activeKey={shownActiveTemplateKey}
-          isCopy={mode === 'copy'}
+          isCopy={isCopy}
           disabled={saving || deleting}
           onSelect={applyTemplate}
         />

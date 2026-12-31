@@ -1,6 +1,6 @@
 // Collapsible starter role template cards shown at the top of Settings › Roles › New role.
 
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { ArrowDown01Icon, ArrowRight01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -59,8 +59,8 @@ export function NewRoleTemplates({
               <span className="ui-as-section-head__count">{ROLE_STARTER_TEMPLATES.length}</span>
               {!open && activeTemplate && (
                 <span className="kro-tpl-head__picked">
-                  <Icon icon={Tick02Icon} size={12} />
                   <span>{t(activeTemplate.titleKey)}</span>
+                  <Icon icon={Tick02Icon} size={12} />
                 </span>
               )}
             </span>
@@ -118,6 +118,7 @@ function RoleTemplateCard({
   onSelect: (key: RoleStarterTemplateKey) => void
 }) {
   const { t } = useTranslation('settings')
+  const descriptionId = useId()
   const title = t(template.titleKey)
   return (
     <button
@@ -126,17 +127,18 @@ function RoleTemplateCard({
       data-selected={selected || undefined}
       aria-current={selected ? 'true' : undefined}
       aria-label={t('roles.templatesSection.fill', { name: title })}
+      aria-describedby={descriptionId}
       onClick={() => onSelect(template.key)}
       className="ui-sg-card kro-tpl-card"
     >
       <b>{title}</b>
-      <p>{t(template.descriptionKey)}</p>
+      <p id={descriptionId}>{t(template.descriptionKey)}</p>
       <span className="kro-tpl-card__foot">
         <Pill>{template.slug}</Pill>
         <span aria-hidden className="kro-tpl-card__use">
           {selected ? (
             <>
-              <Icon icon={Tick02Icon} size={12} /> {t('roles.templatesSection.selected')}
+              {t('roles.templatesSection.selected')} <Icon icon={Tick02Icon} size={12} />
             </>
           ) : (
             <>

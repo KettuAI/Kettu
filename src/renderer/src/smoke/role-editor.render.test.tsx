@@ -451,6 +451,9 @@ describe('The role editor', () => {
     expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).not.toBeNull()
 
     const reviewerCard = screen.getByRole('button', { name: 'Fill from Code Reviewer' })
+    const describedById = reviewerCard.getAttribute('aria-describedby')
+    expect(describedById).toBeTruthy()
+    expect(document.getElementById(describedById!)?.textContent).toContain('Strict code review')
     expect(reviewerCard.getAttribute('aria-current')).toBeNull()
     act(() => void fireEvent.click(reviewerCard))
     await settle()
@@ -626,7 +629,75 @@ describe('The role editor', () => {
     expect(() => fireEvent.click(undoBeforeUnmount)).not.toThrow()
   })
 
-  it('keeps the original custom Undo snapshot when occupied slugs arrive asynchronously after applying a template', async () => {
+  it('keeps the unsaved-changes guard active on Escape when overwriting a dirty draft and invalidates Undo on manual edits', async () => {
+    act(() => openSettingsItem('roles', 'new'))
+    const view = render(
+      <>
+        <Toaster />
+        <SettingsDialogFrame open titleId="settings-roles">
+          <Host>
+            <Page />
+          </Host>
+        </SettingsDialogFrame>
+      </>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    type(/^Name/, 'Custom Security Role')
+    type(/^Role instructions/, 'Never drop unsaved edits silently.')
+    expect(hasDirtyUnsavedGuard('settings')).toBe(true)
+
+    const reviewerCard = screen.getByRole('button', { name: 'Fill from Code Reviewer' })
+    act(() => void fireEvent.click(reviewerCard))
+    await settle()
+
+    // Overwriting a dirty draft keeps dirty === true so Escape will not silently exit and lose the custom draft.
+    expect(hasDirtyUnsavedGuard('settings')).toBe(true)
+    reviewerCard.focus()
+    act(() => void fireEvent.keyDown(reviewerCard, { key: 'Escape' }))
+    await settle()
+    expect(useViewStore.getState().settings.item).toBe('new')
+
+    // Manually editing any field while the Undo toast is open invalidates Undo so a late click cannot clobber the edit.
+    const undoButton = screen.getByRole('button', { name: 'Undo' })
+    type(/^Short description/, 'Refined reviewer summary')
+    act(() => void fireEvent.click(undoButton))
+    await settle()
+    expect(field(/^Name/).value).toBe('Code Reviewer')
+    expect(field(/^Short description/).value).toBe('Refined reviewer summary')
+    view.unmount()
+
+    // Starting from template:architect, making custom edits, and re-clicking Architecture Reviewer still guards Escape.
+    act(() => runWithoutUnsavedGuard(() => openSettingsItem('roles', 'template:architect')))
+    render(
+      <>
+        <Toaster />
+        <SettingsDialogFrame open titleId="settings-roles">
+          <Host>
+            <Page />
+          </Host>
+        </SettingsDialogFrame>
+      </>,
+      guard.rootOptions,
+    )
+    await settle()
+    expect(hasDirtyUnsavedGuard('settings')).toBe(false)
+
+    type(/^Role instructions/, 'Customized architecture checklist.')
+    expect(hasDirtyUnsavedGuard('settings')).toBe(true)
+
+    const architectCard = screen.getByRole('button', { name: 'Fill from Architecture Reviewer' })
+    act(() => void fireEvent.click(architectCard))
+    await settle()
+    expect(hasDirtyUnsavedGuard('settings')).toBe(true)
+    architectCard.focus()
+    act(() => void fireEvent.keyDown(architectCard, { key: 'Escape' }))
+    await settle()
+    expect(useViewStore.getState().settings.item).toBe('template:architect')
+  })
+
+  it('auto-deduplicates colliding slugs and preserves the custom Undo snapshot when roles.listEditable resolves late, and keeps copy flows collapsed across async load and item switches', async () => {
     roles = []
     act(() => openSettings('roles'))
     act(() => openSettingsItem('roles', 'new'))
@@ -649,7 +720,7 @@ describe('The role editor', () => {
       )
     }
 
-    render(
+    const view = render(
       <>
         <Toaster />
         <DelayedHost>
@@ -670,16 +741,22 @@ describe('The role editor', () => {
     await settle()
     expect(field(/^Slug/).value).toBe('code-reviewer')
     expect(reviewerCard.getAttribute('aria-current')).toBe('true')
+    expect(hasDirtyUnsavedGuard('settings')).toBe(true)
 
-    // Late host response arrives reporting 'code-reviewer' already exists on disk.
+    // Late host response arrives reporting 'code-reviewer' already exists on disk -> unmodified template deduplicates to 'code-reviewer-2' and keeps Save enabled.
     await act(async () => {
       resolveLateList?.({ roles: [role('code-reviewer', 'Existing Reviewer')], rolesDir: null })
     })
     await settle()
 
-    expect(reviewerCard.getAttribute('aria-current')).toBeNull()
+    expect(field(/^Slug/).value).toBe('code-reviewer-2')
+    expect(reviewerCard.getAttribute('aria-current')).toBe('true')
+    expect((screen.getByRole('button', { name: 'Save role' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    )
+    expect(hasDirtyUnsavedGuard('settings')).toBe(true)
 
-    // Switching to Architecture Reviewer (or re-clicking Code Reviewer) must preserve 'Custom Planner' in Undo.
+    // Switching to Architecture Reviewer must still preserve 'Custom Planner' in Undo.
     act(
       () =>
         void fireEvent.click(
@@ -695,5 +772,46 @@ describe('The role editor', () => {
     expect(field(/^Name/).value).toBe('Custom Planner')
     expect(field(/^Role instructions/).value).toBe('Keep my original custom instructions.')
     expect(hasDirtyUnsavedGuard('settings')).toBe(true)
+    view.unmount()
+
+    // Reopening directly on a copy:* item before roles.listEditable resolves starts collapsed, never writes localStorage, and resets collapsed on copy-to-copy navigation.
+    resolveLateList = null
+    act(() => runWithoutUnsavedGuard(() => openSettingsItem('roles', 'copy:user:alpha')))
+    render(
+      <>
+        <Toaster />
+        <DelayedHost>
+          <Page />
+        </DelayedHost>
+      </>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).toBeNull()
+    act(() => void fireEvent.click(screen.getByRole('button', { name: /Start from a template/i })))
+    await settle()
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).not.toBeNull()
+    act(() => void fireEvent.click(screen.getByRole('button', { name: /Start from a template/i })))
+    await settle()
+    expect(readJson(ROLE_TEMPLATES_OPEN_KEY, null)).toBeNull()
+
+    await act(async () => {
+      resolveLateList?.({
+        roles: [role('alpha', 'Alpha Role'), role('beta', 'Beta Role')],
+        rolesDir: null,
+      })
+    })
+    await settle()
+
+    act(() => void fireEvent.click(screen.getByRole('button', { name: /Start from a template/i })))
+    await settle()
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).not.toBeNull()
+
+    act(() => runWithoutUnsavedGuard(() => openSettingsItem('roles', 'copy:user:beta')))
+    await settle()
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Duplicate role')
+    expect(field(/^Name/).value).toBe('Beta Role (Copy)')
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).toBeNull()
   })
 })
