@@ -381,7 +381,7 @@ async function readSessionFile(
 
       rows.push({
         key: `gemini:${recordSession}:${msgId}`,
-        insertOnly: item.insertOnly,
+        ...(item.insertOnly ? { insertOnly: true } : {}),
         source: 'log',
         agentId,
         sessionId,
