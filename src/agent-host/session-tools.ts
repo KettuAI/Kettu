@@ -4671,6 +4671,7 @@ export class SessionTools {
         ...(from !== undefined ? { from } : {}),
         ...(botUserSession ? { botUserSession: true } : {}),
       })
+      await raise.apply()
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
       await raise.undo()
