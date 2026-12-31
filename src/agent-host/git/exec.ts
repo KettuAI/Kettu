@@ -86,7 +86,7 @@ export const CHILD_ENV: NodeJS.ProcessEnv = {
   GH_PROMPT_DISABLED: '1',
   GH_NO_UPDATE_NOTIFIER: '1',
   GLAB_CHECK_UPDATE: 'false',
-  NO_PROMPT: '1',
+  GLAB_NO_PROMPT: '1',
   LC_ALL: 'C',
 }
 
