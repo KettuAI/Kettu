@@ -4,9 +4,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { EditableKettuRole, SaveKettuRoleParams } from '@shared/agent-host'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
+import { Toaster } from '@renderer/components/ui/toast'
+import { ROLE_TEMPLATES_OPEN_KEY } from '@renderer/features/settings/roles/role-template-cards'
 import { useRolesSection } from '@renderer/features/settings/roles/roles-section'
+import { SettingsDialogFrame } from '@renderer/features/settings/settings-dialog'
 import type { HostRequest } from '@renderer/lib/host'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
+import { readJson, removeKey } from '@renderer/lib/storage'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { HostScopeContext, useHostScope } from '@renderer/stores/host-scope'
@@ -86,6 +90,7 @@ async function rename() {
 }
 
 beforeEach(async () => {
+  removeKey(ROLE_TEMPLATES_OPEN_KEY)
   await applyLanguage('en')
   await i18n.changeLanguage('en')
   seedStores()
@@ -99,6 +104,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  removeKey(ROLE_TEMPLATES_OPEN_KEY)
   guard.restore()
 })
 
@@ -426,5 +432,197 @@ describe('The role editor', () => {
     expect(groupedItems.some((text) => text.includes('Managed Temp'))).toBe(false)
     expect(document.body.textContent).toContain('Acme Relay')
     guard.expectNoCrash('role editor')
+  })
+
+  it('offers starter templates in New role when roles already exist, deduplicates colliding slugs, leaves on Escape, and hides templates in Edit role', async () => {
+    roles = [role('code-reviewer', 'Existing Code Reviewer')]
+    act(() => openSettingsItem('roles', 'new'))
+    const view = render(
+      <SettingsDialogFrame open titleId="settings-roles">
+        <Host>
+          <Page />
+        </Host>
+      </SettingsDialogFrame>,
+      guard.rootOptions,
+    )
+    await settle()
+    guard.expectNoCrash('new role starter templates')
+
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).not.toBeNull()
+
+    const reviewerCard = screen.getByRole('button', { name: 'Fill from Code Reviewer' })
+    expect(reviewerCard.getAttribute('aria-current')).toBeNull()
+    act(() => void fireEvent.click(reviewerCard))
+    await settle()
+
+    expect(reviewerCard.getAttribute('aria-current')).toBe('true')
+    expect(field(/^Name/).value).toBe('Code Reviewer')
+    expect(field(/^Slug/).value).toBe('code-reviewer-2')
+    expect(field(/^Short description/).value).toContain('Strict code review')
+    expect(field(/^Role instructions/).value).toContain('senior code reviewer')
+    expect(hasDirtyUnsavedGuard('settings')).toBe(false)
+    expect((screen.getByRole('button', { name: 'Save role' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    )
+
+    // Pressing Escape with the templates disclosure open and an unmodified template applied steps back cleanly.
+    reviewerCard.focus()
+    act(() => void fireEvent.keyDown(reviewerCard, { key: 'Escape' }))
+    await settle()
+    expect(useViewStore.getState().settings.item).toBeNull()
+    view.unmount()
+
+    // Editing an existing saved role hides the starter templates section.
+    await open('edit:code-reviewer')
+    expect(screen.queryByRole('region', { name: 'Start from a template' })).toBeNull()
+  })
+
+  it('starts collapsed on Duplicate without overwriting localStorage, resets copied model and dependencies on apply, and restores via Undo', async () => {
+    roles = [
+      {
+        ...role('team-lead', 'Team Lead'),
+        description: 'Coordinates frontend work',
+        suggests: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'high' },
+        needs: { skills: ['git', 'review'], mcp: ['github'] },
+      },
+    ]
+    act(() => openSettingsItem('roles', 'copy:user:team-lead'))
+    render(
+      <>
+        <Toaster />
+        <Host>
+          <Page />
+        </Host>
+      </>,
+      guard.rootOptions,
+    )
+    await settle()
+    guard.expectNoCrash('duplicate role templates')
+
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Duplicate role')
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).toBeNull()
+    expect(readJson(ROLE_TEMPLATES_OPEN_KEY, null)).toBeNull()
+
+    // Expanding inside a copy flow does not overwrite the user's persisted open preference.
+    act(() => void fireEvent.click(screen.getByRole('button', { name: /Start from a template/i })))
+    await settle()
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).not.toBeNull()
+    expect(readJson(ROLE_TEMPLATES_OPEN_KEY, null)).toBeNull()
+
+    const translatorCard = screen.getByRole('button', { name: 'Fill from Technical Translator' })
+    act(() => void fireEvent.click(translatorCard))
+    await settle()
+
+    expect(translatorCard.getAttribute('aria-current')).toBe('true')
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('New role')
+    expect(field(/^Name/).value).toBe('Technical Translator')
+    expect(field(/^Slug/).value).toBe('translator')
+    expect(field(/^Suggested model/).value).toBe('')
+    expect(field(/^Required skills/).value).toBe('')
+    expect(field(/^Required MCP servers/).value).toBe('')
+    expect(screen.getByRole('button', { name: 'Suggested agent' }).textContent).toContain(
+      'Follow current session',
+    )
+    expect(screen.getByRole('button', { name: 'Reasoning effort' }).textContent).toContain(
+      'Model default',
+    )
+    expect(hasDirtyUnsavedGuard('settings')).toBe(false)
+
+    // Clicking Undo restores all copied fields, dependencies, model suggestions, and duplicate header.
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Undo' })))
+    await settle()
+
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Duplicate role')
+    expect(field(/^Name/).value).toBe('Team Lead (Copy)')
+    expect(field(/^Slug/).value).toBe('team-lead-copy')
+    expect(field(/^Suggested model/).value).toBe('claude-sonnet-4-6')
+    expect(field(/^Required skills/).value).toBe('git, review')
+    expect(field(/^Required MCP servers/).value).toBe('github')
+    expect(screen.getByRole('button', { name: 'Suggested agent' }).textContent).toContain(
+      'claude-code',
+    )
+    expect(screen.getByRole('button', { name: 'Reasoning effort' }).textContent).toContain('high')
+    expect(hasDirtyUnsavedGuard('settings')).toBe(false)
+  })
+
+  it('preserves original custom draft Undo snapshot across template switches, guards Undo re-entry and unmount, and persists collapse state', async () => {
+    act(() => openSettingsItem('roles', 'new'))
+    const view = render(
+      <>
+        <Toaster />
+        <Host>
+          <Page />
+        </Host>
+      </>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    type(/^Name/, 'Security Auditor')
+    type(/^Role instructions/, 'Audit auth boundaries.')
+    expect(hasDirtyUnsavedGuard('settings')).toBe(true)
+
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Fill from Code Reviewer' })))
+    await settle()
+    expect(screen.getAllByText('Applied “Code Reviewer”').length).toBeGreaterThan(0)
+
+    // Switching directly to Architecture Reviewer keeps the original custom draft snapshot and updates the toast.
+    act(
+      () =>
+        void fireEvent.click(
+          screen.getByRole('button', { name: 'Fill from Architecture Reviewer' }),
+        ),
+    )
+    await settle()
+    expect(screen.getAllByText('Applied “Architecture Reviewer”').length).toBeGreaterThan(0)
+
+    // Collapsing shows the active template pill in the header and persists false to localStorage.
+    act(() => void fireEvent.click(screen.getByRole('button', { name: /Start from a template/i })))
+    await settle()
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).toBeNull()
+    expect(document.querySelector('.kro-tpl-head__picked')?.textContent).toContain(
+      'Architecture Reviewer',
+    )
+    expect(readJson(ROLE_TEMPLATES_OPEN_KEY, true)).toBe(false)
+
+    const undoButton = screen.getByRole('button', { name: 'Undo' })
+    act(() => void fireEvent.click(undoButton))
+    await settle()
+
+    expect(field(/^Name/).value).toBe('Security Auditor')
+    expect(field(/^Role instructions/).value).toBe('Audit auth boundaries.')
+    expect(hasDirtyUnsavedGuard('settings')).toBe(true)
+
+    // Editing while the dismissed toast is exiting and clicking Undo again is ignored by undoToastSeqRef.
+    type(/^Role instructions/, 'Post-undo edit')
+    act(() => void fireEvent.click(undoButton))
+    await settle()
+    expect(field(/^Role instructions/).value).toBe('Post-undo edit')
+    view.unmount()
+
+    // Remounting a fresh New role reads persisted collapsed state; unmounting Page while Toaster stays alive invalidates Undo.
+    act(() => runWithoutUnsavedGuard(() => openSettingsItem('roles', 'new')))
+    const second = render(
+      <>
+        <Toaster />
+        <Host>
+          <Page />
+        </Host>
+      </>,
+      guard.rootOptions,
+    )
+    await settle()
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).toBeNull()
+
+    act(() => void fireEvent.click(screen.getByRole('button', { name: /Start from a template/i })))
+    await settle()
+    type(/^Role instructions/, 'Before unmount')
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Fill from Code Reviewer' })))
+    await settle()
+    const undoBeforeUnmount = screen.getByRole('button', { name: 'Undo' })
+
+    second.rerender(<Toaster />)
+    await settle()
+    expect(() => fireEvent.click(undoBeforeUnmount)).not.toThrow()
   })
 })

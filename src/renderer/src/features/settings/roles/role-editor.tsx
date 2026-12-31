@@ -29,7 +29,6 @@ import {
   roleMarkdownBytes,
   roleSaveParams,
   roleSlugError,
-  validRoleSlug,
   validateRoleDraft,
   type RoleDraftFields,
 } from '@shared/role-editor-draft'
@@ -57,7 +56,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { toast } from '@renderer/components/ui/toast'
+import { dismissToast, toast, undoToast } from '@renderer/components/ui/toast'
 import { SheetTextarea } from '@renderer/components/ui/themed-field'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
 import { namedModelText, originText } from '@renderer/features/agents/model-origins'
@@ -88,30 +87,31 @@ import {
 import { modelGroups, modelName, rowValue } from '../model-picker-options'
 import { ModelRadioGroups } from '../model-radio-groups'
 import { Group, ItemPageHeader } from '../rows'
+import { NewRoleTemplates } from './role-template-cards'
 import {
   ROLE_EDITOR_ITEM_COPY_PREFIX,
   ROLE_EDITOR_ITEM_EDIT_PREFIX,
   ROLE_EDITOR_ITEM_TEMPLATE_PREFIX,
   ROLE_STARTER_TEMPLATES,
+  matchingRoleTemplateKey,
   roleEditItem,
+  starterRoleTemplateDraft,
   type RoleStarterTemplateKey,
 } from './role-templates'
 
 const FALLBACK_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const SLOT = '\uE001'
-
-function pickUniqueCopySlug(base: string, taken: ReadonlySet<string>): string {
-  const cleaned = validRoleSlug(base) ? base : 'custom-role'
-  if (!hasRoleSlugConflict(cleaned, taken, null)) return cleaned
-  const withCustom = `${cleaned}-custom`.slice(0, 64)
-  if (validRoleSlug(withCustom) && !hasRoleSlugConflict(withCustom, taken, null)) {
-    return withCustom
-  }
-  for (let i = 2; i < 100; i++) {
-    const candidate = `${cleaned}-${i}`.slice(0, 64)
-    if (validRoleSlug(candidate) && !hasRoleSlugConflict(candidate, taken, null)) return candidate
-  }
-  return cleaned
+const ROLE_TEMPLATE_UNDO_TOAST_ID = 'role-template-undo'
+const EMPTY_ROLE_DRAFT: RoleDraftFields = {
+  title: '',
+  slug: '',
+  description: '',
+  agent: '',
+  model: '',
+  effort: '',
+  skills: '',
+  mcp: '',
+  instructions: '',
 }
 
 function toRoleDraftFields(draft: {
@@ -211,16 +211,8 @@ export function RoleEditorPage({
         return {
           mode: 'create',
           previousSlug: null,
-          title: t(tpl.titleKey),
-          slug: pickUniqueCopySlug(tpl.slug, existingUserSlugs),
           slugTouched: true,
-          description: t(tpl.descriptionKey),
-          agent: '',
-          model: '',
-          effort: '',
-          skills: '',
-          mcp: '',
-          instructions: t(tpl.instructionsKey),
+          ...starterRoleTemplateDraft(tpl, existingUserSlugs, t),
         }
       }
     }
@@ -255,6 +247,7 @@ export function RoleEditorPage({
   const [skillsText, setSkillsText] = useState(initial.skills)
   const [mcpText, setMcpText] = useState(initial.mcp)
   const [instructions, setInstructions] = useState(initial.instructions)
+  const [fromCopySource, setFromCopySource] = useState(initial.mode === 'copy')
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -279,6 +272,7 @@ export function RoleEditorPage({
     setSkillsText(initial.skills)
     setMcpText(initial.mcp)
     setInstructions(initial.instructions)
+    setFromCopySource(initial.mode === 'copy')
     setError(null)
   }
   const effectivePreviousSlug = persistedSlug ?? initial.previousSlug
@@ -470,13 +464,36 @@ export function RoleEditorPage({
   const mountedRef = useRef(true)
   const savingRef = useRef(false)
   const savedRef = useRef<{ item: string; slug: string } | null>(null)
+  const undoToastSeqRef = useRef(0)
+  const undoSnapshotRef = useRef<{
+    draft: RoleDraftFields
+    baseline: RoleDraftFields
+    slugTouched: boolean
+    fromCopySource: boolean
+  } | null>(null)
+
+  const clearUndoToast = useCallback(() => {
+    undoToastSeqRef.current += 1
+    undoSnapshotRef.current = null
+    dismissToast(ROLE_TEMPLATE_UNDO_TOAST_ID)
+  }, [])
+
+  const activeTemplateKey = useMemo(
+    () => (mode === 'edit' ? null : matchingRoleTemplateKey(currentDraft, existingUserSlugs, t)),
+    [mode, currentDraft, existingUserSlugs, t],
+  )
+  const hasDraftProblem = Boolean(titleError || descriptionError || slugError || tooLarge)
+  const shownActiveTemplateKey = hasDraftProblem ? null : activeTemplateKey
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      clearUndoToast()
     }
-  }, [])
+  }, [clearUndoToast])
+
+  useEffect(() => () => clearUndoToast(), [draftKey, clearUndoToast])
 
   // Settings keeps its place when it closes. The page is keyed by that place, so it can take the
   // saved slug only once the editor is gone, or what was typed since the save would be lost.
@@ -520,6 +537,7 @@ export function RoleEditorPage({
   const saveDraft = useCallback(
     async ({ exitOnSuccess }: { exitOnSuccess: boolean }): Promise<boolean> => {
       if (savingRef.current || !canSubmit) return false
+      clearUndoToast()
       savingRef.current = true
       setSaving(true)
       setError(null)
@@ -563,6 +581,7 @@ export function RoleEditorPage({
     },
     [
       canSubmit,
+      clearUndoToast,
       currentDraft,
       effectivePreviousSlug,
       item,
@@ -574,12 +593,103 @@ export function RoleEditorPage({
     ],
   )
 
+  const applyTemplate = (key: RoleStarterTemplateKey) => {
+    if (
+      mode === 'edit' ||
+      saving ||
+      deleting ||
+      savingRef.current ||
+      key === shownActiveTemplateKey
+    ) {
+      return
+    }
+    const tpl = ROLE_STARTER_TEMPLATES.find((entry) => entry.key === key)
+    if (!tpl) return
+    const nextDraft = starterRoleTemplateDraft(tpl, existingUserSlugs, t)
+    const hasAnyContent =
+      isRoleDraftDirty(currentDraft, EMPTY_ROLE_DRAFT) ||
+      title.trim().length > 0 ||
+      slug.trim().length > 0 ||
+      description.trim().length > 0 ||
+      instructions.trim().length > 0
+    const hadCustomDraft = activeTemplateKey === null && hasAnyContent
+    const snapshot = hadCustomDraft
+      ? {
+          draft: { ...currentDraft },
+          baseline: { ...baseline },
+          slugTouched,
+          fromCopySource,
+        }
+      : undoSnapshotRef.current
+    undoSnapshotRef.current = snapshot
+
+    setBaseline(nextDraft)
+    baselineRef.current = nextDraft
+    setTitle(nextDraft.title)
+    setSlug(nextDraft.slug)
+    setSlugTouched(true)
+    setDescription(nextDraft.description)
+    setAgent(nextDraft.agent)
+    setModel(nextDraft.model)
+    setEffort(nextDraft.effort)
+    setSkillsText(nextDraft.skills)
+    setMcpText(nextDraft.mcp)
+    setInstructions(nextDraft.instructions)
+    setFromCopySource(false)
+    setError(null)
+    draftRef.current = nextDraft
+
+    if (snapshot) {
+      const toastSeq = ++undoToastSeqRef.current
+      undoToast(
+        { title: t('roles.templatesSection.appliedToast', { name: nextDraft.title }) },
+        {
+          label: t('roles.templatesSection.undo'),
+          onClick: () => {
+            if (!mountedRef.current || savingRef.current || undoToastSeqRef.current !== toastSeq) {
+              return
+            }
+            undoToastSeqRef.current += 1
+            undoSnapshotRef.current = null
+            const restored = { ...snapshot.draft }
+            const restoredBaseline = { ...snapshot.baseline }
+            setBaseline(restoredBaseline)
+            baselineRef.current = restoredBaseline
+            setTitle(restored.title)
+            setSlug(restored.slug)
+            setSlugTouched(snapshot.slugTouched)
+            setDescription(restored.description)
+            setAgent(restored.agent)
+            setModel(restored.model)
+            setEffort(restored.effort)
+            setSkillsText(restored.skills)
+            setMcpText(restored.mcp)
+            setInstructions(restored.instructions)
+            setFromCopySource(snapshot.fromCopySource)
+            setError(null)
+            draftRef.current = restored
+          },
+        },
+        {
+          id: ROLE_TEMPLATE_UNDO_TOAST_ID,
+          onDismiss: () => {
+            if (undoToastSeqRef.current === toastSeq) {
+              undoToastSeqRef.current += 1
+              undoSnapshotRef.current = null
+            }
+          },
+        },
+      )
+    }
+  }
+
   const handleSave = () => {
     void saveDraft({ exitOnSuccess: true })
   }
 
   const handleDelete = async () => {
     if (!effectivePreviousSlug || deleting) return
+    clearUndoToast()
     setDeleting(true)
     setError(null)
     try {
@@ -596,17 +706,18 @@ export function RoleEditorPage({
     }
   }
 
+  const showingCopySource = mode === 'copy' && fromCopySource
   const pageTitle =
     mode === 'edit'
       ? t('roles.editor.editTitle')
-      : mode === 'copy'
+      : showingCopySource
         ? initial.source?.kind === 'user'
           ? t('roles.editor.duplicateTitle')
           : t('roles.editor.copyTitle')
         : t('roles.editor.newTitle')
 
   const pageSubtitle =
-    mode !== 'copy' || !initial.source
+    !showingCopySource || !initial.source
       ? t('roles.editor.subtitle')
       : initial.source.kind === 'plugin'
         ? t('roles.editor.copySubtitle', { plugin: initial.source.title })
@@ -655,6 +766,16 @@ export function RoleEditorPage({
         }
         subtitle={pageSubtitle}
       />
+
+      {mode !== 'edit' && (
+        <NewRoleTemplates
+          key={mode === 'copy' ? 'copy' : 'create'}
+          activeKey={shownActiveTemplateKey}
+          isCopy={mode === 'copy'}
+          disabled={saving || deleting}
+          onSelect={applyTemplate}
+        />
+      )}
 
       <Group>
         <div className="kro-form">
