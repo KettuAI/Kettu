@@ -15139,6 +15139,22 @@ export class SessionManager {
       const inherited = this.recordOf(params.parentId).worktree
       if (inherited) worktree = cloneWorktreeRecord(inherited)
     }
+    const checkParent = (): void => {
+      if (params.parentId === undefined) return
+      try {
+        this.assertValidParentForChild(params.parentId, {
+          allowNonUserOrigin: params.startedBy !== undefined,
+        })
+      } catch (error) {
+        if (newWorktree && worktree) {
+          this.deps.worktrees?.stop(worktree.path)
+          this.worktrees.dropBranchName(worktree.path)
+          void this.worktrees.discardWorktree(projectPath, worktree)
+        }
+        throw error
+      }
+    }
+    checkParent()
     const now = this.now()
     const givenTitle = params.title?.trim() ? params.title : null
     const parentRecord = params.parentId !== undefined ? this.recordOf(params.parentId) : undefined
@@ -15219,6 +15235,7 @@ export class SessionManager {
     const options = resolvedProvider.options
     const externalConfigChanged =
       (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
+    checkParent()
     const live = this.makeLive(record, false, 'starting')
     live.followedBrowser = params.followedBrowser ?? null
     if (externalConfigChanged) live.externalConfigChanged = true
@@ -41483,6 +41500,14 @@ export class SessionManager {
         resolvedTarget = resolved.projectPath
         if (resolved.kind === 'existing_worktree') existingWorktree = resolved.worktree
       }
+      if (params.parentId !== undefined) {
+        const opt = { allowNonUserOrigin: false }
+        const p = this.assertValidParentForChild(params.parentId, opt).projectPath
+        if (targetHostId !== this.hostId) throw new HostError('restricted', 'Same host required.')
+        if (params.projectPath === undefined) resolvedTarget = p
+        if (resolvedTarget === null || !samePath(p, resolvedTarget, this.deps.platform))
+          throw invalidParams(t('session.subSessionProject'))
+      }
       const plugin = pluginOfStarter(callerId)
       const starter: ReturnType<PluginSteering['started']> =
         plugin !== null
@@ -41504,6 +41529,7 @@ export class SessionManager {
       const summary = await this.create({
         agentId: params.agentId,
         projectPath: resolvedTarget,
+        ...(params.parentId === undefined ? {} : { parentId: params.parentId }),
         requestedProjectPath: params.projectPath ?? undefined,
         ...(existingWorktree ? { existingWorktree } : {}),
         options,
@@ -41613,7 +41639,7 @@ export class SessionManager {
     if (!options.allowNonUserOrigin && parent.origin !== 'user') {
       throw new HostError('restricted', t('session.subSessionNotUser'))
     }
-    if (this.isArchived(parent)) {
+    if (this.isArchived(parent) || this.isTeardownPending(parent.id)) {
       throw new HostError('restricted', t('session.archived'))
     }
     if (this.isProjectArchived(parent)) {

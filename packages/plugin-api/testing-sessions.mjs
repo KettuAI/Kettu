@@ -14,10 +14,11 @@ const copy = (value) => JSON.parse(JSON.stringify(value))
  *   now: () => number,
  *   actions: Array<{ call: string, options: Record<string, unknown> }>,
  *   show: (session: any) => any,
+ *   owned?: Set<string>,
  * }} parts
  *   `show` gives a session as the plugin's permissions let it see one.
  */
-export function sessionStandIns({ options, permissions, now, actions, show }) {
+export function sessionStandIns({ options, permissions, now, actions, show, owned = new Set() }) {
   /** @type {Map<string, any>} */
   const sessions = new Map(
     (options.sessions ?? []).map((session) => /** @type {[string, any]} */ ([session.id, session])),
@@ -53,7 +54,7 @@ export function sessionStandIns({ options, permissions, now, actions, show }) {
     atOnce: null,
     perDay: null,
     working: [...own].filter((id) => working(find(id))).length,
-    startedToday: own.size,
+    startedToday: owned.size,
     widestMode: 'default',
     ...options.sessionLimits,
   })
@@ -85,6 +86,7 @@ export function sessionStandIns({ options, permissions, now, actions, show }) {
     }
     sessions.set(id, info)
     own.add(id)
+    owned.add(id)
     return show(info)
   }
   /** @param {string} id @param {Record<string, unknown>} patch */
@@ -130,6 +132,7 @@ export function sessionStandIns({ options, permissions, now, actions, show }) {
           if (typeof started?.id === 'string') {
             sessions.set(started.id, started)
             own.add(started.id)
+            owned.add(started.id)
           }
           return started
         }

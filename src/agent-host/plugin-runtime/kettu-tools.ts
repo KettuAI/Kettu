@@ -50,6 +50,7 @@ export interface PluginToolCallOptions {
   project?: string | null
   /** A session the plugin works for now. */
   session?: string
+  asChild?: boolean
 }
 
 export interface KettuToolsDeps {
@@ -66,6 +67,7 @@ export interface KettuToolsDeps {
   titleOf(pluginId: string): string | null
   /** The folder of the project a plugin names; throws when there is none. */
   project(ref: string): Promise<string>
+  canParent?: (pluginId: string, sessionId: string, hasControl: boolean) => boolean
   /** Whether the plugin works for the session now. */
   worksFor(pluginId: string, sessionId: string): boolean
   /** The project and the folder of a session. */
@@ -167,7 +169,14 @@ export class KettuTools {
     const rule = this.allowed(context, name)
     const { pluginId } = context
     const { session } = options
-    if (session !== undefined && !this.deps.worksFor(pluginId, session)) {
+    if (options.asChild === true) {
+      if (name !== 'start_session' || !session?.trim()) {
+        throw new Error('asChild applies only to "start_session" and requires { session }')
+      }
+      const ctrl = context.permissions.includes('sessions.control')
+      if (!this.deps.worksFor(pluginId, session) && !this.deps.canParent?.(pluginId, session, ctrl))
+        throw new Error('With asChild, session must name a calling, started, or controlled parent')
+    } else if (session !== undefined && !this.deps.worksFor(pluginId, session)) {
       throw new Error(
         'session may name only the session whose agent called this plugin’s tool, given as the ' +
           'tool function’s second argument, and only while that call runs',
@@ -193,6 +202,7 @@ export class KettuTools {
         starterId: pluginStarter(pluginId),
         label: this.deps.titleOf(pluginId) ?? 'A plugin',
         transport: 'plugin',
+        ...(options.asChild && session ? { parentSessionId: session } : {}),
       },
     }
     if (rule.session) {
