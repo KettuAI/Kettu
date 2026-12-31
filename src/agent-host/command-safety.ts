@@ -185,9 +185,6 @@ const DESTRUCTIVE = new Set([
   'rp',
   'clear-content',
   'clc',
-  'set-content',
-  'sc',
-  'out-file',
   'clear-item',
   'cli',
   'format-volume',
@@ -838,6 +835,7 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
   const args = words.slice(1)
   if (head === '' || /^[-=]/.test(head) || /^(?:mkfs|newfs)[._]/.test(head)) return true
   if (head === 'sc' && /\.exe$/i.test(words[0]!)) return !/^(query(ex)?|qc)$/i.test(args[0] ?? '')
+  if (/^(set-content|sc|out-file)$/.test(head)) return true
   if (DESTRUCTIVE.has(head) || OPAQUE.has(head)) return true
   if (SHELLS.has(head) || SCRIPTS.has(head) || PYTHON.test(head)) {
     return unsafeInterpreter(args, open, PYTHON.test(head))
@@ -1055,35 +1053,35 @@ function unsafeDeno(args: readonly string[], open: boolean): boolean {
   return false
 }
 
-const DOCKER_GROUP = /^(system|container|image|volume|network|builder|buildx|compose)$/
-const DOCKER_ADMIN = /^(context|stack|service|secret|config|node|plugin|manifest|checkpoint|swarm)$/
-const DOCKER_OPT = /^(-[Hcl]|--(host|context|config|log-level|builder|tls(cacert|cert|key)))$/
-const COMPOSE_OPT = /^(-[fp]|--(file|project-(name|directory)|env-file|profile|ansi|progress))$/
-const KUBE_OPT = /^(-[nsv]|--(namespace|context|kubeconfig|server|cluster|user|as(-group)?))$/
-const INFRA_FLAGS = /^(-[DhVv]|--?(help|version)|--(debug|tls|tlsverify|compatibility))$/
+const INFRA_OPT: Record<string, RegExp> = {
+  docker: /^(-[cl]|--(context|log-level))$/,
+  compose: /^(-[fp]|--(file|project-(name|directory)|env-file|profile|ansi|progress))$/,
+  buildx: /^--builder$/,
+  kubectl: /^(-[nv]|--(namespace|context|cluster|user|v))$/,
+}
+const KUBE_OK = /^(get|describe|logs|explain|top|version|api-resources|api-versions|diff)$/
+const KUBE_BAD = /^--(kubeconfig|token|as(-group|-uid)?|server)(?:=|$)|^-s/
+const DOCKER_SUB = /^(compose|buildx|builder|system|container|image|volume|network|context|stack)$/
+const DOCKER_OK = /^(ps|ls|list|logs|inspect|top|port|history|info|version|df|show|images|du)$/
 
 function unsafeInfra(head: string, args: readonly string[], open: boolean): boolean {
   let group = head === 'docker-compose' ? 'compose' : head
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!
-    if (arg.startsWith('-')) {
-      const opt = head === 'kubectl' ? KUBE_OPT : group === 'compose' ? COMPOSE_OPT : DOCKER_OPT
-      if (arg.includes('=')) continue
-      if (head !== 'terraform' && arg[2] && opt.test(arg.slice(0, 2))) continue
-      if (head !== 'terraform' && opt.test(arg)) i++
-      else if (!INFRA_FLAGS.test(arg)) return true
-      continue
-    }
-    if (head === 'kubectl') return arg === 'delete' || arg === 'drain'
-    if (head === 'terraform') {
-      const destroy = /^--?destroy(=(1|t|true))?$/i
-      if (arg === 'apply') return open || args.slice(i + 1).some((a) => destroy.test(a))
-      if (arg === 'state') return args[i + 1] === undefined ? open : args[i + 1] === 'rm'
-      return arg === 'destroy'
-    }
-    if (group === 'docker' && (DOCKER_GROUP.test(arg) || DOCKER_ADMIN.test(arg))) group = arg
+    const [name, eq] = arg.split('=')
+    const opt = INFRA_OPT[group]
+    if (eq === undefined && opt?.test(arg)) i++
+    else if (opt?.test(eq === undefined ? arg.slice(0, 2) : name!)) continue
+    else if (/^(-[Dhv]|--?(help|version)|--debug)$/.test(arg)) continue
+    else if (group === 'terraform' && name === '-chdir' && eq !== undefined) continue
+    else if (group === 'docker' && DOCKER_SUB.test(arg)) group = arg === 'builder' ? 'buildx' : arg
     else if (group === 'buildx' && arg === 'history') group = arg
-    else return /^(rm|rmi|remove|prune|stop|kill|down|leave)$/.test(arg)
+    else if (group === 'kubectl')
+      return open || !KUBE_OK.test(arg) || args.slice(i + 1).some((a) => KUBE_BAD.test(a))
+    else if (group !== 'terraform') return !DOCKER_OK.test(arg)
+    else if (arg === 'plan') return open || args.slice(i + 1).some((a) => /^--?out(?:=|$)/.test(a))
+    else if (/^(state|workspace)$/.test(arg)) return !/^(list|show)$/.test(args[i + 1] ?? '')
+    else return !/^(version|validate|show|output|graph)$/.test(arg)
   }
   return open
 }

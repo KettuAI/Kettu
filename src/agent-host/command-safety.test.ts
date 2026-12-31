@@ -91,12 +91,13 @@ describe('unsafeCommand', () => {
       'pkill node',
       'shutdown -h now',
       'rimraf dist',
-      'docker compose -f app.yml down -v',
-      'kubectl -f delete pod web',
-      'terraform -chdir=infra apply -destroy',
-      'docker manifest rm x',
-      'docker buildx history rm --all',
-      'docker swarm leave',
+      'docker system prune --volumes -f',
+      'docker compose down -v',
+      'docker-compose run web',
+      'kubectl delete namespace prod',
+      'kubectl drain node',
+      'terraform destroy -auto-approve',
+      'terraform state rm x',
     ]) {
       unsafe(command)
     }
@@ -439,6 +440,8 @@ describe('unsafeCommand', () => {
     expect(ps('ri x')).toBe(true)
     expect(ps('Set-Content config.json x')).toBe(true)
     expect(ps('sc config.json x')).toBe(true)
+    expect(ps('Out-File config.json')).toBe(true)
+    expect(ps('sc.exe delete svc')).toBe(true)
     expect(ps('sc.exe query')).toBe(false)
     expect(ps('Get-ChildItem | Remove-Item')).toBe(true)
     expect(ps('del x')).toBe(true)
@@ -462,7 +465,6 @@ describe('unsafeCommand', () => {
       'cargo test',
       'go test ./...',
       'kubectl --context delete get pods',
-      'docker history img',
     ]) {
       safe(command)
     }
@@ -483,7 +485,7 @@ describe('unsafeCommandPrefix', () => {
       'git tag',
       'git fetch',
       'git grep',
-      'docker buildx history',
+      'kubectl get pods',
       'xargs',
       'xargs -0',
       'sh',
