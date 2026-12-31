@@ -1687,7 +1687,9 @@ describe('storing a thread again', () => {
   type Internals = {
     revive(sessionId: string): Promise<Live>
     emit(live: Live, patches: unknown[]): boolean
-    checkpoint(live: Live, options?: { final?: boolean }): void
+    checkpoints: {
+      checkpoint(live: Live, options?: { final?: boolean }): void
+    }
   }
 
   /** A stored session of two turns over a real thread database, whose writes `fail` may refuse. */
@@ -1985,9 +1987,9 @@ describe('storing a thread again', () => {
     })
     const live = await internals.revive('s1')
     internals.emit(live, [{ op: 'entry.add', entry: user('e:5') }])
-    internals.checkpoint(live)
+    internals.checkpoints.checkpoint(live)
     internals.emit(live, [{ op: 'entry.add', entry: reply('e:6') }])
-    internals.checkpoint(live, { final: true })
+    internals.checkpoints.checkpoint(live, { final: true })
     await vi.waitFor(() => expect(storedIds(db)).toEqual(['e:1', 'e:2', 'e:3', 'e:4', 'e:6']))
     release()
     await vi.waitFor(() => expect(storedIds(db)).toHaveLength(6))
@@ -2102,9 +2104,11 @@ describe('a long thread, of which memory holds the recent turns', () => {
   type Internals = {
     revive(sessionId: string): Promise<Live>
     emit(live: Live, patches: unknown[]): boolean
-    checkpoint(live: Live, options?: { final?: boolean }): void
+    checkpoints: {
+      checkpoint(live: Live, options?: { final?: boolean }): void
+      flushed(live: Live): Promise<void>
+    }
     ensureWhole(live: Live): Promise<void>
-    flushed(live: Live): Promise<void>
   }
 
   /** A session of `count` turns, 4 entries each, over a real thread database written after #156. */
@@ -2188,7 +2192,7 @@ describe('a long thread, of which memory holds the recent turns', () => {
       expect(live.thread.byId['e:4']).toMatchObject({ markdown: 'answer 0 and more' }),
     )
     expect(live.thread.order.slice(0, 3)).toEqual(['e:1', 'e:4', 'e:5'])
-    internals.checkpoint(live, { final: true })
+    internals.checkpoints.checkpoint(live, { final: true })
     await vi.waitFor(() =>
       expect(db.entry('s1', 'e:4')?.entry).toMatchObject({ markdown: 'answer 0 and more' }),
     )
@@ -2245,7 +2249,7 @@ describe('a long thread, of which memory holds the recent turns', () => {
         entryId: 'e:55',
       },
     ]
-    await internals.flushed(live)
+    await internals.checkpoints.flushed(live)
     // 840 entries: the window opens at the turn 500 back, and the 252 heavy ones before go.
     expect(live.windowFrom).toBe(340)
     expect(live.positions.size).toBe(840)
@@ -2269,7 +2273,7 @@ describe('a long thread, of which memory holds the recent turns', () => {
         .slice(600)
         .map(({ entry }) => ({ op: 'entry.add', entry })),
     )
-    await internals.flushed(live)
+    await internals.checkpoints.flushed(live)
     expect(live.windowFrom).toBe(0)
     expect(live.thread.order).toHaveLength(840)
     db.close()
