@@ -14,9 +14,9 @@ import { pathKey } from '../paths'
 import { agentAccountKey } from '../plugin-runtime/usage-api'
 import { snippetOf } from '../search/snippet'
 import type { SessionRecord } from '../storage'
-import { modeOptionId } from './config-values'
 import type { SessionManagerDeps } from './deps'
 import type { Live, Turn } from './live'
+import { cachedModeIdOf, storedModeOfRecord } from './native-caller'
 
 export interface PluginSessionsHost {
   readonly deps: SessionManagerDeps
@@ -226,9 +226,8 @@ export class PluginSessions {
       this.host.live.get(sessionId)?.thread.session.config ?? []
     const now = effectiveModeOf(record.agentId, config)
     if (now) return now.value
-    const option = modeOptionId(record.agentId)
-    const saved = option === null ? undefined : record.config?.[option]
-    return typeof saved === 'string' ? saved : null
+    const cachedModeId = cachedModeIdOf(record.agentId, this.host.deps.options)
+    return storedModeOfRecord(record, cachedModeId) ?? null
   }
 
   /** The messages of a session that hold every word, each with the turn it is in. */
