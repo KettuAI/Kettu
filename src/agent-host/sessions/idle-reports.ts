@@ -3,10 +3,11 @@
 import type { LastTurn } from '@shared/agent-host'
 import type { ReportPendingWork } from '@shared/host-dispatch'
 import { sanitizeSessionEndedFailure, type SessionEndedFailure } from '@shared/session-failure'
-import type { FromSession, Patch, StopReason } from '@shared/thread'
+import type { FromSession, Patch, QueuedPrompt, StopReason } from '@shared/thread'
 import { reportText } from '../session-tools/reports'
 import type { SessionRecord } from '../storage'
 import type { Live, Turn } from './live'
+import { delegatedWorkCallerOf } from './turn-end-attention'
 
 /**
  * Delay before reporting an idle `waitingBackground` reply segment to parent callers when the
@@ -494,6 +495,42 @@ export class IdleReportController {
     }
   }
 
+  /** A stopped or discarded directive cannot report through a future turn. */
+  interruptWork(
+    sessionId: string,
+    stopReason: 'cancelled' | null,
+    teardown = false,
+    dropped?: QueuedPrompt[],
+  ): void {
+    const live = this.host.getLive(sessionId)
+    if (!live || this.host.stopped()) return
+    const waiting = new Set<string>()
+    if (teardown && live.turn) {
+      for (const target of this.unreportedTargets(live, live.turn)) waiting.add(target.starterId)
+    }
+    for (const item of dropped ?? [...live.pendingInterSession, live.startingBotPrompt]) {
+      if (!item?.from) continue
+      const id = delegatedWorkCallerOf(item.from, sessionId)
+      if (!id || this.host.getRecord(id)?.origin !== 'bot_work') continue
+      waiting.add(id)
+      item.from = { ...item.from, report: false }
+    }
+    for (const id of waiting) {
+      if (this.host.getRecord(id)?.origin !== 'bot_work') continue
+      if (live.record.pendingIdleReports?.some((item) => item.starterId === id)) continue
+      const agent = this.host.agentName(sessionId)
+      const from: FromSession = {
+        sessionId,
+        title: this.host.toolName(sessionId),
+        ended: { agent, stopReason, completedAt: this.host.now() },
+      }
+      const epoch = this.host.stopEpochOf(id)
+      const valid = () => this.host.stopEpochOf(id) === epoch
+      const text = reportText(agent, sessionId, stopReason)
+      this.sendOne(id, text, from, valid, this.host.oweReport(id))
+    }
+  }
+
   /** Clears pending idle reports when a session is stopped via `stop_session`. */
   clearForStop(sessionId: string, callerSessionId?: string): void {
     this.cancelWaitingReport(sessionId)
@@ -506,6 +543,11 @@ export class IdleReportController {
       })
       return
     }
+    record.pendingIdleReports = record.pendingIdleReports.filter(
+      (item) => this.host.getRecord(item.starterId)?.origin === 'bot_work',
+    )
+    if (record.pendingIdleReports.length)
+      return this.flush(sessionId, 'cancelled', null, { writeNow: true })
     delete record.pendingIdleReports
     this.host.saveRecord(sessionId, true)
   }

@@ -3298,7 +3298,10 @@ export class BotManager {
   ): boolean {
     const request = this.findLatestRequestForSession(targetHostId, sessionId)
     if (!request) return false
-    if (request.archivedAt !== null || request.parentRequestId) return false
+    if (request.archivedAt !== null) return false
+    if (request.parentRequestId) {
+      return this.requests.get(request.parentRequestId)?.sessionId === callerSessionId
+    }
     if (request.source.kind === 'handoff') return false
     if (targetHostId === null && this.deps.sessions.botRefOf) {
       const ref = this.deps.sessions.botRefOf(sessionId)

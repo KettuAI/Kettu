@@ -228,6 +228,8 @@ function setup(
     planLimits?: PlanLimit[]
     now?: () => number
     attachments?: unknown
+    botWorkHasActiveRequest?: (id: string) => boolean
+    hasOpenReportingDispatchFrom?: (id: string) => boolean
     botWorkReportsTo?: (workSessionId: string, callerSessionId: string) => boolean
     modeChoices?: Array<{ value: string; name: string }>
   },
@@ -307,6 +309,12 @@ function setup(
     ...(extra?.now ? { now: extra.now } : {}),
     ...(extra?.attachments ? { attachments: extra.attachments as never } : {}),
     ...(extra?.botWorkReportsTo ? { botWorkReportsTo: extra.botWorkReportsTo } : {}),
+    ...(extra?.botWorkHasActiveRequest
+      ? { botWorkHasActiveRequest: extra.botWorkHasActiveRequest }
+      : {}),
+    ...(extra?.hasOpenReportingDispatchFrom
+      ? { hasOpenReportingDispatchFrom: extra.hasOpenReportingDispatchFrom }
+      : {}),
   })
   managers.push(sessions)
   return { sessions, fake, startedSessions, patchBatches, file, diagnostics }
@@ -326,6 +334,167 @@ describe('combineReportTexts', () => {
 })
 
 describe('independent inter-session communication channel', () => {
+  async function waitingHandoff() {
+    const state = { active: true, remote: false }
+    const { sessions, fake } = setup(false, undefined, {
+      botWorkHasActiveRequest: () => state.active,
+      hasOpenReportingDispatchFrom: () => state.remote,
+    })
+    await sessions.load()
+    const { sessionId } = await sessions.createBotWorkSession({
+      projectPath: dir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Coordinate a revision',
+      title: 'Follow-up',
+      level: 'read',
+      worktree: false,
+      bot: { botId: 'b', role: 'work', homeHostId: null, requestId: 'req2', sourceKind: 'handoff' },
+    })
+    const target = async () => (await sessions.create({ agentId: 'codex', projectPath: dir })).id
+    const send = (id: string, report = true) =>
+      sessions.sendFromBot(id, 'Revise', {
+        sessionId,
+        title: 'Follow-up',
+        bot: { id: 'b', name: 'Bot B', level: 'read' },
+        ...(!report ? { report: false } : {}),
+      })
+    const finish = async (index: number, pending: boolean) => {
+      fake.prompts[index]!.done.resolve({ stopReason: 'end_turn' })
+      await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+      expect(sessions.summary(sessionId).workPending === true).toBe(pending)
+    }
+    const reports = async () => (await sessions.snapshot(sessionId)).entries.filter(isReport)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    return { sessions, fake, state, sessionId, target, send, finish, reports }
+  }
+
+  it.each(['failed', 'stop', 'interrupt', 'archive', 'delete'] as const)(
+    'wakes a waiting handoff when an existing session ends with %s (#14508)',
+    async (outcome) => {
+      const { sessions, fake, target, send, finish, reports } = await waitingHandoff()
+      const id = await target()
+      await send(id)
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+      await finish(0, true)
+      if (outcome === 'failed') fake.prompts[1]!.done.reject(new Error('Revision failed'))
+      if (outcome === 'stop') await sessions.stopFromTool(id)
+      if (outcome === 'interrupt') await sessions.cancel(id)
+      if (outcome === 'archive') await sessions.archive(id, true)
+      if (outcome === 'delete') await sessions.delete(id)
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+      expect((await reports()).map((e) => e.from?.ended?.stopReason)).toEqual([
+        outcome === 'failed' ? null : 'cancelled',
+      ])
+      await finish(2, false)
+    },
+  )
+
+  it('does not wait for or wake on report: false (#14508)', async () => {
+    const { sessions, fake, target, send, finish, reports } = await waitingHandoff()
+    const id = await target()
+    await send(id, false)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    await finish(0, false)
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    expect(await reports()).toEqual([])
+  })
+
+  it('keeps waiting for a queued revision after a second target reports (#14508)', async () => {
+    const { sessions, fake, target, send, finish, reports } = await waitingHandoff()
+    const busy = await target()
+    await sessions.prompt(busy, [{ type: 'text', text: 'Earlier turn' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect((await send(busy)).delivered).toBe('queued')
+    const other = await target()
+    await send(other)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    await finish(0, true)
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(4))
+    await finish(3, true)
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(5))
+    expect(fake.prompts[4]!.text).toContain('Revise')
+    expect((await reports()).map((e) => e.from?.sessionId)).toEqual([other])
+    fake.prompts[4]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(6))
+    expect((await reports()).map((e) => e.from?.sessionId)).toEqual([other, busy])
+    await finish(5, false)
+  })
+
+  it.each(['failed', 'stop'])('settles a queued revision on %s (#14508)', async (outcome) => {
+    const { sessions, fake, target, send, finish, reports } = await waitingHandoff()
+    const id = await target()
+    await sessions.prompt(id, [{ type: 'text', text: 'Earlier turn' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect((await send(id)).delivered).toBe('queued')
+    await finish(0, true)
+    if (outcome === 'stop') await sessions.stopFromTool(id)
+    else fake.prompts[1]!.done.reject(new Error('Earlier turn failed'))
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    expect((await reports()).map((e) => e.from?.sessionId)).toEqual([id])
+    await finish(2, false)
+  })
+
+  it.each([true, false])(
+    'delivers paired-host reports only to active requests (%s) (#14508)',
+    async (active) => {
+      const { sessions, fake, sessionId, state, finish, reports } = await waitingHandoff()
+      state.remote = true
+      await finish(0, true)
+      state.active = active
+      state.remote = false
+      await sessions.deliverCrossHostReport({
+        originSessionId: sessionId,
+        targetHostId: 'remote',
+        targetHostName: 'Laptop',
+        targetSessionId: 'previous',
+        targetTitle: 'Review',
+        targetAgentName: 'Codex',
+        stopReason: 'end_turn',
+        round: 2,
+      })
+      if (active) {
+        await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+        await finish(1, false)
+      }
+      expect(sessions.pendingInterSessionOf(sessionId)).toEqual([])
+      expect(await reports()).toHaveLength(active ? 1 : 0)
+    },
+  )
+
+  it('lets the caller cancel its turn before the request status catches up (#14508)', async () => {
+    const { sessions, fake, sessionId, target, send, reports } = await waitingHandoff()
+    const id = await target()
+    await send(id)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    await sessions.cancel(sessionId)
+    await vi.waitFor(() => expect(sessions.summary(sessionId).lastTurn?.reason).toBe('cancelled'))
+    expect(sessions.summary(sessionId).workPending).toBeUndefined()
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    expect(sessions.pendingInterSessionOf(sessionId)).toEqual([])
+    expect(await reports()).toEqual([])
+  })
+
+  it('drops a late reply after the handoff was cancelled (#14508)', async () => {
+    const { sessions, fake, sessionId, target, send, finish, reports, state } =
+      await waitingHandoff()
+    const id = await target()
+    await send(id)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    await finish(0, true)
+    state.active = false
+    await sessions.stopFromTool(sessionId)
+    expect(sessions.summary(sessionId).workPending).toBeUndefined()
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    expect(sessions.pendingInterSessionOf(sessionId)).toEqual([])
+    expect(await reports()).toEqual([])
+  })
+
   it('steers coalesced child completion reports directly into an actively running steering caller without touching the user queue', async () => {
     const { sessions, fake } = setup(true)
     await sessions.load()

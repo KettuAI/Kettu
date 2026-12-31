@@ -479,6 +479,7 @@ import { IdleReportController } from './sessions/idle-reports'
 import { hasOpenReportingChildSessions } from './sessions/routine-children'
 import {
   delegatedWorkCallerOf,
+  hasOpenSessionReports,
   shouldSuppressTurnEndedAttention,
   type TurnEndAttentionHost,
 } from './sessions/turn-end-attention'
@@ -5318,7 +5319,12 @@ export class SessionManager {
     const live = this.live.get(record.id)
     if (live && (live.handoffSendNext || this.restarts.goesOnAfterRestart(live))) return true
     if (this.hasPausedTurnFailure(record, live)) return false
-    return this.familyBusy(record.id, false)
+    return (
+      this.familyBusy(record.id, false) ||
+      (record.origin === 'bot_work' &&
+        this.workReports.acceptsReports(record) &&
+        hasOpenSessionReports(this.turnEndAttentionHost(), record.id))
+    )
   }
 
   /** Whether an idle session stopped on a turn failure so queued inter-session work stays paused. */
@@ -21122,6 +21128,9 @@ export class SessionManager {
     this.restarts.restartSoon(live)
     this.restarts.fillRestartLine(live)
     this.updateResume.releaseUpdateAutoResumeSlot(live.id)
+    if (stopReason === null || (stopReason === 'cancelled' && !live.sendNextInterSession)) {
+      this.idleReports.interruptWork(live.id, stopReason)
+    }
     live.sendNext = false
     live.sendNextInterSession = false
     if (turn.attachments.length > 0) void this.deps.attachments?.release(turn.attachments)
@@ -24184,6 +24193,7 @@ export class SessionManager {
         outcome: 'Session archived',
       })
       for (const item of all) {
+        this.idleReports.interruptWork(item.id, 'cancelled', true)
         this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
         this.projectGate.withdraw(item.id)
@@ -25482,6 +25492,7 @@ export class SessionManager {
     const userValue =
       live.record.botTurnRestore?.value ?? (typeof option?.value === 'string' ? option.value : null)
     live.deliveringInterSession = true
+    live.startingBotPrompt = item
     let ok = userValue !== null
     try {
       // A put-back still on its way is serialized before this, so it is set again after it.
@@ -25495,6 +25506,7 @@ export class SessionManager {
         `Could not lower session ${live.id} for a Bot's message: ${(error as Error).message}`,
       )
     } finally {
+      delete live.startingBotPrompt
       live.deliveringInterSession = false
     }
     if (this.live.get(live.id) !== live || live.closing || live.removing) return
@@ -25942,6 +25954,7 @@ export class SessionManager {
     // stopped sessions so a late report cannot wake the caller after `stop_session`.
     for (const id of stoppedSessionIds) {
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
+      this.idleReports.interruptWork(id, 'cancelled', true)
       this.idleReports.clearForStop(id)
     }
     const starterIds = new Set<string>()
@@ -27115,6 +27128,7 @@ export class SessionManager {
       if (!this.has(sessionId)) return
       const all = [...this.descendants(sessionId), record]
       for (const item of all) {
+        this.idleReports.interruptWork(item.id, 'cancelled', true)
         this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
         this.atLimit.clearSession(item.id)

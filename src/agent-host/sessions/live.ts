@@ -899,6 +899,7 @@ export interface Live {
   handoffSendNext?: boolean
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession: QueuedPrompt[]
+  startingBotPrompt?: QueuedPrompt
   /** Micro-batch timer coalescing simultaneous inter-session reports into one delivery. */
   interSessionTimer: ReturnType<typeof setTimeout> | null
   /** Serializes concurrent async inter-session steering/delivery attempts on this session. */

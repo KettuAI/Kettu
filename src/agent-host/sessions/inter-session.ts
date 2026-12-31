@@ -365,6 +365,7 @@ export class InterSession {
       : null
     if (needsBotClamp ? plan === null : this.host.outsideTurns.refuses(live, batch[0]!)) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
+      this.host.idleReports.interruptWork(live.id, null, false, batch)
       live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
       this.syncPendingInterSessionView(live)
       this.host.persist(live)

@@ -87,6 +87,10 @@ export function hasQueuedCompletionReport(
  * - Bot work sessions and outgoing handoffs (`BotManager.hasOpenWorkFrom(..., { reportingOnly: true })`)
  */
 export function hasOpenDelegatedWork(host: TurnEndAttentionHost, sessionId: string): boolean {
+  return hasOpenSessionReports(host, sessionId) || !!host.hasOpenReportingBotWorkFrom?.(sessionId)
+}
+
+export function hasOpenSessionReports(host: TurnEndAttentionHost, sessionId: string): boolean {
   if (host.hasOwedReports(sessionId)) return true
   const own = host.getLive(sessionId)
   if (own && hasQueuedCompletionReport(own)) return true
@@ -111,7 +115,6 @@ export function hasOpenDelegatedWork(host: TurnEndAttentionHost, sessionId: stri
     if (host.hasOpenReportingDispatchFrom?.(sessionId)) return true
   }
 
-  if (host.hasOpenReportingBotWorkFrom?.(sessionId)) return true
   return false
 }
 

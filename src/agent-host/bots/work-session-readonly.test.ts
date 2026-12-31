@@ -4571,13 +4571,14 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
     }
   })
 
-  it('routes cross-bot handoff completion strictly to caller without leaking reportTurn into target Bot main or promoted sibling chat, while preserving owner bot_work reporting (#7976)', async () => {
+  async function handoffHarness() {
     const tmp = await tempFolder('kettu-handoff-7976-')
     const proj = path.join(tmp, 'proj')
     await mkdir(proj, { recursive: true })
 
     let acpSeq = 0
     const promptsByAcp = new Map<string, string[]>()
+    const gates = new Map<string, Promise<void>>()
     const acpToReply = new Map<string, string>()
     let botManagerRef: BotManager | null = null
     let holdWorkPrompt: Promise<void> | null = null
@@ -4624,7 +4625,7 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       prompt: async (acpId: string, blocks: Array<{ type: string; text?: string }>) => {
         const text = blocks.map((b) => b.text ?? '').join('\n')
         promptsByAcp.set(acpId, [...(promptsByAcp.get(acpId) ?? []), text])
-        const gate = holdWorkPrompt
+        const gate = gates.get(acpId) ?? holdWorkPrompt
         if (gate) await gate
         if (!acpToReply.has(acpId)) {
           acpToReply.set(acpId, `Reply from ${acpId}`)
@@ -4728,6 +4729,7 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       settings: () => ({ startModes: {}, startedSessions: { reports: 10 } }) as never,
       botWorkReportsTo: (workSessionId, callerSessionId) =>
         botManagerRef?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
+      botWorkHasActiveRequest: (id) => botManagerRef?.hasActiveRequestForWorkSession(id) ?? false,
       botWorkFrom: (bot, level) => botManagerRef?.workFrom(bot, level) ?? null,
     })
 
@@ -4781,6 +4783,146 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       reportDebounceMs: 10,
     })
     botManagerRef = botManager
+
+    return {
+      botManager,
+      sessions,
+      proj,
+      promptsByAcp,
+      repliesBySession,
+      armWorkGate,
+      releaseWorkGate,
+      gates,
+    }
+  }
+
+  it('waits for send_message to an earlier handoff child and delivers only the resumed answer (#14508)', async () => {
+    const { botManager, sessions, proj, repliesBySession, armWorkGate, releaseWorkGate, gates } =
+      await handoffHarness()
+    const childGate = Promise.withResolvers<void>()
+    try {
+      await sessions.load()
+      await botManager.load()
+      const botA = await botManager.create({
+        name: 'Bot A',
+        handle: 'bot-a',
+        agentId: 'codex',
+        grants: [],
+      })
+      const botB = await botManager.create({
+        name: 'Bot B',
+        handle: 'bot-b',
+        agentId: 'codex',
+        grants: [{ kind: 'project', hostId: null, path: proj, level: 'read' }],
+      })
+      const { sessionId } = await botManager.sendMain({ botId: botA.id, text: 'Coordinate' })
+      await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+      const handoff = async (title: string) => {
+        armWorkGate()
+        const h = await botManager.handoff({ botId: botB.id, sessionId, title, text: title })
+        const id = h.botSessionId!
+        await vi.waitFor(() => expect(sessions.summary(id).status).toBe('running'))
+        return { sessionId: id, project: '' }
+      }
+      const request = async (id: string) =>
+        (await botManager.list()).requests.find((item) => item.sessionId === id)!
+      const answers = async () =>
+        (await sessions.snapshot(sessionId)).entries.flatMap((entry) =>
+          entry.kind === 'user' && entry.from?.handoff ? [entry.from.handoff.result] : [],
+        )
+      const deps: Partial<SessionToolsDeps> = {
+        info: (id) => sessions.sessionInfo(id),
+        name: () => 'Bot B',
+        starterRank: (id) => sessions.starterRank(id),
+        botIdOfSession: (id) => sessions.botIdOfSession(id),
+        botSender: (id) => botManager.senderOf(id),
+        botFolderWork: (id) => botManager.isFolderWorkSession(id),
+        botReportsWorkTo: (...args) => botManager.reportsWorkSessionTo(...args),
+        handoffFollowUp: (...args) => botManager.handoffFollowUp(...args),
+        rearmBotWork: (...args) => botManager.rearmForRework(...args),
+        send: (...args) => sessions.sendFromTool(...args),
+        sendFromBot: (...args) => sessions.sendFromBot(...args),
+        botUserSessionLevel: () => 'read',
+        botDispatch: async (p) => {
+          expect(p.fromFolderWork).toBe(true)
+          const child = await botManager.dispatch({
+            botId: p.botId,
+            targetHostId: p.hostId,
+            projectPath: p.projectPath,
+            title: p.title,
+            prompt: p.prompt,
+            parentSessionId: p.sourceSessionId,
+          })
+          return { ...child, requestId: child.id }
+        },
+      }
+      const tools = new SessionTools({
+        ...deps,
+        dispatcher: {
+          localTarget: async () => ({ hostId: null, platform: process.platform }),
+          resolveProject: () => ({ path: proj }),
+        },
+      } as unknown as SessionToolsDeps)
+      const first = await handoff('Initial work')
+      const started = await tools.call(first, 'start_session', {
+        project: proj,
+        prompt: 'Inspect files',
+      })
+      expect(started.isError, JSON.stringify(started.content)).toBeUndefined()
+      const child = String(started.structuredContent?.id)
+      expect((await request(child)).parentRequestId).toBe((await request(first.sessionId)).id)
+      expect(botManager.reportsWorkSessionTo(null, child, first.sessionId)).toBe(true)
+      await vi.waitFor(() => expect(sessions.summary(child).status).toBe('running'))
+      const acp = (await sessions.snapshot(child)).session.acpSessionId!
+      repliesBySession.set(first.sessionId, 'First answer')
+      releaseWorkGate()
+      await vi.waitFor(async () => expect(await answers()).toEqual(['First answer']))
+      expect((await request(first.sessionId)).status).toBe('delivered')
+
+      const second = await handoff('Revisit the files')
+      expect(botManager.reportsWorkSessionTo(null, child, second.sessionId)).toBe(false)
+      gates.set(acp, childGate.promise)
+      const sent = await tools.call(second, 'send_message', { id: child, text: 'Revise the patch' })
+      expect(sent.isError, JSON.stringify(sent.content)).toBeUndefined()
+      await vi.waitFor(() => expect(sessions.summary(child).status).toBe('running'))
+      repliesBySession.set(second.sessionId, 'Waiting for revision')
+      releaseWorkGate()
+      await vi.waitFor(() => expect(sessions.summary(second.sessionId).status).toBe('ready'))
+      expect(sessions.summary(second.sessionId).workPending).toBe(true)
+      expect((await request(second.sessionId)).status).toBe('running')
+      expect(await answers()).toEqual(['First answer'])
+
+      repliesBySession.set(second.sessionId, 'Revised answer')
+      childGate.resolve()
+      await vi.waitFor(async () =>
+        expect(await answers()).toEqual(['First answer', 'Revised answer']),
+      )
+      const resumed = await sessions.snapshot(second.sessionId)
+      expect(
+        resumed.entries.filter(
+          (e) => e.kind === 'user' && e.from?.sessionId === child && e.from.ended,
+        ),
+      ).toHaveLength(1)
+      expect((await request(second.sessionId)).status).toBe('delivered')
+    } finally {
+      releaseWorkGate()
+      childGate.resolve()
+      await botManager.dispose()
+      sessions.shutdown()
+      await sessions.flush()
+    }
+  })
+
+  it('routes cross-bot handoff completion strictly to caller without leaking reportTurn into target Bot main or promoted sibling chat, while preserving owner bot_work reporting (#7976)', async () => {
+    const {
+      botManager,
+      sessions,
+      proj,
+      promptsByAcp,
+      repliesBySession,
+      armWorkGate,
+      releaseWorkGate,
+    } = await handoffHarness()
 
     try {
       await sessions.load()
