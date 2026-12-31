@@ -1,5 +1,6 @@
 import { Add01Icon, ArrowRight01Icon, ArrowRight02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import hualongIcon from '@renderer/assets/providers/hualong.svg'
 import lcayunIcon from '@renderer/assets/providers/lcayun.svg'
 import modelgoLockupBlack from '@renderer/assets/providers/modelgo-lockup-black.svg'
 import modelgoLockupWhite from '@renderer/assets/providers/modelgo-lockup-white.svg'
@@ -10,7 +11,9 @@ export const MARKET_MODELGO_URL = 'https://www.kettu.sh/go/modelgo/market-deskto
 
 export const MARKET_LCAYUN_URL = 'https://www.kettu.sh/go/lcayun/market-desktop'
 
-const PLACEHOLDER_SLOTS = [2, 3] as const
+export const MARKET_HUALONG_URL = 'https://www.kettu.sh/go/hualong-ai/market-desktop'
+
+const PLACEHOLDER_SLOTS = [3] as const
 
 /** Featured sponsors shown at the top of the Marketplace discover home page. */
 export function MarketSponsors() {
@@ -151,6 +154,39 @@ export function MarketSponsors() {
               </span>
               <span className="mkt-sp-card__cta">
                 {zh ? '查看配置' : 'View plans'}
+                <Icon icon={ArrowRight01Icon} size={12} />
+              </span>
+            </span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className="mkt-sp-card"
+          onClick={() => openExternalUrl(MARKET_HUALONG_URL)}
+          aria-label={
+            zh ? '华龙算力 — 提供 GPT、DeepSeek 等模型' : 'HuaLongAI — GPT, DeepSeek & more'
+          }
+        >
+          <img
+            className="mkt-sp-card__ic"
+            src={hualongIcon}
+            alt={zh ? '华龙算力' : 'HuaLongAI'}
+            draggable={false}
+          />
+          <span className="mkt-sp-card__body">
+            <span className="mkt-sp-card__row1">
+              <b>{zh ? '华龙算力' : 'HuaLongAI'}</b>
+              <span className="mkt-sp-card__badge">
+                {zh ? '领$2 · 可开票' : '$2 Free · Invoice'}
+              </span>
+            </span>
+            <span className="mkt-sp-card__row2">
+              <span className="mkt-sp-card__desc">
+                {zh ? 'GPT、DeepSeek 等模型' : 'GPT, DeepSeek & more'}
+              </span>
+              <span className="mkt-sp-card__cta">
+                {zh ? '去看看' : 'Explore'}
                 <Icon icon={ArrowRight01Icon} size={12} />
               </span>
             </span>
