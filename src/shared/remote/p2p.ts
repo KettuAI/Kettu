@@ -353,7 +353,7 @@ interface ParsedSrflxCandidate {
 }
 
 const CANDIDATE_RE =
-  /(?:^|\s)candidate:\S+\s+\d+\s+(udp|tcp)\s+\d+\s+(\S+)\s+(\d+)\s+typ\s+(\S+)(.*)$/i
+  /(?:^|\s)(?:a=)?candidate:\S+\s+\d+\s+(udp|tcp)\s+\d+\s+(\S+)\s+(\d+)\s+typ\s+(\S+)(.*)$/i
 
 function parseSrflxCandidate(line: string): ParsedSrflxCandidate | null {
   const match = CANDIDATE_RE.exec(line.trim())
@@ -399,6 +399,8 @@ export function diagnoseNatFromCandidates(
 
   const mappedByBase = new Map<string, Set<string>>()
   for (const cand of srflx) {
+    // A missing or redacted base still proves STUN worked, but cannot identify a shared socket.
+    if (!cand.raddr || !cand.rport) continue
     const baseKey = `${cand.raddr}:${cand.rport}`
     let endpoints = mappedByBase.get(baseKey)
     if (!endpoints) {

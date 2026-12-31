@@ -219,6 +219,22 @@ describe('STUN-only selection (ZERO TURN) and multi-STUN NAT diagnostics', () =>
     expect(iceServersOf(picked)).toEqual(picked.map((urls) => ({ urls })))
   })
 
+  it.each(['candidate:', 'a=candidate:'])('recognizes a UDP srflx candidate with %s', (prefix) => {
+    const line = `${prefix}1 1 UDP 1686052607 203.0.113.10 41001 typ srflx raddr 192.168.1.5 rport 55000`
+    expect(diagnoseNatFromCandidates([line], true, 'ice_failed')).toBe('ice_failed')
+  })
+
+  it.each(['', ' raddr 0.0.0.0 rport 0'])(
+    'avoids inferring symmetric NAT from an unknown local endpoint (%j)',
+    (tail) => {
+      const candidates = [
+        `candidate:1 1 udp 1686052607 203.0.113.10 41001 typ srflx${tail}`,
+        `candidate:2 1 udp 1686052607 203.0.113.10 41002 typ srflx${tail}`,
+      ]
+      expect(diagnoseNatFromCandidates(candidates, true, 'timeout')).toBe('timeout')
+    },
+  )
+
   it('diagnoses symmetric NAT, UDP blocked, and timeout/ICE failure from local candidates', () => {
     const symmetric = [
       'candidate:1 1 udp 1686052607 203.0.113.10 41001 typ srflx raddr 192.168.1.5 rport 55000',
@@ -334,7 +350,9 @@ describe('Device PeerOffer NAT diagnosis and exponential backoff', () => {
       { urls: 'stun:stun2.kettu.sh:3478' },
     ])
     pc.found('candidate:1 1 udp 1686052607 198.51.100.5 31001 typ srflx raddr 10.0.0.2 rport 50000')
-    pc.found('candidate:2 1 udp 1686052607 198.51.100.5 31002 typ srflx raddr 10.0.0.2 rport 50000')
+    pc.found(
+      'a=candidate:2 1 udp 1686052607 198.51.100.5 31002 typ srflx raddr 10.0.0.2 rport 50000',
+    )
     vi.advanceTimersByTime(1_000)
 
     await expect(offer.opened).rejects.toSatisfy(
