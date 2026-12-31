@@ -34,7 +34,7 @@ import type {
   TaskRecord,
   WaitingRecord,
 } from './model'
-import { hasHandedIn, holdWaitingEntriesAtStart, isPickStuck, unblockWaiting } from './round-state'
+import { hasHandedIn, holdWaitingEntriesAtStart, owesPicks, unblockWaiting } from './round-state'
 import { laneOf, LIVE, summaryOf, WORKING } from './views'
 import {
   abortWorktreeMerge,
@@ -226,7 +226,7 @@ export class FlowChanges {
     for (const round of [...task.rounds]) {
       const { picks } = round
       if (!picks?.needed.includes(stepId)) continue
-      if (round.state !== 'picking' && !isPickStuck(round)) continue
+      if (!owesPicks(round)) continue
       picks.needed = picks.needed.filter((id) => id !== stepId)
       if (picks.needed.every((id) => picks.made.includes(id))) {
         await this.host.afterReport(task, round)
@@ -465,8 +465,8 @@ export class FlowChanges {
 
   /**
    * Ends the task as done where it is; the branches that are finished are merged first. A step that
-   * handed in its work is done too: the user lets it go without their review, and nobody is left to
-   * pick for.
+   * handed in its work is done too: the user lets it go without their review, nobody is left to pick
+   * for, and a send back past its limit is not wanted.
    */
   finishEarly(taskId: string, options?: ChangeOptions): Promise<TaskView> {
     return this.host.locked(async () => {
@@ -506,7 +506,7 @@ export class FlowChanges {
       for (const round of live) {
         if (hasHandedIn(round)) {
           // An agent that still picks has nothing left to do.
-          if (round.state !== 'reviewing') this.host.stopSession(task, round)
+          if (owesPicks(round)) this.host.stopSession(task, round)
           round.limited = null
           this.host.settle(task, round)
         } else this.host.stopRound(task, round)

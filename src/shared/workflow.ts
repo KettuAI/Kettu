@@ -926,8 +926,9 @@ export interface TaskStepSummary {
    */
   stoppedHalfway?: true
   /**
-   * It handed in its work and only waits for the user's review or picks who does the next steps, so
-   * it is done where the task ends early. Omitted otherwise and by older hosts.
+   * It handed in its work and only waits for the user's review, picks who does the next steps or may
+   * not send the work back again, so it is done where the task ends early. Omitted otherwise and by
+   * older hosts.
    */
   handedIn?: true
   /** What its latest finished round brought about, in one short line; absent without one. */

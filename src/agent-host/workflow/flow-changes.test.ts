@@ -1282,6 +1282,74 @@ describe('ending a task early with a step that handed in its work', () => {
     expect(h.view().result).toBe('Did the back.')
   })
 
+  it('counts a review as done that sent the work back as often as it may', async () => {
+    const h = await open({ workflow: LINE })
+    await h.start({}, { sessionId: 'source' })
+    await h.report('plan')
+    await h.report('build')
+    await h.report('check', 'Fail', 'It is green.')
+    await h.report('build', null, 'Made it blue.')
+    await h.report('check', 'Fail', 'It is too blue. Try a lighter one.')
+    const session = h.round('check')!.sessionId!
+    expect(h.round('check')!.stuck).toMatchObject({ reason: 'send_back_limit' })
+    expect(h.step('check').handedIn).toBe(true)
+
+    await h.finishEarly()
+    for (const now of [h, await h.again()]) {
+      expect(now.states()).toEqual({
+        plan: 'done',
+        build: 'done',
+        check: 'done',
+        ship: 'not_reached',
+      })
+      expect(now.round('check')).toMatchObject({ outcome: 'Fail', stuck: null })
+      expect(now.step('check').did).toBe('It is too blue')
+      // What it would have sent back was not begun again, so it stays as it was handed in.
+      expect(now.step('build').did).toBe('Made it blue')
+      expect(now.step('build').stoppedHalfway).toBeUndefined()
+      expect(now.view()).toMatchObject({ result: 'It is too blue. Try a lighter one.', needs: [] })
+    }
+    expect(h.cancelled).not.toContain(session)
+    expect(h.told()).toContain('after 3 finished steps.')
+    expect(h.told()).toContain('Last finished step:\n- check')
+    expect(h.told()).not.toContain('halfway')
+
+    // Its outcome can be chosen anew like that of any finished step.
+    await h.change('check', 'Pass')
+    expect(h.round('ship')!.state).toBe('working')
+    expect(h.view().arrows).toContainEqual(
+      expect.objectContaining({ from: 'check', outcome: 'Fail', taken: 1 }),
+    )
+  })
+
+  it('merges the branch of a review that sent the work back as often as it may', async () => {
+    const h = await open({
+      workflow: flow({
+        split: { arrows: [['Done', ['front', 'back']]] },
+        front: { arrows: [['Done', 'look']] },
+        look: {
+          arrows: [
+            ['Pass', 'join'],
+            ['Fail', 'front', 1],
+          ],
+        },
+        back: { arrows: [['Done', 'join']] },
+        join: { arrows: [['Done', '!done']] },
+      }),
+    })
+    await h.start()
+    await h.report('split')
+    await h.report('front')
+    await h.report('look', 'Fail')
+    await h.report('front')
+    await h.report('look', 'Fail')
+    expect(h.round('look')!.state).toBe('stuck')
+    await h.finishEarly()
+    expect(h.merges).toEqual(['task-front into /wt/main'])
+    expect(lanes(h)).toEqual({ main: 'open', front: 'merged', back: 'abandoned' })
+    expect(h.states()).toMatchObject({ front: 'done', look: 'done', back: 'not_reached' })
+  })
+
   it('is stopped with the workflow while its agent picks', async () => {
     const h = await open({ workflow: LINE, ...AUTO })
     await h.start()

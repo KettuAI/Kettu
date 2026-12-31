@@ -151,12 +151,21 @@ export function isPickStuck(round: RoundRecord): boolean {
   )
 }
 
+/** Whether a round handed in its work and its agent has yet to pick who does the next steps. */
+export function owesPicks(round: RoundRecord): boolean {
+  return round.state === 'picking' || isPickStuck(round)
+}
+
 /**
  * Whether a round handed in its work and only something after it is open still: the user's review,
- * or its picks of who does the next steps.
+ * its picks of who does the next steps, or a send back that was taken as often as it may be.
  */
 export function hasHandedIn(round: RoundRecord): boolean {
-  return round.state === 'reviewing' || round.state === 'picking' || isPickStuck(round)
+  return (
+    round.state === 'reviewing' ||
+    owesPicks(round) ||
+    (round.state === 'stuck' && round.stuck?.reason === 'send_back_limit')
+  )
 }
 
 /**
