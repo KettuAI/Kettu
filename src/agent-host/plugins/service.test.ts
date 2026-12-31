@@ -19,7 +19,7 @@ import { convertFolder } from './convert'
 import type { RecallSource } from './recall-hold'
 import { addedAccess } from './access'
 import { pluginId, PluginsService, type PluginSettings } from './service'
-import { emptyPluginsFile, parsePluginsFile, type PluginsFile } from './store'
+import { emptyPluginsFile, parsePluginsFile, pluginsFile, type PluginsFile } from './store'
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
 const MCP_SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json'
@@ -627,6 +627,28 @@ it.each(['menu', 'restart', 'server only', 'missing', 'invalid'])(
   },
   30000,
 )
+
+it('distinguishes a new plugin inventory from a corrupt one across restarts', async () => {
+  const file = pluginsFile(root, log)
+  expect(await file.load()).toEqual(emptyPluginsFile())
+  await mkdir(path.dirname(file.file), { recursive: true })
+  await writeFile(file.file, '{')
+  expect((await file.load()).incomplete).toBe(true)
+  await file.flush()
+  expect((await pluginsFile(root, log).load()).incomplete).toBe(true)
+  await writeFile(file.file, JSON.stringify(emptyPluginsFile()))
+  expect((await pluginsFile(root, log).load()).incomplete).toBeUndefined()
+})
+
+it('resumes sync after reinstalling the missing plugin from a partial inventory', async () => {
+  const id = pluginId(fromMarket)
+  const file = parsePluginsFile({ plugins: { [id]: {} } }) as PluginsFile
+  const h = await host(file)
+  await expect(h.plugins.listForSync()).rejects.toThrow(/inventory/)
+  await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+  expect(h.saved().incomplete).toBeUndefined()
+  expect(await h.plugins.listForSync()).toMatchObject([{ id }])
+})
 
 it('preserves restricted packaged items dropped by Git rollback and later restored', async () => {
   const { h, run, commit, source } = await gitFixture()

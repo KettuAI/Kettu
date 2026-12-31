@@ -227,6 +227,8 @@ export interface PluginsFile {
   plugins: Record<string, PluginRecord>
   /** Opaque IDs only: uninstall may outlive an unavailable key store. */
   removedLocalIds?: string[]
+  /** IDs lost to a partial read, or true when the whole inventory needs restoring. */
+  incomplete?: true | string[]
   /**
    * Uninstalled plugin ids (`<id>`) or stale version and program folders (`<id>/<dir>`) whose removal
    * failed (e.g. due to a file lock) and awaits retry cleanup.
@@ -954,13 +956,21 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
     ? sanitizePendingRemovals(data.pendingRemovals, plugins)
     : []
   const removedLocalIds = Array.isArray(data.removedLocalIds)
-    ? data.removedLocalIds.filter(
-        (id) => typeof id === 'string' && PLUGIN_ID.test(id) && !plugins[id],
-      )
+    ? data.removedLocalIds.filter((id) => typeof id === 'string' && PLUGIN_ID.test(id))
     : []
+  const missing = new Set<string>(Array.isArray(data.incomplete) ? data.incomplete : [])
+  for (const id of Object.keys(data.plugins)) if (!plugins[id]) missing.add(id)
+  for (const id of Object.keys(plugins)) missing.delete(id)
+  const unknown =
+    data.incomplete === true ||
+    [...missing].some((id) => typeof id !== 'string' || !PLUGIN_ID.test(id)) ||
+    (data.removedLocalIds !== undefined &&
+      (!Array.isArray(data.removedLocalIds) ||
+        removedLocalIds.length !== data.removedLocalIds.length))
   return {
     version: 1,
     plugins,
+    ...(unknown ? { incomplete: true } : missing.size ? { incomplete: [...missing] } : {}),
     ...(pendingRemovals.length ? { pendingRemovals } : {}),
     ...(removedLocalIds.length ? { removedLocalIds } : {}),
   }
@@ -971,12 +981,19 @@ export function emptyPluginsFile(): PluginsFile {
 }
 
 export function pluginsFile(userDataPath: string, log: LogFn): JsonFile<PluginsFile> {
-  return new JsonFile<PluginsFile>({
+  const file: JsonFile<PluginsFile> = new JsonFile<PluginsFile>({
     file: path.join(userDataPath, 'state', 'kettu-plugins.json'),
     version: PLUGINS_VERSION,
     migrations: PLUGINS_MIGRATIONS,
     parse: parsePluginsFile,
-    empty: emptyPluginsFile,
+    empty: () => {
+      const empty = emptyPluginsFile()
+      if (file.status === 'newer' || file.status === 'corrupt') empty.incomplete = true
+      // Recovery moved the unreadable file aside. Don't mistake it for a fresh install next launch.
+      if (file.status === 'corrupt') file.save(empty)
+      return empty
+    },
     log,
   })
+  return file
 }

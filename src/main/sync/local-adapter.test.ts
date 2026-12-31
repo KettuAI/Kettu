@@ -47,7 +47,11 @@ import {
 } from '../../agent-host/marketplace/skills'
 import { MemoryService } from '../../agent-host/memory/service'
 import { PluginsService } from '../../agent-host/plugins/service'
-import { emptyPluginsFile, type PluginsFile } from '../../agent-host/plugins/store'
+import {
+  emptyPluginsFile,
+  parsePluginsFile,
+  type PluginsFile,
+} from '../../agent-host/plugins/store'
 import { ProviderLibrary } from '../../agent-host/providers/library'
 import { RolesService, USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { RoutinesManager } from '../../agent-host/routines/manager'
@@ -435,6 +439,7 @@ const PRO_ACCOUNT: AccountStatus = {
 }
 
 async function createDesktopDevice(params: {
+  loadPlugins?: () => Promise<PluginsFile>
   deviceId: string
   deviceName: string
   hostId?: string
@@ -518,7 +523,7 @@ async function createDesktopDevice(params: {
   const plugins: PluginsService = new PluginsService({
     userDataPath,
     file: {
-      load: async () => structuredClone(pluginsSaved),
+      load: params.loadPlugins ?? (async () => structuredClone(pluginsSaved)),
       save: (value) => {
         pluginsSaved = structuredClone(value)
       },
@@ -856,6 +861,93 @@ function makeStandardPackages(): Record<string, MarketPackageSpec> {
 }
 
 describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测试', () => {
+  it.each(['unreadable', 'partial'])(
+    'holds plugin secrets when plugin records are %s',
+    async (failure) => {
+      const id = 'p123456789abc'
+      const device = await createDesktopDevice({
+        deviceId: 'private',
+        deviceName: 'Desktop',
+        vault: new FakeSyncVaultServer(),
+        marketPackages: makeStandardPackages(),
+        enableNewDomains: true,
+        loadPlugins: async () => {
+          if (failure === 'unreadable') throw new Error('EIO')
+          return parsePluginsFile({ plugins: { [id]: { source: { kind: 'git' } } } }) as PluginsFile
+        },
+      })
+      try {
+        device.pluginSecrets[id] = { token: 'private' }
+        const input = await device.adapter.readLocalInput()
+        expect(input.secretsVault?.pluginSecrets).toEqual({})
+        expect(input.unavailableScopes).toContain('plugins')
+        await device.adapter.applyRemoteChanges({
+          settings: {},
+          upserts: [],
+          deletes: [{ domain: 'secrets', itemId: `plugin-secret:${id}` }],
+        })
+        expect(device.pluginSecrets[id]).toEqual({ token: 'private' })
+      } finally {
+        await device.dispose()
+      }
+    },
+  )
+
+  it('leaves legacy local plugin secrets untouched across devices, including cloud deletions', async () => {
+    const shared = {
+      vault: new FakeSyncVaultServer(),
+      marketPackages: makeStandardPackages(),
+      enableNewDomains: true,
+    }
+    const a = await createDesktopDevice({ ...shared, deviceId: 'older', deviceName: 'Older' })
+    const b = await createDesktopDevice({ ...shared, deviceId: 'upgraded', deviceName: 'Upgraded' })
+    const id = 'p123456789abc'
+    const portable = 'p123456789abd'
+    const installed = 'p123456789abe'
+    try {
+      a.pluginSecrets[id] = { token: 'old' }
+      a.pluginSecrets[installed] = { token: 'cloud' }
+      a.pluginSecrets[portable] = { token: 'portable' }
+      const { recovery } = await a.service.enableFresh()
+      const privateIds = [installed]
+      b.pluginSecrets[installed] = { token: 'local' }
+      const list = vi.spyOn(b.plugins, 'listForSync').mockImplementation(async (localOnly) => {
+        localOnly?.push(...privateIds)
+        return []
+      })
+      await b.service.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(b.pluginSecrets[installed]).toEqual({ token: 'local' })
+      expect(b.pluginSecrets[id]).toEqual({ token: 'old' })
+      // The vault has no local copy during a failed inventory read. This is not a deletion.
+      delete b.pluginSecrets[id]
+      list.mockRejectedValueOnce(new Error('EIO'))
+      expect((await b.service.syncNow()).error).toBeNull()
+      expect((await a.service.syncNow()).error).toBeNull()
+      expect(a.pluginSecrets[id]).toEqual({ token: 'old' })
+      // Upgrade a previously synced item to local-only without deleting its cloud value.
+      privateIds.push(id)
+      b.pluginSecrets[id] = { token: 'private' }
+      expect((await b.service.syncNow()).error).toBeNull()
+      expect((await a.service.syncNow()).error).toBeNull()
+      expect(a.pluginSecrets[id]).toEqual({ token: 'old' })
+      a.pluginSecrets[id] = { token: 'from cloud' }
+      a.pluginSecrets[portable] = { token: 'changed' }
+      await a.service.syncNow()
+      await b.service.syncNow()
+      expect(b.pluginSecrets[id]).toEqual({ token: 'private' })
+      expect(b.pluginSecrets[portable]).toEqual({ token: 'changed' })
+      delete a.pluginSecrets[id]
+      delete a.pluginSecrets[portable]
+      await a.service.syncNow()
+      await b.service.syncNow()
+      expect(b.pluginSecrets[id]).toEqual({ token: 'private' })
+      expect(b.pluginSecrets[portable]).toBeUndefined()
+    } finally {
+      await b.dispose()
+      await a.dispose()
+    }
+  })
+
   it('omits local-only secrets without blocking uninstalled Marketplace secrets', async () => {
     const device = await createDesktopDevice({
       deviceId: 'device-a',
@@ -883,18 +975,12 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       list.mockRejectedValueOnce(new Error('unavailable'))
       const unavailable = await device.adapter.readLocalInput()
       expect(unavailable.secretsVault?.pluginSecrets).toEqual({})
-      expect(unavailable.failedItems).toContainEqual({
-        domain: 'secrets',
-        itemId: `plugin-secret:${id}`,
-      })
+      expect(unavailable.unavailableScopes).toContain('secrets.plugins')
       list.mockRestore()
       device.setAgentHostOnline(false)
       const offline = await device.adapter.readLocalInput()
       expect(offline.secretsVault?.pluginSecrets).toEqual({})
-      expect(offline.failedItems).toContainEqual({
-        domain: 'secrets',
-        itemId: `plugin-secret:${id}`,
-      })
+      expect(offline.unavailableScopes).toContain('secrets.plugins')
     } finally {
       await device.dispose()
     }

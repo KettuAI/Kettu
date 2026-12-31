@@ -93,6 +93,8 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
   /** 导出供配置 E2EE 云同步使用的已安装插件快照，并附带原生能力/原生二进制/本地命令特征标记。 */
   async list(localOnly?: string[]): Promise<HostSyncInstalledPlugin[]> {
     const file = await this.host.load()
+    if (file.incomplete)
+      throw new Error('The installed plugin inventory could not be read completely')
     for (const id of file.removedLocalIds ?? []) if (!file.plugins[id]) localOnly?.push(id)
     const records = Object.values(file.plugins).sort((a, b) =>
       a.contents.title.localeCompare(b.contents.title),

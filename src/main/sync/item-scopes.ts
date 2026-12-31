@@ -139,6 +139,7 @@ export function isScopeUnavailable(
   }
   if (domain === 'tasks-board') return scopes.has('tasksBoard')
   if (domain === 'secrets') {
+    if (scopes.has('secrets.plugins') && hasSyncPrefixToken(itemId, 'plugin-secret:')) return true
     if (hasSyncPrefixToken(itemId, 'ssh-secret:')) return scopes.has('secrets.ssh')
     const decodedSecretId = decodeSyncItemId(itemId) ?? itemId
     if (decodedSecretId === 'service:cloudflare-token') {

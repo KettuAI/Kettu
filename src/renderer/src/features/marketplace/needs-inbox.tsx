@@ -23,6 +23,7 @@ import { MarketButton } from './market-ui'
 import { glideMarketRows, opens } from './market-rows'
 import { closeMarketInbox, useMarketInboxStore } from './needs-inbox-store'
 import { askPeople, refreshPeople, usePeople } from './people-data'
+import { updateVersion } from './plugin-model'
 import { issueItem } from './published-keys'
 
 export interface UpdateCheck {
@@ -135,14 +136,19 @@ export function TodoButton({
 }
 
 interface Shown {
-  waiting: ReadonlyMap<string, Waiting & { to: string | null }>
+  waiting: ReadonlyMap<string, Waiting & { target: ReturnType<typeof heldVersion> }>
   updates: ReadonlyMap<string, HereUpdate>
   heard: ReadonlyMap<string, MarketHeard>
   checkedAt: number | null
 }
 
-const heldVersion = (thing: HereThing | undefined): string | null =>
-  thing?.is === 'plugin' ? (thing.plugin.held?.version ?? null) : null
+function heldVersion(thing: HereThing | undefined) {
+  if (thing?.is !== 'plugin') return null
+  const { plugin } = thing
+  const { held } = plugin
+  if (!held) return null
+  return { version: updateVersion(plugin, held), revision: held.revision, local: held.local }
+}
 
 /** Adds what is new to what the panel shows, keeping each thing where it was first seen. */
 function merged<T>(kept: ReadonlyMap<string, T>, now: ReadonlyMap<string, T>): Map<string, T> {
@@ -172,7 +178,10 @@ function Panel({
   const byKey = new Map(things.map((thing) => [thing.key, thing]))
   const now: Shown = {
     waiting: new Map(
-      [...work.waiting].map(([key, item]) => [key, { ...item, to: heldVersion(byKey.get(key)) }]),
+      [...work.waiting].map(([key, item]) => [
+        key,
+        { ...item, target: heldVersion(byKey.get(key)) },
+      ]),
     ),
     updates: work.updates,
     heard: new Map(heard.map((item) => [item.issue.id, item])),
@@ -222,7 +231,7 @@ function Panel({
                   tone={live ? 'warn' : undefined}
                   onOpen={go(item.open)}
                 >
-                  {live ? live.action : <Settled>{settledWord(t, item.to, thing)}</Settled>}
+                  {live ? live.action : <Settled>{settledWord(t, item.target, thing)}</Settled>}
                 </Need>
               )
             })}
@@ -261,16 +270,17 @@ function Panel({
 
 function settledWord(
   t: ReturnType<typeof useTranslation<'marketplace'>>['t'],
-  to: string | null,
+  target: ReturnType<typeof heldVersion>,
   thing: HereThing | undefined,
 ): string {
   if (thing?.is === 'mcp') return t(thing.server.on ? 'market.is.connected' : 'market.is.off')
   if (thing?.is === 'plugin') {
     if (!thing.plugin.enabled) return t('market.is.off')
-    if (to) {
-      return thing.plugin.contents.version === to
-        ? t('market.is.updated', { version: to })
-        : t('market.is.skipped', { version: to })
+    if (target?.version) {
+      const applied = target.local
+        ? thing.plugin.skippedUpdate?.revision !== target.revision
+        : thing.plugin.revision === target.revision
+      return t(applied ? 'market.is.updated' : 'market.is.skipped', { version: target.version })
     }
   }
   return t('market.is.settled')
@@ -326,7 +336,13 @@ function Updates({
       {items.map((item) => {
         const live = now.get(item.key)
         const thing = byKey.get(item.key) ?? item.thing
-        const wasSkipped = !live && skipped.has(item.key)
+        const target =
+          item.thing.is === 'plugin' ? item.thing.plugin.availableUpdate?.revision : undefined
+        const wasSkipped =
+          !live &&
+          (target && thing.is === 'plugin'
+            ? thing.plugin.revision !== target
+            : skipped.has(item.key))
         return (
           <Need
             key={item.key}

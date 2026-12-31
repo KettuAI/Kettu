@@ -80,6 +80,7 @@ export type SyncUnavailableScope =
   | 'memory.bot'
   | 'tasksBoard'
   | 'secrets.marketKeys'
+  | 'secrets.plugins'
   | 'secrets.ssh'
   | 'secrets.ownRelay'
   | 'secrets.cloudflare'

@@ -2036,6 +2036,10 @@ export class PluginsService {
     else record.updatedAt = this.now()
     if (accepted.length > 0) record.recallsAccepted = [...new Set(accepted)]
     file.plugins[id] = record
+    if (Array.isArray(file.incomplete)) {
+      file.incomplete = file.incomplete.filter((missing) => missing !== id)
+      if (!file.incomplete.length) delete file.incomplete
+    }
     this.dropTrash(id)
     // A version the recall does not name lets go of a plugin the one before kept off.
     await this.recalls.settle(record)
@@ -2388,7 +2392,7 @@ export class PluginsService {
       },
       (error: unknown) => {
         this.deps.log('warn', `Could not read the installed plugins: ${(error as Error).message}`)
-        return (this.data = emptyPluginsFile())
+        return (this.data = { ...emptyPluginsFile(), incomplete: true })
       },
     )
     return this.loading

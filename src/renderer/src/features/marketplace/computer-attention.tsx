@@ -20,7 +20,13 @@ import { itemKey } from './model'
 import { useNativePluginsStore } from './native-plugin-hooks'
 import { startPluginProgram } from './plugin-actions'
 import { openPluginPage } from './plugin-landing'
-import { heldWords, holdsProgramOnly, missingWords, programDown } from './plugin-model'
+import {
+  heldWords,
+  holdsProgramOnly,
+  missingWords,
+  programDown,
+  updateVersion,
+} from './plugin-model'
 import { workflowState } from './workflow-model'
 
 /** What is wrong with a thing on a computer. */
@@ -125,7 +131,7 @@ export function describeAttention(
       </MarketButton>
     )
     if (source.kind === 'plugin') {
-      const version = source.plugin.held?.version
+      const version = source.plugin.held && updateVersion(source.plugin, source.plugin.held)
       return {
         marker: t('marketplace:redesign.installed.updateNeedsReview'),
         note: holdsProgramOnly(source.plugin)

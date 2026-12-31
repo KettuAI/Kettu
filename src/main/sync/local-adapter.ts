@@ -494,6 +494,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
   private readonly workflowsStateFile: string
   private botSyncContext: DesktopBotSyncContext | null = null
   private loggedFailedThemes = ''
+  private localPluginSecrets = new Set<string>()
+
+  isLocalPluginSecret(itemId: string): boolean {
+    return this.localPluginSecrets.has(decodeSyncItemId(itemId) ?? itemId)
+  }
 
   constructor(private readonly deps: DesktopLocalSyncAdapterDeps) {
     this.commandsDir = join(deps.userDataPath, USER_COMMANDS_DIR)
@@ -629,6 +634,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     const unavailableScopes: SyncUnavailableScope[] =
       hostSnapshot === null ? [...ALL_HOST_SYNC_SCOPES] : [...hostSnapshot.unavailableScopes]
+    const pluginsUnavailable = this.deps.agentHost && unavailableScopes.includes('plugins')
+    if (pluginsUnavailable) unavailableScopes.push('secrets.plugins')
+    this.localPluginSecrets = new Set(
+      hostSnapshot?.localOnlyPluginIds?.map((id) => `plugin-secret:${id}`),
+    )
     if (commandsResult.unavailable) unavailableScopes.push('commandsRoles.commands')
     if (rolesResult.unavailable) unavailableScopes.push('commandsRoles.roles')
     if (workflowsResult.unavailable) unavailableScopes.push('workflows')
@@ -685,15 +695,13 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           vault.mcpOauth = push.oauth
           vault.agentEnv = push.agentEnv
           // Marketplace secrets travel independently of installation on this device.
-          const localOnly = new Set(hostSnapshot?.localOnlyPluginIds)
-          vault.pluginSecrets = Object.fromEntries(
-            Object.entries(push.pluginSecrets).filter(([id]) => {
-              if (!this.deps.agentHost || !unavailableScopes.includes('plugins'))
-                return !localOnly.has(id)
-              failedItems.push({ domain: 'secrets', itemId: `plugin-secret:${id}` })
-              return false
-            }),
-          )
+          vault.pluginSecrets = pluginsUnavailable
+            ? {}
+            : Object.fromEntries(
+                Object.entries(push.pluginSecrets).filter(
+                  ([id]) => !this.isLocalPluginSecret(`plugin-secret:${id}`),
+                ),
+              )
           if (push.botWebhookSecrets) vault.botWebhookSecrets = push.botWebhookSecrets
           if (push.botChannelSecrets) vault.botChannelSecrets = push.botChannelSecrets
         }
@@ -923,8 +931,21 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const selfIdentity = hasIncomingBotPersona ? await this.resolveHostIdentity() : null
     const backupOnly = hasIncomingBotPersona ? this.isBackupOnly() : false
     let localBotMap: Map<string, HostSyncBotPersonaSnapshot> | null = null
-    if ((hasIncomingBotPersona || hasIncomingBotDelete) && this.deps.agentHost) {
+    const pluginSecrets =
+      batch.upserts.some(
+        (u) => u.domain === 'secrets' && isRecord(u.value) && u.value.kind === 'plugin_secret',
+      ) ||
+      batch.deletes.some(
+        (d) =>
+          d.domain === 'secrets' &&
+          (decodeSyncItemId(d.itemId) ?? d.itemId).startsWith('plugin-secret:'),
+      )
+    let localOnly = new Set<string>()
+    let pluginsUnavailable = false
+    if ((hasIncomingBotPersona || hasIncomingBotDelete || pluginSecrets) && this.deps.agentHost) {
       const snap = await this.deps.agentHost.readSnapshot().catch(() => null)
+      pluginsUnavailable = !snap || snap.unavailableScopes.includes('plugins')
+      localOnly = new Set(snap?.localOnlyPluginIds)
       if (snap && !snap.unavailableScopes.includes('optional.botPersonas')) {
         localBotMap = new Map(snap.botPersonas.map((entry) => [entry.bot.id, entry]))
       }
@@ -991,6 +1012,17 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     let hasMarketSecretsChange = false
     const marketSecretsUpsertIds: string[] = []
     const marketSecretsDeleteIds: string[] = []
+    const acceptPluginSecret = (id: string, itemId: string, outcomes: SyncApplyItemOutcome[]) => {
+      if (localOnly.has(id)) return false
+      if (!pluginsUnavailable) return true
+      outcomes.push({
+        domain: 'secrets',
+        itemId,
+        status: 'deferred',
+        reason: 'plugins_unavailable',
+      })
+      return false
+    }
     const sshSecretsUpserts: Array<{
       itemId: string
       id: string
@@ -1252,6 +1284,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
         } else if (sec.kind === 'plugin_secret') {
+          if (!acceptPluginSecret(sec.pluginId, upsert.itemId, upsertOutcomes)) continue
           marketSecretsPatch.pluginSecrets[sec.pluginId] = { ...sec.values }
           marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
@@ -1567,7 +1600,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsDeleteIds.push(del.itemId)
           hasMarketSecretsChange = true
         } else if (itemId.startsWith('plugin-secret:')) {
-          marketSecretsPatch.pluginSecrets[itemId.slice('plugin-secret:'.length)] = null
+          const id = itemId.slice('plugin-secret:'.length)
+          if (!acceptPluginSecret(id, del.itemId, deleteOutcomes)) continue
+          marketSecretsPatch.pluginSecrets[id] = null
           marketSecretsDeleteIds.push(del.itemId)
           hasMarketSecretsChange = true
         } else if (itemId.startsWith('bot-webhook-secret:')) {
