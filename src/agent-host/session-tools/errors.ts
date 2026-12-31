@@ -17,6 +17,7 @@ export class SessionToolError extends Error {
     readonly code: SessionToolErrorCode,
     message: string,
     readonly details?: Record<string, unknown>,
+    readonly unsent?: boolean,
   ) {
     super(message)
     this.name = 'SessionToolError'
@@ -29,7 +30,6 @@ export function invalid(message: string): SessionToolError {
 
 /** After dispatch, a lost acknowledgement leaves the peer free to consume the uploads. */
 export function deliveryUncertain(error: unknown): boolean {
-  if (error instanceof SessionToolError && error.details?.unsent === true) return false
   if (typeof error !== 'object' || !error || !('code' in error)) return true
   if ('unsent' in error && error.unsent === true) return false
   return mayHaveArrived(error) || error.code === 'offline' || error.code === 'unsure'
@@ -197,7 +197,6 @@ export function mapHostError(
         : combinedMessage
     const reason = extraError ?? (hostId !== null ? baseMessage : null)
     const details: Record<string, unknown> = {
-      ...(data?.unsent === true ? { unsent: true } : {}),
       ...(reason ? { reason } : {}),
       ...(hostId ? { host_id: hostId } : {}),
       ...(hostName ? { host_name: hostName } : {}),
@@ -205,19 +204,21 @@ export function mapHostError(
       ...(worktreeGone ? { worktree_gone: true } : {}),
     }
     const extra = Object.keys(details).length > 0 ? details : undefined
-    if (error.code === 'not_found') throw new SessionToolError('not_found', message, extra)
+    const mapped = (code: SessionToolErrorCode) =>
+      new SessionToolError(code, message, extra, data?.unsent === true)
+    if (error.code === 'not_found') throw mapped('not_found')
     if (error.code === 'invalid_params' || error.code === 'git_error') {
-      throw new SessionToolError('invalid', message, extra)
+      throw mapped('invalid')
     }
     if (error.code === 'conflict' || error.code === 'busy') {
-      throw new SessionToolError('busy', message, extra)
+      throw mapped('busy')
     }
     if (
       error.code === 'restricted' ||
       error.code === 'forbidden' ||
       error.code === 'terminal_not_allowed'
     ) {
-      throw new SessionToolError('not_allowed', message, extra)
+      throw mapped('not_allowed')
     }
     if (
       error.code === 'unavailable' ||
@@ -226,9 +227,9 @@ export function mapHostError(
       error.code === 'agent_unavailable' ||
       error.code === 'timeout'
     ) {
-      throw new SessionToolError('unavailable', message, extra)
+      throw mapped('unavailable')
     }
-    throw new SessionToolError('failed', message, extra)
+    throw mapped('failed')
   }
   throw error
 }

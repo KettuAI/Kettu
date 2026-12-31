@@ -820,6 +820,21 @@ export class Attachments {
     return held
   }
 
+  /** Check a queued attachment without renewing its lifetime or loading its bytes. */
+  async hasStagedBytes(id: string): Promise<boolean> {
+    const record = this.records.get(id)
+    if (!record?.hash || (record.heldAt ?? record.addedAt) < this.now() - ATTACHMENT_MAX_AGE_MS) {
+      return false
+    }
+    try {
+      const file = await stat(this.bytesPath(record))
+      return file.isFile() && file.size === record.size
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw error
+    }
+  }
+
   /** The attachment as the composer and the thread show it, before it is sent. */
   view(id: string): Attachment {
     return attachmentOf(this.get(id))

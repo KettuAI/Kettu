@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import type { RemoteSessionInspect } from '@shared/host-dispatch'
 import { PortRequestError } from '@shared/port-rpc'
+import { sendRemoteBotSession } from './bot-remote-dispatch'
 import type { HostBridgeCall } from '@shared/host-dispatch'
 import type { HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
@@ -24,6 +25,31 @@ function makeHost(overrides: Partial<HostStatus> & { id: string }): HostStatus {
 }
 
 describe('main host-bridge', () => {
+  it('explains attachment incompatibility without retrying as plain text', async () => {
+    const call = {
+      kind: 'send_session' as const,
+      hostId: 'old',
+      sessionId: 'work',
+      text: [{ type: 'text' as const, text: 'See file' }],
+    }
+    const callHost = vi.fn(async () => {
+      throw new PortRequestError({ code: 'invalid_params', message: 'text must be a string' })
+    })
+    const params = {
+      call,
+      callHost,
+      hosts: [makeHost({ id: 'old' })],
+      openHostIds: new Set(['old']),
+    }
+    for (const answer of [await handleHostBridgeCall(params), await sendRemoteBotSession(params)]) {
+      expect(answer).toMatchObject({
+        ok: false,
+        message: expect.stringMatching(/newer.*attachments/),
+      })
+    }
+    expect(callHost).toHaveBeenCalledTimes(2)
+  })
+
   it('lists paired hosts transparently with projects, agents, load, and offline status while excluding removed/other-account hosts', async () => {
     const hosts: HostStatus[] = [
       makeHost({ id: 'host-online', name: 'Office Linux', platform: 'linux' }),

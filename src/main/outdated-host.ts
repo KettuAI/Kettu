@@ -5,6 +5,9 @@ import { hostIsSince } from '@shared/project-menu'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { t } from './i18n'
 
+export const ATTACHMENT_UPDATE_HINT =
+  'The target host rejected the message. It may need a newer version of Kettu for attachments.'
+
 /** The first version that keeps who a message comes from and the level it may go to. */
 const MESSAGE_ORIGIN_VERSION = '0.1.43'
 /** The first version that holds a Bot's message to the user's own sessions to the Bot's level. */

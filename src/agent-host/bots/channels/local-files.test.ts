@@ -106,6 +106,7 @@ describe('files a Bot may send to a channel', () => {
     await writeFile(path.join(root, 'work/big.bin'), 'x')
     await truncate(path.join(root, 'work/big.bin'), CHANNEL_INBOUND_FILE_MAX_BYTES + 1)
     await expect(find('gone.txt')).rejects.toThrow('not found')
+    await expect(find('chart.png/sub')).rejects.toThrow('not found')
     await expect(find('charts')).rejects.toThrow('not a file')
     await expect(find('empty.txt')).rejects.toThrow('empty')
     await expect(find('big.bin')).rejects.toThrow('10 MB')

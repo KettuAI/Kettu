@@ -30,6 +30,7 @@ import { avatarFiles } from './avatar-files'
 import type { BotChannelManager } from './channels/manager'
 import { botExportName, botExportZip } from './export'
 import { assertMayLeave } from './external'
+import { withoutLocalAttachments } from './request-attachments'
 import {
   canonicalMovePath,
   MoveFileLimitError,
@@ -253,16 +254,24 @@ export class BotMoves {
     if (!older) throw new HostError('unavailable', 'The work record could not be read. Try again.')
     const requests = new Map(older.map((request) => [request.id, request]))
     for (const r of this.host.requests.values()) if (r.botId === botId) requests.set(r.id, r)
-    // Older Home Hosts ignore both the source-local IDs and the missing-files marker.
+    const files = this.host.deps.toolFiles
+    // Archived history and expired copies cannot be retried with their original files there.
     for (const request of requests.values()) {
+      const ids = request.attachmentIds
       if (
-        !request.supersededBy &&
-        request.status !== 'delivered' &&
-        (request.attachmentIds?.length || request.attachmentsUnavailable)
+        !ids?.length ||
+        request.archivedAt !== null ||
+        request.supersededBy ||
+        request.status === 'delivered'
+      )
+        continue
+      if (
+        !files ||
+        (await Promise.all(ids.map((id) => files.store.hasStagedBytes(id)))).every(Boolean)
       ) {
         throw new HostError(
           'conflict',
-          `Work "${request.title}" needs attachments on this computer. Finish, replace or delete it before moving this Bot.`,
+          `Work "${request.title}" needs attachments on this computer. Finish, clean up or delete it before moving this Bot.`,
         )
       }
     }
@@ -281,7 +290,7 @@ export class BotMoves {
       ...(collectedAvatars.length > 0 ? { avatarFiles: collectedAvatars } : {}),
       memory,
       workspace,
-      requests: [...requests.values()],
+      requests: [...requests.values()].map((request) => withoutLocalAttachments({ ...request })!),
       ...(groupName !== null ? { groupName } : {}),
     }
     const res = await this.host.callRemote({ kind: 'move_bot', hostId, bundle })
@@ -331,6 +340,9 @@ export class BotMoves {
     }
     this.host.bots.set(botId, left)
     await this.host.persistBot(botId)
+    for (const request of requests.values()) {
+      if (request.attachmentIds?.length) await files?.releaseStaged(request).catch(() => {})
+    }
     await this.finishLeaving(left)
 
     if (verificationIssue !== null) {

@@ -23,6 +23,7 @@ import { Attachments } from '../attachments'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { storedAttachments } from './request-attachments'
 import { SessionToolFiles } from '../session-tools/attachments'
+import { SessionToolError } from '../session-tools/errors'
 import {
   botDeliveryMerged,
   botDeliveryWaits,
@@ -5911,7 +5912,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
   const stores: Attachments[] = []
   let dispatchFailure: BotRemoteAnswer | Promise<BotRemoteAnswer> | undefined
   function makeManager(
-    options: { waitHostMs?: number; toolFiles?: SessionToolFiles } = {},
+    options: { waitHostMs?: number; toolFiles?: SessionToolFiles; userDataPath?: string } = {},
   ): BotManager {
     const made = new BotManager({
       userDataPath: tmpDir,
@@ -5941,6 +5942,10 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
           }
         }
         if (!online) return { ok: false, code: 'offline', message: 'DevBox is offline.' }
+        if (call.kind === 'move_bot') {
+          const target = makeManager({ userDataPath: path.join(tmpDir, 'new-home') })
+          return { ok: true, data: await target.moveIn(call.bundle, 'old-home') }
+        }
         if (call.kind === 'dispatch_session') {
           if (dispatchFailure) return dispatchFailure
           return { ok: true, data: { sessionId: `remote-${remoteSeq++}`, branch: null } }
@@ -6007,7 +6012,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     })
 
   async function setupAttachments(maxConcurrent = 1) {
-    const store = new Attachments({ userDataPath: tmpDir, log: () => {} })
+    const store = new Attachments({ userDataPath: tmpDir, log: () => {}, now: () => clock })
     stores.push(store)
     const bridge = vi.fn<(call: HostBridgeCall) => Promise<HostBridgeAnswer>>()
     bridge.mockImplementation(async (call) => {
@@ -6356,6 +6361,128 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     expect(failed.status).toBe('failed')
     await expect(manager.moveHome(params.botId, 'devbox')).rejects.toThrow(/needs attachments/)
     expect(remoteCalls.some((call) => call.kind === 'move_bot')).toBe(false)
+  })
+
+  it.each(['archive', 'cleanup', 'expired', 'missing'])(
+    'moves attachment history without dangling ids after %s',
+    async (mode) => {
+      online = true
+      const { manager, params, bridge, files, store } = await setupAttachments()
+      for (const file of files) bridge.mockResolvedValueOnce({ ok: true, data: file })
+      dispatchFailure = { ok: false, code: 'failed', message: 'Rejected' }
+      const failed = await manager.dispatch({ ...params, ...devbox })
+      if (mode === 'archive') await manager.archiveRequests([failed.id])
+      if (mode === 'cleanup') {
+        await manager.cleanupRequests([failed.id])
+        for (const file of files) expect(() => store.get(file.id)).toThrow()
+        expect(failed.attachmentsUnavailable).toBe(true)
+      }
+      if (mode === 'expired') clock += 31 * 86_400_000
+      if (mode === 'missing') await store.release([files[0]!.id])
+      await manager.moveHome(params.botId, 'devbox')
+      const moved = remoteCalls.find((call) => call.kind === 'move_bot')
+      expect(moved?.bundle.requests[0]).toMatchObject({
+        id: failed.id,
+        attachmentsUnavailable: true,
+      })
+      expect(moved?.bundle.requests[0]).not.toHaveProperty('attachmentIds')
+      for (const file of files) expect(() => store.get(file.id)).toThrow()
+    },
+  )
+
+  it.each([false, true])(
+    'discards a late success without replacing a retry (remote %s)',
+    async (remote) => {
+      online = true
+      const { manager, params, files, bridge, store } = await setupAttachments(2)
+      let finish!: () => void
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      const created = { sessionId: 'late', branch: null }
+      if (remote) {
+        for (const attempt of [1, 2]) {
+          for (const file of files)
+            bridge.mockResolvedValueOnce({
+              ok: true,
+              data: { ...file, id: attempt + '-' + file.id },
+            })
+        }
+        dispatchFailure = pending.then(() => ({ ok: true as const, data: created }))
+      } else {
+        vi.mocked(sessions.bridge.createWorkSession).mockReturnValueOnce(
+          pending.then(() => created),
+        )
+      }
+      const first = manager.dispatch(
+        remote
+          ? { ...params, ...devbox }
+          : {
+              ...params,
+              workspace: true,
+              targetHostId: null,
+              projectPath: '',
+            },
+      )
+      await vi.waitFor(() => {
+        if (remote) expect(remoteCalls.some((call) => call.kind === 'dispatch_session')).toBe(true)
+        else expect(sessions.bridge.createWorkSession).toHaveBeenCalledOnce()
+      })
+      const [work] = await manager.workOf(params.botId)
+      await manager.cancelRequest(work!.id)
+      dispatchFailure = undefined
+      const replacement = (await manager.retryPending(work!.id)).sessionId
+      expect(replacement).toBeTruthy()
+      finish()
+      expect(await first).toMatchObject({ status: 'running', sessionId: replacement })
+      if (remote) {
+        expect(remoteCalls).toContainEqual({
+          kind: 'delete_session',
+          hostId: 'devbox',
+          sessionId: 'late',
+        })
+        expect(bridge).toHaveBeenCalledWith({
+          kind: 'remove_attachments',
+          hostId: 'devbox',
+          ids: files.map((file) => '1-' + file.id),
+        })
+      } else {
+        expect(sessions.deleted).toEqual(['late'])
+        const prompt = vi.mocked(sessions.bridge.createWorkSession).mock.calls[0]![0].prompt
+        if (typeof prompt === 'string') throw new Error('No attachments')
+        for (const part of prompt) {
+          if (part.type !== 'ref' || part.ref.kind !== 'attachment') continue
+          const id = part.ref.attachment.id
+          expect(() => store.get(id)).toThrow()
+        }
+      }
+      for (const file of files) expect(store.view(file.id)).toEqual(file)
+    },
+  )
+
+  it('keeps attachment validation failures intact through dispatchAsking', async () => {
+    const { manager, params } = await setupAttachments()
+    const error = new SessionToolError('invalid', 'Missing attachment')
+    const attachments = {
+      ids: async () => {
+        throw error
+      },
+      adopt: vi.fn(),
+    }
+    await expect(
+      manager.dispatchAsking(
+        {
+          ...params,
+          workspace: true,
+          targetHostId: null,
+          projectPath: '',
+          attachments,
+        },
+        'main',
+        vi.fn(),
+      ),
+    ).rejects.toBe(error)
+    expect(attachments.adopt).not.toHaveBeenCalled()
   })
 
   it('releases the request originals after work is delivered', async () => {

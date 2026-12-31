@@ -100,7 +100,11 @@ export class SessionToolFiles {
     let size = Buffer.byteLength(text)
     try {
       for (const path of paths) {
-        const file = await findLocalFile(path, place, this.platform, ATTACHMENT_BYTES)
+        const file = await findLocalFile(path, place, this.platform, ATTACHMENT_BYTES).catch(
+          (error: Error) => {
+            throw invalid(error.message)
+          },
+        )
         const data = await readLocalFile(file, place, this.platform, ATTACHMENT_BYTES)
         if (!data) throw invalid(`Cannot read "${file.name}".`)
         const mimeType = attachmentMimeType(file.name, file.mimeType)
@@ -115,7 +119,8 @@ export class SessionToolFiles {
       return ids
     } catch (error) {
       await this.store.release(ids)
-      throw invalid(`attachments: ${(error as Error).message}`)
+      if (error instanceof SessionToolError) throw error
+      throw new SessionToolError('failed', `attachments: ${(error as Error).message}`)
     }
   }
 
@@ -137,12 +142,14 @@ export class SessionToolFiles {
           const retry = reply.code === 'offline' || reply.remoteCode === 'timeout'
           if (retry && copies) copies.length = 0
           throw new SessionToolError(
-            retry ? 'unavailable' : 'invalid',
+            retry ? 'unavailable' : reply.code === 'invalid' ? 'invalid' : 'failed',
             `Could not upload "${name}": ${reply.message}`,
           )
         }
         attachment = reply.data as Attachment
-        if (!attachment?.id) throw invalid(`Missing attachment id for "${name}".`)
+        if (typeof attachment?.id !== 'string' || !attachment.id.trim()) {
+          throw new SessionToolError('failed', `Missing attachment id for "${name}".`)
+        }
       } else if (copies) {
         // The session consumes its records on send. Keep the Bot request's originals for retry.
         const source = { name: attachment.name, ...(await this.store.read(id)) }

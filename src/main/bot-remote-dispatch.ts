@@ -61,6 +61,7 @@ import {
 } from '@shared/remote/protocol'
 import type { SessionSnapshot, ThreadEntry } from '@shared/thread'
 import {
+  ATTACHMENT_UPDATE_HINT,
   messageNeedsUpdate,
   moveNeedsUpdate,
   resumeUnsure,
@@ -711,6 +712,9 @@ export async function sendRemoteBotSession(params: {
     })
     return { ok: true, data: delivery ?? null }
   } catch (error) {
+    if (Array.isArray(call.text) && isPortError(error) && error.code === 'invalid_params') {
+      return { ok: false, code: 'outdated', message: `${ATTACHMENT_UPDATE_HINT} ${error.message}` }
+    }
     if (!isUnknownRemoteMethod(error)) throw error
     return { ok: false, code: 'outdated', message: messageNeedsUpdate(hosts, call.hostId) }
   }
@@ -1368,6 +1372,17 @@ export async function handleBotRemoteCall(params: {
             data: await callHost(call.hostId, 'bots.agentHandoffFollowUp', call.payload),
           }
         } catch (error) {
+          if (
+            Array.isArray(call.payload.text) &&
+            isPortError(error) &&
+            error.code === 'invalid_params'
+          ) {
+            return {
+              ok: false,
+              code: 'outdated',
+              message: `${ATTACHMENT_UPDATE_HINT} ${error.message}`,
+            }
+          }
           if (isUnknownRemoteMethod(error)) {
             return {
               ok: false,

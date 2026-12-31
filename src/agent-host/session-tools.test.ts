@@ -9052,20 +9052,20 @@ describe('session tool attachments', () => {
     }
     const validate = createValidators('linux')
     const received: ToolMessage[] = []
-    const callHost = vi.fn(async (host: string, method: string, payload: unknown) => {
+    const callHost = vi.fn(async (host: string, method: string, raw: unknown): Promise<unknown> => {
       expect(host).toBe(target.hostId)
-      if (method === 'attachments.remove') return remote.remove(validate[method](payload).id)
+      if (method === 'attachments.remove') return remote.remove(validate[method](raw).id)
       if (method === 'attachments.add') {
-        const { source } = validate[method](payload)
+        const { source } = validate[method](raw)
         if (!('bytes' in source)) throw new Error('Expected uploaded bytes')
         return remote.add(source, null)
       }
       if (method === 'sessions.create') {
-        received.push(validate[method](payload).prompt!)
+        received.push(validate[method](raw).prompt!)
         return { ...session('child', null), projectPath: '/srv/app' }
       }
       if (method === 'sessions.toolSend' || method === 'sessions.botSend') {
-        received.push(validate[method](payload).text)
+        received.push(validate[method](raw).text)
         return { delivered: 'queued' }
       }
       throw new Error(method)
@@ -9227,6 +9227,8 @@ describe('session tool attachments', () => {
   it.each(['start_session', 'send_message'] as const)(
     '%s keeps remote attachments after lost acknowledgements and removes rejected uploads',
     async (tool) => {
+      const schema = SESSION_TOOLS.find((entry) => entry.name === tool)!.outputSchema!
+      const validate = new AjvJsonSchemaValidator().getValidator(schema as Record<string, unknown>)
       for (const failure of [
         { code: 'offline', remoteCode: 'timeout' },
         { code: 'offline', remoteCode: 'host_restarted' },
@@ -9250,11 +9252,32 @@ describe('session tool attachments', () => {
           report: false,
         })
         expect(result.isError).toBe(true)
+        expect(result.structuredContent).not.toHaveProperty('unsent')
+        const check = validate(result.structuredContent)
+        expect(check.valid, check.errorMessage).toBe(true)
         expect(release).toHaveBeenCalledOnce()
         expect(remove).toHaveBeenCalledTimes(failure.code === 'invalid' ? 1 : 0)
       }
     },
   )
+
+  it('reports storage errors and malformed upload replies as failures', async () => {
+    const h = await setup(onTestFinished)
+    const args = { id: 'child', text: 'Go', attachments: ['photo.png'] }
+    vi.spyOn(h.local, 'add').mockRejectedValueOnce(new Error('ENOSPC'))
+    const local = await h.tools.call(caller, 'send_message', args)
+    expect(local.structuredContent).toMatchObject({ code: 'failed' })
+    for (const id of ['  ', 7, undefined]) {
+      h.callHost.mockResolvedValueOnce({ id })
+      const out = await h.tools.call(caller, 'send_message', {
+        ...args,
+        host: 'other-host',
+        report: false,
+      })
+      expect(out.structuredContent).toMatchObject({ code: 'failed' })
+    }
+    expect(h.received).toEqual([])
+  })
 
   it('removes a partial remote upload and releases local records once', async () => {
     const h = await setup(onTestFinished)
@@ -9507,6 +9530,11 @@ describe('session tool attachments', () => {
         expect(out.isError).toBe(true)
         expect(text(out)).toMatch(error)
       }
+      const subagent = await h.tools.call({ ...caller, subagent: true }, name, {
+        ...args,
+        attachments: h.files,
+      })
+      expect(subagent.structuredContent).toMatchObject({ code: 'not_allowed' })
       for (const transport of ['http', 'plugin'] as const) {
         const external = { starterId: 'external', label: 'client', transport }
         const out = await h.tools.call({ ...caller, external }, name, {
@@ -9532,6 +9560,7 @@ describe('session tool attachments', () => {
       })
       expect(out.isError).toBe(true)
       expect(text(out)).toContain('disk full')
+      expect(out.structuredContent).toMatchObject({ code: 'failed' })
       expect(h.received).toEqual([])
     })
   }

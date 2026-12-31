@@ -154,6 +154,7 @@ import {
   compareBotQueue,
 } from '@shared/bots'
 import { BotOwnTools } from './own-tools'
+import { discardLateSession, workBotRef, workLaunchParams } from './work-launch'
 import {
   parseRemoteRequestMatch,
   type RemoteSessionMatch,
@@ -705,9 +706,7 @@ export class BotManager {
   /** Request IDs currently executing start/retry/move/waiting-host reconciliation. */
   private readonly activeRequestStarts = new Set<string>()
   /** Request IDs with an in-flight remote `dispatch_session` call. */
-  private readonly dispatchingRemote = new Set<string>()
-  /** Remote `session_update` payloads observed while `dispatch_session` was still awaiting its RPC reply. */
-  private readonly observedRemoteDispatches = new Map<string, ObservedSession>()
+  private readonly dispatchingRemote = new Map<string, { observed?: ObservedSession }>()
   /** Serializes `startWaitingFor(hostId)` per target host so concurrent online/list triggers never duplicate launches. */
   private readonly waitingHostFlushes = new Map<string, Promise<void>>()
   private readonly waitingHostFlushAgain = new Set<string>()
@@ -1727,7 +1726,6 @@ export class BotManager {
     this.waitingHostReconcileTimer = null
     this.activeRequestStarts.clear()
     this.dispatchingRemote.clear()
-    this.observedRemoteDispatches.clear()
     this.waitingHostFlushes.clear()
     this.waitingHostFlushAgain.clear()
     this.lastWaitingProbeFailure.clear()
@@ -11682,21 +11680,7 @@ export class BotManager {
       this.resetRequestForRestart(request)
     }
     const fromOutside = this.isRequestFromOutside(request)
-    const botRef: BotSessionRef = {
-      botId: bot.id,
-      role: 'work',
-      requestId: request.id,
-      homeHostId: null,
-      botName: bot.name,
-      botHandle: bot.handle,
-      sourceKind:
-        fromOutside && isTrustedBotWorkSource(request.source.kind)
-          ? 'channel'
-          : request.source.kind,
-      visibility: request.workspace
-        ? 'bot_private'
-        : (request.visibility ?? botDefaultWorkVisibility(bot)),
-    }
+    const botRef = workBotRef(bot, request, fromOutside)
     const level = effectiveBotRequestLevel(request)
     request.level = level
     if (level === 'read') {
@@ -11733,11 +11717,28 @@ export class BotManager {
     const stale = () => {
       skipped =
         this.disposed ||
+        this.launching.get(request.id) !== attempt ||
         this.requests.get(request.id) !== request ||
         request.targetHostId !== targetHostId ||
         request.status !== status ||
         this.requestGenerationOf(request.id) !== generation
       return skipped
+    }
+    const discard = async (id: string) => {
+      // A shutdown leaves accepted work for startup reconciliation.
+      if (this.disposed || (targetHostId === request.targetHostId && id === request.sessionId)) {
+        copies.length = 0
+      } else {
+        await discardLateSession(
+          this.deps.sessions,
+          (call) => this.callRemote(call),
+          targetHostId,
+          id,
+        ).catch((error) =>
+          this.deps.log('warn', `Could not discard late Bot session ${id}: ${error}`),
+        )
+      }
+      return request
     }
     try {
       if (fromOutside && level === 'read') this.assertReadHeld(request)
@@ -11749,21 +11750,7 @@ export class BotManager {
         prompt = await files.message(body, ids, targetHostId, copies)
       }
       if (stale()) return request
-      const work = {
-        projectPath: request.projectPath,
-        agentId: request.agentId,
-        model: request.model,
-        ...(request.effort ? { effort: request.effort } : {}),
-        prompt,
-        title: request.title,
-        ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
-        ...(request.role ? { role: request.role } : {}),
-        worktree: useWorktree && !currentBranch,
-        ...(currentBranch ? { currentBranch: true as const } : {}),
-        ...(request.repositories?.length ? { repositories: request.repositories } : {}),
-        ...(request.baseBranch ? { baseBranch: request.baseBranch } : {}),
-        bot: botRef,
-      }
+      const work = workLaunchParams(request, botRef, prompt, launchRequestedMode, currentBranch)
       if (request.targetHostId === null) {
         const extraOptions = request.serviceTier
           ? botServiceTierOptions(
@@ -11779,6 +11766,7 @@ export class BotManager {
           ...(request.extraFolder || request.workspace ? { registerProject: false } : {}),
           from: workFrom,
         })
+        if (stale()) return await discard(created.sessionId)
         request.sessionId = created.sessionId
         request.branch = created.branch
         request.worktree = useWorktree && (created.worktree ?? created.branch !== null)
@@ -11810,8 +11798,8 @@ export class BotManager {
         const dispatchContext = useWorktree
           ? deliveryContext({ botName: bot.name, botHandle: bot.handle, branch: null, role })
           : (workRulesContext({ botName: bot.name, botHandle: bot.handle, role }) ?? undefined)
-        this.dispatchingRemote.add(request.id)
-        this.observedRemoteDispatches.delete(request.id)
+        const pending: { observed?: ObservedSession } = {}
+        this.dispatchingRemote.set(request.id, pending)
         let remoteRes: BotRemoteAnswer
         try {
           remoteRes = await this.callRemote({
@@ -11830,10 +11818,10 @@ export class BotManager {
             ...(dispatchContext !== undefined ? { context: dispatchContext } : {}),
           })
         } finally {
-          this.dispatchingRemote.delete(request.id)
+          if (this.dispatchingRemote.get(request.id) === pending)
+            this.dispatchingRemote.delete(request.id)
         }
-        const observed = this.observedRemoteDispatches.get(request.id)
-        this.observedRemoteDispatches.delete(request.id)
+        const { observed } = pending
         if (!remoteRes.ok) {
           if (skipRemoteCleanup(remoteRes)) copies.length = 0
           if (stale()) return request
@@ -11874,7 +11862,9 @@ export class BotManager {
             baseBranch?: string | null
             missingTools?: string[]
           }
-          request.sessionId = typeof data?.sessionId === 'string' ? data.sessionId : null
+          const id = typeof data?.sessionId === 'string' ? data.sessionId : null
+          if (stale()) return id ? await discard(id) : request
+          request.sessionId = id
           if (data?.missingTools?.length) request.missingTools = data.missingTools
           else delete request.missingTools
           request.branch = typeof data?.branch === 'string' ? data.branch : null
@@ -13223,6 +13213,10 @@ export class BotManager {
       this.pendingRework.delete(req.id)
       this.wakeBoundaries.delete(req.id)
       this.bumpRequestGeneration(req.id)
+      if (req.attachmentIds?.length) {
+        req.attachmentsUnavailable = true
+        await this.deps.toolFiles?.releaseStaged(req)
+      }
       if (this.requestChildHandoffs.delete(req.id)) clearedChildOutcomes = true
       void this.remoteHandoffs.detachOutboundForRequest(req.id, req.sessionId)
       this.releaseStartupAutoResumeSlot(req.id)
@@ -15298,7 +15292,8 @@ export class BotManager {
         ...(event.interrupted !== undefined ? { interrupted: event.interrupted } : {}),
         ...(event.droppedCalls ? { droppedCalls: event.droppedCalls } : {}),
       }
-      if (event.botRequestId && this.dispatchingRemote.has(event.botRequestId)) {
+      const pending = event.botRequestId && this.dispatchingRemote.get(event.botRequestId)
+      if (pending && event.botRequestId) {
         const inFlight = this.requests.get(event.botRequestId)
         if (
           inFlight &&
@@ -15306,7 +15301,7 @@ export class BotManager {
           (!event.botId || inFlight.botId === event.botId) &&
           !this.isIgnoredRemoteSession(inFlight, event.sessionId)
         ) {
-          this.observedRemoteDispatches.set(event.botRequestId, {
+          pending.observed = {
             sessionId: event.sessionId,
             branch: event.branch,
             ...(event.worktree !== undefined ? { worktree: event.worktree } : {}),
@@ -15314,7 +15309,7 @@ export class BotManager {
             ...(event.createdAt !== undefined ? { createdAt: event.createdAt } : {}),
             state: eventState,
             ...(event.deliveryAt !== undefined ? { deliveryAt: event.deliveryAt } : {}),
-          })
+          }
         }
         return
       }

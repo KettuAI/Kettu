@@ -108,7 +108,7 @@ export async function findLocalFile(
         // A dangling or inaccessible link can point outside even when its parent is allowed.
         const first = api.join(resolved, relative.split(api.sep)[0]!)
         const entry = await lstat(first).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== 'ENOENT') throw outside()
+          if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw outside()
           return null
         })
         if (entry?.isSymbolicLink()) throw outside()
