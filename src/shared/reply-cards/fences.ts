@@ -48,6 +48,10 @@ export function replyCardFences(lines: readonly string[]): ReplyCardFence[] {
 
 const NOTES_HEAD = /^\|\s*(?:(?:marks?|lines?|no)\b|#(?=\s|\|)|标记|标号|标注|行|印)[^|]*\|/i
 const PIPE_RULE_ROW = /^\|\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/
+const TABLE_RULE_ROW =
+  /^\s*(?:\|\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\||\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?)\s*$/
+const CARD_SETTING = /^[a-z]+:\s*(.*)$/i
+const IMAGE_SETTING = /^images:\s*\S/i
 const NOTE_MARK_CELL = /^(?:(?:line|mark|step|no\.?|#|l|第)\s*)?[(（]?\d{1,3}[)）.]?\s*行?$/i
 const TRAILING_NOTE_SETTING = /^note:\s*/i
 
@@ -121,29 +125,73 @@ export function findCodeNotes(lines: readonly string[], from: number, done: bool
   return -1
 }
 
+function fenceCardName(meta: string): string {
+  return /^\s*@?([\w-]+(?:\/[\w.-]+)?)/.exec(meta)?.[1]?.toLowerCase() ?? 'table'
+}
+
+/** Whether a card block holds at least one setting and no rows or other content lines. */
+function hasSettingsWithoutRows(source: string): boolean {
+  let hasSetting = false
+  for (const line of source.split('\n')) {
+    if (line.trim() === '') continue
+    if (!CARD_SETTING.test(line) || IMAGE_SETTING.test(line)) return false
+    hasSetting = true
+  }
+  return hasSetting
+}
+
+/** End line (exclusive) of a Markdown table starting at `from`, or -1 when `from` is not a table. */
+function trailingTableEnd(lines: readonly string[], from: number): number {
+  const head = lines[from]
+  const rule = lines[from + 1]
+  if (!head || !rule) return -1
+  const minCells = /^\s*\|/.test(head) ? 1 : 2
+  if (!head.includes('|') || pipeCells(head).length < minCells) return -1
+  if (!rule.includes('|') || !TABLE_RULE_ROW.test(rule)) return -1
+  let to = from + 2
+  while (to < lines.length) {
+    const line = lines[to]!
+    if (line.trim() === '' || /^ {0,3}(?:`{3,}|~{3,})/.test(line)) break
+    if (!line.includes('|') || TABLE_RULE_ROW.test(line) || pipeCells(line).length < minCells) break
+    to++
+  }
+  return to > from + 2 ? to : -1
+}
+
 /**
- * Models often write the notes of a `ui code` card as a table after the block instead of in it.
- * This puts such a table back into the block.
+ * Pulls a trailing table written immediately after a finished card block back into the block:
+ * - For `ui code`, pulls a trailing notes table when the block has no notes yet.
+ * - For any table-taking card (excluding `code`, `draft`, and `app`), pulls a trailing Markdown
+ *   table when the block has settings but no rows and only blank lines lie between them.
  */
 export function joinCodeNotes(markdown: string): string {
-  if (!/(?:`{3}|~{3})[ \t]*ui[ \t]+code/i.test(markdown)) return markdown
+  if (!mayHoldReplyCards(markdown)) return markdown
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
-  const fences = replyCardFences(lines).filter(
-    (fence) =>
-      fence.closed &&
-      /^code\b/i.test(fence.meta) &&
-      findCodeNotes(fence.source.split('\n'), 0, true) < 0,
-  )
+  const fences = replyCardFences(lines).filter((fence) => fence.closed)
   let changed = false
   for (const fence of fences.reverse()) {
+    const name = fenceCardName(fence.meta)
     let from = fence.end
     while (from < lines.length && lines[from]!.trim() === '') from++
-    if (!NOTES_HEAD.test(lines[from] ?? '')) continue
-    let to = from
-    while (to < lines.length && /^\|/.test(lines[to]!)) to++
-    const notes = lines.splice(from, to - from)
+    if (name === 'code') {
+      if (findCodeNotes(fence.source.split('\n'), 0, true) >= 0) continue
+      if (!NOTES_HEAD.test(lines[from] ?? '')) continue
+      let to = from
+      while (to < lines.length && /^\|/.test(lines[to]!)) to++
+      const notes = lines.splice(from, to - from)
+      const [close] = lines.splice(fence.end - 1, 1)
+      lines.splice(fence.end - 1, 0, ...notes, close!)
+      changed = true
+      continue
+    }
+    if (name === 'draft' || name === 'app') continue
+    if (!hasSettingsWithoutRows(fence.source)) continue
+    const to = trailingTableEnd(lines, from)
+    if (to < 0) continue
+    const table = lines.splice(from, to - from)
+    if (from > fence.end) lines.splice(fence.end, from - fence.end)
     const [close] = lines.splice(fence.end - 1, 1)
-    lines.splice(fence.end - 1, 0, ...notes, close!)
+    lines.splice(fence.end - 1, 0, ...table, close!)
     changed = true
   }
   return changed ? lines.join('\n') : markdown

@@ -1,4 +1,4 @@
-import { mayHoldReplyCards, replyCardFences } from './fences'
+import { joinCodeNotes, mayHoldReplyCards, replyCardFences } from './fences'
 import { parseReplyCard, replyCardName } from './parse'
 import type { ReplyCard } from './types'
 
@@ -49,7 +49,7 @@ export function replyCardMarkdown(card: ReplyCard): string {
 /** A reply with its cards as plain Markdown; the text itself when it holds none. */
 export function withoutReplyCards(markdown: string): string {
   if (!mayHoldReplyCards(markdown)) return markdown
-  const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
+  const lines = joinCodeNotes(markdown).replace(/\r\n?/g, '\n').split('\n')
   const fences = replyCardFences(lines)
   if (fences.length === 0) return markdown
   for (const fence of fences.reverse()) {
