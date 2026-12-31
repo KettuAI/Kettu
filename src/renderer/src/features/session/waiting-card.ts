@@ -83,10 +83,10 @@ export function pressWaitingCard(sessionId: string, key: CardKey, repeat: boolea
     key === 'escape'
       ? ':is(.ui-apc__deny, .ui-prc__btn--deny)'
       : key === 'confirm'
-        ? ':is(.ui-prc__btn--primary, .ui-xcc__action, .ui-apc__approve, [data-answer-enter])'
+        ? ':is(.ui-prc__btn--primary, .ui-apc__approve, [data-answer-enter])'
         : key === 'enter'
-          ? ':is(.ui-prc__btn--primary, .ui-xcc__action, [data-answer-enter], [data-answer-option][data-highlighted])'
-          : `:is([data-answer-option="${key}"], [data-review-row="${key - 1}"], .ui-xcc__rows > .ui-xcc__row:nth-child(${key}))`
+          ? ':is(.ui-prc__btn--primary, [data-answer-enter], [data-answer-option][data-highlighted])'
+          : `:is([data-answer-option="${key}"], [data-review-row="${key - 1}"])`
   const selector = `${scope} ${controlSelector}`
   const target =
     [...document.querySelectorAll<HTMLElement>(selector)].find(

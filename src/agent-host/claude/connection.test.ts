@@ -2097,7 +2097,7 @@ describe('a turn', () => {
       autoCompactWindow: 160_000,
     })
     expect(breakdown!.categories.find((c) => c.name === 'Free space')?.tokens).toBe(
-      1_000_000 - 25_500,
+      160_000 - 25_500,
     )
 
     // Switching to a model with `autoCompactWindow: "auto"` clears the threshold while keeping 1M max.

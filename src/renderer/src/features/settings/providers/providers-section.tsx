@@ -28,19 +28,30 @@ import {
   clearProviderSearchRequest,
   useProviderSearchRequest,
 } from '@renderer/stores/provider-search-request'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { openProviderSettings, useViewStore } from '@renderer/stores/view'
-import { ImportConfigProviderDialog } from '../agent-model-providers'
 import { ControlError, SetButton, WindowRevokedNotice } from '../controls'
 import { openHostSettingsItem } from '../host-sections'
 import type { GroupDef, RowDef, SectionDef } from '../model'
 import { PendingCard } from '../rows'
-import { AddProviderDialog, type AddProviderStart } from './add-provider-dialog'
+import type { AddProviderStart } from './add-provider-dialog'
 import { enabledModelsCount, formatNameList, hostOfEndpoints, openExternalUrl } from './helpers'
 import { setProviderForAgents, type ProviderAgentsFailure } from './provider-agents'
-import { UpdateKeyDialog } from './provider-detail-dialogs'
-import { ProviderDetailPage } from './provider-detail-page'
 import { openProviderPlugin } from './provider-owner'
 import { DiscoveredStrip, EmptyProvidersCatalog, ProviderListTable } from './providers-rows'
+
+const ImportConfigProviderDialog = lazyPart(() =>
+  import('../agent-model-providers').then((m) => ({ default: m.ImportConfigProviderDialog })),
+)
+const AddProviderDialog = lazyPart(() =>
+  import('./add-provider-dialog').then((m) => ({ default: m.AddProviderDialog })),
+)
+const UpdateKeyDialog = lazyPart(() =>
+  import('./provider-detail-dialogs').then((m) => ({ default: m.UpdateKeyDialog })),
+)
+const ProviderDetailPage = lazyPart(() =>
+  import('./provider-detail-page').then((m) => ({ default: m.ProviderDetailPage })),
+)
 import {
   applyProvidersDiscoverError,
   applyProvidersDiscoverResult,
@@ -309,45 +320,47 @@ export function useProvidersSection(): SectionDef {
 
   const dialogs = (
     <>
-      <AddProviderDialog
-        open={dialogOpen}
-        start={dialogStart}
-        presets={presets}
-        existingProviders={state.providers}
-        onOpenChange={(next) => {
-          if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
-          if (!next && activeImport) clearPendingProviderImport(activeImport.nonce)
-          if (!next) clearProviderSearchRequest()
-          setSectionState((prev) => setAddProviderDialogOpen(prev, currentTarget, next))
-        }}
-        onTest={async (input) => {
-          if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) {
-            throw createStaleProviderTargetError()
-          }
-          return actions.test(input)
-        }}
-        onCreate={async (input, options) => {
-          if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) {
-            throw createStaleProviderTargetError()
-          }
-          const added = await actions.createProvider(input)
-          const agentIds = options?.agentIds ?? []
-          const failure =
-            agentIds.length > 0
-              ? await setProviderForAgents(hostId, added, agentIds, true, request)
-              : null
-          announceAdded(added, agentIds.length > 0, failure)
-          void actions
-            .test({
-              providerId: added.id,
-              ...(input.balanceSpec !== undefined ? { balanceSpec: input.balanceSpec } : {}),
-              ...(input.quotaSpec !== undefined ? { quotaSpec: input.quotaSpec } : {}),
-            })
-            .then(() => actions.refresh())
-            .catch(() => {})
-          return added
-        }}
-      />
+      {dialogOpen && (
+        <AddProviderDialog
+          open
+          start={dialogStart}
+          presets={presets}
+          existingProviders={state.providers}
+          onOpenChange={(next) => {
+            if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
+            if (!next && activeImport) clearPendingProviderImport(activeImport.nonce)
+            if (!next) clearProviderSearchRequest()
+            setSectionState((prev) => setAddProviderDialogOpen(prev, currentTarget, next))
+          }}
+          onTest={async (input) => {
+            if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) {
+              throw createStaleProviderTargetError()
+            }
+            return actions.test(input)
+          }}
+          onCreate={async (input, options) => {
+            if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) {
+              throw createStaleProviderTargetError()
+            }
+            const added = await actions.createProvider(input)
+            const agentIds = options?.agentIds ?? []
+            const failure =
+              agentIds.length > 0
+                ? await setProviderForAgents(hostId, added, agentIds, true, request)
+                : null
+            announceAdded(added, agentIds.length > 0, failure)
+            void actions
+              .test({
+                providerId: added.id,
+                ...(input.balanceSpec !== undefined ? { balanceSpec: input.balanceSpec } : {}),
+                ...(input.quotaSpec !== undefined ? { quotaSpec: input.quotaSpec } : {}),
+              })
+              .then(() => actions.refresh())
+              .catch(() => {})
+            return added
+          }}
+        />
+      )}
 
       {keyTarget && (
         <UpdateKeyDialog

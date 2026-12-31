@@ -19,6 +19,7 @@ import {
   pruneTaskNeedDrafts,
   removeTaskNeedDraftAttachment,
   removeTaskStepDraftAttachment,
+  resolveDefaultTaskStepId,
   resolveFocusNeedDocumentId,
   resolveTaskComposerStepId,
   resolveTaskStepSendMode,
@@ -432,11 +433,75 @@ describe('task step send mode and empty-submit guards (#7079)', () => {
         round: { state: 'working', hostId: null, sessionId: 'sess-local-1' },
       }),
     ).toBe('retrigger')
+    // Stopped (cancelled) workflows must never retrigger from a composer.
+    expect(
+      resolveTaskStepSendMode({
+        taskStatus: 'cancelled',
+        viewStatus: 'cancelled',
+        round: { state: 'stopped', hostId: null, sessionId: 'sess-local-1' },
+      }),
+    ).toBe('blocked')
+    expect(
+      resolveTaskStepSendMode({
+        taskStatus: 'running',
+        viewStatus: 'cancelled',
+        round: { state: 'working', hostId: null, sessionId: 'sess-local-1' },
+      }),
+    ).toBe('blocked')
+    expect(
+      resolveTaskStepSendMode({
+        taskStatus: 'cancelled',
+        viewStatus: undefined,
+        round: undefined,
+      }),
+    ).toBe('blocked')
     expect(
       resolveTaskStepSendMode({
         taskStatus: 'running',
         viewStatus: 'running',
         round: undefined,
+      }),
+    ).toBe('retrigger')
+  })
+
+  it('resolves queue mode for user-held local steps without retriggering', () => {
+    for (const heldByUser of ['stopped', 'talking'] as const) {
+      expect(
+        resolveTaskStepSendMode({
+          taskStatus: 'running',
+          viewStatus: 'running',
+          round: { state: 'working', hostId: null, sessionId: 'sess-local-1', heldByUser },
+        }),
+      ).toBe('queue')
+      expect(
+        resolveTaskStepSendMode({
+          taskStatus: 'running',
+          viewStatus: 'running',
+          round: { state: 'picking', hostId: null, sessionId: 'sess-local-1', heldByUser },
+        }),
+      ).toBe('queue')
+    }
+
+    // Cancelled workflow remains blocked even if a round snapshot still carries heldByUser.
+    expect(
+      resolveTaskStepSendMode({
+        taskStatus: 'cancelled',
+        viewStatus: 'cancelled',
+        round: { state: 'working', hostId: null, sessionId: 'sess-local-1', heldByUser: 'stopped' },
+      }),
+    ).toBe('blocked')
+
+    // Remote held step still cannot use local sessions.queue.
+    expect(
+      resolveTaskStepSendMode({
+        taskStatus: 'running',
+        viewStatus: 'running',
+        round: {
+          state: 'working',
+          hostId: 'peer-1',
+          sessionId: 'sess-remote-1',
+          heldByUser: 'stopped',
+        },
       }),
     ).toBe('retrigger')
   })
@@ -458,6 +523,207 @@ describe('task step send mode and empty-submit guards (#7079)', () => {
     expect(canSubmitTaskStepDraft('retrigger', whitespaceWithAttachment)).toBe(true)
     expect(canSubmitTaskStepDraft('retrigger', empty)).toBe(false)
     expect(canSubmitTaskStepDraft('retrigger', withText)).toBe(true)
+
+    // Blocked mode (cancelled workflow) disallows all composer submissions.
+    expect(canSubmitTaskStepDraft('blocked', attachmentOnly)).toBe(false)
+    expect(canSubmitTaskStepDraft('blocked', withText)).toBe(false)
+    expect(canSubmitTaskStepDraft('blocked', empty)).toBe(false)
+  })
+})
+
+describe('resolveDefaultTaskStepId', () => {
+  const step = (
+    id: string,
+    state: 'not_reached' | 'waiting' | 'running' | 'needs_you' | 'error' | 'done',
+    extra?: {
+      heldByUser?: 'stopped' | 'talking'
+      rounds?: number
+      startedAt?: number | null
+      sessionId?: string | null
+    },
+  ) => ({
+    id,
+    state,
+    rounds: extra?.rounds ?? (state === 'not_reached' ? 0 : 1),
+    startedAt:
+      extra?.startedAt !== undefined ? extra.startedAt : state === 'not_reached' ? null : 1,
+    sessionId:
+      extra?.sessionId !== undefined ? extra.sessionId : state === 'not_reached' ? null : `s-${id}`,
+    ...(extra?.heldByUser ? { heldByUser: extra.heldByUser } : {}),
+  })
+
+  it('keeps a user-held step selected instead of jumping back to the last done step', () => {
+    expect(
+      resolveDefaultTaskStepId({
+        status: 'running',
+        needs: [],
+        steps: [
+          step('find', 'done'),
+          step('edit', 'waiting', { heldByUser: 'stopped' }),
+          step('review', 'not_reached'),
+        ],
+      }),
+    ).toBe('edit')
+
+    expect(
+      resolveDefaultTaskStepId({
+        status: 'running',
+        needs: [],
+        steps: [
+          step('find', 'done'),
+          step('edit', 'waiting', { heldByUser: 'talking' }),
+          step('review', 'not_reached'),
+        ],
+      }),
+    ).toBe('edit')
+
+    // Also detects heldByUser from live rounds when omitted on step summaries.
+    expect(
+      resolveDefaultTaskStepId({
+        status: 'running',
+        needs: [],
+        steps: [step('find', 'done'), step('edit', 'waiting'), step('review', 'not_reached')],
+        rounds: [
+          { stepId: 'find', state: 'done' },
+          { stepId: 'edit', state: 'working', heldByUser: 'stopped' },
+        ],
+      }),
+    ).toBe('edit')
+  })
+
+  it('ranks held steps after needs[0] / needs_you / error and before running steps', () => {
+    // Held beats running in parallel branches.
+    expect(
+      resolveDefaultTaskStepId({
+        status: 'running',
+        needs: [],
+        steps: [
+          step('plan', 'done'),
+          step('api', 'running'),
+          step('web', 'waiting', { heldByUser: 'stopped' }),
+        ],
+      }),
+    ).toBe('web')
+
+    // needs[0] beats held.
+    expect(
+      resolveDefaultTaskStepId({
+        status: 'running',
+        needs: [{ stepId: 'review' }],
+        steps: [
+          step('plan', 'done'),
+          step('web', 'waiting', { heldByUser: 'stopped' }),
+          step('review', 'needs_you'),
+        ],
+      }),
+    ).toBe('review')
+
+    // Summary-only needs_you and error also beat held so TaskSummary matches TaskView.
+    expect(
+      resolveDefaultTaskStepId({
+        status: 'running',
+        steps: [
+          step('plan', 'done'),
+          step('web', 'waiting', { heldByUser: 'stopped' }),
+          step('api', 'error'),
+        ],
+      }),
+    ).toBe('api')
+
+    // Empty or unknown need stepId falls through instead of returning an empty ID.
+    expect(
+      resolveDefaultTaskStepId({
+        status: 'running',
+        needs: [{ stepId: '' }],
+        steps: [step('plan', 'done'), step('edit', 'waiting', { heldByUser: 'stopped' })],
+      }),
+    ).toBe('edit')
+
+    // Plain queued/waiting step without heldByUser does not beat a running step.
+    expect(
+      resolveDefaultTaskStepId({
+        status: 'running',
+        needs: [],
+        steps: [step('plan', 'done'), step('queued', 'waiting'), step('live', 'running')],
+      }),
+    ).toBe('live')
+  })
+
+  it('selects the stopped step (last started/stopped) on cancelled workflows rather than last done', () => {
+    // Typical linear cancel during step 2 (engine reports state: 'not_reached' with rounds: 1).
+    expect(
+      resolveDefaultTaskStepId({
+        status: 'cancelled',
+        steps: [
+          step('find', 'done'),
+          step('edit', 'not_reached', { rounds: 1, startedAt: 2_000, sessionId: 's-edit' }),
+          step('review', 'not_reached'),
+        ],
+        rounds: [
+          { stepId: 'find', state: 'done' },
+          { stepId: 'edit', state: 'stopped' },
+        ],
+      }),
+    ).toBe('edit')
+
+    // Send-back cancel: step 2 stopped on round 2 after step 3 finished round 1.
+    expect(
+      resolveDefaultTaskStepId({
+        status: 'cancelled',
+        steps: [
+          step('find', 'done'),
+          step('edit', 'not_reached', { rounds: 2, startedAt: 2_000, sessionId: 's-edit-2' }),
+          step('review', 'done', { rounds: 1, startedAt: 3_000, sessionId: 's-review' }),
+          step('ship', 'not_reached'),
+        ],
+        rounds: [
+          { stepId: 'find', state: 'done' },
+          { stepId: 'edit', state: 'done' },
+          { stepId: 'review', state: 'done' },
+          { stepId: 'edit', state: 'stopped' },
+        ],
+      }),
+    ).toBe('edit')
+
+    // Cancelled between steps with no stopped step falls back to the last started/done step.
+    expect(
+      resolveDefaultTaskStepId({
+        status: 'cancelled',
+        steps: [step('find', 'done'), step('edit', 'not_reached')],
+      }),
+    ).toBe('find')
+
+    // Cancelled before any step started falls back to the first step.
+    expect(
+      resolveDefaultTaskStepId({
+        status: 'cancelled',
+        steps: [step('find', 'not_reached'), step('edit', 'not_reached')],
+      }),
+    ).toBe('find')
+  })
+
+  it('ignores stale needs/held flags on done workflows and handles empty step arrays', () => {
+    expect(
+      resolveDefaultTaskStepId({
+        status: 'done',
+        needs: [{ stepId: 'find' }],
+        steps: [
+          step('find', 'done', { heldByUser: 'stopped' }),
+          step('edit', 'done'),
+          step('skipped', 'not_reached'),
+        ],
+      }),
+    ).toBe('edit')
+
+    expect(
+      resolveDefaultTaskStepId({
+        status: 'running',
+        steps: [],
+        workflow: { steps: [{ id: 'first' }] },
+      }),
+    ).toBe('first')
+
+    expect(resolveDefaultTaskStepId({ status: 'running', steps: [] })).toBeNull()
   })
 })
 

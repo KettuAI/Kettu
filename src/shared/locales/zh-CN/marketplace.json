@@ -269,7 +269,9 @@
     "workflow": "工作流",
     "theme": "主题",
     "avatarPack": "Bot 头像包",
-    "card": "卡片"
+    "card": "卡片",
+    "botTemplate": "Bot 模板",
+    "role": "角色"
   },
   "toolbar": {
     "search": "搜索",
@@ -320,6 +322,11 @@
     "next": "下一页",
     "loadError": "无法加载这一页。",
     "retry": "重试"
+  },
+  "infinite": {
+    "loadingMore": "正在加载更多…",
+    "loadError": "无法加载更多内容。",
+    "allShown": "已显示全部 {{total}} 项"
   },
   "notes": {
     "agentPlugins": "无法读取 {{agent}} 的插件：{{error}}",
@@ -4161,9 +4168,10 @@
       "addHint": "从外面加进来，Kettu 会认出是什么。"
     },
     "kinds": {
-      "mcp": "MCP 服务器",
+      "mcp": "MCP",
       "skills": "技能",
       "workflow": "工作流",
+      "templates": "模板",
       "plugins": "插件",
       "themes": "外观",
       "builtin": "Kettu 内置",
@@ -4173,8 +4181,9 @@
       "mcp": "连上你在用的服务，智能体就能直接读写里面的内容。",
       "skills": "教智能体一种做法，用得上的时候它自己会用。",
       "workflow": "把一件事拆成几步按顺序做，关键的地方停下来等你。",
+      "templates": "拿来即用的 Bot 与角色模板，装好就能直接开工。",
       "plugins": "给 Kettu 加新功能，比如在 Telegram 里回你消息。",
-      "themes": "换一套主题，或者给 Bot 换个头像。",
+      "themes": "换一套主题、给 Bot 换头像，或者给回复添新卡片。",
       "cards": "智能体在回复里能画的东西，用得上时它自己会画。"
     },
     "one": {
@@ -4184,7 +4193,9 @@
       "plugin": "插件",
       "theme": "主题",
       "avatarPack": "Bot 头像",
-      "card": "卡片"
+      "card": "卡片",
+      "botTemplate": "Bot 模板",
+      "role": "角色"
     },
     "do": {
       "connect": "连接",
@@ -4987,7 +4998,10 @@
       "panels": "面板",
       "desktop": "桌面",
       "theme": "主题",
-      "avatarPack": "Bot 头像"
+      "avatarPack": "Bot 头像",
+      "card": "卡片",
+      "botTemplate": "Bot 模板",
+      "role": "角色模板"
     },
     "empty": {
       "kind": "这里还没有东西",
@@ -5100,5 +5114,41 @@
       "app": "小程序"
     },
     "ownGo": "做一张"
+  },
+  "templates": {
+    "useBotTemplate": "使用此模板创建 Bot",
+    "createAnotherBot": "再创建一个 Bot",
+    "createBotShort": "创建 Bot",
+    "downloaded": "已下载",
+    "usedByBots_other": "已被 {{count}} 个 Bot 使用",
+    "createdBots": "基于此模板创建的 Bot",
+    "createdFromVersion": "创建自 v{{version}}",
+    "removeCache": "从缓存中移除",
+    "botCacheRemoved": "已从模板缓存中移除「{{name}}」（已创建的 Bot 不受影响）。",
+    "botWhere": "随时可在「已安装 › 模板」中找到并继续创建 Bot。",
+    "roleWhere": "新建会话时可直接选用，或在「设置 › 角色」中管理。",
+    "installFailed": "无法安装此模板。",
+    "roleInstructions": "角色说明（ROLE.md）",
+    "loadingRole": "正在读取说明…",
+    "hasDeliveryRule": "含交付规则",
+    "defaultAgent": "默认引擎：{{agent}}",
+    "includedSetup": "建议配置与依赖",
+    "grantHint": "建议权限范围——创建 Bot 时请自行绑定本机项目或文件夹。",
+    "toolInstalled": "本机已安装",
+    "skillRecommended": "推荐技能",
+    "mcpRecommended": "推荐 MCP 服务器",
+    "routineOffByDefault": "推荐定时任务（默认关闭）",
+    "starters": "开场示例",
+    "suggestedConfig": "推荐智能体 / 模型",
+    "copyToCustomize": "复制为自定义角色",
+    "botUpdateNote": "更新只会更新本地缓存模板；基于旧版创建的 Bot 仍保持各自的 ROLE.md。",
+    "roleUpdateNote": "更新前请先核对 ROLE.md 的改动内容。",
+    "diff": {
+      "title": "核对 {{name}} 的更新内容",
+      "versions": "v{{from}} → v{{to}}",
+      "loading": "正在拉取新版说明…",
+      "noRoleChanges": "ROLE.md 无文本变化（仅元信息或配置更新）。",
+      "apply": "确认更新"
+    }
   }
 }

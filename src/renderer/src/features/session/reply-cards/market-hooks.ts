@@ -87,8 +87,8 @@ export function openCard(card: InstalledCard, sessionId: string): void {
   if (card.source.kind === 'marketplace') {
     openMarketplace({
       item: itemKey({ kind: 'community', id: card.source.listingId }),
-      tab: 'cards',
+      tab: 'themes',
       hostId,
     })
-  } else openMarketplace({ tab: 'installed', subtab: 'cards', hostId })
+  } else openMarketplace({ tab: 'installed', subtab: 'themes', hostId })
 }

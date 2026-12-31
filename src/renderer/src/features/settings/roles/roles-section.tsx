@@ -9,6 +9,7 @@ import {
   MoreHorizontalIcon,
   PencilEdit02Icon,
   RefreshIcon,
+  Store01Icon,
   UserStar01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -43,14 +44,30 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { itemKey } from '@renderer/features/marketplace/model'
+import { openPublishFolder } from '@renderer/features/marketplace/publish-flow'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
-import { openSettingsItem, useViewStore } from '@renderer/stores/view'
-import { ControlError, MiddlePath, Pill, SetButton } from '../controls'
+import {
+  preparePublishUserRole,
+  setMarketRoleEnabled,
+  uninstallMarketRole,
+} from '@renderer/stores/market-templates'
+import {
+  closeSettings,
+  openMarketplace,
+  openSettingsItem,
+  useViewStore,
+} from '@renderer/stores/view'
+import { ControlError, MiddlePath, Pill, SetButton, SettingSwitch } from '../controls'
 import type { GroupDef, RowDef, SectionDef } from '../model'
 import { modelName } from '../model-picker-options'
 import { PlaceAction } from '../places'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { EmptyRow, ItemLine, Notice, PageHeader, PendingCard, RowLine, Thing } from '../rows'
-import { RoleEditorPage } from './role-editor'
+
+const RoleEditorPage = lazyPart(() =>
+  import('./role-editor').then((m) => ({ default: m.RoleEditorPage })),
+)
 import {
   ROLE_EDITOR_ITEM_NEW,
   ROLE_STARTER_TEMPLATES,
@@ -324,7 +341,43 @@ export function useRolesSection(): SectionDef {
       }),
   }
   const userRoles = roles.filter((r) => r.origin.kind === 'user')
+  const marketRoles = roles.filter((r) => r.origin.kind === 'marketplace')
   const pluginRoles = roles.filter((r) => r.origin.kind === 'plugin')
+
+  const handlePublishUserRole = async (role: EditableKettuRole) => {
+    try {
+      const res = await preparePublishUserRole(hostId, role.slug)
+      if (res.warnings.length > 0) {
+        toast(t('roles.publishWarnings'), undefined, {
+          tone: 'warning',
+          description: res.warnings[0],
+        })
+      }
+      closeSettings()
+      openPublishFolder({ path: res.folder, draftId: null })
+    } catch (err: unknown) {
+      toast(errorMessage(err), undefined, { tone: 'warning' })
+    }
+  }
+
+  const handleToggleMarketRole = async (listingId: string, enabled: boolean) => {
+    try {
+      await setMarketRoleEnabled(hostId, listingId, enabled)
+      await refresh()
+    } catch (err: unknown) {
+      toast(errorMessage(err), undefined, { tone: 'warning' })
+    }
+  }
+
+  const handleUninstallMarketRole = async (listingId: string) => {
+    try {
+      await uninstallMarketRole(hostId, listingId)
+      await refresh()
+      toast(t('roles.toast.uninstalled'))
+    } catch (err: unknown) {
+      toast(errorMessage(err), undefined, { tone: 'warning' })
+    }
+  }
 
   const hero = (
     <div className="kro-head">
@@ -332,6 +385,16 @@ export function useRolesSection(): SectionDef {
         {t('pages.roles', onHost)}
       </PageHeader>
       <div className="kro-head__actions">
+        <SetButton
+          variant="secondary"
+          icon={<Icon icon={Store01Icon} size={14} />}
+          onClick={() => {
+            closeSettings()
+            openMarketplace({ tab: 'templates' })
+          }}
+        >
+          {t('roles.actions.getFromMarketplace')}
+        </SetButton>
         {!isWeb && hostId === null && rolesDir && (
           <SetButton
             variant="secondary"
@@ -437,6 +500,12 @@ export function useRolesSection(): SectionDef {
     count: userRoles.length,
     description: t('roles.custom.description'),
   }
+  const marketGroup: GroupDef = {
+    id: 'roles-marketplace',
+    label: t('roles.groups.marketplace'),
+    count: marketRoles.length,
+    description: t('roles.marketplace.description'),
+  }
   const pluginGroup: GroupDef = {
     id: 'roles-plugins',
     label: t('roles.groups.plugins'),
@@ -502,6 +571,11 @@ export function useRolesSection(): SectionDef {
                     align="end"
                     items={[
                       {
+                        label: t('roles.actions.publishToMarketplace'),
+                        icon: Store01Icon,
+                        onSelect: () => void handlePublishUserRole(role),
+                      },
+                      {
                         label: t('roles.actions.duplicate'),
                         icon: Copy01Icon,
                         onSelect: () => openSettingsItem('roles', roleCopyItem(role.ref)),
@@ -532,6 +606,104 @@ export function useRolesSection(): SectionDef {
           </div>
         ),
     },
+    ...(marketRoles.length > 0
+      ? [
+          {
+            id: 'roles-marketplace',
+            setting: 'roles.marketplace' as const,
+            group: marketGroup,
+            layout: 'custom' as const,
+            render: () => (
+              <div className="kro-list">
+                {marketRoles.map((role) => {
+                  const origin = role.origin.kind === 'marketplace' ? role.origin : null
+                  return (
+                    <div key={role.ref} className="k-row" data-item-row={roleCopyItem(role.ref)}>
+                      <RowLine
+                        text={
+                          <Thing
+                            mark={<Icon icon={UserStar01Icon} size={16} />}
+                            name={
+                              <>
+                                <span className="k-name">{role.title}</span>
+                                {origin && (
+                                  <Pill>
+                                    @{origin.handle} · v{origin.version}
+                                  </Pill>
+                                )}
+                                <MiddlePath as="code" path={role.ref} className="k-code" />
+                              </>
+                            }
+                          >
+                            {role.description && <ItemLine wrap>{role.description}</ItemLine>}
+                            {renderRoleMetaPills(role, hostId, metaLabels)}
+                          </Thing>
+                        }
+                      >
+                        {origin && (
+                          <SettingSwitch
+                            label={role.title}
+                            checked={role.enabled !== false}
+                            onChange={(next) => void handleToggleMarketRole(origin.listingId, next)}
+                          />
+                        )}
+                        <Dropdown
+                          align="end"
+                          items={[
+                            ...(origin && origin.handle !== 'local'
+                              ? [
+                                  {
+                                    label: t('roles.actions.viewInMarketplace'),
+                                    icon: Store01Icon,
+                                    onSelect: () => {
+                                      closeSettings()
+                                      openMarketplace({
+                                        item: itemKey({ kind: 'community', id: origin.listingId }),
+                                        tab: 'templates',
+                                      })
+                                    },
+                                  },
+                                ]
+                              : []),
+                            {
+                              label: t('roles.actions.copyAsCustom'),
+                              icon: Copy01Icon,
+                              onSelect: () => openSettingsItem('roles', roleCopyItem(role.ref)),
+                            },
+                            ...(origin
+                              ? [
+                                  {
+                                    label: t('roles.actions.uninstall'),
+                                    icon: Delete02Icon,
+                                    danger: true,
+                                    divider: true,
+                                    onSelect: () =>
+                                      void handleUninstallMarketRole(origin.listingId),
+                                  },
+                                ]
+                              : []),
+                          ]}
+                          trigger={({ open, toggle }) => (
+                            <SetButton
+                              variant="ghost"
+                              size="md"
+                              aria-label={t('roles.actions.moreAria', { title: role.title })}
+                              aria-haspopup="menu"
+                              aria-expanded={open}
+                              icon={<Icon icon={MoreHorizontalIcon} size={15} />}
+                              onClick={toggle}
+                            />
+                          )}
+                        />
+                      </RowLine>
+                    </div>
+                  )
+                })}
+              </div>
+            ),
+          },
+        ]
+      : []),
     {
       id: 'roles-plugins',
       setting: 'roles.plugins',

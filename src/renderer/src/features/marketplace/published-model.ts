@@ -46,7 +46,9 @@ export function kindOf(kind: PublishKind): ItemKind {
       ? 'plugin'
       : kind === 'avatar-pack'
         ? 'avatarPack'
-        : kind
+        : kind === 'bot-template'
+          ? 'botTemplate'
+          : kind
 }
 
 /**

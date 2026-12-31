@@ -478,6 +478,52 @@ describe("agy's tool calls", () => {
     ])
     connection.close()
   })
+
+  it('passes shell: powershell on Windows permission requests unless SHELL is POSIX', async () => {
+    const execCall: ToolCallUpdate = {
+      toolCallId: 'cmd-win-1',
+      title: 'Get-ChildItem src',
+      kind: 'execute',
+      status: 'pending',
+      rawInput: { command: 'Get-ChildItem src' },
+    }
+    const runWith = async (env: Record<string, string>) => {
+      const seen: PermissionRequest[] = []
+      const { connection } = connect(
+        '1.5.9',
+        async (client, sessionId) => {
+          await client.request(methods.client.session.requestPermission, {
+            sessionId,
+            toolCall: execCall,
+            options: [
+              { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+              { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+            ],
+          })
+        },
+        [],
+        true,
+        'end_turn',
+        { platform: 'win32', env },
+      )
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('C:\\project')
+      const { target } = threadTarget()
+      target.requestPermission = async (request) => {
+        seen.push(request)
+        return { optionId: 'allow' }
+      }
+      connection.register(sessionId, target)
+      await connection.prompt(sessionId, [{ type: 'text', text: 'list' }])
+      connection.close()
+      return seen[0]
+    }
+
+    expect((await runWith({}))?.shell).toBe('powershell')
+    expect(
+      (await runWith({ SHELL: 'C:\\Program Files\\Git\\bin\\bash.exe' }))?.shell,
+    ).toBeUndefined()
+  })
 })
 
 describe("agy's Plan mode", () => {

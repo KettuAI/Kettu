@@ -1,4 +1,4 @@
-import { lazySoon } from '@renderer/components/lazy-part'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   memo,
@@ -266,7 +266,7 @@ import { useAgentNewestLimits, useComposerProviderLimits } from './use-agent-pla
 import { useStableCallback } from './use-stable-callback'
 import type { InputHistoryPosition } from './use-input-history'
 
-const CrossHostDelegateDialog = lazySoon(() =>
+const CrossHostDelegateDialog = lazyPart(() =>
   import('./cross-host-delegate-dialog').then((module) => ({
     default: module.CrossHostDelegateDialog,
   })),

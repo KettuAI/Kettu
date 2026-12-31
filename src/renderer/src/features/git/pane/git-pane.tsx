@@ -1,3 +1,4 @@
+import '@renderer/styles/git.css'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   Cancel01Icon,

@@ -10,6 +10,7 @@ import type { BotView } from '@shared/bots'
 import { getProjectOwnershipIndex } from '@shared/project-ownership'
 import { formatCjkBoundaries } from '@shared/overview-flow'
 import { FAILED_RUN_STATUSES, isActiveRun, type RoutineView } from '@shared/routines'
+import { sessionKey } from '@shared/session-keys'
 import type { AgentId } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
 import type { InboxRequestItem } from '@renderer/features/inbox/requests-model'
@@ -445,18 +446,42 @@ export function rootSessionIdOf(
 
 export function buildTaskStepSessionMap(
   tasksById: Readonly<Record<string, TaskSummary>>,
+  options?: { includeArchived?: boolean },
 ): Map<string, string> {
+  const includeArchived = options?.includeArchived === true
   const map = new Map<string, string>()
+  const add = (sessionId: string, hostId: string | null | undefined, taskId: string) => {
+    map.set(sessionId, taskId)
+    if (hostId) map.set(sessionKey(hostId, sessionId), taskId)
+  }
   for (const task of Object.values(tasksById)) {
-    if (task.archivedAt !== null) continue
+    if (!includeArchived && task.archivedAt !== null) continue
     for (const step of task.steps) {
-      if (step.sessionId) map.set(step.sessionId, task.id)
+      if (step.sessionId) add(step.sessionId, step.hostId, task.id)
       for (const ref of step.roundSessions ?? []) {
-        map.set(ref.sessionId, task.id)
+        add(ref.sessionId, ref.hostId, task.id)
       }
     }
   }
   return map
+}
+
+function isCancelledOrArchivedTaskSender(
+  sender: InboxSenderRow,
+  tasksById: Readonly<Record<string, TaskSummary>>,
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+  allTaskIdByStepSession: ReadonlyMap<string, string>,
+): boolean {
+  if (sender.sender.kind === 'task') {
+    const task = sender.task ?? tasksById[sender.sender.id]
+    return task?.status === 'cancelled' || task?.archivedAt != null
+  }
+  if (!sender.sessionId) return false
+  const stepTaskId =
+    allTaskIdByStepSession.get(sender.sessionId) ?? sessionsById[sender.sessionId]?.task?.taskId
+  if (!stepTaskId) return false
+  const task = tasksById[stepTaskId]
+  return task?.status === 'cancelled' || task?.archivedAt != null
 }
 
 /**
@@ -609,6 +634,7 @@ export function collectOverviewWaitingTargets(input: {
   } = input
   const ownership = getProjectOwnershipIndex(projects)
   const taskIdByStepSession = buildTaskStepSessionMap(tasksById)
+  const allTaskIdByStepSession = buildTaskStepSessionMap(tasksById, { includeArchived: true })
   const { senderBySession, senderByTask, senderByRoutine, senderByBot, failedInboxByRoutine } =
     indexSendersAndFailures(inboxSenders, inboxById, sessionsById, taskIdByStepSession)
 
@@ -729,9 +755,8 @@ export function collectOverviewWaitingTargets(input: {
       const owner = ownership.ownerForPath(sender.projectPath)
       if (owner && isProjectArchived(owner)) continue
     }
-    if (sender.sender.kind === 'task') {
-      const task = sender.task ?? tasksById[sender.sender.id]
-      if (task?.status === 'cancelled' || task?.archivedAt != null) continue
+    if (isCancelledOrArchivedTaskSender(sender, tasksById, sessionsById, allTaskIdByStepSession)) {
+      continue
     }
     const key = canonicalWaitingKeyForSender(sender, sessionsById, taskIdByStepSession)
     put({
@@ -919,21 +944,9 @@ export function useOverviewModel(
 
     // Track all step session IDs owned by active tasks so idle sessions exclude them and
     // step-session inbox items resolve to the owning workflow task.
-    const claimedStepSessionIds = new Set<string>()
-    const taskIdByStepSession = new Map<string, string>()
-    for (const task of Object.values(tasksById)) {
-      if (task.archivedAt !== null) continue
-      for (const step of task.steps) {
-        if (step.sessionId) {
-          claimedStepSessionIds.add(step.sessionId)
-          taskIdByStepSession.set(step.sessionId, task.id)
-        }
-        for (const ref of step.roundSessions ?? []) {
-          claimedStepSessionIds.add(ref.sessionId)
-          taskIdByStepSession.set(ref.sessionId, task.id)
-        }
-      }
-    }
+    const taskIdByStepSession = buildTaskStepSessionMap(tasksById)
+    const allTaskIdByStepSession = buildTaskStepSessionMap(tasksById, { includeArchived: true })
+    const claimedStepSessionIds = new Set<string>(taskIdByStepSession.keys())
 
     const { senderBySession, senderByTask, senderByRoutine, senderByBot, failedInboxByRoutine } =
       indexSendersAndFailures(inboxSenders, inboxById, sessionsById, taskIdByStepSession)
@@ -945,12 +958,7 @@ export function useOverviewModel(
       if (entry.kind === 'task') {
         const proj = resolveProject(entry.task.projectPath, false)
         const sender = senderByTask.get(entry.task.id) ?? null
-        const mapped = mapTaskToWorkItem(entry, proj.key, proj.name, sender)
-        if (sender?.hasHandOff && !sender.isMuted && mapped.state !== 'wait') {
-          activeItems.push({ ...mapped, state: 'wait' })
-        } else {
-          activeItems.push(mapped)
-        }
+        activeItems.push(mapTaskToWorkItem(entry, proj.key, proj.name, sender))
         for (const s of entry.stepSessions) claimedStepSessionIds.add(s.id)
         return
       }
@@ -1083,9 +1091,10 @@ export function useOverviewModel(
         const owner = ownership.ownerForPath(sender.projectPath)
         if (owner && isProjectArchived(owner)) continue
       }
-      if (sender.sender.kind === 'task') {
-        const task = sender.task ?? tasksById[sender.sender.id]
-        if (task?.status === 'cancelled' || task?.archivedAt != null) continue
+      if (
+        isCancelledOrArchivedTaskSender(sender, tasksById, sessionsById, allTaskIdByStepSession)
+      ) {
+        continue
       }
       const key = canonicalWaitingKeyForSender(sender, sessionsById, taskIdByStepSession)
       if (seenActiveKeys.has(key)) continue

@@ -58,7 +58,7 @@ import {
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
-import { initScreenWindows } from '@renderer/stores/screen-windows'
+import { initScreenWindows } from '@renderer/stores/screen-windows-init'
 import { receiveMigrationProgress } from '@renderer/stores/migration'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { loadBrandAssets } from '@renderer/components/providers/brand-icons'
@@ -149,6 +149,7 @@ import {
   marketPluginsChanged,
 } from '@renderer/stores/marketplace'
 import { cardsChanged } from '@renderer/stores/market-cards'
+import { botTemplatesChanged, marketRolesChanged } from '@renderer/stores/market-templates'
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { receivePluginUiEvent } from '@renderer/features/slots/ui-events'
@@ -593,6 +594,11 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   }
   if (event.type === 'memory.changed') memoryChanged(hostId)
   if (event.type === 'cards.changed') cardsChanged(hostId)
+  if (event.type === 'botTemplates.changed') botTemplatesChanged(hostId)
+  if (event.type === 'roles.changed') {
+    marketRolesChanged(hostId)
+    void loadKettuRoles(hostId)
+  }
   if (event.type === 'memory.forgotten') pluginForgotMemory(event, hostId)
   if (event.type === 'plugins.changed') {
     refreshHostPlugins(hostId)

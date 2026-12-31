@@ -24,9 +24,11 @@ import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openTaskOn } from '@renderer/stores/task-absence'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
+import { shouldHideCancelledTaskDelivery } from './workflow-tools'
 
 const ENDED = {
   done: { icon: CheckmarkCircle02Icon, tone: 'text-success' },
@@ -47,7 +49,21 @@ export const TaskDeliveryEntry = memo(function TaskDeliveryEntry({
   const entry = useEntry(sessionId, entryId, 'task_delivery')
   const animation = useEntryAnimation(sessionId, entryId)
   const summary = useSessionsStore((s) => s.byId[sessionId])
-  if (!entry || !summary) return null
+  const thread = useThreadsStore((s) =>
+    entry?.status === 'cancelled' ? s.replicas[sessionId]?.state : undefined,
+  )
+  const hiddenByOriginLine = useSuggestionsStore((s) =>
+    shouldHideCancelledTaskDelivery({
+      status: entry?.status,
+      taskId: entry?.taskId,
+      deliverables: entry?.deliverables,
+      written: entry?.written,
+      sessionId,
+      thread,
+      suggestionsById: s.byId,
+    }),
+  )
+  if (!entry || !summary || hiddenByOriginLine) return null
   const hostId = hostOfSession(summary)
   const ended = ENDED[entry.status]
   return (

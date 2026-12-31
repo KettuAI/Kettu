@@ -15,6 +15,8 @@ import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
+import { stepTitle } from '@renderer/features/tasks/model'
+import { activeWorkflowStep, afterWorkflowStopped } from '@renderer/features/tasks/workflow-stop'
 import { useTasksStore } from '@renderer/stores/tasks'
 import type { OverviewWorkItem } from './overview-model'
 
@@ -33,6 +35,20 @@ export function OverviewStopDialog({
   const [busy, setBusy] = useState(false)
 
   const single = targets.length === 1 ? targets[0]! : null
+  const singleFlowTask = useTasksStore((s) =>
+    single?.kind === 'flow' ? s.summaries[single.id] : undefined,
+  )
+  const singleFlowView = useTasksStore((s) =>
+    single?.kind === 'flow' ? s.views[single.id] : undefined,
+  )
+  const singleFlowStep = singleFlowTask ? activeWorkflowStep(singleFlowTask) : null
+  const singleFlowStepLabel = singleFlowStep
+    ? stepTitle(
+        singleFlowView?.workflow,
+        singleFlowStep.step.id,
+        singleFlowStep.step.displayName ?? singleFlowStep.step.name,
+      )
+    : null
   const hasFlows = targets.some((item) => item.kind === 'flow')
   const hasSessions = targets.some((item) => item.kind !== 'flow')
 
@@ -45,7 +61,9 @@ export function OverviewStopDialog({
 
   const description =
     single && single.kind === 'flow'
-      ? t('overview.stopDialog.singleFlowBody')
+      ? singleFlowStepLabel
+        ? t('overview.stopDialog.singleFlowBodyStep', { step: singleFlowStepLabel })
+        : t('overview.stopDialog.singleFlowBody')
       : hasFlows && hasSessions
         ? t('overview.stopDialog.mixedBody')
         : hasFlows
@@ -62,9 +80,10 @@ export function OverviewStopDialog({
       targets.map(async (item) => {
         try {
           if (item.kind === 'flow') {
-            await useTasksStore
+            const updated = await useTasksStore
               .getState()
               .request(taskHost(item.id), () => host('tasks.cancel', { taskId: item.id }))
+            afterWorkflowStopped(updated)
           } else {
             await host('sessions.cancel', { sessionId: item.id })
           }
@@ -119,12 +138,14 @@ export function OverviewStopDialog({
           </AlertDialogCancel>
           <Button
             size="md"
-            variant="destructive"
+            variant={hasFlows && !hasSessions ? 'default' : 'destructive'}
             disabled={busy}
             onClick={() => void handleConfirm()}
           >
             {busy && <Spinner data-icon="inline-start" />}
-            {t('overview.actions.stop')}
+            {single?.kind === 'flow'
+              ? t('overview.stopDialog.stopWorkflow')
+              : t('overview.actions.stop')}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

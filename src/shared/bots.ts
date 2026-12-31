@@ -84,6 +84,7 @@ import type {
 export { normalizeBotRelocation, type BotRelocationInfo } from './bot-relocation'
 export type { BotCardFields } from './bot-card-fields'
 import type { BotToolFields, BotToolsEdit, BotToolSet } from './bot-tools'
+import type { BotTemplateFields } from './bot-templates'
 import { cutText } from './whole-text'
 
 /** The twelve flat origami animals a preset avatar draws (never an agent vendor's logo). */
@@ -1794,7 +1795,7 @@ export function normalizeBotChats(
 }
 
 /** Bot configuration persisted in <userData>/bots/<botId>/bot.json. */
-export interface Bot extends BotToolFields {
+export interface Bot extends BotToolFields, BotTemplateFields {
   id: string
   name: string
   /** Unique lowercase handle used for @mentions and external channel routing. */
@@ -1983,7 +1984,7 @@ export interface BotChannelReplyWait {
 }
 
 /** Payload for creating a new Bot. */
-export interface BotDraft extends BotToolFields {
+export interface BotDraft extends BotToolFields, BotTemplateFields {
   name: string
   handle?: string
   description?: string

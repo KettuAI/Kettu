@@ -16,6 +16,6 @@ export function openCard({ ref, source }: InstalledCard): void {
     })
     return
   }
-  openMarketplace({ tab: 'installed', subtab: 'cards' })
+  openMarketplace({ tab: 'installed', subtab: 'themes' })
   useShownCard.setState({ ref })
 }

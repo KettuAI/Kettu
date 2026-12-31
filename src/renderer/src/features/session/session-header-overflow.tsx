@@ -10,6 +10,7 @@ import {
   Folder01Icon,
   GitBranchIcon,
   Layers01Icon,
+  StopCircleIcon,
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -56,6 +57,11 @@ export interface HeaderOverflowSwarmState {
   onOpen: () => void
 }
 
+export interface HeaderOverflowWorkflowStopState {
+  label: string
+  onStop: () => void
+}
+
 export interface SessionHeaderOverflowProps {
   hiddenIds: readonly HeaderChipId[]
   summary: SessionSummary
@@ -67,6 +73,7 @@ export interface SessionHeaderOverflowProps {
   goal?: SessionGoal | null
   viewersState: SessionViewersState | null
   swarmState?: HeaderOverflowSwarmState | null
+  workflowStop?: HeaderOverflowWorkflowStopState | null
 }
 
 /**
@@ -84,6 +91,7 @@ export function SessionHeaderOverflow({
   goal,
   viewersState,
   swarmState,
+  workflowStop,
 }: SessionHeaderOverflowProps) {
   const { t } = useTranslation('session')
   const { t: tg } = useTranslation('git')
@@ -223,6 +231,28 @@ export function SessionHeaderOverflow({
               className="ks-overflow-list__rows"
             >
               {hiddenIds.map((id) => {
+                if (id === 'workflowStop' && workflowStop) {
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className="ks-overflow-row"
+                      data-testid="header-overflow-workflow-stop"
+                      onClick={() => {
+                        closeAll()
+                        workflowStop.onStop()
+                      }}
+                    >
+                      <span className="ks-overflow-row__icon">
+                        <Glyph icon={StopCircleIcon} size={14} />
+                      </span>
+                      <span className="ks-overflow-row__main">
+                        <span className="ks-overflow-row__label">{workflowStop.label}</span>
+                      </span>
+                    </button>
+                  )
+                }
+
                 if (id === 'swarm' && swarmState) {
                   const subParts: string[] = []
                   if (swarmState.workingCount > 0) {

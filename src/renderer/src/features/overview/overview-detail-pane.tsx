@@ -20,8 +20,10 @@ import {
   GitPullRequestIcon,
   LinkSquare02Icon,
   Message01Icon,
+  MoreHorizontalIcon,
   PauseCircleIcon,
   PlayIcon,
+  RefreshIcon,
   Tick02Icon,
   Undo02Icon,
 } from '@hugeicons/core-free-icons'
@@ -48,8 +50,16 @@ import type { TaskSummary, TaskView } from '@shared/workflow'
 import { markSessionUnread } from '@renderer/app/actions'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { Button } from '@renderer/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
+import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { RequestCardBody, type RequestUndoRecord } from '@renderer/features/inbox/request-card'
@@ -360,11 +370,13 @@ export function OverviewDetailPane({
 
   const isFlow = item.kind === 'flow' && item.activityTask !== undefined
   const taskSummary = item.activityTask?.task
+  const defaultStepSource =
+    taskView && taskSummary && taskView.updatedAt >= taskSummary.updatedAt ? taskView : taskSummary
   const activeStepId =
     isFlow && taskSummary
       ? selectedStepId && taskSummary.steps.some((s) => s.id === selectedStepId)
         ? selectedStepId
-        : defaultOverviewFlowStep(taskSummary)
+        : defaultOverviewFlowStep(defaultStepSource!)
       : null
   const activeStepSummary =
     isFlow && taskSummary && activeStepId
@@ -372,18 +384,17 @@ export function OverviewDetailPane({
       : null
   const propAgentId = activeStepSummary?.agentId ?? item.agentId
 
-  const statusText =
-    item.state === 'wait'
+  const statusText = item.ended
+    ? t('overview.tag.stopped')
+    : item.state === 'wait'
       ? t('overview.detail.stateWaiting')
-      : item.ended
-        ? t('overview.tag.stopped')
-        : item.state === 'cut'
-          ? t('overview.detail.stateInterrupted')
-          : item.state === 'run'
-            ? t('overview.detail.stateRunning')
-            : item.state === 'done'
-              ? t('overview.detail.stateDone')
-              : t('overview.detail.stateIdle')
+      : item.state === 'cut'
+        ? t('overview.detail.stateInterrupted')
+        : item.state === 'run'
+          ? t('overview.detail.stateRunning')
+          : item.state === 'done'
+            ? t('overview.detail.stateDone')
+            : t('overview.detail.stateIdle')
 
   const startedLabel = item.startedAt ? formatInboxTime(item.startedAt, i18n.language, now) : ''
   const elapsedLabel =
@@ -399,7 +410,12 @@ export function OverviewDetailPane({
 
   const showComposer =
     sessionSummary !== null && sessionSummary.origin !== 'bot_work' && item.state !== 'idle'
-  const showWorkflowComposer = isFlow && taskSummary !== undefined && !item.ended
+  const showWorkflowComposer =
+    isFlow &&
+    taskSummary !== undefined &&
+    !item.ended &&
+    taskSummary.status !== 'cancelled' &&
+    taskView?.status !== 'cancelled'
   const promptAtLabel =
     threadExtracts.firstPromptAt !== null
       ? formatInboxTime(threadExtracts.firstPromptAt, i18n.language, now)
@@ -1004,8 +1020,16 @@ function WorkflowDetailSection({
   ended: boolean
   onSelectStep: (stepId: string) => void
 }) {
-  const { t, i18n } = useTranslation('overview')
+  const { t, i18n } = useTranslation(['overview', 'tasks'])
   const now = useNow()
+  const [restartingStep, setRestartingStep] = useState(false)
+  const targetHostId =
+    taskHost(taskSummary.id) ??
+    useTasksStore.getState().hosts[taskSummary.id] ??
+    hostOfPath(taskSummary.projectPath) ??
+    null
+  const otherHost = useOtherHost(targetHostId)
+  const away = targetHostId !== null && (!otherHost || isAway(otherHost.connection))
 
   const steps = useMemo(
     () => (taskView ? taskViewSummarySteps(taskView, i18n.language) : taskSummary.steps),
@@ -1018,8 +1042,36 @@ function WorkflowDetailSection({
 
   const inspectedStep = steps.find((s) => s.id === activeStepId) ?? steps[0] ?? null
   const inspectedState = inspectedStep
-    ? overviewFlowStepState(inspectedStep.state, taskSummary.status)
+    ? overviewFlowStepState(inspectedStep.state, taskSummary.status, inspectedStep)
     : 'todo'
+
+  const handleRestartStep = async (stepId: string, stepLabel: string) => {
+    if (away || restartingStep) return
+    setRestartingStep(true)
+    try {
+      await sendOnce({
+        place: 'task-retrigger',
+        hostId: targetHostId,
+        scope: taskSummary.id,
+        sent: [stepId, '', []],
+        send: (requestId) =>
+          useTasksStore.getState().request(targetHostId, () =>
+            hostAt(targetHostId, 'tasks.retriggerStep', {
+              taskId: taskSummary.id,
+              stepId,
+              requestId,
+            }),
+          ),
+      })
+      toast(t('tasks:workbench.retriggerSuccess', { step: stepLabel }), undefined, {
+        tone: 'success',
+      })
+    } catch (reason) {
+      toast(sendErrorMessage(reason), undefined, { tone: 'warning' })
+    } finally {
+      setRestartingStep(false)
+    }
+  }
   const latestRound =
     taskView && inspectedStep
       ? [...taskView.rounds].reverse().find((r) => r.stepId === inspectedStep.id)
@@ -1101,6 +1153,33 @@ function WorkflowDetailSection({
                 <span>{agentName(inspectedStep.agentId, inspectedStep.hostId ?? hostId)}</span>
                 {stepDuration && <small>{stepDuration}</small>}
               </span>
+            )}
+            {taskSummary.status === 'cancelled' && (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      size="icon-xs"
+                      variant="quiet"
+                      aria-label={t('tasks:page.more')}
+                      title={t('tasks:page.more')}
+                    />
+                  }
+                >
+                  <Glyph icon={MoreHorizontalIcon} size={14} />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    disabled={away || restartingStep}
+                    onClick={() =>
+                      void handleRestartStep(inspectedStep.id, summaryStepLabel(inspectedStep))
+                    }
+                  >
+                    <MenuGlyph icon={RefreshIcon} />
+                    {t('tasks:menu.restartStep')}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
           </header>
 

@@ -1,12 +1,18 @@
 import { useState } from 'react'
 import { Database01Icon, Timer02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { lazySoon } from '@renderer/components/lazy-part'
+import { lazyPart, lazySoon } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { Trans } from '@renderer/components/trans'
 import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import { selectActiveModelLimit, showsPlanLimitsForAccount } from '@shared/plan-limits'
-import { CONTEXT_REFRESH_MS, contextKey, type ContextReport } from '@shared/context'
+import {
+  CONTEXT_REFRESH_MS,
+  contextKey,
+  effectiveContextWindow,
+  modelContextWindow,
+  type ContextReport,
+} from '@shared/context'
 import type { SessionMcpServer } from '@shared/mcp-insight'
 import { Bar } from '@renderer/components/ui/bar'
 import { Ring } from '@renderer/components/ui/ring'
@@ -56,7 +62,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 const ContextPopoverBody = lazySoon(() =>
   import('./usage-popover').then((module) => ({ default: module.ContextPopoverBody })),
 )
-const McpToolChangesDialog = lazySoon(() =>
+const McpToolChangesDialog = lazyPart(() =>
   import('@renderer/features/marketplace/mcp-tool-changes').then((module) => ({
     default: module.McpToolChangesDialog,
   })),
@@ -361,8 +367,10 @@ export function ContextButton({
   const waiting = !!key && (!read || (!read.loading && read.key !== key))
   useContextRead(sessionId, key, direct && !closed && !context && !read?.error && waiting)
   if (!trigger && !hasContext && !hasQuota && !hasCacheHit) return null
-  const sized = !!shown && shown.size > 0
-  const share = !pending && sized ? shown.used / shown.size : 0
+  const effectiveSize = effectiveContextWindow(shown)
+  const fullModelSize = modelContextWindow(shown)
+  const sized = !!shown && effectiveSize > 0
+  const share = !pending && sized ? shown.used / effectiveSize : 0
   const tone = pending ? 'low' : contextTone(share)
   const percent = Math.min(100, Math.max(0, Math.round(share * 100)))
   const quotaPercent = hasQuota && activeLimit ? limitPercent(activeLimit, limitView) : null
@@ -374,28 +382,19 @@ export function ContextButton({
         ? `${quotaReset} (${fullTime(activeLimit.resetsAt)})`
         : t('usage.limits.resets', { time: fullTime(activeLimit.resetsAt) })
       : undefined
-  const shownAutoCompact =
-    shown &&
-    shown.size > 0 &&
-    typeof shown.autoCompactWindow === 'number' &&
-    Number.isFinite(shown.autoCompactWindow) &&
-    shown.autoCompactWindow > 0 &&
-    shown.autoCompactWindow < shown.size
-      ? shown.autoCompactWindow
-      : null
   const contextTitle = !hasContext
     ? undefined
     : !pending && read?.error
       ? t('usage.breakdown.refreshFailed')
-      : !pending && shown && shown.size > 0
+      : !pending && shown && effectiveSize > 0
         ? [
             t('usage.context.summary', {
               percent,
               used: tokens(shown.used, tokenUnit),
-              size: tokens(shown.size, tokenUnit),
+              size: tokens(effectiveSize, tokenUnit),
             }),
-            ...(shownAutoCompact !== null
-              ? [t('usage.context.autoCompactAt', { size: tokens(shownAutoCompact, tokenUnit) })]
+            ...(fullModelSize !== null
+              ? [t('usage.context.autoCompactLimit', { size: tokens(fullModelSize, tokenUnit) })]
               : []),
           ].join(' · ')
         : !pending

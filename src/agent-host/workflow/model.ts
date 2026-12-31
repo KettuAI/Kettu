@@ -14,6 +14,7 @@ import {
   MAX_WORKFLOW_PARALLEL,
   WORKFLOW_SOURCES,
   isAutoModelPool,
+  isHeldByUser,
   isPace,
   isPendingRemoteStop,
   isPickedBy,
@@ -27,6 +28,7 @@ import {
   type AutoModelCandidate,
   type AutoPoolSource,
   type BlockedReason,
+  type HeldByUser,
   type LegacyOfficial,
   type Pace,
   type PendingRemoteStop,
@@ -112,6 +114,8 @@ export interface RoundRecord {
   lane: string
   queuedAt: number
   startedAt: number | null
+  /** Epoch ms when a stuck/held round was resumed in-session, used to ignore prior failed turns. */
+  resumedAt?: number | null
   endedAt: number | null
   outcome: string | null
   note: string | null
@@ -125,6 +129,8 @@ export interface RoundRecord {
   asking: boolean
   /** 仅 interactive 步骤：Agent 已正常结束本轮回复，正在等待用户在会话内继续多轮对话。 */
   awaitingUser?: boolean
+  /** Set while the user holds this round after stopping or speaking into it; omitted otherwise. */
+  heldByUser?: HeldByUser
   /** What its agent asked the user; the round waits for the answer, also over a restart. */
   question?: string
   /**
@@ -163,8 +169,12 @@ export interface RoundRecord {
   titleLocked?: boolean
   /** Named skills or MCP servers the paired computer lacked when this remote round started. */
   missingTools?: string[]
-  /** Remote-clock turn snapshot observed while this round ran, for safe deferred stops. */
-  remoteTurn?: { startedAt?: number | null; userTurnAt?: number | null }
+  /** Remote-clock turn snapshot observed while this round ran, for safe deferred stops and hold tracking. */
+  remoteTurn?: {
+    startedAt?: number | null
+    userTurnAt?: number | null
+    handledUserTurnAt?: number | null
+  }
   /**
    * A used-up plan limit stopped its session's last turn, and when the session carries on; absent
    * from a round stored before.
@@ -183,6 +193,8 @@ export interface WaitingRecord {
   /** Optional structured user input carried from a retrigger into the next round. */
   userInput?: StepUserInput | null
   blocked: BlockedReason | null
+  /** True when `load({ hold: true })` paused this waiting step until the user explicitly retries. */
+  heldAtStart?: boolean
   /** The start of its last round on a paired computer, which got no answer and may have arrived. */
   launch?: RemoteLaunch
   /** The round whose agent picks who does it, while it has not. */
@@ -229,6 +241,8 @@ export interface TaskRecord {
   ignorePlanLimits?: boolean
   /** Optional global circuit breaker config and pause state; absent on older records. */
   circuitBreaker?: TaskCircuitBreaker | null
+  /** Epoch ms when the task entered a user-held pause (excluded from active duration breaker). */
+  heldSince?: number | null
   /** Remote step sessions whose stop failed while offline and wait to retry on reconnect. */
   pendingRemoteStops?: PendingRemoteStop[]
   pins: Record<string, StepPick>
@@ -453,6 +467,7 @@ function isRound(value: unknown): value is RoundRecord {
     isString(value.lane) &&
     isTime(value.queuedAt) &&
     isNullableTime(value.startedAt) &&
+    (value.resumedAt === undefined || isNullableTime(value.resumedAt)) &&
     isNullableTime(value.endedAt) &&
     isNullableString(value.outcome) &&
     isNullableString(value.note) &&
@@ -471,6 +486,7 @@ function isRound(value: unknown): value is RoundRecord {
       (isRecord(stuck) && isString(stuck.reason) && isNullableString(stuck.detail))) &&
     typeof value.asking === 'boolean' &&
     (value.awaitingUser === undefined || typeof value.awaitingUser === 'boolean') &&
+    (value.heldByUser === undefined || isHeldByUser(value.heldByUser)) &&
     (value.question === undefined || isString(value.question)) &&
     (value.askedAt === undefined || isTime(value.askedAt)) &&
     (value.pausedByCircuitBreaker === undefined ||
@@ -502,7 +518,9 @@ function isRound(value: unknown): value is RoundRecord {
       (isRecord(value.remoteTurn) &&
         (value.remoteTurn.startedAt === undefined || isNullableTime(value.remoteTurn.startedAt)) &&
         (value.remoteTurn.userTurnAt === undefined ||
-          isNullableTime(value.remoteTurn.userTurnAt)))) &&
+          isNullableTime(value.remoteTurn.userTurnAt)) &&
+        (value.remoteTurn.handledUserTurnAt === undefined ||
+          isNullableTime(value.remoteTurn.handledUserTurnAt)))) &&
     (value.limited === undefined ||
       value.limited === null ||
       (isBlocked(value.limited) && value.limited.kind === 'limit'))
@@ -521,6 +539,7 @@ function isWaiting(value: unknown): value is WaitingRecord {
       value.userInput === null ||
       isStepUserInput(value.userInput)) &&
     (value.blocked === null || isBlocked(value.blocked)) &&
+    (value.heldAtStart === undefined || typeof value.heldAtStart === 'boolean') &&
     (value.launch === undefined || isRemoteLaunch(value.launch)) &&
     isNullableString(value.picker)
   )
@@ -633,6 +652,7 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     (value.circuitBreaker === undefined ||
       value.circuitBreaker === null ||
       isTaskCircuitBreaker(value.circuitBreaker)) &&
+    (value.heldSince === undefined || isNullableTime(value.heldSince)) &&
     (value.pendingRemoteStops === undefined ||
       (Array.isArray(value.pendingRemoteStops) &&
         value.pendingRemoteStops.every(isPendingRemoteStop))) &&

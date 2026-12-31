@@ -15,6 +15,14 @@ import {
 import { AVATAR_PACK_METHODS, type AvatarPackContract } from './avatar-pack-calls'
 import type { PackAvatarBundle } from './avatar-packs'
 import { CARD_METHODS, type CardContract } from './market-card-calls'
+import {
+  TEMPLATE_METHODS,
+  type EditableKettuRole,
+  type KettuRole,
+  type RoleNeeds,
+  type SaveKettuRoleParams,
+  type TemplateContract,
+} from './market-template-calls'
 import type {
   GitAmendCommitParams,
   GitCommitChangesParams,
@@ -1994,55 +2002,15 @@ export function isActivelyRunning(summary: Pick<SessionSummary, 'status' | 'phas
   )
 }
 
-/** Allowlisted reasons why automatic continuation after a plan limit reset was paused. */
-export const CONTINUE_PAUSED_REASONS = ['cold_cache'] as const
-
-export type ContinuePausedReason = (typeof CONTINUE_PAUSED_REASONS)[number]
-
-/** Structured metadata explaining why Kettu paused automatic continuation on a limit-stopped turn. */
-export interface ContinuePausedInfo {
-  reason: ContinuePausedReason
-  /** Context size in tokens that triggered the pause, when known. */
-  contextTokens?: number
-}
-
-const CONTINUE_PAUSED_REASON_SET: ReadonlySet<unknown> = new Set(CONTINUE_PAUSED_REASONS)
-
-export function isContinuePausedReason(value: unknown): value is ContinuePausedReason {
-  return CONTINUE_PAUSED_REASON_SET.has(value)
-}
-
-/** Strict validator for persisted or wire `ContinuePausedInfo` objects. */
-export function isContinuePausedInfo(value: unknown): value is ContinuePausedInfo {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const record = value as Record<string, unknown>
-  if (!isContinuePausedReason(record.reason)) return false
-  if (record.contextTokens !== undefined) {
-    if (
-      typeof record.contextTokens !== 'number' ||
-      !Number.isInteger(record.contextTokens) ||
-      record.contextTokens <= 0
-    ) {
-      return false
-    }
-  }
-  return true
-}
-
-/** Sanitizes persisted `ContinuePausedInfo`, dropping invalid token counts or unknown reasons. */
-export function sanitizeContinuePaused(value: unknown): ContinuePausedInfo | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const record = value as Record<string, unknown>
-  if (!isContinuePausedReason(record.reason)) return undefined
-  const rawTokens = record.contextTokens
-  const contextTokens =
-    typeof rawTokens === 'number' && Number.isInteger(rawTokens) && rawTokens > 0
-      ? rawTokens
-      : undefined
-  return contextTokens !== undefined
-    ? { reason: record.reason, contextTokens }
-    : { reason: record.reason }
-}
+import type { ContinuePausedInfo } from './continue-paused'
+export {
+  CONTINUE_PAUSED_REASONS,
+  isContinuePausedInfo,
+  isContinuePausedReason,
+  sanitizeContinuePaused,
+  type ContinuePausedInfo,
+  type ContinuePausedReason,
+} from './continue-paused'
 
 /**
  * How a session's last turn ended. `failed` and `limit` are turns that ended with an error, the
@@ -2050,6 +2018,8 @@ export function sanitizeContinuePaused(value: unknown): ContinuePausedInfo | und
  */
 export interface LastTurn {
   reason: StopReason | 'failed' | 'limit'
+  /** True when the user explicitly stopped this turn (Stop / Esc) rather than a system abort. */
+  cancelledByUser?: true
   /** When it ended, in ms since the epoch. */
   endedAt: number
   /** How long the turn worked, in ms, when known. */
@@ -2251,49 +2221,7 @@ export interface RoleSuggests {
 }
 
 /** One of Kettu's roles that a file holds, a plugin's or the user's own. */
-export interface KettuRole {
-  /** What names it where a session starts as it: its own name, qualified when two share it. */
-  ref: string
-  title: string
-  description: string
-  suggests: RoleSuggests
-  origin: CommandOrigin
-}
-
-/** Skill and MCP server names a role declares in its front matter. */
-export interface RoleNeeds {
-  skills: string[]
-  mcp: string[]
-}
-
-/** Full editable/inspectable representation of a role on a host. */
-export interface EditableKettuRole {
-  /** Role reference (`<slug>` or `<qualifier>:<slug>` when duplicated). */
-  ref: string
-  /** File slug (`<slug>` from `<slug>.md` or plugin resource name). */
-  slug: string
-  title: string
-  description: string
-  suggests: RoleSuggests
-  needs: RoleNeeds
-  /** Instructions Markdown body injected into sessions using this role. */
-  body: string
-  origin: CommandOrigin
-  /** Absolute file path on the host. */
-  file: string
-}
-
-/** Input to create or update a user-owned role under `marketplace/roles/<slug>.md`. */
-export interface SaveKettuRoleParams {
-  slug: string
-  /** Existing slug being updated (equal to `slug` for in-place edits, different for renames); omitted when creating a new role. */
-  previousSlug?: string
-  title: string
-  description?: string
-  suggests?: RoleSuggests
-  needs?: RoleNeeds
-  body: string
-}
+export type { EditableKettuRole, KettuRole, RoleNeeds, SaveKettuRoleParams }
 
 /**
  * What only a prepared session carries: New session shows its options and slash commands before
@@ -2438,6 +2366,7 @@ export interface HostContract
     SideContract,
     AvatarPackContract,
     CardContract,
+    TemplateContract,
     BotRemoteHandoffContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
@@ -3678,7 +3607,7 @@ export interface HostContract
     }
     result: TaskView
   }
-  // Lets a step that waits for the user go on.
+  // Lets a step that waits for the user, or is held by them, go on.
   'tasks.retry': { params: { taskId: string; stepId: string; note?: string }; result: TaskView }
   // 清除失效或卡死的异步待答标志并唤醒当前步骤续报（兜底 KR-P4SZS2）。
   'tasks.clearAsking': { params: { taskId: string; roundId: string }; result: TaskView }
@@ -5714,6 +5643,7 @@ export const HOST_METHODS = [
   'bots.readAvatar',
   ...AVATAR_PACK_METHODS,
   ...CARD_METHODS,
+  ...TEMPLATE_METHODS,
   ...BOT_REMOTE_HANDOFF_METHODS,
   'bots.detachSession',
   'bots.copyAsMySession',
@@ -6159,6 +6089,8 @@ export type HostEvent =
   | PluginViewChangedEvent // a plugin has new data for its views; a window showing one reads it again
   | { type: 'memory.changed' } // Kettu's memory or its switch changed; a page showing it reads again
   | { type: 'cards.changed' } // The cards for replies changed; a view of them reads them again
+  | { type: 'botTemplates.changed' } // The downloaded Bot templates changed
+  | { type: 'roles.changed' } // The host's roles (user or Marketplace) changed
   // A server's sign-in changed; `loginId` and `error` close a Connect the window started.
   | {
       type: 'market.connectionChanged'

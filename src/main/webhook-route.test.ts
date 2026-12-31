@@ -87,6 +87,9 @@ describe('resolveBotWebhookRoute', () => {
     expect(res.route?.token).toBe('kettu-oauth-token')
   })
 
+  const url = 'https://relay.example.com'
+  const info = { relay: 'kettu', protocol: 1 }
+
   it('caches and deduplicates OwnRelayCapabilities probes', async () => {
     let clock = 1000
     const fetchInfo = vi.fn(async () => ({
@@ -105,9 +108,21 @@ describe('resolveBotWebhookRoute', () => {
     expect(b).toEqual(['access-key', 'webhooks', 'sync'])
     expect(caps.peek('https://relay.example.com', null)).toEqual(['access-key', 'webhooks', 'sync'])
 
-    clock += 11 * 60_000
+    clock += 10 * 60_000
+    expect(caps.peekFresh(url, null)).toBeNull()
+    fetchInfo.mockThrowOnce(new Error('offline'))
+    expect(await caps.ensure(url, null)).toBe(a)
+    expect(caps.peek(url, null)).toBe(a)
     await caps.ensure('https://relay.example.com', null)
-    expect(fetchInfo).toHaveBeenCalledTimes(2)
+    expect(fetchInfo).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([() => info, () => null, () => Promise.reject()])('seed beats probe %#', async (read) => {
+    const caps = new OwnRelayCapabilities(async () => read())
+    const pending = caps.ensure(url, null)
+    caps.seed(`${url}/`, null, ['webhooks'])
+    expect(await pending).toEqual(['webhooks'])
+    expect(caps.peek(url, 'other')).toBeNull()
   })
 
   it('does not cache null on transient non-200 or failed probes so on-demand retries recover', async () => {
@@ -140,7 +155,7 @@ describe('resolveBotWebhookRoute', () => {
     expect(caps.peek('https://relay.example.com', null)).toEqual(['access-key', 'webhooks', 'sync'])
   })
 
-  it('bounds ensureWithin wait time while still delivering late results and deduplicating probes', async () => {
+  it.each([url, undefined])('shares a bounded probe after clear(%s)', async (key) => {
     let release!: (value: unknown) => void
     const fetchInfo = vi.fn(
       () =>
@@ -149,6 +164,12 @@ describe('resolveBotWebhookRoute', () => {
         }),
     )
     const caps = new OwnRelayCapabilities(fetchInfo, () => 1_000)
+    fetchInfo.mockResolvedValueOnce(info)
+    const old = caps.ensure(url, null)
+    caps.clear(key)
+    fetchInfo.mockClear()
+    const replacement = caps.ensure(url, null)
+    expect(await old).toBeNull()
     const lateCalls: { features: string[] | null; timedOut: boolean }[] = []
 
     const [first, second] = await Promise.all([
@@ -167,6 +188,7 @@ describe('resolveBotWebhookRoute', () => {
       version: '0.1.6',
       features: ['access-key', 'sync'],
     })
+    expect(await replacement).toEqual(['access-key', 'sync'])
     await vi.waitFor(() =>
       expect(lateCalls).toEqual([{ features: ['access-key', 'sync'], timedOut: true }]),
     )

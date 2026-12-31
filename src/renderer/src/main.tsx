@@ -6,8 +6,6 @@ import './lib/project-moves-start'
 import './features/plugin-views/plugin-views.css'
 import './features/artifacts/artifact-card.css'
 import './features/bots/bot-figure.css'
-import './styles/file-access.css'
-import './features/marketplace/mcp-tool-changes.css'
 import './features/session/entries/bot-cards.css'
 import './styles/globals.css'
 

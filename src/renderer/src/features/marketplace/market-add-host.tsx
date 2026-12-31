@@ -26,6 +26,10 @@ import { MarketAddDialogs } from './market-add-dialogs'
 import { itemKey } from './model'
 import { usePluginInstall } from './plugin-hooks'
 import { installCardFolder } from '@renderer/stores/market-cards'
+import {
+  installBotTemplateFolder,
+  installMarketRoleFolder,
+} from '@renderer/stores/market-templates'
 import { avatarPackReady, readyToast } from './ready'
 import { retryWorkflows } from './workflow-actions'
 
@@ -243,7 +247,49 @@ export function useMarketAddController(): MarketAddController {
                 })
               } else {
                 readyToast(t('get.ready.installed', { name: item.name }), t('cards.where'))
-                if (single) setMarketplaceTab('installed', 'cards')
+                if (single) setMarketplaceTab('installed', 'themes')
+              }
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          } else if (item.kind === 'bot-template') {
+            try {
+              const added = await installBotTemplateFolder(scope.hostId, target)
+              if (!added.ok) {
+                toast(added.problems[0]?.message ?? t('templates.installFailed'), undefined, {
+                  tone: 'warning',
+                })
+              } else {
+                readyToast(
+                  t('get.ready.installed', { name: added.template.name }),
+                  t('templates.botWhere'),
+                )
+                if (single) setMarketplaceTab('installed', 'templates')
+              }
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          } else if (item.kind === 'role') {
+            try {
+              const added = await installMarketRoleFolder(scope.hostId, target)
+              if (!added.ok) {
+                toast(added.problems[0]?.message ?? t('templates.installFailed'), undefined, {
+                  tone: 'warning',
+                })
+              } else {
+                readyToast(
+                  t('get.ready.installed', { name: added.role.title }),
+                  t('templates.roleWhere'),
+                )
+                if (single) setMarketplaceTab('installed', 'templates')
               }
             } catch (error) {
               toast(

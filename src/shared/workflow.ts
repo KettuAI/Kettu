@@ -593,9 +593,24 @@ export type RoundState =
   | 'done'
   | 'stopped'
 
+export { heldByUserForText, isStopIntent } from './workflow-stop-intent'
+
+/** The user holds the step: they stopped it, or spoke into it. It waits until they let it go on. */
+export type HeldByUser = 'stopped' | 'talking'
+
+export function isHeldByUser(value: unknown): value is HeldByUser {
+  return value === 'stopped' || value === 'talking'
+}
+
+/** Normalizes a step or round's `heldByUser` value; unrecognized values are treated as `talking`. */
+export function normalizeHeldByUser(value: unknown): HeldByUser | null {
+  if (value === undefined || value === null) return null
+  return value === 'stopped' ? 'stopped' : 'talking'
+}
+
 export type StuckReason =
   | 'send_back_limit' // an arrow back was taken as often as it may be
-  | 'no_report' // the session stopped without reporting: after a reminder, cancelled, or on an error
+  | 'no_report' // the session stopped without reporting: after a reminder, non-user cancel, or error
   | 'no_pick' // the session stopped without picking, in the same ways
   | 'picks_refused' // three picks in a row did not hold
   | 'session_gone' // its session was deleted
@@ -674,6 +689,8 @@ export interface RoundView {
   asking: boolean
   /** 仅交互式步骤：Agent 已正常结束本轮回复，正在等待用户在会话内继续多轮对话。 */
   awaitingUser?: boolean
+  /** Set while the user holds this round after stopping or speaking into it; omitted otherwise. */
+  heldByUser?: HeldByUser
   /** What it asked the user and waits for, with `asking` set; absent otherwise and before 0.1.103. */
   question?: string
   /** True while this round is gracefully paused because the task's global circuit breaker tripped. */
@@ -896,6 +913,8 @@ export interface TaskStepSummary {
   /** Dynamic title of its latest round (separate from `prefix`). */
   generatedTitle?: string | null
   state: StepState
+  /** Set while the user holds this step's active round; omitted otherwise. */
+  heldByUser?: HeldByUser
   /** What it asked the user and waits for; absent otherwise and before 0.1.103. */
   question?: string
   rounds: number

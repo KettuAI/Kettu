@@ -10,6 +10,8 @@ import {
   buildOverviewFlow,
   defaultOverviewFlowStep,
   formatCjkBoundaries,
+  overviewFlowStepState,
+  wasWorkflowStepStarted,
   type OverviewFlowLabels,
 } from './overview-flow'
 
@@ -266,14 +268,73 @@ describe('buildOverviewFlow', () => {
     }
   })
 
-  it('picks waiting, then running, then stopped step by default', () => {
+  it('picks waiting, then held, then running, then stopped step by default', () => {
     expect(defaultOverviewFlowStep({ steps: threeWaySteps, status: 'running' })).toBe('web')
+    expect(
+      defaultOverviewFlowStep({
+        steps: [
+          makeStep('find', 'Find', 'done'),
+          makeStep('edit', 'Edit', 'waiting', { heldByUser: 'stopped' }),
+          makeStep('verify', 'Verify', 'running'),
+        ],
+        status: 'running',
+      }),
+    ).toBe('edit')
+    expect(
+      overviewFlowStepState(
+        'waiting',
+        'running',
+        makeStep('edit', 'Edit', 'waiting', { heldByUser: 'stopped' }),
+      ),
+    ).toBe('cut')
     expect(
       defaultOverviewFlowStep({
         steps: [makeStep('a', 'A', 'done'), makeStep('b', 'B', 'running')],
         status: 'cancelled',
       }),
     ).toBe('b')
+  })
+
+  it('maps started-then-stopped steps on cancelled workflows to cut while keeping unreached steps todo (#13818)', () => {
+    const steps: TaskStepSummary[] = [
+      makeStep('build', 'Build', 'done'),
+      // Matches summaryOf() output when engine stops a running round: state is not_reached,
+      // but rounds > 0 / startedAt / sessionId record that this step actually started.
+      makeStep('deploy', 'Deploy', 'not_reached', {
+        rounds: 1,
+        agentId: 'claude-code',
+        sessionId: 'sess-deploy',
+        startedAt: 2_000,
+        endedAt: 3_000,
+      }),
+      makeStep('verify', 'Verify', 'not_reached'),
+    ]
+    const edges: TaskSummaryEdge[] = [
+      { from: 'build', outcome: 'Done', to: ['deploy'], back: false, taken: 1 },
+      { from: 'deploy', outcome: 'Done', to: ['verify'], back: false, taken: 0 },
+      { from: 'verify', outcome: 'Done', to: [], end: 'done', back: false, taken: 0 },
+    ]
+
+    expect(wasWorkflowStepStarted(steps[1]!)).toBe(true)
+    expect(wasWorkflowStepStarted(steps[2]!)).toBe(false)
+    expect(overviewFlowStepState('not_reached', 'cancelled', steps[1])).toBe('cut')
+    expect(overviewFlowStepState('not_reached', 'cancelled', steps[2])).toBe('todo')
+
+    const layout = buildOverviewFlow({
+      steps,
+      edges,
+      sendBackLimit: 3,
+      taskStatus: 'cancelled',
+      mode: 'vertical',
+      availableWidth: 400,
+      labels: LABELS,
+    })
+    expect(layout.kind).toBe('graph')
+    if (layout.kind !== 'graph') return
+    expect(layout.nodes.find((n) => n.id === 'build')?.state).toBe('done')
+    expect(layout.nodes.find((n) => n.id === 'deploy')?.state).toBe('cut')
+    expect(layout.nodes.find((n) => n.id === 'verify')?.state).toBe('todo')
+    expect(defaultOverviewFlowStep({ steps, status: 'cancelled' })).toBe('deploy')
   })
 
   it('drops trailing vertical icons before truncating step names when three parallel columns hold long R2 steps', () => {

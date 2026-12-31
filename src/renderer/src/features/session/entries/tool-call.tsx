@@ -31,7 +31,6 @@ import { isFresh, useThreadsStore } from '@renderer/stores/threads'
 import { useToolCard } from '@renderer/features/slots/tool-card'
 import { ToolCard } from '@renderer/features/slots/tool-slot'
 import { sshExecOfCall } from '../thread-items'
-import { FileAccessDoneBadge } from './file-access-entry'
 import { DrawingDetails, DrawnGallery } from './generated-images'
 import { thoughtTitle, toolLabel } from './helpers'
 import { MemoryStep } from './memory-entry'
@@ -52,6 +51,9 @@ import {
 // Kept with the SSH cards, which few threads need.
 const SshExecDetails = lazyPart(() =>
   import('./ssh-exec-entry').then((m) => ({ default: m.SshExecDetails })),
+)
+const FileAccessDoneBadge = lazyPart(() =>
+  import('./file-access-entry').then((m) => ({ default: m.FileAccessDoneBadge })),
 )
 
 /**
@@ -375,11 +377,13 @@ export function StepCard({
       note = t('permission.autoReview.approvedNote')
     }
     const summaryNode = fileAccessResult ? (
-      <FileAccessDoneBadge
-        outcome={fileAccessResult.outcome}
-        reopened={fileAccessResult.reopened}
-        copied={fileAccessResult.copied}
-      />
+      <PartBoundary>
+        <FileAccessDoneBadge
+          outcome={fileAccessResult.outcome}
+          reopened={fileAccessResult.reopened}
+          copied={fileAccessResult.copied}
+        />
+      </PartBoundary>
     ) : label.verb && label.target ? (
       <ToolSummary
         entry={entry}

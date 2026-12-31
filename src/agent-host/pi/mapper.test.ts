@@ -1545,3 +1545,44 @@ describe('reports of background work (#10219)', () => {
     expect(of('toolUse')).toEqual([])
   })
 })
+
+describe('Pi auto-compact reserve window', () => {
+  it('derives autoCompactWindow from reserveTokens (per-model override) and clears it when disabled', () => {
+    const mapper = new SessionMapper('/p')
+    mapper.setContextWindow(1_048_576)
+    const policy = {
+      unit: 'reserve' as const,
+      all: 16_384,
+      models: new Map([['magpie/gemini-4-neon', { value: 150_000 }]]),
+    }
+    mapper.setAutoCompact(policy, 'magpie/gemini-4-neon', true)
+
+    const thread = fresh()
+    const ctx: MapperContext = {
+      thread,
+      replaying: false,
+      cancelling: false,
+      now: 1000,
+      nextId: () => 'e1',
+      scope: newTurnScope(),
+      sessionIdFor: () => null,
+    }
+
+    const withOverride = mapper.stats(
+      { contextUsage: { tokens: 293_800, contextWindow: 1_048_576, percent: 28 } },
+      ctx,
+    )
+    const updated1 = applyPatches(thread, withOverride!.patches)
+    expect(updated1.session.usage?.size).toBe(1_048_576)
+    expect(updated1.session.usage?.autoCompactWindow).toBe(898_576)
+
+    mapper.setAutoCompact(policy, 'magpie/gemini-4-neon', false)
+    const disabled = mapper.stats(
+      { contextUsage: { tokens: 293_800, contextWindow: 1_048_576, percent: 28 } },
+      ctx,
+    )
+    const updated2 = applyPatches(thread, disabled!.patches)
+    expect(updated2.session.usage?.size).toBe(1_048_576)
+    expect(updated2.session.usage?.autoCompactWindow).toBeUndefined()
+  })
+})
