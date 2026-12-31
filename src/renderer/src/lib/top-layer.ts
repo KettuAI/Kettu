@@ -278,7 +278,7 @@ export function activateQuitHintLayer(element: HTMLElement): () => void {
     activateTopLayer({ id, element, tier: 'quit-hint', ownerId })
   }
   show()
-  const unsubscribe = subscribeTopLayerChange(show)
+  const unsubscribe = coordinator.subscribe(show)
   return () => {
     unsubscribe()
     deactivateTopLayer(id)
