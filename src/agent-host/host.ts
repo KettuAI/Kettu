@@ -5439,17 +5439,23 @@ export class AgentHost {
       (level, message) => writeLog(level, 'host', message),
     )
     await startup.measure('external-bots', () => host.externalBots.accounts.load())
-    const botsStep = await startup.run('bots', () => host.bots.load({ deferChannelSync: true }), {
-      onLateSuccess: () => {
-        host.housekeeping.sendFolders()
-        void host.bots.syncChannels()
+    const botsStep = await startup.run(
+      'bots',
+      async () => {
+        await host.bots.load({ deferChannelSync: true })
+        const pendingBotFolderQuestions = host.sessions.pendingBotWorkFolderQuestionIds()
+        if (pendingBotFolderQuestions.length > 0) {
+          await host.bots.recallBotWorkRequestsForSessions(pendingBotFolderQuestions)
+          host.sessions.recheckFolderQuestions()
+        }
       },
-    })
-    const pendingBotFolderQuestions = host.sessions.pendingBotWorkFolderQuestionIds()
-    if (pendingBotFolderQuestions.length > 0) {
-      await host.bots.recallBotWorkRequestsForSessions(pendingBotFolderQuestions)
-      host.sessions.recheckFolderQuestions()
-    }
+      {
+        onLateSuccess: () => {
+          host.housekeeping.sendFolders()
+          void host.bots.syncChannels()
+        },
+      },
+    )
     await startup.measure('dispatcher', () => host.dispatcher.load())
     const reconcileInbox = (): void =>
       reconcileOpenAgentInbox(host.agentInbox, {
