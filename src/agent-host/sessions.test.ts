@@ -31,6 +31,7 @@ import {
   type ConfigOption,
   type PatchBatch,
   type SessionUsage,
+  type SessionView,
   type StopReason,
   type ThreadEntry,
   type TurnUsage,
@@ -18124,7 +18125,7 @@ describe('compaction and context synchronization', () => {
       cacheWrite: null,
     })
     let registeredTarget: { apply: (output: unknown) => void } | null = null
-    let endPrompt: (stopReason: StopReason, tokens: ReturnType<typeof totals> | null) => void
+    let endPrompt: (end: StopReason | Error, tokens: ReturnType<typeof totals> | null) => void
     const connection = {
       isClosed: false,
       register: (_id: string, target: typeof registeredTarget) => {
@@ -18137,8 +18138,9 @@ describe('compaction and context synchronization', () => {
       close: () => {},
       newSession: async () => ({ sessionId: 'running-tokens-1', config: [] }),
       prompt: () =>
-        new Promise((resolve) => {
-          endPrompt = (stopReason, tokens) => resolve({ stopReason, tokens, models: [] })
+        new Promise((resolve, reject) => {
+          endPrompt = (end, tokens) =>
+            end instanceof Error ? reject(end) : resolve({ stopReason: end, tokens, models: [] })
         }),
     }
     const capabilities = {
@@ -18165,11 +18167,19 @@ describe('compaction and context synchronization', () => {
     await sessions.load()
     const { id } = await sessions.create({ agentId: 'codex', projectPath: repo })
     const session = async () => (await sessions.open(id)).session
-    /** A turn with one request; its total while it runs, then once it ended with that count. */
+    const host = sessions as unknown as {
+      live: Map<string, unknown>
+      update(live: unknown, changes: Partial<SessionView>): void
+    }
+    /**
+     * A turn with one request, and tokens the host itself adds after it, as a subagent's; its total
+     * while it runs, then once it ended with the agent's own count.
+     */
     const turn = async (
       input: number,
-      stopReason: StopReason,
+      end: StopReason | Error,
       own: ReturnType<typeof totals> | null,
+      added = 0,
     ) => {
       endPrompt = () => {}
       const waiting = endPrompt
@@ -18187,9 +18197,12 @@ describe('compaction and context synchronization', () => {
         ],
         effects: [],
       })
+      const { usage } = await session()
+      const tokens = totals(usage!.tokens!.total + added)
+      host.update(host.live.get(id), { usage: { ...usage!, tokens } })
       const running = (await session()).usage?.tokens?.total
-      endPrompt(stopReason, own)
-      await vi.waitFor(async () => expect((await session()).status).toBe('ready'))
+      endPrompt(end, own)
+      await vi.waitFor(async () => expect((await session()).status).not.toBe('running'))
       return [running, (await session()).usage?.tokens?.total]
     }
 
@@ -18197,6 +18210,8 @@ describe('compaction and context synchronization', () => {
     expect(await turn(7, 'cancelled', null)).toEqual([67, 67])
     expect(await turn(5, 'cancelled', totals(0))).toEqual([72, 72])
     expect(await turn(3, 'end_turn', totals(8))).toEqual([75, 80])
+    expect(await turn(4, new Error('Something broke'), null)).toEqual([84, 84])
+    expect(await turn(6, 'end_turn', totals(9), 30)).toEqual([120, 123])
   })
 
   it('preserves usage.autoCompactWindow across turn totals, context breakdown reads, and compaction pending (#7257)', async () => {

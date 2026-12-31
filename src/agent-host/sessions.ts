@@ -4518,7 +4518,11 @@ export class SessionManager {
     this.syncRunningSnapshot()
   }
 
-  private emit(live: Live, patches: readonly Patch[], options?: { deferTouch?: boolean }): boolean {
+  private emit(
+    live: Live,
+    patches: readonly Patch[],
+    options?: { deferTouch?: boolean; fromConnection?: boolean },
+  ): boolean {
     let plan = false
     let activity = false
     let becameNonEmpty = false
@@ -4550,7 +4554,9 @@ export class SessionManager {
           }
         }
       }
-      if (patch.op === 'session.update') patch = countRequest(live, patch)
+      if (options?.fromConnection && patch.op === 'session.update') {
+        patch = countRequest(live, patch)
+      }
       if (
         patch.op === 'session.update' &&
         'lastRequest' in patch.changes &&
@@ -13354,7 +13360,7 @@ export class SessionManager {
       hadConfigPatch ||
       patches.some((patch) => patch.op !== 'entry.appendText' && patch.op !== 'entry.appendOutput')
     if (patches.length > 0) {
-      const emitTouched = this.emit(live, patches, { deferTouch: true })
+      const emitTouched = this.emit(live, patches, { deferTouch: true, fromConnection: true })
       if (emitTouched) summaryRelevant = true
       if (live.permissions.size > 0) {
         const touched = new Set<string>()

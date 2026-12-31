@@ -1877,6 +1877,7 @@ describe('a turn', () => {
       })
       // The latest request, from when it went out to its end.
       expect(target.thread.session.lastRequest).toEqual({
+        id: 1,
         at: 9_000,
         input: null,
         cacheRead: null,

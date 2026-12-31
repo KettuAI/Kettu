@@ -17,38 +17,47 @@ const usage = (tokens: TokenTotals | null): SessionUsage => ({
   cost: null,
   tokens,
 })
-const request = (at: number, input: number, output: number | null = 0) => ({
-  lastRequest: { at, input, cacheRead: null, cacheWrite: null, output, ms: null },
+const request = (at: number, input: number, output: number | null = 0, id?: number) => ({
+  lastRequest: { id, at, input, cacheRead: null, cacheWrite: null, output, ms: null },
 })
 
-/** A session in a turn that started at 1,000; `apply` gives its total after the changes. */
+/** A session in a turn that started at 1,000; `apply` gives its total after a connection's changes. */
 function session(before: SessionUsage | null) {
   const live = {
     replaying: false,
     turn: { startedAt: 1_000, ended: false },
     thread: { session: { usage: before } },
   } as unknown as Live
+  const tokens = () => live.thread.session.usage?.tokens ?? null
   const apply = (...patches: Partial<SessionView>[]) => {
     for (const changes of patches) {
       const patch = countRequest(live, { op: 'session.update', changes })
       Object.assign(live.thread.session, patch.changes)
     }
-    return live.thread.session.usage?.tokens?.total
+    return tokens()?.total
   }
-  return { live, apply }
+  const after = (own: TokenTotals) => tokensAfterTurn(live.turn!, tokens(), own)
+  return { live, tokens, apply, after }
 }
 
 describe("the running turn's requests in the session's tokens", () => {
   it('counts each request once, as it ends', () => {
-    const { live, apply } = session(usage(totals(100)))
-    expect(apply(request(1_000, 50, null))).toBe(100)
-    expect(apply(request(1_000, 50))).toBe(150)
-    expect(apply(request(1_000, 60))).toBe(160)
-    expect(apply(request(2_000, 7))).toBe(167)
-    // Two that an agent reports at once can share the time.
-    expect(apply(request(2_000, 5, 3))).toBe(175)
-    // What the turn's own count is added to as it ends.
-    expect(live.turn?.counted?.base).toEqual(totals(100))
+    const { apply } = session(usage(totals(100)))
+    expect(apply(request(1_000, 50, null, 1))).toBe(100)
+    expect(apply(request(1_000, 50, 1, 1))).toBe(151)
+    // A new count of the same request, then another that went out at the same time.
+    expect(apply(request(1_000, 60, 4, 1))).toBe(164)
+    expect(apply(request(1_000, 60, 4, 2))).toBe(228)
+    // Without a number each is a request of its own, whatever they have in common.
+    expect(apply(request(2_000, 7), request(2_000, 7))).toBe(242)
+  })
+
+  it('adds up every kind of token', () => {
+    const { tokens, apply } = session(usage({ ...totals(100), cacheRead: 10 }))
+    const counts = { at: 1_000, input: 1, cacheRead: 40, cacheWrite: 5, output: 3, ms: null }
+    apply({ lastRequest: { ...counts, id: 1 } }, { lastRequest: { ...counts, id: 1, input: 2 } })
+    const sum = { total: 150, input: 102, output: 3, thought: null, cacheRead: 50, cacheWrite: 5 }
+    expect(tokens()).toEqual(sum)
   })
 
   it("keeps the count when a connection's usage brings the tokens from before the request", () => {
@@ -56,33 +65,40 @@ describe("the running turn's requests in the session's tokens", () => {
     const known = session(usage(totals(100)))
     expect(known.apply(request(1_000, 50), { usage: usage(totals(100)) })).toBe(150)
     expect(known.apply(request(2_000, 7), { usage: usage(totals(150)) })).toBe(157)
+    expect(known.apply({ usage: usage(null), ...request(3_000, 3) })).toBe(160)
+    expect(known.live.thread.session.usage).toMatchObject({ used: 10, size: 100 })
+  })
+
+  it('counts from the first request on, before the session has a usage', () => {
     const first = session(null)
-    expect(first.apply(request(1_000, 50), { usage: usage(null) })).toBe(50)
+    expect(first.apply(request(1_000, 50))).toBe(50)
+    expect(first.apply({ usage: usage(null) })).toBe(50)
+    expect(first.after(totals(60)).total).toBe(60)
   })
 
-  it('goes by the tokens of the session when a request comes with a usage', () => {
+  it('leaves the rest alone', () => {
     const { live, apply } = session(usage(totals(100)))
-    expect(apply({ usage: usage(null), ...request(1_000, 50) })).toBe(150)
-    expect(apply({ usage: usage(totals(100)), ...request(2_000, 7) })).toBe(157)
-    expect(live.turn?.counted?.base).toEqual(totals(100))
-  })
-
-  it('leaves out a request from before the turn, a replay, and a turn that is over', () => {
-    const { live, apply } = session(usage(totals(100)))
+    // One from before the turn, a replay and a turn that is over.
     expect(apply(request(999, 50))).toBe(100)
     live.replaying = true
     expect(apply(request(2_000, 50))).toBe(100)
     live.replaying = false
+    // A connection that clears the usage means it.
+    expect(apply({ ...request(2_000, 50), usage: null })).toBeUndefined()
+    live.thread.session.usage = usage(totals(100))
     live.turn!.ended = true
     expect(apply(request(2_000, 50))).toBe(100)
   })
 
   it("gives way to the agent's own count, unless that is zero", () => {
-    const { live, apply } = session(usage(totals(100)))
-    expect(tokensAfterTurn(live.turn!, totals(100), totals(30)).total).toBe(130)
+    const { live, apply, after } = session(usage(totals(100)))
+    expect(after(totals(30)).total).toBe(130)
     apply(request(1_000, 50), request(2_000, 7))
-    const shown = live.thread.session.usage!.tokens
-    expect(tokensAfterTurn(live.turn!, shown, totals(60)).total).toBe(160)
-    expect(tokensAfterTurn(live.turn!, shown, totals(0)).total).toBe(157)
+    expect(after(totals(60)).total).toBe(160)
+    expect(after(totals(0)).total).toBe(157)
+    // What the host added meanwhile, as a subagent's tokens, stays.
+    live.thread.session.usage = usage(totals(157 + 30))
+    expect(apply(request(3_000, 3), { usage: usage(totals(157)) })).toBe(190)
+    expect(after(totals(60)).total).toBe(190)
   })
 })

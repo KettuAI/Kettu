@@ -202,6 +202,8 @@ export function resolveRequestRawView(state: {
 
 /** The main thread's latest request as the stream reported it. */
 export interface LastRequest {
+  /** Its number, from a connection that may count it again; the new count keeps it. */
+  id?: number
   /** When it went out. */
   at: number
   input: number | null
