@@ -267,7 +267,7 @@ import { startModeIn } from '../agent-options'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { ToolDelivery } from '../session-tools/types'
 import { HostError, invalidParams, isHostError, notFound } from '../errors'
-import { deliveryUncertain, SessionToolError } from '../session-tools/errors'
+import { deliveryUncertain, SessionToolError, skipRemoteCleanup } from '../session-tools/errors'
 import { checkWorktreeBase } from '../worktrees/names'
 import { validateTargetWorktreeRepositories } from '../worktrees/task-folder'
 import { t } from '../i18n'
@@ -4775,6 +4775,9 @@ export class BotManager {
     this.syncRemoteEventsNeeded()
     this.sshAccessChanged()
     for (const request of this.requests.values()) {
+      if (request.status === 'delivered' && request.attachmentIds?.length) {
+        void this.deps.toolFiles?.releaseStaged(request).catch(() => {})
+      }
       this.failures.sync(request)
       this.syncClock(request)
       this.workStall.syncWorkStallMonitor(request)
@@ -11728,11 +11731,11 @@ export class BotManager {
     let skipped = false
     const stale = () => {
       skipped =
-        !!ids?.length &&
-        (this.disposed ||
-          this.requests.get(request.id) !== request ||
-          request.status !== status ||
-          this.requestGenerationOf(request.id) !== generation)
+        this.disposed ||
+        this.requests.get(request.id) !== request ||
+        request.targetHostId !== targetHostId ||
+        request.status !== status ||
+        this.requestGenerationOf(request.id) !== generation
       return skipped
     }
     try {
@@ -11745,6 +11748,21 @@ export class BotManager {
         prompt = await files.message(body, ids, targetHostId, copies)
       }
       if (stale()) return request
+      const work = {
+        projectPath: request.projectPath,
+        agentId: request.agentId,
+        model: request.model,
+        ...(request.effort ? { effort: request.effort } : {}),
+        prompt,
+        title: request.title,
+        ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
+        ...(request.role ? { role: request.role } : {}),
+        worktree: useWorktree && !currentBranch,
+        ...(currentBranch ? { currentBranch: true as const } : {}),
+        ...(request.repositories?.length ? { repositories: request.repositories } : {}),
+        ...(request.baseBranch ? { baseBranch: request.baseBranch } : {}),
+        bot: botRef,
+      }
       if (request.targetHostId === null) {
         const extraOptions = request.serviceTier
           ? botServiceTierOptions(
@@ -11754,22 +11772,10 @@ export class BotManager {
             )
           : {}
         const created = await this.deps.sessions.createWorkSession({
-          projectPath: request.projectPath,
-          agentId: request.agentId,
-          model: request.model,
-          ...(request.effort ? { effort: request.effort } : {}),
-          prompt,
-          title: request.title,
+          ...work,
           level,
-          ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(Object.keys(extraOptions).length > 0 ? { options: extraOptions } : {}),
-          ...(request.role ? { role: request.role } : {}),
-          worktree: useWorktree && !currentBranch,
-          ...(currentBranch ? { currentBranch: true as const } : {}),
-          ...(request.repositories?.length ? { repositories: request.repositories } : {}),
-          ...(request.baseBranch ? { baseBranch: request.baseBranch } : {}),
           ...(request.extraFolder || request.workspace ? { registerProject: false } : {}),
-          bot: botRef,
           from: workFrom,
         })
         request.sessionId = created.sessionId
@@ -11810,26 +11816,14 @@ export class BotManager {
           remoteRes = await this.callRemote({
             kind: 'dispatch_session',
             hostId: request.targetHostId,
-            projectPath: request.projectPath,
-            agentId: request.agentId,
-            model: request.model,
-            ...(request.effort ? { effort: request.effort } : {}),
-            prompt,
-            title: request.title,
+            ...work,
             scope: launchScope,
             ...(remotePermissionMode ? { permissionMode: remotePermissionMode } : {}),
-            ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
             ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
-            ...(request.role ? { role: request.role } : {}),
-            worktree: useWorktree && !currentBranch,
-            ...(currentBranch ? { currentBranch: true as const } : {}),
-            ...(request.repositories?.length ? { repositories: request.repositories } : {}),
-            ...(request.baseBranch ? { baseBranch: request.baseBranch } : {}),
             ...(request.extraFolder ? { extraFolder: true } : {}),
             ...(request.authorizedRoots && request.authorizedRoots.length > 0
               ? { authorizedRoots: request.authorizedRoots }
               : {}),
-            bot: botRef,
             tools: botToolSet(bot),
             from: remoteFrom,
             ...(dispatchContext !== undefined ? { context: dispatchContext } : {}),
@@ -11840,7 +11834,8 @@ export class BotManager {
         const observed = this.observedRemoteDispatches.get(request.id)
         this.observedRemoteDispatches.delete(request.id)
         if (!remoteRes.ok) {
-          if (deliveryUncertain(remoteRes)) copies.length = 0
+          if (skipRemoteCleanup(remoteRes)) copies.length = 0
+          if (stale()) return request
           let adopted = false
           if (observed) {
             adopted = await this.adoptRemoteSession(bot, request, observed, {
@@ -11865,6 +11860,7 @@ export class BotManager {
             }
           }
           if (!adopted) {
+            if (stale()) return request
             if (remoteRes.code !== 'offline' && remoteRes.code !== 'timeout')
               throw remoteError(remoteRes)
             this.holdForHost(request)
@@ -11918,8 +11914,10 @@ export class BotManager {
       if (this.launching.get(request.id) === attempt) {
         this.launching.delete(request.id)
         if (writer) this.noteFolderKind(request)
-        if (!this.disposed && (skipped || request.status !== 'running')) this.drainAfter(request)
-        if (skipped && !this.disposed) this.webhookSessions.wake(request)
+        if (skipped && !this.disposed) {
+          this.drainAfter(request)
+          this.webhookSessions.wake(request)
+        }
       }
       if (copies.length && (skipped || !request.sessionId))
         await files?.releaseCopies(copies, targetHostId)
@@ -11931,6 +11929,8 @@ export class BotManager {
     const latestBot = this.bots.get(bot.id) ?? bot
     this.syncMainDispatchCard(latestBot, request)
     this.emitRequest(request)
+    if (!launchedAsRunning && !this.disposed && !this.launching.has(request.id))
+      this.drainAfter(request)
     await this.emitBotChanged(latestBot)
     if (!options?.fromDispatch) {
       if (!launchedAsRunning) {

@@ -35,6 +35,15 @@ export function deliveryUncertain(error: unknown): boolean {
   return mayHaveArrived(error) || error.code === 'offline' || error.code === 'unsure'
 }
 
+/** A disconnected peer cannot clean up even when the dispatch definitely never left. */
+export function skipRemoteCleanup(error: unknown): boolean {
+  return (
+    deliveryUncertain(error) ||
+    mayHaveArrived(error) ||
+    (typeof error === 'object' && error !== null && 'code' in error && error.code === 'offline')
+  )
+}
+
 export function notFound(sessionId: string): SessionToolError {
   return new SessionToolError(
     'not_found',

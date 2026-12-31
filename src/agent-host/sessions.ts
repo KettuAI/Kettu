@@ -36789,7 +36789,9 @@ export class SessionManager {
   attachmentPlace(id: string) {
     const live = this.live.get(id)
     const folder = this.folderOf(id)
-    return live && folder ? { folder, granted: this.scopeExtraRoots(live).readRoots } : null
+    if (!live || !folder) return null
+    const granted = this.turnOrigin(id) === 'outside' ? [] : this.scopeExtraRoots(live).readRoots
+    return { folder, granted }
   }
 
   /** Extra readable and writable roots configured for a routine or Bot session. */

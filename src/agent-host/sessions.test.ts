@@ -184,6 +184,7 @@ function manager(
     botWorkReportsTo?: SessionManagerDeps['botWorkReportsTo']
     botWorkPermissionRequested?: SessionManagerDeps['botWorkPermissionRequested']
     botWriteRoots?: SessionManagerDeps['botWriteRoots']
+    botReadRoots?: SessionManagerDeps['botReadRoots']
     botHasMcpToolGrant?: SessionManagerDeps['botHasMcpToolGrant']
     onBotWorkActivity?: SessionManagerDeps['onBotWorkActivity']
     botMainReportedWorkSessions?: SessionManagerDeps['botMainReportedWorkSessions']
@@ -286,6 +287,7 @@ function manager(
       ? { botWorkPermissionRequested: extra.botWorkPermissionRequested }
       : {}),
     ...(extra.botWriteRoots ? { botWriteRoots: extra.botWriteRoots } : {}),
+    ...(extra.botReadRoots ? { botReadRoots: extra.botReadRoots } : {}),
     ...(extra.botHasMcpToolGrant ? { botHasMcpToolGrant: extra.botHasMcpToolGrant } : {}),
     ...(extra.onBotWorkActivity ? { onBotWorkActivity: extra.onBotWorkActivity } : {}),
     ...(extra.botMainReportedWorkSessions
@@ -20047,6 +20049,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
   }
 
   async function createMultiHarnessFixture(opts?: {
+    botReadRoots?: SessionManagerDeps['botReadRoots']
     startModes?: Partial<Record<AgentId, string>>
     choicesOverride?: Partial<Record<Harness, readonly string[]>>
     offersFullAccess?: (id: Harness) => boolean
@@ -20170,6 +20173,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       {},
       {
         hostId: 'host-local',
+        botReadRoots: opts?.botReadRoots,
         agents,
         threads,
         options: optionsStore,
@@ -20759,6 +20763,37 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
     await sessions.flush()
     await optionsStore.flush()
     db.close()
+  })
+
+  it('limits outside attachment reads to the working folder even with owner grants', async () => {
+    const repo = path.join(dir, 'outside-files')
+    const granted = path.join(dir, 'owner-only')
+    await mkdir(repo)
+    const { sessions, optionsStore, db } = await createMultiHarnessFixture({
+      botReadRoots: () => [granted],
+    })
+    try {
+      for (const sourceKind of ['main', 'channel', 'webhook'] as const) {
+        const { sessionId } = await sessions.createBotWorkSession({
+          projectPath: repo,
+          agentId: 'claude-code',
+          model: null,
+          prompt: 'Inspect files',
+          title: sourceKind,
+          level: 'read',
+          bot: { botId: 'bot-1', role: 'work', requestId: sourceKind, sourceKind },
+        })
+        await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+        expect(sessions.attachmentPlace(sessionId)).toEqual({
+          folder: repo,
+          granted: sourceKind === 'main' ? [granted] : [],
+        })
+      }
+    } finally {
+      await sessions.flush()
+      await optionsStore.flush()
+      db.close()
+    }
   })
 
   it('keeps a webhook session for later calls until the owner widens it (#8004)', async () => {

@@ -9251,9 +9251,7 @@ describe('session tool attachments', () => {
         })
         expect(result.isError).toBe(true)
         expect(release).toHaveBeenCalledOnce()
-        expect(remove).toHaveBeenCalledTimes(
-          failure.code === 'invalid' || 'data' in failure ? 1 : 0,
-        )
+        expect(remove).toHaveBeenCalledTimes(failure.code === 'invalid' ? 1 : 0)
       }
     },
   )
@@ -9265,7 +9263,7 @@ describe('session tool attachments', () => {
     const add = h.remote.add.bind(h.remote)
     vi.spyOn(h.remote, 'add')
       .mockImplementationOnce(add)
-      .mockRejectedValueOnce(new Error('disconnected'))
+      .mockRejectedValueOnce(new Error('disk full'))
     const result = await h.tools.call(caller, 'send_message', {
       id: 'child',
       host: 'other-host',
@@ -9296,6 +9294,28 @@ describe('session tool attachments', () => {
       throw new Error('Missing uploaded file')
     }
     expect(await h.remote.bytes(h.remote.get(part.ref.attachment.id))).toEqual(bytes)
+  })
+
+  it('validates attachment shape and blank text before looking up a peer', async () => {
+    const h = await setup(onTestFinished)
+    const resolve = vi.spyOn(h.dispatcher, 'resolveHost')
+    const args = { id: 'child', text: 'Go', host: 'other-host' }
+    for (const attachments of ['photo.png', [''], [false], ['bad\0path']]) {
+      const result = await h.tools.call(caller, 'send_message', { ...args, attachments })
+      expect(result.structuredContent).toMatchObject({ code: 'invalid' })
+    }
+    const blank = await h.tools.call(caller, 'send_message', { ...args, text: '  ' })
+    expect(blank.structuredContent).toMatchObject({ code: 'invalid' })
+    expect(resolve).not.toHaveBeenCalled()
+    const validate = createValidators('linux')
+    expect(() => validate['sessions.toolSend']({ sessionId: 'child', text: '  ' })).toThrow()
+    const result = await h.tools.call(caller, 'send_message', {
+      id: 'child',
+      text: 'Go',
+      attachments: null,
+    })
+    expect(result.isError).toBeUndefined()
+    expect(h.send.mock.calls[0]![1]).toBe('Go')
   })
 
   it('queues only local ids for Bot work and loads the original bytes at dispatch', async () => {

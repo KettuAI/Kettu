@@ -496,7 +496,11 @@ export function promptContent(value: unknown): UserContent[] {
 }
 
 export function toolMessage(o: Fields, max: number) {
-  if (!Array.isArray(o.text)) return string(o, 'text', max)
+  if (!Array.isArray(o.text)) {
+    const value = string(o, 'text', max)
+    if (!value.trim()) throw invalidParams(t('validate.promptEmpty'))
+    return value
+  }
   const [first, ...files] = promptContent(o.text)
   if (
     first?.type !== 'text' ||

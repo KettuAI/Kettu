@@ -171,6 +171,7 @@ export function text(o: Args, key: 'text' | 'prompt'): string {
   if (typeof value !== 'string' || value.length === 0 || longer(value, TEXT_CHARS)) {
     throw invalid(`${key} must be 1 to ${TEXT_CHARS} characters.`)
   }
+  if (!value.trim()) throw invalid(`${key} must not be blank.`)
   return value
 }
 

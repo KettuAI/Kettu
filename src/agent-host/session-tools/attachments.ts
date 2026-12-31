@@ -5,7 +5,7 @@ import type { Attachment, UserContent } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { attachmentMimeType, type Attachments, toArrayBuffer } from '../attachments'
 import { findLocalFile, readLocalFile, type FilePlace } from '../bots/channels/local-files'
-import { deliveryUncertain, invalid, notAllowed, SessionToolError } from './errors'
+import { invalid, notAllowed, SessionToolError, skipRemoteCleanup } from './errors'
 import { text, type Args } from './args'
 import type { SessionToolsDeps } from './types'
 
@@ -25,7 +25,13 @@ export async function withAttachments<T>(
   if (deps.looksOnly?.(caller.sessionId))
     throw notAllowed('A read-only side chat cannot dispatch or send messages.')
   const paths = args.attachments
-  if (paths === undefined || (Array.isArray(paths) && !paths.length)) return run(caller, args)
+  if (paths == null || (Array.isArray(paths) && !paths.length)) return run(caller, args)
+  if (!Array.isArray(paths) || paths.length > ATTACHMENT_LIMIT) {
+    throw invalid(`attachments must be an array of at most ${ATTACHMENT_LIMIT} file paths.`)
+  }
+  if (paths.some((path) => typeof path !== 'string' || !path.trim() || path.includes('\0'))) {
+    throw invalid('Expected a file path.')
+  }
   const files = deps.toolFiles
   if (!files) throw notAllowed('Attachments are unavailable.')
   if (caller.external || caller.subagent) throw notAllowed('Only a session can attach files.')
@@ -56,7 +62,7 @@ export async function withAttachments<T>(
       },
     })
   } catch (error) {
-    if (remote && prepared && deliveryUncertain(error)) adopted = true
+    if (remote && prepared && skipRemoteCleanup(error)) adopted = true
     throw error
   } finally {
     if (staged && (!adopted || remote)) await files.store.release(staged)
@@ -83,21 +89,17 @@ export class SessionToolFiles {
   async releaseCopies(ids: string[], hostId: string | null): Promise<void> {
     if (!ids.length) return
     if (!hostId) return this.store.release(ids)
-    await this.bridge({ kind: 'remove_attachments', hostId, ids }).catch(() => {})
+    void this.bridge({ kind: 'remove_attachments', hostId, ids }).catch(() => {})
   }
 
   // Snapshot bytes, never a path that could point elsewhere when a queued message runs.
-  async stage(caller: Caller, paths: unknown, text: string): Promise<string[]> {
-    if (!Array.isArray(paths) || paths.length > ATTACHMENT_LIMIT) {
-      throw invalid(`attachments must be an array of at most ${ATTACHMENT_LIMIT} file paths.`)
-    }
+  async stage(caller: Caller, paths: string[], text: string): Promise<string[]> {
     const place = !caller.external && !caller.subagent && this.place(caller.sessionId)
     if (!place) throw notAllowed('Only a session with a working folder can attach files.')
     const ids: string[] = []
     let size = Buffer.byteLength(text)
     try {
       for (const path of paths) {
-        if (typeof path !== 'string') throw invalid('Expected a file path.')
         const file = await findLocalFile(path, place, this.platform, ATTACHMENT_BYTES)
         const data = await readLocalFile(file, place, this.platform, ATTACHMENT_BYTES)
         if (!data) throw invalid(`Cannot read "${file.name}".`)
@@ -133,6 +135,7 @@ export class SessionToolFiles {
         const reply = await this.bridge({ kind: 'upload_attachment', hostId, source })
         if (!reply.ok) {
           const retry = reply.code === 'offline' || reply.remoteCode === 'timeout'
+          if (retry && copies) copies.length = 0
           throw new SessionToolError(
             retry ? 'unavailable' : 'invalid',
             `Could not upload "${name}": ${reply.message}`,

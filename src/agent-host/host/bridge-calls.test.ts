@@ -69,6 +69,13 @@ afterEach(() => {
 })
 
 describe('BridgeCalls', () => {
+  it('bounds best-effort attachment removal to five seconds', async () => {
+    const { calls } = setUp()
+    const cleanup = calls.callHost({ kind: 'remove_attachments', hostId: 'laptop', ids: ['one'] })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(await cleanup).toMatchObject({ ok: false, remoteCode: 'timeout' })
+  })
+
   it('allows the full attachment RPC timeout plus five seconds for the bridge', async () => {
     const { sent, calls } = setUp()
     const upload = () =>

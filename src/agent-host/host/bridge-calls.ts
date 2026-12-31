@@ -9,6 +9,7 @@ import { unansweredCall } from '@shared/host-reach'
 import type { LogFn } from '../storage'
 import {
   HOST_BRIDGE_CALL_TIMEOUT_MS,
+  HOST_BRIDGE_CLEANUP_TIMEOUT_MS,
   HOST_BRIDGE_DISCOVERY_TIMEOUT_MS,
   HOST_BRIDGE_DISPATCH_TIMEOUT_MS,
   HOST_BRIDGE_UPLOAD_TIMEOUT_MS,
@@ -171,7 +172,9 @@ export class BridgeCalls {
           ? 95_000
           : call.kind === 'upload_attachment'
             ? HOST_BRIDGE_UPLOAD_TIMEOUT_MS
-            : HOST_BRIDGE_CALL_TIMEOUT_MS
+            : call.kind === 'remove_attachments'
+              ? HOST_BRIDGE_CLEANUP_TIMEOUT_MS
+              : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<HostBridgeAnswer>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.hostCalls.delete(callId)) return

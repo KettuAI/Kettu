@@ -780,7 +780,6 @@ export function botsValidators(
     'bots.agentHandoffFollowUp': (params) => {
       const o = fields(params)
       const text = toolMessage(o, TEXT_CHARS)
-      if (typeof text === 'string' && !text.trim()) throw invalidParams(t('validate.promptEmpty'))
       const now = optionalFlag(o, 'now')
       return {
         handoffId: string(o, 'handoffId', ID_CHARS),

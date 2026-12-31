@@ -230,6 +230,7 @@ import {
   cascadeArg,
 } from './session-tools/args'
 import { sliceReply } from './session-tools/reply'
+import { requireReachable } from './unreachable-host'
 import { withAttachments, type PendingAttachments } from './session-tools/attachments'
 import { withRemoteStops } from './sessions/remote-cascade'
 
@@ -3794,6 +3795,7 @@ export class SessionTools {
 
     let created: SessionSummary
     try {
+      if (params.batch) requireReachable(remoteHost)
       const started = await dispatcher.startRemoteFromTool({
         originSessionId: ownerId,
         targetHost: remoteHost,

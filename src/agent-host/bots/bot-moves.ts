@@ -250,6 +250,19 @@ export class BotMoves {
     if (!older) throw new HostError('unavailable', 'The work record could not be read. Try again.')
     const requests = new Map(older.map((request) => [request.id, request]))
     for (const r of this.host.requests.values()) if (r.botId === botId) requests.set(r.id, r)
+    // Older Home Hosts ignore both the source-local IDs and the missing-files marker.
+    for (const request of requests.values()) {
+      if (
+        !request.supersededBy &&
+        request.status !== 'delivered' &&
+        (request.attachmentIds?.length || request.attachmentsUnavailable)
+      ) {
+        throw new HostError(
+          'conflict',
+          `Work "${request.title}" needs attachments on this computer. Finish, replace or delete it before moving this Bot.`,
+        )
+      }
+    }
     const groupName = await this.host.groups.nameFor(botId).catch(() => null)
     const bundle: BotMoveBundle = {
       toHostId: hostId,

@@ -945,6 +945,21 @@ describe('an agent given the tiered list', () => {
   })
 })
 
+// The SDK starts the SSE GET in the background. Wait for its response before changing the list.
+async function connectForToolChanges(client: Client, url: string, headers: Record<string, string>) {
+  let listening = false
+  const transport = new StreamableHTTPClientTransport(new URL(url), {
+    requestInit: { headers },
+    fetch: async (input, init) => {
+      const response = await fetch(input, init)
+      if ((init?.method ?? 'GET') === 'GET' && response.ok) listening = true
+      return response
+    },
+  })
+  await client.connect(transport)
+  await vi.waitFor(() => expect(listening).toBe(true))
+}
+
 // agy drops the largest MCP tools past a budget of its own and cannot call a dropped one over ACP.
 describe('an agent that drops tools past a budget of its own', () => {
   it('is listed the core tools and the gateway, within 16800 bytes, the gateway the smallest', async () => {
@@ -2229,11 +2244,8 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
       listChangedCount++
     })
-    const transport = new StreamableHTTPClientTransport(new URL(userSrv.url), {
-      requestInit: { headers: headersOf(userSrv) },
-    })
-    await client.connect(transport)
     try {
+      await connectForToolChanges(client, userSrv.url, headersOf(userSrv))
       const beforeNames = (await client.listTools()).tools.map((t) => t.name)
       expect(beforeNames).toContain('list_workflows')
       expect(beforeNames).not.toContain('report_step')
@@ -3735,11 +3747,8 @@ describe('OpenCode FolderGrant lifecycle across close/reopen, Windows casing, an
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
       notified++
     })
-    const transport = new StreamableHTTPClientTransport(new URL(stepSrv.url), {
-      requestInit: { headers: headersOf(stepSrv) },
-    })
-    await client.connect(transport)
     try {
+      await connectForToolChanges(client, stepSrv.url, headersOf(stepSrv))
       expect((await client.listTools()).tools.map((t) => t.name)).toContain('report_step')
       service.revoke('step-only')
       await new Promise<void>((resolve, reject) => {

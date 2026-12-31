@@ -79,6 +79,27 @@ describe('files a Bot may send to a channel', () => {
     }
   })
 
+  it('hides outside targets of dangling links, including intermediate components', async () => {
+    const target = path.join(root, 'secret/missing')
+    await symlink(target, path.join(place.folder, 'link'), 'dir')
+    const check = async () => {
+      await expect(find('link')).rejects.toThrow('is outside')
+      await expect(find('link/sub/file')).rejects.toThrow('is outside')
+    }
+    await check()
+    await mkdir(path.join(target, 'sub'), { recursive: true })
+    await writeFile(path.join(target, 'sub/file'), 'secret')
+    await check()
+  })
+
+  it('reads through the last bounded chunk and rejects a byte over the limit', async () => {
+    const file = await find('chart.png')
+    const bytes = Buffer.alloc(65537, 7)
+    await writeFile(file.path, bytes)
+    expect(Buffer.from((await readLocalFile(file, place, platform, bytes.length))!)).toEqual(bytes)
+    expect(await readLocalFile(file, place, platform, bytes.length - 1)).toBeNull()
+  })
+
   it('refuses what is not a file of 1 byte to 10 MB', async () => {
     await mkdir(path.join(root, 'work/charts'))
     await writeFile(path.join(root, 'work/empty.txt'), '')

@@ -3,7 +3,7 @@
 // through.
 
 import { constants } from 'node:fs'
-import { open, realpath, stat } from 'node:fs/promises'
+import { lstat, open, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { ChannelFileKind } from '@shared/bot-reply-files'
 import type { Platform } from '@shared/platform'
@@ -103,8 +103,15 @@ export async function findLocalFile(
     for (;;) {
       const resolved = await realOf(parent, platform)
       if (resolved !== null) {
-        const target = api.join(resolved, api.relative(parent, full))
-        if (!(await mayLeave(target, place, platform))) throw outside()
+        const relative = api.relative(parent, full)
+        if (!(await mayLeave(api.join(resolved, relative), place, platform))) throw outside()
+        // A dangling or inaccessible link can point outside even when its parent is allowed.
+        const first = api.join(resolved, relative.split(api.sep)[0]!)
+        const entry = await lstat(first).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw outside()
+          return null
+        })
+        if (entry?.isSymbolicLink()) throw outside()
         throw new Error(`"${shown}" was not found.`)
       }
       const next = api.dirname(parent)
@@ -160,8 +167,17 @@ export async function readLocalFile(
       if (!(await mayLeave(real, place, platform))) return null
       const there = await stat(real)
       if (there.ino !== opened.ino || there.dev !== opened.dev) return null
-      const bytes = await handle.readFile()
-      return bytes.byteLength > 0 && bytes.byteLength <= maxBytes ? new Uint8Array(bytes) : null
+      // The file can grow after fstat. Read at most one byte beyond the limit.
+      const chunks: Buffer[] = []
+      let size = 0
+      while (size <= maxBytes) {
+        const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1 - size))
+        const { bytesRead } = await handle.read(chunk)
+        if (!bytesRead) break
+        size += bytesRead
+        chunks.push(chunk.subarray(0, bytesRead))
+      }
+      return size > 0 && size <= maxBytes ? Buffer.concat(chunks, size) : null
     } finally {
       await handle.close()
     }
