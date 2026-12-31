@@ -622,6 +622,7 @@ export class ClaudeMapper {
   ): MapperOutput {
     const out = output()
     if (ctx.replaying) return out
+    this.requests++
     const previous = ctx.thread.session.usage
     const { size, autoCompactWindow, cap } = streamingWindow(window, previous)
     const placeholder =
@@ -653,7 +654,7 @@ export class ClaudeMapper {
         ...(counts && usage
           ? {
               lastRequest: {
-                id: ++this.requests,
+                id: this.requests,
                 at: latestTime(sentAt, ctx.thread.session.turnStartedAt) ?? ctx.now,
                 input: placeholder ? null : (usage.input_tokens ?? null),
                 cacheRead: placeholder ? null : (usage.cache_read_input_tokens ?? null),
@@ -933,8 +934,10 @@ export class ClaudeMapper {
     meta?: StreamingUsageMeta,
   ): MapperOutput {
     const out = output()
+    const last = ctx.thread.session.lastRequest
     const patch = assistantLastRequestPatch(
-      ctx.thread.session.lastRequest,
+      // It is the one that runs, also when its start named no counts to note it by.
+      last && { ...last, id: this.requests },
       ctx.thread.session.usage,
       usage,
       window,

@@ -316,11 +316,8 @@ export interface Turn {
   ranAgentId?: AgentId
   /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
   cacheCheck: TurnCacheCheck
-  /**
-   * What this turn's requests added to the session's tokens, all of them and the latest, whose `id`
-   * tells a new count of it. The agent's own count takes their place as the turn ends.
-   */
-  counted?: { requests: TokenTotals; latest: TokenTotals; id: number | undefined }
+  /** What this turn's requests, and the latest alone, added to the session's tokens so far. */
+  counted?: { requests: TokenTotals; latest: TokenTotals }
   /** Kettu-initiated automatic `/compact` turn triggered to recover from context overflow. */
   autoCompact?: {
     replay?: {

@@ -52,6 +52,29 @@ describe("the running turn's requests in the session's tokens", () => {
     expect(apply(request(2_000, 7), request(2_000, 7))).toBe(242)
   })
 
+  it('counts one that is reported again once, also when that comes in the next turn', () => {
+    const { live, apply, after } = session(usage(totals(100)))
+    expect(apply(request(1_000, 50, 1, 700))).toBe(151)
+    expect(apply(request(1_500, 50, 1, 700), { usage: usage(totals(151)) })).toBe(151)
+    live.thread.session.usage = usage(after(totals(60)))
+    live.turn = { startedAt: 3_000, ended: false } as unknown as Live['turn']
+    expect(apply(request(3_100, 50, 1, 700), { usage: usage(totals(160)) })).toBe(160)
+    expect(after(totals(20)).total).toBe(180)
+    expect(apply(request(3_200, 7, 1, 708))).toBe(168)
+    expect(after(totals(20)).total).toBe(180)
+  })
+
+  it('starts over once a connection clears the tokens', () => {
+    const { live, apply, after } = session(usage(totals(100)))
+    expect(apply(request(1_000, 50))).toBe(150)
+    expect(apply({ usage: null })).toBeUndefined()
+    expect(live.turn!.counted).toBeUndefined()
+    // Nothing is counted, so what the connection says next stands.
+    expect(apply({ usage: usage(totals(30)) })).toBe(30)
+    expect(apply(request(2_000, 7))).toBe(37)
+    expect(after(totals(9)).total).toBe(39)
+  })
+
   it('adds up every kind of token', () => {
     const { tokens, apply } = session(usage({ ...totals(100), cacheRead: 10 }))
     const counts = { at: 1_000, input: 1, cacheRead: 40, cacheWrite: 5, output: 3, ms: null }

@@ -1832,6 +1832,37 @@ describe('streaming context usage', () => {
     expect(result.effects.filter((effect) => effect.kind === 'request')).toHaveLength(1)
   })
 
+  it('numbers each request, and a later count of one keeps its number', () => {
+    const event = (fields: object) => ({ type: 'stream_event', uuid: 'event', event: fields })
+    const start = (usage?: object) =>
+      event({ type: 'message_start', message: { id: 'msg', ...(usage ? { usage } : {}) } })
+    const end = (output: number) => [
+      event({ type: 'message_delta', delta: {}, usage: { output_tokens: output } }),
+      event({ type: 'message_stop' }),
+    ]
+    const whole = (input: number) => ({
+      type: 'assistant',
+      uuid: `whole-${input}`,
+      message: {
+        id: 'msg',
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'Done.' }],
+        usage: { input_tokens: input, output_tokens: 12 },
+      },
+    })
+    const last = (...messages: Record<string, unknown>[]) =>
+      run(messages).thread.session.lastRequest
+    const first = [start({ input_tokens: 5_000, output_tokens: 1 }), ...end(200)]
+    expect(last(...first)).toMatchObject({ id: 1, output: 200 })
+    expect(last(...first, whole(5_100))).toMatchObject({ id: 1, input: 5_100, output: 200 })
+    const second = [start({ input_tokens: 5_300, output_tokens: 1 }), ...end(30)]
+    expect(last(...first, ...second)).toMatchObject({ id: 2, output: 30 })
+    expect(last(...first, ...second, whole(5_400))).toMatchObject({ id: 2, input: 5_400 })
+    // One whose start names no counts shows only by its whole message, and is no new count either.
+    expect(last(...first, start(), ...end(30))).toMatchObject({ id: 1, output: 200 })
+    expect(last(...first, start(), ...end(30), whole(5_400))).toMatchObject({ id: 2, input: 5_400 })
+  })
+
   it.each([
     [400_000, 255_000],
     [450_000, 450_000],

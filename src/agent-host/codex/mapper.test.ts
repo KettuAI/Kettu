@@ -204,15 +204,18 @@ describe('output speed', () => {
       outputTokens: 610,
       reasoningOutputTokens: 200,
     }
-    const { thread } = run([
+    const report = (total: typeof last, now: number): [string, unknown, number] => [
+      'thread/tokenUsage/updated',
+      { ...at, tokenUsage: { total, last, modelContextWindow: 272_000 } },
+      now,
+    ]
+    const sent: Parameters<typeof run>[0] = [
       [...completed({ type: 'userMessage', id: 'u', content: [] }), 1_000],
-      [
-        'thread/tokenUsage/updated',
-        { ...at, tokenUsage: { total: last, last, modelContextWindow: 272_000 } },
-        7_000,
-      ],
-    ])
+      report(last, 7_000),
+    ]
+    const { thread } = run(sent)
     expect(thread.session.lastRequest).toEqual({
+      id: 41_210,
       at: 1_000,
       input: 2_600,
       cacheRead: 36_000,
@@ -220,6 +223,12 @@ describe('output speed', () => {
       output: 610,
       ms: 6_000,
     })
+    // One that Codex reports again leaves the thread's total, and with it the number, as it was.
+    const next = { ...last, totalTokens: 82_420 }
+    const ids = [report(last, 7_100), report(next, 9_000)].map(
+      (again) => run([...sent, again]).thread.session.lastRequest?.id,
+    )
+    expect(ids).toEqual([41_210, 82_420])
   })
 
   it('ignores compaction tokenUsage reports without wiping pending usage or forging cache hits', () => {

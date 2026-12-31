@@ -1537,7 +1537,7 @@ export class ThreadMapper {
         return
       }
       case 'thread/tokenUsage/updated': {
-        const last = (p.tokenUsage as ThreadTokenUsage | undefined)?.last
+        const { last, total } = (p.tokenUsage ?? {}) as Partial<ThreadTokenUsage>
         const firstOutputAt = this.firstOutputAt
         const sentAt = latestTime(this.sentAt, ctx.thread.session.turnStartedAt)
         const reasoned = this.reasoned
@@ -1552,6 +1552,8 @@ export class ThreadMapper {
         const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
         // Codex counts the cached and cache-written input in its input.
         const lastRequest = {
+          // Codex may report a request again; the thread's total only moves with a new one.
+          id: total?.totalTokens,
           at: sentAt ?? ctx.now,
           input: Math.max(
             0,

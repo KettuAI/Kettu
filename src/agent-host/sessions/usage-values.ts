@@ -81,22 +81,26 @@ function withoutTokens(sum: TokenTotals | null, part: TokenTotals): TokenTotals 
 export function countRequest(live: Live, patch: SessionPatch): SessionPatch {
   const { turn } = live
   const { lastRequest: request, usage: update } = patch.changes
+  // Tokens that are cleared take what was counted into them along.
+  if (turn && update === null) delete turn.counted
   if (!turn || turn.ended || live.replaying || update === null) return patch
-  const { usage } = live.thread.session
+  const { usage, lastRequest: shown } = live.thread.session
   let tokens = usage?.tokens ?? null
-  // A request from before the turn comes late from the turn before, which is counted already.
-  if (typeof request?.output === 'number' && request.at >= turn.startedAt) {
-    const { id, output, cacheRead, cacheWrite } = request
+  const again = request?.id !== undefined && request.id === shown?.id && shown.output !== null
+  // One of the turn before is counted already, whether it comes late or once more.
+  const old = again ? !turn.counted : request && request.at < turn.startedAt
+  if (typeof request?.output === 'number' && !old) {
+    const { output, cacheRead, cacheWrite } = request
     const input = request.input ?? 0
     const total = input + (cacheRead ?? 0) + (cacheWrite ?? 0) + output
     const latest = { total, input, output, thought: null, cacheRead, cacheWrite }
     let requests = turn.counted?.requests ?? null
-    if (turn.counted && id !== undefined && id === turn.counted.id) {
+    if (again && turn.counted) {
       tokens = withoutTokens(tokens, turn.counted.latest)
       requests = withoutTokens(requests, turn.counted.latest)
     }
     tokens = addTokenTotals(tokens, latest)
-    turn.counted = { requests: addTokenTotals(requests, latest), latest, id }
+    turn.counted = { requests: addTokenTotals(requests, latest), latest }
   } else if (!update || !turn.counted) {
     return patch
   }

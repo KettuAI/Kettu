@@ -18186,10 +18186,13 @@ describe('compaction and context synchronization', () => {
       await sessions.prompt(id, [{ type: 'text', text: 'go on' }])
       await vi.waitFor(() => expect(endPrompt).not.toBe(waiting))
       const seen = (await session()).usage?.tokens ?? null
-      const lastRequest = { at: Date.now(), input, cacheRead: null, cacheWrite: null, output: 0 }
+      const counts = { input, cacheRead: null, cacheWrite: null, output: 0, ms: null }
       registeredTarget!.apply({
         patches: [
-          { op: 'session.update', changes: { lastRequest: { ...lastRequest, ms: null } } },
+          {
+            op: 'session.update',
+            changes: { lastRequest: { id: input, at: Date.now(), ...counts } },
+          },
           {
             op: 'session.update',
             changes: { usage: { used: input, size: 1_000, cost: null, tokens: seen } },
@@ -18212,6 +18215,8 @@ describe('compaction and context synchronization', () => {
     expect(await turn(3, 'end_turn', totals(8))).toEqual([75, 80])
     expect(await turn(4, new Error('Something broke'), null)).toEqual([84, 84])
     expect(await turn(6, 'end_turn', totals(9), 30)).toEqual([120, 123])
+    // The same request again, before the turn sends one of its own.
+    expect(await turn(6, 'end_turn', totals(2))).toEqual([123, 125])
   })
 
   it('preserves usage.autoCompactWindow across turn totals, context breakdown reads, and compaction pending (#7257)', async () => {
