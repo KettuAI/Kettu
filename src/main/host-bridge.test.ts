@@ -25,6 +25,27 @@ function makeHost(overrides: Partial<HostStatus> & { id: string }): HostStatus {
 }
 
 describe('main host-bridge', () => {
+  it.each([
+    'Stream 3 is closed',
+    'WebSocket closed',
+    'Host "Office Linux" is offline.',
+    'Peer disconnected',
+  ])('classifies an interrupted attachment upload as offline: %s', async (message) => {
+    const answer = await handleHostBridgeCall({
+      hosts: [makeHost({ id: 'box' })],
+      openHostIds: new Set(['box']),
+      call: {
+        kind: 'upload_attachment',
+        hostId: 'box',
+        source: { name: 'note.txt', mimeType: 'text/plain', dataBase64: 'YQ==' },
+      },
+      callHost: async () => {
+        throw new PortRequestError({ code: 'unavailable', message })
+      },
+    })
+    expect(answer).toMatchObject({ ok: false, code: 'offline', remoteCode: 'unavailable' })
+  })
+
   it('does not mark a connected host offline for an unavailable attachment store', async () => {
     const answer = await handleHostBridgeCall({
       hosts: [makeHost({ id: 'box' })],

@@ -340,9 +340,6 @@ export class BotMoves {
     }
     this.host.bots.set(botId, left)
     await this.host.persistBot(botId)
-    for (const request of requests.values()) {
-      if (request.attachmentIds?.length) await files?.releaseStaged(request).catch(() => {})
-    }
     await this.finishLeaving(left)
 
     if (verificationIssue !== null) {

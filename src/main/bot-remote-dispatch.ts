@@ -488,6 +488,7 @@ export function isRemoteOfflineError(error: unknown, message: string): boolean {
     // Explicit non-transport application errors must not be misclassified as host-offline.
     if (
       error.code === 'invalid_params' ||
+      error.code === 'agent_unavailable' ||
       error.code === 'forbidden' ||
       error.code === 'restricted' ||
       error.code === 'conflict' ||
@@ -497,8 +498,15 @@ export function isRemoteOfflineError(error: unknown, message: string): boolean {
       return false
     }
   }
-  return /^(?:offline|disconnected)$|\b(?:host(?: service)?|connection|socket|link|port|data lane) (?:is |was )?(?:offline|disconnected|closed|unavailable|not open|not connected|not running)\b/i.test(
-    message,
+  // A closed stream or named peer is a transport failure. A missing store alone is not.
+  return (
+    /^(?:offline|disconnected)$/i.test(message) ||
+    /\b(?:host(?: "[^"]+"| \S+)?|stream \S+|peer|transport|channel) (?:is |was )?(?:offline|disconnect(?:ed)?|closed|not open|not connected|not running)\b/i.test(
+      message,
+    ) ||
+    /\b(?:host(?: service)?|connection|(?:web)?socket|link|port|data lane) (?:is |was )?(?:offline|disconnected|closed|unavailable|not open|not connected|not running)\b/i.test(
+      message,
+    )
   )
 }
 

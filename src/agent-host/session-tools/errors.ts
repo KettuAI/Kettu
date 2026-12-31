@@ -37,6 +37,9 @@ export function deliveryUncertain(error: unknown): boolean {
 
 /** A disconnected peer cannot clean up even when the dispatch definitely never left. */
 export function skipRemoteCleanup(error: unknown): boolean {
+  // The peer answered and rejected the request before handing it to the agent.
+  if (error instanceof SessionToolError && error.details?.remote_code === 'agent_unavailable')
+    return false
   return (
     deliveryUncertain(error) ||
     mayHaveArrived(error) ||

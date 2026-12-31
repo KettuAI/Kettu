@@ -1802,8 +1802,31 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
   })
 
+  it.each([
+    'Stream 42 is closed',
+    'Stream 9 closed',
+    'WebSocket is not open: readyState 3 (CLOSED)',
+    'WebSocket closed',
+    'Host "Office Linux" is offline.',
+    'Host devbox is offline.',
+    'Peer disconnected',
+    'Transport closed',
+    'Channel closed',
+  ])('recognizes a lost remote connection: %s', (message) => {
+    expect(
+      botRemoteErrorAnswer(new PortRequestError({ code: 'unavailable', message })),
+    ).toMatchObject({
+      code: 'offline',
+    })
+  })
+
   it('distinguishes a storage outage from a disconnected host', () => {
-    for (const message of ['Storage offline', 'Storage unavailable']) {
+    for (const message of [
+      'Storage offline',
+      'Storage unavailable',
+      'Attachment store closed',
+      'File stream unavailable',
+    ]) {
       expect(botRemoteErrorAnswer({ code: 'unavailable', message })).toMatchObject({
         code: 'failed',
       })

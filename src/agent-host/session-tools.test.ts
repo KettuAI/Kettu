@@ -9301,6 +9301,7 @@ describe('session tool attachments', () => {
         { code: 'offline', remoteCode: 'host_restarted' },
         { code: 'offline' },
         { code: 'offline', data: { unsent: true } },
+        { code: 'failed', remoteCode: 'agent_unavailable' },
         { code: 'invalid' },
       ] as const) {
         const h = await setup(onTestFinished, false, {
@@ -9323,7 +9324,13 @@ describe('session tool attachments', () => {
         const check = validate(result.structuredContent)
         expect(check.valid, check.errorMessage).toBe(true)
         expect(release).toHaveBeenCalledOnce()
-        expect(remove).toHaveBeenCalledTimes(failure.code === 'invalid' ? 1 : 0)
+        expect(remove).toHaveBeenCalledTimes(failure.code === 'offline' ? 0 : 1)
+        if (failure.code === 'failed') {
+          expect(result.structuredContent).toMatchObject({
+            code: 'unavailable',
+            remote_code: 'agent_unavailable',
+          })
+        }
       }
     },
   )

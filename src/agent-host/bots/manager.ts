@@ -5671,6 +5671,9 @@ export class BotManager {
     await this.load()
     const initialBot = this.bots.get(botId)
     if (!initialBot) throw notFound(`Bot ${botId} not found`)
+    const stored = this.deps.toolFiles ? await this.storage.records.allRequests(botId) : []
+    if (!stored) throw new HostError('unavailable', 'The work record could not be read. Try again.')
+    const staged = new Set(stored.flatMap((req) => req.attachmentIds ?? []))
 
     // Disable bound Routines first for both deleted and moved Bots so no scheduled timer or
     // queued run can fire while sessions, channels, and files are being torn down on this host.
@@ -5792,7 +5795,7 @@ export class BotManager {
         this.pendingRework.delete(reqId)
         this.wakeBoundaries.delete(reqId)
         this.deliveryCleanupFailures.delete(reqId)
-        void this.deps.toolFiles?.releaseStaged(req).catch(() => {})
+        for (const id of req.attachmentIds ?? []) staged.add(id)
         this.requests.delete(reqId)
       }
     }
@@ -5822,6 +5825,7 @@ export class BotManager {
     await this.channels.removeBot(botId)
     const memoryDir = mode.kind === 'delete' ? (this.deps.memoryDir?.(botId) ?? null) : null
     await Promise.all([
+      staged.size ? this.deps.toolFiles?.store.release([...staged]) : undefined,
       mode.kind === 'moved' && mode.keepFiles
         ? this.storage.retireBotKeepFiles(botId)
         : this.storage.deleteBotDir(botId),
@@ -11697,6 +11701,9 @@ export class BotManager {
     let postLaunchRemoteUpdate: ObservedSession | null = null
     const { attachmentIds: ids, targetHostId, prompt: body, status } = request
     const generation = this.requestGenerationOf(request.id)
+    const replaced = () =>
+      this.requestGenerationOf(request.id) !== generation ||
+      this.requests.get(request.id) !== request
     const files = this.deps.toolFiles
     const copies: string[] = []
     let skipped = false
@@ -11704,10 +11711,9 @@ export class BotManager {
       skipped =
         this.disposed ||
         this.launching.get(request.id) !== attempt ||
-        this.requests.get(request.id) !== request ||
+        replaced() ||
         request.targetHostId !== targetHostId ||
-        request.status !== status ||
-        this.requestGenerationOf(request.id) !== generation
+        request.status !== status
       return skipped
     }
     const discard = async (id: string) => {
@@ -11890,37 +11896,39 @@ export class BotManager {
         request.endedAt = this.now()
       }
     } finally {
+      if (copies.length && (skipped || !request.sessionId))
+        await files
+          ?.releaseCopies(copies, targetHostId)
+          .catch((err) => this.deps.log('warn', String(err)))
       if (this.launching.get(request.id) === attempt) {
         this.launching.delete(request.id)
-        if (writer) this.noteFolderKind(request)
-        if (skipped && !this.disposed) {
+        if (writer && !replaced()) this.noteFolderKind(request)
+        if ((skipped || replaced()) && !this.disposed) {
           this.drainAfter(request)
           this.webhookSessions.wake(request)
         }
       }
-      if (copies.length && (skipped || !request.sessionId))
-        await files?.releaseCopies(copies, targetHostId)
     }
     const launchedAsRunning = request.status === 'running'
-    if (this.disposed) return request
+    if (this.disposed || replaced()) return request
     request.updatedAt = this.now()
     await this.persistRequests()
+    if (this.disposed || replaced()) return request
     const latestBot = this.bots.get(bot.id) ?? bot
     this.syncMainDispatchCard(latestBot, request)
     this.emitRequest(request)
     if (!launchedAsRunning && !this.disposed && !this.launching.has(request.id))
       this.drainAfter(request)
     await this.emitBotChanged(latestBot)
-    if (!options?.fromDispatch) {
-      if (!launchedAsRunning) {
-        await this.reconcileHandoffsForRequest(request, { allowSettle: true })
-      } else if (
-        !BOT_TERMINAL_STATUSES.has(request.status) &&
+    if (this.disposed || replaced()) return request
+    const mayReconcile =
+      !launchedAsRunning ||
+      (!BOT_TERMINAL_STATUSES.has(request.status) &&
         !this.finishingRequests.has(request.id) &&
-        !this.readingWorkReply.has(request.id)
-      ) {
-        await this.reconcileHandoffsForRequest(request, { allowSettle: false })
-      }
+        !this.readingWorkReply.has(request.id))
+    if (!options?.fromDispatch && mayReconcile) {
+      await this.reconcileHandoffsForRequest(request, { allowSettle: !launchedAsRunning })
+      if (this.disposed || replaced()) return request
     }
     if (request.status === 'failed' || request.status === 'waiting_host') {
       this.refreshReleaseForRequest(latestBot, request)
@@ -11931,9 +11939,8 @@ export class BotManager {
       ) {
         await this.pullRemoteDelivery(request)
       }
-      if (!this.disposed) {
-        await this.applyAdoptedSessionState(request, postLaunchRemoteUpdate.state)
-      }
+      if (this.disposed || replaced()) return request
+      await this.applyAdoptedSessionState(request, postLaunchRemoteUpdate.state)
     } else if (
       request.targetHostId === null &&
       request.status === 'running' &&
@@ -11943,6 +11950,7 @@ export class BotManager {
       // Catch fast local failures/completions that fired while createWorkSession was still awaiting.
       await this.reconcileLocalRequestState(request, { treatMissingAsFailed: false })
     }
+    if (this.disposed || replaced()) return request
     if (launchedAsRunning && writer && !this.holdsFolder(request)) {
       this.drainAfter(request, { waitersOnly: true })
     }

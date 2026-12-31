@@ -25,6 +25,8 @@ import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { storedAttachments } from './request-attachments'
 import { SessionToolFiles } from '../session-tools/attachments'
 import { SessionToolError } from '../session-tools/errors'
+import { handleHostBridgeCall } from '../../main/host-bridge'
+import { PortRequestError } from '@shared/port-rpc'
 import {
   botDeliveryMerged,
   botDeliveryWaits,
@@ -5911,6 +5913,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
   let remoteCalls: BotRemoteCall[] = []
 
   const stores: Attachments[] = []
+  const workEvents: string[] = []
   let dispatchFailure: BotRemoteAnswer | Promise<BotRemoteAnswer> | undefined
   let probeReply: Promise<BotRemoteAnswer> | undefined
   function makeManager(
@@ -5960,7 +5963,9 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         }
         return { ok: true, data: null }
       },
-      emit: () => {},
+      emit: (event) => {
+        if (event.type === 'bot.request') workEvents.push(event.request.id)
+      },
       log: () => {},
       now: () => clock,
       reportDebounceMs: 5,
@@ -5973,6 +5978,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
 
   beforeEach(async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3695-'))
+    workEvents.length = 0
     dispatchFailure = undefined
     probeReply = undefined
     sessions = makeFakeSessionBridge()
@@ -6041,7 +6047,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       prompt: 'Compare',
       attachmentIds: files.map((file) => file.id),
     }
-    return { store, manager, params, files, bridge }
+    return { store, manager, params, files, bridge, toolFiles }
   }
 
   it('keeps workspace attachments for retry after the first session consumes its copies', async () => {
@@ -6140,6 +6146,25 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
 
   const devbox = { targetHostId: 'devbox', projectPath: '/srv/api' }
 
+  it('holds work without cleaning the peer when an attachment stream closes', async () => {
+    online = true
+    const { manager, params, files, bridge, store } = await setupAttachments()
+    bridge.mockResolvedValueOnce({ ok: true, data: files[0] }).mockImplementationOnce((call) =>
+      handleHostBridgeCall({
+        call,
+        hosts: [],
+        openHostIds: new Set(['devbox']),
+        callHost: async () => {
+          throw new PortRequestError({ code: 'unavailable', message: 'Stream 11 closed' })
+        },
+      }),
+    )
+    const work = await manager.dispatch({ ...params, ...devbox })
+    expect(work.status).toBe('waiting_host')
+    expect(bridge).toHaveBeenCalledTimes(2)
+    for (const file of files) expect(store.view(file.id)).toEqual(file)
+  })
+
   it('never reuses local attachment ids on another Home Host', async () => {
     const { manager, params } = await setupAttachments()
     const waiting = await manager.dispatch({ ...devbox, ...params })
@@ -6210,6 +6235,70 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     expect(spare.status).toBe('running')
     expect(overflow.status).toBe('queued')
     expect(writer).toMatchObject({ status: 'queued', waitsForWriter: true, waitsFor: request!.id })
+  })
+
+  it('does not publish a stale launch after local copy cleanup overlaps a retry', async () => {
+    const { manager, params, store } = await setupAttachments(2)
+    let resume!: () => void
+    const pending = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    const release = store.release.bind(store)
+    const cleanup = vi.spyOn(store, 'release').mockImplementationOnce(async (ids) => {
+      await pending
+      await release(ids)
+    })
+    vi.mocked(sessions.bridge.createWorkSession).mockRejectedValueOnce(new Error('Launch failed'))
+    const launching = manager.dispatch({
+      ...params,
+      workspace: true,
+      projectPath: '',
+      targetHostId: null,
+    })
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce())
+    const [failed] = await manager.workOf(params.botId)
+    const retry = await manager.retryPending(failed!.id)
+    expect(retry.status).toBe('running')
+    const before = workEvents.filter((id) => id === retry.id).length
+    expect(before).toBeGreaterThan(0)
+    resume()
+    await launching
+    expect(workEvents.filter((id) => id === retry.id)).toHaveLength(before)
+    expect(sessions.bridge.createWorkSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('releases SQLite-only and in-memory request files once when deleting a Bot', async () => {
+    const { manager, params, store, files, toolFiles } = await setupAttachments()
+    const waiting = await manager.dispatch({ ...params, ...devbox })
+    const cancelled = await manager.cancelRequest(waiting.id)
+    await manager.dispose()
+    clock += 4 * 86_400_000
+    const disk = new BotStorage(tmpDir, () => {}, { now: () => clock })
+    try {
+      const recent = Array.from({ length: 101 }, (_, n) => ({
+        ...cancelled,
+        id: 'req-recent-' + n,
+        createdAt: clock - n,
+        updatedAt: clock - n,
+        attachmentIds: n === 0 ? [files[0]!.id] : undefined,
+      }))
+      await disk.saveRequests([cancelled, ...recent])
+      const window = await disk.records.requestWindow()
+      expect(window?.requests.map((r) => r.id)).not.toContain(cancelled.id)
+      expect((await disk.records.allRequests(params.botId))?.map((r) => r.id)).toContain(
+        cancelled.id,
+      )
+    } finally {
+      await disk.close()
+    }
+    const again = makeManager({ toolFiles })
+    await again.load()
+    const release = vi.spyOn(store, 'release')
+    await again.delete(params.botId)
+    for (const file of files) expect(() => store.get(file.id)).toThrow()
+    expect(release.mock.calls.flatMap(([ids]) => ids).sort()).toEqual(
+      [...params.attachmentIds].sort(),
+    )
   })
 
   it('wakes a same-folder writer when the preceding upload was cancelled', async () => {
