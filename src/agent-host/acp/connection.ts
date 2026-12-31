@@ -162,6 +162,7 @@ import {
 import {
   AgyReplayCompactionState,
   AgyRunningCompacts,
+  type AgyCompactStatus,
   compactsAgy,
   createAgyCompactionOutput,
   pendingCompactionUsagePatches,
@@ -1181,7 +1182,7 @@ export class AcpConnection implements AgentConnection {
   private readonly agyTurnNotice = new Map<string, { id: string | null; message: string }>()
   /** agy sessions whose current prompt or steered segment is a `/compact` awaiting completion. */
   private readonly agyPendingCompact = new AgyRunningCompacts((id) =>
-    this.prompting.has(id) && !this.isClosed ? this.targets.get(id) : undefined,
+    this.showCompaction(id, 'in_progress'),
   )
   /** Replayed `/compact` tracking during `session/load` for Antigravity. */
   private readonly agyReplayCompaction = new AgyReplayCompactionState()
@@ -4794,7 +4795,7 @@ export class AcpConnection implements AgentConnection {
     let chunked: TokenTotals | null = null
     let called: TokenTotals | null = null
     let failed = false
-    let ranCompact: boolean | null = false // null when stopped, maybe just after agy was done
+    let ranCompact: ReturnType<AgyRunningCompacts['delete']> = false
     let capturedUsageText: string | null = null
     let pendingSwitch = false
     let totalTokens: TokenTotals | null = null
@@ -5023,9 +5024,10 @@ export class AcpConnection implements AgentConnection {
     this.agyMetrics?.onPromptEnd(sessionId, result.stopReason)
     this.acpMetrics?.onPromptEnd(sessionId, result.stopReason, result.tokens)
     if (planning && result.stopReason === 'end_turn') await this.showPlan(sessionId)
-    if (ranCompact !== false && result.stopReason !== 'cancelled') {
+    if (ranCompact && result.stopReason !== 'cancelled') {
       const status = result.stopReason === 'end_turn' ? 'completed' : 'failed'
-      this.showCompaction(sessionId, status, ranCompact === true)
+      // One that shows no more was ended by the host, as when agy took too long to stop.
+      this.showCompaction(sessionId, status, ranCompact === 'hidden')
     }
     if (this.agy && result.stopReason === 'end_turn' && capturedUsageText) {
       const observedAt = Date.now()
@@ -5578,7 +5580,7 @@ export class AcpConnection implements AgentConnection {
   }
 
   /** The divider for a compaction agy ran without saying so, as the entry every agent gets. */
-  private showCompaction(sessionId: string, status?: 'completed' | 'failed', add?: boolean): void {
+  private showCompaction(sessionId: string, status?: AgyCompactStatus, add?: boolean): void {
     const target = this.targets.get(sessionId)
     const output = target && createAgyCompactionOutput(target.context(), status, add)
     if (output?.patches.length) target?.apply(output)
@@ -6023,6 +6025,7 @@ export class AcpConnection implements AgentConnection {
       this.flushAgySuggestionBoundary(sessionId, this.targets.get(sessionId), false)
       const before = this.agyWait?.generationOf(sessionId)
       const outcome = await chain.steer(() => this.sendPrompt(sessionId, prompt))
+      if (this.chains.get(sessionId) !== chain) return outcome // Its turn ended meanwhile.
       this.flushAgySuggestionBoundary(sessionId, this.targets.get(sessionId), false)
       if (outcome === 'injected') {
         this.agyTurnNotice.delete(sessionId)
@@ -6031,9 +6034,8 @@ export class AcpConnection implements AgentConnection {
         this.agyWait?.onSteered(sessionId, before, { compact: isCompact })
         this.agyStreamRetry?.onActivity(sessionId)
         const state = this.agySuggestions.get(sessionId)
-        if (this.chains.get(sessionId) !== chain) return outcome // Its turn ended meanwhile.
         if (isCompact) {
-          this.agyPendingCompact.add(sessionId)
+          if (compactsAgy(this.version)) this.agyPendingCompact.add(sessionId)
           if (state) state.isCompact = true
         } else {
           if (this.agyPendingCompact.delete(sessionId) && compactsAgy(this.version)) {
@@ -6152,7 +6154,6 @@ export class AcpConnection implements AgentConnection {
     if (collector) collector.cancelled = true
     const startedAt = performance.now()
     if (this.agy) {
-      this.agyPendingCompact.stop(sessionId)
       this.agyNotFoundRetry.get(sessionId)?.cancel()
       this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
     }

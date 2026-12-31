@@ -5,6 +5,7 @@ import {
   AGY_AUTO_COMPACT_RETRY_MIN_GROWTH_PERCENT,
   AGY_AUTO_COMPACT_RETRY_MIN_TURNS,
   AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
+  type AgyCompactStatus,
   AgyRunningCompacts,
   classifyAgyCompactText,
   compactsAgy,
@@ -17,49 +18,35 @@ import {
   sentCompact,
   shouldTriggerAgyAutoCompact,
 } from './agy-compact'
-import type { SessionTarget } from '../connection'
 import { newTurnScope, type MapperContext } from '../session-updates'
 import { isKnownContextUsage } from '../sessions/compact-usage'
 
 describe('AgyRunningCompacts', () => {
   afterEach(() => vi.useRealTimers())
 
-  it('shows each command once, and none that was taken back, ended or closed by then', () => {
+  it('shows each command once, and none that ended or was closed by then', () => {
     vi.useFakeTimers()
     const shown: string[] = []
-    const thread = { order: [], byId: {} }
-    const context = () => ({ thread, scope: newTurnScope(), now: 0, nextId: () => 'e:1' })
-    const targetOf = (id: string) =>
-      ({ context, apply: () => shown.push(id) }) as unknown as SessionTarget
-    const compacts = new AgyRunningCompacts((id) => (id === 'ended' ? undefined : targetOf(id)))
-    for (const id of ['twice', 'twice', 'taken back', 'ended']) compacts.add(id)
-    expect(compacts.delete('taken back')).toBe(true)
+    const compacts = new AgyRunningCompacts((id) => shown.push(id))
+    for (const id of ['twice', 'twice', 'ended']) compacts.add(id)
+    expect(compacts.delete('ended')).toBe('hidden')
     vi.runAllTimers()
     expect(shown).toEqual(['twice'])
+    expect(compacts.delete('twice')).toBe('shown')
+    expect(compacts.delete('twice')).toBe(false)
 
     compacts.add('closed')
     compacts.clear()
     vi.runAllTimers()
     expect(shown).toEqual(['twice'])
     expect(compacts.delete('closed')).toBe(false)
-
-    // One that was stopped is still known, however often, until its prompt ends.
-    compacts.add('stopped')
-    for (const id of ['stopped', 'stopped', 'unknown']) compacts.stop(id)
-    vi.runAllTimers()
-    expect(shown).toEqual(['twice'])
-    expect(['stopped', 'stopped', 'unknown'].map((id) => compacts.delete(id))).toEqual([
-      null,
-      false,
-      false,
-    ])
   })
 })
 
 describe('createAgyCompactionOutput', () => {
   const usage = { used: 9, size: 10, cost: null, tokens: null }
   /** The patches in a thread of these entries, each with what it changes. */
-  const patches = (kinds: string[], ...args: [('completed' | 'failed')?, boolean?]) => {
+  const patches = (kinds: string[], ...args: [AgyCompactStatus?, boolean?]) => {
     const entries = kinds.map((kind, at) => {
       const [name, status] = kind.split(' ')
       return { kind: name, id: `e:${at}`, status }
@@ -80,6 +67,7 @@ describe('createAgyCompactionOutput', () => {
     expect(patches(running)).toEqual(['e:3 {"status":"completed"}', 'pending'])
     expect(patches(running, 'completed', false)).toEqual(['e:3 {"status":"completed"}', 'pending'])
     expect(patches(running, 'failed')).toEqual(['e:3 {"status":"failed"}'])
+    expect(patches(running, 'in_progress')).toEqual([])
     for (const none of [
       ['user'],
       ['compaction in_progress', 'turn_end'],
@@ -87,6 +75,7 @@ describe('createAgyCompactionOutput', () => {
     ]) {
       expect(patches(none)).toEqual(['add completed', 'pending'])
       expect(patches(none, 'completed', false)).toEqual([])
+      expect(patches(none, 'in_progress')).toEqual(['add in_progress'])
     }
   })
 })

@@ -311,10 +311,18 @@ describe("agy's /compact", () => {
 
   it('leaves the next turn alone when agy takes a command only after its own ended', async () => {
     const ends: (() => void)[] = []
-    const { connection } = connect('1.5.18', () => {
+    const { connection } = connect('1.5.18', async (client, id) => {
       // A prompt that comes meanwhile answers the one before it.
       ends.at(-1)?.()
-      return new Promise<void>((resolve) => ends.push(resolve))
+      const end = new Promise<void>((resolve) => ends.push(resolve))
+      if (ends.length === 3) {
+        const notice = { sessionUpdate: 'notice', severity: 'error', title: 'Out of quota' }
+        await client.notify(
+          methods.client.session.update,
+          update(id, { ...notice, description: 'Try later.' } as unknown as SessionUpdate),
+        )
+      }
+      await end
     })
     await connection.initialize('1.0.0')
     const { sessionId } = await connection.newSession('/tmp/agy-probe')
@@ -322,8 +330,11 @@ describe("agy's /compact", () => {
     connection.register(sessionId, thread.target)
     const first = connection.prompt(sessionId, [{ type: 'text', text: 'go on' }])
     await vi.waitFor(() => expect(ends).toHaveLength(1))
-    type Chain = { steer(send: () => Promise<unknown>): Promise<string> }
-    const chain = (connection as unknown as { chains: Map<string, Chain> }).chains.get(sessionId)!
+    const inner = connection as unknown as {
+      chains: Map<string, { steer(send: () => Promise<unknown>): Promise<string> }>
+      agyWait: { generationOf(sessionId: string): number }
+    }
+    const chain = inner.chains.get(sessionId)!
     const take = chain.steer.bind(chain)
     let tell!: () => void
     const told = new Promise<void>((resolve) => (tell = resolve))
@@ -336,14 +347,31 @@ describe("agy's /compact", () => {
     await vi.waitFor(() => expect(ends).toHaveLength(2))
     ends[1]!()
     await first
-    const second = connection.prompt(sessionId, [{ type: 'text', text: 'next' }])
-    await vi.waitFor(() => expect(ends).toHaveLength(3))
+    const next = [{ type: 'text' as const, text: 'next' }]
+    const second = connection.prompt(sessionId, next).catch((error: unknown) => error)
+    await vi.waitFor(() => expect(thread.entries().at(-1)).toMatchObject({ kind: 'notice' }))
+    const generation = inner.agyWait.generationOf(sessionId)
     tell()
     expect(await steered).toBe('injected')
+    expect(inner.agyWait.generationOf(sessionId)).toBe(generation)
     await new Promise((resolve) => setTimeout(resolve, 10))
     ends[2]!()
-    await second
+    // It still fails for the notice it got meanwhile.
+    expect(await second).toMatchObject({ message: expect.stringContaining('Out of quota') })
     expect(dividers(thread.entries())).toEqual([])
+  })
+
+  it('leaves the divider of one that fails for the host to end', async () => {
+    const { connection } = connect('1.5.9', async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      throw new Error('agy broke')
+    })
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/tmp/agy-probe')
+    const thread = threadTarget()
+    connection.register(sessionId, thread.target)
+    await expect(connection.prompt(sessionId, text('/compact'))).rejects.toThrow()
+    expect(dividers(thread.entries())).toMatchObject([{ status: 'in_progress' }])
   })
 
   it('leaves a divider that still runs alone when another message ends', async () => {
@@ -7060,6 +7088,31 @@ describe("agy's steered /compact and error notices", () => {
     await turn2
     expect(base.entries().filter((entry) => entry.kind === 'compaction')).toHaveLength(2)
     expect(base.usage()).toMatchObject({ used: 0, size: 1_048_576, pending: true })
+
+    // Case 3: it is stopped, but agy was just done, which its usage tells before the prompt ends.
+    const turn3 = connection.prompt(sessionId, text('third turn'))
+    await vi.waitFor(() => expect(prompts).toHaveLength(5))
+    expect(await connection.steer(sessionId, text('/compact'))).toBe('injected')
+    await vi.waitFor(() => expect(compactions()[2]).toMatchObject({ status: 'in_progress' }))
+    await connection.cancel(sessionId)
+    const waits = waitingChanges.length
+    const measured = { sessionUpdate: 'usage_update' as const, used: 12_000, size: 1_048_576 }
+    await active!.client.notify(methods.client.session.update, update(sessionId, measured))
+    await vi.waitFor(() => expect(waitingChanges.slice(waits)).toEqual([true]))
+    active!.resolve('end_turn')
+    await turn3
+    expect(compactions().map((entry) => entry.status)).toEqual(Array(3).fill('completed'))
+
+    // Case 4: a message that agy takes meanwhile ends the command, and its divider with it.
+    const turn4 = connection.prompt(sessionId, text('fourth turn'))
+    await vi.waitFor(() => expect(prompts).toHaveLength(7))
+    expect(await connection.steer(sessionId, text('/compact'))).toBe('injected')
+    await vi.waitFor(() => expect(compactions()[3]).toMatchObject({ status: 'in_progress' }))
+    expect(await connection.steer(sessionId, text('go on'))).toBe('injected')
+    expect(compactions()[3]).toMatchObject({ status: 'completed' })
+    active!.resolve('end_turn')
+    await turn4
+    expect(compactions()).toHaveLength(4)
     connection.close()
   })
 

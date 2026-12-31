@@ -92,6 +92,8 @@ export function classifyAgyCompactText(text: string): 'bare' | 'with_args' | nul
   return null
 }
 
+export type AgyCompactStatus = 'in_progress' | 'completed' | 'failed'
+
 /** The compaction that runs in the thread's last turn, if any. */
 function runningCompaction({ order, byId }: ThreadState): string | null {
   const last = order.findLast((id) => ['turn_end', 'compaction'].includes(byId[id]?.kind ?? ''))
@@ -104,32 +106,26 @@ function runningCompaction({ order, byId }: ThreadState): string | null {
  * so the divider shows as running from when agy took the command until it ends.
  */
 export class AgyRunningCompacts {
-  /** Each with the timer that shows its divider, or null once the user stopped it. */
+  /** Each with the timer that shows its divider, or null once that shows. */
   private readonly sessions = new Map<string, ReturnType<typeof setTimeout> | null>()
 
-  /** `targetOf` gives a session's target only while a prompt of it runs. */
-  constructor(private readonly targetOf: (sessionId: string) => SessionTarget | undefined) {}
+  constructor(private readonly show: (sessionId: string) => void) {}
 
   add(sessionId: string): void {
     this.delete(sessionId)
     // A steered command joins the thread right after this, and its divider goes below it.
     const timer = setTimeout(() => {
-      const target = this.targetOf(sessionId)
-      target?.apply(createAgyCompactionOutput(target.context(), 'in_progress'))
+      this.sessions.set(sessionId, null)
+      this.show(sessionId)
     }, 0)
     this.sessions.set(sessionId, timer)
   }
 
-  /** From here on its divider may end, when it shows, but none is added. */
-  stop(sessionId: string): void {
-    if (this.delete(sessionId) !== false) this.sessions.set(sessionId, null)
-  }
-
-  /** Forgets the session's command: false when it had none, null for one that was stopped. */
-  delete(sessionId: string): boolean | null {
+  /** Forgets the session's command, if it has one, and says whether its divider shows yet. */
+  delete(sessionId: string): 'shown' | 'hidden' | false {
     const timer = this.sessions.get(sessionId)
     if (timer) clearTimeout(timer)
-    return this.sessions.delete(sessionId) && (timer === null ? null : true)
+    return this.sessions.delete(sessionId) && (timer ? 'hidden' : 'shown')
   }
 
   clear(): void {
@@ -140,15 +136,15 @@ export class AgyRunningCompacts {
 /** Sets the running compaction's status, or adds one if `add`. Completing it leaves usage pending. */
 export function createAgyCompactionOutput(
   ctx: MapperContext,
-  status: 'in_progress' | 'completed' | 'failed' = 'completed',
+  status: AgyCompactStatus = 'completed',
   add = true,
 ): MapperOutput {
   const out: MapperOutput = { patches: [], effects: [] }
   const running = runningCompaction(ctx.thread)
+  if (running === null ? !add : status === 'in_progress') return out
   if (running !== null) out.patches.push({ op: 'entry.update', id: running, changes: { status } })
-  else if (add)
-    addEntry(ctx, out, { kind: 'compaction', id: `c:${ctx.nextId()}`, status, summary: '' })
-  if (status !== 'completed' || out.patches.length === 0) return out
+  else addEntry(ctx, out, { kind: 'compaction', id: `c:${ctx.nextId()}`, status, summary: '' })
+  if (status !== 'completed') return out
   const previous = ctx.thread.session.usage
   out.patches.push({
     op: 'session.update',
