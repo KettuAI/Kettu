@@ -1581,10 +1581,27 @@ export class AgentOptionsStore {
 
   /** Clears cached native options and fingerprint for `agentId` while preserving user choices/pins. */
   clearCachedConfig(agentId: AgentId): void {
-    this.fingerprints.delete(agentId)
+    const fpRemoved = this.fingerprints.delete(agentId)
     const current = this.byAgent.get(agentId)
-    if (!current || (current.config.length === 0 && Object.keys(current.levels).length === 0)) {
-      this.saveFile()
+    if (!current) {
+      if (fpRemoved) this.saveFile()
+      return
+    }
+    const keptLevels = Object.fromEntries(
+      Object.entries(current.levels).filter(([key]) => decodeProviderModelChoice(key) !== null),
+    )
+    const keptNoLevels = current.noLevels?.filter((key) => decodeProviderModelChoice(key) !== null)
+    const unchanged =
+      current.config.length === 0 &&
+      Object.keys(current.levels).length === Object.keys(keptLevels).length &&
+      (current.noLevels?.length ?? 0) === (keptNoLevels?.length ?? 0) &&
+      !current.speeds &&
+      !current.noSpeeds &&
+      !current.defaults &&
+      !current.newModels &&
+      !current.passedModels
+    if (unchanged) {
+      if (fpRemoved) this.saveFile()
       return
     }
     const next: AgentOptions = {
@@ -1592,13 +1609,15 @@ export class AgentOptionsStore {
       config: [],
       remembered: current.remembered,
       ...(current.rememberedEfforts ? { rememberedEfforts: current.rememberedEfforts } : {}),
-      levels: {},
+      levels: keptLevels,
+      ...(keptNoLevels && keptNoLevels.length > 0 ? { noLevels: keptNoLevels } : {}),
       ...(current.pinned ? { pinned: current.pinned } : {}),
       ...(current.recent ? { recent: current.recent } : {}),
+      ...(current.startMode !== undefined ? { startMode: current.startMode } : {}),
       observedAt: this.now(),
       provisional: true,
     }
-    if (holdsNothing(next)) {
+    if (holdsNothing(next) && next.startMode === undefined) {
       this.byAgent.delete(agentId)
       this.saveFile()
       this.deps.changed(next)

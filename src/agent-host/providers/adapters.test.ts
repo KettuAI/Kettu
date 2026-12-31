@@ -2916,7 +2916,7 @@ describe('Factory Droid customModels discovery', () => {
       headers: { 'X-Proxy-Source': 'local' },
       model: 'claude-sonnet-4-6',
     })
-    expect(headerOnly.discovered.headers).not.toHaveProperty('Authorization')
+    expect(headerOnly.discovered.headers).toEqual({ 'X-Proxy-Source': 'local' })
   })
 
   it('tracks original customModels rawIndex and rejects embedded URL credentials or unsupported auth headers without leaking secrets', async () => {
@@ -2992,8 +2992,7 @@ describe('Factory Droid customModels discovery', () => {
             apiKey: 'sk-safe-5555',
             provider: 'generic-chat-completion-api',
             extraHeaders: {
-              Authorization: 'Bearer sk-duplicate-header-secret',
-              Cookie: 'sid=cookie-secret',
+              'x-api-key': 'sk-safe-5555',
               'X-Custom-Tag': 'team-a',
               'X-Env-Ref': '${SHOULD_NOT_EXPAND_SECRET}',
             },
@@ -3034,6 +3033,17 @@ describe('Factory Droid customModels discovery', () => {
             baseUrl: 'https://unset-anthropic.example.com',
             apiKey: '${UNSET_ANTHROPIC_ENV_KEY}',
             provider: 'anthropic',
+          },
+          {
+            id: 'custom:dual-auth-cookie-12',
+            model: 'dual-cookie',
+            baseUrl: 'https://dual-cookie.example.com/v1',
+            apiKey: 'sk-primary-5555',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: {
+              Authorization: 'Bearer sk-duplicate-header-secret',
+              Cookie: 'sid=cookie-secret',
+            },
           },
         ],
       }),

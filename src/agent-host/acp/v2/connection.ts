@@ -1002,6 +1002,7 @@ export class AcpV2Connection implements AgentConnection {
       ...(hooks.requestLog ? { log: hooks.requestLog } : {}),
     })
     void this.connection.closed.then(() => {
+      this.droidConfig.clear()
       this.agyStreamRetry?.stop()
       this.rejectAllActivePrompts()
       this.agySystemStrippers.clear()
@@ -2954,6 +2955,10 @@ export class AcpV2Connection implements AgentConnection {
       agy: this.agy,
       ...(this.droid ? { droid: this.droidConfig } : {}),
       getTarget: () => this.targets.get(sessionId),
+      isBusy: () => {
+        const r = this.runs.get(sessionId)
+        return Boolean(r?.activePrompt || r?.pendingPrompt || r?.agentTurnActive)
+      },
       setModel: (optionId, model) => this.setConfigOption(sessionId, optionId, model),
       log: (level, message) => this.hooks.log(level, message),
     })
@@ -3631,6 +3636,7 @@ export class AcpV2Connection implements AgentConnection {
       throw resolved
     } finally {
       run.agyTurnNotice = null
+      if (this.droid) this.droidConfig.onPromptEnd(sessionId)
       if (this.agy) this.agyRestart.clearCleanResume(sessionId)
       this.agyStreamRetry?.onPromptEnd(sessionId)
     }

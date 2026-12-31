@@ -58,6 +58,7 @@ import {
 import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
 import type { ProviderUserContext } from './acp-launch'
 import {
+  canReuseProviderForMerge,
   managedProviderKey,
   resolveManagedModelBinding,
   stripManagedProviderPrefix,
@@ -1578,9 +1579,13 @@ export class AgentProviderManager {
 
     const { discovered, key } = found
     let provider: ModelProvider
-    if (discovered.matchedProviderId) {
-      const existing = await this.port.getProvider(discovered.matchedProviderId)
-      if (!existing) throw new Error('Matched provider no longer exists')
+    const existing = discovered.matchedProviderId
+      ? await this.port.getProvider(discovered.matchedProviderId)
+      : null
+    if (discovered.matchedProviderId && !existing) {
+      throw new Error('Matched provider no longer exists')
+    }
+    if (existing && (!found.models?.length || canReuseProviderForMerge(existing, discovered))) {
       provider =
         found.models?.length && this.port.mergeProviderModels
           ? await this.port.mergeProviderModels(existing.id, found.models)

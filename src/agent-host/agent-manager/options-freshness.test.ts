@@ -15,6 +15,7 @@ import { AgentManager } from '../agents'
 import { CLAUDE_CODE } from '../agents/claude-code'
 import { CODEX } from '../agents/codex'
 import { CURSOR } from '../agents/cursor'
+import { DROID } from '../agents/droid'
 import { HERMES } from '../agents/hermes'
 import { OPENCODE } from '../agents/opencode'
 import { QODER } from '../agents/qoder'
@@ -667,5 +668,78 @@ describe('generic options freshness path', () => {
       'isStale',
       'noteObserved',
     ])
+  })
+
+  it('handles Droid cold-start OAuth manual refresh, idle subscribed stale background refresh, and unread manual probes', async () => {
+    const h = await setupHarness({
+      def: DROID,
+      beforeDetect: async (dir) => {
+        await mkdir(path.join(dir, '.factory'), { recursive: true })
+        await writeFile(
+          path.join(dir, '.factory', 'settings.json'),
+          JSON.stringify({
+            customModels: [
+              {
+                id: 'custom:cold-a',
+                model: 'qwen-coder',
+                displayName: 'Qwen Coder',
+                baseUrl: 'https://relay.example.com/v1',
+                provider: 'generic-chat-completion-api',
+              },
+            ],
+          }),
+          'utf8',
+        )
+      },
+    })
+    h.vendor.models = ['claude-opus-4-6', 'gpt-5.4']
+
+    // 1. Cold start imports customModels without launching Droid.
+    await h.agents.readFirstOptions('droid')
+    expect(h.counts.launches).toBe(0)
+    expect(h.models()).toEqual(['custom:cold-a'])
+
+    // 2. Manual refresh (`refreshOptions`) on an OAuth account that does NOT emit `auth/status_update`
+    //    during `initialize` still probes `session/new`, merges official + custom models, and returns `'read'`.
+    expect(await h.agents.refreshOptions('droid')).toBe('read')
+    expect(h.counts.launches).toBe(1)
+    expect(h.counts.opened).toBe(1)
+    expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'custom:cold-a'])
+
+    // 3. Subscribed idle slot whose options age out refreshes in `readOptions('droid')` (`start: false`).
+    const droidSlot = (
+      h.agents as unknown as {
+        slots: Map<string, { account: unknown; runtime: unknown }>
+        stopProcess: (slot: unknown) => Promise<void>
+      }
+    ).slots.get('droid')!
+    droidSlot.account = { kind: 'account', label: 'Factory Pro', email: 'pro@example.com' }
+    await (h.agents as unknown as { stopProcess: (slot: unknown) => Promise<void> }).stopProcess(
+      droidSlot,
+    )
+    expect(droidSlot.runtime).toBeNull()
+
+    // Force age-out on stored `observedAt`:
+    const currentEntry = h.store.get('droid')!
+    ;(currentEntry as { observedAt: number }).observedAt = 1
+    expect(await h.agents.hasStaleConfigOptions('droid')).toBe(true)
+
+    h.vendor.models = ['claude-opus-4-6', 'gpt-5.4', 'gemini-3.1-pro']
+    await h.agents.readOptions('droid')
+    expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'gemini-3.1-pro', 'custom:cold-a'])
+    expect(await h.agents.hasStaleConfigOptions('droid')).toBe(false)
+
+    // 4. When hidden session deletion is unsupported (`unpromptedSessions === false`) and cached
+    //    options already exist, manual refresh reports `'unread'` instead of falsely reporting `'read'`.
+    const unsupported = await setupHarness({
+      def: DROID,
+      deletes: false,
+      initialModels: ['claude-opus-4-6'],
+    })
+    const uSlot = (
+      unsupported.agents as unknown as { slots: Map<string, { account: unknown }> }
+    ).slots.get('droid')!
+    uSlot.account = { kind: 'account', label: 'Factory Pro', email: 'pro@example.com' }
+    expect(await unsupported.agents.refreshOptions('droid')).toBe('unread')
   })
 })

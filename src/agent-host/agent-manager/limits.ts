@@ -136,8 +136,10 @@ import {
   type GrokCliHost,
 } from './harness-auth-sync'
 import {
+  currentDroidFactoryKeyToken,
   droidConfigOptions as resolveDroidConfigOptions,
   droidConnectionHooks,
+  droidKeyChangedSince,
   droidPlanFlag as resolveDroidPlanFlag,
   hasCachedOfficialDroidModels,
   hasDroidFactoryEnvKey,
@@ -944,6 +946,7 @@ export class UsageLimits {
     const now = Date.now()
     const epoch = slot.accountEpoch
     const isDroid = slot.def.id === 'droid'
+    const droidKey = isDroid ? currentDroidFactoryKeyToken(this.host, slot) : null
     const agentEnv = isDroid ? this.host.openCodeEnv(slot) : this.host.deps.env.agentEnv(slot.id)
     let usage: VendorUsage
     try {
@@ -968,7 +971,7 @@ export class UsageLimits {
           : {}),
       })
     } catch (error) {
-      if (readForOther(slot, epoch)) return
+      if (readForOther(slot, epoch) || droidKeyChangedSince(this.host, slot, droidKey)) return
       if (awaitsRun(slot, error, now)) return this.host.emit(slot)
       if (error instanceof KeychainRefused) {
         throw new HostError('agent_error', t('agent.keychainRefused', { agent: slot.name }))
@@ -981,8 +984,8 @@ export class UsageLimits {
       }
       throw this.limitsError(slot, error)
     }
-    if (readForOther(slot, epoch)) return
-    this.applyVendorUsage(slot, usage, now)
+    if (readForOther(slot, epoch) || droidKeyChangedSince(this.host, slot, droidKey)) return
+    this.applyVendorUsage(slot, usage, now, droidKey ? { droidKeyToken: droidKey } : undefined)
   }
 
   /**
@@ -1161,18 +1164,13 @@ export class UsageLimits {
   droidHooks = (slot: Slot) => droidConnectionHooks(this.host, slot)
   onDroidEnvChanged = async (slot: Slot): Promise<void> => {
     await this.syncDroidLocalConfig(slot)
-    if (this.hasDroidFactoryKey(slot)) {
+    if (this.hasDroidFactoryKey(slot))
       void this.refreshLimits(slot.id, { force: true }).catch(() => {})
-    }
   }
-  noteDroidAuthState = (
-    slot: Slot,
-    state: 'authenticated' | 'unauthenticated' | 'not_required' | 'unknown',
-  ) => noteDroidRuntimeAuthState(this.droidSyncHost(), slot, state)
-  inspectDroidConfig = (
-    slot: Slot,
-    computeRuntime?: DroidConfigSyncHost['computeRuntimeFingerprint'],
-  ) => runInspectDroidConfig(this.droidSyncHost(computeRuntime), slot)
+  noteDroidAuthState = (slot: Slot, state: Parameters<typeof noteDroidRuntimeAuthState>[2]) =>
+    noteDroidRuntimeAuthState(this.droidSyncHost(), slot, state)
+  inspectDroidConfig = (slot: Slot, compute?: DroidConfigSyncHost['computeRuntimeFingerprint']) =>
+    runInspectDroidConfig(this.droidSyncHost(compute), slot)
   importDroidCustomModels = (slot: Slot, log: (message: string) => void) =>
     runImportDroidCustomModels(this.droidSyncHost(), slot, log)
   syncDroidLocalConfig = (slot: Slot, options?: { stopIdleOnChange?: boolean }) =>
@@ -1182,14 +1180,16 @@ export class UsageLimits {
     runtime: AgentRuntime,
     log: (message: string) => void,
     externalChanged: boolean,
-    computeRuntime?: DroidConfigSyncHost['computeRuntimeFingerprint'],
+    compute?: DroidConfigSyncHost['computeRuntimeFingerprint'],
+    options?: { strict?: boolean },
   ) =>
     probeDroidRuntimeOptions(
-      this.droidSyncHost(computeRuntime),
+      this.droidSyncHost(compute),
       slot,
       runtime,
       log,
       externalChanged,
+      options,
     )
 
   zcodeConfigContext(slot: Slot): { env: Env; home: string; platform: Platform } {
@@ -2704,7 +2704,7 @@ export class UsageLimits {
     slot: Slot,
     usage: VendorUsage,
     now: number,
-    options?: { skipOptionsRefresh?: boolean; dropLimits?: boolean },
+    options?: { skipOptionsRefresh?: boolean; dropLimits?: boolean; droidKeyToken?: string | null },
   ): void {
     if (this.host.isOfficialDisabled(slot.id)) return
     const wasRequired = slot.signIn === 'required'
@@ -2777,6 +2777,7 @@ export class UsageLimits {
         slot,
         usage,
         nextLimits.length > 0 || slot.balances.length > 0,
+        options?.droidKeyToken,
       )
     }
     this.host.emit(slot)

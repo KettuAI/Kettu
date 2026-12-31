@@ -25,3 +25,18 @@ export function refuseTakenModelIds(
     }
   }
 }
+
+/** Appends incoming models not yet present on `current`, or returns `null` when nothing is new. */
+export function appendMissingModels(
+  current: readonly ProviderModel[],
+  incoming: readonly ProviderModel[],
+): ProviderModel[] | null {
+  const seen = new Set(current.map((model) => model.id))
+  const added: ProviderModel[] = []
+  for (const item of incoming) {
+    if (!item.id || seen.has(item.id)) continue
+    seen.add(item.id)
+    added.push({ ...item })
+  }
+  return added.length > 0 ? [...current, ...added] : null
+}

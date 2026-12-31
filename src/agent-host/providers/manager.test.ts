@@ -8,8 +8,13 @@ import type { ModelProvider } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
 import { AgentRequestError } from '../connection'
+import { ProviderLibrary } from './library'
 import { AgentProviderManager } from './manager'
-import type { ImportProviderPayload, ProviderLibraryPort } from './port'
+import {
+  createHostProviderLibraryPort,
+  type ImportProviderPayload,
+  type ProviderLibraryPort,
+} from './port'
 
 const tempDirs: string[] = []
 
@@ -2363,5 +2368,153 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     })
     expect((await lightTask())?.claudeFlagEnv).toMatchObject({ ANTHROPIC_MODEL: model })
     manager.dispose()
+  })
+
+  it('serializes concurrent mergeProviderModels writes and imports a separate provider when protocol, authKind, or headers differ', async () => {
+    const root = await makeTempDir()
+    const key = randomBytes(32)
+    const secrets = new Map<string, string>()
+    const library = new ProviderLibrary({
+      userDataPath: path.join(root, 'userdata'),
+      canUseDownloadService: () => false,
+      saveSecretKey: async (id, apiKey) => {
+        if (apiKey === null) secrets.delete(id)
+        else secrets.set(id, apiKey)
+      },
+    })
+    await library.load()
+    const port = createHostProviderLibraryPort(library)
+
+    // 1. Overlapping concurrent merges onto the same provider retain both additions `[base, m-a, m-b]`.
+    const base = await port.importProvider({
+      name: 'Shared Relay',
+      endpoints: { chat: 'https://relay.example.com/v1' },
+      key: 'sk-shared-relay-1234',
+      authKind: 'bearer',
+      headers: { 'X-Tenant': 'alpha' },
+      models: [{ id: 'base-model', name: 'Base Model' }],
+    })
+    await Promise.all([
+      port.mergeProviderModels!(base.id, [{ id: 'm-a', name: 'Model A' }]),
+      port.mergeProviderModels!(base.id, [{ id: 'm-b', name: 'Model B' }]),
+    ])
+    expect(library.get(base.id)?.models.map((m) => m.id)).toEqual(['base-model', 'm-a', 'm-b'])
+
+    // 2. Droid discovered groups at the same URL + key:
+    //    - matching protocol (`chat`), `authKind` (`bearer`), and headers (`X-Tenant: alpha`) merges into `base`;
+    //    - mismatched headers (`X-Tenant: beta`) or `authKind` (`x-api-key`) imports a separate provider!
+    const factoryDir = path.join(root, '.factory')
+    await mkdir(factoryDir, { recursive: true })
+    await writeFile(
+      path.join(factoryDir, 'settings.json'),
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:alpha-extra',
+            model: 'alpha-new',
+            displayName: 'Alpha New',
+            baseUrl: 'https://relay.example.com/v1',
+            apiKey: 'sk-shared-relay-1234',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { 'x-tenant': 'alpha' },
+          },
+          {
+            id: 'custom:beta-tenant',
+            model: 'beta-only',
+            displayName: 'Beta Only',
+            baseUrl: 'https://relay.example.com/v1',
+            apiKey: 'sk-shared-relay-1234',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { 'X-Tenant': 'beta' },
+          },
+          {
+            id: 'custom:xapikey-mode',
+            model: 'xapi-only',
+            displayName: 'X-API Only',
+            baseUrl: 'https://relay.example.com/v1',
+            apiKey: 'sk-shared-relay-1234',
+            authMode: 'x-api-key',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { 'X-Tenant': 'alpha' },
+          },
+        ],
+      }),
+      'utf8',
+    )
+
+    let droidCfg: AgentProvidersConfig = {
+      bindings: [],
+      defaultSelection: { kind: 'official' },
+      officialDisabled: false,
+    }
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'droid' ? 'droid' : null),
+        nameOf: () => 'Factory Droid',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['droid'],
+      },
+      persistence: {
+        read: () => droidCfg,
+        write: async (_id, next) => {
+          droidCfg = next
+        },
+        readAll: () => ({ droid: droidCfg }),
+      },
+      platform: process.platform as 'win32' | 'darwin' | 'linux',
+      home: root,
+      port,
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    const discovered = await manager.discoverForAgent('droid')
+    expect(discovered).toHaveLength(3)
+    const alphaDisc = discovered.find((d) => d.id === 'droid:custom:alpha-extra')!
+    const betaDisc = discovered.find((d) => d.id === 'droid:custom:beta-tenant')!
+    const xapiDisc = discovered.find((d) => d.id === 'droid:custom:xapikey-mode')!
+    expect(alphaDisc.matchedProviderId).toBe(base.id)
+    expect(betaDisc.matchedProviderId).toBeUndefined()
+    expect(xapiDisc.matchedProviderId).toBeUndefined()
+
+    const mergedAlpha = await manager.importDiscoveredProvider({
+      agentId: 'droid',
+      discoveredId: alphaDisc.id,
+      name: 'Alpha Import',
+    })
+    expect(mergedAlpha.provider.id).toBe(base.id)
+    expect(mergedAlpha.provider.models.map((m) => m.id)).toEqual([
+      'base-model',
+      'm-a',
+      'm-b',
+      'alpha-new',
+    ])
+
+    const importedBeta = await manager.importDiscoveredProvider({
+      agentId: 'droid',
+      discoveredId: betaDisc.id,
+      name: 'Beta Import',
+    })
+    expect(importedBeta.provider.id).not.toBe(base.id)
+    expect(importedBeta.provider.headers).toEqual({ 'X-Tenant': 'beta' })
+    expect(importedBeta.provider.models.map((m) => m.id)).toEqual(['beta-only'])
+    expect(library.get(base.id)?.headers).toEqual({ 'X-Tenant': 'alpha' })
+
+    const importedXapi = await manager.importDiscoveredProvider({
+      agentId: 'droid',
+      discoveredId: xapiDisc.id,
+      name: 'XAPI Import',
+    })
+    expect(importedXapi.provider.id).not.toBe(base.id)
+    expect(importedXapi.provider.authKind).toBe('x-api-key')
+
+    manager.dispose()
+    library.stop()
+    await library.flush()
   })
 })

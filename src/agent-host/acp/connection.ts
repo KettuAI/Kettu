@@ -1710,6 +1710,7 @@ export class AcpConnection implements AgentConnection {
       })
     this.connection = app.connect(this.tap(transport.stream))
     void this.connection.closed.then(() => {
+      this.droidConfig.clear()
       this.rejectAllPendingPrompts()
     })
     if (!this.agy) {
@@ -3824,7 +3825,6 @@ export class AcpConnection implements AgentConnection {
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
-    if (this.droid) this.droidConfig.noteSessionOptions(sessionId, options)
     if (this.agy) this.agySkillCwds.set(sessionId, cwd)
     this.rememberAgyMcpServers(sessionId, options)
     const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
@@ -4976,6 +4976,7 @@ export class AcpConnection implements AgentConnection {
         this.agyNotFoundRetry.delete(sessionId)
         this.clearAgyCleanResume(sessionId)
         this.prompting.delete(sessionId)
+        if (this.droid) this.droidConfig.onPromptEnd(sessionId)
         this.agyWait?.onPromptEnd(sessionId)
         this.agyStreamRetry?.onPromptEnd(sessionId)
         const aborted = failed || answer?.response.stopReason === 'cancelled'
@@ -6713,6 +6714,7 @@ export class AcpConnection implements AgentConnection {
       agy: this.agy,
       ...(this.droid ? { droid: this.droidConfig } : {}),
       getTarget: () => this.targets.get(sessionId),
+      isBusy: () => this.prompting.has(sessionId) || this.pendingPrompts.has(sessionId),
       setModel: (optionId, model, current) =>
         this.applyConfigOption(sessionId, optionId, model, current ?? config),
       log: (level, message) => this.hooks.log(level, message),

@@ -94,6 +94,7 @@ export async function applyOpenedProviderModel(params: {
   agy?: boolean
   droid?: DroidSessionConfig
   getTarget?: () => SessionTarget | undefined
+  isBusy?: () => boolean
   setModel: (
     optionId: string,
     model: string,
@@ -108,6 +109,7 @@ export async function applyOpenedProviderModel(params: {
         params.options,
         params.setModel,
         params.getTarget,
+        params.isBusy,
       )
     : params.config
   const target = providerModelTarget(params.options.providerLaunch, params.gemini)

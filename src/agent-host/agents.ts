@@ -5502,12 +5502,13 @@ export class AgentManager {
           return
         }
         if (state === 'unauthenticated') {
-          if (slot.def.id === 'droid' && this.usageLimits.noteDroidAuthState(slot, state)) return
           this.guardAuthFlip(slot, () => {
             const before = accountSnapshot(slot)
-            slot.signIn = 'required'
-            slot.account = null
-            this.emit(slot)
+            if (slot.def.id !== 'droid' || !this.usageLimits.noteDroidAuthState(slot, state)) {
+              slot.signIn = 'required'
+              slot.account = null
+              this.emit(slot)
+            }
             if (accountIdentityChanged(before, accountSnapshot(slot))) {
               this.usageLimits.resetLimitsBackoff(slot)
               void this.hooks.accountChanged(slot.id)

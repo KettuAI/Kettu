@@ -121,7 +121,7 @@ export interface DroidConnectionOptions {
   /** Latest parsed `.factory/settings.json` snapshot cached on the slot for synchronous filtering. */
   droidSettings?: () => ParsedDroidSettings | null
   /** Updates the slot's cached `.factory/settings.json` snapshot after a fresh session-open read. */
-  noteDroidSettings?: (settings: ParsedDroidSettings) => void
+  noteDroidSettings?: (settings: ParsedDroidSettings, fingerprint?: string) => void
   /** Subscribes a live connection to `.factory/settings.json` or plan-state changes on the slot. */
   registerDroidReconciler?: (reconcile: () => Promise<void>) => () => void
 }
@@ -163,10 +163,10 @@ function nonNegativeInt(value: unknown): number | null {
 
 function registerAuthSecret(raw: string): void {
   const trimmed = raw.trim()
-  if (!trimmed) return
+  if (trimmed.length < 8) return
   addLogSecret(trimmed)
   const schemeMatch = /^(?:Bearer|Basic|Token)\s+(\S+)$/i.exec(trimmed)
-  if (schemeMatch?.[1]) {
+  if (schemeMatch?.[1] && schemeMatch[1].length >= 8) {
     addLogSecret(schemeMatch[1])
   }
 }
@@ -265,13 +265,23 @@ export function isOfficialFactoryEndpoint(rawUrl: string): boolean {
   }
 }
 
+const TOKEN_LIKE_URL_USER_RE = /^(?:sk-|fk-|gh[pousr]_|github_pat_|eyJ|xox[abprs]-)/i
+
+function isSecretLikeUrlUsername(username: string, password: string): boolean {
+  const trimmed = username.trim()
+  if (trimmed.length < 8) return false
+  if (TOKEN_LIKE_URL_USER_RE.test(trimmed)) return true
+  if (password === '' && trimmed.length >= 16) return true
+  return trimmed.length >= 24 && /[0-9_-]/.test(trimmed)
+}
+
 export function registerDroidUrlSecret(raw: string): void {
   const trimmed = raw.trim()
-  if (!trimmed) return
+  if (trimmed.length < 8) return
   addLogSecret(trimmed)
   try {
     const decoded = decodeURIComponent(trimmed)
-    if (decoded && decoded !== trimmed) addLogSecret(decoded)
+    if (decoded.length >= 8 && decoded !== trimmed) addLogSecret(decoded)
   } catch {
     // Malformed percent-encoding; raw value is already registered for redaction.
   }
@@ -292,7 +302,9 @@ function sanitizeBaseUrl(rawUrl: string | null): {
 
   let hasUrlCredentials = parsed.username !== '' || parsed.password !== ''
   if (parsed.password) registerDroidUrlSecret(parsed.password)
-  if (parsed.username) registerDroidUrlSecret(parsed.username)
+  if (parsed.username && isSecretLikeUrlUsername(parsed.username, parsed.password)) {
+    registerDroidUrlSecret(parsed.username)
+  }
 
   const sensitiveParams: string[] = []
   for (const [paramKey, paramVal] of parsed.searchParams.entries()) {
@@ -1087,7 +1099,55 @@ type DroidSetModelFn = (
 interface TrackedDroidSession {
   hidden: SessionOptions['hidden']
   getTarget?: () => SessionTarget | undefined
+  isBusy?: () => boolean
   setModel: DroidSetModelFn
+  deferredSwitchPending?: boolean
+}
+
+function findSelectModelOption(config: readonly ConfigOption[]): ConfigOption | undefined {
+  return config.find(
+    (opt) => opt.type === 'select' && (opt.category === 'model' || opt.id === 'model'),
+  )
+}
+
+function hasOfficialDroidChoices(
+  config: readonly ConfigOption[],
+  settings: ParsedDroidSettings,
+  previousCustomIds: ReadonlySet<string>,
+): boolean {
+  const modelOpt = findSelectModelOption(config)
+  if (!modelOpt?.choices?.length) return false
+  const customIds = new Set<string>([
+    ...previousCustomIds,
+    ...settings.customModels.map((m) => m.id),
+  ])
+  return modelOpt.choices.some(
+    (c) =>
+      !isKettuManagedModelChoice(c) &&
+      !c.value.trim().toLowerCase().startsWith('custom:') &&
+      !customIds.has(c.value),
+  )
+}
+
+function restoreRawOfficialChoices(
+  liveConfig: readonly ConfigOption[],
+  rawModel: ConfigOption | undefined,
+): ConfigOption[] {
+  if (!rawModel?.choices?.length) return [...liveConfig]
+  const liveModel = findSelectModelOption(liveConfig)
+  if (!liveModel) return [...liveConfig]
+  const seen = new Set<string>()
+  const choices = [...rawModel.choices].filter((c) => {
+    if (seen.has(c.value)) return false
+    seen.add(c.value)
+    return true
+  })
+  for (const choice of liveModel.choices ?? []) {
+    if (seen.has(choice.value)) continue
+    seen.add(choice.value)
+    choices.push(choice)
+  }
+  return liveConfig.map((opt) => (opt === liveModel ? { ...liveModel, choices } : opt))
 }
 
 /**
@@ -1098,9 +1158,14 @@ interface TrackedDroidSession {
  */
 export class DroidSessionConfig {
   private cachedSettings: ParsedDroidSettings | null = null
+  private appliedCustomIds: ReadonlySet<string> = new Set()
   private readonly providerSessionIds = new Set<string>()
   private readonly liveSessions = new Map<string, TrackedDroidSession>()
+  private readonly rawModelOptions = new Map<string, ConfigOption>()
   private unregisterReconciler: (() => void) | null = null
+  private reconcileGeneration = 0
+  private reconcileQueued = false
+  private reconcileRun: Promise<void> | null = null
 
   constructor(private readonly getHooks: () => DroidSessionHooks) {}
 
@@ -1119,10 +1184,34 @@ export class DroidSessionConfig {
     this.unregisterReconciler = register(() => this.reconcileOpenSessions())
   }
 
+  private recordRawModelOption(
+    sessionId: string | undefined,
+    config: readonly ConfigOption[],
+    overwrite: boolean,
+  ): void {
+    if (!sessionId || this.providerSessionIds.has(sessionId)) return
+    if (!overwrite && this.rawModelOptions.has(sessionId)) return
+    const modelOpt = findSelectModelOption(config)
+    if (!modelOpt?.choices?.length) return
+    this.rawModelOptions.set(sessionId, {
+      ...modelOpt,
+      choices: modelOpt.choices.map((c) => ({ ...c })),
+    })
+  }
+
+  private rememberAppliedCustomModels(settings: ParsedDroidSettings): void {
+    this.appliedCustomIds = new Set(settings.customModels.map((m) => m.id))
+  }
+
+  private isSessionBusy(tracked: TrackedDroidSession, target: SessionTarget): boolean {
+    return tracked.isBusy?.() === true || target.context().thread.session.status === 'running'
+  }
+
   noteSessionOptions(sessionId: string, options?: SessionOptions): void {
     if (options?.providerLaunch) {
       this.providerSessionIds.add(sessionId)
       this.liveSessions.delete(sessionId)
+      this.rawModelOptions.delete(sessionId)
     } else {
       this.providerSessionIds.delete(sessionId)
     }
@@ -1131,30 +1220,49 @@ export class DroidSessionConfig {
   forgetSession(sessionId: string): void {
     this.providerSessionIds.delete(sessionId)
     this.liveSessions.delete(sessionId)
+    this.rawModelOptions.delete(sessionId)
+  }
+
+  onPromptEnd(sessionId: string): void {
+    const tracked = this.liveSessions.get(sessionId)
+    if (!tracked?.deferredSwitchPending) return
+    tracked.deferredSwitchPending = false
+    void this.reconcileOpenSessions()
   }
 
   clear(): void {
     this.providerSessionIds.clear()
     this.liveSessions.clear()
+    this.rawModelOptions.clear()
     this.cachedSettings = null
+    this.appliedCustomIds = new Set()
+    this.reconcileQueued = false
+    this.reconcileGeneration++
     this.unregisterReconciler?.()
     this.unregisterReconciler = null
   }
 
   filter(mapped: ConfigOption[], sessionId?: string): ConfigOption[] {
     if (sessionId && this.providerSessionIds.has(sessionId)) return mapped
+    this.recordRawModelOption(sessionId, mapped, true)
     const settings = this.activeSettings()
-    if (!settings || settings.customModels.length === 0) return mapped
+    if (!settings) return mapped
     if (this.noPlanActive) {
+      if (settings.customModels.length === 0) return mapped
+      this.rememberAppliedCustomModels(settings)
       return reconcileDroidNoPlanSessionConfig(mapped, settings, {
         preserveUnmatchedValue: true,
         synthesizeMissing: false,
       }).config
     }
-    if (this.getHooks().hasDroidPlan?.() === true) {
-      return mergeDroidCustomModelsIntoConfig(mapped, settings, {
+    const planFlag = this.getHooks().hasDroidPlan?.()
+    if (planFlag === true && settings.customModels.length > 0) {
+      const next = mergeDroidCustomModelsIntoConfig(mapped, settings, {
         preserveUnmatchedValue: true,
+        previousCustomIds: this.appliedCustomIds,
       })
+      this.rememberAppliedCustomModels(settings)
+      return next
     }
     return mapped
   }
@@ -1193,7 +1301,8 @@ export class DroidSessionConfig {
     settings: ParsedDroidSettings,
     hidden: SessionOptions['hidden'],
     setModel: DroidSetModelFn,
-  ): Promise<ConfigOption[]> {
+    readLatestLiveConfig?: () => ConfigOption[] | null,
+  ): Promise<ConfigOption[] | null> {
     if (hidden === 'options' || hidden === 'limits') {
       return reconcileDroidNoPlanSessionConfig(config, settings, {
         synthesizeMissing: false,
@@ -1210,11 +1319,25 @@ export class DroidSessionConfig {
     })
     if (!switchToModel) return preserved
 
+    const preSwitchModel = findSelectModelOption(config)?.value
     const hooks = this.getHooks()
     try {
       const updated = await setModel(modelOptionId, switchToModel, preserved)
-      let merged = mergeConfig(preserved, updated)
-      if (!updated.some((opt) => opt.category === 'thought_level')) {
+      const latestLive = readLatestLiveConfig ? readLatestLiveConfig() : preserved
+      if (!latestLive) return null
+      const latestModel = findSelectModelOption(latestLive)?.value
+      const base =
+        latestModel !== undefined && latestModel !== preSwitchModel ? latestLive : latestLive
+      let merged =
+        latestModel !== undefined && latestModel !== preSwitchModel && latestModel !== switchToModel
+          ? base
+          : mergeConfig(base, updated)
+      if (
+        (latestModel === undefined ||
+          latestModel === preSwitchModel ||
+          latestModel === switchToModel) &&
+        !updated.some((opt) => opt.category === 'thought_level')
+      ) {
         merged = merged.filter((opt) => opt.category !== 'thought_level')
       }
       const afterSwitch = reconcileDroidNoPlanSessionConfig(merged, settings, {
@@ -1234,11 +1357,33 @@ export class DroidSessionConfig {
         'warn',
         `Droid session ${sessionId} could not switch default model to ${switchToModel}: ${detail}`,
       )
-      return preserved
+      const latestLive = readLatestLiveConfig ? readLatestLiveConfig() : preserved
+      if (!latestLive) return null
+      return reconcileDroidNoPlanSessionConfig(latestLive, settings, {
+        preserveUnmatchedValue: true,
+        synthesizeMissing: false,
+      }).config
     }
   }
 
-  async reconcileOpenSessions(): Promise<void> {
+  reconcileOpenSessions(): Promise<void> {
+    this.reconcileGeneration++
+    this.reconcileQueued = true
+    this.reconcileRun ??= this.drainReconcileQueue().finally(() => {
+      this.reconcileRun = null
+    })
+    return this.reconcileRun
+  }
+
+  private async drainReconcileQueue(): Promise<void> {
+    while (this.reconcileQueued) {
+      this.reconcileQueued = false
+      const gen = this.reconcileGeneration
+      await this.reconcileOpenSessionsPass(gen)
+    }
+  }
+
+  private async reconcileOpenSessionsPass(gen: number): Promise<void> {
     const hooks = this.getHooks()
     const planFlag = hooks.hasDroidPlan?.()
     if (planFlag === undefined || planFlag === null) return
@@ -1247,35 +1392,94 @@ export class DroidSessionConfig {
     this.cachedSettings = settings
 
     for (const [sessionId, tracked] of [...this.liveSessions.entries()]) {
-      if (this.providerSessionIds.has(sessionId)) continue
+      if (this.reconcileGeneration !== gen) return
+      if (this.providerSessionIds.has(sessionId) || this.liveSessions.get(sessionId) !== tracked) {
+        continue
+      }
       const target = tracked.getTarget?.()
       if (!target) continue
       const current = [...target.context().thread.session.config]
       if (current.length === 0) continue
 
-      let next: ConfigOption[]
+      let next: ConfigOption[] | null
       if (planFlag === true) {
-        next = mergeDroidCustomModelsIntoConfig(current, settings, {
+        tracked.deferredSwitchPending = false
+        const restored = restoreRawOfficialChoices(current, this.rawModelOptions.get(sessionId))
+        next = mergeDroidCustomModelsIntoConfig(restored, settings, {
           preserveUnmatchedValue: true,
+          previousCustomIds: this.appliedCustomIds,
         })
       } else {
         if (settings.customModels.length === 0) continue
-        next = await this.reconcileNoPlanLiveConfig(
-          sessionId,
-          current,
-          settings,
-          tracked.hidden,
-          tracked.setModel,
-        )
+        if (this.isSessionBusy(tracked, target)) {
+          const preview = reconcileDroidNoPlanSessionConfig(current, settings, {
+            preserveUnmatchedValue: true,
+            synthesizeMissing: false,
+          })
+          if (preview.switchToModel !== null) tracked.deferredSwitchPending = true
+          next = preview.config
+        } else {
+          tracked.deferredSwitchPending = false
+          next = await this.reconcileNoPlanLiveConfig(
+            sessionId,
+            current,
+            settings,
+            tracked.hidden,
+            tracked.setModel,
+            () => {
+              if (
+                this.providerSessionIds.has(sessionId) ||
+                this.liveSessions.get(sessionId) !== tracked ||
+                tracked.getTarget?.() !== target
+              ) {
+                return null
+              }
+              return [...target.context().thread.session.config]
+            },
+          )
+        }
       }
 
-      if (!this.liveSessions.has(sessionId)) continue
+      if (!next) continue
+      if (
+        this.providerSessionIds.has(sessionId) ||
+        this.liveSessions.get(sessionId) !== tracked ||
+        tracked.getTarget?.() !== target
+      ) {
+        continue
+      }
+      if (this.reconcileGeneration !== gen) {
+        // Sync only the confirmed remote model/thought_level value onto live config so the queued
+        // latest-generation pass reconciles against the true remote model without flashing stale choices.
+        const switchedModel = findSelectModelOption(next)
+        const liveNow = target.context().thread.session.config
+        const liveModel = findSelectModelOption(liveNow)
+        if (switchedModel && liveModel && switchedModel.value !== liveModel.value) {
+          const nextThought = next.find((opt) => opt.category === 'thought_level')
+          let synced = liveNow.map((opt) =>
+            opt === liveModel ? { ...liveModel, value: switchedModel.value } : opt,
+          )
+          if (nextThought) {
+            synced = mergeConfig(synced, [nextThought])
+          } else {
+            synced = synced.filter((opt) => opt.category !== 'thought_level')
+          }
+          target.apply({
+            patches: [{ op: 'session.update', changes: { config: synced } }],
+            effects: [],
+          })
+        }
+        return
+      }
       if (JSON.stringify(next) !== JSON.stringify(target.context().thread.session.config)) {
         target.apply({
           patches: [{ op: 'session.update', changes: { config: next } }],
           effects: [],
         })
       }
+    }
+    if (this.reconcileGeneration === gen) {
+      this.rememberAppliedCustomModels(settings)
     }
   }
 
@@ -1285,13 +1489,15 @@ export class DroidSessionConfig {
     options: SessionOptions,
     setModel: DroidSetModelFn,
     getTarget?: () => SessionTarget | undefined,
+    isBusy?: () => boolean,
   ): Promise<ConfigOption[]> {
     this.noteSessionOptions(sessionId, options)
     if (options.providerLaunch) return config
 
+    this.recordRawModelOption(sessionId, config, false)
     this.ensureReconcilerRegistered()
     if (!options.hidden) {
-      this.liveSessions.set(sessionId, { hidden: options.hidden, getTarget, setModel })
+      this.liveSessions.set(sessionId, { hidden: options.hidden, getTarget, isBusy, setModel })
     }
 
     const hooks = this.getHooks()
@@ -1303,21 +1509,41 @@ export class DroidSessionConfig {
     const read = await readDroidSettings(locate)
     if (!read.error) {
       this.cachedSettings = read.settings
-      hooks.noteDroidSettings?.(read.settings)
+      hooks.noteDroidSettings?.(read.settings, read.fingerprint)
     }
     const settings = read.error ? (this.activeSettings() ?? read.settings) : read.settings
 
     const planFlag = hooks.hasDroidPlan?.()
-    if (planFlag === undefined || planFlag === null || settings.customModels.length === 0) {
+    if (planFlag === undefined) return config
+
+    if (
+      planFlag === true ||
+      (planFlag === null &&
+        options.hidden === 'options' &&
+        settings.customModels.length > 0 &&
+        hasOfficialDroidChoices(config, settings, this.appliedCustomIds))
+    ) {
+      const merged = mergeDroidCustomModelsIntoConfig(config, settings, {
+        preserveUnmatchedValue: true,
+        previousCustomIds: this.appliedCustomIds,
+      })
+      this.rememberAppliedCustomModels(settings)
+      return merged
+    }
+
+    if (planFlag === null || settings.customModels.length === 0) {
       return config
     }
 
-    if (planFlag === true) {
-      return mergeDroidCustomModelsIntoConfig(config, settings, {
-        preserveUnmatchedValue: true,
-      })
-    }
-
-    return this.reconcileNoPlanLiveConfig(sessionId, config, settings, options.hidden, setModel)
+    this.rememberAppliedCustomModels(settings)
+    return (
+      (await this.reconcileNoPlanLiveConfig(
+        sessionId,
+        config,
+        settings,
+        options.hidden,
+        setModel,
+      )) ?? config
+    )
   }
 }

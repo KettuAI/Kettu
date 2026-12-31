@@ -17,6 +17,7 @@ import {
 } from '../acp/droid-config'
 import type { DiscoverContext, DiscoveredSecret } from './adapters'
 import {
+  canReuseProviderForMerge,
   hostLabelOf,
   matchExistingProvider,
   matchPresetByEndpoint,
@@ -74,8 +75,20 @@ function resolveDroidEntryAuth(
   const unresolvedCount = entry.unresolvedAuthHeaders.length
 
   if (entry.apiKey !== null) {
-    if (authHeader !== null && !/^Bearer\s+\S+$/i.test(authHeader.value.trim())) return null
-    if (xApiKeyHeader !== null && !/^\S+$/.test(xApiKeyHeader.value.trim())) return null
+    if (unresolvedCount > 0 || (authHeader !== null && xApiKeyHeader !== null)) return null
+    if (authHeader !== null) {
+      const bearerMatch = /^Bearer\s+(\S+)$/i.exec(authHeader.value.trim())
+      if (!bearerMatch || bearerMatch[1] !== entry.apiKey || entry.authMode === 'x-api-key') {
+        return null
+      }
+    }
+    if (xApiKeyHeader !== null) {
+      const token = xApiKeyHeader.value.trim()
+      if (!token || !/^\S+$/.test(token) || token !== entry.apiKey || entry.authMode === 'bearer') {
+        return null
+      }
+    }
+    if (droppedCount > (authHeader ? 1 : 0) + (xApiKeyHeader ? 1 : 0)) return null
     const authKind: ProviderAuthKind =
       entry.authMode === 'bearer'
         ? 'bearer'
@@ -127,7 +140,7 @@ function resolveDroidEntryAuth(
   }
 
   if (unresolvedCount > 0) {
-    if (droppedCount > 0 || unresolvedCount > 1) return null
+    if (droppedCount > 0 || unresolvedCount > 1 || entry.apiKeyEnvVar !== null) return null
     const { authKind, envVar, headerName } = entry.unresolvedAuthHeaders[0]!
     return {
       authKind,
@@ -283,10 +296,18 @@ export async function scanDroidDiscoveredProviders(
     const primary = orderedEntries[0]!
     const primaryFieldPrefix = `customModels[${primary.rawIndex}]`
     const primaryAuth = resolveDroidEntryAuth(primary, group.protocol, primaryFieldPrefix)
+    const compatibleExisting = ctx.existingProviders.filter((p) =>
+      canReuseProviderForMerge(p, {
+        protocol: group.protocol,
+        baseUrl: group.baseUrl,
+        authKind: group.authKind,
+        headers: group.headers,
+      }),
+    )
     const matchedExisting = await matchExistingProvider(
       group.baseUrl,
       group.apiKey,
-      ctx.existingProviders,
+      compatibleExisting,
       ctx.readProviderKey ?? (async () => null),
       ctx.boundProviderIds,
     )

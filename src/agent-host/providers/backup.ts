@@ -7,6 +7,7 @@ import {
   normalizeProtocolEndpointUrl,
   providerModelsCleared,
   type ModelProvider,
+  type ProviderAuthKind,
   type ProviderProtocol,
 } from '@shared/providers'
 import { resolveProviderRoute, type AgentProviderBinding } from '@shared/agent-providers'
@@ -184,6 +185,52 @@ export function matchPresetByEndpoint(
     if (preset.routes?.some((route) => matchesEndpointMap(rawUrl, route.endpoints))) return preset
   }
   return null
+}
+
+/** Case-insensitive comparison of sanitized custom HTTP headers for provider compatibility checks. */
+export function equivalentCustomHeaders(
+  a: Readonly<Record<string, string>> | undefined,
+  b: Readonly<Record<string, string>> | undefined,
+): boolean {
+  const norm = (h: Readonly<Record<string, string>> | undefined): Map<string, string> => {
+    const map = new Map<string, string>()
+    if (!h) return map
+    for (const [k, v] of Object.entries(h)) {
+      const key = k.trim().toLowerCase()
+      const val = typeof v === 'string' ? v.trim() : ''
+      if (key && val) map.set(key, val)
+    }
+    return map
+  }
+  const left = norm(a)
+  const right = norm(b)
+  if (left.size !== right.size) return false
+  for (const [k, v] of left) {
+    if (right.get(k) !== v) return false
+  }
+  return true
+}
+
+/** True when `existing` serves `discovered.protocol` at the same endpoint, `authKind`, and headers. */
+export function canReuseProviderForMerge(
+  existing: Pick<ModelProvider, 'endpoints' | 'authKind' | 'headers'>,
+  discovered: {
+    protocol: ProviderProtocol
+    baseUrl: string
+    authKind: ProviderAuthKind
+    headers?: Readonly<Record<string, string>>
+  },
+): boolean {
+  const existingUrl = existing.endpoints[discovered.protocol]?.trim()
+  if (!existingUrl) return false
+  if (
+    normalizeProtocolEndpointUrl(existingUrl, discovered.protocol) !==
+    normalizeProtocolEndpointUrl(discovered.baseUrl, discovered.protocol)
+  ) {
+    return false
+  }
+  if (existing.authKind !== discovered.authKind) return false
+  return equivalentCustomHeaders(existing.headers, discovered.headers)
 }
 
 /** 为各智能体配置表生成稳定且安全的 Kettu 托管服务商键名。 */

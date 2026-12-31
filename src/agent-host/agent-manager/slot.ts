@@ -469,9 +469,15 @@ export class Slot {
   droidCustomModelsCount = 0
   /** Latest parsed Factory Droid `.factory/settings.json` snapshot for synchronous ACP filtering. */
   droidParsedSettings: ParsedDroidSettings | null = null
+  /** Serialized JSON of the last Droid settings applied to `slot`'s cached options state. */
+  droidAppliedSettingsJson: string | null = null
+  /** `.factory/settings.json` fingerprint read when live session options were last observed. */
+  droidObservedSettingsFp: string | null = null
+  /** Timestamp of the most recent successful Droid options read or custom-models import. */
+  droidOptionsReadAt = 0
   /** Custom model IDs last applied/merged into `slot`'s cached `AgentOptions` catalog. */
   droidAppliedCustomIds: ReadonlySet<string> = new Set()
-  /** Active `FACTORY_API_KEY` token (or `''` for keyless) under which `droidNoPlanConfirmed` was recorded. */
+  /** SHA-256 hash of `FACTORY_API_KEY` (or `''` for keyless) under which `droidNoPlanConfirmed` was recorded. */
   droidConfirmedNoPlanKey: string | null = null
   /** Live ACP connection callbacks notified when `.factory/settings.json` or plan status changes. */
   readonly droidReconcilers = new Set<() => Promise<void>>()

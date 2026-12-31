@@ -52,8 +52,8 @@ export interface ProviderLibraryPort {
   onProvidersChanged?(listener: () => void): () => void
 }
 
-function toCreateInput(input: ImportProviderPayload): ProviderCreateInput {
-  const models: ProviderModel[] | undefined = input.models?.map((m) => ({
+function toImportedModels(models: NonNullable<ImportProviderPayload['models']>): ProviderModel[] {
+  return models.map((m) => ({
     id: m.id,
     ...(m.name ? { name: m.name } : {}),
     contextWindow: m.contextWindow ?? null,
@@ -62,6 +62,10 @@ function toCreateInput(input: ImportProviderPayload): ProviderCreateInput {
     enabled: true,
     source: 'custom',
   }))
+}
+
+function toCreateInput(input: ImportProviderPayload): ProviderCreateInput {
+  const models = input.models ? toImportedModels(input.models) : undefined
   return {
     name: input.name,
     ...(input.presetId ? { presetId: input.presetId } : {}),
@@ -108,25 +112,7 @@ export function createHostProviderLibraryPort(
       return library.create(toCreateInput(input))
     },
     async mergeProviderModels(providerId, incoming) {
-      const current = library.get(providerId)
-      if (!current) throw new Error('Matched provider no longer exists')
-      const seen = new Set(current.models.map((m) => m.id))
-      const added: ProviderModel[] = []
-      for (const item of incoming) {
-        if (seen.has(item.id)) continue
-        seen.add(item.id)
-        added.push({
-          id: item.id,
-          ...(item.name ? { name: item.name } : {}),
-          contextWindow: item.contextWindow ?? null,
-          ...(item.reasoning !== undefined ? { reasoning: item.reasoning } : {}),
-          price: null,
-          enabled: true,
-          source: 'custom',
-        })
-      }
-      if (added.length === 0) return usableView(current)
-      return usableView(await library.update(providerId, { models: [...current.models, ...added] }))
+      return usableView(await library.mergeModels(providerId, toImportedModels(incoming)))
     },
     ...(onChange ? { onProvidersChanged: onChange } : {}),
   }

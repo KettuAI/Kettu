@@ -80,7 +80,7 @@ import {
 import { ModelFactsFeed } from './model-facts-feed'
 import { fetchProviderModels, testProviderConnection } from './probe'
 import { createProviderProbeFetch } from './probe-fetch'
-import { refuseTakenModelIds } from './model-additions'
+import { appendMissingModels, refuseTakenModelIds } from './model-additions'
 import { markEdits, syncedModels } from './model-edits'
 import {
   READ_RETRY_MS,
@@ -1274,6 +1274,32 @@ export class ProviderLibrary implements ProviderLibraryService {
       return nextEntry
     })
     this.notify()
+    return this.toPublicView(updated)
+  }
+
+  async mergeModels(
+    providerId: string,
+    incoming: readonly ProviderModel[],
+  ): Promise<ModelProvider> {
+    this.assertWritable()
+    let changed = false
+    const updated = await this.runSerializedWrite(async () => {
+      this.assertWritable()
+      const current = this.entries.get(providerId)
+      if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+      const merged = appendMissingModels(current.models, incoming)
+      if (!merged) return current
+      changed = true
+      const next: StoredProvider = {
+        ...withProviderModels(cloneProvider(current), merged),
+        models: merged.map(storedModel),
+        updatedAt: this.now(),
+      }
+      await this.writeEntriesSnapshot(this.withEntry(providerId, next))
+      this.entries.set(providerId, next)
+      return next
+    })
+    if (changed) this.notify()
     return this.toPublicView(updated)
   }
 
@@ -2486,19 +2512,10 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   private withEntry(providerId: string, entry: StoredProvider): StoredProvider[] {
-    const providers: StoredProvider[] = []
-    let replaced = false
-    for (const [id, existing] of this.entries) {
-      if (id === providerId) {
-        providers.push(cloneProvider(entry))
-        replaced = true
-      } else {
-        providers.push(cloneProvider(existing))
-      }
-    }
-    if (!replaced) {
-      providers.push(cloneProvider(entry))
-    }
+    const providers = [...this.entries.entries()].map(([id, item]) =>
+      cloneProvider(id === providerId ? entry : item),
+    )
+    if (!this.entries.has(providerId)) providers.push(cloneProvider(entry))
     return providers
   }
 

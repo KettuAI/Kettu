@@ -1103,5 +1103,269 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     await inspectDroidConfig(host, parseSlot)
     await syncDroidLocalConfig(host, parseSlot)
     expect(cachedConfig[0]?.choices?.map((c) => c.value)).toEqual(['claude-opus-4-6'])
+
+    // 7. `droidConfirmedNoPlanKey` stores a SHA-256 hash (never raw key), resets on key removal,
+    //    and ignores stale in-flight billing responses when `requestKeyToken` no longer matches.
+    const hashSlot = makeSlot(true)
+    currentFactoryApiKey = 'fk-secret-plaintext-key-9999'
+    await noteDroidUsageApplied(
+      host,
+      hashSlot,
+      { authoritativeEmpty: true, billingQueried: true },
+      false,
+    )
+    expect(hashSlot.droidNoPlanConfirmed).toBe(true)
+    expect(hashSlot.droidConfirmedNoPlanKey).toMatch(/^[a-f0-9]{64}$/)
+    expect(hashSlot.droidConfirmedNoPlanKey).not.toContain('fk-secret-plaintext-key-9999')
+
+    // Removing FACTORY_API_KEY resets `droidNoPlanConfirmed` and returns `droidPlanFlag` to `null`.
+    currentFactoryApiKey = ''
+    expect(droidPlanFlag(host, hashSlot)).toBeNull()
+    expect(hashSlot.droidNoPlanConfirmed).toBe(false)
+    expect(hashSlot.droidConfirmedNoPlanKey).toBeNull()
+
+    // Stale billing reply for an old key hash is discarded when `FACTORY_API_KEY` already changed.
+    currentFactoryApiKey = 'fk-new-active-key'
+    await noteDroidUsageApplied(
+      host,
+      hashSlot,
+      { authoritativeEmpty: true, billingQueried: true },
+      false,
+      'deadbeef'.repeat(8),
+    )
+    expect(hashSlot.droidNoPlanConfirmed).toBe(false)
+
+    // 8. `authState('unauthenticated')` clears prior subscription account + cached limits/balances
+    //    and falls back to configured `customModels` (`signIn: 'signed-in'`).
+    currentFactoryApiKey = ''
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:fallback-after-signout',
+            model: 'deepseek-r1',
+            baseUrl: 'https://relay.example.com/v1',
+            provider: 'generic-chat-completion-api',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const signOutSlot = makeSlot(true)
+    await inspectDroidConfig(host, signOutSlot)
+    signOutSlot.account = { kind: 'account', label: 'Factory Pro', email: 'pro@example.com' }
+    signOutSlot.limits.set('five_hour', {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 40,
+      resetsAt: null,
+      observedAt: 3_000,
+      state: 'ok',
+    })
+    signOutSlot.balances = [{ label: 'Extra usage', amount: 10, currency: 'USD' }]
+    expect(hasDroidPlan(signOutSlot)).toBe(true)
+
+    expect(noteDroidRuntimeAuthState(host, signOutSlot, 'unauthenticated')).toBe(true)
+    await syncDroidLocalConfig(host, signOutSlot)
+    expect(signOutSlot.limits.size).toBe(0)
+    expect(signOutSlot.balances).toEqual([])
+    expect(signOutSlot.droidNoPlanConfirmed).toBe(true)
+    expect(signOutSlot.signIn).toBe('signed-in')
+    expect(signOutSlot.account).toMatchObject({ kind: 'api_key', label: 'Custom models' })
+    expect(cachedConfig?.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual(
+      ['custom:fallback-after-signout'],
+    )
+  })
+
+  it('restores official choices on live plan promotion, serializes overlapping reconciles, defers busy turns, and avoids redacting short URL usernames', async () => {
+    const root = await makeTempDir()
+    const factoryDir = path.join(root, '.factory')
+    await mkdir(factoryDir, { recursive: true })
+    const settingsFile = path.join(factoryDir, 'settings.json')
+
+    // Common short username in URL credentials (`admin`) must NOT be registered as a global log secret,
+    // whereas the password (`super-secret-url-pass-1234`) MUST be redacted.
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'local-qwen',
+            model: 'qwen-local',
+            displayName: 'Qwen Local',
+            baseUrl: 'https://admin:super-secret-url-pass-1234@proxy.example.com/v1',
+            provider: 'generic-chat-completion-api',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const parsedUrlRead = await readDroidSettings({ home: root, env: {}, platform: HOST_PLATFORM })
+    expect(parsedUrlRead.settings.customModels[0]?.baseUrl).toBe('https://proxy.example.com/v1')
+    expect(redactLogText('user admin used super-secret-url-pass-1234')).toBe(
+      'user admin used <redacted>',
+    )
+
+    let planFlag: boolean | null = false
+    let activeSettings = parsedUrlRead.settings
+    let reconciler: (() => Promise<void>) | null = null
+    let busy = false
+
+    let liveConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Autonomy',
+        category: 'mode',
+        type: 'select',
+        value: 'normal',
+        choices: [
+          { value: 'normal', name: 'Normal' },
+          { value: 'auto-high', name: 'Auto High' },
+        ],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'claude-opus-4-6',
+        choices: [
+          { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+          { value: 'gpt-5.4', name: 'GPT-5.4' },
+        ],
+      },
+    ]
+
+    const target = {
+      context: () => ({
+        thread: { session: { status: busy ? 'running' : 'idle', config: liveConfig } },
+      }),
+      apply: (out: { patches: { op: string; changes?: { config?: ConfigOption[] } }[] }) => {
+        for (const p of out.patches) {
+          if (p.op === 'session.update' && p.changes?.config) liveConfig = p.changes.config
+        }
+      },
+    }
+
+    const setCalls: string[] = []
+    let releaseFirstSet: (() => void) | null = null
+    const setModel = vi.fn(async (_optId: string, model: string, current?: ConfigOption[]) => {
+      setCalls.push(model)
+      if (model === 'custom:b') {
+        await new Promise<void>((resolve) => {
+          releaseFirstSet = resolve
+        })
+      }
+      return (current ?? liveConfig).map((o) =>
+        o.type === 'select' && o.category === 'model' ? { ...o, value: model } : o,
+      )
+    })
+
+    const sessionCfg = new DroidSessionConfig(() => ({
+      home: root,
+      env: {},
+      platform: HOST_PLATFORM,
+      hasDroidPlan: () => planFlag,
+      droidSettings: () => activeSettings,
+      registerDroidReconciler: (fn) => {
+        reconciler = fn
+        return () => {
+          if (reconciler === fn) reconciler = null
+        }
+      },
+      log: () => {},
+    }))
+
+    // 1. Open while no-plan: raw official choices are snapshotted, then filtered to `['local-qwen']`.
+    const filtered = sessionCfg.filter(liveConfig, 's-1')
+    liveConfig = await sessionCfg.onSessionOpened(
+      's-1',
+      filtered,
+      {},
+      setModel,
+      () => target as never,
+      () => busy,
+    )
+    expect(liveConfig.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual([
+      'local-qwen',
+    ])
+
+    // 2. Promote to `planFlag = true` and replace `local-qwen` with `custom:pro-extra`:
+    //    official `claude-opus-4-6` and `gpt-5.4` are restored AND removed non-`custom:` `local-qwen` is pruned!
+    planFlag = true
+    activeSettings = parseDroidSettingsContent(
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:pro-extra',
+            model: 'pro-extra',
+            displayName: 'Pro Extra',
+            baseUrl: 'https://relay.example.com/v1',
+          },
+        ],
+      }),
+    )
+    await reconciler!()
+    expect(liveConfig.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual([
+      'claude-opus-4-6',
+      'gpt-5.4',
+      'custom:pro-extra',
+    ])
+
+    // 3. Flip to `no-plan` while an active prompt turn is running (`busy = true`):
+    //    choices filter immediately, `setModel` is deferred until `onPromptEnd('s-1')`!
+    liveConfig = liveConfig.map((o) =>
+      o.type === 'select' && o.category === 'model' ? { ...o, value: 'claude-opus-4-6' } : o,
+    )
+    setCalls.length = 0
+    busy = true
+    planFlag = false
+    await reconciler!()
+    expect(setCalls).toEqual([])
+    expect(liveConfig.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual([
+      'custom:pro-extra',
+    ])
+
+    busy = false
+    sessionCfg.onPromptEnd('s-1')
+    await sessionCfg.reconcileOpenSessions()
+    expect(setCalls).toEqual(['custom:pro-extra'])
+    expect(liveConfig.find((o) => o.category === 'model')?.value).toBe('custom:pro-extra')
+
+    // 4. Overlapping settings B -> C while B's `setModel` is pending:
+    //    user concurrently switches `mode` to `auto-high`; C wins and `mode` stays `auto-high`!
+    setCalls.length = 0
+    activeSettings = parseDroidSettingsContent(
+      JSON.stringify({
+        customModels: [{ id: 'custom:b', model: 'b', baseUrl: 'https://relay.example.com/v1' }],
+      }),
+    )
+    const runB = reconciler!()
+    await vi.waitFor(() => expect(releaseFirstSet).not.toBeNull())
+
+    // Concurrent user autonomy change + newer settings C while `custom:b` RPC is in flight:
+    liveConfig = liveConfig.map((o) =>
+      o.type === 'select' && o.category === 'mode' ? { ...o, value: 'auto-high' } : o,
+    )
+    activeSettings = parseDroidSettingsContent(
+      JSON.stringify({
+        customModels: [{ id: 'custom:c', model: 'c', baseUrl: 'https://relay.example.com/v1' }],
+      }),
+    )
+    const runC = reconciler!()
+    releaseFirstSet!()
+    await Promise.all([runB, runC])
+
+    expect(setCalls).toEqual(['custom:b', 'custom:c'])
+    expect(liveConfig.find((o) => o.category === 'model')?.value).toBe('custom:c')
+    expect(liveConfig.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual([
+      'custom:c',
+    ])
+    expect(liveConfig.find((o) => o.category === 'mode')?.value).toBe('auto-high')
+
+    // 5. `clear()` unregisters the slot reconciler (as invoked on transport `connection.closed`).
+    sessionCfg.clear()
+    expect(reconciler).toBeNull()
   })
 })
