@@ -40362,6 +40362,7 @@ describe('multi-device inFront() unread protection (#5160)', () => {
         await new Promise<{ stopReason: StopReason; tokens: null }>((resolve) => {
           finishTurn.set(acpSessionId, () => resolve({ stopReason: 'end_turn', tokens: null }))
         }),
+      steer: async () => 'steered' as const,
       cancel: async () => {},
       close: () => {},
     }
@@ -40370,6 +40371,7 @@ describe('multi-device inFront() unread protection (#5160)', () => {
         capabilities: {
           resumeSession: true,
           loadSession: false,
+          steering: true,
           prompt: { image: false, audio: false, embeddedContext: false },
         },
       },
@@ -40392,6 +40394,7 @@ describe('multi-device inFront() unread protection (#5160)', () => {
           name: () => 'Claude Code',
           has: () => true,
           isDisabled: () => false,
+          assertEnabled: () => {},
           status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
           runtime: () => runtime,
           ensureReady: async () => runtime,
@@ -40528,33 +40531,36 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     sessions.show([s1.id], 'phone-port', true, [s1.id])
     expect(sessions.summary(s1.id).attention).toBe('none')
 
-    // (j) `sees` respects unfocusedPorts, headless active Bot views, legacy `dev` clients, blank-Bot first chat, and non-Bot refocus.
+    // (j) `portFocus` respects unfocused ports, headless active Bot views, legacy `dev` clients, blank-Bot first chat, and non-Bot refocus.
     localConnected = true
     sessions.show([s1.id], 'local-win-1', false, [])
-    expect(sessions.sees('local-win-1', true, true)).toBe(false)
+    expect(sessions.portFocus.showBot('local-win-1', true, true, s1.id)).toBe(false)
     sessions.show([], 'local-win-1', true, [])
-    expect(sessions.sees('phone-port', false, null)).toBe(false)
+    expect(sessions.portFocus.isBotInFront('phone-port')).toBe(false)
     localConnected = false
-    expect(sessions.sees('phone-port', false, null)).toBe(true)
-    expect(sessions.sees('phone-port')).toBe(false)
-    // Legacy `dev` client (`s.m` unset or cleared by empty `sessions.show([])` without `focused`) opening a chatless Bot clears unread,
-    // and opening a Bot with an active chat `sessions.show([id], port, true, [id])` followed by `bots.show(..., opened: false)` stays active.
+    expect(sessions.portFocus.isBotInFront('phone-port')).toBe(false)
+    expect(sessions.portFocus.canReadSession('phone-port', s2.id)).toBe(false)
+    // Legacy `dev` client (`modern` unset or cleared by empty `sessions.show([])` without `focused`) opening a chatless Bot clears unread,
+    // and opening a Bot with an active chat `sessions.show([id], port, true, [id])` followed by `bots.show(..., opened: false)` stays active
+    // ONLY for that Bot's chat (never for an unrelated chat).
     sessions.portClosed('phone-port')
-    expect(sessions.sees('phone-port', false, false)).toBe(true)
-    expect(sessions.sees('phone-port', false, null)).toBe(true)
+    expect(sessions.portFocus.showBot('phone-port', false, false)).toBe(true)
+    expect(sessions.portFocus.isBotInFront('phone-port')).toBe(true)
     sessions.show([], 'phone-port')
-    expect(sessions.sees('phone-port', false, false)).toBe(true)
+    expect(sessions.portFocus.showBot('phone-port', false, false)).toBe(true)
     sessions.portClosed('phone-port')
     sessions.show([s1.id], 'phone-port', true, [s1.id])
-    expect(sessions.sees('phone-port', false, false)).toBe(true)
-    expect(sessions.sees('phone-port', false, null)).toBe(true)
+    expect(sessions.portFocus.showBot('phone-port', false, false, s2.id)).toBe(false)
+    expect(sessions.portFocus.isBotInFront('phone-port')).toBe(false)
+    expect(sessions.portFocus.showBot('phone-port', false, false, s1.id)).toBe(true)
+    expect(sessions.portFocus.isBotInFront('phone-port')).toBe(true)
     // Modern refocus on a non-Bot session must NOT leave any stale refocus token for a later passive chatless `bots.show`.
-    sessions.sees('phone-port', null, false)
+    sessions.portFocus.clearBot('phone-port')
     sessions.show([s1.id], 'phone-port', false, [])
     sessions.show([s1.id], 'phone-port', true, [])
     sessions.show([], 'phone-port', true)
-    expect(sessions.sees('phone-port', false, false)).toBe(false)
-    // Modern active blank Bot (`sees(port, true, false)`) loading its first unread chat (`extraPorts`) with `opened: []` stays active and clears unread,
+    expect(sessions.portFocus.showBot('phone-port', false, false)).toBe(false)
+    // Modern active blank Bot (`showBot(port, true, false)`) loading its first unread chat (`extraPorts`) with `opened: []` stays active and clears unread,
     // whereas leaving that chatless Bot to regular sessions `[s1, s2]` (`s1` NOT in `extraPorts`) before `bots.show(null)` arrives does NOT clear `s1`.
     await sessions.prompt(
       s1.id,
@@ -40565,23 +40571,23 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     expect(sessions.summary(s1.id).attention).toBe('unread')
     sessions.portClosed('phone-port')
     sessions.show([], 'phone-port', true)
-    expect(sessions.sees('phone-port', true, false)).toBe(true)
+    expect(sessions.portFocus.showBot('phone-port', true, false)).toBe(true)
     // Switching from active chatless Bot to regular sessions before `bots.show({ botId: null })` arrives keeps non-opened `s1` unread.
     sessions.show([s1.id, s2.id], 'phone-port', true, [s2.id])
     expect(sessions.summary(s1.id).attention).toBe('unread')
     sessions.portClosed('phone-port')
     sessions.show([], 'phone-port', true)
-    expect(sessions.sees('phone-port', true, false)).toBe(true)
+    expect(sessions.portFocus.showBot('phone-port', true, false)).toBe(true)
     sessions.show([s1.id], 'phone-port', true, [])
     expect(sessions.summary(s1.id).attention).toBe('unread')
     // When `s1` actually belongs to the port's shown Bot (`extraPorts`), loading it with `opened: []` clears unread and activates `s1`.
     sessions.portClosed('phone-port')
     extraPorts.set(s1.id, ['phone-port'])
     sessions.show([], 'phone-port', true)
-    expect(sessions.sees('phone-port', true, false)).toBe(true)
+    expect(sessions.portFocus.showBot('phone-port', true, false)).toBe(true)
     sessions.show([s1.id], 'phone-port', true, [])
     expect(sessions.summary(s1.id).attention).toBe('none')
-    expect(sessions.sees('phone-port', false, true)).toBe(true)
+    expect(sessions.portFocus.showBot('phone-port', false, true, s1.id)).toBe(true)
     extraPorts.delete(s1.id)
     // Brand-new split-pane `[s1, s2]` with `opened: [s2]` keeps `s1` unread AND does not mark passive `s1` active in `inFrontForUnread`.
     sessions.portClosed('phone-port')
@@ -40605,15 +40611,15 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     sessions.portClosed('mac-remote-port')
     extraPorts.set(s2.id, ['phone-port'])
     sessions.show([], 'phone-port', true)
-    expect(sessions.sees('phone-port', false, false)).toBe(false)
+    expect(sessions.portFocus.showBot('phone-port', false, false, s2.id)).toBe(false)
     expect(sessions.inFrontForUnread(s2.id)).toBe(false)
     // Empty `sessions.show([], port, true)` preserves passive Bot state, and preserves active state after explicit open.
     sessions.show([], 'phone-port', true)
-    expect(sessions.sees('phone-port', false, null)).toBe(false)
+    expect(sessions.portFocus.isBotInFront('phone-port')).toBe(false)
     expect(sessions.inFrontForUnread(s2.id)).toBe(false)
-    expect(sessions.sees('phone-port', true, true)).toBe(true)
+    expect(sessions.portFocus.showBot('phone-port', true, true, s2.id)).toBe(true)
     sessions.show([], 'phone-port', true)
-    expect(sessions.sees('phone-port', false, null)).toBe(true)
+    expect(sessions.portFocus.isBotInFront('phone-port')).toBe(true)
     // Active headless Bot port clears unread via default `syncShown(id)`.
     sessions.syncShown(s1.id)
     expect(sessions.summary(s1.id).attention).toBe('unread')
@@ -40624,7 +40630,7 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     // Reset phone-port back to passive for direct-view checks below.
     sessions.portClosed('phone-port')
     sessions.show([], 'phone-port', true)
-    expect(sessions.sees('phone-port', false, false)).toBe(false)
+    expect(sessions.portFocus.showBot('phone-port', false, false, s2.id)).toBe(false)
     expect(sessions.inFrontForUnread(s2.id)).toBe(false)
     // Direct active session view on another remote port (or explicit open on the same port) remains eligible.
     sessions.show([s2.id], 'mac-remote-port', true, [s2.id])
@@ -40635,8 +40641,8 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     expect(sessions.inFrontForUnread(s2.id)).toBe(true)
     extraPorts.delete(s2.id)
 
-    // (l) After passive restore/reconnect (`opened: []`), actively submitting a prompt from that focused remote port
-    // promotes the shown session back to active so turn completion does not falsely mark it unread.
+    // (l) After passive restore/reconnect (`opened: []`), actively submitting a prompt or steering a running turn
+    // from that focused remote port promotes the shown session back to active so turn completion does not falsely mark it unread.
     localConnected = true
     sessions.show([], 'local-win-1', true, [])
     sessions.portClosed('phone-port')
@@ -40651,8 +40657,22 @@ describe('multi-device inFront() unread protection (#5160)', () => {
       s1.id,
       [{ type: 'text', text: 'Prompt after passive restore' }],
       'phone-port',
+      undefined,
       { id: 'phone-1', name: 'iPhone' } as never,
     )
+    expect(sessions.inFrontForUnread(s1.id)).toBe(true)
+    // Simulate passive reconnect mid-turn followed by an accepted user steer from the reconnected port.
+    sessions.portClosed('phone-port')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    const steeredQueue = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Steer after passive reconnect' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(steeredQueue.itemId).not.toBeNull()
+    await sessions.steer(s1.id, steeredQueue.itemId!)
     expect(sessions.inFrontForUnread(s1.id)).toBe(true)
     await endActiveTurn(s1.id)
     expect(sessions.summary(s1.id).attention).toBe('none')

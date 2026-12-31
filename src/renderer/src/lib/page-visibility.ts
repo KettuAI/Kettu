@@ -219,7 +219,7 @@ export function followWindowFocus(
     }
   })
 
-  setWindowBlurred(!hasDocumentFocus() && !isEmbeddedFrameFocused())
+  setWindowBlurred(isPageHidden() || (!hasDocumentFocus() && !isEmbeddedFrameFocused()))
   window.addEventListener('focus', onFocus)
   window.addEventListener('blur', onBlur)
   document.addEventListener('focusin', onFocus)

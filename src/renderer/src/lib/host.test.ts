@@ -4487,6 +4487,61 @@ describe('strict session host resolution and no silent local fallback (#11158)',
       remoteReq.mockClear()
       await host('sessions.show', { sessionIds: [], focused: false, opened: [] })
       expect(remoteReq).not.toHaveBeenCalled()
+
+      // Per-host `enqueueHostShow` serializes `host('sessions.show')` and `hostAt(..., 'bots.show' / 'sessions.show')`
+      // on the same host without blocking local or other remote hosts.
+      const orderA: string[] = []
+      const orderOther: string[] = []
+      let releaseFirstA!: () => void
+      const firstAGate = new Promise<void>((resolve) => {
+        releaseFirstA = resolve
+      })
+      remoteReq.mockImplementation(async (targetHost: string, method: string, params?: unknown) => {
+        if (targetHost === HOST_A) {
+          const p = params as { botId?: string | null; sessionIds?: string[] } | undefined
+          const tag =
+            method === 'bots.show'
+              ? `bots.show:${String(p?.botId)}`
+              : `sessions.show:${(p?.sessionIds ?? []).join(',')}`
+          orderA.push(tag)
+          if (tag === 'bots.show:bot-a') await firstAGate
+        } else {
+          orderOther.push(`${targetHost}:${method}`)
+        }
+        return { ok: true }
+      })
+      localReq.mockImplementation(async (method: string) => {
+        if (method === 'sessions.show' || method === 'bots.show') orderOther.push(`local:${method}`)
+        return { ok: true }
+      })
+
+      const p1 = hostAt(HOST_A, 'bots.show', { botId: 'bot-a', opened: true })
+      const p2 = hostAt(HOST_A, 'sessions.show', { sessionIds: [], focused: true })
+      const p3 = hostAt(HOST_A, 'bots.show', { botId: 'bot-b', opened: true })
+      const p4 = host('sessions.show', {
+        sessionIds: ['known-local-1', scopedA, scopedB],
+        focused: true,
+        opened: [scopedA],
+      })
+      const p5 = hostAt(HOST_A, 'bots.show', { botId: null })
+
+      // While `HOST_A` is stalled on `bots.show:bot-a`, `local` and `HOST_B` complete without head-of-line blocking.
+      await vi.waitFor(() =>
+        expect([...orderOther].sort()).toEqual(
+          ['local:sessions.show', `${HOST_B}:sessions.show`].sort(),
+        ),
+      )
+      expect(orderA).toEqual(['bots.show:bot-a'])
+
+      releaseFirstA()
+      await Promise.all([p1, p2, p3, p4, p5])
+      expect(orderA).toEqual([
+        'bots.show:bot-a',
+        'sessions.show:',
+        'bots.show:bot-b',
+        'sessions.show:shared-id',
+        'bots.show:null',
+      ])
     } finally {
       followRemoteHosts(() => true)
       followPairedRemoteHosts(() => false)
@@ -4683,9 +4738,7 @@ describe('strict session host resolution and no silent local fallback (#11158)',
 
   it('keeps a Bot work session on HOST_B usable when Bot home HOST_A mentions it (both arrival orders)', async () => {
     const localReq = vi.fn(async () => ({ summary: null }))
-    const remoteReq = vi.fn(async (_hostId: string, method: string) =>
-      method === 'projects.list' || method === 'agents.list' ? [] : { ok: true },
-    )
+    const remoteReq = vi.fn(async () => ({ ok: true }))
     const prevWindow = (globalThis as { window?: unknown }).window
     ;(globalThis as { window?: unknown }).window = {
       kettu: {
@@ -4820,9 +4873,7 @@ describe('strict session host resolution and no silent local fallback (#11158)',
       }
       return undefined
     })
-    const remoteReq = vi.fn(async (_hostId: string, method: string) =>
-      method === 'projects.list' || method === 'agents.list' ? [] : { ok: true },
-    )
+    const remoteReq = vi.fn(async () => ({ ok: true }))
     const prevWindow = (globalThis as { window?: unknown }).window
     ;(globalThis as { window?: unknown }).window = {
       kettu: {

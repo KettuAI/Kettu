@@ -1006,6 +1006,9 @@ describe("a device's notifications", () => {
     await expect(
       resumed.port.request('sessions.show', { sessionIds: 'invalid' as unknown as string[] }),
     ).rejects.toThrow()
+    await expect(
+      resumed.port.request('sessions.show', { sessionIds: [123 as unknown as string] }),
+    ).rejects.toThrow()
     await resumed.port.request('sessions.show', { sessionIds: [], focused: true })
     await localWindow.request('sessions.prompt', {
       sessionId: session.id,
@@ -1051,6 +1054,9 @@ describe("a device's notifications", () => {
     await resumedPrompt.port.request('bots.show', { botId: bot.id, opened: true })
     await resumedPrompt.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    // Sending `sessions.show({ sessionIds: [], focused: true })` while backgrounded rewrites to `focused: false`,
+    // and returning to foreground (`pace: 0`) with `shown.size === 0` restores `focused: true` before replaying `bots.show`.
+    await resumedPrompt.port.request('sessions.show', { sessionIds: [], focused: true })
     const job1 = await localWindow.request('bots.dispatch', {
       botId: bot.id,
       targetHostId: null,
@@ -1068,12 +1074,37 @@ describe("a device's notifications", () => {
       .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
       .toBe(false)
 
-    // Transient network drop (`paceMs === 0`) on the chatless Bot preserves `bot.unread` upon passive resume.
+    // If another device creates the Bot's first chat and marks it manually unread while this device is backgrounded,
+    // returning to foreground clears `bot.unread` without clearing `manualUnread`.
+    await resumedPrompt.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    const { sessionId: botChatId } = await localWindow.request('bots.sendMain', {
+      botId: bot.id,
+      text: 'First chat while device away',
+    })
+    await expect.poll(() => localWindow.summary(botChatId)?.status).toBe('ready')
+    await localWindow.request('sessions.markUnread', { sessionId: botChatId, unread: true })
+    expect(localWindow.summary(botChatId)?.manualUnread).toBe(true)
+    await resumedPrompt.send({ type: 'pace', ms: 0 })
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
+      .toBe(false)
+    expect(localWindow.summary(botChatId)?.manualUnread).toBe(true)
+    expect(localWindow.summary(botChatId)?.attention).toBe('unread')
+
+    // Transient network drop (`paceMs === 0`) on a chatless Bot preserves `bot.unread` upon passive resume.
+    const bot2 = await localWindow.request('bots.create', {
+      name: 'Remote Chatless Drop Bot',
+      handle: 'remotechatlessdrop',
+      agentId: 'fake-agent',
+      grants: [{ kind: 'project', hostId: null, path: t.agent.project, level: 'commands' }],
+    })
+    await resumedPrompt.port.request('bots.show', { botId: bot2.id, opened: true })
     const receivedBeforeBotDrop = receivedBeforePromptDrop + resumedPrompt.received()
     resumedPrompt.close()
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
     const job2 = await localWindow.request('bots.dispatch', {
-      botId: bot.id,
+      botId: bot2.id,
       targetHostId: null,
       projectPath: t.agent.project,
       worktree: false,
@@ -1082,7 +1113,7 @@ describe("a device's notifications", () => {
     })
     await expect.poll(() => localWindow.summary(job2.sessionId!)?.status).toBe('ready')
     await expect
-      .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot2.id })).unread)
       .toBe(true)
     const resumed2 = await t.connect(undefined, {
       protocol: { min: 1, max: PROTOCOL_VERSION },
@@ -1092,7 +1123,7 @@ describe("a device's notifications", () => {
     expect(resumedWelcome2.resumed).toBeDefined()
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
     await new Promise((resolve) => setTimeout(resolve, 50))
-    expect((await localWindow.request('bots.get', { botId: bot.id })).unread).toBe(true)
+    expect((await localWindow.request('bots.get', { botId: bot2.id })).unread).toBe(true)
   })
 })
 

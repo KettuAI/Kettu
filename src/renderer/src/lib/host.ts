@@ -235,6 +235,16 @@ function learnDeviceHomeHost(deviceId: string, botId: string, requestId: unknown
 /** The other hosts that last heard which of their sessions the window shows. */
 const showing = new Set<string>()
 const botShowing = new Set<string>()
+const showQueues = new Map<string | null, Promise<unknown>>()
+
+function enqueueHostShow<T>(hostId: string | null, run: () => Promise<T>): Promise<T> {
+  const next = (showQueues.get(hostId) ?? Promise.resolve()).then(run, run)
+  const tracked = next.finally(() => {
+    if (showQueues.get(hostId) === tracked) showQueues.delete(hostId)
+  })
+  showQueues.set(hostId, tracked)
+  return next
+}
 
 /** Deeper than any request, result or event nests. */
 const MAX_DEPTH = 64
@@ -270,6 +280,7 @@ export function forgetHostSessions(hostId: string): void {
   for (const [id, on] of deviceHomeHosts) if (on === hostId) deviceHomeHosts.delete(id)
   showing.delete(hostId)
   botShowing.delete(hostId)
+  showQueues.delete(hostId)
 }
 
 /** The other host a terminal runs on, or null for this computer's and the unknown. */
@@ -567,6 +578,12 @@ export function hostAt<M extends HostMethod>(
   method: M,
   given: HostParams<M>,
 ): Promise<HostResult<M>> {
+  const isShow = method === 'sessions.show' || method === 'bots.show'
+  if (isShow && hostId !== null && knownRemoteHost(hostId)) {
+    const showParams = given as { botId?: string | null; focused?: boolean } | undefined
+    if (method === 'bots.show') botShowing[showParams?.botId ? 'add' : 'delete'](hostId)
+    if (method === 'sessions.show' && showParams?.focused === false) showing.add(hostId)
+  }
   const params = withArtifactTypes(method, given)
   const contextSessionId =
     typeof params === 'object' &&
@@ -575,21 +592,18 @@ export function hostAt<M extends HostMethod>(
       ? (params as { sessionId: string }).sessionId
       : undefined
   if (hostId === null) {
-    const request = window.kettu.agents.request(method, params).then((result) => {
+    const sendLocal = () => window.kettu.agents.request(method, params)
+    const request = (isShow ? enqueueHostShow(null, sendLocal) : sendLocal()).then((result) => {
       fromLocalHost(method, result, contextSessionId)
       return result
     }, rethrowPortError)
     return noteHostRequest(method, given, request)
   }
-  const p = knownRemoteHost(hostId) && (given as { botId?: string | null; focused?: boolean })
-  if (method === 'bots.show') botShowing[p && p.botId ? 'add' : 'delete'](hostId)
-  if (method === 'sessions.show' && p && p.focused === false) showing.add(hostId)
-  const request = window.kettu.hosts
-    .request(hostId, method, toHost(method, params, 0))
-    .then(
-      (result) => fromHost(hostId, method, result, contextSessionId) as HostResult<M>,
-      rethrowPortError,
-    )
+  const sendRemote = () => window.kettu.hosts.request(hostId, method, toHost(method, params, 0))
+  const request = (isShow ? enqueueHostShow(hostId, sendRemote) : sendRemote()).then(
+    (result) => fromHost(hostId, method, result, contextSessionId) as HostResult<M>,
+    rethrowPortError,
+  )
   return noteHostRequest(method, given, request)
 }
 
@@ -609,10 +623,19 @@ async function showOnHosts(
   })
   for (const id of botShowing) if (knownRemoteHost(id)) showing.add(id)
   await dispatchShowOnHosts(sessionIds, showing, {
+    hostOf: (id) => resolveSessionHost(id) ?? null,
     sendLocal: (ids) =>
-      window.kettu.agents.request('sessions.show', payload(ids)).catch(rethrowPortError),
+      enqueueHostShow(null, async () => {
+        const keep = await Promise.all(
+          ids.map((id) =>
+            resolveSessionHost(id) === null ? true : probeLocalSession(id).catch(() => false),
+          ),
+        )
+        return window.kettu.agents
+          .request('sessions.show', payload(ids.filter((_, i) => keep[i])))
+          .catch(rethrowPortError)
+      }),
     sendRemote: (hostId, ids) => hostAt(hostId, 'sessions.show', payload(ids)),
-    probeLocal: probeLocalSession,
   })
 }
 

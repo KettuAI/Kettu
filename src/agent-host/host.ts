@@ -4721,7 +4721,7 @@ export class AgentHost {
           }
         },
         isSessionInFront: (sessionId) => this.sessions.inFrontForUnread(sessionId),
-        sees: (portId, opened, sameBot) => this.sessions.sees(portId, opened, sameBot),
+        portFocus: this.sessions.portFocus,
         shownChanged: (sessionId) => this.sessions.syncShown(sessionId),
         markRead: (sessionId) => this.sessions.noteSeen(sessionId),
         opened: (sessionId) => this.sessions.noteOpened(sessionId),

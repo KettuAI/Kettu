@@ -899,9 +899,7 @@ const frontBot = new FrontBotTracker()
 const openedSessions = new OpenedSessionsTracker()
 let lastShownTask: string | null = null
 let lastShownBot: { botId: string | null; chat: string | null } = { botId: null, chat: null }
-const front = { focused: true, q: new Map<string | null, Promise<unknown>>() }
-const syncHost = (h: string | null, a: () => unknown, b?: () => unknown) =>
-  front.q.set(h, (front.q.get(h) ?? Promise.resolve()).then(a, a).then(b)).get(h)!
+let wasFocused = true
 // Keep main-window hidden state so minimized/hidden windows do not report foreground sessions.
 let windowHidden = false
 
@@ -1006,19 +1004,18 @@ function showFront(again = false): void {
     ...shownSides(layoutIds),
   ])
   const focused = !windowHidden && !isWindowUnfocused()
-  const flip = front.focused !== (front.focused = focused)
+  const flip = wasFocused !== (wasFocused = focused)
   const key =
     sessionIds.length === 0 && focused
       ? ''
       : `${focused ? '1' : '0'}\n${sessionIds.map((id) => `${sessionHost(id) ?? ''}\0${id}`).join('\n')}`
-  let botOpen = focused && !isAutomaticNavigation() && lastShownBot.botId !== activeBotId
+  const botOpen = focused && !isAutomaticNavigation() && lastShownBot.botId !== activeBotId
   const opened = noteOpened()
   if (opened.length > 0) {
     clearOpenedMarks(opened)
     remindedSessionsOpened(opened)
   }
   const sessionsState = useSessionsStore.getState()
-  if (!botOpen) botOpen = botMainSessionId ? opened.includes(botMainSessionId) : focused && flip
   const mayClear = (id?: string, h = id ? sessionHost(id) : botHome): boolean =>
     focused && (!(isWeb || h) || flip || (id ? opened.includes(id) : botOpen))
   const unreadShownSessions = windowHidden
@@ -1028,7 +1025,7 @@ function showFront(again = false): void {
     activeBotId !== null &&
     botMainSessionId !== null &&
     unreadByItself(sessionsState.byId[botMainSessionId])
-  frontSessions.sync({
+  const sentSessions = frontSessions.sync({
     sessionIds,
     key,
     unreadSessionIds: unreadShownSessions,
@@ -1053,10 +1050,23 @@ function showFront(again = false): void {
     unread: mayClear() && (botUnreadWhileShown || shownChatUnread),
     force: again || (focused && flip && !botMainSessionId && activeBotId !== null),
     // `sessions.show` tells which chat was opened.
-    send: (h, p, show = () => hostAt(h, 'bots.show', p.botId ? { ...p, opened: botOpen } : p)) =>
-      p.botId && !sessionIds.some((s) => sessionHost(s) === h)
-        ? syncHost(h, () => hostAt(h, 'sessions.show', { sessionIds: [], focused }), show)
-        : syncHost(h, show),
+    send: (targetHost, params) => {
+      if (params.botId !== null) {
+        const hostSessionIds = sessionIds.filter((id) => sessionHost(id) === targetHost)
+        if (hostSessionIds.length === 0 || !sentSessions) {
+          void hostAt(targetHost, 'sessions.show', {
+            sessionIds: hostSessionIds,
+            ...(hostSessionIds.length > 0 ? { reminders: true, opened: [] } : {}),
+            focused,
+          })
+        }
+      }
+      return hostAt(
+        targetHost,
+        'bots.show',
+        params.botId !== null ? { ...params, opened: botOpen } : params,
+      )
+    },
     onClearUnread: () => {
       if (!mayClear()) return
       if (activeBotId !== null) {

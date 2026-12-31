@@ -2498,8 +2498,10 @@ class DeviceSession {
     this.devices?.setForeground(this.foreground)
     if (!this.port) return
     if (this.foreground) {
-      if (!this.hostShown && this.shown.size > 0) {
-        this.hostShown = true
+      const replayEmptyBotFocus =
+        !this.hostShownBot && this.shownBot !== null && this.shownFocused !== undefined
+      if (!this.hostShown && (this.shown.size > 0 || replayEmptyBotFocus)) {
+        this.hostShown = this.shown.size > 0
         void this.ask('sessions.show', {
           sessionIds: [...this.shown],
           ...(this.shownFocused !== undefined ? { focused: this.shownFocused } : {}),
@@ -2516,14 +2518,14 @@ class DeviceSession {
       }
       return
     }
-    if (this.hostShown) {
+    const blur = this.paceMs >= BACKGROUND_PACE_MS
+    if (this.hostShown || (this.hostShownBot && blur)) {
       this.hostShown = false
-      const blur = this.paceMs >= BACKGROUND_PACE_MS ? { focused: false } : {}
-      void this.ask('sessions.show', { sessionIds: [], ...blur }).catch(() => {})
+      const p = blur ? ((this.shownFocused ??= true), { focused: false }) : {}
+      void this.ask('sessions.show', { sessionIds: [], ...p }).catch(() => {})
     }
     if (this.hostShownBot) {
       this.hostShownBot = false
-      this.openedBotAway ||= this.paceMs >= BACKGROUND_PACE_MS && !this.shown.size
       void this.ask('bots.show', { botId: null }).catch(() => {})
     }
   }
@@ -2553,8 +2555,10 @@ class DeviceSession {
       this.server.setFocusedSessions(this.device.id, list)
       if (!this.foreground) {
         this.hostShown = false
-        if (Array.isArray(ids))
+        if (Array.isArray(ids) && ids.every((v) => typeof v === 'string')) {
+          this.shownFocused ??= true
           outgoing = { ...request, params: { sessionIds: [], focused: false } }
+        }
         this.server.options.notifications?.()?.deviceChanged()
       } else {
         this.hostShown = list.length > 0

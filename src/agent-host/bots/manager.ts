@@ -1853,36 +1853,33 @@ export class BotManager {
     chatSessionId?: string | null,
     opened?: boolean,
   ): Promise<void> {
-    const same = this.shownBots.get(portId) === botId
+    const sameBot = this.shownBots.get(portId) === botId
     const previous = this.shownSessionOf(portId)
     if (botId === null) {
       this.shownBots.delete(portId)
       this.shownChats.delete(portId)
-      this.deps.sessions.sees?.(portId, null, false)
+      this.deps.sessions.portFocus?.clearBot(portId)
       if (previous) this.deps.sessions.shownChanged?.(previous)
       return
     }
     this.shownBots.set(portId, botId)
     const expectedChat = chatSessionId || undefined
-    const open = opened ?? (!same || this.shownChats.get(portId) !== expectedChat)
-    const mayRead = this.deps.sessions.sees?.(portId, open, same) ?? true
+    const open = opened ?? (!sameBot || this.shownChats.get(portId) !== expectedChat)
+    this.deps.sessions.portFocus?.showBot(portId, open, sameBot, expectedChat)
     if (expectedChat) this.shownChats.set(portId, expectedChat)
     else this.shownChats.delete(portId)
     await this.load()
-    if (this.shownBots.get(portId) !== botId || this.shownChats.get(portId) !== expectedChat) {
-      return
-    }
+    if (this.shownBots.get(portId) !== botId || this.shownChats.get(portId) !== expectedChat) return
     const shown = this.shownSessionOf(portId)
     if (previous && previous !== shown) this.deps.sessions.shownChanged?.(previous)
     const bot = this.bots.get(botId)
-    if (!bot || !mayRead || this.deps.sessions.sees?.(portId, true) === false) return
-    if (bot.unread) {
-      await this.setBotUnread(botId, false)
-    }
-    await this.failures.botSeen(botId)
+    if (!bot) return
+    const mayRead = this.deps.sessions.portFocus?.showBot(portId, false, true, shown) ?? true
+    if (mayRead && bot.unread) await this.setBotUnread(botId, false)
+    if (mayRead) await this.failures.botSeen(botId)
     if (shown) {
-      if (opened ?? previous !== shown) this.deps.sessions.opened?.(shown)
-      this.deps.sessions.markRead?.(shown)
+      if (mayRead && (opened ?? previous !== shown)) this.deps.sessions.opened?.(shown)
+      if (mayRead) this.deps.sessions.markRead?.(shown)
       if (previous !== shown) this.deps.sessions.shownChanged?.(shown)
     }
     if (bot.external) this.external.shown(bot, shown)
@@ -1982,11 +1979,9 @@ export class BotManager {
   }
 
   private isBotInFront(bot: Bot): boolean {
-    for (const [p, id] of this.shownBots)
-      if (id === bot.id && this.deps.sessions.sees?.(p, false, null) !== false) return true
-    return this.openChatSessions(bot).some(
-      (sessionId) => this.deps.sessions.isSessionInFront?.(sessionId) === true,
-    )
+    for (const [portId, id] of this.shownBots)
+      if (id === bot.id && this.deps.sessions.portFocus?.isBotInFront(portId) !== false) return true
+    return this.openChatSessions(bot).some((id) => !!this.deps.sessions.isSessionInFront?.(id))
   }
 
   private writeBot(botId: string, write: () => Promise<void>): Promise<void> {
