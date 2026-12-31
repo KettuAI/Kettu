@@ -7,6 +7,7 @@ import { open, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { ChannelFileKind } from '@shared/bot-reply-files'
 import type { Platform } from '@shared/platform'
+import { cutText } from '@shared/whole-text'
 import { inferStepAttachmentMimeType } from '@shared/workflow-step-attachments'
 import {
   canonicalizePath,
@@ -66,12 +67,6 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
   '.webm': 'video/webm',
 }
 
-function mimeTypeOf(name: string): string {
-  return (
-    MIME_TYPES[path.extname(name).toLowerCase()] ?? inferStepAttachmentMimeType({ name, type: '' })
-  )
-}
-
 /** Where `value` really leads; null when it leads nowhere. */
 function realOf(value: string, platform: Platform): Promise<string | null> {
   return canonicalizePath(value, platform, realpath).catch(() => null)
@@ -115,12 +110,14 @@ export async function findLocalFile(
         'file may have.',
     )
   }
+  const fullName = api.basename(full).replace(/\p{Cc}/gu, '') || 'file'
+  const ext = api.extname(fullName)
+  const mimeType =
+    MIME_TYPES[ext.toLowerCase()] ?? inferStepAttachmentMimeType({ name: fullName, type: '' })
   const name =
-    api
-      .basename(full)
-      .replace(/\p{Cc}/gu, '')
-      .slice(0, NAME_CHARS) || 'file'
-  const mimeType = mimeTypeOf(name)
+    fullName.length > NAME_CHARS && ext.length < NAME_CHARS
+      ? cutText(fullName, NAME_CHARS - ext.length) + ext
+      : cutText(fullName, NAME_CHARS)
   return {
     path: real,
     name,
