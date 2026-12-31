@@ -3086,7 +3086,11 @@ async function start(): Promise<void> {
     updateVersion: () => updater.targetVersion(),
     onUpdateConfirmation: (confirmation) => updater.handleUpdateConfirmation(confirmation),
     onUpdateCancelled: (info) => updater.handleUpdateCancelled(info),
-    onUpdateRestarting: (info) => updater.prepareRestartForInstall(info),
+    onUpdateRestarting: async (info) => {
+      // An installer on Windows may end this process before `shutDown` saves anything.
+      await appState.flush().catch(() => {})
+      return updater.prepareRestartForInstall(info)
+    },
   })
   const quitFlow = quit
   isAppQuitting = () => quitFlow.quitting
@@ -3658,6 +3662,7 @@ async function start(): Promise<void> {
 
   const handleQuerySessionEnd = (reasons?: readonly string[]): void => {
     markPendingSessionEnd(reasons)
+    void appState.flush().catch(() => {})
   }
   const handleSessionEndCancelled = (): void => {
     cancelPendingSessionEnd()
@@ -3677,6 +3682,7 @@ async function start(): Promise<void> {
       reasons && reasons.length > 0 ? { reasons: [...reasons] } : undefined,
     )
     flushLogSync()
+    void appState.flush().catch(() => {})
   }
   windowsSessionEnd = new WindowsSessionEndWatcher({
     onQuerySessionEnd: handleQuerySessionEnd,
