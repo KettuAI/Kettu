@@ -126,6 +126,18 @@ function speedOptionOf(
   )
 }
 
+export function botServiceTierOptions(
+  options: AgentOptions | null,
+  model: string | null,
+  tier: string,
+): Record<string, string | boolean> {
+  const meta = offeredServiceTierMeta(options, model)
+  if (!meta) return { service_tier: tier }
+  const matched = matchServiceTier(meta.tiers, tier)
+  if (!matched) return {}
+  return { [meta.optionId]: meta.type === 'boolean' ? matched.id !== 'standard' : matched.id }
+}
+
 /** Extracts offered speed / service tiers and underlying option metadata from cached options. */
 export function offeredServiceTierMeta(
   options: AgentOptions | null,

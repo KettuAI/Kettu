@@ -8953,6 +8953,7 @@ describe('start_session replaces and archive_completed_subsessions (#5825)', () 
 
 function makeToolDeps(overrides: {
   sessions: ToolSession[]
+  looksOnly?: SessionToolsDeps['looksOnly']
   toolFiles?: SessionToolFiles
   send?: SessionToolsDeps['send']
   limits?: StartedSessionLimits
@@ -8981,6 +8982,7 @@ function makeToolDeps(overrides: {
   const roles = overrides.roles ?? []
   return new SessionTools({
     toolFiles: overrides.toolFiles,
+    looksOnly: overrides.looksOnly,
     info: (id: string) => list.find((item) => item.id === id) ?? null,
     list: () => list,
     started: (id: string) => list.filter((item) => item.startedBy === id),
@@ -9048,6 +9050,7 @@ describe('session tool attachments', () => {
     const received: ToolMessage[] = []
     const callHost = vi.fn(async (host: string, method: string, payload: unknown) => {
       expect(host).toBe(target.hostId)
+      if (method === 'attachments.remove') return remote.remove(validate[method](payload).id)
       if (method === 'attachments.add') {
         const { source } = validate[method](payload)
         if (!('bytes' in source)) throw new Error('Expected uploaded bytes')
@@ -9154,6 +9157,85 @@ describe('session tool attachments', () => {
     }
   }
 
+  it('checks authority and the required field before staging any bytes', async () => {
+    const h = await setup(onTestFinished)
+    const add = vi.spyOn(h.local, 'add')
+    const readOnly = makeToolDeps({
+      sessions: [session('starter', null), session('child', 'starter')],
+      toolFiles: h.toolFiles,
+      looksOnly: () => true,
+    })
+    const attachments = h.files
+    const missing = await h.tools.call(caller, 'start_session', { attachments })
+    expect(text(missing)).toContain('prompt')
+    expect(
+      (await readOnly.call(caller, 'start_session', { attachments, prompt: 'Go' })).isError,
+    ).toBe(true)
+    const send = { id: 'child', text: 'Go', attachments }
+    expect((await readOnly.call(caller, 'send_message', send)).isError).toBe(true)
+    expect((await h.tools.call(caller, 'send_message', { ...send, id: 'starter' })).isError).toBe(
+      true,
+    )
+    expect(add).not.toHaveBeenCalled()
+  })
+
+  it('keeps files when the live child is adopted before a later lookup fails', async () => {
+    const h = await setup(onTestFinished)
+    h.start.mockResolvedValueOnce('no-longer-listed')
+    const result = await h.tools.call(caller, 'start_session', {
+      prompt: 'Go',
+      attachments: h.files,
+    })
+    expect(result.isError).toBe(true)
+    const prompt = h.start.mock.calls[0]![1].prompt
+    const part = Array.isArray(prompt) && prompt[1]
+    if (!part || part.type !== 'ref' || part.ref.kind !== 'attachment')
+      throw new Error('Missing file')
+    expect(h.local.view(part.ref.attachment.id)).toMatchObject({ name: 'photo.png' })
+  })
+
+  it('does not stage files for a Bot refused before its request is registered', async () => {
+    const h = await setup(onTestFinished)
+    const stage = vi.spyOn(h.toolFiles, 'stage')
+    const bot = makeToolDeps({
+      sessions: [{ ...session('starter', null), origin: 'bot_main', botId: 'bot' }],
+      botIdOfSession: () => 'bot',
+      botDispatch: async () => ({
+        requestId: '',
+        sessionId: null,
+        status: 'failed',
+        targetHostName: 'Home',
+        projectName: 'Workspace',
+        branch: null,
+        error: 'Permission denied',
+      }),
+      dispatcher: h.dispatcher,
+      toolFiles: h.toolFiles,
+    })
+    const result = await bot.call(caller, 'start_session', { prompt: 'Go', attachments: h.files })
+    expect(result.isError).toBe(true)
+    expect(stage).not.toHaveBeenCalled()
+  })
+
+  it('removes a partial remote upload and releases local records once', async () => {
+    const h = await setup(onTestFinished)
+    const release = vi.spyOn(h.local, 'release')
+    const remove = vi.spyOn(h.remote, 'remove')
+    const add = h.remote.add.bind(h.remote)
+    vi.spyOn(h.remote, 'add').mockImplementationOnce(add).mockRejectedValueOnce(new Error('full'))
+    const result = await h.tools.call(caller, 'send_message', {
+      id: 'child',
+      host: 'other-host',
+      text: 'Go',
+      attachments: h.files,
+      report: false,
+    })
+    expect(result.isError).toBe(true)
+    expect(remove).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledOnce()
+    expect(h.received).toEqual([])
+  })
+
   it('preserves binary uploads across the daemon JSON IPC boundary', async () => {
     const h = await setup(onTestFinished, true)
     const bytes = Buffer.from([0, 255, 128, 1, 0])
@@ -9175,15 +9257,22 @@ describe('session tool attachments', () => {
 
   it('queues only local ids for Bot work and loads the original bytes at dispatch', async () => {
     const h = await setup(onTestFinished)
-    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async () => ({
-      requestId: 'work',
-      sessionId: null,
-      status: 'queued',
-      targetHostName: 'Home',
-      projectName: 'Workspace',
-      branch: null,
-      error: null,
-    }))
+    let ids: string[] = []
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(
+      async ({ attachments }) => {
+        ids = await attachments!.ids()
+        attachments!.adopt()
+        return {
+          requestId: 'work',
+          sessionId: null,
+          status: 'queued',
+          targetHostName: 'Home',
+          projectName: 'Workspace',
+          branch: null,
+          error: null,
+        }
+      },
+    )
     const bot = makeToolDeps({
       sessions: [{ ...session('starter', null), origin: 'bot_main', botId: 'bot' }],
       botIdOfSession: () => 'bot',
@@ -9198,10 +9287,10 @@ describe('session tool attachments', () => {
     expect(result.isError, text(result)).toBeUndefined()
     expect(h.callHost).not.toHaveBeenCalled()
     const request = botDispatch.mock.calls[0]![0]
-    expect(request.attachmentIds).toHaveLength(1)
+    expect(ids).toHaveLength(1)
     expect(JSON.stringify(request)).not.toContain(h.root)
     await rm(h.files[1]!)
-    const message = await h.toolFiles.message(request.prompt, request.attachmentIds!, 'other-host')
+    const message = await h.toolFiles.message(request.prompt, ids, 'other-host')
     expect(message).toMatchObject([{ type: 'text' }, { ref: { kind: 'attachment' } }])
     const part = message[1]
     if (typeof part === 'string' || part?.type !== 'ref' || part.ref.kind !== 'attachment') {
@@ -9212,15 +9301,22 @@ describe('session tool attachments', () => {
 
   it.each(['work', ''])('keeps files only for recorded failures (%s)', async (requestId) => {
     const h = await setup(onTestFinished)
-    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async () => ({
-      requestId,
-      sessionId: null,
-      status: 'failed',
-      targetHostName: 'Home',
-      projectName: 'Workspace',
-      branch: null,
-      error: 'Launch failed',
-    }))
+    let id = ''
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(
+      async ({ attachments }) => {
+        id = (await attachments!.ids())[0]!
+        if (requestId) attachments!.adopt()
+        return {
+          requestId,
+          sessionId: null,
+          status: 'failed',
+          targetHostName: 'Home',
+          projectName: 'Workspace',
+          branch: null,
+          error: 'Launch failed',
+        }
+      },
+    )
     const bot = makeToolDeps({
       sessions: [{ ...session('starter', null), origin: 'bot_main', botId: 'bot' }],
       botIdOfSession: () => 'bot',
@@ -9233,7 +9329,6 @@ describe('session tool attachments', () => {
       attachments: [h.files[1]],
     })
     expect(result.isError).toBe(true)
-    const id = botDispatch.mock.calls[0]![0].attachmentIds![0]!
     if (requestId) expect(await h.local.bytes(h.local.get(id))).toEqual(h.audio)
     else expect(() => h.local.get(id)).toThrow()
   })
@@ -9335,6 +9430,7 @@ describe('session tool attachments', () => {
       await truncate(big, ATTACHMENT_BYTES + 1)
       for (const [attachments, error] of [
         [[secret], /outside/],
+        [[path.join(h.root, 'absent')], /outside/],
         [['..' + path.sep + 'private'], /outside/],
         [['photo.png', 'missing'], /not found/],
         [['directory'], /not a file/],

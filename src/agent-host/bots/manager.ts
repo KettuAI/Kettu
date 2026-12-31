@@ -154,7 +154,11 @@ import {
   compareBotQueue,
 } from '@shared/bots'
 import { BotOwnTools } from './own-tools'
-import { parseRemoteRequestMatch } from './remote-request-match'
+import {
+  parseRemoteRequestMatch,
+  type RemoteSessionMatch,
+  type ObservedSession,
+} from './remote-request-match'
 import {
   botToolSet,
   changeBotTools,
@@ -268,7 +272,7 @@ import { checkWorktreeBase } from '../worktrees/names'
 import { validateTargetWorktreeRepositories } from '../worktrees/task-folder'
 import { t } from '../i18n'
 import { canonicalizePath, pathKey, samePath } from '../paths'
-import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
+import { botServiceTierOptions } from '../started-options'
 import type { SessionStart } from '../turn-origin'
 import { BotChannelManager } from './channels/manager'
 import type {
@@ -705,18 +709,7 @@ export class BotManager {
   /** Request IDs with an in-flight remote `dispatch_session` call. */
   private readonly dispatchingRemote = new Set<string>()
   /** Remote `session_update` payloads observed while `dispatch_session` was still awaiting its RPC reply. */
-  private readonly observedRemoteDispatches = new Map<
-    string,
-    {
-      sessionId: string
-      branch?: string | null
-      worktree?: boolean
-      baseBranch?: string | null
-      createdAt?: number
-      state: BotWorkSessionState
-      deliveryAt?: number | null
-    }
-  >()
+  private readonly observedRemoteDispatches = new Map<string, ObservedSession>()
   /** Serializes `startWaitingFor(hostId)` per target host so concurrent online/list triggers never duplicate launches. */
   private readonly waitingHostFlushes = new Map<string, Promise<void>>()
   private readonly waitingHostFlushAgain = new Set<string>()
@@ -5827,7 +5820,7 @@ export class BotManager {
         this.pendingRework.delete(reqId)
         this.wakeBoundaries.delete(reqId)
         this.deliveryCleanupFailures.delete(reqId)
-        void this.deps.toolFiles?.releaseStaged(req)
+        void this.deps.toolFiles?.releaseStaged(req).catch(() => {})
         this.requests.delete(reqId)
       }
     }
@@ -9583,7 +9576,7 @@ export class BotManager {
   async handoffFollowUp(
     callerSessionId: string,
     targetSessionId: string,
-    text: ToolMessage,
+    message: ToolMessage | (() => Promise<ToolMessage>),
     now = false,
   ): Promise<ToolDelivery | null> {
     await this.load()
@@ -9605,6 +9598,7 @@ export class BotManager {
           'handoff_to_bot.',
       )
     }
+    const text = typeof message === 'function' ? await message() : message
     const { delivery } = await this.deliverToWorkSession(request.id, text, {
       from: {
         sessionId: callerSessionId,
@@ -10335,6 +10329,7 @@ export class BotManager {
       }
     }
 
+    const attachmentIds = params.attachments ? await params.attachments.ids() : params.attachmentIds
     // Re-evaluate `after` and check for cycles after all earlier awaits, right before registering
     // or superseding so concurrent dispatches cannot slip a cycle in across async boundaries.
     if (params.after !== undefined) {
@@ -10370,7 +10365,7 @@ export class BotManager {
       botId: bot.id,
       title,
       prompt,
-      ...(params.attachmentIds ? { attachmentIds: params.attachmentIds } : {}),
+      ...(attachmentIds?.length ? { attachmentIds } : {}),
       source: source ?? { kind: 'main' },
       ...this.channelMark(source?.sessionId ?? (fromMainChat ? bot.mainSessionId : null)),
       ...(parent ? { parentRequestId: parent.id } : {}),
@@ -10415,6 +10410,7 @@ export class BotManager {
       archivedAt: null,
     }
     this.requests.set(request.id, request)
+    params.attachments?.adopt()
     this.tellWorkAsked(request)
     this.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
@@ -10662,7 +10658,7 @@ export class BotManager {
     for (const earlier of group) {
       if (earlier.supersededBy) continue
       earlier.supersededBy = next.id
-      void this.deps.toolFiles?.releaseStaged(earlier)
+      void this.deps.toolFiles?.releaseStaged(earlier).catch(() => {})
       earlier.updatedAt = now
       this.pendingRework.delete(earlier.id)
       this.wakeBoundaries.delete(earlier.id)
@@ -10829,6 +10825,7 @@ export class BotManager {
       typeof params.role === 'string' && params.role.trim() !== '' ? params.role.trim() : null
     const effort = this.effortFor(bot, agentId, params.effort)
     const projectPath = await this.storage.ensureWorkspace(bot.id)
+    const attachmentIds = params.attachments ? await params.attachments.ids() : params.attachmentIds
     const resolvedBefore =
       params.after !== undefined ? this.awaitedRequest(bot.id, params.after) : before
     this.assertNoDependencyCycle(retried, resolvedBefore)
@@ -10850,7 +10847,7 @@ export class BotManager {
       botId: bot.id,
       title,
       prompt,
-      ...(params.attachmentIds?.length ? { attachmentIds: params.attachmentIds } : {}),
+      ...(attachmentIds?.length ? { attachmentIds } : {}),
       source: params.source ?? { kind: 'main' },
       ...this.channelMark(params.source?.sessionId ?? (fromMainChat ? bot.mainSessionId : null)),
       ...(parent ? { parentRequestId: parent.id } : {}),
@@ -10885,6 +10882,7 @@ export class BotManager {
       archivedAt: null,
     }
     this.requests.set(request.id, request)
+    params.attachments?.adopt()
     this.tellWorkAsked(request)
     this.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
@@ -11521,15 +11519,7 @@ export class BotManager {
   private async adoptRemoteSession(
     bot: Bot,
     request: BotRequest,
-    match: {
-      sessionId: string
-      branch?: string | null
-      worktree?: boolean
-      baseBranch?: string | null
-      createdAt?: number
-      state?: BotWorkSessionState | null
-      deliveryAt?: number | null
-    },
+    match: RemoteSessionMatch,
     options?: {
       inLaunch?: boolean
       skipApplyState?: boolean
@@ -11728,8 +11718,7 @@ export class BotManager {
     const writer = this.writesFiles(request)
     if (writer) this.launchingWriters.add(request.id)
     this.launching.add(request.id)
-    let postLaunchRemoteUpdate: Pick<BotRemoteRequestSessionMatch, 'state' | 'deliveryAt'> | null =
-      null
+    let postLaunchRemoteUpdate: ObservedSession | null = null
     const { attachmentIds: ids, targetHostId, prompt: body, status } = request
     const generation = this.requestGenerationOf(request.id)
     const files = this.deps.toolFiles
@@ -11737,7 +11726,7 @@ export class BotManager {
     let skipped = false
     const stale = () => {
       skipped =
-        !!ids &&
+        !!ids?.length &&
         (this.disposed ||
           this.requests.get(request.id) !== request ||
           request.status !== status ||
@@ -11746,25 +11735,22 @@ export class BotManager {
     }
     try {
       if (fromOutside && level === 'read') this.assertReadHeld(request)
-      const prompt = ids ? await files!.message(body, ids, targetHostId, copies) : body
+      if (request.attachmentsUnavailable)
+        throw invalidParams('Reattach the missing files in a new request.')
+      let prompt: ToolMessage = body
+      if (ids?.length) {
+        if (!files) throw new SessionToolError('invalid', 'Attachments are unavailable.')
+        prompt = await files.message(body, ids, targetHostId, copies)
+      }
       if (stale()) return request
       if (request.targetHostId === null) {
-        const extraOptions: Record<string, string | boolean> = {}
-        if (request.serviceTier) {
-          const meta = offeredServiceTierMeta(
-            this.deps.agentOptions?.(request.agentId) ?? null,
-            request.model,
-          )
-          if (meta) {
-            const matched = matchServiceTier(meta.tiers, request.serviceTier)
-            if (matched) {
-              extraOptions[meta.optionId] =
-                meta.type === 'boolean' ? matched.id !== 'standard' : matched.id
-            }
-          } else {
-            extraOptions.service_tier = request.serviceTier
-          }
-        }
+        const extraOptions = request.serviceTier
+          ? botServiceTierOptions(
+              this.deps.agentOptions?.(request.agentId) ?? null,
+              request.model,
+              request.serviceTier,
+            )
+          : {}
         const created = await this.deps.sessions.createWorkSession({
           projectPath: request.projectPath,
           agentId: request.agentId,
@@ -11852,6 +11838,8 @@ export class BotManager {
         const observed = this.observedRemoteDispatches.get(request.id)
         this.observedRemoteDispatches.delete(request.id)
         if (!remoteRes.ok) {
+          // A timed-out dispatch may already own the uploads on the other host.
+          if (remoteRes.code === 'timeout' && !remoteRes.unsent) copies.length = 0
           let adopted = false
           if (observed) {
             adopted = await this.adoptRemoteSession(bot, request, observed, {
@@ -11913,7 +11901,12 @@ export class BotManager {
       }
     } catch (err) {
       if (stale()) return request
-      if (ids && targetHostId && err instanceof SessionToolError && err.code === 'unavailable') {
+      if (
+        ids?.length &&
+        targetHostId &&
+        err instanceof SessionToolError &&
+        err.code === 'unavailable'
+      ) {
         this.holdForHost(request)
       } else {
         request.status = 'failed'
@@ -11926,8 +11919,9 @@ export class BotManager {
         this.launchingWriters.delete(request.id)
         this.noteFolderKind(request)
       }
-      if (skipped && !this.disposed) this.drainAfter(request)
-      if (copies.length && (skipped || !request.sessionId)) await files!.store.release(copies)
+      if (skipped && !this.disposed) this.wakeAfterLaunch(request, writer, true)
+      if (copies.length && (skipped || !request.sessionId))
+        await files?.releaseCopies(copies, targetHostId)
     }
     const launchedAsRunning = request.status === 'running'
     if (this.disposed) return request
@@ -11969,11 +11963,15 @@ export class BotManager {
       // Catch fast local failures/completions that fired while createWorkSession was still awaiting.
       await this.reconcileLocalRequestState(request, { treatMissingAsFailed: false })
     }
-    // Work that waited while this one started goes now, unless it changes files in place.
-    if (writer && !this.holdsFolder(request)) this.drainAfter(request, { waitersOnly: true })
-    // Its webhook may have been lowered while the session started.
-    this.webhookSessions.wake(request)
+    this.wakeAfterLaunch(request, writer, false)
     return request
+  }
+
+  private wakeAfterLaunch(request: BotRequest, writer: boolean, skipped: boolean): void {
+    // A skipped launch frees a concurrency slot as well as any folder waiters.
+    if (skipped) this.drainAfter(request)
+    else if (writer && !this.holdsFolder(request)) this.drainAfter(request, { waitersOnly: true })
+    this.webhookSessions.wake(request)
   }
 
   /** 重试或恢复任务：支持失败/过期/已停止/等待中重跑，以及审批超时与无审批卡中断态的恢复。 */
@@ -13361,7 +13359,7 @@ export class BotManager {
 
   /** Clears transient in-memory trackers for a permanently removed `BotRequest`. */
   private forgetRequestState(req: BotRequest): boolean {
-    void this.deps.toolFiles?.releaseStaged(req)
+    void this.deps.toolFiles?.releaseStaged(req).catch(() => {})
     this.heldAnswers.delete(req.id)
     this.pendingRework.delete(req.id)
     this.wakeBoundaries.delete(req.id)

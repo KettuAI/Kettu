@@ -7,22 +7,49 @@ import { attachmentMimeType, type Attachments, toArrayBuffer } from '../attachme
 import { findLocalFile, readLocalFile, type FilePlace } from '../bots/channels/local-files'
 import { invalid, notAllowed, SessionToolError } from './errors'
 import { text, type Args } from './args'
+import type { SessionToolsDeps } from './types'
+
+export interface PendingAttachments {
+  ids(): Promise<string[]>
+  message(hostId?: string | null): Promise<UserContent[]>
+  adopt(): void
+}
 
 export async function withAttachments<T>(
-  files: SessionToolFiles | undefined,
+  deps: SessionToolsDeps,
   caller: Caller,
   args: Args,
-  run: (caller: Caller, args: Args, ids?: string[]) => Promise<T>,
+  field: 'prompt' | 'text',
+  run: (caller: Caller, args: Args, batch?: PendingAttachments) => Promise<T>,
 ): Promise<T> {
+  if (deps.looksOnly?.(caller.sessionId))
+    throw notAllowed('A read-only side chat cannot dispatch or send messages.')
   const paths = args.attachments
   if (paths === undefined || (Array.isArray(paths) && !paths.length)) return run(caller, args)
+  const files = deps.toolFiles
   if (!files) throw notAllowed('Attachments are unavailable.')
-  const ids = await files.stage(caller, paths, text(args, 'prompt' in args ? 'prompt' : 'text'))
+  if (caller.external || caller.subagent) throw notAllowed('Only a session can attach files.')
+  const body = text(args, field)
+  // Defer reading until the target and the caller's authority have been checked.
+  let staged: string[] | undefined
+  const ids = async () => (staged ??= await files.stage(caller, paths, body))
+  let remote: string | null = null
+  const uploaded: string[] = []
+  let adopted = false
   try {
-    return await run(caller, args, ids)
-  } catch (error) {
-    await files.store.release(ids)
-    throw error
+    return await run(caller, args, {
+      ids,
+      async message(hostId) {
+        remote = hostId ?? null
+        return files.message(body, await ids(), remote, remote ? uploaded : undefined)
+      },
+      adopt() {
+        adopted = true
+      },
+    })
+  } finally {
+    if (staged && (!adopted || remote)) await files.store.release(staged)
+    if (!adopted && remote) await files.releaseCopies(uploaded, remote)
   }
 }
 
@@ -37,9 +64,15 @@ export class SessionToolFiles {
   // Cancelled and expired work can still be retried until it is replaced or removed.
   async releaseStaged(request: { attachmentIds?: string[] }): Promise<void> {
     const ids = request.attachmentIds
-    if (!ids) return
+    if (!ids?.length) return
     delete request.attachmentIds
     await this.store.release(ids)
+  }
+
+  async releaseCopies(ids: string[], hostId: string | null): Promise<void> {
+    if (!ids.length) return
+    if (!hostId) return this.store.release(ids)
+    await this.bridge({ kind: 'remove_attachments', hostId, ids }).catch(() => {})
   }
 
   // Snapshot bytes, never a path that could point elsewhere when a queued message runs.
@@ -77,7 +110,7 @@ export class SessionToolFiles {
     text: string,
     ids: string[],
     hostId?: string | null,
-    localCopies?: string[],
+    copies?: string[],
   ): Promise<UserContent[]> {
     const content: UserContent[] = [{ type: 'text', text }]
     for (const id of ids) {
@@ -96,12 +129,12 @@ export class SessionToolFiles {
         }
         attachment = reply.data as Attachment
         if (!attachment?.id) throw invalid(`Missing attachment id for "${name}".`)
-      } else if (localCopies) {
+      } else if (copies) {
         // The session consumes its records on send. Keep the Bot request's originals for retry.
         const source = { name: attachment.name, ...(await this.store.read(id)) }
         attachment = await this.store.add(source, null)
-        localCopies.push(attachment.id)
       }
+      copies?.push(attachment.id)
       content.push({ type: 'ref', ref: { kind: 'attachment', attachment } })
     }
     return content

@@ -539,9 +539,15 @@ export async function handleHostBridgeCall(params: {
           return { ok: true, data: historyFromSnapshot(snap) }
         }
       }
+      case 'remove_attachments':
+        await Promise.allSettled(
+          call.ids.map((id) => callHost(call.hostId, 'attachments.remove', { id })),
+        )
+        return { ok: true, data: null }
       case 'upload_attachment': {
         const { name, mimeType, dataBase64 } = call.source
-        const bytes = Uint8Array.from(Buffer.from(dataBase64, 'base64')).buffer
+        const buf = Buffer.from(dataBase64, 'base64')
+        const bytes = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
         const data = await callHost(call.hostId, 'attachments.add', {
           source: { name, mimeType, bytes },
           thumb: null,

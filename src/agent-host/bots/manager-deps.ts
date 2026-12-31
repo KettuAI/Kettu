@@ -638,6 +638,7 @@ export interface BotManagerDeps {
 
 export interface DispatchParams {
   attachmentIds?: string[]
+  attachments?: Pick<import('../session-tools/attachments').PendingAttachments, 'ids' | 'adopt'>
   botId: string
   targetHostId: string | null
   projectPath: string

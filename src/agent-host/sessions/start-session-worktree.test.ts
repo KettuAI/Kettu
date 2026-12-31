@@ -10,6 +10,8 @@ import { HostError, invalidParams } from '../errors'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
+import { Attachments } from '../attachments'
+import { attachmentStub } from '../validate/sessions'
 import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 import type { WorktreeManager } from '../worktrees/manager'
@@ -122,6 +124,7 @@ async function createWorktreeAndBotRoleHarness(options?: {
   const rolesMap = options?.roles ?? {}
 
   const sessions = new SessionManager({
+    attachments: new Attachments({ userDataPath: dir, log: () => {} }),
     platform: 'darwin',
     agents: {
       has: (id: AgentId) => id === 'codex' || id === 'claude-code',
@@ -298,6 +301,26 @@ describe('SessionManager.startFromTool same-project local worktree (#5899)', () 
 })
 
 describe('SessionManager.createBotWorkSession explicit role application (#5967)', () => {
+  it('rejects missing attachments before allocating a worktree or starting a session', async () => {
+    const h = await createWorktreeAndBotRoleHarness()
+    await expect(
+      h.sessions.createBotWorkSession({
+        projectPath: h.repoDir,
+        agentId: 'codex',
+        model: null,
+        prompt: [
+          { type: 'text', text: 'Check' },
+          { type: 'ref', ref: { kind: 'attachment', attachment: attachmentStub('gone') } },
+        ],
+        title: 'Check',
+        level: 'commands',
+        bot: { botId: 'bot-1', role: 'work', requestId: 'req-1', sourceKind: 'main' },
+      }),
+    ).rejects.toMatchObject({ code: 'not_found' })
+    expect(h.worktreeCreateCalls).toHaveLength(0)
+    expect(h.newSessionCalls).toHaveLength(0)
+  })
+
   it('resolves and applies explicit role instructions and role notice on Bot work sessions', async () => {
     const h = await createWorktreeAndBotRoleHarness({
       roles: {

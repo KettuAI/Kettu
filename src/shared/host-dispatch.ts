@@ -843,6 +843,7 @@ export type HostBridgeCall =
   | { kind: 'record_step_paths'; hostId: string; sessionId: string }
   | { kind: 'check_step_paths'; hostId: string; sessionId: string; allowedPaths: string[] }
   | { kind: 'read_history'; hostId: string; sessionId: string }
+  | { kind: 'remove_attachments'; hostId: string; ids: string[] }
   | {
       kind: 'upload_attachment'
       hostId: string

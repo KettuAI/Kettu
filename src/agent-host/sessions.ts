@@ -7182,6 +7182,7 @@ export class SessionManager {
       requestedModeGrantLevel(params.agentId, params.mode),
     )
     assertReadHold(params, level, agents)
+    const content = this.hydrate(messageContent(params.prompt))
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     const requestedCurrentBranch =
@@ -7259,7 +7260,6 @@ export class SessionManager {
       requestedMode,
       params.from?.outside === true,
     )
-    const content = this.hydrate(messageContent(params.prompt))
     const fromBot = params.from ?? this.botWorkFromSession(params.bot, level)
     live.first = {
       content,

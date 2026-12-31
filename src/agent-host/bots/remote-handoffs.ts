@@ -5,6 +5,7 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { SessionToolError } from '../session-tools/errors'
 import type {
   BotHandoffParams,
   BotHandoffStarted,
@@ -1142,7 +1143,7 @@ export class RemoteBotHandoffs {
     targetSessionId: string,
     text: string,
     now = false,
-    ids?: string[],
+    attachments?: string[] | (() => Promise<string[]>),
   ): Promise<ToolDelivery | null> {
     await this.load()
     const active = [...this.outbound.values()].find(
@@ -1163,18 +1164,29 @@ export class RemoteBotHandoffs {
       }
       return null
     }
-    const answer = await this.host.callRemote({
-      kind: 'agent_handoff_follow_up',
-      hostId,
-      payload: {
-        handoffId: active.id,
-        sourceSessionId: callerSessionId,
-        text: ids ? await this.host.deps.toolFiles!.message(text, ids, hostId) : text,
-        now,
-      },
-    })
-    if (!answer.ok) throw mapRemoteAnswerError(answer)
-    return (answer.data as RemoteAgentHandoffFollowUpResult) ?? { delivered: 'sent' }
+    const ids = typeof attachments === 'function' ? await attachments() : attachments
+    const files = this.host.deps.toolFiles
+    const copies: string[] = []
+    try {
+      let body: RemoteAgentHandoffFollowUpParams['text'] = text
+      if (ids?.length) {
+        if (!files) throw new SessionToolError('unavailable', 'Attachments are unavailable.')
+        body = await files.message(text, ids, hostId, copies)
+      }
+      const answer = await this.host.callRemote({
+        kind: 'agent_handoff_follow_up',
+        hostId,
+        payload: { handoffId: active.id, sourceSessionId: callerSessionId, text: body, now },
+      })
+      if (!answer.ok) {
+        if (answer.code === 'timeout' && !answer.unsent) copies.length = 0
+        throw mapRemoteAnswerError(answer)
+      }
+      return (answer.data as RemoteAgentHandoffFollowUpResult) ?? { delivered: 'sent' }
+    } catch (error) {
+      if (copies.length) await files?.releaseCopies(copies, hostId)
+      throw error
+    }
   }
 
   // ---------- Receiver side (Host B: target Bot's Home Host) ----------

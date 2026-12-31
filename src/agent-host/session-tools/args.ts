@@ -23,6 +23,31 @@ import {
 
 export type Args = Record<string, unknown>
 
+export function startArgs(input: unknown): Args {
+  return args(input, [
+    'prompt',
+    'attachments',
+    'host',
+    'project',
+    'worktree',
+    'repositories',
+    'baseBranch',
+    'title',
+    'agent',
+    'model',
+    'effort',
+    'service_tier',
+    'mode',
+    'role',
+    'report',
+    'detach',
+    'replaces',
+    'retry_of',
+    'after',
+    'visibility',
+  ])
+}
+
 export function args(value: unknown, allowed: readonly string[]): Args {
   const o = value ?? {}
   if (typeof o !== 'object' || Array.isArray(o)) throw invalid('The arguments must be an object.')

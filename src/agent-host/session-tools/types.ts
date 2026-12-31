@@ -412,7 +412,7 @@ export interface SessionToolsDeps {
   handoffFollowUp?(
     callerSessionId: string,
     targetSessionId: string,
-    text: ToolMessage,
+    text: ToolMessage | (() => Promise<ToolMessage>),
     now?: boolean,
   ): Promise<ToolDelivery | null>
   /** Sends a follow-up to a remote Bot session started via cross-host `handoff_to_bot`. */
@@ -422,7 +422,7 @@ export interface SessionToolsDeps {
     targetSessionId: string,
     text: string,
     now?: boolean,
-    ids?: string[],
+    ids?: () => Promise<string[]>,
   ): Promise<ToolDelivery | null>
   /**
    * 显式重新武装处于终态或已归档的 Bot 工作任务，供 `send_message` 返工使用；
@@ -469,7 +469,7 @@ export interface SessionToolsDeps {
     workspace?: boolean
     title: string
     prompt: string
-    attachmentIds?: string[]
+    attachments?: Pick<import('./attachments').PendingAttachments, 'ids' | 'adopt'>
     agentId?: AgentId
     model?: string | null
     effort?: string | null

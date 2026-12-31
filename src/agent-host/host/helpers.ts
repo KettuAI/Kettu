@@ -28,7 +28,7 @@ export function botDispatchParams(
     ...(params.workspace ? { workspace: true } : {}),
     title: params.title,
     prompt: params.prompt,
-    attachmentIds: params.attachmentIds,
+    attachments: params.attachments,
     ...(params.agentId ? { agentId: params.agentId } : {}),
     ...(params.model !== undefined ? { model: params.model } : {}),
     ...(params.effort !== undefined ? { effort: params.effort } : {}),
