@@ -140,7 +140,7 @@ function findStepNameForSession(
  * collapsed single-row main entry.
  */
 export function summarizeActivityWorkflow(
-  task: Pick<TaskSummary, 'steps' | 'needsYou' | 'error'>,
+  task: Pick<TaskSummary, 'steps' | 'needsYou' | 'error' | 'endedEarly'>,
   stepSessions: readonly SessionSummary[],
   byId?: Readonly<Record<string, SessionSummary>>,
 ): ActivityWorkflowSummary {

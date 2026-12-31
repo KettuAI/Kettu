@@ -116,6 +116,7 @@ export function RunResult({
   hostId,
   status,
   says,
+  halfway,
   deliverables,
   changes,
 }: {
@@ -123,6 +124,8 @@ export function RunResult({
   hostId: string | null
   status: Exclude<TaskStatus, 'running'>
   says: string | undefined
+  /** The steps that were at work when the user ended it as good as it is. */
+  halfway: readonly string[]
   deliverables: TaskDeliverable[]
   /** Absent when the folder's files may be from later work. */
   changes: RunChanges | null
@@ -131,10 +134,16 @@ export function RunResult({
   const projectPath = useSessionsStore((s) => s.byId[sessionId]?.projectPath ?? null)
   // Files that are only counted say themselves that they are not committed.
   const listed = useKnownChanges(changes?.folder ?? null)?.length === changes?.count
-  const text =
-    status === 'cancelled'
-      ? t(changes?.count && listed ? 'workflow.run.keptUncommitted' : 'workflow.run.kept')
-      : says?.trim()
+  const uncommitted = Boolean(changes?.count) && listed
+  let text = says?.trim()
+  if (status === 'cancelled') {
+    text = t(uncommitted ? 'workflow.run.keptUncommitted' : 'workflow.run.kept')
+  } else if (halfway.length > 0) {
+    text = t(uncommitted ? 'workflow.run.halfwayUncommitted' : 'workflow.run.halfway', {
+      count: halfway.length,
+      step: halfway.join(t('cards.listSeparator')),
+    })
+  }
   if (!text && deliverables.length === 0 && !changes?.count) return null
   return (
     <div className="ks-flow__result">

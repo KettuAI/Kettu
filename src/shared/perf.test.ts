@@ -145,6 +145,79 @@ describe('parseRendererPerfBatch', () => {
     ])
   })
 
+  it("keeps a long frame's scripts by our own names only", () => {
+    const frame = { cat: 'loaf', at: now, ms: 320, blockMs: 270, view: 'session' }
+    const { records } = parseRendererPerfBatch(
+      [
+        {
+          ...frame,
+          forcedMs: 120.4,
+          lastAction: 'view.session',
+          lastActionAgoMs: 42,
+          heapMb: 412,
+          scripts: [
+            {
+              ms: 300,
+              forcedMs: 120,
+              file: 'thread-D4.js',
+              pos: 12,
+              fn: 'draw',
+              by: 'DIV.onclick',
+            },
+            { ms: 9, file: '/Users/ann/plan.js', pos: 3, fn: 'plan', by: 'H2#plan.onclick' },
+            { ms: 8, file: 'thread-D4.js', fn: 'My plan', by: 'kettu-app://app/plan' },
+            { ms: 7, file: 'fourth.js' },
+          ],
+        },
+        // Fields that are not what they should be go alone, and an age needs its action.
+        { ...frame, forcedMs: 'x', heapMb: -1, scripts: 'plan', lastActionAgoMs: 42 },
+      ],
+      now,
+    )
+    expect(records).toEqual([
+      {
+        ...frame,
+        forcedMs: 120,
+        lastAction: 'view.session',
+        lastActionAgoMs: 42,
+        heapMb: 412,
+        scripts: [
+          { ms: 300, forcedMs: 120, file: 'thread-D4.js', pos: 12, fn: 'draw', by: 'DIV.onclick' },
+          { ms: 9 },
+          { ms: 8, file: 'thread-D4.js' },
+        ],
+      },
+      frame,
+    ])
+  })
+
+  it('keeps what a page holds and its first content to numbers and known names', () => {
+    const memory = {
+      cat: 'memory',
+      at: now,
+      view: 'session',
+      reason: 'timer',
+      upMin: 90,
+      nodes: 9_000,
+      sessions: 8,
+      entries: 2_400,
+      longestSession: 900,
+      keptSessions: 2,
+      caches: { runs: 120 },
+    }
+    const launch = { cat: 'launch', at: now, view: 'session', shown: 'session', ms: 4_100 }
+    const res = parseRendererPerfBatch(
+      [
+        { ...memory, heapMb: 512, caches: { runs: 120, '/Users/ann/plan': 3, webCards: 'plan' } },
+        launch,
+        { ...memory, reason: 'plan' },
+        { ...launch, shown: 'My plan' },
+      ],
+      now,
+    )
+    expect(res).toEqual({ records: [{ ...memory, heapMb: 512 }, launch], rejected: 2 })
+  })
+
   it('caps oversized batches to 64 records', () => {
     const batch = Array.from({ length: 80 }, () => ({
       cat: 'loaf',

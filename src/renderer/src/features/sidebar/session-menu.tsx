@@ -19,6 +19,8 @@ import {
   LinkSquare02Icon,
   MessageAdd01Icon,
   PencilEdit02Icon,
+  PictureInPictureExitIcon,
+  PinIcon,
   RefreshIcon,
   SidebarBottomIcon,
   SidebarRightIcon,
@@ -48,7 +50,9 @@ import {
   retrySession,
   treeIds,
 } from '@renderer/app/actions'
+import { pinOwnWindow } from '@renderer/app/always-on-top'
 import { emitAppEvent } from '@renderer/app/events'
+import { bringHere, openInOwnWindow, putBack } from '@renderer/app/session-window'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ForkIcon } from '@renderer/components/fork-icon'
 import {
@@ -65,6 +69,7 @@ import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { Button } from '@renderer/components/ui/button'
 import { RingSpinner } from '@renderer/components/ui/spinner'
 import {
+  DropdownMenuCheckboxItem,
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -104,6 +109,7 @@ import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { ownSession } from '@renderer/lib/window-role'
 import {
   agentName,
   agentsOn,
@@ -126,6 +132,12 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { clearSelection } from '@renderer/stores/session-selection'
+import {
+  closeOwnWindow,
+  showOwnWindow,
+  useInOwnWindow,
+  useSessionWindows,
+} from '@renderer/stores/session-windows'
 import {
   isMarkedUnread,
   hostOfSession,
@@ -283,7 +295,10 @@ export function SessionMenuItems({
 }) {
   const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots', 'composer'])
   const pane = usePane()
-  const canLeave = place === 'more' && !!pane && !pane.split && pane.view.kind === 'session'
+  const own = ownSession()
+  const canLeave = place === 'more' && !own && !!pane && !pane.split && pane.view.kind === 'session'
+  const elsewhere = useInOwnWindow(summary.id)
+  const pinnedWindow = useSessionWindows((s) => s.byId[summary.id]?.pinned === true)
   // The agents of the session's host that can run one now; More options opens New session with
   // every agent.
   const hostId = hostOfSession(summary)
@@ -763,6 +778,48 @@ export function SessionMenuItems({
       }
       case 'openInSplit':
         return <OpenInSplit summary={summary} key={name} />
+      case 'openInWindow':
+        return (
+          <DropdownMenuItem key={name} {...props} onClick={() => void openInOwnWindow(summary)}>
+            <MenuGlyph icon={LinkSquare02Icon} />
+            {t('row.openInWindow')}
+            {shortcut}
+          </DropdownMenuItem>
+        )
+      case 'showWindow':
+        return (
+          <DropdownMenuItem key={name} {...props} onClick={() => showOwnWindow(id)}>
+            <MenuGlyph icon={LinkSquare02Icon} />
+            {t('row.showWindow')}
+          </DropdownMenuItem>
+        )
+      case 'putBack':
+        return (
+          <DropdownMenuItem key={name} {...props} onClick={() => void putBack(id)}>
+            <MenuGlyph icon={PictureInPictureExitIcon} />
+            {t('row.putBack')}
+            {shortcut}
+          </DropdownMenuItem>
+        )
+      case 'pinWindow':
+        return (
+          <DropdownMenuCheckboxItem
+            key={name}
+            checked={pinnedWindow}
+            onCheckedChange={() => pinOwnWindow(id)}
+          >
+            <MenuGlyph icon={PinIcon} />
+            {t('row.pinWindow')}
+          </DropdownMenuCheckboxItem>
+        )
+      case 'closeWindow':
+        return (
+          <DropdownMenuItem key={name} onClick={() => closeOwnWindow()}>
+            <MenuGlyph icon={Cancel01Icon} />
+            {t('row.closeWindow')}
+            <DropdownMenuShortcut>{formatShortcut('Mod+W')}</DropdownMenuShortcut>
+          </DropdownMenuItem>
+        )
       case 'pullRequest': {
         const prs = sessionPullRequests(summary)
         if (prs.length === 1) {
@@ -1050,6 +1107,13 @@ export function SessionMenuItems({
     restart: restart !== null,
     scripts: place === 'more' && scripts !== undefined,
     remind,
+    ownWindow: !window.kettu.sessionWindows
+      ? undefined
+      : own
+        ? ('this' as const)
+        : elsewhere
+          ? ('open' as const)
+          : ('none' as const),
   }
   const worktreeItems = rowWorktreeItems({
     topLevel: summary.parentId === null && summary.origin !== 'task',
@@ -1439,10 +1503,12 @@ function OpenInSplit({ summary }: { summary: SessionSummary }) {
   const below = size ? canSplit(layout, focusedPane(layout).id, 'bottom', size) : null
   const open = (side: 'right' | 'bottom') => {
     if (!size) return
-    openInSplit(
-      { kind: 'session', sessionId: summary.id, projectPath: summary.projectPath },
-      side,
-      size,
+    void bringHere(summary.id, () =>
+      openInSplit(
+        { kind: 'session', sessionId: summary.id, projectPath: summary.projectPath },
+        side,
+        size,
+      ),
     )
   }
   return (

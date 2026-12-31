@@ -13,6 +13,7 @@ import {
   type ThemeRegistrationAny,
 } from 'shiki'
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
+import { countCache } from '@renderer/lib/cache-sizes'
 import { recordWorkerTask } from '@renderer/lib/perf-spans'
 import { tooLargeForHighlight } from '@shared/code-highlight-limit'
 import { normalizeCodeLanguage } from '@shared/code-language'
@@ -107,6 +108,7 @@ const loadingThemes = new Map<string, Promise<void>>()
 const loadingLangs = new Map<string, Promise<void>>()
 
 const tokenCache = new Map<string, CacheEntry>()
+countCache('codeBlocks', () => tokenCache.size)
 let totalCost = 0
 const streamPrefixes: StreamPrefix[] = []
 

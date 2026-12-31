@@ -33,7 +33,7 @@ patchedDependencies:
     hash: a9da5a210d9876d2244044840ee3c269a9825707ca0fa7fdbc54d2ffbff57c7d
     path: patches/react-resizable-panels@4.14.7.patch
   streamdown@2.8.3:
-    hash: 96a70e605870702e91015852240b72f8c94884a6815b87eac2c9c9089eaf28f5
+    hash: 87aea9b6b0045ca7dda1d92d2aa69247ea2fdfd5e812922ee3b7b109ead73e95
     path: patches/streamdown@2.8.3.patch
 
 importers:
@@ -382,7 +382,7 @@ importers:
         version: 1.17.0
       streamdown:
         specifier: 2.8.3
-        version: 2.8.3(patch_hash=96a70e605870702e91015852240b72f8c94884a6815b87eac2c9c9089eaf28f5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: 2.8.3(patch_hash=87aea9b6b0045ca7dda1d92d2aa69247ea2fdfd5e812922ee3b7b109ead73e95)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       tailwindcss:
         specifier: ^4.3.3
         version: 4.3.3
@@ -13642,7 +13642,7 @@ snapshots:
       es-errors: 1.3.0
       internal-slot: 1.1.0
 
-  streamdown@2.8.3(patch_hash=96a70e605870702e91015852240b72f8c94884a6815b87eac2c9c9089eaf28f5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+  streamdown@2.8.3(patch_hash=87aea9b6b0045ca7dda1d92d2aa69247ea2fdfd5e812922ee3b7b109ead73e95)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
       clsx: 2.1.1
       decode-named-character-reference: 1.3.0

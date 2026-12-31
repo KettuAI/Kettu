@@ -919,6 +919,11 @@ export interface TaskStepSummary {
   question?: string
   /** The user left this step out: the task passes through it. Omitted otherwise. */
   skipped?: true
+  /**
+   * Its agent was stopped before it handed anything in, as the task ended or the user left the step
+   * out: what it changed is still in its folder. Omitted otherwise.
+   */
+  stoppedHalfway?: true
   /** What its latest finished round brought about, in one short line; absent without one. */
   did?: string
   rounds: number
@@ -984,7 +989,10 @@ export interface TaskSummary {
   endedAt?: number | null
   /** The user ended it as done before its last step ("good as it is"); omitted otherwise. */
   endedEarly?: true
-  /** What came out of a task that ended done, in one or two sentences; absent without any. */
+  /**
+   * What came out of a task that ended done, in one or two sentences; absent without any, and when
+   * it was ended early with a step halfway.
+   */
   result?: string
   /**
    * The session whose suggestion card started it, whose row it takes in the sidebar; absent from

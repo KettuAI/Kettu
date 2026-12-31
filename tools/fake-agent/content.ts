@@ -354,6 +354,36 @@ Long paths and a URL, which have no whole words to keep:
 | Chunks | \`src/renderer/src/features/session/markdown/chunks.ts\` | https://github.com/KettuAI/Kettu/blob/main/src/renderer/src/features/session/markdown/chunks.ts |
 | Table fit | \`src/renderer/src/features/session/markdown/table-fit.ts\` | https://github.com/KettuAI/Kettu/blob/main/src/renderer/src/features/session/markdown/table-fit.ts |
 
+Long ids, and a note far longer than the others:
+
+| 到账时间 | 昵称 | 金额 | 档位 | 处理结果 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-31 00:41:43 | **Lin** | ¥10.00 | \`coffee\` | **已在墙上（跳过防重复）** | 已绑定账号 \`lin@example.com\`（\`b5c1f09c-ea73-45e2-ba95-65611ddd7bc7\`） |
+| 2026-12-31 11:11:48 | **爱喝豆浆** | ¥20.00 | \`coffee\` | **新增上墙** | 寄语：「很喜欢你们的设计，加油」；没有匹配到账号 f7ea9dc7-5cb1-4ceb-9950-1566aa9f5ccd |
+| 2026-12-31 21:42:23 | **禾** | ¥50.00 | \`coffee\` | **合并更新至已有节点赞助档案** | 匹配账号 \`hello@example.com\`（原 \`infra\` 档案 \`f71b9e71-786b-4b88-aa0a-00ae6b8e5ce6\`，保留其「德国 · 法兰克福」在役中继节点，展示名设为 \`禾\`，金额记 ¥50.00） |
+
+Sentences, which wrap:
+
+| 做法 | 好处 | 代价 |
+| --- | --- | --- |
+| **SQLite** | 查询快，几十万条也不卡；写到一半断电，数据也不会坏 | 要带一个原生模块，每个平台都得单独编译，安装包大 2 MB 左右 |
+| **JSON 文件** | 打开就能看，出问题时用户自己也能改 | 每次保存都要把整个文件重写一遍，超过 20 MB 会明显变慢 |
+
+A month in each column, which only slides:
+
+| 地区 | ${Array.from({ length: 12 }, (_, i) => `${i + 1} 月`).join(' | ')} | 全年 |
+| --- |${' --- |'.repeat(13)}
+${['华东', '华南', '华北', '西南']
+  .map((region, r) => {
+    const months = Array.from(
+      { length: 12 },
+      (_, i) => 1840 - r * 390 + ((i * 53 + r * 37) % 19) * 9,
+    )
+    const total = months.reduce((sum, value) => sum + value, 0)
+    return `| ${[region, ...[...months, total].map((value) => value.toLocaleString('en-US'))].join(' | ')} |`
+  })
+  .join('\n')}
+
 Nine columns of numbers:
 
 | Day | Sessions | Turns | Tokens in | Tokens out | Cache read | Cache write | Cost | Errors |

@@ -236,14 +236,7 @@ const browser = await chromium.connectOverCDP(String(endpoint))
 const page = await findMainWindow()
 // A step that cannot click or find what it needs fails fast; the crash checks explain why.
 page.setDefaultTimeout(10_000)
-page.on('pageerror', (error) => pending.push(`uncaught exception: ${error.message}`))
-page.on('crash', () => pending.push('the renderer process crashed'))
-page.on('console', (message) => {
-  if (message.type() !== 'error') return
-  const text = message.text()
-  if (FATAL_CONSOLE.some((pattern) => pattern.test(text))) pending.push(`console: ${text}`)
-  else consoleErrors.push(text.slice(0, 500))
-})
+watch(page)
 
 try {
   // The settings file turns onboarding on, so the first screen must be its welcome step; the
@@ -260,6 +253,7 @@ try {
   await walkSettings()
   await step('frames of a running session', () => checkBeat(browser, page, join(root, 'project')))
   await step('frames of a Bot at rest', () => checkRest(browser, page))
+  await walkSessionWindow()
   await walkTitleBars()
 } catch (error) {
   steps.push({ name: 'walk', ok: false, error: describe(error), ms: 0 })
@@ -611,6 +605,39 @@ async function walkSshAddDialog(ids) {
   })
 }
 
+/** A session's own window shows its thread, and brings the session back when it closes. */
+async function walkSessionWindow() {
+  const sessionId = await fakeSession()
+  if (!sessionId) return
+  const row = page.locator(`[data-session-id="${sessionId}"]`).first()
+  /** @type {import('playwright-core').Page | undefined} */
+  let own
+  await step('session window: open', async () => {
+    await row.click({ button: 'right' })
+    await page.locator('[role="menu"]:visible').first().waitFor()
+    await page.keyboard.press('w')
+    const until = Date.now() + 15_000
+    while (!own && Date.now() < until) {
+      own = appPages().find((candidate) => candidate !== page)
+      if (!own) await sleep(200)
+    }
+    if (!own) throw new Error('no window opened for the session')
+    watch(own)
+    await own.locator('[data-kettu-region="composer"]').first().waitFor({ timeout: 15_000 })
+    await row.locator('[data-own-window-mark]').waitFor({ state: 'attached' })
+    if ((await own.locator('[data-error-boundary], [data-session-id]').count()) > 0) {
+      throw new Error('the window shows more than its session')
+    }
+  })
+  await step('session window: back to the main window', async () => {
+    if (!own) throw new Error('the session has no window to come back from')
+    await own.getByRole('button', { name: /bring back to main window|放回主窗口/i }).click()
+    await row.locator('[data-own-window-mark]').waitFor({ state: 'detached' })
+    await page.locator('[data-composer]:visible').first().waitFor()
+    if (appPages().length !== 1) throw new Error('the window of the session stayed open')
+  })
+}
+
 // ---- Steps and checks
 
 /**
@@ -678,14 +705,31 @@ async function shoot(name) {
   return file
 }
 
+/** The pages of the app's windows: the main one and those of single sessions. */
+function appPages() {
+  return browser
+    .contexts()
+    .flatMap((context) => context.pages())
+    .filter((candidate) => /(?:\/renderer|^kettu-app:\/\/app)\/index\.html/.test(candidate.url()))
+}
+
+/** Fails the step under way on a crash of `target`. @param {import('playwright-core').Page} target */
+function watch(target) {
+  target.on('pageerror', (error) => pending.push(`uncaught exception: ${error.message}`))
+  target.on('crash', () => pending.push('the renderer process crashed'))
+  target.on('console', (message) => {
+    if (message.type() !== 'error') return
+    const text = message.text()
+    if (FATAL_CONSOLE.some((pattern) => pattern.test(text))) pending.push(`console: ${text}`)
+    else consoleErrors.push(text.slice(0, 500))
+  })
+}
+
 async function findMainWindow() {
   const until = Date.now() + 60_000
   while (Date.now() < until) {
-    for (const context of browser.contexts()) {
-      for (const candidate of context.pages()) {
-        if (/(?:\/renderer|^kettu-app:\/\/app)\/index\.html/.test(candidate.url())) return candidate
-      }
-    }
+    const [found] = appPages()
+    if (found) return found
     if (appExit) break
     await sleep(250)
   }

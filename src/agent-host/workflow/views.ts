@@ -1,6 +1,7 @@
 // What clients see of a task: its sidebar summary, its full view and what waits for the person.
 
 import {
+  doneSteps,
   isBackArrow,
   outcomeName,
   stepIndex,
@@ -25,6 +26,7 @@ import { collectStepRoundSessions } from '@shared/workflow-step-rows'
 import { currentLocale } from '../i18n'
 import { keptWorktrees } from './branch-worktrees'
 import { didOf, resultOf } from './brought-about'
+import { begun, stoppedHalfway } from './cut-short'
 import { arrowKey, stepOf } from './graph'
 import { isLeftOut } from './left-out'
 import type { LaneRecord, RoundRecord, TaskRecord } from './model'
@@ -45,11 +47,6 @@ export const WORKING: ReadonlySet<RoundState> = new Set(['starting', 'working', 
 
 export function laneOf(task: TaskRecord, laneId: string): LaneRecord | undefined {
   return task.lanes.find((lane) => lane.id === laneId)
-}
-
-/** Whether anyone worked in a round, or handed something in; one that was only queued has not. */
-function begun(round: Pick<RoundRecord, 'startedAt' | 'outcome'>): boolean {
-  return round.startedAt !== null || round.outcome !== null
 }
 
 function latestRound(task: TaskRecord, stepId: string): RoundRecord | undefined {
@@ -205,6 +202,7 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     const localizedName = stepName(task.workflow, step.id, locale)
     const did = didOf(rounds)
     const leftOut = isLeftOut(task, step.id)
+    const halfway = (leftOut || task.status !== 'running') && stoppedHalfway(rounds)
     return {
       id: step.id,
       name: step.name,
@@ -218,6 +216,7 @@ export function summaryOf(task: TaskRecord): TaskSummary {
         : {}),
       ...(task.status === 'running' && last?.question ? { question: last.question } : {}),
       ...(leftOut ? { skipped: true as const } : {}),
+      ...(halfway ? { stoppedHalfway: true as const } : {}),
       ...(did ? { did } : {}),
       rounds: (leftOut ? rounds.filter(begun) : rounds).length,
       agentId: last?.by?.agentId ?? latestWithSession?.agentId ?? null,
@@ -256,7 +255,8 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     if (round.by && !agents.includes(round.by.agentId)) agents.push(round.by.agentId)
   }
   const main = laneOf(task, 'main')
-  const result = resultOf(task)
+  const cutShort = steps.some((step) => step.stoppedHalfway && !step.skipped)
+  const result = task.endedEarly && cutShort ? null : resultOf(task)
   return {
     id: task.id,
     projectPath: task.projectPath,
@@ -501,8 +501,9 @@ export function canPinStep(task: TaskRecord, stepId: string): boolean {
 }
 
 /**
- * What the conversation a task started from is told when it ends: how, the steps that ran, how
- * long it took and what it delivered; `writtenBy` is the agent that wrote its workflow for it.
+ * What the conversation a task started from is told when it ends: how, the steps that ran (of one
+ * ended early, those that are done), how long it took and what it delivered; `writtenBy` is the
+ * agent that wrote its workflow for it.
  */
 export function deliveryOf(
   view: TaskView,
@@ -518,7 +519,7 @@ export function deliveryOf(
     taskId: view.id,
     title: view.title,
     status,
-    steps: ran.size,
+    steps: view.endedEarly ? doneSteps(view.steps) : ran.size,
     durationMs: Math.max(0, (view.endedAt ?? now) - view.createdAt),
     deliverables: (view.deliverables ?? []).map((item) => ({ ...item })),
     ...(view.result ? { result: view.result } : {}),

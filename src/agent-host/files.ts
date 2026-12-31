@@ -2372,6 +2372,7 @@ export class FilesService {
     return this.deps.exec('git', ['-c', 'core.quotepath=off', ...args], {
       cwd: root,
       timeoutMs: GIT_TIMEOUT_MS,
+      ...(args[0] === 'ls-files' ? { queueTimeoutMs: GIT_TIMEOUT_MS } : {}),
       maxBuffer: GIT_MAX_BUFFER,
     })
   }

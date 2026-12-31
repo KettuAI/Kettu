@@ -8,6 +8,7 @@ import {
   type PluginRefSource,
 } from '@shared/plugin-refs'
 import type { PluginViewError } from '@shared/plugin-views'
+import { countCache } from '@renderer/lib/cache-sizes'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 
@@ -28,6 +29,7 @@ interface PluginRefsStore {
 }
 
 export const usePluginRefsStore = create<PluginRefsStore>()(() => ({ byHost: {}, cards: {} }))
+countCache('pluginCards', () => Object.keys(usePluginRefsStore.getState().cards).length)
 
 const NONE: readonly PluginRefSource[] = []
 const keyOf = (hostId: string | null): string => hostId ?? ''

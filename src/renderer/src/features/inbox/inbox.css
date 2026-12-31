@@ -1072,7 +1072,7 @@
   color: var(--thread-ink);
 }
 
-.k-ib-md .markdown [data-streamdown='inline-code'] {
+.k-ib-md .markdown [data-streamdown='inline-code']:not(td *, th *) {
   padding: 1.5px 5px;
   border-radius: 5px;
   background: var(--bg-hover);
@@ -1088,31 +1088,8 @@
 }
 
 .k-ib-md .markdown [data-table-frame] {
-  width: 100%;
-}
-
-.k-ib-md .markdown [data-table-scroll] {
-  width: 100%;
-}
-
-.k-ib-md .markdown table {
-  min-width: 100%;
-  border-collapse: collapse;
-  font-size: calc(13.5px * var(--ui-scale));
-}
-
-.k-ib-md .markdown th {
-  padding: 6px 12px 6px 0;
-  border-bottom: 1px solid var(--border-default);
-  font-weight: var(--weight-medium);
-  text-align: left;
-  color: var(--thread-muted);
-}
-
-.k-ib-md .markdown td {
-  padding: 8px 12px 8px 0;
-  border-bottom: 1px solid var(--border-subtle);
-  font-variant-numeric: tabular-nums;
+  --prose-size: calc(13.5px * var(--ui-scale));
+  font-size: var(--prose-size);
 }
 
 .k-ib-md .markdown [data-streamdown='link'],

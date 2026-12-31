@@ -605,7 +605,8 @@ export interface IslandSnapshotWriterOptions {
 /**
  * Throttled, semantically deduplicated atomic JSON writer for the Dynamic Island snapshot.
  * Writes through a same-directory temp file (`0o600` on POSIX) + atomic `rename`, and writes a
- * clean offline snapshot synchronously on `dispose()`.
+ * clean offline snapshot synchronously on `dispose()`. The live writes, about one a second, are not
+ * flushed to disk: a power cut ends what they tell of anyway.
  */
 export class IslandSnapshotWriter {
   private readonly filePath: string
@@ -769,7 +770,6 @@ export class IslandSnapshotWriter {
       try {
         if (mode !== undefined) await handle.chmod(mode)
         await handle.writeFile(payload, 'utf8')
-        await handle.sync()
       } finally {
         await handle.close()
       }
