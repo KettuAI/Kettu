@@ -1043,7 +1043,7 @@ describe('ending a task early', () => {
   })
 })
 
-describe('ending a task early with a step in review', () => {
+describe('ending a task early with a step that handed in its work', () => {
   const REVIEW = 'you_review: true'
   const REVIEWED = flow({
     plan: { arrows: [['Done', 'build']], extra: REVIEW },
@@ -1078,7 +1078,7 @@ describe('ending a task early with a step in review', () => {
     await h.report('plan', null, 'Wrote the plan.')
     await review(h, 'plan', true)
     await h.report('build', null, 'Built the button. It is blue.')
-    expect(h.step('build')).toMatchObject({ state: 'needs_you', inReview: true })
+    expect(h.step('build')).toMatchObject({ state: 'needs_you', handedIn: true })
     return h
   }
 
@@ -1088,7 +1088,7 @@ describe('ending a task early with a step in review', () => {
     const view = await h.finishEarly()
     expect(h.states()).toMatchObject({ plan: 'done', build: 'done', check: 'not_reached' })
     expect(h.step('build').did).toBe('Built the button')
-    expect(h.step('build').inReview).toBeUndefined()
+    expect(h.step('build').handedIn).toBeUndefined()
     expect(h.step('build').stoppedHalfway).toBeUndefined()
     expect(h.cancelled).not.toContain(session)
     expect(view.result).toBe('Built the button. It is blue.')
@@ -1220,6 +1220,77 @@ describe('ending a task early with a step in review', () => {
     }
   })
 
+  const AUTO = { defaultStepAgent: { mode: 'auto' } } as const
+  const pick = (h: Harness, stepId: string, ...steps: string[]) =>
+    h.engine.pick(
+      h.round(stepId)!.sessionId!,
+      steps.map((step) => ({ step, agent: 'codex', model: 'opus', effort: null, reason: 'Fits' })),
+    )
+
+  it.each(['still at it', 'stuck at it'])(
+    'counts a step as done whose agent picks who goes on, %s',
+    async (how) => {
+      const h = await open({ workflow: LINE, ...AUTO })
+      await h.start({}, { sessionId: 'source' })
+      expect(offered(h)).toBe(false)
+      await h.report('plan', null, 'Wrote the plan.')
+      const session = h.round('plan')!.sessionId!
+      if (how === 'stuck at it') {
+        // Reminded once, it ended its turn again without a pick.
+        for (let i = 0; i < 2; i++) h.engine.turnEnded(session, { byUser: false })
+        await h.settle()
+        expect(h.round('plan')!.stuck).toMatchObject({ reason: 'no_pick' })
+      } else expect(h.round('plan')!.state).toBe('picking')
+      expect(offered(h)).toBe(true)
+
+      const view = await h.finishEarly()
+      expect(view).toMatchObject({ status: 'done', result: 'Wrote the plan.', needs: [] })
+      expect(h.step('plan')).toMatchObject({ state: 'done', did: 'Wrote the plan' })
+      expect(h.step('plan').handedIn).toBeUndefined()
+      expect(h.round('plan')!.stuck).toBeNull()
+      expect(h.told()).toContain('after 1 finished step.')
+      expect(h.told()).not.toContain('halfway')
+
+      // Its agent is stopped, and whatever it still sends changes nothing.
+      expect(h.cancelled).toEqual([session])
+      expect((await pick(h, 'plan', 'build')).accepted).toBe(false)
+      const again = { outcome: null, note: 'Wrote it twice.', artifactId: null }
+      expect(await h.engine.report(session, again)).toMatchObject({
+        accepted: false,
+        next: { kind: 'stop' },
+      })
+      h.engine.turnEnded(session, { byUser: false, cancelled: true })
+      await h.settle()
+      expect(h.ran()).toEqual(['plan'])
+      expect(h.ended).toHaveLength(1)
+      expect((await h.again()).view()).toMatchObject({ status: 'done', result: 'Wrote the plan.' })
+    },
+  )
+
+  it('merges the branch of a step whose agent picks who goes on', async () => {
+    const h = await open({ workflow: BRANCHES, ...AUTO })
+    await h.start()
+    await h.report('split')
+    await pick(h, 'split', 'front', 'back')
+    await h.settle()
+    await h.report('front')
+    await h.report('back', null, 'Did the back.')
+    expect(h.round('back')!.state).toBe('picking')
+    await h.finishEarly()
+    expect(h.merges).toEqual(['task-front into /wt/main', 'task-back into /wt/main'])
+    expect(lanes(h)).toEqual({ main: 'open', front: 'merged', back: 'merged' })
+    expect(h.view().result).toBe('Did the back.')
+  })
+
+  it('is stopped with the workflow while its agent picks', async () => {
+    const h = await open({ workflow: LINE, ...AUTO })
+    await h.start()
+    await h.report('plan')
+    await h.engine.cancel(h.view().id)
+    expect(h.states()).toMatchObject({ plan: 'not_reached' })
+    expect(h.view().status).toBe('cancelled')
+  })
+
   it('needs another step that is done while the only one is done again', async () => {
     const h = await open({ workflow: REVIEWED })
     await h.start()
@@ -1255,7 +1326,7 @@ describe('ending a task early with a step in review', () => {
     h.engine.waiting(h.round('build')!.sessionId!, true)
     await h.settle()
     expect(h.step('build').state).toBe('needs_you')
-    expect(h.step('build').inReview).toBeUndefined()
+    expect(h.step('build').handedIn).toBeUndefined()
     await h.finishEarly()
     expect(h.step('build')).toMatchObject({ state: 'not_reached', stoppedHalfway: true })
   })

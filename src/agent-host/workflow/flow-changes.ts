@@ -34,7 +34,7 @@ import type {
   TaskRecord,
   WaitingRecord,
 } from './model'
-import { holdWaitingEntriesAtStart, isPickStuck, unblockWaiting } from './round-state'
+import { hasHandedIn, holdWaitingEntriesAtStart, isPickStuck, unblockWaiting } from './round-state'
 import { laneOf, LIVE, summaryOf, WORKING } from './views'
 import {
   abortWorktreeMerge,
@@ -80,6 +80,8 @@ export interface FlowChangesHost {
   isUnder(task: TaskRecord, laneId: string, ancestorId: string): boolean
   split(task: TaskRecord, laneId: string, targets: string[]): Promise<void>
   stopRound(task: TaskRecord, round: RoundRecord): void
+  /** Stops what the round's session does, whatever becomes of the round. */
+  stopSession(task: TaskRecord, round: RoundRecord): void
   stopFrom(task: TaskRecord, target: string, except: string, keepLanes: readonly string[]): void
   afterReport(task: TaskRecord, round: RoundRecord): Promise<unknown>
   follow(task: TaskRecord, round: RoundRecord): Promise<unknown>
@@ -463,7 +465,8 @@ export class FlowChanges {
 
   /**
    * Ends the task as done where it is; the branches that are finished are merged first. A step that
-   * only waits for the user's review is done: they let it go by ending the task.
+   * handed in its work is done too: the user lets it go without their review, and nobody is left to
+   * pick for.
    */
   finishEarly(taskId: string, options?: ChangeOptions): Promise<TaskView> {
     return this.host.locked(async () => {
@@ -476,13 +479,13 @@ export class FlowChanges {
         (at) => at.sentBack,
       )
       const unfinished = new Set([
-        ...live.filter((r) => WORKING.has(r.state) || r.state === 'stuck').map((r) => r.lane),
+        ...live
+          .filter((r) => (WORKING.has(r.state) || r.state === 'stuck') && !hasHandedIn(r))
+          .map((r) => r.lane),
         ...redo.flatMap((at) => ('lane' in at ? at.lane : at.arrivals)),
       ])
       const arrived = new Set([
-        ...task.rounds
-          .filter((r) => r.state === 'done' || r.state === 'reviewing')
-          .map((r) => r.lane),
+        ...task.rounds.filter((r) => r.state === 'done' || hasHandedIn(r)).map((r) => r.lane),
         ...waiting.flatMap((w) => w.arrivals),
         ...live.flatMap((r) => r.merge?.lanes ?? []),
       ])
@@ -501,8 +504,12 @@ export class FlowChanges {
         if (before) before.notRedone = true
       }
       for (const round of live) {
-        if (round.state === 'reviewing') this.host.settle(task, round)
-        else this.host.stopRound(task, round)
+        if (hasHandedIn(round)) {
+          // An agent that still picks has nothing left to do.
+          if (round.state !== 'reviewing') this.host.stopSession(task, round)
+          round.limited = null
+          this.host.settle(task, round)
+        } else this.host.stopRound(task, round)
       }
       task.waiting = []
       task.ahead = {}

@@ -955,6 +955,7 @@ export class TaskEngine implements TaskSessionHooks {
       isUnder: (task, laneId, ancestorId) => this.isDescendantLane(task, laneId, ancestorId),
       split: (task, laneId, targets) => this.split(task, laneId, targets),
       stopRound: (task, round) => this.stopRound(task, round),
+      stopSession: (task, round) => this.stopRoundSession(task, round),
       stopFrom: (task, target, except, keep) => this.stopFrom(task, target, except, keep),
       afterReport: (task, round) => this.afterReport(task, round, false),
       follow: (task, round) => this.follow(task, round),

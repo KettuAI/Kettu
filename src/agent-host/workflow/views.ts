@@ -30,6 +30,7 @@ import { begun, stoppedHalfway } from './cut-short'
 import { arrowKey, stepOf } from './graph'
 import { isLeftOut } from './left-out'
 import type { LaneRecord, RoundRecord, TaskRecord } from './model'
+import { hasHandedIn } from './round-state'
 
 /** Rounds that still belong to the flow: they can go on, so a join waits for them. */
 export const LIVE: ReadonlySet<RoundState> = new Set([
@@ -229,7 +230,7 @@ export function summaryOf(task: TaskRecord): TaskSummary {
       ...(task.status === 'running' && last?.question ? { question: last.question } : {}),
       ...(leftOut ? { skipped: true as const } : {}),
       ...(halfway ? { stoppedHalfway: true as const } : {}),
-      ...(!leftOut && last?.state === 'reviewing' ? { inReview: true as const } : {}),
+      ...(!leftOut && last && hasHandedIn(last) ? { handedIn: true as const } : {}),
       ...(did ? { did } : {}),
       rounds: (leftOut ? rounds.filter(begun) : rounds).length,
       agentId: last?.by?.agentId ?? latestWithSession?.agentId ?? null,

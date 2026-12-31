@@ -19,12 +19,12 @@ export function taskStepPlace(
 }
 
 /**
- * Whether a task can end here as done: a step is done, or only waits for the user to review it.
- * Without one it is a stop.
+ * Whether a task can end here as done: a step is done, or handed in its work and only waits for
+ * what comes after. Without one it is a stop.
  */
 export function canFinishEarly(task: Pick<TaskSummary, 'status' | 'steps'>): boolean {
   return (
     task.status === 'running' &&
-    task.steps.some((step) => !step.skipped && (step.state === 'done' || step.inReview))
+    task.steps.some((step) => !step.skipped && (step.state === 'done' || step.handedIn))
   )
 }

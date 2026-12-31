@@ -152,6 +152,14 @@ export function isPickStuck(round: RoundRecord): boolean {
 }
 
 /**
+ * Whether a round handed in its work and only something after it is open still: the user's review,
+ * or its picks of who does the next steps.
+ */
+export function hasHandedIn(round: RoundRecord): boolean {
+  return round.state === 'reviewing' || round.state === 'picking' || isPickStuck(round)
+}
+
+/**
  * Whether `pinStep` should stop and re-queue a stuck round: only recoverable failures whose
  * pinned target actually changed, never completed rounds gated by `send_back_limit`.
  */
