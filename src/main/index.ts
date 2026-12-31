@@ -309,14 +309,8 @@ import {
   themeHealthFile,
   ThemeSafeModeGuard,
 } from './theme-safe-mode'
-import {
-  readPluginThemes,
-  readThemeFolder,
-  setThemeAppVersion,
-  readThemeSources,
-  readThemeTweaksFolder,
-  ThemeStore,
-} from './themes'
+import { readStartThemes, ThemeChecks, themeFilesIn } from './theme-checks'
+import { setThemeAppVersion, readThemeSources, ThemeStore } from './themes'
 import { watchThemeFolder } from './theme-watch'
 import {
   collectAllowedThemeIds,
@@ -351,7 +345,6 @@ import { startGraphics } from './graphics'
 import { attachWindowsSessionEndListeners, WindowsSessionEndWatcher } from './windows-session-end'
 import { addLogSecret, flushLogSync, redactLogText } from '@shared/log/process-log'
 import { settingsPatchForLog, writeReport } from '@shared/log/report-bundle'
-import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import {
   appFocused,
   applyAlwaysOnTop,
@@ -422,19 +415,27 @@ startGraphics()
 
 async function start(): Promise<void> {
   const userDataPath = app.getPath('userData')
-  const themesDir = join(userDataPath, 'themes')
-  const themeTweaksDir = join(userDataPath, 'theme-tweaks')
+  const themeFiles = themeFilesIn(userDataPath)
   const themeSourcesFile = join(userDataPath, 'theme-sources.json')
-  const pluginThemesFile = join(userDataPath, PLUGIN_THEMES_FILE)
   // Read while Electron starts, so the first window already has the right theme and bounds.
   setThemeAppVersion(app.getVersion())
+  const settingsLoading = startupStep('settings', () => SettingsStore.load(userDataPath))
   const loading = Promise.all([
-    startupStep('settings', () => SettingsStore.load(userDataPath)),
+    settingsLoading,
     startupStep('windowState', () => WindowStateStore.load(userDataPath)),
     startupStep('appState', () => AppStateStore.load(userDataPath)),
-    startupStep('themes', () => readThemeFolder(themesDir)),
     startupStep('themeSources', () => readThemeSources(themeSourcesFile)),
-    startupStep('pluginThemes', () => readPluginThemes(pluginThemesFile)),
+    startupStep('themes', () =>
+      readStartThemes(
+        themeFiles,
+        settingsLoading.then((loaded) => loaded.get().appearance.colorTheme),
+        ThemeChecks.load(
+          userDataPath,
+          app.getVersion(),
+          app.isPackaged ? process.execPath : __filename,
+        ),
+      ),
+    ),
   ])
   let ready = false
   let triggerSafeThemeMode: (() => void) | null = null
@@ -502,21 +503,11 @@ async function start(): Promise<void> {
   )
   allowCallStacks(session.defaultSession, (url) => rendererPage(url) !== null)
   const windowHangs = createWindowHangWatch(app.commandLine.hasSwitch('remote-debugging-port'))
-  const [settings, windowState, appState, themeFolder, themeSources, pluginThemes] = await loading
+  const [settings, windowState, appState, themeSources, startThemes] = await loading
   if (isBuiltRenderer) {
     serveAppPage(session.defaultSession, rendererRoot, (url) => rendererPage(url) === 'index')
   }
   const windowPageReady = openWindowOverAppScheme(appState)
-  const themeTweaks = await startupStep('themeTweaks', () =>
-    readThemeTweaksFolder(
-      themeTweaksDir,
-      (id) =>
-        themeFolder.installed.find((item) => item.id === id) ??
-        pluginThemes.installed.find((item) => item.id === id) ??
-        null,
-      (id) => themeFolder.packageRoots?.get(id) ?? pluginThemes.packageRoots?.get(id) ?? null,
-    ),
-  )
   const start = loginStart(settings.get(), wasOpenedAtLogin)
 
   // The system's languages are read once; macOS and Windows ask for a restart to change them.
@@ -688,16 +679,16 @@ async function start(): Promise<void> {
   let configSyncRef: ConfigSyncService | null = null
   let systemShuttingDown = false
   const themes = new ThemeStore(
-    themeFolder,
+    startThemes.folder,
     themeSources,
-    pluginThemes,
+    startThemes.plugin,
     settings.get().appearance.colorTheme,
     {
-      dir: themesDir,
-      tweaksDir: themeTweaksDir,
-      initialTweaks: themeTweaks,
+      ...themeFiles,
+      initialTweaks: startThemes.tweaks,
+      inUse: startThemes.inUse,
+      checked: (folder, plugin) => startThemes.checks.save(folder, plugin),
       sourcesFile: themeSourcesFile,
-      pluginFile: pluginThemesFile,
       market: {
         call: callMarket,
         cloudEnabled: marketCatalogOn,
@@ -781,6 +772,7 @@ async function start(): Promise<void> {
   }
   configureThemeSoundResolver(async (scenario) => {
     if (themes.isSafeMode()) return null
+    await themes.whole()
     const mix = readThemeMix(settings.get().appearance)
     const owner = resolveMixOwner(themes.chosenId(), mix.sounds, themes.installedIds())
     const soundTheme = themes.effectiveTheme(owner.id, { includeTweaks: owner.useTweaks })
@@ -1447,7 +1439,9 @@ async function start(): Promise<void> {
   nativeTheme.on('updated', () => island.appearanceChanged())
   nativeTheme.on('updated', () => agentHost.pushColorMode(colorMode()))
   let startupGc: MainStartupGcHandle | null = null
-  const stopWatchingThemes = watchThemeFolder(themesDir, () => themes.refresh({ rescan: true }))
+  const stopWatchingThemes = watchThemeFolder(themeFiles.dir, () =>
+    themes.refresh({ rescan: true }),
+  )
   app.on('will-quit', () => {
     startupGc?.cancel()
     startupGc = null
@@ -3043,6 +3037,7 @@ async function start(): Promise<void> {
           { name: 'sign-ins', flush: () => signIns.store.flush(EXIT_FLUSH_OPTIONS) },
           { name: 'site-icons', flush: () => siteIcons.flush(EXIT_FLUSH_OPTIONS) },
           { name: 'app-icon', flush: () => flushAppIconSync() },
+          { name: 'theme-checks', flush: () => startThemes.checks.flush() },
         ],
         log,
       )
@@ -3890,6 +3885,10 @@ async function start(): Promise<void> {
   )
   await startupStep('windowPage', () => windowPageReady)
   const window = createMainWindow(start)
+  // The page waits for all of the themes before it draws; read now, they are there when it asks.
+  void startupStep('allThemes', () => themes.whole()).catch((error: unknown) =>
+    log.error('Could not read the themes', error),
+  )
   let shortcutSyncScheduled = false
   let hiddenShortcutSyncTimer: ReturnType<typeof setTimeout> | null = null
   const scheduleShortcutSync = (): void => {
