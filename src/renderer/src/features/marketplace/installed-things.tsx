@@ -32,7 +32,8 @@ import { useBotTemplates, useMarketRoles } from '@renderer/stores/market-templat
 import type { MarketplaceStore } from '@renderer/stores/marketplace'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, type MarketplaceInstalledTab } from '@renderer/stores/view'
-import { listingOf, useKeptServers } from './hooks'
+import { listingOf } from './hooks'
+import { useKeptServers } from './kept-servers-hook'
 import { openCard } from './installed-card-shown'
 import { openPack } from './installed-pack-shown'
 import {
