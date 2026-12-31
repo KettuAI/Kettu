@@ -1,6 +1,5 @@
 import {
   createTopLayerCoordinator,
-  resolveToastTier,
   type RectBox,
   type TopLayerTier,
 } from './protected-surface-core'
@@ -269,8 +268,14 @@ export function subscribeTopLayerChange(listener: () => void): () => void {
 export function activateQuitHintLayer(element: HTMLElement): () => void {
   const id = nextTopLayerId('quit-hint')
   const show = () => {
-    const tier = resolveToastTier(activeTopLayerTiers())
-    activateTopLayer({ id, element, tier: tier === 'protected-toast' ? 'toast' : tier })
+    // Anchor to the highest ordinary modal below the first trust surface.
+    let ownerId: string | null = null
+    for (const layerId of coordinator.orderedIds()) {
+      const tier = registeredEntries.get(layerId)?.tier
+      if (tier === 'elevated-inline' || tier === 'protected-modal') break
+      if (tier === 'modal') ownerId = layerId
+    }
+    activateTopLayer({ id, element, tier: 'quit-hint', ownerId })
   }
   show()
   const unsubscribe = subscribeTopLayerChange(show)

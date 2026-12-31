@@ -1275,14 +1275,14 @@ describe('hasActiveModalTopLayer', () => {
           ownerId: settings.id,
         })
         await Promise.resolve()
-        expect(stack).toEqual(['hint', 'settings', 'approval'])
+        expect(stack).toEqual(['settings', 'hint', 'approval'])
         deactivateTopLayer('approval')
         await Promise.resolve()
         expect(stack).toEqual(['settings', 'hint'])
 
         activateTopLayer({ id: 'confirm', element: element('confirm'), tier: 'protected-modal' })
         await Promise.resolve()
-        expect(stack.at(-1)).toBe('confirm')
+        expect(stack).toEqual(['settings', 'hint', 'confirm'])
       } finally {
         close()
         deactivateTopLayer('confirm')
@@ -1292,6 +1292,37 @@ describe('hasActiveModalTopLayer', () => {
       expect(stack).toEqual([])
     },
   )
+
+  it('opens the quit hint under the Account sign-in card and any page trust card', async () => {
+    const { stack, createTrackedPopover } = trackedPopovers()
+    const element = (name: string) => createTrackedPopover(name) as unknown as HTMLElement
+    activateTopLayer({ id: 'settings', element: element('settings'), tier: 'modal' })
+    activateTopLayer({
+      id: 'sign-in',
+      element: element('sign-in'),
+      tier: 'elevated-inline',
+      ownerId: 'settings',
+    })
+    const close = activateQuitHintLayer(element('hint'))
+    try {
+      await Promise.resolve()
+      expect(stack).toEqual(['settings', 'hint', 'sign-in'])
+
+      activateTopLayer({ id: 'confirm', element: element('confirm'), tier: 'protected-modal' })
+      await Promise.resolve()
+      expect(stack).toEqual(['settings', 'hint', 'sign-in', 'confirm'])
+
+      activateTopLayer({ id: 'page', element: element('page'), tier: 'elevated-inline' })
+      await Promise.resolve()
+      expect(stack).toEqual(['hint', 'page', 'settings', 'sign-in', 'confirm'])
+    } finally {
+      close()
+      deactivateTopLayer('page')
+      deactivateTopLayer('confirm')
+      deactivateTopLayer('sign-in')
+      deactivateTopLayer('settings')
+    }
+  })
 
   it('bypasses the no-op activation cache and re-promotes a protected modal on bringToFront (#7520)', async () => {
     const { stack, createTrackedPopover } = trackedPopovers()

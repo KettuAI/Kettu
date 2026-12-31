@@ -601,6 +601,7 @@ export function reconcileElevatedSlotGeometry({
 // (resolveToastTier). A themed toast never ranks above a protected modal.
 export type TopLayerTier =
   | 'toast'
+  | 'quit-hint'
   | 'elevated-inline'
   | 'popover'
   | 'modal'
@@ -610,6 +611,7 @@ export type TopLayerTier =
 
 export const TOP_LAYER_TIER_RANK: Readonly<Record<TopLayerTier, number>> = {
   toast: 10,
+  'quit-hint': 10,
   'elevated-inline': 20,
   popover: 30,
   modal: 40,
@@ -635,7 +637,7 @@ export interface TopLayerEntrySpec<T = unknown> {
   id: string
   handle: T
   tier: TopLayerTier
-  /** Owning modal entry id when an inline surface or popover belongs inside a modal dialog. */
+  /** Owning modal for an inline surface, popover or quit hint. */
   ownerId?: string | null
   /** Moves an already-active entry to the front of its tier (e.g. reopen or replacement request). */
   bringToFront?: boolean
@@ -678,8 +680,9 @@ export interface TopLayerCoordinator<T> {
 }
 
 function subTierRank(tier: TopLayerTier): number {
-  if (tier === 'elevated-inline') return 1
-  if (tier === 'popover') return 2
+  if (tier === 'quit-hint') return 1
+  if (tier === 'elevated-inline') return 2
+  if (tier === 'popover') return 3
   return 0
 }
 
@@ -687,9 +690,12 @@ function resolveModalAnchor<T>(
   entry: ActiveTopLayerEntry<T>,
   entries: ReadonlyMap<string, ActiveTopLayerEntry<T>>,
 ): ActiveTopLayerEntry<T> | null {
-  if (!entry.ownerId || (entry.tier !== 'elevated-inline' && entry.tier !== 'popover')) {
-    return null
+  if (!entry.ownerId) return null
+  if (entry.tier === 'quit-hint') {
+    const owner = entries.get(entry.ownerId)
+    return owner?.tier === 'modal' ? owner : null
   }
+  if (entry.tier !== 'elevated-inline' && entry.tier !== 'popover') return null
   const seen = new Set<string>([entry.id])
   let current = entries.get(entry.ownerId) ?? null
   while (current && !seen.has(current.id)) {
