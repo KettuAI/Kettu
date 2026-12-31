@@ -1567,6 +1567,7 @@ export class ConfigWatch {
       slot.idleTimer = null
     }
     slot.claudeIdleFlush = Promise.resolve().then(async () => {
+      let ok = false
       try {
         if (this.host.stopped() || (!slot.claudeRefreshPending && !slot.claudeRestartPending))
           return
@@ -1612,6 +1613,7 @@ export class ConfigWatch {
         if (this.host.hooks().optionsKnown(slot.id) || slot.claudeOptionsDirty) {
           await this.host.readOptions(slot.id)
         }
+        ok = true
       } catch (err) {
         this.host.deps.diagnostics.log('warn', `${slot.name}: ${String(err)}`)
       } finally {
@@ -1621,8 +1623,7 @@ export class ConfigWatch {
           slot.runtime &&
           liveSessionCount(slot, this.host.hooks()) === 0 &&
           busySessionCount(slot, this.host.hooks()) === 0 &&
-          !slot.claudeRefreshPending &&
-          !slot.claudeRestartPending &&
+          (ok || (!slot.claudeRefreshPending && !slot.claudeRestartPending)) &&
           !slot.idleTimer
         ) {
           this.host.sessionsChanged(slot.id)
