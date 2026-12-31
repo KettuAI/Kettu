@@ -1252,7 +1252,10 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
       await finishWorkTurn(currentMgrB, fakeB, workSessionB, 'Translated article ready.')
 
       const mgrA2 = makeManagerA(() => currentMgrB)
+      const startupSpy = vi.spyOn(mgrA2.remoteHandoffs, 'reconcileOutboundOnStartup')
       await loadAndRecover(mgrA2)
+      expect(startupSpy).toHaveBeenCalledTimes(1)
+      await startupSpy.mock.results[0]!.value
 
       expect(fakeA.handoffEntries.find((e) => e.entryId === started.entryId)).toMatchObject({
         status: 'completed',
@@ -1261,6 +1264,82 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
       const reports = fakeA.reports.filter((r) => r.sessionId === 'user-startup-13931')
       expect(reports).toHaveLength(1)
       expect(reports[0]!.text).toContain('Translated article ready.')
+      expect(mgrA2.remoteHandoffs.hasActiveOutbound()).toBe(false)
+    })
+
+    it('does not block runStartupRecovery while remote startup probes are pending', async () => {
+      currentMgrB = makeManagerB()
+      const mgrA1 = makeManagerA(() => currentMgrB)
+      await Promise.all([loadAndRecover(mgrA1), loadAndRecover(currentMgrB)])
+
+      const botB = await currentMgrB.create({
+        name: 'Worker B',
+        handle: 'worker-b',
+        agentId: 'claude-code',
+        chatLevel: 'full',
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
+      })
+      const remoteBots = await mgrA1.remoteHandoffs.listRemoteBots()
+      const targetB = remoteBots[0]!.bots.find((b) => b.id === botB.id)!
+
+      const started = await mgrA1.remoteHandoffs.startRemoteHandoff({
+        target: { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', bot: targetB },
+        sessionId: 'user-nonblocking-startup-13931',
+        text: 'Probe blocked on startup',
+        title: 'Non-blocking startup probe',
+      })
+      const workSessionB = fakeB.createdWork[0]!.sessionId
+
+      await mgrA1.dispose()
+      await finishWorkTurn(
+        currentMgrB,
+        fakeB,
+        workSessionB,
+        'Completed while startup probe waited.',
+      )
+
+      let unblockProbe: (() => void) | null = null
+      const probeGate = new Promise<void>((resolve) => {
+        unblockProbe = resolve
+      })
+      const mgrA2 = new BotManager({
+        userDataPath: tmpA,
+        platform: 'darwin',
+        hostId: () => 'host-a',
+        hostName: () => 'Host A',
+        settings: () => makeHostSettings(),
+        projects: () => [],
+        agents: () => [fakeAgent('claude-code', 'Claude Code')],
+        sessions: fakeA.bridge,
+        remote: async (call): Promise<BotRemoteAnswer> => {
+          if (call.kind === 'read_remote_handoff' && call.hostId === 'host-b') {
+            await probeGate
+            return {
+              ok: true,
+              data: await currentMgrB.readRemoteAgentHandoffResult(call.handoffId),
+            }
+          }
+          return { ok: true, data: [] }
+        },
+        emit: () => {},
+        log: () => {},
+        now: () => clock,
+        reportDebounceMs: 10,
+      })
+      managers.push(mgrA2)
+      const startupSpy = vi.spyOn(mgrA2.remoteHandoffs, 'reconcileOutboundOnStartup')
+
+      // Startup recovery returns without awaiting the stalled remote probe.
+      await loadAndRecover(mgrA2)
+      expect(startupSpy).toHaveBeenCalledTimes(1)
+      expect(mgrA2.remoteHandoffs.hasActiveOutbound()).toBe(true)
+
+      unblockProbe!()
+      await startupSpy.mock.results[0]!.value
+      expect(fakeA.handoffEntries.find((e) => e.entryId === started.entryId)).toMatchObject({
+        status: 'completed',
+        summary: 'Completed while startup probe waited.',
+      })
       expect(mgrA2.remoteHandoffs.hasActiveOutbound()).toBe(false)
     })
 
@@ -1497,6 +1576,177 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
         summary: 'Settled on trailing rerun.',
       })
       expect(mgrA.remoteHandoffs.hasActiveOutbound()).toBe(false)
+    })
+
+    it('runs a queued trailing rerun even when the first pass throws and propagates the error', async () => {
+      currentMgrB = makeManagerB()
+      let readCalls = 0
+      let releaseFirstRead: (() => void) | null = null
+      const firstReadStarted = new Promise<void>((resolve) => {
+        releaseFirstRead = resolve
+      })
+      let unblockFirstRead: (() => void) | null = null
+      const firstReadGate = new Promise<void>((resolve) => {
+        unblockFirstRead = resolve
+      })
+
+      const mgrA = new BotManager({
+        userDataPath: tmpA,
+        platform: 'darwin',
+        hostId: () => 'host-a',
+        hostName: () => 'Host A',
+        settings: () => makeHostSettings(),
+        projects: () => [],
+        agents: () => [fakeAgent('claude-code', 'Claude Code')],
+        sessions: fakeA.bridge,
+        remote: async (call): Promise<BotRemoteAnswer> => {
+          if (call.kind === 'list_remote_bots') {
+            const list = await currentMgrB.list()
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-b',
+                  hostName: 'Host B',
+                  platform: 'darwin',
+                  online: true,
+                  bots: list.bots,
+                } satisfies RemoteHostBots,
+              ],
+            }
+          }
+          if (call.kind === 'agent_handoff' && call.hostId === 'host-b') {
+            return { ok: true, data: await currentMgrB.acceptRemoteAgentHandoff(call.payload) }
+          }
+          if (call.kind === 'read_remote_handoff' && call.hostId === 'host-b') {
+            readCalls++
+            if (readCalls === 1) {
+              releaseFirstRead?.()
+              await firstReadGate
+              return {
+                ok: true,
+                data: { found: true, status: 'running', botSessionId: 'b-updated-session' },
+              }
+            }
+            return {
+              ok: true,
+              data: await currentMgrB.readRemoteAgentHandoffResult(call.handoffId),
+            }
+          }
+          return { ok: true, data: [] }
+        },
+        emit: () => {},
+        log: () => {},
+        now: () => clock,
+        reportDebounceMs: 10,
+      })
+      managers.push(mgrA)
+      await Promise.all([loadAndRecover(mgrA), loadAndRecover(currentMgrB)])
+
+      const botB = await currentMgrB.create({
+        name: 'Worker B',
+        handle: 'worker-b',
+        agentId: 'claude-code',
+        chatLevel: 'full',
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
+      })
+      const remoteBots = await mgrA.remoteHandoffs.listRemoteBots()
+      const targetB = remoteBots[0]!.bots.find((b) => b.id === botB.id)!
+
+      const started = await mgrA.remoteHandoffs.startRemoteHandoff({
+        target: { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', bot: targetB },
+        sessionId: 'user-failed-pass-rerun-13931',
+        text: 'Verify failed pass still runs queued rerun',
+        title: 'Failed pass rerun',
+      })
+      const workSessionB = fakeB.createdWork[0]!.sessionId
+      await finishWorkTurn(currentMgrB, fakeB, workSessionB, 'Recovered on queued rerun.')
+
+      vi.spyOn(
+        mgrA.remoteHandoffs as unknown as { persist(): Promise<void> },
+        'persist',
+      ).mockRejectedValueOnce(new Error('transient persist failure'))
+
+      const first = mgrA.remoteHandoffs.reconcileOutboundForHost('host-b')
+      await firstReadStarted
+      const queued = mgrA.remoteHandoffs.reconcileOutboundForHost('host-b')
+      expect(queued).toBe(first)
+
+      unblockFirstRead!()
+      await expect(first).rejects.toThrow('transient persist failure')
+      expect(readCalls).toBe(2)
+      expect(fakeA.handoffEntries.find((e) => e.entryId === started.entryId)).toMatchObject({
+        status: 'completed',
+        summary: 'Recovered on queued rerun.',
+      })
+      expect(mgrA.remoteHandoffs.hasActiveOutbound()).toBe(false)
+    })
+
+    it('schedules a bounded retry when a terminal session event reads running while target is still settling', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        currentMgrB = makeManagerB()
+        const mgrA = makeManagerA(() => currentMgrB)
+        await Promise.all([loadAndRecover(mgrA), loadAndRecover(currentMgrB)])
+
+        const botB = await currentMgrB.create({
+          name: 'Worker B',
+          handle: 'worker-b',
+          agentId: 'claude-code',
+          chatLevel: 'full',
+          limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
+        })
+        const remoteBots = await mgrA.remoteHandoffs.listRemoteBots()
+        const targetB = remoteBots[0]!.bots.find((b) => b.id === botB.id)!
+
+        const started = await mgrA.remoteHandoffs.startRemoteHandoff({
+          target: { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', bot: targetB },
+          sessionId: 'user-terminal-retry-13931',
+          text: 'Race between session_update and target settling',
+          title: 'Terminal retry',
+        })
+        const workSessionB = fakeB.createdWork[0]!.sessionId
+
+        // First read sees target still settling (status: 'running'); target finishes shortly after.
+        const origRead = currentMgrB.readRemoteAgentHandoffResult.bind(currentMgrB)
+        let readCount = 0
+        vi.spyOn(currentMgrB, 'readRemoteAgentHandoffResult').mockImplementation(
+          async (handoffId) => {
+            readCount++
+            if (readCount === 1) {
+              return { found: true, status: 'running', botSessionId: workSessionB }
+            }
+            return origRead(handoffId)
+          },
+        )
+
+        await mgrA.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'host-b',
+          sessionId: workSessionB,
+          status: 'ready',
+          permissionCount: 0,
+          workPending: false,
+        })
+        expect(readCount).toBe(1)
+        expect(mgrA.remoteHandoffs.hasActiveOutbound()).toBe(true)
+
+        await finishWorkTurn(currentMgrB, fakeB, workSessionB, 'Settled on bounded retry.')
+        await vi.advanceTimersByTimeAsync(1_000)
+        const activeReconcile = (
+          mgrA.remoteHandoffs as unknown as { outboundReconciles: Map<string, Promise<void>> }
+        ).outboundReconciles.get('host-b')
+        if (activeReconcile) await activeReconcile
+
+        expect(readCount).toBe(2)
+        expect(fakeA.handoffEntries.find((e) => e.entryId === started.entryId)).toMatchObject({
+          status: 'completed',
+          summary: 'Settled on bounded retry.',
+        })
+        expect(mgrA.remoteHandoffs.hasActiveOutbound()).toBe(false)
+      } finally {
+        vi.useRealTimers()
+      }
     })
   })
 })

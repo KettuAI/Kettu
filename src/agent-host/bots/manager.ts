@@ -1394,7 +1394,6 @@ export class BotManager {
     if (this.disposed) return
     await this.settleCutWork(undefined, { startup: true })
     if (this.disposed) return
-    await this.remoteHandoffs.reconcileOutboundOnStartup()
     if (this.hasQueuedResumeWork()) {
       await this.drainQueuedResumes().catch((error: unknown) => {
         this.deps.log('warn', `Could not resume queued interrupted Bot work: ${String(error)}`)
@@ -1410,6 +1409,7 @@ export class BotManager {
         this.deps.log('warn', `Could not reconcile waiting Bot work on startup: ${String(error)}`)
       })
     }
+    void this.remoteHandoffs.reconcileOutboundOnStartup()
   }
 
   /**
@@ -1813,7 +1813,7 @@ export class BotManager {
       handedOver.then(() => this.drainWrites()),
       this.channels.dispose(),
       this.webhookCalls.settled(),
-      this.remoteHandoffs.flush(),
+      this.remoteHandoffs.dispose(),
     ])
     if (this.loaded) {
       const requests = [...this.requests.values()]
