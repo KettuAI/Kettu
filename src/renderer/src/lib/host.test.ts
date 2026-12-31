@@ -35,6 +35,7 @@ import {
   hasBotOnHost,
   hintArtifactHost,
   host,
+  hostAt,
   hostOfBotKey,
   isWindowRevokedError,
   learnArtifactHost,
@@ -4399,7 +4400,40 @@ describe('strict session host resolution and no silent local fallback (#11158)',
       expect(probed).toEqual(['mystery-bare-session', 'local-step-show'])
       expect(shownLocal).toEqual([['known-local-1', 'local-step-show']])
       expect(shownRemote).toEqual([[HOST_A, [scopedA]]])
+
+      // Remote hosts sent `focused: false` stay tracked across empty `sessionIds` until refocus or `forgetHostSessions`.
+      remoteReq.mockClear()
+      followRemoteHosts((id) => id === HOST_A || id === HOST_B)
+      await host('sessions.show', { sessionIds: [scopedA, scopedB], focused: false, opened: [] })
+      await host('sessions.show', { sessionIds: [], focused: false, opened: [] })
+      forgetHostSessions(HOST_B)
+      remoteReq.mockClear()
+      await host('sessions.show', { sessionIds: [], focused: true, opened: [] })
+      expect(remoteReq).toHaveBeenCalledTimes(1)
+      expect(remoteReq).toHaveBeenCalledWith(HOST_A, 'sessions.show', {
+        sessionIds: [],
+        focused: true,
+      })
+      remoteReq.mockClear()
+      await host('sessions.show', { sessionIds: [], focused: true, opened: [] })
+      expect(remoteReq).not.toHaveBeenCalled()
+
+      // Remote Bot workbench with no chat session (`bots.show`) also registers its host for blur/refocus `sessions.show`.
+      await hostAt(HOST_A, 'bots.show', { botId: 'bot-blank-chat', opened: true })
+      remoteReq.mockClear()
+      await host('sessions.show', { sessionIds: [], focused: false, opened: [] })
+      expect(remoteReq).toHaveBeenCalledWith(HOST_A, 'sessions.show', {
+        sessionIds: [],
+        focused: false,
+      })
+      remoteReq.mockClear()
+      await host('sessions.show', { sessionIds: [], focused: true, opened: [] })
+      expect(remoteReq).toHaveBeenCalledWith(HOST_A, 'sessions.show', {
+        sessionIds: [],
+        focused: true,
+      })
     } finally {
+      followRemoteHosts(() => true)
       followPairedRemoteHosts(() => false)
       forgetSessionHost('known-local-1')
       if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window

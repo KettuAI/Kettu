@@ -14271,7 +14271,7 @@ export class SessionManager {
    * sessions. A stale remote/mobile `shown` entry must not silently suppress desktop unread when
    * the local desktop window (or the sending device) is away.
    */
-  private inFrontForUnread(sessionId: string, sender = this.live.get(sessionId)?.sender): boolean {
+  inFrontForUnread(sessionId: string, sender = this.live.get(sessionId)?.sender): boolean {
     const ports = this.showing(sessionId, true)
     if (ports.length === 0) return false
     const portDevice = this.deps.portDevice
@@ -14289,17 +14289,11 @@ export class SessionManager {
     return true
   }
 
-  canMarkRead(port: string, id: string | null, active = false, consume = false): boolean {
-    if (consume && this.refocusedPorts.delete(port)) active = true
-    if (this.unfocusedPorts.has(port)) return false
-    if (!this.deps.portDevice || this.deps.portDevice(port) === null || active) return true
-    return Boolean(id && this.live.has(id) && this.inFrontForUnread(id))
-  }
-
-  readonly forBotsShowing = {
-    isSessionInFront: (id: string) => this.inFrontForUnread(id),
-    canMarkRead: this.canMarkRead.bind(this),
-    shownChanged: (id: string, markRead?: boolean) => this.syncShown(id, { markRead }),
+  canRead(p: string, open = false, headless = false, once?: true): boolean {
+    if (once && this.refocusedPorts.delete(p)) open = true
+    if (this.unfocusedPorts.has(p)) return false
+    if (!this.deps.portDevice || this.deps.portDevice(p) === null || open) return true
+    return headless && !this.deps.hasLocalPort?.()
   }
 
   watch(sessionId: string, portId: string): void {
@@ -14403,11 +14397,13 @@ export class SessionManager {
     else this.unfocusedPorts.delete(portId)
     if (!wasPortFocused && nextPortFocused) this.refocusedPorts.add(portId)
     else this.refocusedPorts.delete(portId)
-    const openedSet = new Set(opened ?? [...next].filter((shown) => !previous?.has(shown)))
-    if (nextPortFocused) for (const id of openedSet) this.noteOpened(id)
+    const open = new Set(opened ?? [...next].filter((shown) => !previous?.has(shown)))
+    if (nextPortFocused) for (const id of open) this.noteOpened(id)
     const refocused = !wasPortFocused && nextPortFocused && next.size > 0
     const mayRead = (id: string) =>
-      this.canMarkRead(portId, id, opened === undefined || openedSet.has(id) || refocused)
+      this.canRead(portId, opened === undefined || open.has(id) || refocused)
+    const unseen = (r: SessionRecord, l = this.live.get(r.id)) =>
+      this.persistedUnread(r) || Boolean(l?.unread || (l?.thread.session.error && !l.errorSeen))
 
     const sameShown =
       (previous === undefined && next.size === 0) ||
@@ -14417,7 +14413,7 @@ export class SessionManager {
     if (sameShown) {
       for (const id of next) {
         const record = this.recordOf(id)
-        if ((this.persistedUnread(record) || this.live.get(id)?.unread) && mayRead(id)) {
+        if (unseen(record) && mayRead(id)) {
           this.syncShown(id, { markRead: true })
         }
       }
@@ -14433,7 +14429,7 @@ export class SessionManager {
     for (const id of changed) {
       if (previous?.has(id) && next.has(id)) {
         const record = this.recordOf(id)
-        if ((this.persistedUnread(record) || this.live.get(id)?.unread) && mayRead(id)) {
+        if (unseen(record) && mayRead(id)) {
           this.syncShown(id, { markRead: true })
         }
         continue
@@ -14455,7 +14451,8 @@ export class SessionManager {
     const record = this.recordOf(sessionId)
     this.tellViewers(sessionId)
     // Mark viewed only when a client enters/stays in front (never when a stale port leaves/closes).
-    const shouldMarkViewed = options?.markRead ?? this.inFrontForUnread(sessionId)
+    const shouldMarkViewed =
+      options?.markRead ?? this.showing(sessionId, true).some((p) => this.canRead(p))
     if (shouldMarkViewed) {
       this.markViewed(sessionId, record)
     }

@@ -40471,19 +40471,51 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     expect(sessions.summary(s1.id).attention).toBe('unread')
     sessions.show([s1.id], 'phone-port', true, [])
     expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    // (h) Headless daemon revived live session (`live.sender === null`) also preserves unread against passive `opened: []` and `syncShown`.
+    await sessions.open(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.syncShown(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
     sessions.show([s1.id], 'phone-port', true, [s1.id])
     expect(sessions.summary(s1.id).attention).toBe('none')
 
-    // (h) forBotsShowing.canMarkRead respects unfocusedPorts and consumes one-shot refocusedPorts.
+    // (i) Remote-sender passive reconnect (`portClosed` -> `show([id], port, true, [])`) preserves unread despite matching `live.sender`.
+    sessions.show([], 'phone-port', true, [])
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Remote sender unread turn' }],
+      'phone-port',
+      undefined,
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    sessions.portClosed('phone-port')
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // (j) canRead respects unfocusedPorts, headless active Bot views, and one-shot refocusedPorts.
     localConnected = true
     sessions.show([s1.id], 'local-win-1', false, [])
-    expect(sessions.forBotsShowing.canMarkRead('local-win-1', s1.id, true, true)).toBe(false)
+    expect(sessions.canRead('local-win-1', true, true, true)).toBe(false)
     sessions.show([], 'local-win-1', true, [])
+    expect(sessions.canRead('phone-port', false, true)).toBe(false)
+    localConnected = false
+    expect(sessions.canRead('phone-port', false, true)).toBe(true)
+    expect(sessions.canRead('phone-port', false, false)).toBe(false)
+    localConnected = true
     sessions.show([s1.id], 'phone-port', false, [])
-    expect(sessions.forBotsShowing.canMarkRead('phone-port', s1.id, false, true)).toBe(false)
+    expect(sessions.canRead('phone-port', false, false, true)).toBe(false)
     sessions.show([], 'phone-port', true, [])
-    expect(sessions.forBotsShowing.canMarkRead('phone-port', s1.id, false, true)).toBe(true)
-    expect(sessions.forBotsShowing.canMarkRead('phone-port', s1.id, false, true)).toBe(false)
+    expect(sessions.canRead('phone-port', false, false, true)).toBe(true)
+    expect(sessions.canRead('phone-port', false, false, true)).toBe(false)
   })
 })
 

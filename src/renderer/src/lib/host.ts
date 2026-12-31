@@ -251,6 +251,7 @@ export function learnAttachmentHost(id: string, hostId: string): void {
 /** Forgets every session of a host this computer no longer connects to. */
 export function forgetHostSessions(hostId: string): void {
   forgetAllHostSessions(hostId)
+  showing.delete(hostId)
   for (const [id, on] of terminalHosts) if (on === hostId) terminalHosts.delete(id)
   for (const [id, on] of artifactHosts) {
     if (on === hostId && artifactHosts.delete(id)) saveArtifactHosts()
@@ -579,6 +580,9 @@ export function hostAt<M extends HostMethod>(
     }, rethrowPortError)
     return noteHostRequest(method, given, request)
   }
+  const g = given as { botId?: unknown; focused?: unknown }
+  const keep = method === 'bots.show' ? g.botId : method === 'sessions.show' && g.focused === false
+  if (keep && knownRemoteHost(hostId)) showing.add(hostId)
   const request = window.kettu.hosts
     .request(hostId, method, toHost(method, params, 0))
     .then(

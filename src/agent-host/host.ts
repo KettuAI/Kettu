@@ -4716,13 +4716,14 @@ export class AgentHost {
             ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
           }
         },
-        ...this.sessions.forBotsShowing,
+        isSessionInFront: (id) => this.sessions.inFrontForUnread(id),
+        canRead: (p, open, h, once) => this.sessions.canRead(p, open, h, once),
+        shownChanged: (sessionId) => this.sessions.syncShown(sessionId),
         markRead: (sessionId) => this.sessions.noteSeen(sessionId),
         opened: (sessionId) => this.sessions.noteOpened(sessionId),
         messaged: (sessionId) => this.sessions.dropUnreadMark(sessionId),
         countWorkingSessions: () => this.sessions.countWorkingSessions(),
-        upsertReceiptJob: (sessionId, botId, job) =>
-          this.sessions.upsertBotReceiptJob(sessionId, botId, job),
+        upsertReceiptJob: (id, botId, job) => this.sessions.upsertBotReceiptJob(id, botId, job),
         upsertRequestCard: (sessionId, draft, adds) =>
           this.sessions.upsertBotRequestCard(sessionId, draft, adds),
         pendingTargetAsks: (botId) => this.sessions.pendingBotTargetAsks(botId),

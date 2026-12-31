@@ -639,6 +639,7 @@ export class BotManager {
   private readonly chatUnreadArmed = new Set<string>()
   /** Bot IDs currently shown in front per connected client port (`portId -> botId`). */
   private readonly shownBots = new Map<string, string>()
+  private readonly passiveBots = new Set<string>()
   /** The chat session each port shows, when it is not the main chat. */
   private readonly shownChats = new Map<string, string>()
   /** Serializes per-Bot atomic writes to `bot.json` to prevent concurrent `.tmp` races. */
@@ -1850,7 +1851,7 @@ export class BotManager {
     chatSessionId?: string | null,
     opened?: boolean,
   ): Promise<void> {
-    const previousBot = this.shownBots.get(portId)
+    const sameBot = this.shownBots.get(portId) === botId
     const previous = this.shownSessionOf(portId)
     if (botId === null) {
       this.shownBots.delete(portId)
@@ -1870,16 +1871,17 @@ export class BotManager {
     if (previous && previous !== shown) this.deps.sessions.shownChanged?.(previous)
     const bot = this.bots.get(botId)
     if (!bot) return
-    const wasOpened = opened ?? (previousBot !== botId || previous !== shown)
-    const mayRead = this.deps.sessions.canMarkRead?.(portId, shown, wasOpened, true) ?? true
+    const wasOpen = opened ?? previous !== shown
+    const mayRead = this.deps.sessions.canRead?.(portId, wasOpen, false, true) ?? true
+    if (mayRead || !sameBot) this.passiveBots[mayRead ? 'delete' : 'add'](portId)
     if (mayRead && bot.unread) {
       await this.setBotUnread(botId, false)
     }
     if (mayRead) await this.failures.botSeen(botId)
     if (shown) {
-      if (mayRead && wasOpened) this.deps.sessions.opened?.(shown)
+      if (mayRead && wasOpen) this.deps.sessions.opened?.(shown)
       if (mayRead) this.deps.sessions.markRead?.(shown)
-      if (previous !== shown) this.deps.sessions.shownChanged?.(shown, mayRead)
+      if (previous !== shown) this.deps.sessions.shownChanged?.(shown)
     }
     if (bot.external) this.external.shown(bot, shown)
     // Self-heal any finished local work or stale holds when viewing this Bot.
@@ -1980,7 +1982,7 @@ export class BotManager {
   private isBotInFront(bot: Bot): boolean {
     for (const [p, id] of this.shownBots) {
       if (id !== bot.id) continue
-      if (this.deps.sessions.canMarkRead?.(p, this.shownSessionOf(p), false) !== false) return true
+      if (this.deps.sessions.canRead?.(p, false, !this.passiveBots.has(p)) !== false) return true
     }
     return this.openChatSessions(bot).some(
       (sessionId) => this.deps.sessions.isSessionInFront?.(sessionId) === true,

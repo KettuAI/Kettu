@@ -4694,19 +4694,17 @@ describe('BotManager & BotTools', () => {
 
   it('guards bots.show and isBotInFront against unfocused and passive ports while clearing on open or refocus (#14144)', async () => {
     const openedSessions: string[] = []
-    const shownChangedCalls: Array<{ sessionId: string; markRead?: boolean }> = []
     const unfocusedPorts = new Set<string>(['port-unfocused'])
     const refocusedPorts = new Set<string>()
     const remotePorts = new Set<string>(['port-remote'])
+    let localConnected = true
 
     sessions.bridge.opened = (sid) => openedSessions.push(sid)
-    sessions.bridge.shownChanged = (sid, markRead) =>
-      shownChangedCalls.push({ sessionId: sid, markRead })
-    sessions.bridge.canMarkRead = (port, _sid, active, consume) => {
-      if (consume && refocusedPorts.delete(port)) active = true
+    sessions.bridge.canRead = (port, open = false, headless = false, once) => {
+      if (once && refocusedPorts.delete(port)) open = true
       if (unfocusedPorts.has(port)) return false
-      if (!remotePorts.has(port) || active) return true
-      return false
+      if (!remotePorts.has(port) || open) return true
+      return headless && !localConnected
     }
 
     const bot = await manager.create({
@@ -4721,7 +4719,6 @@ describe('BotManager & BotTools', () => {
     await manager.show(bot.id, 'port-remote', sessionId, false)
     sessions.markedRead.length = 0
     openedSessions.length = 0
-    shownChangedCalls.length = 0
 
     sessions.runningSessions.add(sessionId)
     await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
@@ -4757,6 +4754,45 @@ describe('BotManager & BotTools', () => {
     expect((await manager.get(bot.id)).unread).toBe(false)
     expect(sessions.markedRead).toEqual([sessionId])
     expect(openedSessions).toEqual([sessionId])
+
+    // On a headless host (`!localConnected`), an actively opened remote Bot view with no chat session suppresses dispatched-work unread.
+    localConnected = false
+    const noChatBot = await manager.create({
+      name: 'Headless No Chat Bot',
+      handle: 'headlessnochat',
+      agentId: 'claude-code',
+    })
+    await manager.show(noChatBot.id, 'port-remote', null, true)
+    const req1 = await manager.dispatch({
+      botId: noChatBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Headless job 1',
+      prompt: 'Check build',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: req1.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(noChatBot.id)).unread).toBe(false)
+
+    // Passive reconnect (`opened: false`) without active open does NOT suppress dispatched-work unread.
+    manager.portClosed('port-remote')
+    await manager.show(noChatBot.id, 'port-remote', null, false)
+    const req2 = await manager.dispatch({
+      botId: noChatBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Headless job 2',
+      prompt: 'Check lint',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: req2.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(noChatBot.id)).unread).toBe(true)
   })
 
   it('tracks showingPortsForMainSession and notifies shownChanged across bots.show, ensureMainSession, resetMain, and portClosed (#3825)', async () => {
