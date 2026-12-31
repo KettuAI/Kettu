@@ -415,23 +415,12 @@ export function ReplyToSelection({
     const changed = () => {
       if (writingRef.current || sideMenuOpenRef.current) return
       const selection = window.getSelection()
-      if (!selection || selection.isCollapsed) {
-        if (dismissed.current) dismissed.current = ''
-        if (frame !== 0) {
-          cancelAnimationFrame(frame)
-          frame = 0
-        }
-        if (passageRef.current) {
-          passageRef.current = null
-          setOpen(false)
-        }
-        return
-      }
-      const text = selection.toString().trim()
+      const text = selection && !selection.isCollapsed ? selection.toString().trim() : ''
       if (text !== dismissed.current) dismissed.current = ''
-      if (!text || text !== passageRef.current?.selected) {
-        cancelAnimationFrame(frame)
-        frame = 0
+      // A multi-click can expand the selection after pointerup. Let the pending frame update
+      // the passage or close on collapse without hiding the popover between reads.
+      if (frame !== 0) return
+      if (passageRef.current && text !== passageRef.current.selected) {
         passageRef.current = null
         setOpen(false)
       }
@@ -441,16 +430,20 @@ export function ReplyToSelection({
       if (event.key !== 'Escape' || writingRef.current || sideMenuOpenRef.current) return
       cancelAnimationFrame(frame)
       frame = 0
-      dismissed.current = passageRef.current?.selected ?? ''
+      const selection = window.getSelection()
+      dismissed.current =
+        selection && root.contains(selection.anchorNode) ? selection.toString().trim() : ''
       setOpen(false)
     }
     document.addEventListener('pointerup', settle)
+    document.addEventListener('dblclick', settle)
     document.addEventListener('keyup', settle)
     document.addEventListener('keydown', escape)
     document.addEventListener('selectionchange', changed)
     return () => {
       cancelAnimationFrame(frame)
       document.removeEventListener('pointerup', settle)
+      document.removeEventListener('dblclick', settle)
       document.removeEventListener('keyup', settle)
       document.removeEventListener('keydown', escape)
       document.removeEventListener('selectionchange', changed)
