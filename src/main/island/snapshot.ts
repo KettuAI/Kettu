@@ -45,6 +45,7 @@ const RENAME_RETRIES = 5
 const MAX_HOST_NAME_CHARS = 80
 const MAX_PROJECT_NAME_CHARS = 80
 const MAX_TITLE_CHARS = 120
+const ORIGINS = new Set(['user', 'subagent', 'routine', 'task', 'bot_main', 'bot_work'])
 const MAX_MODEL_CHARS = 120
 const MAX_ACTIVITY_CHARS = 80
 const MAX_IDENT_CHARS = 40
@@ -190,12 +191,13 @@ const TOKEN_PREFIX_RE =
   /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9]{8,}\b/g
 const SECRET_KV_RE =
   /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token)\s*[:=]\s*\S+/gi
-// Keep trailing punctuation, but redact it inside paths such as repo(old)/secret.txt.
-const FILE_URI_RE = /file:\/+[^\s"'<>|]+(?<![),;\]])/gi
-const WIN_PATH_RE = /(?:[a-z]:\\|(?<![a-z])[a-z]:\/(?!\/))[^\s"'<>|]+(?<![),;\]])/gi
+const QUOTED_PATH = /(["'])(?:file:\/|[a-z]:[\\/]|~\/|\/+(?:(?!\1)[^/\p{Cc}])+\/)[^\p{Cc}]*?\1/giu
+const FILE_OR_DRIVE = /(?:file:\/+|[a-z]:\\|(?<![a-z])[a-z]:\/(?!\/))[^\s"'<>|]+(?<![),;\]])/
 const UNC_PATH_RE = /\\\\[^\s"'\\]+\\[^\s"']+/g
-const HOME_PATH_RE = /(^|[^\w./-])~\/[^\s"'<>|]+(?<![),;\]])/g
-const UNIX_ABS_PATH_RE = /(^|[^\w.:/~%#?&@+-]|:(?!\/\/))\/+[^\s"'<>|/]+\/[^\s"'<>|]+(?<![),;\]])/g
+const HOME_PATH = /(?<![\w./-])~\/[^\s"'<>|]+(?<![),;\]])/
+const UNIX_PATH = /(?:(?<![\w.:/~%#?&@+-])|(?<=:)(?!\/\/))\/+[^/\s"'<>|]+\/[^\s"'<>|]+(?<![),;\]])/
+const PATHS = [/(https?:\/\/[^\s"'<>|]+)/, FILE_OR_DRIVE, HOME_PATH, UNIX_PATH]
+const PATH_RE = new RegExp(PATHS.map((r) => r.source).join('|'), 'gi')
 
 /**
  * Strips control characters, redacts accidental emails/secrets/filesystem paths, collapses
@@ -203,21 +205,18 @@ const UNIX_ABS_PATH_RE = /(^|[^\w.:/~%#?&@+-]|:(?!\/\/))\/+[^\s"'<>|/]+\/[^\s"'<
  */
 function sanitizeText(raw: string, maxChars: number): string {
   let text = raw
+    .replace(QUOTED_PATH, '')
     .replace(CONTROL_CHARS_RE, ' ')
-    .replace(FILE_URI_RE, '')
     .replace(BEARER_RE, '')
     .replace(TOKEN_PREFIX_RE, '')
     .replace(SECRET_KV_RE, '')
     .replace(EMAIL_RE, '')
     .replace(UNC_PATH_RE, '')
-    .replace(WIN_PATH_RE, '')
-    .replace(HOME_PATH_RE, '$1')
-    .replace(UNIX_ABS_PATH_RE, '$1')
+    .replace(PATH_RE, '$1')
     .replace(/\s+/g, ' ')
     .trim()
   if (text.length > maxChars) {
-    const cut = text.slice(0, maxChars - 1).replace(/[\uD800-\uDBFF]$/, '')
-    text = `${cut.trimEnd()}…`
+    text = `${text.slice(0, maxChars - 1).replace(/\s*[\uD800-\uDBFF]?$/, '')}…`
   }
   return text
 }
@@ -239,13 +238,15 @@ export function basenameOnly(rawPath: string): string {
 }
 
 function projectDisplayName(summary: SessionSummary, botName: string | null, win: boolean): string {
-  const id = summary.bot?.botId
+  const { projectPath, scratch, bot, origin } = summary
+  const id = bot?.botId
   if (botName && typeof id === 'string' && id) {
-    const path = summary.projectPath.trim().replace(/[\\/]+/g, '/')
+    const path = projectPath.trim().replace(/[\\/]+/g, '/')
     const botId = /\/bots\/([^/]+)\/workspace\/?$/.exec(win ? path.toLowerCase() : path)?.[1]
-    if (summary.origin === 'bot_main' || botId === (win ? id.toLowerCase() : id)) return botName
+    if (origin === 'bot_main' || botId === (win ? id.toLowerCase() : id)) return botName
   }
-  return summary.scratch ? '' : basenameOnly(summary.projectPath)
+  if (scratch) return ''
+  return basenameOnly(projectPath)
 }
 
 function sanitizePlatform(platform: string): string {
@@ -420,8 +421,7 @@ function finiteTimestamp(value: number | null | undefined): number | null {
 /** Builds a strictly sanitized, read-only multi-host snapshot from the current main-process feeds. */
 export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnapshot {
   const hosts: IslandSnapshotHost[] = []
-  const hostsById = new Map(input.hosts.map((host) => [host.id, host]))
-  hostsById.delete('local')
+  const hostsById = new Map(input.hosts.filter((h) => h.id !== 'local').map((h) => [h.id, h]))
   const cleanName = (n: unknown) => typeof n === 'string' && sanitizeText(n, MAX_PROJECT_NAME_CHARS)
   const candidates: {
     session: IslandSnapshotSession
@@ -526,7 +526,7 @@ export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnap
           hostId: host.id,
           hostName,
           sessionId: summary.id,
-          origin: typeof summary.origin === 'string' && summary.origin ? summary.origin : 'user',
+          origin: ORIGINS.has(summary.origin) ? summary.origin : 'user',
           botName,
           title: title ? sanitizeText(title, MAX_TITLE_CHARS) || null : null,
           agentId: summary.agentId,
