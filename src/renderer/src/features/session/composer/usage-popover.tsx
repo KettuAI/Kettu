@@ -826,11 +826,11 @@ function ContextPart({
           title={t('usage.context.tokens', { tokens: exactCount(summary.modelCap) })}
         >
           {t(
-            summary.over === 0
-              ? 'usage.context.autoCompactLimit'
-              : takesKettuAutoCompact(agentId) && !idle && !subagent
-                ? 'usage.context.autoCompactAfterTurn'
-                : 'usage.context.autoCompactPassed',
+            summary.over > 0
+              ? takesKettuAutoCompact(agentId) && !idle && !subagent
+                ? 'usage.context.autoCompactBetweenTurns'
+                : 'usage.context.autoCompactPassed'
+              : 'usage.context.autoCompactLimit',
             { size: tokens(summary.modelCap, tokenUnit) },
           )}
         </p>

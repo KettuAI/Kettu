@@ -280,7 +280,7 @@
       "autoCompactAt": "{{size}} 后自动压缩",
       "autoCompactLimit": "自动压缩上限 · 模型总计 {{size}}",
       "autoCompactPassed": "已过自动压缩上限 · 模型总计 {{size}}",
-      "autoCompactAfterTurn": "本轮结束后自动压缩 · 模型总计 {{size}}",
+      "autoCompactBetweenTurns": "只在两轮之间自动压缩 · 模型总计 {{size}}",
       "session": "本会话",
       "input": "输入",
       "output": "输出",
