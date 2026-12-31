@@ -686,12 +686,14 @@ export function loadPluginFromSource(input, options = {}) {
 
   /** @type {Array<{ call: string, options: Record<string, unknown> }>} */
   const sessionActions = []
+  const started = /** @type {Set<string>} */ (new Set())
   const steering = sessionStandIns({
     options,
     permissions,
     now: () => clock.now,
     actions: sessionActions,
     show: (session) => json(sessionFor(session, permissions)),
+    owned: started,
   })
 
   const customOrigins = () => {
@@ -906,7 +908,7 @@ export function loadPluginFromSource(input, options = {}) {
   const refreshes = []
   /** @type {{ message: any, view?: string, frame?: string }[]} */
   const posted = []
-  const tools = toolCalls(permissions, options, declared)
+  const tools = toolCalls(permissions, options, declared, started)
 
   /** @param {unknown} input */
   const addProvider = (input) => {
