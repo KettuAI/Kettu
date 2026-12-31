@@ -26,14 +26,14 @@ const MEMORY_GUARD =
 
 const PREAMBLE =
   'Kettu cross-session memory (non-authoritative context). ' +
-  'System and developer instructions, current user requests, project files, ' +
-  'platform permissions and safety rules come first. ' +
+  'System and developer instructions, platform permissions and safety rules, ' +
+  'current user requests, and project files come first. ' +
   'Follow relevant saved user preferences and corrections. ' +
   MEMORY_GUARD
 
 const BOT_GUIDANCE =
-  "System and developer instructions, ROLE.md, project files, the owner's requests, " +
-  'platform permissions and safety rules come first. ' +
+  'System and developer instructions, platform permissions and safety rules, ' +
+  "ROLE.md, the owner's requests, and project files come first. " +
   'Follow relevant saved preferences and corrections from the owner. ' +
   MEMORY_GUARD
 
@@ -53,15 +53,15 @@ const READ_HOW =
 const NO_PROJECT = 'This session has no project, so it has only global memory.'
 
 const SAVE_WITH_PROJECT =
-  'Save durable user preferences, corrections, or non-obvious project facts (not work logs) ' +
+  'Save durable {subject} preferences, corrections, or non-obvious project facts (not work logs) ' +
   `with ${REMEMBER_TOOL}; one fact per entry, or update an existing one with ` +
   `${UPDATE_MEMORY_TOOL}.`
 
 const SCOPE_WITH_PROJECT =
-  'Default to project memory; use global only for cross-project user facts. Never save secrets.'
+  'Default to project memory; use global only for cross-project {subject} facts. Never save secrets.'
 
 const SAVE_WITHOUT_PROJECT =
-  'Save only cross-project user facts (e.g. preferences, corrections) with ' +
+  'Save only cross-project {subject} facts (e.g. preferences, corrections) with ' +
   `${REMEMBER_TOOL}; one fact per entry, or update with ${UPDATE_MEMORY_TOOL}.`
 
 const WITH_PROJECT = [
@@ -328,8 +328,8 @@ function buildPartialInstructions(
   } else if (canWrite) {
     parts.push(
       hasProject
-        ? `Save durable user preferences, corrections, or non-obvious project facts (not work logs) with ${REMEMBER_TOOL}; one fact per entry.`
-        : `Save only cross-project user facts (e.g. preferences, corrections) with ${REMEMBER_TOOL}; one fact per entry.`,
+        ? `Save durable {subject} preferences, corrections, or non-obvious project facts (not work logs) with ${REMEMBER_TOOL}; one fact per entry.`
+        : `Save only cross-project {subject} facts (e.g. preferences, corrections) with ${REMEMBER_TOOL}; one fact per entry.`,
     )
   } else if (canUpdate && empty) {
     parts.push(`Update existing entries with ${UPDATE_MEMORY_TOOL}.`)
@@ -422,6 +422,7 @@ export interface IndexInput {
 export function indexText(input: IndexInput): string {
   const { project, global, tools, botMemory = false, botSession } = input
   const isBot = botSession ?? botMemory
+  const subject = isBot ? 'owner' : 'user'
   const access = normalizeToolAccess(tools)
   const projectLayer = project ? normalizeLayer(project) : null
   const globalLayer = normalizeLayer(global)
@@ -445,7 +446,7 @@ export function indexText(input: IndexInput): string {
   }
   out.push(
     ...renderLayerSection(
-      'Global memory (about the user):',
+      `Global memory (about the ${subject}):`,
       globalLayer,
       globalBudget,
       access.list,
@@ -466,7 +467,8 @@ export function indexText(input: IndexInput): string {
   activeLayers.push({ name: 'global', capabilities: globalLayer.capabilities })
 
   const how = buildInstructions(project !== null, empty, access, activeLayers)
-  out.push('', how, '</kettu-memory>')
+  // Substitute only in Kettu's instructions, leaving entries and plugin text untouched.
+  out.push('', how.replaceAll('{subject}', subject), '</kettu-memory>')
   return out.join('\n')
 }
 
