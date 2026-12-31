@@ -1,6 +1,6 @@
 // Pure policy and anti-loop unit tests for Antigravity idle-boundary proactive `/compact`.
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AGY_AUTO_COMPACT_RETRY_MIN_GROWTH_PERCENT,
   AGY_AUTO_COMPACT_RETRY_MIN_TURNS,
@@ -22,29 +22,31 @@ import { newTurnScope, type MapperContext } from '../session-updates'
 import { isKnownContextUsage } from '../sessions/compact-usage'
 
 describe('AgyRunningCompacts', () => {
-  it('shows each command once, and none that was taken back, ended or closed by then', async () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('shows each command once, and none that was taken back, ended or closed by then', () => {
+    vi.useFakeTimers()
     const shown: string[] = []
     const thread = { order: [], byId: {} }
     const context = () => ({ thread, scope: newTurnScope(), now: 0, nextId: () => 'e:1' })
     const targetOf = (id: string) =>
       ({ context, apply: () => shown.push(id) }) as unknown as SessionTarget
     const compacts = new AgyRunningCompacts((id) => (id === 'ended' ? undefined : targetOf(id)))
-    const later = () => new Promise((resolve) => setTimeout(resolve, 5))
     for (const id of ['twice', 'twice', 'taken back', 'ended']) compacts.add(id)
     expect(compacts.delete('taken back')).toBe(true)
-    await later()
+    vi.runAllTimers()
     expect(shown).toEqual(['twice'])
 
     compacts.add('closed')
     compacts.clear()
-    await later()
+    vi.runAllTimers()
     expect(shown).toEqual(['twice'])
     expect(compacts.delete('closed')).toBe(false)
 
     // One that was stopped is still known, however often, until its prompt ends.
     compacts.add('stopped')
     for (const id of ['stopped', 'stopped', 'unknown']) compacts.stop(id)
-    await later()
+    vi.runAllTimers()
     expect(shown).toEqual(['twice'])
     expect(['stopped', 'stopped', 'unknown'].map((id) => compacts.delete(id))).toEqual([
       null,
