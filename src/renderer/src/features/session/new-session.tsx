@@ -296,6 +296,12 @@ import { runsSteps, workflowName } from './new-session/workflow-picks'
 const WorkflowLaunchCard = lazyPart(() =>
   import('./new-session/workflow-launch-card').then((m) => ({ default: m.WorkflowLaunchCard })),
 )
+const WorktreeMenu = lazyPart(() =>
+  import('./new-session/worktree-menu').then((m) => ({ default: m.WorktreeMenu })),
+)
+const WorktreeNote = lazyPart(() =>
+  import('./new-session/worktree-menu').then((m) => ({ default: m.WorktreeNote })),
+)
 import { WorktreeTrayTag } from './worktree/worktree-tag'
 import {
   currentBase,
@@ -312,7 +318,6 @@ import {
   resolveWorktreeBaseRepo,
   shouldUseMultiRepoWorktree,
 } from './new-session/worktree-repos'
-import { WorktreeMenu, WorktreeNote } from './new-session/worktree-menu'
 import { ParentLink } from './session-header'
 import { ColumnScroller } from './session-states'
 import { StatusGlint, TurnDots } from './turn-dots'
@@ -2417,30 +2422,34 @@ function DraftComposer({
               branch={
                 !inBotMode &&
                 (startingTask && taskWorktreeEligible && workingPath ? (
-                  <WorktreeMenu
-                    projectPath={workingPath}
-                    status={gitStatus}
-                    where={taskWhere}
-                    onChangeWhere={handleChangeTaskWhere}
-                    ownerProjectPath={project?.path}
-                    multiRepo={multiRepoWorktree}
-                    plainRoot={plainProjectRoot}
-                    repoCandidates={repoCandidates}
-                  />
+                  <PartBoundary>
+                    <WorktreeMenu
+                      projectPath={workingPath}
+                      status={gitStatus}
+                      where={taskWhere}
+                      onChangeWhere={handleChangeTaskWhere}
+                      ownerProjectPath={project?.path}
+                      multiRepo={multiRepoWorktree}
+                      plainRoot={plainProjectRoot}
+                      repoCandidates={repoCandidates}
+                    />
+                  </PartBoundary>
                 ) : showWorktreeMenu && workingPath ? (
-                  <WorktreeMenu
-                    projectPath={workingPath}
-                    status={gitStatus}
-                    where={effectiveWhere}
-                    onChangeWhere={handleChangeWhere}
-                    existingWorktree={listedExistingWorktree}
-                    onSelectExistingWorktree={handleSelectExistingWorktree}
-                    onPickExistingWorktree={handlePickExistingWorktree}
-                    ownerProjectPath={project?.path}
-                    multiRepo={multiRepoWorktree}
-                    plainRoot={plainProjectRoot}
-                    repoCandidates={repoCandidates}
-                  />
+                  <PartBoundary>
+                    <WorktreeMenu
+                      projectPath={workingPath}
+                      status={gitStatus}
+                      where={effectiveWhere}
+                      onChangeWhere={handleChangeWhere}
+                      existingWorktree={listedExistingWorktree}
+                      onSelectExistingWorktree={handleSelectExistingWorktree}
+                      onPickExistingWorktree={handlePickExistingWorktree}
+                      ownerProjectPath={project?.path}
+                      multiRepo={multiRepoWorktree}
+                      plainRoot={plainProjectRoot}
+                      repoCandidates={repoCandidates}
+                    />
+                  </PartBoundary>
                 ) : parent?.worktree ? (
                   <WorktreeTrayTag worktree={parent.worktree} />
                 ) : (
@@ -2500,24 +2509,28 @@ function DraftComposer({
           )}
           {!inBotMode &&
             (startingTask && taskWorktreeEligible && workingPath ? (
-              <WorktreeNote
-                projectPath={workingPath}
-                status={gitStatus}
-                where={taskWhere}
-                multiRepo={multiRepoWorktree}
-                selectedRepoCount={selectedWorktreeRepos.length}
-              />
-            ) : (
-              showWorktreeMenu &&
-              workingPath && (
+              <PartBoundary>
                 <WorktreeNote
                   projectPath={workingPath}
                   status={gitStatus}
-                  where={effectiveWhere}
-                  existingWorktree={activeExistingWorktree}
+                  where={taskWhere}
                   multiRepo={multiRepoWorktree}
                   selectedRepoCount={selectedWorktreeRepos.length}
                 />
+              </PartBoundary>
+            ) : (
+              showWorktreeMenu &&
+              workingPath && (
+                <PartBoundary>
+                  <WorktreeNote
+                    projectPath={workingPath}
+                    status={gitStatus}
+                    where={effectiveWhere}
+                    existingWorktree={activeExistingWorktree}
+                    multiRepo={multiRepoWorktree}
+                    selectedRepoCount={selectedWorktreeRepos.length}
+                  />
+                </PartBoundary>
               )
             ))}
           {!inBotMode && agentId && role && (
