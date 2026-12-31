@@ -1493,8 +1493,13 @@ function BotSubChats({
   // Only the chat that sent the work: a routine's work just reports to the main chat.
   const mainSession = defaultChat?.sessionId
   const workSenders = useMemo(() => {
-    const sources = allWork.flatMap(({ request }) => request?.source ?? [])
-    return new Set(sources.map((s) => s.kind === 'main' && (s.sessionId || mainSession)))
+    const senders = new Set<string>()
+    for (const { request } of allWork) {
+      if (request?.source.kind !== 'main') continue
+      const sender = request.source.sessionId || mainSession
+      if (sender) senders.add(sender)
+    }
+    return senders
   }, [allWork, mainSession])
 
   const renderChat = (
@@ -1541,7 +1546,7 @@ function BotSubChats({
         isWaiting={isWaiting}
         isWorking={isPending}
         isUnread={!selected && unreadChatIds.has(chat.id)}
-        hasOpenWork={chat.sessionId !== null && workSenders.has(chat.sessionId)}
+        hasOpenWork={Boolean(chat.sessionId && workSenders.has(chat.sessionId))}
         at={at}
         channelView={channelView}
         onRename={setRenameTarget}
