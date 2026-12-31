@@ -755,7 +755,7 @@ const api: KettuApi = {
     onBetaChanged,
   },
   agents: {
-    request: (method, params) => agents.request(method, params),
+    request: (method, params, cause) => agents.request(method, params, cause),
     onEvent: (listener) => agents.onEvent(listener),
     onConnection: (listener) => agents.onConnection(listener),
     onSilent: onSilentHost,

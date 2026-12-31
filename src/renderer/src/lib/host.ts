@@ -71,6 +71,7 @@ import {
 import { i18n } from './i18n'
 import { keepArtifactHosts, keptArtifactHosts } from './kept-artifact-hosts'
 import { noteHostRequest } from './own-answers'
+import { requestCause } from './request-cause'
 
 export {
   dispatchShowOnHosts,
@@ -589,18 +590,20 @@ export function hostAt<M extends HostMethod>(
       ? (params as { sessionId: string }).sessionId
       : undefined
   if (hostId === null) {
+    const cause = requestCause()
+    const ask = (nextParams: HostParams<M>) =>
+      cause
+        ? window.kettu.agents.request(method, nextParams, cause)
+        : window.kettu.agents.request(method, nextParams)
     const request = (
       isShow
         ? dispatchHostShow(null, blur, (isSuperseded) => {
             if (method === 'sessions.show' && isSuperseded()) {
               return Promise.resolve(undefined as HostResult<M>)
             }
-            return window.kettu.agents.request(
-              method,
-              isSuperseded() ? downgradeBotShow(method, params) : params,
-            )
+            return ask(isSuperseded() ? downgradeBotShow(method, params) : params)
           })
-        : window.kettu.agents.request(method, params)
+        : ask(params)
     ).then((result) => {
       fromLocalHost(method, result, contextSessionId)
       return result

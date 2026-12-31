@@ -33,6 +33,7 @@ import { dismissToast, showToast } from '@renderer/components/ui/toast'
 import { BotLastSyncLine } from '@renderer/features/bots/bot-last-sync-line'
 import { GroupChatIntro } from '@renderer/features/bots/group-chat-intro'
 import { SwarmThreadApprovals } from '@renderer/features/swarm/swarm-thread-approval'
+import { useLaunchContent } from '@renderer/lib/launch-content'
 import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { useFindStore } from '@renderer/stores/find'
@@ -944,6 +945,7 @@ export const Thread = memo(function Thread({
   const [pagesLoaded, setPagesLoaded] = useState(false)
   const [returnFailed, setReturnFailed] = useState(false)
   const [returnAttempt, setReturnAttempt] = useState(0)
+  useLaunchContent('session', returnPositioned || returnFailed)
   // 不再在后台无条件连续展开整个离屏 gap：仅当用户滚动接近 gap 时按需展开，
   // 避免切回长会话或大纲跳转后在视口外一口气挂载数百条消息导致 CPU 暴涨。
   const jumps = useMemo<ThreadJumps>(

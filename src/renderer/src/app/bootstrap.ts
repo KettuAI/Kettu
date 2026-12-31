@@ -64,6 +64,7 @@ import {
   setHostWindowHidden,
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
+import { followCauses, noteCause } from '@renderer/lib/request-cause'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initScreenWindows } from '@renderer/stores/screen-windows-init'
 import { receiveMigrationProgress } from '@renderer/stores/migration'
@@ -383,6 +384,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       enqueueSessionSummary(
         event.summary,
         (summary) => {
+          if (hostId === null) noteCause('turn')
           // 回合结束时刷新非实时仓库摘要、项目文件树以及媒体缓存。
           const owner = findProjectForSession(useProjectsStore.getState().projects, summary)
           if (owner && needsRepositorySummaries(owner)) {
@@ -1144,6 +1146,7 @@ export function bootstrap(): Promise<unknown> {
   recoveredFromPageCrash = consumePageRecoveryHash(window.location, window.history)
   if (recoveredFromPageCrash) clearLayoutForPageRecovery()
   document.documentElement.dataset.platform = platform
+  if (!isWeb) followCauses()
   syncScrollbarStyles()
   installScrollbars()
   installFocusVisibleAncestors()

@@ -89,6 +89,8 @@ export class SessionIndexes {
   private readonly folderCounts = new Map<string, { path: string; count: number }>()
   private readonly projectPathCounts = new Map<string, number>()
   private readonly unarchivedListed = new Set<string>()
+  /** `unarchivedListed` in order, null once a session joined or left. */
+  private unarchivedListedOrdered: readonly string[] | null = null
   private readonly unarchivedTopLevel = new Set<string>()
   private readonly listedByProject = new Map<string, Set<string>>()
   private readonly byPrUrl = new Map<string, Set<string>>()
@@ -154,8 +156,12 @@ export class SessionIndexes {
 
     // 3. Unarchived listed & unarchived top-level candidate sets
     const unarchived = record.archivedAt === undefined
-    if (unarchived && state.listed) this.unarchivedListed.add(id)
-    else this.unarchivedListed.delete(id)
+    if (!unarchived || !state.listed) {
+      if (this.unarchivedListed.delete(id)) this.unarchivedListedOrdered = null
+    } else if (!this.unarchivedListed.has(id)) {
+      this.unarchivedListed.add(id)
+      this.unarchivedListedOrdered = null
+    }
 
     const isTopLevelCandidate =
       state.inRecords &&
@@ -234,7 +240,7 @@ export class SessionIndexes {
         this.removeProjectBranch(prev.branchKey.projectKey, prev.branchKey.branch, sessionId)
       }
     }
-    this.unarchivedListed.delete(sessionId)
+    if (this.unarchivedListed.delete(sessionId)) this.unarchivedListedOrdered = null
     this.unarchivedTopLevel.delete(sessionId)
     if (this.activityInitialized) this.activityDirty.add(sessionId)
   }
@@ -267,8 +273,9 @@ export class SessionIndexes {
     return (this.projectPathCounts.get(pathKey(canonical, this.platform)) ?? 0) > 0
   }
 
-  unarchivedListedIds(): string[] {
-    return [...this.unarchivedListed]
+  /** In order, and one list until a session joins or leaves. */
+  unarchivedListedIds(): readonly string[] {
+    return (this.unarchivedListedOrdered ??= [...this.unarchivedListed].sort())
   }
 
   unarchivedListedSet(): ReadonlySet<string> {
