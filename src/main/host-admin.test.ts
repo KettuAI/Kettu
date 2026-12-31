@@ -662,6 +662,23 @@ describe('host-admin-remote', () => {
       expect('result' in stranger && 'sessions' in (stranger.result as RemoteStatus)).toBe(false)
     })
 
+    it('sends new round trips at once only to the devices that read them', async () => {
+      const { admin, events, status } = createAdmin(await SettingsStore.load(dir))
+      const phone = { device: OTHER_ID, via: 'direct', since: 1, bytesIn: 0, bytesOut: 0 } as const
+      const told = (rtt: number): (string | null)[] => {
+        admin.remoteChanged({ ...status, sessions: [{ ...phone, rtt }] })
+        return events.splice(0).map((entry) => entry.deviceId)
+      }
+      expect(told(1)).toEqual([null])
+      expect(told(2)).toEqual([])
+      await admin.answer(CALLER_ID, 'remote.status', undefined)
+      expect(events.splice(0)).toMatchObject([{ deviceId: CALLER_ID }])
+      expect(told(3)).toEqual([CALLER_ID])
+      await admin.answer(DESKTOP_ID, 'remote.measureRelays', undefined)
+      events.length = 0
+      expect(told(4)).toEqual([CALLER_ID, DESKTOP_ID])
+    })
+
     it('forbids paired devices from invoking host-only device-lifecycle and relay RPCs', async () => {
       const settings = await SettingsStore.load(dir)
       const { admin, remote } = createAdmin(settings)

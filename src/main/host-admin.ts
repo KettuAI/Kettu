@@ -127,6 +127,7 @@ import { t } from './i18n'
 import type { AgentStatus } from '@shared/agent-host'
 import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
+import { RemoteStatusPace } from './remote-status-pace'
 import { SshSecretsError } from './ssh-secrets'
 import type { SettingsStore } from './settings'
 import {
@@ -503,7 +504,7 @@ export class HostAdmin {
   /** Pairing code ids opened remotely, mapped to the owning paired desktop device id. */
   private readonly codes = new Map<number, string>()
   private sentSettings: string
-  private sentRemote: string | null = null
+  private readonly statusPace = new RemoteStatusPace((event, to) => this.deps.send(event, to))
   private sentDiagnostics: string | null = null
   /** Paired devices currently connected, tracked so newly connected native clients catch pending discovery requests. */
   private online = new Set<string>()
@@ -622,10 +623,7 @@ export class HostAdmin {
     ) {
       void this.deps.updates?.refreshConfirmation?.()
     }
-    const sent = JSON.stringify(status)
-    if (sent === this.sentRemote) return
-    this.sentRemote = sent
-    this.deps.send({ type: 'remote.changed', status }, null)
+    this.statusPace.changed(status)
   }
 
   /**
@@ -957,6 +955,7 @@ export class HostAdmin {
         return this.deps.marketKeys.setAgentEnv(agentId, variable, value)
       }
       case 'remote.status':
+        this.statusPace.read(deviceId)
         return this.remoteStatusFor(deviceId)
       case 'remote.pair': {
         if (!this.canPairDevice(deviceId)) {
@@ -1053,6 +1052,7 @@ export class HostAdmin {
         remote.retryRelay()
         return null
       case 'remote.measureRelays':
+        this.statusPace.read(deviceId)
         await remote.measureRelays()
         return null
       case 'remote.useOwnRelay': {
