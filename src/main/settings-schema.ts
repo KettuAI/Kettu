@@ -199,6 +199,7 @@ import {
 import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
 import { PLUGIN_NAME, pluginItem } from '@shared/plugins'
 import { withProjects } from '@shared/project-scope'
+import { imageSitesProblem } from '@shared/remote-images'
 import { addressKey, isPort, MAX_OWN_ADDRESSES, parseDirectAddress } from '@shared/remote/address'
 import { checkListen, readListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
@@ -1028,6 +1029,7 @@ const SECTION_FIELDS = {
     openLinksIn: oneOf('browser', 'session', 'ask'),
     alwaysOpenIn: isLinkSites,
     webLinkPreviews: isBoolean,
+    autoLoadImagesFrom: imageSitesProblem,
   },
   browser: {
     defaultEngine: oneOf(...BROWSER_ENGINE_MODES),

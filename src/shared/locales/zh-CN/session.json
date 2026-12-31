@@ -2317,6 +2317,29 @@
     "sound": "音频",
     "video": "视频"
   },
+  "webImage": {
+    "load": "加载",
+    "more": "更多加载方式",
+    "loadAll_other": "加载这条回复里的全部 {{count}} 张",
+    "always": "始终加载 {{site}} 的图片",
+    "stopAlways": "不再自动加载 {{site}} 的图片",
+    "openLink": "打开链接",
+    "copyAddress": "复制图片地址",
+    "loading": "正在加载…",
+    "trusted": "以后自动加载 {{site}} 的图片",
+    "untrusted": "{{site}} 的图片改为点了才加载",
+    "failed": {
+      "gone": "没能加载：图片已不存在（{{code}}）",
+      "denied": "没能加载：网站不允许查看（{{code}}）",
+      "status": "没能加载：网站出错了（{{code}}）",
+      "timeout": "没能加载：等了 15 秒没有回应",
+      "too_large": "没能加载：图片太大",
+      "unsupported": "没能加载：这不是能显示的图片",
+      "unreachable": "没能加载：连不上这个网站",
+      "refused": "没能加载：这个地址不在公网上",
+      "storage": "没能加载：存不到磁盘上"
+    }
+  },
   "viewer": {
     "image": "图片",
     "position": "{{number}} / {{count}}",

@@ -2418,6 +2418,30 @@
     "sound": "Sound",
     "video": "Video"
   },
+  "webImage": {
+    "load": "Load",
+    "more": "More ways to load",
+    "loadAll_one": "Load all {{count}} in this reply",
+    "loadAll_other": "Load all {{count}} in this reply",
+    "always": "Always load images from {{site}}",
+    "stopAlways": "Stop auto-loading images from {{site}}",
+    "openLink": "Open link",
+    "copyAddress": "Copy image address",
+    "loading": "Loading…",
+    "trusted": "Images from {{site}} now load by themselves",
+    "untrusted": "Images from {{site}} load only when you click",
+    "failed": {
+      "gone": "Couldn’t load: the image is gone ({{code}})",
+      "denied": "Couldn’t load: the site does not allow it ({{code}})",
+      "status": "Couldn’t load: the site had an error ({{code}})",
+      "timeout": "Couldn’t load: no answer after 15 seconds",
+      "too_large": "Couldn’t load: the image is too large",
+      "unsupported": "Couldn’t load: not an image Kettu can show",
+      "unreachable": "Couldn’t load: the site can’t be reached",
+      "refused": "Couldn’t load: the address is not on the public web",
+      "storage": "Couldn’t load: it could not be saved to disk"
+    }
+  },
   "viewer": {
     "image": "Image",
     "position": "{{number}} / {{count}}",

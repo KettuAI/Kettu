@@ -100,8 +100,12 @@ export function settingsPatchForLog(patch: unknown): unknown {
 export function settingsForReport(settings: SettingsFile | Record<string, unknown>): unknown {
   const copy = structuredClone(settings) as Record<string, unknown>
   const { thread, browser, agents, addedAgents, proxy, agentProxies, remote } = copy
-  if (isObject(thread) && 'alwaysOpenIn' in thread) {
-    copy['thread'] = { ...thread, alwaysOpenIn: count(thread['alwaysOpenIn']) }
+  if (isObject(thread)) {
+    const next = { ...thread }
+    for (const key of ['alwaysOpenIn', 'autoLoadImagesFrom']) {
+      if (key in next) next[key] = count(next[key])
+    }
+    copy['thread'] = next
   }
   if (isObject(browser) && 'proxy' in browser) {
     copy['browser'] = { ...browser, proxy: redactProxyObject(browser['proxy']) }
