@@ -92,7 +92,7 @@ import {
 } from './account/service'
 import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
-import { AgentHost, followProjectMoves } from './agent-host'
+import { AgentHost, followProjectMoves, startAgentHostAhead } from './agent-host'
 import { Artifacts, disableDnsPrefetching } from './artifacts'
 import { artifactsHostBridge } from './artifacts/host-bridge'
 import { artifactScheme } from './artifacts/protocol'
@@ -488,6 +488,7 @@ async function start(): Promise<void> {
   registerKettuProtocolClient(app, log)
   watchProcesses()
   void markRunning().catch((error: unknown) => log.error('Could not mark the run', error))
+  const agentHostAhead = startAgentHostAhead()
   electronApp.setAppUserModelId(APP_USER_MODEL_ID)
   const wasOpenedAtLogin =
     process.platform === 'darwin' ? app.getLoginItemSettings().wasOpenedAtLogin : false
@@ -1537,6 +1538,7 @@ async function start(): Promise<void> {
     )
   }
   const agentHost = new AgentHost({
+    ahead: agentHostAhead,
     settings: () => buildHostSettings(),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
     portEvents: (webContents) => (trayPanel?.owns(webContents) ? TRAY_HOST_EVENTS : undefined),

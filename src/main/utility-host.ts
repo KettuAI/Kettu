@@ -2,10 +2,13 @@ import { BrowserWindow, MessageChannelMain, utilityProcess } from 'electron'
 import { compileCacheDir } from './compile-cache'
 import { hostInspectEnv, hostInspector } from './debug-mode'
 import hostBootPath from './host-boot?modulePath'
+import { HostAhead } from './host-ahead'
 import {
+  forkHost,
   queryUtilityHostBusy,
   UtilityHostCore,
   type BusyQueryResult,
+  type HostProcess,
   type UtilityHostConfig,
   type UtilityHostEvent,
   type UtilityHostExitReason,
@@ -16,6 +19,7 @@ import {
 export { queryUtilityHostBusy }
 export type {
   BusyQueryResult,
+  HostProcess,
   UtilityHostConfig,
   UtilityHostEvent,
   UtilityHostExitReason,
@@ -43,4 +47,9 @@ export class UtilityHost<ToChild, FromChild extends { type: string }> extends Ut
   constructor(config: UtilityHostConfig<ToChild, FromChild>) {
     super(config, ELECTRON_RUNTIME)
   }
+}
+
+/** Forks a host's process now, for a `UtilityHost` made later to take at its first start. */
+export function startAhead(host: HostProcess): HostAhead {
+  return new HostAhead(host.label, () => forkHost(host, ELECTRON_RUNTIME))
 }

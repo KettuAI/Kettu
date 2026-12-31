@@ -5,6 +5,7 @@ import { INSPECT_ENV, isInspectorMessage } from '@shared/log/debug-inspector'
 import { forwardOutputLines } from '@shared/log/forward-output'
 import { logEnvironment, writePerfRecord } from '@shared/log/process-log'
 import { flowAnswer } from '@shared/paced-port'
+import type { HostAhead } from './host-ahead'
 import { createLogger, type Logger } from './log'
 import { onPageGone } from './page-cleanup'
 import { RestartPolicy } from './restart-policy'
@@ -94,19 +95,30 @@ export interface UtilityHostRuntime {
   onInspector(label: string, url: string | null): void
 }
 
-export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> {
+/** What a host's process is forked with. */
+export interface HostProcess {
   label: string
-  /**
-   * Prefix of the preload channels: `<channel>:port` and `<channel>:reset`. A host no page
-   * connects to, as the remote host, has none and no `connectMessage`.
-   */
-  channel?: 'agent-host' | 'terminal-host' | 'device-host'
   modulePath: string
   serviceName: string
   /** Optional Node/V8 arguments passed to `utilityProcess.fork` (e.g. heap ceiling). */
   execArgv?: string[]
   /** Optional extra environment variables merged into the forked process environment. */
   env?: Record<string, string | undefined>
+}
+
+export interface UtilityHostConfig<
+  ToChild,
+  FromChild extends { type: string },
+> extends HostProcess {
+  /**
+   * Prefix of the preload channels: `<channel>:port` and `<channel>:reset`. A host no page
+   * connects to, as the remote host, has none and no `connectMessage`.
+   */
+  channel?: 'agent-host' | 'terminal-host' | 'device-host'
+  /** Its process forked ahead, which the first start takes in place of forking one. */
+  ahead?: HostAhead
+  /** What one forked ahead is told before init, as its environment is from when it was forked. */
+  aheadMessages?(): ToChild[]
   /**
    * Optional idle auto-shutdown timeout in ms. When set, the process cleanly exits once this
    * duration elapses with zero connected page clients (or even with connected page clients when
@@ -172,6 +184,17 @@ export const ALIVE_BEAT_MS = 10_000
 /** How long it may say nothing before its pages are told. */
 export const SILENT_AFTER_MS = 30_000
 const HISTORY_LIMIT = 100
+
+export function forkHost(host: HostProcess, runtime: UtilityHostRuntime): UtilityProcess {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...host.env, ...logEnvironment() }
+  delete env[INSPECT_ENV]
+  return runtime.fork(host.modulePath, [], {
+    serviceName: host.serviceName,
+    stdio: 'pipe',
+    env: { ...env, ...runtime.inspectEnv() },
+    ...(host.execArgv?.length ? { execArgv: host.execArgv } : {}),
+  })
+}
 
 /** Extracts a safe static step label from a startup progress message. */
 function startStepOf(message: unknown): string | null {
@@ -384,6 +407,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     shutdownMessage: ToChild = this.config.shutdownMessage,
   ): Promise<void> {
     this.shutDown = true
+    this.config.ahead?.drop()
     this.restartAfterIdleStop = false
     this.clearIdleTimer()
     if (this.restartTimer) clearTimeout(this.restartTimer)
@@ -569,20 +593,10 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     this.status = 'starting'
     this.lastActivityAt = this.now()
     this.record('start')
+    const ahead = this.config.ahead?.take()
     let child: UtilityProcess
     try {
-      const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        ...this.config.env,
-        ...logEnvironment(),
-      }
-      delete env[INSPECT_ENV]
-      child = this.runtime.fork(this.config.modulePath, [], {
-        serviceName: this.config.serviceName,
-        stdio: 'pipe',
-        env: { ...env, ...this.runtime.inspectEnv() },
-        ...(this.config.execArgv?.length ? { execArgv: this.config.execArgv } : {}),
-      })
+      child = ahead?.child ?? forkHost(this.config, this.runtime)
     } catch (error) {
       this.record('crash', 'fork failed')
       this.log.error('Could not start', error)
@@ -610,8 +624,9 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     try {
       const init = this.config.initMessage(this.policy.failedStarts, replacesSilent)
       const startMessages = this.config.startMessages?.() ?? []
-      child.postMessage(init)
-      for (const message of startMessages) child.postMessage(message)
+      const first = (ahead && this.config.aheadMessages?.()) ?? []
+      for (const message of [...first, init, ...startMessages]) child.postMessage(message)
+      for (const message of ahead?.said ?? []) this.receive(child, message)
     } catch (error) {
       this.record('crash', 'init failed')
       this.log.error('Could not initialize process', error)
