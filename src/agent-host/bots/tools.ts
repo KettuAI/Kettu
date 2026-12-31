@@ -3177,8 +3177,8 @@ export class BotTools {
             'unauthorized',
           )
         }
-      } else {
-        await this.resolveBot(ownBotId, caller)
+      } else if ((await this.deps.get(ownBotId)).relocatedTo) {
+        throw new Refusal(`Bot ${ownBotId} not found`)
       }
       botId = ownBotId
     } else {

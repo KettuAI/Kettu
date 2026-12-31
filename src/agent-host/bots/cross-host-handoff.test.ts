@@ -544,13 +544,26 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     expect(resultText(shadowTargets)).toContain('chatId=chat-bot-live-2')
     expect(resultText(shadowTargets)).not.toContain('chat-bot-1')
 
-    // 7. A running chat turn of a Bot relocated mid-turn contributes no channel targets and cannot send.
+    // 7. A running chat turn of a Bot relocated mid-turn contributes no channel targets and cannot send,
+    //    while an active Bot's own turn looks up `ownBotId` by exact ID (unaffected by a private Bot whose handle equals `ownBotId`).
+    const handleCollisionPrivate = makeBotView({
+      id: 'bot-private-col',
+      name: 'Collision',
+      handle: liveLocal.id,
+      collab: { acceptHandoffs: true, private: true, exceptions: [] },
+    })
     let currentOwnId = stub.id
     const ownTurnH = makeToolsHarness({
-      localBots: [stub, liveLocal],
+      localBots: [handleCollisionPrivate, stub, liveLocal],
       botIdOfSession: () => currentOwnId,
+      canSeeBot: (_sid, id) => id !== handleCollisionPrivate.id,
       canSendBotChannelMessage: () => true,
-      sendBotChannelMessage: sendChannelSpy,
+      sendBotChannelMessage: async () => ({
+        ok: true,
+        messageId: 'msg-1',
+        recordedInChannelChat: false,
+        channelChatSessionId: null,
+      }),
       listBotChannelTargets: async (botId) => [
         {
           botId,
@@ -584,6 +597,12 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     const ownLiveTargets = await ownTurnH.tools.call(ownTurnH.caller, LIST_BOT_CHANNEL_TARGETS, {})
     expect(ownLiveTargets.isError).toBeUndefined()
     expect(resultText(ownLiveTargets)).toContain('chatId=chat-bot-live-2')
+    const ownLiveSend = await ownTurnH.tools.call(ownTurnH.caller, SEND_BOT_CHANNEL_MESSAGE, {
+      channelKey: 'plugin:tg:main',
+      chatId: 'chat-bot-live-2',
+      body: 'Exact ID lookup ignores private Bot sharing handle === ownBotId',
+    })
+    expect(ownLiveSend.isError).toBeUndefined()
 
     // 8. When no local handle matches, handoff_to_bot and get_bot do not depend on deps.list().
     const listBroken = vi.fn(async () => {
