@@ -6,12 +6,15 @@
 // finds the entry and passes it.
 
 import {
+  canSkipStep,
+  isBackArrow,
   wayForward,
   type StepUserInput,
   type SentBack,
   type TaskEnd,
   type TaskView,
   type Workflow,
+  type WorkflowOutcome,
   type WorkflowStep,
 } from '@shared/workflow'
 import { HostError, invalidParams, notFound } from '../errors'
@@ -20,7 +23,7 @@ import type { WorktreeRecord } from '../storage'
 import { reopenEndedTask } from './breaker'
 import type { TaskGit } from './git'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
-import { canLeaveOut, isLeftOut, landing, putBack } from './left-out'
+import { isLeftOut, landing, putBack } from './left-out'
 import type {
   CutRound,
   LaneRecord,
@@ -89,7 +92,7 @@ export function firstStep(workflow: Workflow, skip: readonly string[]): Workflow
   for (const id of skip) {
     const step = stepOf(workflow, id)
     if (!step) throw invalidParams(t('tasks.noStep'))
-    if (!canLeaveOut(workflow, id, skip)) throw refused(t('tasks.cannotSkip', { step: step.name }))
+    if (!canSkipStep(workflow, id, skip)) throw refused(t('tasks.cannotSkip', { step: step.name }))
   }
   const start = workflow.steps[0]!
   const first = stepOf(workflow, landing(workflow, skip, [start.id])[0] ?? '')
@@ -111,6 +114,16 @@ function cutOf(round: RoundRecord): CutRound | null {
     default:
       return null
   }
+}
+
+/**
+ * The branch an ended task goes on in after a round: the round's own while its folder is there,
+ * the task's once it is merged or gone.
+ */
+function laneAfterEnd(task: TaskRecord, laneId: string): string {
+  const lane = laneOf(task, laneId)
+  const kept = lane?.state === 'abandoned' && (lane.kept?.length ?? 0) > 0
+  return lane?.state === 'open' || kept ? laneId : MAIN
 }
 
 function count(task: TaskRecord, stepId: string, outcome: string, by: 1 | -1): void {
@@ -142,7 +155,7 @@ export class FlowChanges {
   }
 
   private async leaveOut(task: TaskRecord, step: WorkflowStep): Promise<void> {
-    if (!canLeaveOut(task.workflow, step.id, task.skipped ?? [])) {
+    if (!canSkipStep(task.workflow, step.id, task.skipped ?? [])) {
       throw refused(t('tasks.cannotSkip', { step: step.name }))
     }
     const latest = task.rounds.findLast((r) => r.stepId === step.id)
@@ -151,7 +164,11 @@ export class FlowChanges {
     if (!live && !waiting && latest?.state === 'done' && !this.stillComes(task, step.id)) {
       throw refused(t('tasks.skipAlreadyDone', { step: step.name }))
     }
-    if (live) await this.checkCommitted(task, live)
+    // The work of a step on another computer is not in the folder here.
+    if (live && !live.hostId) {
+      const left = await this.leftBehind(task, live, live.lane, wayForward(task.workflow, step.id))
+      if (left > 0) throw refused(t('tasks.skipUncommitted', { count: left }))
+    }
 
     task.skipped = [...(task.skipped ?? []), step.id]
     if (live) {
@@ -202,40 +219,61 @@ export class FlowChanges {
   }
 
   /**
-   * Refuses to leave out a step at work whose changes would not reach the next one: those not
-   * committed stay behind in its folder when its branch is merged away or split.
+   * How many files of a round's folder would not reach the next step when the task goes on along
+   * `way`: those not committed stay behind when its branch is merged away or split.
    */
-  private async checkCommitted(task: TaskRecord, round: RoundRecord): Promise<void> {
-    const worktree = round.hostId ? null : laneOf(task, round.lane)?.worktree
-    if (!worktree || !this.leavesFolder(task, round)) return
-    const { left, error } = await worktreeUncommitted(this.host.git, worktree, this.host.signal)
+  private async leftBehind(
+    task: TaskRecord,
+    round: RoundRecord,
+    laneId: string,
+    way: WorkflowOutcome | null,
+  ): Promise<number> {
+    const lane = laneOf(task, laneId)
+    if (!lane?.worktree || lane.state === 'removed') return 0
+    if (!this.leavesFolder(task, round, laneId, way)) return 0
+    const { left, error } = await worktreeUncommitted(
+      this.host.git,
+      lane.worktree,
+      this.host.signal,
+    )
     if (error !== null) throw refused(error)
-    if (left.length > 0) throw refused(t('tasks.skipUncommitted', { count: left.length }))
+    return left.length
   }
 
-  private leavesFolder(task: TaskRecord, round: RoundRecord): boolean {
-    const branch = round.lane !== MAIN
-    for (let at = round.stepId; ;) {
-      const way = wayForward(task.workflow, at)
-      if (!way) return false
+  private leavesFolder(
+    task: TaskRecord,
+    round: RoundRecord,
+    laneId: string,
+    first: WorkflowOutcome | null,
+  ): boolean {
+    const branch = laneId !== MAIN
+    for (let way = first; way;) {
       if (way.end !== null) return branch && way.end === 'done'
       if (way.to.length > 1) return true
       const next = way.to[0]!
-      if (branch && this.meetsOthers(task, round, next)) return true
+      if (branch && this.meetsOthers(task, round, laneId, next)) return true
       if (!isLeftOut(task, next)) return false
-      at = next
+      way = wayForward(task.workflow, next)
     }
+    return false
   }
 
-  /** Whether other branches come, or came, to the step after this round. */
-  private meetsOthers(task: TaskRecord, round: RoundRecord, stepId: string): boolean {
+  /** Whether other branches come, or came, to a step after this round. */
+  private meetsOthers(
+    task: TaskRecord,
+    round: RoundRecord,
+    laneId: string,
+    stepId: string,
+  ): boolean {
     const others = [
       ...task.rounds.filter((r) => r !== round && LIVE.has(r.state)),
       ...task.waiting.filter((w) => w.stepId !== stepId),
     ]
+    const since = task.rounds.slice(task.rounds.indexOf(round) + 1)
     return (
       others.some((other) => forwardReach(task.workflow, other.stepId).has(stepId)) ||
-      task.waiting.some((w) => w.stepId === stepId && w.arrivals.some((id) => id !== round.lane))
+      task.waiting.some((w) => w.stepId === stepId && w.arrivals.some((id) => id !== laneId)) ||
+      since.some((r) => r.stepId === stepId && r.state !== 'stopped' && r.lane !== laneId)
     )
   }
 
@@ -511,18 +549,22 @@ export class FlowChanges {
       }
       if (before === outcome) throw refused(t('tasks.changeOutcomeSame', { outcome: outcome.name }))
 
+      const laneId = task.status === 'running' ? round.lane : laneAfterEnd(task, round.lane)
+      if (!isBackArrow(task.workflow, stepId, outcome)) {
+        const left = await this.leftBehind(task, round, laneId, outcome)
+        if (left > 0) throw refused(t('tasks.changeOutcomeUncommitted', { count: left }))
+      }
+
       if (task.status === 'running') {
         this.stopBefore(task, round, before.to)
         this.rewind(task, stepId, [round.lane], round.id, round.id)
       } else {
         reopenEndedTask(task, this.host.now())
-        const lane = laneOf(task, round.lane)
-        if (lane?.state === 'abandoned' && lane.kept?.length) {
+        round.lane = laneId
+        const lane = laneOf(task, laneId)
+        if (lane?.state === 'abandoned') {
           lane.state = 'open'
           delete lane.kept
-        } else if (lane?.state !== 'open') {
-          // Its branch is gone and its work in the task's folder.
-          round.lane = MAIN
         }
       }
       count(task, stepId, before.name, -1)

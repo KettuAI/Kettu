@@ -1439,23 +1439,36 @@ export function wayForward(workflow: Workflow, stepId: string): WorkflowOutcome 
 }
 
 /**
+ * Whether parallel branches may come together at a step, or before it at steps nobody works in:
+ * only the next step that does work can merge them, so nothing may split in between.
+ */
+function bringsTogether(workflow: Workflow, stepId: string, skipped: ReadonlySet<string>): boolean {
+  const from = workflow.steps.filter((step) =>
+    step.outcomes.some((o) => o.to.includes(stepId) && !isBackArrow(workflow, step.id, o)),
+  )
+  if (from.length > 1) return true
+  return from.some(
+    (step) =>
+      (skipped.has(step.id) || step.by === 'you') && bringsTogether(workflow, step.id, skipped),
+  )
+}
+
+/**
  * Whether the user can leave a step out, with `skipped` left out already: it has one way forward,
- * another step remains, and it does not bring parallel branches together only to split them again.
+ * another step remains, and no parallel branches come together only to split again before a step
+ * that works. The host refuses exactly what this does; workflow-skip.test.ts has its cases.
  */
 export function canSkipStep(
   workflow: Workflow,
   stepId: string,
   skipped: Iterable<string> = [],
 ): boolean {
-  const forward = wayForward(workflow, stepId)
-  if (!forward) return false
+  if (!wayForward(workflow, stepId)) return false
   const out = new Set(skipped).add(stepId)
   if (workflow.steps.every((step) => out.has(step.id))) return false
-  if (forward.to.length < 2) return true
-  const from = workflow.steps.filter((step) =>
-    step.outcomes.some((o) => o.to.includes(stepId) && !isBackArrow(workflow, step.id, o)),
+  return ![...out].some(
+    (id) => (wayForward(workflow, id)?.to.length ?? 0) > 1 && bringsTogether(workflow, id, out),
   )
-  return from.length < 2
 }
 
 /** Every arrow back the workflow draws, with how often it may be taken. */

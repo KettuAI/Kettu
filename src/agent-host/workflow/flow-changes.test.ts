@@ -1090,6 +1090,70 @@ describe("changing a finished step's outcome", () => {
     expect(h.round('ship')!.state).toBe('working')
   })
 
+  it('refuses a split while files are not committed, with nothing stopped', async () => {
+    const h = await open({
+      workflow: flow({
+        plan: {
+          arrows: [
+            ['Small', 'build'],
+            ['Large', 'gate'],
+          ],
+        },
+        build: { arrows: [['Done', 'ship']] },
+        gate: { arrows: [['Done', ['front', 'back']]] },
+        front: { arrows: [['Done', 'ship']] },
+        back: { arrows: [['Done', 'ship']] },
+        ship: { arrows: [['Done', '!done']] },
+      }),
+    })
+    await h.start()
+    await h.report('plan', 'Small')
+    h.uncommitted.set('/wt/main', ['a.ts', 'b.ts', 'c.ts'])
+    // One step alone goes on in the same folder; past it when it is left out, two do not.
+    await h.skip('gate')
+    const refused = h.change('plan', 'Large')
+    await expect(refused).rejects.toMatchObject({ code: 'conflict' })
+    await expect(refused).rejects.toThrow(/3/)
+    expect(h.cancelled).toEqual([])
+    expect(h.round('build')!.state).toBe('working')
+    expect(h.round('plan')).toMatchObject({ state: 'done', outcome: 'Small' })
+
+    h.uncommitted.delete('/wt/main')
+    await h.change('plan', 'Large')
+    expect(h.round('build')!.state).toBe('stopped')
+    expect([h.round('front')!.state, h.round('back')!.state]).toEqual(['working', 'working'])
+  })
+
+  it('refuses while a branch to be merged once more has files not committed', async () => {
+    const h = await open({
+      workflow: flow({
+        split: { arrows: [['Done', ['front', 'back']]] },
+        front: {
+          arrows: [
+            ['Done', 'join'],
+            ['Rough', 'join'],
+            ['More', 'polish'],
+          ],
+        },
+        polish: { arrows: [['Done', 'join']] },
+        back: { arrows: [['Done', 'join']] },
+        join: { arrows: [['Done', 'ship']] },
+        ship: { arrows: [['Done', '!done']] },
+      }),
+    })
+    await h.start()
+    await h.report('split')
+    await h.report('front', 'Done')
+    await h.report('back')
+    await h.report('join')
+    h.uncommitted.set('/wt/task-front', ['a.ts'])
+    await expect(h.change('front', 'Rough')).rejects.toMatchObject({ code: 'conflict' })
+    expect(h.round('ship')!.state).toBe('working')
+    // The step in between works in the same folder and can still commit them.
+    await h.change('front', 'More')
+    expect(h.round('polish')).toMatchObject({ state: 'working', branch: 'task-front' })
+  })
+
   it('leaves a branch beside it alone and joins again', async () => {
     const h = await open({
       workflow: flow({
