@@ -267,6 +267,7 @@ import {
   openCodeClientFor,
   openCodeExecutable,
   openCodeInUse,
+  openCodeUpdateTarget,
   stopOpenCodeAccounts,
   waitForOpenCodeRelease,
   waitForOpenCodeUnlock,
@@ -670,6 +671,7 @@ export class AgentManager {
     )
     if (waitForUnlock && !this.givenUpRuns(slot)) {
       await waitForOpenCodeUnlock(openCodeExecutable(slot.h), {
+        signal: this.accountAbort.signal,
         inUse: () => {
           const agents = this.agentsOf(slot.h)
           return (
@@ -4178,7 +4180,7 @@ export class AgentManager {
     const { h } = this.slot(agentId)
     await this.detectAll()
     // Detection can change while the plan is built or account processes are stopping.
-    const executable = openCodeExecutable(h)
+    const target = openCodeUpdateTarget(h)
     const plan = await this.cliUpdatePlan(h)
     if (!plan || (!plan.run && !plan.manifest)) {
       throw invalidParams(
@@ -4230,7 +4232,7 @@ export class AgentManager {
         plan.command,
         async (signal, onOutput) => {
           if (platform === 'win32') {
-            await this.stopRunningForWindowsCliUpdate(h, executable, signal)
+            await this.stopRunningForWindowsCliUpdate(h, target, signal)
             if (signal.aborted) return
           }
           diagnostics.event(h.def.id, 'update', plan.command)
@@ -4261,7 +4263,7 @@ export class AgentManager {
       plan.command,
       async (signal, onOutput) => {
         if (platform === 'win32') {
-          await this.stopRunningForWindowsCliUpdate(h, executable, signal)
+          await this.stopRunningForWindowsCliUpdate(h, target, signal)
           if (signal.aborted) return
         }
         diagnostics.event(h.def.id, 'update', plan.command)
@@ -4303,7 +4305,7 @@ export class AgentManager {
    */
   private async stopRunningForWindowsCliUpdate(
     h: Harness,
-    executable = openCodeExecutable(h),
+    target = openCodeUpdateTarget(h),
     signal?: AbortSignal,
   ): Promise<void> {
     const agents = this.agentsOf(h)
@@ -4343,7 +4345,7 @@ export class AgentManager {
     if (agents.some((slot) => this.givenUpRuns(slot))) {
       throw new HostError('busy', t('agent.stillRunning', { agent: h.def.name }))
     }
-    await waitForOpenCodeRelease(agents, this.deps.platform, executable, signal)
+    await waitForOpenCodeRelease(agents, this.deps.platform, target, signal)
   }
 
   /** The update the user's program takes, the way it was installed; null when that is unknown. */

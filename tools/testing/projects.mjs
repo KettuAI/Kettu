@@ -100,6 +100,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/mcp-router/router.test.ts',
   'src/agent-host/migration/migration.test.ts',
   'src/agent-host/omp/model-requests.test.ts',
+  'src/agent-host/opencode/server.test.ts',
   'src/agent-host/pi/extension.test.ts',
   'src/agent-host/plugin-runtime/reused-numbers.test.ts',
   'src/agent-host/process-tree.test.ts',
