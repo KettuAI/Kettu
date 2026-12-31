@@ -9095,8 +9095,9 @@ export class AgentManager {
     }
     const terminalShell = this.terminalShellKind()
     if (slot.def.id === 'kimi' && method.id === 'login') {
+      const args = [...this.launchBaseArgs(slot, display), 'login']
       return formatCommand(
-        { command: display.command, args: [display.args[0], '--login'], env },
+        { command: display.command, args, env },
         this.deps.platform,
         terminalShell,
       )
