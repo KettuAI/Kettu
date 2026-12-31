@@ -5096,6 +5096,8 @@ export class AgentManager {
           this.deps.diagnostics.event(slot.id, 'unhealthy recycle', 'idle after poisoned state')
           await this.stopProcess(slot)
         }
+      } catch {
+        return
       } finally {
         slot.unhealthyIdleFlush = null
       }

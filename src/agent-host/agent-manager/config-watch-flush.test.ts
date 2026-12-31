@@ -40,36 +40,29 @@ describe('ConfigWatch pending flush re-entrancy (#14204)', () => {
     expect(flushOf(slot)).toBeNull()
   })
 
-  it.each(['opencode', 'claude', 'claude-err', 'unhealthy'] as const)('resets %s', async (k) => {
-    let calls = 0
-    const isClaude = k.startsWith('claude')
+  it.each(['opencode', 'claude', 'claude-err', 'claude-q', 'unhealthy'] as const)('%s', async (k) => {
+    const [isC, isQ] = [k.startsWith('claude'), k === 'claude-q']
+    let [calls, stops] = [0, 0]
     const hooks = {
       liveSessions: () => (k === 'opencode' ? 1 : 0),
-      busySessions: () => (k === 'claude' || k === 'unhealthy' ? 1 : 0),
+      busySessions: () => (k === 'claude' || k === 'unhealthy' ? 1 : 0), optionsKnown: () => isQ,
     }
     const slot = {
-      id: k,
-      runtime: isClaude ? {} : null,
-      openCodeRestartPending: k === 'opencode',
-      claudeRestartPending: k === 'claude',
-      claudeRefreshPending: k === 'claude-err',
+      id: k, runtime: isC ? {} : null, openCodeRestartPending: k === 'opencode',
+      claudeRestartPending: k === 'claude', claudeRefreshPending: isC && k !== 'claude',
       unhealthyRestartPending: k === 'unhealthy',
     } as unknown as Slot
     const watch = new ConfigWatch({
-      deps: { reportsDir: '/tmp' },
-      stopped: () => false,
-      hooks: () => hooks,
-      stopProcess: async () => Promise.reject(new Error('stop')),
-      sessionsChanged: () => (++calls < 3 ? watch.scheduleClaudePendingFlush(slot) : undefined),
+      deps: { reportsDir: '/tmp' }, stopped: () => false, has: () => true, isDisabled: () => false,
+      hooks: () => hooks, readOptions: async () => void (slot.claudeRefreshPending = true),
+      stopProcess: async () => { stops++; if (k === 'claude-err') throw new Error('stop') },
+      sessionsChanged: () => { if (++calls < 3 && !isQ) watch.scheduleClaudePendingFlush(slot) },
     } as unknown as ConfigWatchHost)
-    const mgr = { stopped: false, hooks } as unknown as AgentManager
     if (k === 'opencode') watch.scheduleOpenCodePendingFlush(slot)
-    else if (isClaude) watch.scheduleClaudePendingFlush(slot)
-    else AgentManager.prototype['scheduleUnhealthyPendingFlush'].call(mgr, slot)
-    const field = (k === 'opencode' ? 'openCode' : isClaude ? 'claude' : k) + 'IdleFlush'
-    const pending = slot[field as 'claudeIdleFlush']
-    expect(pending).toBeInstanceOf(Promise)
-    await pending?.catch(() => {})
-    expect([slot[field as 'claudeIdleFlush'], calls]).toEqual([null, 0])
+    else if (isC) watch.scheduleClaudePendingFlush(slot)
+    else AgentManager.prototype['scheduleUnhealthyPendingFlush'].call({ stopped: false, hooks }, slot)
+    const f = ((k === 'opencode' ? 'openCode' : isC ? 'claude' : k) + 'IdleFlush') as 'claudeIdleFlush'
+    await expect(slot[f]).resolves.toBeUndefined()
+    expect([slot[f], stops, calls]).toEqual([null, isC && k !== 'claude' ? 1 : 0, isQ ? 1 : 0])
   })
 })
