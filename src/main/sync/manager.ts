@@ -1587,9 +1587,15 @@ export class ConfigSyncManager {
       await this.ensureLoaded()
       const conflict = this.state.conflicts.find((c) => c.id === conflictId)
       if (!conflict) throw new Error(`Sync conflict not found: ${conflictId}`)
-      if (conflict.domain === 'secrets' && !conflict.resolved && conflict.encryptedValues) {
+      // The choice may have taken effect before saving its resolution failed. Never replay it.
+      if (conflict.resolved) {
+        await this.saveState()
+        return this.publicConflictCopy(conflict)
+      }
+      if (conflict.domain === 'secrets' && conflict.encryptedValues) {
         const loaded = await this.options.keyStore.loadKey(this.options.accountId).catch(() => null)
         if (loaded) this.hydrateEncryptedSecretState(loaded.masterKey)
+        if (conflict.encryptedValues) throw new Error('The secret conflict is unavailable')
       }
 
       const { fromItemId } = conflict
@@ -1601,12 +1607,9 @@ export class ConfigSyncManager {
       const plugin = isPluginSecret(conflict.domain, conflict.itemId)
       const local =
         plugin || effectiveChoice === 'local' ? await this.currentLocalValue(conflict) : undefined
-      const chosenValue =
-        effectiveChoice === 'local'
-          ? local
-          : effectiveChoice === 'remote'
-            ? conflict.remoteValue
-            : customValue
+      let chosenValue = customValue
+      if (effectiveChoice === 'local') chosenValue = local
+      if (effectiveChoice === 'remote') chosenValue = conflict.remoteValue
 
       const batch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
       if (conflict.domain === 'settings') {
@@ -1660,9 +1663,21 @@ export class ConfigSyncManager {
           )
         }
 
+        const prev = this.state.items[key]
+        const tracking = {
+          etag: prev?.etag ?? null,
+          revision: prev?.revision ?? 0,
+          ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
+          ...(stillConflicted ? { conflictHold: true } : {}),
+        }
         let nextItemState: PersistedItemState
         if (chosenValue === null || chosenValue === undefined) {
-          const prev = this.state.items[key]
+          if (
+            conflict.domain === 'secrets' &&
+            effectiveChoice === 'remote' &&
+            conflict.remoteChecksum !== 'deleted'
+          )
+            throw new Error('The remote secret is unavailable')
           const remoteOwnedSingleHost =
             effectiveChoice === 'local' &&
             conflict.domain === 'optional' &&
@@ -1671,10 +1686,7 @@ export class ConfigSyncManager {
             // Never upload a cloud DELETE from a non-Home Host for another host's single-host Bot.
             const remoteChecksum = computeSyncChecksum(conflict.remoteValue)
             nextItemState = {
-              etag: prev?.etag ?? null,
-              revision: prev?.revision ?? 0,
-              ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
-              ...(stillConflicted ? { conflictHold: true } : {}),
+              ...tracking,
               pendingApply: 'deferred',
               pendingApplyReason: 'single_host_remote_owner',
               record: createActiveRecord({
@@ -1695,10 +1707,7 @@ export class ConfigSyncManager {
                 : (prev?.record.checksum ?? null)
             batch.deletes.push(target)
             nextItemState = {
-              etag: prev?.etag ?? null,
-              revision: prev?.revision ?? 0,
-              ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
-              ...(stillConflicted ? { conflictHold: true } : {}),
+              ...tracking,
               ...(needsUpload ? { pendingUpload: true } : {}),
               pendingDeleteApply: 'failed',
               pendingLocalChecksum: plugin ? target.expectedPluginChecksum : conflict.localChecksum,
@@ -1713,7 +1722,6 @@ export class ConfigSyncManager {
             }
           }
         } else {
-          const prev = this.state.items[key]
           let effectiveValue: unknown = chosenValue
           if (effectiveChoice === 'remote') {
             const sanitizedRemote = this.sanitizeIncomingItem(
@@ -1754,10 +1762,7 @@ export class ConfigSyncManager {
               : true
           if (!gateAllowed) {
             nextItemState = {
-              etag: prev?.etag ?? null,
-              revision: prev?.revision ?? 0,
-              ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
-              ...(stillConflicted ? { conflictHold: true } : {}),
+              ...tracking,
               gated: true,
               record: prev?.record ?? nextRecord,
             }
@@ -1768,10 +1773,7 @@ export class ConfigSyncManager {
               replaces: true,
             })
             nextItemState = {
-              etag: prev?.etag ?? null,
-              revision: prev?.revision ?? 0,
-              ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
-              ...(stillConflicted ? { conflictHold: true } : {}),
+              ...tracking,
               ...(upload ? { pendingUpload: true } : {}),
               pendingLocalChecksum: target.expectedPluginChecksum,
               gated: false,

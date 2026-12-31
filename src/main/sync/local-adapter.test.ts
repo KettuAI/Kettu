@@ -60,6 +60,7 @@ import { AgentHostSyncBridge } from '../../agent-host/sync-bridge'
 import type { ThreadStore } from '../../agent-host/threads/store'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../../agent-host/workflow/library'
 import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
+import * as jsonFile from '../json-file'
 import { createLogger } from '../log'
 import { MarketKeys, marketKeysFile } from '../market-keys'
 import { loadAccessKey, saveAccessKey } from '../remote-identity'
@@ -891,6 +892,88 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
         expect(device.pluginSecrets[id]).toEqual({ token: 'private' })
       } finally {
         await device.dispose()
+      }
+    },
+  )
+
+  it.each(['save failed', 'unreadable', 'missing', 'deleted'])(
+    'only applies a remote plugin secret decision once: %s',
+    async (scenario) => {
+      const shared = {
+        vault: new FakeSyncVaultServer(),
+        marketPackages: makeStandardPackages(),
+        enableNewDomains: true,
+      }
+      const a = await createDesktopDevice({ ...shared, deviceId: 'source', deviceName: 'Source' })
+      const b = await createDesktopDevice({
+        ...shared,
+        deviceId: 'receiver',
+        deviceName: 'Receiver',
+      })
+      const id = 'p123456789abc'
+      const start = ({ adapter, keyStore, userDataPath }: typeof a, deviceId: string) =>
+        new ConfigSyncManager({
+          accountId: 'test',
+          deviceId,
+          dataDir: userDataPath,
+          adapter,
+          keyStore,
+          backend: shared.vault,
+          enabledDomains: ['secrets'],
+        })
+      const source = start(a, 'source')
+      const receiver = start(b, 'receiver')
+      try {
+        const { recoveryCode } = await source.initializeNewKey()
+        await receiver.importRecoveryCode(recoveryCode)
+        a.pluginSecrets[id] = { token: 'initial' }
+        await source.sync()
+        await receiver.sync()
+        if (scenario === 'deleted') delete a.pluginSecrets[id]
+        else a.pluginSecrets[id] = { token: 'remote' }
+        await source.sync()
+        b.pluginSecrets[id] = { token: 'mine' }
+        await receiver.sync()
+        const [conflict] = await receiver.listConflicts()
+        expect(conflict?.itemId).toBe(`plugin-secret:${id}`)
+        const apply = vi.spyOn(b.adapter, 'applyRemoteChanges')
+        const statePath = path.join(b.userDataPath, 'state.json')
+        if (scenario === 'unreadable' || scenario === 'missing') {
+          const state = JSON.parse(await readFile(statePath, 'utf8'))
+          if (scenario === 'unreadable') state.conflicts[0].encryptedValues = 'invalid'
+          else delete state.conflicts[0].encryptedValues
+          await writeFile(statePath, JSON.stringify(state))
+          const restarted = start(b, 'receiver')
+          await expect(restarted.resolveConflict(conflict!.id, 'remote')).rejects.toThrow(
+            /unavailable/,
+          )
+          expect(apply).not.toHaveBeenCalled()
+          expect(b.pluginSecrets[id]).toEqual({ token: 'mine' })
+          expect(await restarted.listConflicts()).toHaveLength(1)
+          return
+        }
+        if (scenario === 'save failed') {
+          const save = vi
+            .spyOn(jsonFile, 'writeFileAtomic')
+            .mockRejectedValueOnce(new Error('ENOSPC'))
+          try {
+            await expect(receiver.resolveConflict(conflict!.id, 'remote')).rejects.toThrow('ENOSPC')
+          } finally {
+            save.mockRestore()
+          }
+        } else await receiver.resolveConflict(conflict!.id, 'remote')
+        const expected = scenario === 'deleted' ? undefined : { token: 'remote' }
+        expect(b.pluginSecrets[id]).toEqual(expected)
+        await receiver.resolveConflict(conflict!.id, 'remote')
+        expect(apply).toHaveBeenCalledTimes(1)
+        expect(await start(b, 'receiver').listConflicts()).toHaveLength(0)
+        expect((await receiver.sync()).deleted).toBe(0)
+        await source.sync()
+        expect(b.pluginSecrets[id]).toEqual(expected)
+        expect(a.pluginSecrets[id]).toEqual(expected)
+      } finally {
+        await b.dispose()
+        await a.dispose()
       }
     },
   )
