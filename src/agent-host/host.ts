@@ -5335,7 +5335,7 @@ export class AgentHost {
       writeLog(level, 'host', message),
     )
     const { options, moves, last } = pre
-    const host = new AgentHost(options, moves, last)
+    const host = startup.measureSync('construct', () => new AgentHost(options, moves, last))
     options.onCreated?.(host)
     const { remembered, updates, listing, manifest, pendingUpdateResume, loadedAgentProviders } =
       await loadStartupStores(startup, {

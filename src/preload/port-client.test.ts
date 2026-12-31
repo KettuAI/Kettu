@@ -126,6 +126,19 @@ describe('PortClient disconnect', () => {
   })
 })
 
+describe('PortClient requests', () => {
+  it('say what they were made for, also one that waited for the port', () => {
+    const harness = makeHarness()
+    void harness.client.request('sessions.list', {}, 'turn')
+    const port = harness.attachPort()
+    void harness.client.request('sessions.list', {}, 'focus')
+    expect(vi.mocked(port.postMessage).mock.calls).toEqual([
+      [{ type: 'request', id: 1, method: 'sessions.list', params: {}, cause: 'turn' }],
+      [{ type: 'request', id: 2, method: 'sessions.list', params: {}, cause: 'focus' }],
+    ])
+  })
+})
+
 describe('resetOf', () => {
   it('keeps why the host stays down', () => {
     expect(resetOf({ failed: true, reason: 'projects.json is locked' })).toEqual({

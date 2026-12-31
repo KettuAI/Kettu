@@ -32,7 +32,8 @@ export interface PortError {
 }
 
 export type ToPort =
-  | { type: 'request'; id: number; method: string; params: unknown }
+  /** `cause` is a `WorkCause`, which only this computer's own windows give. */
+  | { type: 'request'; id: number; method: string; params: unknown; cause?: string }
   | { type: 'notify'; method: string; params: unknown }
 
 export type FromPort<Event> =

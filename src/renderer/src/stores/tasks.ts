@@ -181,6 +181,7 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
       s1.question !== s2.question ||
       s1.skipped !== s2.skipped ||
       s1.stoppedHalfway !== s2.stoppedHalfway ||
+      s1.handedIn !== s2.handedIn ||
       s1.did !== s2.did
     ) {
       return false

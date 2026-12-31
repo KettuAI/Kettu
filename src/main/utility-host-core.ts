@@ -149,7 +149,7 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
    * are told on `<channel>:silent`; it is never restarted for that by itself, since a restart ends
    * what runs in it.
    */
-  alive?: { ask: ToChild; answer: FromChild['type'] }
+  alive?: { ask: ToChild; answer: FromChild['type']; onAnswer?(message: FromChild): void }
   /** Carries a `message` for the user on why it cannot run, shown once it stays down. */
   stuckType?: FromChild['type']
   onMessage(message: FromChild): void
@@ -670,7 +670,10 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     }
     const typed = message as FromChild
     if (typeof typed.type !== 'string') return
-    if (this.config.alive && typed.type === this.config.alive.answer) return
+    if (this.config.alive && typed.type === this.config.alive.answer) {
+      this.config.alive.onAnswer?.(typed)
+      return
+    }
     if (typed.type === this.config.readyType) {
       if (this.readyTimer) clearTimeout(this.readyTimer)
       this.readyTimer = null

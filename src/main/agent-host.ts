@@ -118,6 +118,7 @@ import { withoutDesktop, type PluginSystemEvent } from '@shared/plugin-system'
 import { logLevel, verboseRecords } from '@shared/log/process-log'
 import { isMainPerfSampling, markStartupStage, onMainPerfSamplingChanged } from './perf'
 import { createLogger } from './log'
+import { noteHostMemory } from './memory-log'
 import { processControlPath } from './process-control'
 import { ChangeHandover } from './sync/change-handover'
 import { readRecallList } from '../agent-host/plugins/recall-match'
@@ -679,7 +680,11 @@ export class AgentHost {
       shutdownMessage: { type: 'host:shutdown' },
       readyType: 'host:ready',
       stoppedType: 'host:stopped',
-      alive: { ask: { type: 'host:alive' }, answer: 'host:alive' },
+      alive: {
+        ask: { type: 'host:alive' },
+        answer: 'host:alive',
+        onAnswer: (message) => message.type === 'host:alive' && noteHostMemory(message),
+      },
       renewingType: 'host:renewing',
       slowStartType: 'host:slow-start',
       progressType: 'host:startup-progress',

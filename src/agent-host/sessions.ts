@@ -496,6 +496,7 @@ import type {
 import { sessionGone } from './resume-failure'
 import { loadSessionQuietly, resumeOrAgyLoad } from './sessions/quiet-load'
 import { classifySessionFailure } from './session-failure'
+import { because } from './spawn-counts'
 import {
   FULL_ACCESS_RANK,
   inheritedMode,
@@ -5010,8 +5011,8 @@ export class SessionManager {
     return out
   }
 
-  /** IDs of all unarchived, non-prepared public sessions on this host (for follow liveness). */
-  unarchivedSessionIds(): string[] {
+  /** Sorted IDs of all unarchived, non-prepared public sessions on this host (for follow liveness). */
+  unarchivedSessionIds(): readonly string[] {
     return this.sessionIndexes.unarchivedListedIds()
   }
 
@@ -21501,7 +21502,7 @@ export class SessionManager {
     }
     const git = this.deps.git()
     if (git) {
-      git.turnEnded(workDir(live.record), live.id)
+      because('turn', () => git.turnEnded(workDir(live.record), live.id))
       live.record.branch = git.currentBranch(workDir(live.record)) ?? live.record.branch
     }
     const nowWaiting = this.waitingCountOf(live, now) + (this.deps.cards?.waiting(live.id) ?? 0) > 0
