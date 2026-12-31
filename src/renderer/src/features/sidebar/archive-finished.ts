@@ -5,6 +5,7 @@ import { isGoneSession } from '@renderer/app/gone-sessions'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, sessionHost } from '@renderer/lib/host'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { archivedToast, countTitle } from './archive-toast'
 import { isArchiveChecking } from './archive-confirm-model'
 import { workAtStake, type WorkAtStake } from './running-work'
 
@@ -159,6 +160,32 @@ function readyRoots(ids: readonly string[]): { ready: string[]; deferred: number
   }
 }
 
+/** Waits for all of them, and resolves to what went wrong. */
+async function restoreAll(work: readonly Promise<unknown>[]): Promise<readonly unknown[]> {
+  const results = await Promise.allSettled(work)
+  return results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
+}
+
+/** Says why some were left out or did not archive, with an Undo for those that did. */
+function partlyArchivedToast(
+  title: string,
+  undo: string,
+  restore: () => Promise<readonly unknown[]>,
+): void {
+  toast(
+    title,
+    {
+      label: undo,
+      onClick: () => {
+        void restore().then((failed) => {
+          if (failed.length > 0) toast(errorMessage(failed[0]), undefined, { tone: 'warning' })
+        })
+      },
+    },
+    { tone: 'warning' },
+  )
+}
+
 /**
  * Archives the finished sessions `ids` together after verifying via `workAtStake` that none of
  * their subtrees has running agent work, busy terminals, or unverified status. Sessions with live
@@ -202,26 +229,29 @@ export function archiveFinishedSessions(ids: readonly string[], t: TFunction<'si
         }
         return
       }
-      const message = firstError
-        ? t('row.archivedSome', { done: done.length, total: toArchive.length, error: firstError })
-        : skippedCount > 0
-          ? t('project.archivedFinishedWithSkipped', { count: done.length, skipped: skippedCount })
-          : t('project.archivedFinished', { count: done.length })
-      toast(
-        message,
-        {
-          label: t('project.archivedFinishedUndo'),
-          onClick: () => {
-            void Promise.allSettled(done.map((id) => unarchiveSession(id))).then((undoRes) => {
-              const failed = undoRes.find(
-                (item): item is PromiseRejectedResult => item.status === 'rejected',
-              )
-              if (failed) toast(errorMessage(failed.reason), undefined, { tone: 'warning' })
-            })
-          },
-        },
-        firstError || skippedCount > 0 ? { tone: 'warning' } : undefined,
-      )
+      const restore = () => restoreAll(done.map((id) => unarchiveSession(id)))
+      if (firstError || skippedCount > 0) {
+        partlyArchivedToast(
+          firstError
+            ? t('row.archivedSome', {
+                done: done.length,
+                total: toArchive.length,
+                error: firstError,
+              })
+            : t('project.archivedFinishedWithSkipped', {
+                count: done.length,
+                skipped: skippedCount,
+              }),
+          t('project.archivedFinishedUndo'),
+          restore,
+        )
+      } else {
+        archivedToast({
+          title: countTitle((count) => t('project.archivedFinished', { count }), done.length),
+          sessions: done,
+          restore,
+        })
+      }
     } finally {
       releaseGuarded(guarded)
     }
@@ -306,29 +336,30 @@ export async function archiveCompletedActivityBatch({
       toArchiveSessions.length +
       uniqueTasks.length +
       (checked.checkError !== null ? skippedCount : 0)
-    const message = firstError
-      ? t('activity.archivedSome', { done: doneCount, total, error: firstError })
-      : skippedCount > 0
-        ? t('activity.archivedCompletedWithSkipped', { count: doneCount, skipped: skippedCount })
-        : t('activity.archivedCompleted', { count: doneCount })
-    toast(
-      message,
-      {
-        label: t('row.undo'),
-        onClick: () => {
-          void Promise.allSettled([
-            ...doneSessions.map((id) => unarchiveSession(id)),
-            ...doneTasks.map((id) => unarchiveTask(id)),
-          ]).then((undoResults) => {
-            const failed = undoResults.find(
-              (item): item is PromiseRejectedResult => item.status === 'rejected',
-            )
-            if (failed) toast(errorMessage(failed.reason), undefined, { tone: 'warning' })
-          })
-        },
-      },
-      firstError || skippedCount > 0 ? { tone: 'warning' } : undefined,
-    )
+    const restore = () =>
+      restoreAll([
+        ...doneSessions.map((id) => unarchiveSession(id)),
+        ...doneTasks.map((id) => unarchiveTask(id)),
+      ])
+    if (firstError || skippedCount > 0) {
+      partlyArchivedToast(
+        firstError
+          ? t('activity.archivedSome', { done: doneCount, total, error: firstError })
+          : t('activity.archivedCompletedWithSkipped', {
+              count: doneCount,
+              skipped: skippedCount,
+            }),
+        t('row.undo'),
+        restore,
+      )
+    } else {
+      archivedToast({
+        title: countTitle((count) => t('activity.archivedCompleted', { count }), doneCount),
+        sessions: doneSessions,
+        tasks: doneTasks,
+        restore,
+      })
+    }
   } finally {
     releaseGuarded(guarded)
   }

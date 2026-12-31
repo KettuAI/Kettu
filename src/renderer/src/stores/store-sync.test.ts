@@ -35,6 +35,7 @@ const terminalsMock = vi.fn()
 const terminalsAtMock = vi.fn()
 const notifyTerminalMock = vi.fn()
 const toastMock = vi.fn()
+const undoToastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
@@ -79,7 +80,8 @@ function mockBotHost(id: string): string | null {
 
 vi.mock('@renderer/components/ui/toast', () => ({
   toast: (...args: unknown[]) => toastMock(...args),
-  undoToast: vi.fn(),
+  undoToast: (...args: unknown[]) => undoToastMock(...args),
+  namedTitle: (say: (name: string) => string, name: string) => say(name),
   showToast: vi.fn(),
   dismissToast: vi.fn(),
   lastingToast: vi.fn(),
@@ -329,6 +331,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     terminalsAtMock.mockReset()
     notifyTerminalMock.mockReset()
     toastMock.mockReset()
+    undoToastMock.mockReset()
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
@@ -13844,7 +13847,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await vi.advanceTimersByTimeAsync(0)
         await flushMicrotasks()
         expect(archivedCalls).toEqual(['s-local-retry'])
-        expect(toastMock.mock.calls[0]![0]).toBe('project.archivedFinished:{"count":1}')
+        expect(toastMock).not.toHaveBeenCalled()
+        expect(undoToastMock.mock.calls[0]![0]).toEqual({
+          title: { parts: ['project.archivedFinished:{"count":', '1', '}'] },
+        })
 
         // A session missing from useSessionsStore.byId cannot have its terminals verified and
         // must fail closed instead of being archived as idle.
@@ -14082,6 +14088,41 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         archiveFinishedMod.resetArchiveFinishedState()
       }
     })
+  })
+
+  it('adds archives up in one toast, whose Undo brings every one of them back', async () => {
+    const { archivedToast } = await import('@renderer/features/sidebar/archive-toast')
+    const restored: string[] = []
+    const archive = (id: string) =>
+      archivedToast({
+        title: id,
+        sessions: [id],
+        restore: () => {
+          restored.push(id)
+          return Promise.resolve([])
+        },
+      })
+    const last = () =>
+      undoToastMock.mock.calls.at(-1) as [
+        unknown,
+        { onClick: () => void },
+        { id?: string; onDismiss: () => void },
+      ]
+    undoToastMock.mockReturnValue('toast-1')
+    archive('s-gone-with-its-toast')
+    last()[2].onDismiss()
+
+    archive('s-1')
+    expect(last()[2].id).toBeUndefined()
+    archive('s-2')
+    expect(last()[2].id).toBe('toast-1')
+
+    last()[1].onClick()
+    await flushMicrotasks()
+    expect(restored).toEqual(['s-1', 's-2'])
+    archive('s-3')
+    expect(last()[2].id).toBeUndefined()
+    last()[2].onDismiss()
   })
 
   describe('config sync master_key_exists auto-refresh and key replacement cache invalidation (#6405)', () => {
