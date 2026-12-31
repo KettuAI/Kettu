@@ -282,6 +282,11 @@
 }
 .kettu-agent-picker__tip-l3 {
   color: var(--night-warning);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-agent-picker__tip-l3[data-tone='muted'] {
+  color: var(--tooltip-fg);
+  opacity: 0.68;
 }
 /* An agent whose tag says something is wrong carries a dot of the tag's color. */
 .kettu-agent-picker__alert {
