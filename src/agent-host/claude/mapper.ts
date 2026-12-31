@@ -1736,7 +1736,7 @@ export class ClaudeMapper {
     })
     const { hookEvent, command } = hook
     if (exitCode === 2 && hookEvent === 'UserPromptSubmit') return []
-    const tool = hook.hookMatcher
+    const tool = hookEvent === 'PreToolUse' ? hook.hookMatcher : ''
     const rowless = tool === null || PLAN_TOOLS.has(tool) || isClaudeRowlessCall(tool)
     const shown = !rowless || isClaudeRowWhenFailed(tool ?? '')
     const source = hookString(message.source) ?? tracked?.source ?? null
@@ -1767,14 +1767,15 @@ export class ClaudeMapper {
           if (exitCode === 2 && hookEvent === 'PreToolUse') {
             // Legacy hooks named after a command can't be tied to Claude's pending calls.
             const inline = command && hookName === `${hookEvent}:${command}`
-            const calls = inline ? undefined : this.pendingTools.get(ctx.scope)
+            const calls = inline ? [] : [...(this.pendingTools.get(ctx.scope) ?? [])]
+            const literal = tool && /^[\w-]+$/.test(tool) ? tool : null
+            const list = literal ? calls.filter(([, name]) => name.includes(literal)) : calls
             const visible = ([id, name]: [string, string]) =>
               !PLAN_TOOLS.has(name) &&
               (findActiveToolEntryId(ctx, id) !== null ||
                 isClaudeRowWhenFailed(name) ||
                 (SUBAGENT_TOOLS.has(name) && !this.subagents.has(id)))
-            const exact = tool && /^[\w-]+$/.test(tool) && shown
-            if (calls?.size ? [...calls].every(visible) : exact) return out
+            if (list.length ? list.every(visible) : Boolean(literal && shown)) return out
           }
           const previous = this.failedHooks.get(dedupeKey)
           if (

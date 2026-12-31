@@ -896,19 +896,20 @@ describe('hook lifecycle events (#7029)', () => {
     ['PreToolUse:*', 'web_search', 'server_tool_use', 'denied', {}],
     ['PreToolUse:*', 'mcp__kettu__remember', 'tool_use', 'blocked', {}],
     ['PreToolUse', 'Bash', 'tool_use', 'blocked', {}],
-  ])('shows one failure for %s with %s (#14462)', (hook_name, name, type, text, input) => {
-    const use = { type, id: 't', name, input }
+    ['PreToolUse:Bash', 'Bash', 'tool_use', 'blocked', {}, 'TaskCreate'],
+  ])('%s shows one failure for %s (#14462)', (hook_name, name, type, text, input, pending = '') => {
+    const content = [{ type, id: 't', name, input }]
+    if (pending) content.push({ type, id: 'u', name: pending, input: {} })
     const hook = { type: 'system', subtype: 'hook_response', hook_name, command: 'node policy.js' }
     const result = { type: 'tool_result', tool_use_id: 't', is_error: true, content: 'blocked' }
     const messages: Record<string, unknown>[] = [
-      { type: 'assistant', message: { content: [use] } },
+      { type: 'assistant', message: { content } },
       { ...hook, exit_code: 2, stderr: 'denied' },
     ]
     if (type === 'tool_use') messages.push({ type: 'user', message: { content: [result] } })
     const { entries } = run(messages, null, [], '/plans')
-    expect(entries.filter((e) => e.kind === 'tool' && e.status === 'failed')).toMatchObject([
-      { content: [{ markdown: expect.stringContaining(text) }] },
-    ])
+    const failed = entries.filter((e) => e.kind === 'tool' && e.status === 'failed')
+    expect(failed).toMatchObject([{ content: [{ markdown: expect.stringContaining(text) }] }])
   })
 
   it('preserves full PowerShell command, exit code, stderr, and stdout on failed hook_response', () => {
