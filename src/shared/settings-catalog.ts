@@ -1509,11 +1509,7 @@ const ENTRIES = {
     on: (ctx) => ctx.desktop,
     access: 'ask',
     plugins: 'closed',
-    ...flag(
-      'notifications',
-      'islandSnapshotTitles',
-      (file) => file.notifications.islandSnapshotTitles,
-    ),
+    ...flag('notifications', 'islandSnapshotTitles', (f) => f.notifications.islandSnapshotTitles),
   },
   'notifications.permission': {
     section: 'notifications',

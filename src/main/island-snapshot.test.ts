@@ -72,6 +72,13 @@ describe('buildIslandSnapshot', () => {
   it.each([
     ['Review https://github.com/org/repo/pull/123', 'Review https://github.com/org/repo/pull/123'],
     ['Debug http://localhost:3000', 'Debug http://localhost:3000'],
+    ['Debug http://localhost:3000/api/v1', 'Debug http://localhost:3000/api/v1'],
+    ['Check ssh://host/user/repo /compact', 'Check ssh://host/user/repo /compact'],
+    ['Error:/Users/alice/.env', 'Error:'],
+    ['cwd:/home/bob/secret', 'cwd:'],
+    ['Open //Users/alice/.env', 'Open'],
+    ['Open file:/Users/alice/secret.txt', 'Open'],
+    ['Open link_file:///Users/alice/secret.txt', 'Open link_'],
     ['See https://example.org/~/docs/guide', 'See https://example.org/~/docs/guide'],
     ['/compact /plan /swarm /api Fix (/swarm)', '/compact /plan /swarm /api Fix (/swarm)'],
     ['Use openai/gpt-5.4 and org/team/repo', 'Use openai/gpt-5.4 and org/team/repo'],
@@ -90,6 +97,7 @@ describe('buildIslandSnapshot', () => {
     ['修复/Users/alice/.env, [/home/me/key]; (/var/log)', '修复, []; ()'],
     ['x'.repeat(120), 'x'.repeat(120)],
     ['x'.repeat(121), 'x'.repeat(119) + '…'],
+    ['x'.repeat(118) + '🚀abc', 'x'.repeat(118) + '…'],
   ])('sanitizes opt-in titles without corrupting commands or links: %s', (title, expected) => {
     const session = makeSession({ id: 's', agentId: 'codex', status: 'running', title })
     const host = makeHostInput({
@@ -140,7 +148,7 @@ describe('buildIslandSnapshot', () => {
       makeSession({
         ...work,
         id: 'work',
-        projectPath: '  D:\\app\\Bots\\b\\Workspace\\  ',
+        projectPath: '  D:\\app\\Bots\\B\\Workspace\\  ',
         title: 'Review Bearer xyz987 C:\\Private\\app.ts',
       }),
       makeSession({
@@ -187,6 +195,51 @@ describe('buildIslandSnapshot', () => {
       missing: { botName: 'Saved', project: 'workspace', title: null },
       work: { botName: 'Remote Bot', project: 'Remote Bot', title: 'Review' },
       user: { origin: 'user', botName: null, project: 'workspace', title: 'Build' },
+    })
+  })
+
+  it('isolates malformed paired sessions and never resolves remote references to local Bots', () => {
+    const work = { agentId: 'codex', status: 'running', origin: 'bot_work' } as const
+    const bot = { role: 'work', botName: 'Saved' } as const
+    const sessions = [
+      makeSession({ ...work, id: 'missing', bot: bot as SessionSummary['bot'] }),
+      makeSession({ ...work, id: 'empty', bot: { ...bot, botId: '' }, origin: '' as never }),
+      makeSession({
+        ...work,
+        id: 'malformed',
+        origin: { value: 'private' } as never,
+        bot: { ...bot, botId: 42 as never, botName: { value: 'private' } as never },
+      }),
+      makeSession({
+        ...work,
+        id: 'spoofed',
+        bot: { ...bot, botId: 'b', homeHostId: 'local' },
+      }),
+    ]
+    const snapshot = buildIslandSnapshot({
+      now: NOW,
+      appVersion: '1',
+      quotaDisplayMode: 'used',
+      hosts: [
+        makeHostInput({
+          id: 'local',
+          name: 'Local',
+          platform: 'darwin',
+          botNames: new Map([['b', 'Private Local Bot']]),
+        }),
+        makeHostInput({
+          id: 'paired',
+          name: 'Paired',
+          platform: 'win32',
+          sessions: new Map(sessions.map((s) => [s.id, s])),
+        }),
+      ],
+    })
+    expect(Object.fromEntries(snapshot.activeSessions.map((s) => [s.sessionId, s]))).toMatchObject({
+      missing: { botName: 'Saved', project: 'my-project' },
+      empty: { origin: 'user', project: 'my-project' },
+      malformed: { origin: 'user', botName: null, project: 'my-project' },
+      spoofed: { botName: 'Saved', project: 'my-project' },
     })
   })
 

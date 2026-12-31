@@ -85,7 +85,7 @@ export interface IslandSnapshotSession {
   hostId: string
   hostName: string
   sessionId: string
-  origin: SessionSummary['origin']
+  origin: NonNullable<SessionSummary['origin']>
   botName: string | null
   title: string | null
   agentId: string
@@ -191,11 +191,11 @@ const TOKEN_PREFIX_RE =
 const SECRET_KV_RE =
   /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token)\s*[:=]\s*\S+/gi
 // Keep trailing punctuation, but redact it inside paths such as repo(old)/secret.txt.
-const FILE_URI_RE = /\bfile:\/\/[^\s"'<>|]+(?<![),;\]])/gi
-const WIN_PATH_RE = /[A-Za-z]:(?:\\|\/(?!\/))[^\s"'<>|]+(?<![),;\]])/g
+const FILE_URI_RE = /file:\/+[^\s"'<>|]+(?<![),;\]])/gi
+const WIN_PATH_RE = /(?:[a-z]:\\|(?<![a-z])[a-z]:\/(?!\/))[^\s"'<>|]+(?<![),;\]])/gi
 const UNC_PATH_RE = /\\\\[^\s"'\\]+\\[^\s"']+/g
 const HOME_PATH_RE = /(^|[^\w./-])~\/[^\s"'<>|]+(?<![),;\]])/g
-const UNIX_ABS_PATH_RE = /(^|[^\w.:/~%#?&@+-])\/[^\s"'<>|/]+\/[^\s"'<>|]+(?<![),;\]])/g
+const UNIX_ABS_PATH_RE = /(^|[^\w.:/~%#?&@+-]|:(?!\/\/))\/+[^\s"'<>|/]+\/[^\s"'<>|]+(?<![),;\]])/g
 
 /**
  * Strips control characters, redacts accidental emails/secrets/filesystem paths, collapses
@@ -216,7 +216,8 @@ function sanitizeText(raw: string, maxChars: number): string {
     .replace(/\s+/g, ' ')
     .trim()
   if (text.length > maxChars) {
-    text = `${text.slice(0, maxChars - 1).trimEnd()}…`
+    const cut = text.slice(0, maxChars - 1).replace(/[\uD800-\uDBFF]$/, '')
+    text = `${cut.trimEnd()}…`
   }
   return text
 }
@@ -238,11 +239,11 @@ export function basenameOnly(rawPath: string): string {
 }
 
 function projectDisplayName(summary: SessionSummary, botName: string | null, win: boolean): string {
-  if (botName && summary.bot) {
+  const id = summary.bot?.botId
+  if (botName && typeof id === 'string' && id) {
     const path = summary.projectPath.trim().replace(/[\\/]+/g, '/')
-    const workspace = win ? /\/bots\/([^/]+)\/workspace\/?$/i : /\/bots\/([^/]+)\/workspace\/?$/
-    const botId = workspace.exec(path)?.[1]
-    if (summary.origin === 'bot_main' || botId === summary.bot.botId) return botName
+    const botId = /\/bots\/([^/]+)\/workspace\/?$/.exec(win ? path.toLowerCase() : path)?.[1]
+    if (summary.origin === 'bot_main' || botId === (win ? id.toLowerCase() : id)) return botName
   }
   return summary.scratch ? '' : basenameOnly(summary.projectPath)
 }
@@ -420,7 +421,8 @@ function finiteTimestamp(value: number | null | undefined): number | null {
 export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnapshot {
   const hosts: IslandSnapshotHost[] = []
   const hostsById = new Map(input.hosts.map((host) => [host.id, host]))
-  const cleanName = (name?: string) => name && sanitizeText(name, MAX_PROJECT_NAME_CHARS)
+  hostsById.delete('local')
+  const cleanName = (n: unknown) => typeof n === 'string' && sanitizeText(n, MAX_PROJECT_NAME_CHARS)
   const candidates: {
     session: IslandSnapshotSession
     updatedAt: number
@@ -524,7 +526,7 @@ export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnap
           hostId: host.id,
           hostName,
           sessionId: summary.id,
-          origin: summary.origin ?? 'user',
+          origin: typeof summary.origin === 'string' && summary.origin ? summary.origin : 'user',
           botName,
           title: title ? sanitizeText(title, MAX_TITLE_CHARS) || null : null,
           agentId: summary.agentId,
