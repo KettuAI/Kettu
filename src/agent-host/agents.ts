@@ -5677,6 +5677,7 @@ export class AgentManager {
       sameId &&
       before?.kind === 'account' &&
       enriched.kind === 'account' &&
+      (before.email === null || enriched.email === null || before.email === enriched.email) &&
       /^codebuddy\s+\S/i.test(before.label.trim()) &&
       !/^codebuddy\s+\S/i.test(enriched.label.trim())
     // Grok's sign-in names no plan: the one its billing gave the same account stays.

@@ -370,7 +370,7 @@ describe('CodeBuddy cold-start account reconciliation (#14552)', () => {
     expect(h.slot.account?.tier).toBeUndefined()
     expect(planTier(h.slot.account)).toBe('Pro')
 
-    // Differing non-null emails for the same id are a change, so the old tier is dropped too.
+    // A different known email must not inherit the previous plan label or tier.
     h.slot.account = {
       kind: 'account',
       label: 'Codebuddy Pro',
@@ -380,11 +380,12 @@ describe('CodeBuddy cold-start account reconciliation (#14552)', () => {
     }
     h.setAccount({
       kind: 'account',
-      label: 'Codebuddy Pro',
+      label: 'Bob',
       email: 'b@example.com',
       id: 'id-1',
     })
     expect(h.slot.account?.email).toBe('b@example.com')
+    expect(h.slot.account?.label).toBe('Bob')
     expect(h.slot.account?.tier).toBeUndefined()
   })
 })
