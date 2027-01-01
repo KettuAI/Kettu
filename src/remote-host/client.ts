@@ -92,12 +92,11 @@ import {
   isP2pMessage,
   P2P_DATA_FEATURE,
   P2P_FEATURE,
-  P2pPunchError,
   parseP2p,
   type P2pFailureReason,
   type PeerSystem,
 } from '@shared/remote/p2p'
-import { ClientLinkP2p } from './client-p2p'
+import { ClientLinkP2p, dialP2pDataChannel } from './client-p2p'
 import type { Transport } from '@shared/remote/transport'
 import { pairingCode, type PairingPayload } from '@shared/remote/pairing'
 import {
@@ -971,6 +970,7 @@ class HostLink {
     this.p2p = new ClientLinkP2p({
       isClosed: () => this.closed,
       currentSession: () => this.session,
+      currentPathRef: (s) => this.pathRefOf(s.via),
       isTaking: () => this.taking !== null,
       canResume: () =>
         this.resumable && this.resumeToken !== null && !this.host?.ssh && !this.host?.wsl,
@@ -1717,6 +1717,7 @@ class HostLink {
         // A ping far slower than before: another path may do better now.
         if (this.times.sample(key, ms) && this.session === session && !this.closed) {
           this.compares.slow()
+          if ('relay' in via) this.p2p.onRelaySlowed()
         }
         if (this.session === session && !this.closed) this.timedPath(key)
       },
@@ -1888,6 +1889,9 @@ class HostLink {
     }
     // The standby is the faster path: it takes the session over and the direct path goes.
     if (!move || !standby || move !== kept[0]) return false
+    if ('peer' in session.via && 'relay' in standby.via) {
+      this.p2p.onPromotedFromSlowPeer(this.times.rtt('p2p'), this.times.rtt(pathKey(standby.via)))
+    }
     this.promote(standby)
     return true
   }
@@ -2952,8 +2956,12 @@ class HostLink {
     return this.p2p.hasActivePeer
   }
 
-  canAttemptP2p(): boolean {
-    return this.p2p.canAttempt
+  canAttemptP2p(options?: { bypassBackoff?: boolean; hasUncappedRelay?: boolean }): boolean {
+    if (!options) return this.p2p.canAttempt
+    return this.p2p.shouldTryForDataLane({
+      bypassBackoff: options.bypassBackoff,
+      hasUncappedRelay: options.hasUncappedRelay === true,
+    })
   }
 
   /**
@@ -7212,76 +7220,37 @@ export class HostClient {
       }
     }
 
+    const makeRestrictedError = (
+      p2pReason: P2pFailureReason,
+      retryAfterMs?: number,
+    ): PortRequestError =>
+      new PortRequestError({
+        ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
+        data: {
+          officialRelayRestricted: true,
+          p2pReason,
+          ...(typeof retryAfterMs === 'number' && retryAfterMs > 0 ? { retryAfterMs } : {}),
+        },
+      })
+
     const tryP2pDataLane = async (p2pTimeoutMs?: number): Promise<DialedDataLane> => {
       if (!link || !canTryP2p) {
-        throw new PortRequestError({
-          ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
-          data: {
-            officialRelayRestricted: true,
-            p2pReason: linkInfo?.online ? 'unsupported' : 'closed',
-          },
-        })
+        throw makeRestrictedError(linkInfo?.online ? 'unsupported' : 'closed')
       }
-      let transport: Transport
-      try {
-        ;({ transport } = await link.openP2pDataTransport(signal, {
-          bypassBackoff: dialOptions?.bypassP2pBackoff,
-          ...(p2pTimeoutMs !== undefined ? { timeoutMs: p2pTimeoutMs } : {}),
-        }))
-      } catch (error) {
-        if (signal.aborted) {
-          const abortErr = new Error('Data lane dial aborted')
-          abortErr.name = 'AbortError'
-          throw abortErr
-        }
-        const p2pReason: P2pFailureReason =
-          error instanceof P2pPunchError ? error.reason : 'ice_failed'
-        const retryAfterMs = (error as { retryAfterMs?: number } | null)?.retryAfterMs
-        throw new PortRequestError({
-          ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
-          data: {
-            officialRelayRestricted: true,
-            p2pReason,
-            ...(typeof retryAfterMs === 'number' && retryAfterMs > 0 ? { retryAfterMs } : {}),
-          },
-        })
-      }
-
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const onAbort = (): void => transport.close()
-      signal.addEventListener('abort', onAbort, { once: true })
-      try {
-        timer = setTimeout(() => transport.close(), this.timeoutMs)
-        const { opened } = await startDeviceChannel({
-          transport,
-          hostKey,
-          key: this.options.key,
-          hello: null,
-        })
-        const channel = await opened
-        clearTimeout(timer)
-        timer = undefined
-        signal.removeEventListener('abort', onAbort)
-        if (signal.aborted) {
-          channel.close()
-          const abortErr = new Error('Data lane dial aborted')
-          abortErr.name = 'AbortError'
-          throw abortErr
-        }
-        channel.send(hello).catch(() => channel.close())
-        return await finishLane(channel, { peer: true })
-      } catch (error) {
-        if (timer) clearTimeout(timer)
-        signal.removeEventListener('abort', onAbort)
-        transport.close()
-        if (error instanceof PortRequestError || (error as Error)?.name === 'AbortError') {
-          throw error
-        }
-        throw new PortRequestError({
-          ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
-          data: { officialRelayRestricted: true, p2pReason: 'ice_failed' },
-        })
-      }
+      return dialP2pDataChannel({
+        openTransport: () =>
+          link.openP2pDataTransport(signal, {
+            bypassBackoff: dialOptions?.bypassP2pBackoff,
+            ...(p2pTimeoutMs !== undefined ? { timeoutMs: p2pTimeoutMs } : {}),
+          }),
+        signal,
+        timeoutMs: this.timeoutMs,
+        hostKey,
+        deviceKey: this.options.key,
+        hello,
+        finishLane: (channel) => finishLane(channel, { peer: true }),
+        makeRestrictedError,
+      })
     }
 
     let connectFn: Connect = forward?.connect ?? wslForward?.connect ?? this.connect
@@ -7320,9 +7289,15 @@ export class HostClient {
         }
       }
 
-      // Stage 2: WebRTC P2P NAT Traversal.
+      // Stage 2: WebRTC P2P NAT Traversal (skipped when P2P measured slower than an allowed relay).
       let p2pError: unknown = null
-      if (canTryP2p) {
+      if (
+        canTryP2p &&
+        link?.canAttemptP2p({
+          bypassBackoff: dialOptions?.bypassP2pBackoff,
+          hasUncappedRelay: relayFn !== null,
+        })
+      ) {
         try {
           return await tryP2pDataLane()
         } catch (error) {
@@ -7397,11 +7372,20 @@ export class HostClient {
         : this.timeoutMs
 
     const onDirectControl = linkInfo?.routeKind === 'lan-direct' || linkInfo?.routeKind === 'direct'
+    const hasOwnRelay = Boolean(
+      host.relay &&
+      this.options.relay &&
+      this.ownRelaysFor(host.relay, hostId, this.options.relay.main).length > 0,
+    )
+    const hasBulkOfficial = Boolean(
+      this.options.relay?.regions?.rankedForData?.(hostId)?.regions.some((r) => r.bulk),
+    )
+    const hasUncappedRelay = relayFn !== null && (hasOwnRelay || hasBulkOfficial)
     if (
       canTryP2p &&
       link &&
       !onDirectControl &&
-      (link.hasActivePeer() || dialOptions?.bypassP2pBackoff || link.canAttemptP2p())
+      link.canAttemptP2p({ bypassBackoff: dialOptions?.bypassP2pBackoff, hasUncappedRelay })
     ) {
       if (!link.hasActivePeer() && addresses.length > 0) {
         const quickDirectMs = Math.min(

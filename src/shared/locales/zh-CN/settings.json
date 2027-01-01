@@ -5058,6 +5058,7 @@
         "retryP2p": "重试 P2P",
         "p2pPunching": "正在后台尝试 NAT 打洞，打通后会自动无感切换到点对点直连…",
         "p2pPending": "已先通过中继快速建连，后台会自动探测并尝试升级到 P2P 直连。",
+        "p2pSlower": "实测 P2P 延迟（{{p2pMs}} ms）高于当前中继（{{relayMs}} ms），已自动保留更快的中继线路。",
         "p2pRetryIn_other": "{{count}} 秒后可自动重试。",
         "p2pFail": {
           "symmetric_nat": "未打通：检测到对称型 NAT（端口随机映射），已自动保持中继连接。",

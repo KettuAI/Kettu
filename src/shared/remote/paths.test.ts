@@ -19,6 +19,7 @@ import {
   jitterPenalty,
   rankPaths,
   shouldMove,
+  shouldPreferP2p,
   type PathRef,
 } from './paths'
 
@@ -180,6 +181,53 @@ describe('composite stability scoring and cooldown math', () => {
     expect(shouldMove(a, b, times, true)).toBe(true)
     expect(shouldMove(a, unknown, times, false)).toBe(false)
     expect(shouldMove(unknown, b, times, false)).toBe(true)
+  })
+
+  it('prefers P2P only when measured RTT and composite score beat or match the active relay', () => {
+    const clock = 5_000
+    const times = new PathTimes(() => clock)
+    const relay: PathRef = { key: 'relay sg', relay: true }
+
+    // Same-region fast P2P (14ms) vs 35ms relay -> upgrade to P2P.
+    times.sample('relay sg', 35)
+    times.sample('p2p', 14)
+    expect(shouldPreferP2p(relay, times)).toEqual({
+      prefer: true,
+      p2pRtt: 14,
+      relayRtt: 35,
+    })
+
+    // Sub-10ms quantization / event-loop noise floor (e.g. 2ms relay vs 5ms P2P) -> still prefers P2P!
+    const lowRttTimes = new PathTimes(() => clock)
+    lowRttTimes.sample('relay sg', 2)
+    lowRttTimes.sample('p2p', 5)
+    expect(shouldPreferP2p(relay, lowRttTimes).prefer).toBe(true)
+
+    // Within NO_RELAY_MARGIN (35ms * 1.2 = 42ms, +5ms overhead <= 15ms) -> still prefers P2P.
+    const closeTimes = new PathTimes(() => clock)
+    closeTimes.sample('relay sg', 35)
+    closeTimes.sample('p2p', 40)
+    expect(shouldPreferP2p(relay, closeTimes).prefer).toBe(true)
+
+    // Cross-ISP / cross-border slower P2P (180ms vs 35ms BGP relay) -> keep the faster relay!
+    const crossIspTimes = new PathTimes(() => clock)
+    crossIspTimes.sample('relay sg', 35)
+    crossIspTimes.sample('p2p', 180)
+    expect(shouldPreferP2p(relay, crossIspTimes)).toEqual({
+      prefer: false,
+      p2pRtt: 180,
+      relayRtt: 35,
+    })
+
+    // High-RTT overseas relay (150ms) vs noticeably slower P2P (185ms, +35ms > 15ms cap) -> keep relay!
+    const overseasTimes = new PathTimes(() => clock)
+    overseasTimes.sample('relay sg', 150)
+    overseasTimes.sample('p2p', 185)
+    expect(shouldPreferP2p(relay, overseasTimes).prefer).toBe(false)
+
+    // If the relay suffers recent drops or load penalty, P2P rescues the session despite higher RTT.
+    overseasTimes.failed('relay sg')
+    expect(shouldPreferP2p(relay, overseasTimes).prefer).toBe(true)
   })
 })
 

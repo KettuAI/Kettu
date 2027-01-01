@@ -70,7 +70,9 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function localPeerSystem(): Promise<PeerSystem & { peers: RtcPeerConnection[] }> {
+async function localPeerSystem(
+  delayMs?: () => number,
+): Promise<PeerSystem & { peers: RtcPeerConnection[] }> {
   const create = await loadPeers(log)
   if (!create) throw new Error('node-datachannel failed to load on this host')
   const peers: RtcPeerConnection[] = []
@@ -88,6 +90,19 @@ async function localPeerSystem(): Promise<PeerSystem & { peers: RtcPeerConnectio
     stun: () => [],
     create: (config) => {
       const pc = create(config)
+      if (delayMs) {
+        const origCreateDc = pc.createDataChannel.bind(pc)
+        pc.createDataChannel = (label, opts) => {
+          const dc = origCreateDc(label, opts)
+          const origSend = dc.send.bind(dc)
+          dc.send = (data: Uint8Array) => {
+            const ms = delayMs()
+            if (ms > 0) setTimeout(() => origSend(data), ms)
+            else origSend(data)
+          }
+          return dc
+        }
+      }
       peers.push(pc)
       return pc
     },
@@ -98,6 +113,7 @@ async function setupOfficialRelayP2pEnv(options: {
   hostP2p: boolean
   clientP2p: boolean
   clientP2pGate?: () => boolean
+  clientP2pDelayMs?: () => number
   compareAfterMs?: number
 }) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-p2p-rd-'))
@@ -129,7 +145,7 @@ async function setupOfficialRelayP2pEnv(options: {
   relays.relay(REGIONAL).features = [DRAIN_FEATURE]
 
   const hostPeers = options.hostP2p ? await localPeerSystem() : null
-  const clientPeers = options.clientP2p ? await localPeerSystem() : null
+  const clientPeers = options.clientP2p ? await localPeerSystem(options.clientP2pDelayMs) : null
 
   const router = new DataLaneRouter()
   const acceptedViaList: Array<'direct' | 'p2p' | 'relay'> = []
@@ -594,6 +610,57 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
     allowClientP2p = true
     env.client.retryP2p(env.knownHost.id)
 
+    await vi.waitFor(
+      () => {
+        const conn = env.client.list().find((h) => h.id === env.knownHost.id)!.connection
+        expect(conn).toMatchObject({
+          state: 'online',
+          peer: true,
+          standbyRelay: REGIONAL,
+          p2p: { state: 'connected' },
+        })
+      },
+      { timeout: 10_000 },
+    )
+  }, 20_000)
+
+  it('keeps the faster relay when cross-border P2P measures slower, routes bulk Data Lane over relay, and upgrades on retryP2p once fast', async () => {
+    let p2pDelay = 200
+    const env = await setupOfficialRelayP2pEnv({
+      hostP2p: true,
+      clientP2p: true,
+      clientP2pDelayMs: () => p2pDelay,
+      compareAfterMs: 40,
+    })
+
+    // P2P punches cleanly, measures >=200ms vs <30ms on the regional relay, and keeps the faster relay!
+    await vi.waitFor(
+      () => {
+        const conn = env.client.list().find((h) => h.id === env.knownHost.id)!.connection
+        expect(conn).toMatchObject({
+          state: 'online',
+          relay: REGIONAL,
+          p2p: { state: 'slower_than_relay' },
+        })
+        if (conn.state === 'online') {
+          expect(conn.p2p?.p2pRtt ?? 0).toBeGreaterThanOrEqual(180)
+          expect(conn.p2p?.relayRtt ?? 999).toBeLessThan(60)
+        }
+      },
+      { timeout: 10_000 },
+    )
+
+    // File-transfer Data Lane skips slow P2P and takes the faster uncapped bulk regional relay!
+    const fastRelayTransfer = await env.client.openDataStreamWithLane(env.knownHost.id, {
+      kind: 'core',
+      service: 'file-transfer',
+    })
+    expect(fastRelayTransfer.lane.via).toMatchObject({ relay: REGIONAL })
+    await fastRelayTransfer.stream.cancel()
+
+    // Once cross-border congestion clears, one-click retryP2p re-measures and upgrades to P2P!
+    p2pDelay = 0
+    env.client.retryP2p(env.knownHost.id)
     await vi.waitFor(
       () => {
         const conn = env.client.list().find((h) => h.id === env.knownHost.id)!.connection

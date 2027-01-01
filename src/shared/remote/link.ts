@@ -510,6 +510,11 @@ export class HostLink {
       isStopped: () => this.stopped,
       currentSession: () => this.session,
       isRelaySession: (s) => s.route.relay,
+      currentPathRef: (s) => ({
+        key: s.route.key,
+        relay: s.route.relay,
+        ...(s.route.penaltyMs !== undefined ? { penaltyMs: s.route.penaltyMs } : {}),
+      }),
       isTaking: () => this.taking,
       canResume: () =>
         Boolean(this.session && resumable(this.session) && this.resumeToken !== null),
@@ -1275,13 +1280,13 @@ export class HostLink {
     const suspect = failing || earlySession !== undefined
     const allOthers = this.routes().filter((route) => route.key !== session.route.key)
     const others =
-      !suspect && session.route.key === 'p2p'
-        ? allOthers.filter((route) => !route.relay)
-        : !suspect && preferred !== null
-          ? !session.route.relay || session.route.key === preferred
+      !suspect && preferred !== null
+        ? !session.route.relay && session.route.key !== 'p2p'
+          ? allOthers.filter((route) => !route.relay)
+          : session.route.key === preferred
             ? allOthers.filter((route) => !route.relay)
             : allOthers.filter((route) => !route.relay || route.key === preferred)
-          : allOthers
+        : allOthers
     if (others.length === 0) return false
     this.compares.started()
     const probed = await Promise.all(others.map((route) => this.probe(route)))
@@ -1324,6 +1329,9 @@ export class HostLink {
     }
     for (const path of opened) if (path !== target) path.opened.channel.close()
     if (!target) return false
+    if (session.route.key === 'p2p' && target.relay) {
+      this.p2p.noteSlowerThanRelay(this.times.rtt('p2p') ?? 0, this.times.rtt(target.key) ?? 0)
+    }
     await this.move(target.opened, target)
     return true
   }
@@ -1752,6 +1760,9 @@ export class HostLink {
         // A ping far slower than before: another route may do better now.
         if (this.times.sample(session.route.key, Date.now() - session.pingedAt) && !this.stopped) {
           this.compares.slow()
+          if (session.route.relay && this.p2p.isSlowerThanRelay) {
+            this.p2pUpgrader.retryNow()
+          }
         }
         session.pingedAt = null
       }

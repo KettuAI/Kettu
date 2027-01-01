@@ -369,6 +369,17 @@ function p2pReasonText(
   if (status?.state === 'punching') {
     return t('remote.topology.inspector.p2pPunching')
   }
+  if (status?.state === 'slower_than_relay') {
+    const base = t('remote.topology.inspector.p2pSlower', {
+      p2pMs: status.p2pRtt ?? '—',
+      relayMs: status.relayRtt ?? '—',
+    })
+    if (status.retryAt && status.retryAt > now) {
+      const seconds = Math.max(1, Math.ceil((status.retryAt - now) / 1000))
+      return `${base} ${t('remote.topology.inspector.p2pRetryIn', { count: seconds })}`
+    }
+    return base
+  }
   if (status?.state === 'failed') {
     const reason = status.reason ?? 'ice_failed'
     const base = t(`remote.topology.inspector.p2pFail.${reason}`)

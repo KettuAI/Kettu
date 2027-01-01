@@ -47,13 +47,17 @@ export interface P2pNodeDiagnostics {
   stunCount: number
 }
 
-export type P2pAttemptState = 'idle' | 'punching' | 'connected' | 'failed'
+export type P2pAttemptState = 'idle' | 'punching' | 'connected' | 'slower_than_relay' | 'failed'
 
-/** Per-link WebRTC P2P negotiation state and last failure reason. */
+/** Per-link WebRTC P2P negotiation state, speed comparison, and last failure reason. */
 export interface P2pLinkStatus {
   state: P2pAttemptState
   reason?: P2pFailureReason
   retryAt?: number
+  /** Measured end-to-end P2P RTT (ms) when kept on a faster relay (`slower_than_relay`). */
+  p2pRtt?: number
+  /** Active relay end-to-end RTT (ms) compared against P2P (`slower_than_relay`). */
+  relayRtt?: number
 }
 
 /** Active companion Data Lane (`role: 'data'`) summary for one peer. */
@@ -163,7 +167,13 @@ const isCount = (value: unknown): value is number =>
 
 const STUN_SOURCES: readonly StunSourceKind[] = ['own-relay', 'cloud', 'custom']
 const NAT_KINDS: readonly NatBehaviorKind[] = ['cone', 'symmetric_nat', 'udp_blocked', 'unknown']
-const P2P_STATES: readonly P2pAttemptState[] = ['idle', 'punching', 'connected', 'failed']
+const P2P_STATES: readonly P2pAttemptState[] = [
+  'idle',
+  'punching',
+  'connected',
+  'slower_than_relay',
+  'failed',
+]
 const P2P_REASONS: readonly P2pFailureReason[] = [
   'unsupported',
   'rate_limited',
@@ -208,7 +218,7 @@ export function parseP2pNodeDiagnostics(value: unknown): P2pNodeDiagnostics | un
 
 export function parseP2pLinkStatus(value: unknown): P2pLinkStatus | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const { state, reason, retryAt } = value as Record<string, unknown>
+  const { state, reason, retryAt, p2pRtt, relayRtt } = value as Record<string, unknown>
   if (typeof state !== 'string' || !(P2P_STATES as readonly string[]).includes(state)) {
     return undefined
   }
@@ -220,10 +230,20 @@ export function parseP2pLinkStatus(value: unknown): P2pLinkStatus | undefined {
     typeof retryAt === 'number' && Number.isFinite(retryAt) && retryAt > 0
       ? Math.round(retryAt)
       : undefined
+  const validP2pRtt =
+    typeof p2pRtt === 'number' && Number.isFinite(p2pRtt) && p2pRtt >= 0 && p2pRtt <= 60_000
+      ? Math.round(p2pRtt)
+      : undefined
+  const validRelayRtt =
+    typeof relayRtt === 'number' && Number.isFinite(relayRtt) && relayRtt >= 0 && relayRtt <= 60_000
+      ? Math.round(relayRtt)
+      : undefined
   return {
     state: state as P2pAttemptState,
     ...(validReason ? { reason: validReason } : {}),
     ...(validRetryAt !== undefined ? { retryAt: validRetryAt } : {}),
+    ...(validP2pRtt !== undefined ? { p2pRtt: validP2pRtt } : {}),
+    ...(validRelayRtt !== undefined ? { relayRtt: validRelayRtt } : {}),
   }
 }
 

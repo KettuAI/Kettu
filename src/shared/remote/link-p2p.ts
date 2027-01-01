@@ -16,7 +16,13 @@ import {
   type P2pMessage,
   type PeerSystem,
 } from './p2p'
-import { RECENT_DROP_COOLDOWN_MS, type PathTimes } from './paths'
+import {
+  RECENT_DROP_COOLDOWN_MS,
+  shouldPreferP2p,
+  SLOWER_P2P_RECHECK_MS,
+  type PathRef,
+  type PathTimes,
+} from './paths'
 import type { P2pLinkStatus } from './sessions'
 import type { Transport } from './transport'
 
@@ -56,6 +62,7 @@ export class PeerConnector {
   private activePeer: PeerOffer | null = null
   private inflight: InflightPunch | null = null
   private lastFailure: P2pFailureReason | null = null
+  private slowerDecision: { p2pRtt: number; relayRtt: number; until: number } | null = null
   readonly backoff: P2pBackoff
 
   constructor(
@@ -72,9 +79,17 @@ export class PeerConnector {
   status(isPeerActive: boolean): P2pLinkStatus {
     if (isPeerActive || this.hasActivePeer) return { state: 'connected' }
     if (this.inflight !== null) return { state: 'punching' }
+    const now = (this.options.now ?? Date.now)()
+    if (this.slowerDecision !== null) {
+      return {
+        state: 'slower_than_relay',
+        p2pRtt: Math.round(this.slowerDecision.p2pRtt),
+        relayRtt: Math.round(this.slowerDecision.relayRtt),
+        ...(this.slowerDecision.until > now ? { retryAt: this.slowerDecision.until } : {}),
+      }
+    }
     if (this.lastFailure !== null) {
       const waitMs = this.backoff.retryAfterMs()
-      const now = (this.options.now ?? Date.now)()
       return {
         state: 'failed',
         reason: this.lastFailure,
@@ -82,6 +97,19 @@ export class PeerConnector {
       }
     }
     return { state: 'idle' }
+  }
+
+  /** Remaining ms before re-probing a P2P route that previously measured slower than the relay. */
+  slowerCooldownMs(): number {
+    if (!this.slowerDecision) return 0
+    const now = (this.options.now ?? Date.now)()
+    if (now >= this.slowerDecision.until) return 0
+    return this.slowerDecision.until - now
+  }
+
+  /** True while holding off automatic P2P upgrade because the active relay measured faster. */
+  get isSlowerThanRelay(): boolean {
+    return this.slowerCooldownMs() > 0
   }
 
   /** True when an established `RTCPeerConnection` is open for instant secondary channel creation. */
@@ -97,6 +125,25 @@ export class PeerConnector {
   resetBackoff(): void {
     this.backoff.reset()
     this.lastFailure = null
+    this.slowerDecision = null
+  }
+
+  /**
+   * Records that P2P punched cleanly at `p2pRtt` ms but lost the speed comparison to the active
+   * relay (`relayRtt` ms), closing any idle peer connection until the next re-check window.
+   */
+  noteSlowerThanRelay(p2pRtt: number, relayRtt: number, ttlMs = SLOWER_P2P_RECHECK_MS): void {
+    const now = (this.options.now ?? Date.now)()
+    this.lastFailure = null
+    this.slowerDecision = {
+      p2pRtt: Math.max(0, p2pRtt),
+      relayRtt: Math.max(0, relayRtt),
+      until: now + Math.max(1_000, ttlMs),
+    }
+    const peer = this.activePeer
+    this.activePeer = null
+    peer?.close()
+    this.options.onStateChange?.()
   }
 
   /** Records that P2P is currently unsupported without starting an exponential backoff window. */
@@ -215,6 +262,7 @@ export class PeerConnector {
             }
             this.activePeer = offer
             this.lastFailure = null
+            this.slowerDecision = null
             this.backoff.recordSuccess()
             this.options.punched?.(true)
             this.options.onStateChange?.()
@@ -337,6 +385,7 @@ export interface SharedLinkUpgradeHost<TSession> {
   isStopped(): boolean
   currentSession(): TSession | null
   isRelaySession(session: TSession): boolean
+  currentPathRef(session: TSession): PathRef
   isTaking(): boolean
   canResume(): boolean
   comparingPromise(): Promise<boolean> | null
@@ -413,6 +462,7 @@ export class ControlP2pUpgrader<TSession> {
       baseDelay,
       cooldownMs,
       force ? 0 : this.connector.backoff.retryAfterMs(),
+      force ? 0 : this.connector.slowerCooldownMs(),
     )
     this.timer = setTimeout(() => {
       this.timer = null
@@ -483,6 +533,9 @@ export class ControlP2pUpgrader<TSession> {
         controller.signal.removeEventListener('abort', onAbort)
       }
 
+      // A freshly punched RTCPeerConnection may traverse a new network or route; evaluate its
+      // own handshake RTT cleanly without averaging in samples from an earlier closed peer.
+      this.host.times().clearSamples('p2p')
       this.host.times().sample('p2p', channel.handshakeMs)
       if (
         controller.signal.aborted ||
@@ -494,6 +547,15 @@ export class ControlP2pUpgrader<TSession> {
       ) {
         channel.close()
         openedTransport.close()
+        return
+      }
+
+      const speed = shouldPreferP2p(this.host.currentPathRef(session), this.host.times())
+      if (!speed.prefer) {
+        channel.close()
+        openedTransport.close()
+        this.connector.noteSlowerThanRelay(speed.p2pRtt ?? channel.handshakeMs, speed.relayRtt ?? 0)
+        this.schedule(SLOWER_P2P_RECHECK_MS)
         return
       }
 

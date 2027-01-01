@@ -5144,6 +5144,7 @@
         "retryP2p": "Retry P2P",
         "p2pPunching": "Attempting NAT hole punching in the background; it switches seamlessly once open…",
         "p2pPending": "Connected fast over the relay first; P2P upgrade runs automatically in the background.",
+        "p2pSlower": "Measured P2P ({{p2pMs}} ms) was slower than this relay ({{relayMs}} ms), so Kettu kept the faster relay route.",
         "p2pRetryIn_one": "Automatic retry available in {{count}} s.",
         "p2pRetryIn_other": "Automatic retry available in {{count}} s.",
         "p2pFail": {
