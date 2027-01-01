@@ -1956,7 +1956,13 @@ describe('HostLink background Control Lane P2P upgrade and single-PC dual-channe
     expect(standbyPromotes).toBe(1)
     expect(relayDials).toBe(1)
 
+    // Trigger another P2P upgrade so warm standby is populated again, then verify stop() closes it!
+    link.retryP2p()
+    await expect.poll(() => link.currentRoute?.key, { timeout: 5_000 }).toBe('p2p')
+    expect(relayClosed).toBe(0)
+
     link.stop()
+    expect(relayClosed).toBeGreaterThanOrEqual(1)
     hostAnswers.close()
   })
 })

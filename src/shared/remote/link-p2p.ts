@@ -172,6 +172,17 @@ export class PeerConnector {
     this.options.onStateChange?.()
   }
 
+  /** Records `slower_than_relay` when a session leaves `'p2p'` for a faster `relayRef`. */
+  notePromotedRelayFromPeer(fromKey: string, relayRef: PathRef, times: PathTimes): void {
+    if (fromKey !== 'p2p' || !relayRef.relay) return
+    this.noteSlowerThanRelay(
+      times.rtt('p2p') ?? 0,
+      times.rtt(relayRef.key) ?? 0,
+      SLOWER_P2P_RECHECK_MS,
+      relayRef.key,
+    )
+  }
+
   /** Records that P2P is currently unsupported without starting an exponential backoff window. */
   noteUnsupported(): void {
     if (this.lastFailure !== 'unsupported') {
@@ -216,6 +227,10 @@ export class PeerConnector {
   async open(params: OpenPeerChannelOptions): Promise<Transport> {
     const { label, features, system, send, isClosed, signal, bypassBackoff } = params
     const makeAbort = params.makeAbortError ?? defaultAbortError
+    const now = this.options.now ?? Date.now
+    const deadline = params.timeoutMs !== undefined ? now() + Math.max(1, params.timeoutMs) : null
+    const remainingMs = (): number | undefined =>
+      deadline === null ? undefined : Math.max(1, deadline - now())
 
     if (isClosed()) {
       throw new P2pPunchError('closed', 'Host session is offline')
@@ -236,7 +251,7 @@ export class PeerConnector {
 
     if (this.activePeer?.isReusable) {
       try {
-        const transport = await this.activePeer.openChannel(label)
+        const transport = await this.activePeer.openChannel(label, remainingMs())
         if (isClosed()) {
           transport.close()
           throw new P2pPunchError('closed', 'Host session is offline')
@@ -248,7 +263,13 @@ export class PeerConnector {
         this.backoff.recordSuccess()
         return transport
       } catch (error) {
-        if (isClosed() || signal?.aborted) throw error
+        if (
+          isClosed() ||
+          signal?.aborted ||
+          (error instanceof P2pPunchError && error.reason === 'timeout')
+        ) {
+          throw error
+        }
         this.activePeer = null
       }
     }
@@ -326,6 +347,7 @@ export class PeerConnector {
     entry.waiters++
     let settledWait = false
     let onAbort: (() => void) | null = null
+    let waitTimer: ReturnType<typeof setTimeout> | null = null
 
     try {
       const { offer, initialTransport } = await new Promise<{
@@ -341,6 +363,17 @@ export class PeerConnector {
           }
           reject(makeAbort())
           return
+        }
+        const budget = remainingMs()
+        if (budget !== undefined) {
+          waitTimer = setTimeout(() => {
+            if (settledWait) return
+            settledWait = true
+            entry.waiters--
+            // Preserve the shared punch and any other waiters when a shorter per-call timeout expires.
+            reject(new P2pPunchError('timeout', 'P2P punch timed out for this request'))
+          }, budget)
+          ;(waitTimer as unknown as { unref?: () => void }).unref?.()
         }
         if (signal) {
           onAbort = () => {
@@ -385,13 +418,16 @@ export class PeerConnector {
         throw new P2pPunchError('closed', 'Host session is offline')
       }
       if (signal?.aborted) throw makeAbort()
+      if (deadline !== null && now() >= deadline) {
+        throw new P2pPunchError('timeout', 'P2P punch timed out for this request')
+      }
 
       if (!entry.initialTaken && entry.initialLabel === label) {
         entry.initialTaken = true
         return initialTransport
       }
 
-      const secondary = await offer.openChannel(label)
+      const secondary = await offer.openChannel(label, remainingMs())
       if (isClosed()) {
         secondary.close()
         throw new P2pPunchError('closed', 'Host session is offline')
@@ -402,6 +438,7 @@ export class PeerConnector {
       }
       return secondary
     } finally {
+      if (waitTimer) clearTimeout(waitTimer)
       if (signal && onAbort) signal.removeEventListener('abort', onAbort)
     }
   }
@@ -461,6 +498,7 @@ export class ControlP2pUpgrader<TSession> {
     this.cancel()
     this.connector.abortInflight()
     this.connector.resetBackoff()
+    this.host.times().clearFailures('p2p')
     this.schedule(0, true)
   }
 

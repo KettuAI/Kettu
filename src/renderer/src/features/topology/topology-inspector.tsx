@@ -477,7 +477,7 @@ function EndInspector({
     isRelayVia(link.via) &&
     link.p2p?.state !== 'punching' &&
     linkFrom?.self === true &&
-    (link.source === 'client' || isWeb)
+    (isWeb || Boolean(linkTo?.hostId))
       ? (linkTo?.hostId ?? null)
       : undefined
   const canRetryLinkP2p = Boolean(onRetryP2p) && retryP2pTarget !== undefined

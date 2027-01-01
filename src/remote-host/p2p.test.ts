@@ -3,8 +3,8 @@
 //   `Noise_IK` `role: 'data'` handshake -> `AcceptVia = 'p2p'` -> binary `rd/control` + `rd/video`
 //   streaming with ZERO official relay video traffic.
 // - Single `RTCPeerConnection` dual-channel sharing (`kettu` + `kettu-data`).
-// - Strict Fail-Closed: when P2P fails, `HostClient` NEVER falls back to any official relay and
-//   surfaces structured `restricted` + `p2pReason` diagnostics.
+// - Fail-Closed on community & main relays (`no-community` per #5944; `no-official` blocks all
+//   cloud relays), while working P2P (even high-RTT) is never skipped in favor of official relays.
 
 import dgram from 'node:dgram'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -126,6 +126,7 @@ async function setupOfficialRelayP2pEnv(options: {
   clientP2pDelayMs?: () => number
   compareAfterMs?: number
   keepalive?: { quietMs: number; answerMs: number }
+  regionalGroup?: 'official' | 'community'
 }) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-p2p-rd-'))
   const hostDir = path.join(dir, 'host')
@@ -265,7 +266,13 @@ async function setupOfficialRelayP2pEnv(options: {
   })
 
   const rankedList: RankedRegion[] = [
-    { id: 'sg', url: REGIONAL, rtt: 25, bulk: true },
+    {
+      id: 'sg',
+      url: REGIONAL,
+      rtt: 25,
+      bulk: true,
+      ...(options.regionalGroup ? { group: options.regionalGroup } : {}),
+    },
     { id: 'main', url: MAIN, rtt: 90 },
   ]
   const regions: ClientRegions = {
@@ -644,6 +651,7 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
       clientP2pDelayMs: () => p2pDelay,
       compareAfterMs: 40,
       keepalive: { quietMs: 80, answerMs: 2_000 },
+      regionalGroup: 'official',
     })
 
     // P2P punches cleanly, measures >=200ms vs <30ms on the regional relay, and keeps the faster relay!
@@ -977,5 +985,55 @@ describe('Real UDP STUN RTT prober, NAT classifier, and zero-third-party StunPoo
       stunSources: [],
       stunCount: 0,
     })
+
+    // 3) Same policy guard on manual `probeNow()`: flipping Local Mode mid-probe must NOT cache
+    // cloud-derived `symmetric_nat` into diagnostics().
+    allowCloud = true
+    const pendingProbeNow = policyPool.probeNow()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    allowCloud = false
+    policyPool.invalidate()
+    const diagAfterFlip = await pendingProbeNow
+    expect(diagAfterFlip).toEqual({
+      available: true,
+      nat: 'unknown',
+      stunSources: [],
+      stunCount: 0,
+    })
+
+    // 4) Bounded DNS resolution in probeStunServers: one stalled lookup must not block live STUN
+    // endpoints or exceed the probe timeout budget.
+    const tDns = Date.now()
+    const dnsBounded = await probeStunServers(
+      [`stalled.invalid:${cloudStunA.port}`, `127.0.0.1:${cloudStunA.port}`],
+      {
+        timeoutMs: 220,
+        lookup: (host) =>
+          host === 'stalled.invalid'
+            ? new Promise(() => {})
+            : Promise.resolve([{ address: '127.0.0.1', family: 4 as const }]),
+      },
+    )
+    expect(Date.now() - tDns).toBeLessThan(1_000)
+    expect(dnsBounded.ranked[0]).toBe(`stun:127.0.0.1:${cloudStunA.port}`)
+
+    // 5) Late own-relay STUN discovery completing while initial cloud probe is in flight is probed
+    // before final selection so the live own-relay STUN ranks ahead of a dead cloud STUN!
+    const deadCloud = await startLocalUdpStunServer({ mode: 'drop' })
+    const liveOwn = await startLocalUdpStunServer({ mode: 'echo' })
+    const lateOwnPool = new StunPool({
+      factory: () => create,
+      cloudAllowed: () => true,
+      ownRelays: () => [{ url: 'https://127.0.0.1:9444' }],
+      fetchOwnInfo: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1_560))
+        return { relay: 'kettu', protocol: 1, stun: [`:${liveOwn.port}`] }
+      },
+      signedStun: () => [`127.0.0.1:${deadCloud.port}`],
+      envStun: () => [],
+      probeOptions: { timeoutMs: 240, retryAfterMs: 100 },
+    })
+    const latePrepared = await lateOwnPool.peerSystem()!.prepare!()
+    expect(latePrepared.stun[0]).toBe(`stun:127.0.0.1:${liveOwn.port}`)
   })
 })

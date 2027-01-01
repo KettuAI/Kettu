@@ -257,14 +257,14 @@ export function buildEligibleDataRelays(params: {
   ownOnly: boolean
   ownUrls: readonly string[]
   bulkRegions?: readonly { url: string; bulk?: boolean; rtt?: number | null }[]
-  regionRtt?: (url: string) => number | null
 }): EligibleDataRelay[] {
   if (!params.hasRelayRoute) return []
   const own = params.ownUrls.map((url) => ({ url }))
   if (params.ownOnly) return own
+  // Only end-to-end two-leg ranked RTTs (`r.rtt`) are valid fallbacks; never single-leg client RTT.
   const bulk =
     params.bulkRegions?.flatMap((r) =>
-      r.bulk ? [{ url: r.url, fallbackRtt: params.regionRtt?.(r.url) ?? r.rtt ?? null }] : [],
+      r.bulk ? [{ url: r.url, fallbackRtt: r.rtt ?? null }] : [],
     ) ?? []
   return [...own, ...bulk]
 }

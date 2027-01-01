@@ -1688,6 +1688,7 @@ class DeviceSession {
   private p2p: PeerAnswers | null = null
   private readonly openedAt: number = Date.now()
   private readonly moved: ByteCounts = { in: 0, out: 0 }
+  private readonly dataLaneBaseline: ByteCounts
 
   constructor(
     private readonly server: RemoteServer,
@@ -1696,7 +1697,7 @@ class DeviceSession {
     port: PortChannel,
   ) {
     const { options } = server
-    server.dataLaneStats.noteSessionStarted(device.id)
+    this.dataLaneBaseline = server.dataLaneStats.captureBaseline(device.id)
     this.now = options.now ?? Date.now
     this.port = port
     this.resumable = version >= RESUME_VERSION
@@ -1718,14 +1719,8 @@ class DeviceSession {
       deviceId: device.id,
       counts: server.uploads,
       transport: {
-        pause: () => {
-          this.readingPaused = true
-          this.connection?.transport.pause()
-        },
-        resume: () => {
-          this.readingPaused = false
-          this.connection?.transport.resume()
-        },
+        pause: () => void ((this.readingPaused = true), this.connection?.transport.pause()),
+        resume: () => void ((this.readingPaused = false), this.connection?.transport.resume()),
       },
       ...(options.uploadIdleMs ? { idleMs: options.uploadIdleMs } : {}),
       cancelled: (stream, { log, ...error }) => {
@@ -1775,6 +1770,7 @@ class DeviceSession {
       since: this.openedAt,
       controlIn: this.moved.in + live.in,
       controlOut: this.moved.out + live.out,
+      baseline: this.dataLaneBaseline,
       p2p: this.p2p?.status(c.acceptVia === 'p2p'),
       standby: this.standby?.path(),
     })

@@ -6,7 +6,15 @@
 //     [--engine docker|podman|native] [--rebuild] [--json <file>]
 
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
@@ -86,6 +94,10 @@ if (engine !== 'native' && (values.rebuild || !hasImage(engine, imageTag))) {
 
 const workDir = mkdtempSync(path.join(tmpdir(), 'kettu-p2p-nat-lab-'))
 try {
+  const repoNodeModules = path.join(repoRoot, 'node_modules')
+  if (existsSync(repoNodeModules)) {
+    symlinkSync(repoNodeModules, path.join(workDir, 'node_modules'), 'dir')
+  }
   const viteModUrl = pathToFileURL(path.join(repoRoot, 'node_modules/vite/dist/node/index.js')).href
   const { build } = await import(viteModUrl)
   await build({

@@ -803,6 +803,50 @@ describe('PeerConnector, ControlP2pUpgrader, and manual preferred-relay vs P2P c
     expect(pc.closed).toBe(true)
   })
 
+  it('enforces per-caller timeoutMs on coalesced open() requests while preserving the shared punch', async () => {
+    vi.useFakeTimers()
+    const sys = fakeSystem()
+    const connector = new PeerConnector()
+
+    // Background Control Lane starts a 15s punch.
+    const longCtrl = connector.open({
+      label: P2P_LABEL,
+      features: ['p2p', 'p2p-data'],
+      system: sys,
+      send: () => {},
+      isClosed: () => false,
+      timeoutMs: 15_000,
+    })
+
+    // Data Lane joins the same punch with a 4s timeout budget.
+    const shortData = connector.open({
+      label: P2P_DATA_LABEL,
+      features: ['p2p', 'p2p-data'],
+      system: sys,
+      send: () => {},
+      isClosed: () => false,
+      timeoutMs: 4_000,
+    })
+
+    await flush()
+    expect(sys.peers).toHaveLength(1)
+    const pc = sys.peers[0]!
+
+    // After 4s, ONLY the short Data Lane request times out; the shared PC & Control waiter survive!
+    vi.advanceTimersByTime(4_000)
+    await expect(shortData).rejects.toMatchObject({ reason: 'timeout' })
+    expect(pc.closed).toBe(false)
+
+    // At 6s, ICE completes and Control Lane resolves cleanly on the preserved punch!
+    vi.advanceTimersByTime(2_000)
+    pc.connectionState = 'connected'
+    pc.channels[0]!.open()
+    const ctrlTransport = await longCtrl
+    expect(pc.closed).toBe(false)
+    ctrlTransport.close()
+    expect(pc.closed).toBe(true)
+  })
+
   it('arms the 5-minute SLOWER_P2P_RECHECK_MS timer after clearing controller when P2P measures slower', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     const hostKey = await generateKeyPair()

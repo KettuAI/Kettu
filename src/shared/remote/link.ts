@@ -32,13 +32,7 @@ import {
   pickComparedLinkRoute,
 } from './link-p2p'
 import { isP2pMessage, parseP2p, type P2pFailureReason, type PeerSystem } from './p2p'
-import {
-  CompareTimer,
-  PathTimes,
-  PROBE_TIMEOUT_MS,
-  SLOWER_P2P_RECHECK_MS,
-  type PathRef,
-} from './paths'
+import { CompareTimer, PathTimes, PROBE_TIMEOUT_MS, type PathRef } from './paths'
 import { bytesOf, isBinary } from './places'
 import {
   DEVICE_LIST_WATCH_FEATURE,
@@ -724,6 +718,8 @@ export class HostLink {
     this.session = null
     this.aside?.close()
     this.aside = null
+    this.standby?.close()
+    this.standby = null
     this.resumeToken = null
     const closed = linkError('host_restarted', 'The connection to the host was closed')
     this.lose(closed)
@@ -1326,39 +1322,27 @@ export class HostLink {
     const effectiveFailing =
       failing || (earlySession === session && session.keepalive?.pingPending === true)
     const moving = this.session === session && !this.taking && !this.stopped
+    const liveStandby = this.standby === standby && standby?.open ? standby : null
+    const liveStandbyRef = liveStandby ? standbyRef : null
     const { target, promoteStandby } = moving
       ? pickComparedLinkRoute({
           current,
           opened,
-          standbyRef,
+          standbyRef: liveStandbyRef,
           preferred,
           effectiveFailing,
           times: this.times,
         })
       : { target: null, promoteStandby: false }
     for (const path of opened) if (path !== target) path.opened.channel.close()
-    if (promoteStandby && standby && standbyRef) {
-      if (session.route.key === 'p2p' && standbyRef.relay) {
-        this.p2p.noteSlowerThanRelay(
-          this.times.rtt('p2p') ?? 0,
-          this.times.rtt(standbyRef.key) ?? 0,
-          SLOWER_P2P_RECHECK_MS,
-          standbyRef.key,
-        )
-      }
+    if (promoteStandby && liveStandby && liveStandbyRef) {
+      this.p2p.notePromotedRelayFromPeer(session.route.key, liveStandbyRef, this.times)
       this.standby = null
-      await this.promote(standby)
+      await this.promote(liveStandby)
       return true
     }
     if (!target) return false
-    if (session.route.key === 'p2p' && target.relay) {
-      this.p2p.noteSlowerThanRelay(
-        this.times.rtt('p2p') ?? 0,
-        this.times.rtt(target.key) ?? 0,
-        SLOWER_P2P_RECHECK_MS,
-        target.key,
-      )
-    }
+    this.p2p.notePromotedRelayFromPeer(session.route.key, target, this.times)
     await this.move(target.opened, target)
     return true
   }

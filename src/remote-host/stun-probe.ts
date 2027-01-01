@@ -136,53 +136,6 @@ export async function probeStunServers(
     return { ranked: uniqueUrls, nat: 'unknown', samples: [] }
   }
 
-  const resolvedList = await Promise.all(
-    udpEndpoints.map(async (endpoint) => {
-      try {
-        const addrs = await lookup(endpoint.host)
-        return { endpoint, addrs }
-      } catch {
-        return { endpoint, addrs: [] as const }
-      }
-    }),
-  )
-
-  const targets: ProbeTarget[] = []
-  const seenRemote = new Set<string>()
-  for (const { endpoint, addrs } of resolvedList) {
-    // Pick up to 1 IPv4 and 1 IPv6 address per hostname so dual-stack STUN hosts probe both.
-    const v4 = addrs.find((a) => a.family === 4)
-    const v6 = addrs.find((a) => a.family === 6)
-    for (const chosen of [v4, v6]) {
-      if (!chosen) continue
-      const remoteKey = `${chosen.family}:${chosen.address}:${endpoint.port}`
-      if (seenRemote.has(remoteKey)) continue
-      seenRemote.add(remoteKey)
-      const { packet, txId } = createStunBindingRequest()
-      targets.push({
-        endpoint,
-        address: chosen.address,
-        family: chosen.family,
-        txId,
-        packet,
-        sentAt: 0,
-        sample: null,
-      })
-    }
-  }
-
-  if (targets.length === 0) {
-    return { ranked: uniqueUrls, nat: 'unknown', samples: [] }
-  }
-
-  const byTx = new Map<string, ProbeTarget>()
-  for (const target of targets) byTx.set(txKey(target.txId), target)
-
-  const hasV4 = targets.some((t) => t.family === 4)
-  const hasV6 = targets.some((t) => t.family === 6)
-  let sock4: dgram.Socket | null = null
-  let sock6: dgram.Socket | null = null
-
   const openSocket = (type: 'udp4' | 'udp6'): Promise<dgram.Socket | null> =>
     new Promise((resolve) => {
       const sock = dgram.createSocket(type)
@@ -203,25 +156,25 @@ export async function probeStunServers(
       })
     })
 
-  ;[sock4, sock6] = await Promise.all([
-    hasV4 ? openSocket('udp4') : Promise.resolve(null),
-    hasV6 ? openSocket('udp6') : Promise.resolve(null),
+  const needV4 = udpEndpoints.some((e) => !e.ipv6Literal)
+  const needV6 = udpEndpoints.some((e) => e.ipv6Literal || !/^\d+\.\d+\.\d+\.\d+$/.test(e.host))
+  const [sock4, sock6] = await Promise.all([
+    needV4 ? openSocket('udp4') : Promise.resolve(null),
+    needV6 ? openSocket('udp6') : Promise.resolve(null),
   ])
 
-  const sendTargets = targets.filter((t) => (t.family === 4 ? sock4 !== null : sock6 !== null))
-  if (sendTargets.length === 0) {
-    try {
-      sock4?.close()
-      sock6?.close()
-    } catch {
-      // Ignore close errors.
-    }
+  if (!sock4 && !sock6) {
     return { ranked: uniqueUrls, nat: 'unknown', samples: [] }
   }
 
+  const targets: ProbeTarget[] = []
+  const byTx = new Map<string, ProbeTarget>()
+  const seenRemote = new Set<string>()
+
   await new Promise<void>((resolve) => {
     let finished = false
-    let remaining = sendTargets.length
+    let pendingLookups = udpEndpoints.length
+    let pendingReplies = 0
     let retryTimer: ReturnType<typeof setTimeout> | null = null
 
     const finish = (): void => {
@@ -230,6 +183,10 @@ export async function probeStunServers(
       clearTimeout(overallTimer)
       if (retryTimer) clearTimeout(retryTimer)
       resolve()
+    }
+
+    const maybeDone = (): void => {
+      if (pendingLookups <= 0 && pendingReplies <= 0) finish()
     }
 
     const onMessage = (msg: Buffer, rinfo: dgram.RemoteInfo): void => {
@@ -248,24 +205,21 @@ export async function probeStunServers(
         rttMs,
         mapped: parsed.mapped,
       }
-      remaining--
-      if (remaining <= 0) finish()
+      pendingReplies--
+      maybeDone()
     }
 
     sock4?.on('message', onMessage)
     sock6?.on('message', onMessage)
 
-    const transmit = (onlyPending: boolean): void => {
-      const stamp = now()
-      for (const target of sendTargets) {
-        if (onlyPending && target.sample !== null) continue
-        if (!onlyPending) target.sentAt = stamp
-        const sock = target.family === 4 ? sock4 : sock6
-        try {
-          sock?.send(target.packet, target.endpoint.port, target.address)
-        } catch {
-          // Ignore per-destination send failures (e.g. ENETUNREACH on an offline family).
-        }
+    const sendTarget = (target: ProbeTarget, initial: boolean): void => {
+      if (finished) return
+      if (initial) target.sentAt = now()
+      const sock = target.family === 4 ? sock4 : sock6
+      try {
+        sock?.send(target.packet, target.endpoint.port, target.address)
+      } catch {
+        // Ignore per-destination send failures (e.g. ENETUNREACH on an offline family).
       }
     }
 
@@ -274,12 +228,53 @@ export async function probeStunServers(
     if (retryAfterMs < timeoutMs) {
       retryTimer = setTimeout(() => {
         retryTimer = null
-        if (!finished) transmit(true)
+        if (finished) return
+        for (const target of targets) {
+          if (target.sample === null) sendTarget(target, false)
+        }
       }, retryAfterMs)
       retryTimer.unref?.()
     }
 
-    transmit(false)
+    // Stream each hostname lookup independently under the shared probe deadline so a stalled DNS
+    // lookup never delays or starves STUN Binding Requests to already-resolved endpoints.
+    for (const endpoint of udpEndpoints) {
+      void (async () => {
+        let addrs: Awaited<ReturnType<typeof lookup>>
+        try {
+          addrs = await lookup(endpoint.host)
+        } catch {
+          addrs = []
+        }
+        if (finished) return
+        const v4 = addrs.find((a) => a.family === 4)
+        const v6 = addrs.find((a) => a.family === 6)
+        for (const chosen of [v4, v6]) {
+          if (!chosen) continue
+          const sock = chosen.family === 4 ? sock4 : sock6
+          if (!sock) continue
+          const remoteKey = `${chosen.family}:${chosen.address}:${endpoint.port}`
+          if (seenRemote.has(remoteKey)) continue
+          seenRemote.add(remoteKey)
+          const { packet, txId } = createStunBindingRequest()
+          const target: ProbeTarget = {
+            endpoint,
+            address: chosen.address,
+            family: chosen.family,
+            txId,
+            packet,
+            sentAt: 0,
+            sample: null,
+          }
+          targets.push(target)
+          byTx.set(txKey(txId), target)
+          pendingReplies++
+          sendTarget(target, true)
+        }
+        pendingLookups--
+        maybeDone()
+      })()
+    }
   })
 
   try {
@@ -293,7 +288,11 @@ export async function probeStunServers(
     // Ignore close errors.
   }
 
-  const samples = sendTargets
+  if (targets.length === 0) {
+    return { ranked: uniqueUrls, nat: 'unknown', samples: [] }
+  }
+
+  const samples = targets
     .flatMap((t) => (t.sample ? [t.sample] : []))
     .sort((a, b) => a.rttMs - b.rttMs)
 
@@ -486,10 +485,18 @@ export class StunPool {
   /** Warms self-hosted `/v1` STUN info and runs a fresh UDP multi-STUN probe on demand. */
   async probeNow(): Promise<P2pNodeDiagnostics> {
     this.prober.invalidate()
-    await this.warmOwnRelays()
+    await this.warmOwnRelays(OWN_RELAY_WARM_BUDGET_MS)
+    const epochBefore = this.policyEpoch
+    const cloudBefore = this.options.cloudAllowed()
     const candidates = this.candidates()
     if (candidates.length > 0) {
-      await this.prober.probe(candidates)
+      await this.prober.probe(candidates, {
+        shouldCache: () =>
+          this.policyEpoch === epochBefore && this.options.cloudAllowed() === cloudBefore,
+      })
+      if (this.policyEpoch !== epochBefore || this.options.cloudAllowed() !== cloudBefore) {
+        this.prober.invalidate()
+      }
       this.options.onChanged?.()
     }
     return this.diagnostics()
@@ -591,23 +598,45 @@ export class StunPool {
         await this.warmOwnRelays(OWN_RELAY_WARM_BUDGET_MS)
         const epochBefore = this.policyEpoch
         const cloudBefore = this.options.cloudAllowed()
+        const isPolicySame = (): boolean =>
+          this.policyEpoch === epochBefore && this.options.cloudAllowed() === cloudBefore
+
         const candidates = this.candidates()
         if (candidates.length === 0) return { stun: [] }
         const prevNat = this.prober.lastNat
-        const snapshot = await this.prober.probe(candidates, {
-          shouldCache: () =>
-            this.policyEpoch === epochBefore && this.options.cloudAllowed() === cloudBefore,
-        })
-        const currentCandidates = this.candidates()
+        let snapshot = await this.prober.probe(candidates, { shouldCache: isPolicySame })
+        let currentCandidates = this.candidates()
         if (currentCandidates.length === 0) return { stun: [] }
-        const policySame =
-          this.policyEpoch === epochBefore && this.options.cloudAllowed() === cloudBefore
-        if (!policySame) {
+        if (!isPolicySame()) {
           // Policy changed mid-probe (e.g. Local Mode enabled): discard stale cloud URLs and NAT
           // classification from the previous policy generation.
           this.prober.invalidate()
           return { stun: selectStunServers(currentCandidates) }
         }
+
+        // If background own-relay discovery finished while the initial probe was running, probe
+        // the expanded candidate set within a bounded follow-up budget so newly available live
+        // own-relay STUN endpoints rank ahead of unreachable cloud endpoints.
+        const probedSet = new Set(candidates.map((u) => u.toLowerCase()))
+        if (currentCandidates.some((u) => !probedSet.has(u.toLowerCase()))) {
+          this.prober.invalidate()
+          snapshot = await probeStunServers(currentCandidates, {
+            ...this.options.probeOptions,
+            timeoutMs: Math.min(
+              this.options.probeOptions?.timeoutMs ?? DEFAULT_STUN_PROBE_TIMEOUT_MS,
+              500,
+            ),
+            retryAfterMs: 0,
+            now: this.now,
+          })
+          currentCandidates = this.candidates()
+          if (currentCandidates.length === 0) return { stun: [] }
+          if (!isPolicySame()) {
+            this.prober.invalidate()
+            return { stun: selectStunServers(currentCandidates) }
+          }
+        }
+
         const allowed = new Set(currentCandidates.map((u) => u.toLowerCase()))
         const eligibleRanked = snapshot.ranked.filter((u) => allowed.has(u.toLowerCase()))
         if (snapshot.nat !== prevNat) this.options.onChanged?.()

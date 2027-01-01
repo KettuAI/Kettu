@@ -114,6 +114,8 @@ async function setupPair(
   })
 
   let openAgentPortCalls = 0
+  let serverChanged = 0
+  let clientChanged = 0
   const agentEnds: PortChannel[] = []
   const router = new DataLaneRouter()
 
@@ -145,7 +147,9 @@ async function setupPair(
     dataLaneIdleMs: options.dataLaneIdleMs,
     keepalive: options.keepalive,
     account: () => options.account ?? null,
-    changed: () => {},
+    changed: () => {
+      serverChanged++
+    },
     log,
   })
 
@@ -164,7 +168,9 @@ async function setupPair(
     client: { kind: 'desktop', version: '1.0.0-test', platform: 'macOS' },
     name: () => 'Laptop',
     account: () => options.clientAccount ?? options.account ?? null,
-    changed: () => {},
+    changed: () => {
+      clientChanged++
+    },
     pairing: () => {},
     log,
     networkCheckMs: null,
@@ -195,6 +201,8 @@ async function setupPair(
     paired,
     knownHost,
     getOpenAgentPortCalls: () => openAgentPortCalls,
+    getServerChanged: () => serverChanged,
+    getClientChanged: () => clientChanged,
     agentEnds,
     logs,
   }
@@ -1169,6 +1177,11 @@ describe('Data Lane per-session byte baselines and periodic traffic notification
       kind: 'core',
       service: 'sync',
     })
+    // Allow lane-open and stream-open notifications (250ms coalesce) to settle before sending bytes.
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    const serverChangedBefore = env.getServerChanged()
+    const clientChangedBefore = env.getClientChanged()
+
     const payload = new Uint8Array(2048).fill(0x5a)
     let echoed = 0
     stream1.onData((chunk) => {
@@ -1178,9 +1191,12 @@ describe('Data Lane per-session byte baselines and periodic traffic notification
     await stream1.write(payload)
     await vi.waitFor(() => expect(echoed).toBe(payload.byteLength))
 
-    // Without closing the stream, both server and client report live Data Lane bytes within ~1.2s.
+    // Without closing the stream, both server and client fire their coalesced traffic-changed
+    // callbacks within the ~1s bound and report live Data Lane bytes.
     await vi.waitFor(
       () => {
+        expect(env.getServerChanged()).toBeGreaterThan(serverChangedBefore)
+        expect(env.getClientChanged()).toBeGreaterThan(clientChangedBefore)
         const hostReport = env.server.sessionReports()[0]!
         const clientConn = env.client.list()[0]!.connection
         expect(hostReport.dataBytesIn ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
@@ -1190,8 +1206,33 @@ describe('Data Lane per-session byte baselines and periodic traffic notification
           expect(clientConn.dataBytesOut ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
         }
       },
-      { timeout: 3_000 },
+      { timeout: 2_500 },
     )
+
+    // Opening a concurrent second DeviceSession for the same paired device must capture its own
+    // baseline without overwriting session 1's baseline!
+    const firstSince = env.server.sessionReports()[0]!.since
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const [secondDev, secondHost] = memoryTransports()
+    env.server.accept(secondHost, 'direct')
+    const secondCtrl = await connectDevice({
+      transport: secondDev,
+      hostKey: env.hostKey.publicKey,
+      key: env.deviceKey,
+      hello: { protocol: { min: 1, max: PROTOCOL_VERSION } },
+    })
+    await secondCtrl.first
+    await vi.waitFor(() => {
+      const newest = env.server.sessionReports()[0]!
+      expect(newest.since).toBeGreaterThan(firstSince)
+      expect(newest.dataBytesIn).toBeUndefined()
+    })
+    secondCtrl.close()
+    await vi.waitFor(() => {
+      const restored = env.server.sessionReports()[0]!
+      expect(restored.since).toBe(firstSince)
+      expect(restored.dataBytesIn ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
+    })
 
     // Close stream1 and let the Data Lane settle via idle timeout so bytes move into settledBytes.
     await stream1.end()

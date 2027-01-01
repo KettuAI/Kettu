@@ -29,6 +29,12 @@ const RUN_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'kettu-nat-lab-'))
 const BUNDLE_SRC = values.bundle ?? '/opt/lab-mount/lab-bundle.mjs'
 const BUNDLE = isNative ? path.join(RUN_DIR, 'lab-bundle.mjs') : '/opt/lab/lab-bundle.mjs'
 fs.copyFileSync(BUNDLE_SRC, BUNDLE)
+if (isNative) {
+  const repoNodeModules = path.resolve(import.meta.dirname, '../../node_modules')
+  if (fs.existsSync(repoNodeModules)) {
+    fs.symlinkSync(repoNodeModules, path.join(RUN_DIR, 'node_modules'), 'dir')
+  }
+}
 
 const SOCK_WAN = path.join(RUN_DIR, 'wan.sock')
 const SOCK_HOST = path.join(RUN_DIR, 'host.sock')

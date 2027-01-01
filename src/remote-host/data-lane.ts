@@ -484,7 +484,6 @@ export class HostDataLane {
 export class HostDataLaneTracker {
   private readonly live = new Set<HostDataLane>()
   private readonly settledBytes = new Map<string, { in: number; out: number }>()
-  private readonly sessionBaselines = new Map<string, { in: number; out: number }>()
   private notifyTimer: ReturnType<typeof setTimeout> | null = null
   private trafficTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -508,10 +507,10 @@ export class HostDataLaneTracker {
     this.onChanged()
   }
 
-  /** Captures a Data Lane byte baseline when a brand-new `DeviceSession` opens (kept on resume). */
-  noteSessionStarted(deviceId: string): void {
+  /** Captures a per-session Data Lane byte baseline when a brand-new `DeviceSession` opens. */
+  captureBaseline(deviceId: string): { in: number; out: number } {
     const raw = this.rawTotals(deviceId)
-    this.sessionBaselines.set(deviceId, { in: raw.bytesIn, out: raw.bytesOut })
+    return { in: raw.bytesIn, out: raw.bytesOut }
   }
 
   changed(): void {
@@ -566,13 +565,15 @@ export class HostDataLaneTracker {
     return { bytesIn, bytesOut, primary, totalStreams }
   }
 
-  snapshot(deviceId: string): {
+  snapshot(
+    deviceId: string,
+    baseline?: { readonly in: number; readonly out: number },
+  ): {
     dataBytesIn: number
     dataBytesOut: number
     dataLane?: DataLaneReport
   } {
     const { bytesIn: rawIn, bytesOut: rawOut, primary, totalStreams } = this.rawTotals(deviceId)
-    const baseline = this.sessionBaselines.get(deviceId)
     const bytesIn = Math.max(0, rawIn - (baseline?.in ?? 0))
     const bytesOut = Math.max(0, rawOut - (baseline?.out ?? 0))
 
@@ -600,10 +601,11 @@ export class HostDataLaneTracker {
     since: number
     controlIn: number
     controlOut: number
+    baseline?: { readonly in: number; readonly out: number }
     p2p?: P2pLinkStatus
     standby?: SessionPath
   }): DeviceSessionReport {
-    const dl = this.snapshot(params.device)
+    const dl = this.snapshot(params.device, params.baseline)
     const p2p =
       params.p2p ?? (params.path.via === 'p2p' ? ({ state: 'connected' } as const) : undefined)
     return {
@@ -939,6 +941,14 @@ export interface ClientDataLanePoolOptions {
   now?: () => number
   /** Fired (throttled on stream activity, immediate on lane open/close) for topology observability. */
   onChanged?: () => void
+  /**
+   * When true, `no-community` (Remote Desktop) dials Direct/P2P instead of reusing an already-open
+   * `official-relay` Data Lane from a prior non-video stream while P2P remains eligible.
+   */
+  shouldBypassOfficialRelayForP2p?: (
+    hostId: string,
+    options: { bypassP2pBackoff?: boolean },
+  ) => boolean
 }
 
 interface PendingDial {
@@ -1082,7 +1092,7 @@ export class ClientDataLanePool {
 
     const relayPolicy = resolveDataLaneRelayPolicy(options)
     const reused = this.getActiveLane(hostId)
-    if (reused && laneSatisfiesRelayPolicy(reused, relayPolicy)) {
+    if (reused && this.canReuseLane(hostId, reused, relayPolicy, options)) {
       try {
         const stream = await reused.openStream(target, meta, options)
         return { stream, lane: reused }
@@ -1157,7 +1167,7 @@ export class ClientDataLanePool {
   ): Promise<ClientDataLane> {
     const relayPolicy = resolveDataLaneRelayPolicy(dialOptions)
     const existing = this.getActiveLane(hostId)
-    if (existing && laneSatisfiesRelayPolicy(existing, relayPolicy)) return existing
+    if (existing && this.canReuseLane(hostId, existing, relayPolicy, dialOptions)) return existing
 
     const dialKey = relayPolicy === 'any' ? hostId : `${hostId}\0${relayPolicy}`
     let pending = this.pendingDials.get(dialKey)
@@ -1286,6 +1296,25 @@ export class ClientDataLanePool {
 
     if (!this.closed) this.options.onChanged?.()
     return lane
+  }
+
+  private canReuseLane(
+    hostId: string,
+    lane: ClientDataLane,
+    relayPolicy: DataLaneRelayPolicy,
+    options?: { bypassP2pBackoff?: boolean },
+  ): boolean {
+    if (!laneSatisfiesRelayPolicy(lane, relayPolicy)) return false
+    if (
+      relayPolicy === 'no-community' &&
+      lane.viaOfficialRelay &&
+      this.options.shouldBypassOfficialRelayForP2p?.(hostId, {
+        bypassP2pBackoff: options?.bypassP2pBackoff,
+      })
+    ) {
+      return false
+    }
+    return true
   }
 
   private moveToDraining(hostId: string, lane: ClientDataLane, closeIfIdle: boolean): void {

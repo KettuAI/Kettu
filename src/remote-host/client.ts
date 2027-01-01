@@ -1815,9 +1815,10 @@ class HostLink {
       'relay' in session.via && effective.mode === 'priority'
         ? this.client.relayTierFor(host.relay, this.id, session.via.relay)
         : null
+    const liveStandby = this.standby === standby && standby?.standby ? standby : null
     let move: PathRef | null = null
     let target: (typeof opened)[number] | null = null
-    const kept: PathRef[] = standby ? [this.pathRefOf(standby.via)] : []
+    const kept: PathRef[] = liveStandby ? [this.pathRefOf(liveStandby.via)] : []
     if (!effectiveFailing && preferred !== null) {
       // Direct LAN always wins over relay; when already on direct or on the selected relay,
       // background comparisons never move to another relay node.
@@ -1839,7 +1840,7 @@ class HostLink {
           opened.find((path) => 'relay' in path.via && path.via.relay === preferred) ?? null
         const prefRef =
           openedPref ??
-          (standby && 'relay' in standby.via && standby.via.relay === preferred
+          (liveStandby && 'relay' in liveStandby.via && liveStandby.via.relay === preferred
             ? (kept[0] ?? null)
             : null)
         if (prefRef && !shouldPreferP2p(prefRef, this.times).prefer) {
@@ -1911,12 +1912,12 @@ class HostLink {
       return true
     }
     // The standby is the faster path: it takes the session over and the direct path goes.
-    if (!move || !standby || move !== kept[0]) return false
-    if ('peer' in session.via && 'relay' in standby.via) {
-      const key = pathKey(standby.via)
+    if (!move || !liveStandby || move !== kept[0]) return false
+    if ('peer' in session.via && 'relay' in liveStandby.via) {
+      const key = pathKey(liveStandby.via)
       this.p2p.onPromotedFromSlowPeer(this.times.rtt('p2p'), this.times.rtt(key), key)
     }
-    this.promote(standby)
+    this.promote(liveStandby)
     return true
   }
 
@@ -4653,6 +4654,18 @@ export class HostClient {
       fallbackRateBytesPerSec: options.dataLaneFallbackRateBytesPerSec,
       now: options.now,
       onChanged: () => options.changed(),
+      shouldBypassOfficialRelayForP2p: (hostId, opts) => {
+        const host = this.options.hosts.get(hostId)
+        if (!host || host.ssh || host.wsl || !(this.options.peers?.() ?? null)) return false
+        const link = this.links.get(hostId)
+        const info = link?.routeInfo()
+        if (!link || !info?.online || !info.supportsP2p) return false
+        const rdOwnRelays = this.eligibleFastDataRelays(host, hostId, true, true)
+        return link.canAttemptP2p({
+          bypassBackoff: opts.bypassP2pBackoff,
+          eligibleRelays: rdOwnRelays,
+        })
+      },
     })
   }
 
@@ -6854,17 +6867,38 @@ export class HostClient {
     hasRelayRoute: boolean,
     ownOnly: boolean,
   ): EligibleDataRelay[] {
+    const relay = host.relay
+    const client = this.options.relay
     const ownUrls =
-      host.relay && this.options.relay
-        ? this.ownRelaysFor(host.relay, hostId, this.options.relay.main).map((o) => o.url)
-        : []
-    const regions = this.options.relay?.regions
+      relay && client ? this.ownRelaysFor(relay, hostId, client.main).map((o) => o.url) : []
+    if (!relay || !client || ownOnly) {
+      return buildEligibleDataRelays({ hasRelayRoute, ownOnly, ownUrls })
+    }
+    const token = client.token()
+    const live = this.ownRelays.get(hostId)
+    const activeGroups = live?.groups ?? relay.groups
+    const cloudAllowedByGroups = activeGroups === undefined || activeGroups.length > 0
+    const hasOfficial =
+      Boolean(token) &&
+      cloudAllowedByGroups &&
+      (relay.urls.some((url) => trustedRelay(url, client.main)) ||
+        (activeGroups !== undefined && activeGroups.length > 0))
+    const permittedByHost = (url: string): boolean => {
+      const group = this.cloudRelayGroup(url, hostId)
+      if (group === 'main') return false
+      if (!activeGroups) return true
+      return group === 'official'
+        ? activeGroups.includes('official')
+        : activeGroups.includes('community')
+    }
+    const rawRegions = hasOfficial
+      ? (client.regions?.rankedForData?.(hostId)?.regions ?? this.relayRegions(hostId) ?? [])
+      : []
     return buildEligibleDataRelays({
       hasRelayRoute,
       ownOnly,
       ownUrls,
-      bulkRegions: regions?.rankedForData?.(hostId)?.regions,
-      regionRtt: (url) => regions?.regionRtt?.(url) ?? null,
+      bulkRegions: rawRegions.filter((r) => permittedByHost(r.url)),
     })
   }
 

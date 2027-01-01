@@ -148,6 +148,12 @@ export class PathTimes {
     this.samples.delete(key)
   }
 
+  /** Clears recorded failures and cooldowns for `key` (e.g. on an explicit manual Retry P2P). */
+  clearFailures(key: string): void {
+    this.failures.delete(key)
+    this.repeatedCooldownUntil.delete(key)
+  }
+
   /** The median of the path's samples, or null before the first. */
   rtt(key: string): number | null {
     const kept = this.samples.get(key)
