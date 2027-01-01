@@ -432,7 +432,7 @@
     },
     "autoArchiveFinishedBotWork": {
       "name": "自动归档已完成的 Bot 工作会话",
-      "description": "完成后自动归档 Bot 工作会话；关闭后保留在侧边栏，待手动归档。",
+      "description": "完成后自动归档后台私有 Bot 工作会话；在项目内展示的协同工作会话仍保留在项目侧边栏。",
       "keywords": "归档 自动归档 Bot 工作会话 已完成 侧栏 保留 手动 archive auto archive bot work finished"
     },
     "autoArchiveFinishedSessions": {

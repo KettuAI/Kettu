@@ -1042,15 +1042,17 @@ export function botDefaultWorkVisibility(
   return botShowsWorkInProjects(bot) ? 'project' : 'bot_private'
 }
 
+type BotWorkSessionLike =
+  | { origin?: string; bot?: { role?: string; visibility?: BotWorkVisibility } | null }
+  | null
+  | undefined
+
 /**
  * Resolves the effective visibility of a `bot_work` session: explicit `session.bot.visibility`
  * wins, falling back to the owning Bot's default (`showWorkInProjects === true ? 'project' : 'bot_private'`).
  */
 export function botWorkVisibility(
-  session:
-    | { origin?: string; bot?: { role?: string; visibility?: BotWorkVisibility } | null }
-    | null
-    | undefined,
+  session: BotWorkSessionLike,
   bot?: Pick<Bot, 'showWorkInProjects'> | null,
 ): BotWorkVisibility {
   const explicit = session?.bot?.visibility
@@ -1060,10 +1062,7 @@ export function botWorkVisibility(
 
 /** Whether a `bot_work` session is currently surfaced in the outer Project UI (sidebar/overview/search) and collaborative. */
 export function isBotWorkProjectVisible(
-  session:
-    | { origin?: string; bot?: { role?: string; visibility?: BotWorkVisibility } | null }
-    | null
-    | undefined,
+  session: BotWorkSessionLike,
   bot?: Pick<Bot, 'showWorkInProjects'> | null,
 ): boolean {
   return isBotWorkSession(session) && botWorkVisibility(session, bot) === 'project'
@@ -1074,10 +1073,7 @@ export function isBotWorkProjectVisible(
  * false for `project` visibility work sessions where the user can collaborate directly.
  */
 export function isBotWorkReadOnly(
-  session:
-    | { origin?: string; bot?: { role?: string; visibility?: BotWorkVisibility } | null }
-    | null
-    | undefined,
+  session: BotWorkSessionLike,
   bot?: Pick<Bot, 'showWorkInProjects'> | null,
 ): boolean {
   return isBotWorkSession(session) && botWorkVisibility(session, bot) !== 'project'
@@ -3080,6 +3076,7 @@ export type BotRemoteEvent =
       botId?: string
       /** Owning Bot request id when this summary belongs to a Bot work session. */
       botRequestId?: string
+      visibility?: BotWorkVisibility
       /** Session creation timestamp (ms) reported by the remote host. */
       createdAt?: number
       /** Whether the remote work session runs in an active git worktree. */
@@ -3102,6 +3099,7 @@ export interface BotWorkSessionState extends BotWorker {
   archivedAt?: number | null
   pinnedAt?: number | null
   interrupted?: SessionInterrupted | null
+  visibility?: BotWorkVisibility
   /** A webhook's session whose permissions the owner never changed; absent otherwise. */
   outsideOnly?: true
   /** What comes from outside runs there at its own level, whatever the session's mode is. */

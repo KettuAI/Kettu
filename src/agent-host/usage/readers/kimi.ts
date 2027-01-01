@@ -159,7 +159,7 @@ async function listEntries(folder: string, log: ScanContext['log']): Promise<Dir
 }
 
 async function readSessionProject(sessionDir: string): Promise<string | null> {
-  for (const metaFile of ['session.json', 'meta.json']) {
+  for (const metaFile of ['session.json', 'meta.json', 'state.json']) {
     try {
       const parsed = asObject(JSON.parse(await readFile(path.join(sessionDir, metaFile), 'utf8')))
       const dir = nonEmpty(parsed?.cwd) ?? nonEmpty(parsed?.workDir) ?? nonEmpty(parsed?.workspace)

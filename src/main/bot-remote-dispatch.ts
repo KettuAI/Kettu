@@ -738,7 +738,7 @@ export async function archiveRemoteBotSession(params: {
       ...(call.summary ? { summary: call.summary } : {}),
     })
   } catch (error) {
-    if (!isUnknownRemoteMethod(error)) throw error
+    if (call.summary || !isUnknownRemoteMethod(error)) throw error
     await callHost(call.hostId, 'sessions.archive', {
       sessionId: call.sessionId,
       subSessions: true,
@@ -853,6 +853,7 @@ function summaryContinuesAt(summary: SessionSummary): number | null {
 
 function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
   const continuesAt = summaryContinuesAt(summary)
+  const visibility = summary.bot?.role === 'work' ? summary.bot.visibility : undefined
   return {
     status: summary.status,
     permissionCount: summary.permissionCount,
@@ -867,6 +868,7 @@ function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
     ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
     ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
+    ...(visibility ? { visibility } : {}),
   }
 }
 
@@ -1126,6 +1128,7 @@ export function botRemoteSessionUpdateEvent(
     wt !== undefined ? wt.path !== '' && wt.state !== 'gone' && wt.state !== 'removed' : undefined
   const baseBranch = wt ? normalizeWorktreeBaseBranch(wt.base) : undefined
   const continuesAt = summaryContinuesAt(summary)
+  const visibility = summary.bot?.role === 'work' ? summary.bot.visibility : undefined
   return {
     kind: 'session_update',
     hostId,
@@ -1149,6 +1152,7 @@ export function botRemoteSessionUpdateEvent(
     ...(summary.bot?.role === 'work' && summary.bot.requestId
       ? { botId: summary.bot.botId, botRequestId: summary.bot.requestId }
       : {}),
+    ...(visibility ? { visibility } : {}),
     ...(typeof summary.createdAt === 'number' ? { createdAt: summary.createdAt } : {}),
     ...(worktree !== undefined ? { worktree } : {}),
     ...(baseBranch !== undefined && baseBranch !== null ? { baseBranch } : {}),

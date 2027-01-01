@@ -206,6 +206,7 @@ import type { DiagramExportPictures } from '@shared/diagram-embed'
 import { readDocumentFile, readImport, readSheetFile, readSlidesFile } from './artifacts/import'
 import { createDiagramArtifact, resolveEmbeddedDiagrams } from './artifacts/embedded-diagrams'
 import { PluginTemplates } from './artifacts/plugin-templates'
+import { type ArtifactShelves, shelvesOf } from './artifacts/shelf'
 import { ArtifactConsents } from './artifacts/runtime/consent'
 import type { DeclaredArtifact } from './artifacts/runtime/calls'
 import { ArtifactWriters } from './artifacts/writers'
@@ -812,6 +813,7 @@ export class AgentHost {
   readonly memory: MemoryService
   /** The artifacts' own data, which their pages and the agents read and write. */
   private readonly artifactData: ArtifactData
+  private readonly artifactShelf: ArtifactShelves
   private readonly artifactWriters: ArtifactWriters
   /** Agents using the desktop apps of this computer; null on a host without the driver. */
   private readonly computer: ComputerUse | null
@@ -1732,6 +1734,8 @@ export class AgentHost {
       sessions: () => ({
         has: (id) => this.sessions.has(id),
         inboxSessionMeta: (id) => this.sessions.inboxSessionMeta(id),
+        beginAutoArchiveBotWork: (id, recheck) =>
+          this.sessions.beginAutoArchiveBotWork(id, recheck),
         buildAutoArchiveFinished: (id, fallbackMs) =>
           this.sessions.buildAutoArchiveFinished(id, fallbackMs),
         noteTurnPostedFailedInbox: (id) => this.sessions.noteTurnPostedFailedInbox(id),
@@ -2530,8 +2534,12 @@ export class AgentHost {
       saveEdits: (portId, request) =>
         this.hub.send([portId], { type: 'artifacts.saveEdits', ...request }),
       unwatched: (id) => this.consents.unwatched(id),
+      purged: () => this.artifactShelf.prune(),
     })
     this.artifactData = new ArtifactData({ store: this.artifacts })
+    this.artifactShelf = shelvesOf(this.artifacts, options.userDataPath, log, (patch) =>
+      this.hub.broadcast({ type: 'artifacts.shelf', patch }),
+    )
     this.artifactProjectFiles = new ArtifactProjectFiles({
       userDataPath: options.userDataPath,
       log,
@@ -3143,6 +3151,9 @@ export class AgentHost {
         stepAsksUser: (sessionId, hostId) => this.tasks.asksUser(sessionId, hostId),
         setBotWorkVisibility: (sessionId, visibility) => {
           this.sessions.setBotWorkVisibility(sessionId, visibility)
+        },
+        onRemoteBotWorkVisibilityChanged: (hostId, sessionId, visibility) => {
+          this.bots.onWorkVisibilityChanged(sessionId, visibility, hostId)
         },
         botFolderWork: (sessionId) => this.bots.isFolderWorkSession(sessionId),
         botFolderWorkLevel: (sessionId, botId) => this.bots.folderWorkLevel(sessionId, botId),
@@ -4137,7 +4148,8 @@ export class AgentHost {
       },
       botWorkRequestAnswered: (mainSessionId, requestId, answer, device) =>
         this.bots.answerEscalatedWorkRequest(mainSessionId, requestId, answer, device),
-      botDefaultWorkVisibility: (botId) => this.bots?.defaultWorkVisibility(botId) ?? 'bot_private',
+      botDefaultWorkVisibility: (botId, sessionId) =>
+        this.bots?.defaultWorkVisibility(botId, sessionId) ?? 'bot_private',
       onBotWorkVisibilityChanged: (workSessionId, visibility) => {
         this.bots?.onWorkVisibilityChanged(workSessionId, visibility)
       },
@@ -4518,6 +4530,11 @@ export class AgentHost {
           this.sessions.has(sessionId) ? this.sessions.nativeCallerLevel(sessionId) : null,
         pluginCeiling: (id, agentId) => this.sessions.steering.ceiling(id, agentId, null),
         botRefOf: (sessionId) => this.sessions.botRefOf(sessionId),
+        botWorkVisibility: (sessionId) => {
+          if (!this.sessions.has(sessionId)) return null
+          const summary = this.sessions.summary(sessionId)
+          return summary.origin === 'bot_work' ? this.sessions.botWorkVisibilityOf(summary) : null
+        },
         syncBotModelOptions: (sessionId, changes) =>
           this.sessions.syncBotModelOptions(sessionId, changes),
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
@@ -4605,7 +4622,7 @@ export class AgentHost {
           return deleted
         },
         botChatTurns: (botId) => this.sessions.botChatTurns(botId),
-        detachSession: (sessionId) => this.sessions.detachSession(sessionId),
+        detachSession: (sessionId) => this.sessions.detachAfterTeardown(sessionId),
         cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
         copyBotWorkSession: (sessionId) => this.sessions.copyBotWorkSession(sessionId),
         addBotWorkRequestEntry: (mainSessionId, entry) =>
@@ -11937,7 +11954,7 @@ export class AgentHost {
       'sessions.toolArchive': ({ sessionId, subSessions, summary }) =>
         summary
           ? this.inboxController.archiveWithBotWorkSummary(sessionId, summary, (inboxItemId) =>
-              sessions.archiveFromTool(sessionId, subSessions ?? true, {
+              sessions.archive(sessionId, subSessions ?? true, {
                 autoArchive: { inboxItemId },
               }),
             )
@@ -12784,6 +12801,8 @@ export class AgentHost {
         }))
       },
       'artifacts.hidden': () => artifacts.hiddenIds(),
+      'artifacts.shelf': () => this.artifactShelf.get(),
+      'artifacts.changeShelf': ({ patch }) => this.artifactShelf.change(patch),
       'artifacts.read': async ({ id, version, types }, { device }) => {
         const [read, strict] = await Promise.all([
           artifacts.read(id, version === undefined ? {} : { version }),

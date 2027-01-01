@@ -497,7 +497,11 @@ function pageOf(main: MainView, botOfShown: string | null, taskFolder: string | 
     return (
       <PageSheet>
         <PartBoundary>
-          <ArtifactsPage deleted={main.deleted === true} />
+          <ArtifactsPage
+            key={main.folder ?? ''}
+            deleted={main.deleted === true}
+            folder={main.folder ?? null}
+          />
         </PartBoundary>
       </PageSheet>
     )

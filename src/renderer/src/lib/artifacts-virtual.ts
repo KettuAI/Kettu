@@ -8,6 +8,8 @@ export const GRID_ROW_GAP = 20
 export const GROUP_HEAD_HEIGHT = 28
 export const GROUP_FIRST_TOP_GAP = 22
 export const GROUP_NEXT_TOP_GAP = 18
+/** 「其他」之下各项目、会话小组标题与上方内容的间距。 */
+export const GROUP_SUB_TOP_GAP = 12
 export const GROUP_HEAD_TO_GRID_GAP = 10
 export const SINGLE_GRID_TOP_GAP = 16
 
@@ -22,6 +24,10 @@ export interface VirtualGroupInput<T extends { id: string }> {
   isAll: boolean
   folded: boolean
   artifacts: readonly T[]
+  /** 位于上一级标题之下的小组，与上方内容靠得更近。 */
+  sub?: boolean
+  /** 标题下方不是卡片而是一整块内容（文件夹方块）时的高度。 */
+  block?: number
 }
 
 export type VirtualRow<T extends { id: string }> =
@@ -34,11 +40,21 @@ export type VirtualRow<T extends { id: string }> =
       height: number
     }
   | {
+      kind: 'block'
+      key: string
+      groupKey: string
+      groupIndex: number
+      top: number
+      height: number
+    }
+  | {
       kind: 'card-row'
       key: string
       groupKey: string
       groupIndex: number
       items: readonly T[]
+      /** 该行第一张卡片在所属分组中的序号。 */
+      offset: number
       /** 该行第一张卡片在整个可见流中的序号，用于首屏交错入场动画。 */
       startIndex: number
       top: number
@@ -103,9 +119,10 @@ export function buildVirtualGridLayout<T extends { id: string }>(
     const group = groups[groupIndex]!
     if (group.isAll) {
       if (group.artifacts.length === 0) continue
-      if (y === 0) y += SINGLE_GRID_TOP_GAP
+      y += y === 0 ? SINGLE_GRID_TOP_GAP : GRID_ROW_GAP
     } else {
-      y += groupIndex === 0 ? GROUP_FIRST_TOP_GAP : GROUP_NEXT_TOP_GAP
+      y +=
+        groupIndex === 0 ? GROUP_FIRST_TOP_GAP : group.sub ? GROUP_SUB_TOP_GAP : GROUP_NEXT_TOP_GAP
       rows.push({
         kind: 'group-head',
         key: `head:${group.key}`,
@@ -115,7 +132,21 @@ export function buildVirtualGridLayout<T extends { id: string }>(
         height: headHeight,
       })
       y += headHeight
-      if (group.folded || group.artifacts.length === 0) continue
+      if (group.folded) continue
+      if (group.block !== undefined) {
+        y += GROUP_HEAD_TO_GRID_GAP
+        rows.push({
+          kind: 'block',
+          key: `block:${group.key}`,
+          groupKey: group.key,
+          groupIndex,
+          top: y,
+          height: group.block,
+        })
+        y += group.block
+        continue
+      }
+      if (group.artifacts.length === 0) continue
       y += GROUP_HEAD_TO_GRID_GAP
     }
 
@@ -130,6 +161,7 @@ export function buildVirtualGridLayout<T extends { id: string }>(
         groupKey: group.key,
         groupIndex,
         items,
+        offset,
         startIndex: cardSeq,
         top: y,
         height: safeHeight,

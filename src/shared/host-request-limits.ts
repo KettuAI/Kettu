@@ -727,6 +727,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'artifacts.saveBack': HOST_MS,
   'artifacts.delete': HOST_MS,
   'artifacts.undelete': HOST_MS,
+  'artifacts.shelf': HOST_MS,
+  'artifacts.changeShelf': HOST_MS,
   'artifacts.restoreVersion': HOST_MS,
   'artifacts.watch': HOST_MS,
   'artifacts.unwatch': HOST_MS,

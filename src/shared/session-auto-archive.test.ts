@@ -257,6 +257,7 @@ describe('session auto-archive policy (#4923)', () => {
   it('evaluates host-side auto-archive eligibility for finished Bot work sessions (#7038)', () => {
     const base = (overrides: Partial<BotWorkAutoArchiveInput> = {}): BotWorkAutoArchiveInput => ({
       enabled: true,
+      visibility: 'bot_private',
       status: 'delivered',
       sourceKind: 'main',
       archivedAt: null,
@@ -270,8 +271,16 @@ describe('session auto-archive policy (#4923)', () => {
       ...overrides,
     })
 
-    // Eligible: finished read-only / no-worktree work with setting enabled
+    // Eligible: finished private read-only / no-worktree work with setting enabled
     expect(shouldAutoArchiveFinishedBotWork(base())).toBe(true)
+
+    // Blocked for project-visible collaborative work sessions (#13808)
+    expect(shouldAutoArchiveFinishedBotWork(base({ visibility: 'project' }))).toBe(false)
+    expect(
+      shouldAutoArchiveFinishedBotWork(
+        base({ visibility: 'project', hasWorktree: true, worktreeCleaned: true }),
+      ),
+    ).toBe(false)
 
     // Blocked when setting is off, non-delivered, routine, already archived, superseded, or missing session
     expect(shouldAutoArchiveFinishedBotWork(base({ enabled: false }))).toBe(false)
@@ -347,7 +356,7 @@ describe('session auto-archive policy (#4923)', () => {
       ),
     ).toBe(false)
 
-    // Merged & cleaned, or discarded & cleaned, is eligible
+    // Merged & cleaned, or discarded & cleaned, is eligible for private work only
     expect(
       shouldAutoArchiveFinishedBotWork(
         base({
@@ -356,6 +365,15 @@ describe('session auto-archive policy (#4923)', () => {
         }),
       ),
     ).toBe(true)
+    expect(
+      shouldAutoArchiveFinishedBotWork(
+        base({
+          visibility: 'project',
+          hasWorktree: true,
+          delivery: { ...deliveryBase, cleanedAt: 2000 },
+        }),
+      ),
+    ).toBe(false)
     expect(
       shouldAutoArchiveFinishedBotWork(
         base({

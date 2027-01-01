@@ -129,6 +129,8 @@ export interface ArtifactStoreDeps {
    * watching the artifact; null once none writes it.
    */
   writing?(id: string, writing: ArtifactWritingPlace | null): void
+  /** The daily purge ran: what is kept about artifacts elsewhere can forget those gone. */
+  purged?(): Promise<void>
   /** The last port watching the artifact stopped. */
   unwatched?(id: string): void
   /** A canvas being worked on changed, for the ports watching the artifact. */
@@ -513,6 +515,7 @@ export class ArtifactStore {
         this.deps.log('info', `Purged ${artifacts} artifacts and ${files} content files`)
       }
       if (artifacts > 0) this.deps.changed()
+      await this.deps.purged?.()
     } catch (error) {
       this.deps.log('warn', `The artifact purge failed: ${(error as Error).message}`)
     }

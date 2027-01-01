@@ -1,8 +1,11 @@
 import { useEffect, useId, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import { applyHostTopLayerWrapperStyle } from '@renderer/components/ui/top-layer'
 import { springs } from '@renderer/lib/motion'
 import { platform } from '@renderer/lib/platform'
+import { activateQuitHintLayer } from '@renderer/lib/top-layer'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { quitHintKeys, useQuitHintStore, type QuitHintShown } from '@renderer/stores/quit-hint'
 
@@ -17,12 +20,11 @@ export function QuitHint() {
     useOverlayStore.getState().set(id, shown !== null, { passive: true })
     return () => useOverlayStore.getState().set(id, false)
   }, [id, shown])
-  return (
-    <div role="status" className="pointer-events-none fixed inset-0 z-50 grid place-items-center">
-      <AnimatePresence>
-        {shown && (
+  const visual = (
+    <AnimatePresence>
+      {shown && (
+        <QuitHintLayer key={shown.expiresAt}>
           <motion.div
-            key={shown.expiresAt}
             data-overlay-layer=""
             initial={{ opacity: 0, scale: 0.94 }}
             animate={{ opacity: 1, scale: 1 }}
@@ -30,8 +32,7 @@ export function QuitHint() {
             transition={springs.card}
             className="grid justify-items-center gap-2.5 rounded-2xl bg-hud px-6 pt-4.5 pb-3.5 shadow-hud backdrop-blur-[calc(var(--blur-strong)*4/3)] backdrop-saturate-150"
           >
-            <span className="sr-only">{t('quit.pressAgain', { shortcut: label })}</span>
-            <span aria-hidden className="flex gap-1.5">
+            <span className="flex gap-1.5">
               {caps.map((cap, index) => (
                 <Key
                   key={cap}
@@ -42,12 +43,40 @@ export function QuitHint() {
                 </Key>
               ))}
             </span>
-            <span aria-hidden className="text-label font-medium text-hud-text">
-              {t('quit.again')}
-            </span>
+            <span className="text-label font-medium text-hud-text">{t('quit.again')}</span>
           </motion.div>
-        )}
-      </AnimatePresence>
+        </QuitHintLayer>
+      )}
+    </AnimatePresence>
+  )
+  // Screen readers need the live region to exist before the popover opens.
+  return createPortal(
+    <>
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {shown && t('quit.pressAgain', { shortcut: label })}
+      </div>
+      {visual}
+    </>,
+    document.body,
+  )
+}
+
+function mountQuitHint(element: HTMLDivElement | null) {
+  if (!element) return
+  applyHostTopLayerWrapperStyle(element)
+  return activateQuitHintLayer(element)
+}
+
+function QuitHintLayer({ children }: { children: ReactNode }) {
+  return (
+    <div
+      ref={mountQuitHint}
+      popover="manual"
+      data-kettu-top-layer="quit-hint"
+      className="kettu-host-top-layer"
+      aria-hidden
+    >
+      <div className="pointer-events-none fixed inset-0 grid place-items-center">{children}</div>
     </div>
   )
 }

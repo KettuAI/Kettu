@@ -307,6 +307,8 @@ export interface BotSessionBridge {
   pluginCeiling?(pluginId: string, agentId: AgentId): Promise<ModeRank>
   /** Bot ownership metadata for a local session, if it belongs to a Bot. */
   botRefOf?(sessionId: string): BotSessionRef | null
+  /** Effective visibility of a local `bot_work` session, or null when absent/not `bot_work`. */
+  botWorkVisibility?(sessionId: string): BotWorkVisibility | null
   /** Applies updated Bot `model` / `effort` settings to an already-live idle main session. */
   syncBotModelOptions?(
     sessionId: string,

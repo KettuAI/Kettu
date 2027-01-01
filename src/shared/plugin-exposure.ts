@@ -747,6 +747,8 @@ export const HOST_METHODS_CLOSED = {
     'media.open',
     'media.authorize',
     'artifacts.hidden',
+    'artifacts.shelf',
+    'artifacts.changeShelf',
     'artifacts.openOfficeFile',
     'artifacts.officeSummary',
     'artifacts.watch',

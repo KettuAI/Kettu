@@ -1814,6 +1814,8 @@ export type MenuItem = {
   divider?: boolean;
   /** More choices that open to the side on hover or focus */
   submenu?: MenuItem[];
+  /** In place of more choices, anything that opens to the side the same way; `close` closes the menu */
+  panel?: (close: () => void) => ReactNode;
   /** A small gray title over the items after it, not something to pick – its description sits at its end */
   heading?: boolean;
   /** Shown but not pickable, e.g. a host that is offline */
@@ -1889,7 +1891,8 @@ function onMenuKey(e: ReactKeyboardEvent<HTMLDivElement>) {
     e.preventDefault();
     e.stopPropagation();
     if (sub instanceof HTMLElement) applySubmenuLayout(sub);
-    focusMenu(sub?.querySelector<HTMLElement>('[role="menu"]') ?? null);
+    if (childSubpanel.dataset.panel !== undefined) childSubpanel.querySelector<HTMLElement>("input, button")?.focus({ preventScroll: true });
+    else focusMenu(sub?.querySelector<HTMLElement>('[role="menu"]') ?? null);
   }
 }
 
@@ -1952,9 +1955,9 @@ export function MenuList({
     });
   }, [restOnChecked]);
 
-  const subpanel = (submenu: MenuItem[]) => (
-    <span className="ui-as-menu ui-as-menu__subpanel">
-      <MenuList items={submenu} onPick={onPick} />
+  const subpanel = (item: MenuItem) => (
+    <span className="ui-as-menu ui-as-menu__subpanel" data-panel={item.panel ? "" : undefined}>
+      {item.panel ? item.panel(onPick) : <MenuList items={item.submenu ?? []} onPick={onPick} />}
     </span>
   );
   return (
@@ -1972,7 +1975,7 @@ export function MenuList({
           const own = <button {...button} className="ui-as-menu__item">{face}</button>;
           if (!themed) return own;
           const check = item.checked === undefined ? undefined : item.checked && <Icon icon={Tick02Icon} size={14} />;
-          return <ThemedAnchoredItem of={themed} button={button} icon={mark} label={label} keys={item.value ?? item.shortcut} check={check} submenu={Boolean(item.submenu)} fallback={own} />;
+          return <ThemedAnchoredItem of={themed} button={button} icon={mark} label={label} keys={item.value ?? item.shortcut} check={check} submenu={Boolean(item.submenu ?? item.panel)} fallback={own} />;
         };
         const face = (
           <>
@@ -1980,7 +1983,7 @@ export function MenuList({
             {label}
             {item.value && <span className="ui-as-menu__value">{item.value}</span>}
             {!item.checked && item.shortcut && <kbd className="ui-as-menu__kbd">{item.shortcut}</kbd>}
-            {item.submenu && <Icon icon={ArrowRight01Icon} size={14} />}
+            {(item.submenu ?? item.panel) && <Icon icon={ArrowRight01Icon} size={14} />}
             {item.checked && <Icon icon={Tick02Icon} size={14} />}
           </>
         );
@@ -1998,7 +2001,7 @@ export function MenuList({
         return (
           <Fragment key={`${i}-${item.label}`}>
             {item.divider && <span className="ui-as-menu__sep" role="separator" />}
-            {item.submenu ? (
+            {item.submenu ?? item.panel ? (
               // Opens to the side while the pointer or focus is on it
               <span
                 className="ui-as-menu__sub"
@@ -2019,12 +2022,12 @@ export function MenuList({
                     if (sub) applySubmenuLayout(sub);
                   },
                 })}
-                {themedFrame ? (
-                  <ThemedAnchoredFrame of={themedFrame} kind="submenu" popup={<span className="ui-as-menu__subpanel" />} className="ui-as-menu" fallback={subpanel(item.submenu)}>
+                {themedFrame && item.submenu ? (
+                  <ThemedAnchoredFrame of={themedFrame} kind="submenu" popup={<span className="ui-as-menu__subpanel" />} className="ui-as-menu" fallback={subpanel(item)}>
                     <MenuList items={item.submenu} onPick={onPick} />
                   </ThemedAnchoredFrame>
                 ) : (
-                  subpanel(item.submenu)
+                  subpanel(item)
                 )}
               </span>
             ) : (

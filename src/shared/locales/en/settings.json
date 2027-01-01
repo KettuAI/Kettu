@@ -433,7 +433,7 @@
     },
     "autoArchiveFinishedBotWork": {
       "name": "Auto-archive finished Bot work sessions",
-      "description": "Archive Bot work sessions when they finish. When off, they stay in the sidebar.",
+      "description": "Archive private Bot work sessions when they finish; work sessions shown in projects stay in the project sidebar.",
       "keywords": "archive auto archive bot work finished sidebar keep manual"
     },
     "autoArchiveFinishedSessions": {

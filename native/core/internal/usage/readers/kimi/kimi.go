@@ -156,10 +156,10 @@ func wireKey(folderKey, path string) (key string, ok bool) {
 
 // projectOf is the working folder a session's own files tell, or nil.
 func projectOf(session string) *string {
-	for _, name := range []string{"session.json", "meta.json"} {
+	for _, name := range []string{"session.json", "meta.json", "state.json"} {
 		text, err := os.ReadFile(filepath.Join(session, name))
 		if err != nil {
-			continue // Either may be missing.
+			continue // Any of them may be missing.
 		}
 		about := js.ParseObject(text)
 		for _, member := range []string{"cwd", "workDir", "workspace"} {

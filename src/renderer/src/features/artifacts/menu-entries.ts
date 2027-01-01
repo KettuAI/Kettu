@@ -6,16 +6,20 @@ import {
   FolderOpenIcon,
   Image01Icon,
   LinkSquare02Icon,
+  FolderTransferIcon,
   Message01Icon,
   MessageAdd01Icon,
   MessageEdit01Icon,
   PencilEdit02Icon,
+  PinIcon,
+  PinOffIcon,
   RefreshIcon,
   FolderExportIcon,
   RotateLeft01Icon,
   Share08Icon,
   ViewIcon,
 } from '@hugeicons/core-free-icons'
+import { createElement, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { NO_SESSION } from '@shared/artifacts'
 import type { ArtifactOfficeFile } from '@shared/artifact-office-file'
@@ -38,6 +42,9 @@ import { removeCard } from './card-dust'
 import type { ArtifactKind } from './model'
 import { saveBack, saveBackBlocked, stopSaveBackSync } from './save-back'
 import { editInNewSession, referenceText } from './send-targets'
+import { FolderPicker } from './folder-picker'
+import { pinArtifacts } from './shelf-actions'
+import { useIsPinned, useOlderHost } from './use-shelved'
 
 /** Whether this browser can save a folder, which exporting a version of several files needs. */
 export function canSaveFolders(): boolean {
@@ -155,6 +162,8 @@ export interface MenuOptions {
   inSession?: boolean
   /** Puts it into a composer's message as a reference, from a list beside the session. */
   onReference?: () => void
+  /** On the Artifacts page, where P pins the card in focus. */
+  pinKey?: boolean
 }
 
 /** One of the menu's actions, drawn by either menu below. */
@@ -172,6 +181,10 @@ export interface Entry {
   disabled?: boolean
   /** Choices that open to the side in the page's menus; each its own item in a context menu. */
   submenu?: Entry[]
+  /** What opens to the side in place of choices, closing the menu once it is done. */
+  panel?: (close: () => void) => ReactNode
+  /** The key that does the same on the page. */
+  shortcut?: string
   run?: () => void
 }
 
@@ -188,6 +201,9 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
   const asks = useArtifactPublished(target.id) ?? false
   // A PDF is printed by a desktop app, also for the web client it serves.
   const prints = useHostHas('thumbnails')
+  const pinned = useIsPinned(target.id)
+  // Its host is from before artifacts could be kept: what it lacks stays listed, with why.
+  const olderHost = useOlderHost(target.id)
   const failed = (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' })
   const typed = target.type ?? null
   const { onOpen, onReload, onVersionHistory, historyOpen, onDeleted, onDownloadPng, onShare } =
@@ -343,6 +359,31 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
         ),
     })
   }
+  const update = olderHost !== null ? t('shelf.older', { host: olderHost }) : undefined
+  entries.push(
+    {
+      key: 'pin',
+      label: pinned ? t('menu.unpin') : t('menu.pin'),
+      note: update,
+      icon: pinned ? PinOffIcon : PinIcon,
+      divider: true,
+      shortcut: options.pinKey ? 'P' : undefined,
+      disabled: update !== undefined,
+      run: () => pinArtifacts([target.id], !pinned),
+    },
+    {
+      key: 'folder',
+      label: t('menu.moveToFolder'),
+      icon: FolderTransferIcon,
+      note: update,
+      disabled: update !== undefined,
+      panel:
+        update === undefined
+          ? (close) => createElement(FolderPicker, { ids: [target.id], onDone: close })
+          : undefined,
+    },
+  )
+  const kept = entries.length
   if (onShare) {
     entries.push({ key: 'share', label: t('menu.share'), icon: Share08Icon, run: onShare })
   }
@@ -357,6 +398,7 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
           : toast(t('menu.referenceCopyFailed'), undefined, { tone: 'warning' }),
       ),
   })
+  entries[kept]!.divider = true
   if (!options.exportsApart) {
     entries.push(
       exports.length > 1
@@ -446,6 +488,8 @@ export function useArtifactMenu(target: MenuTarget, options: MenuOptions): MenuI
     divider: entry.divider,
     checked: entry.checked,
     submenu: entry.submenu?.map(toItem),
+    panel: entry.panel,
+    shortcut: entry.shortcut,
     // A blocked choice stays listed with its reason.
     disabled: entry.disabled,
     onSelect: entry.run,

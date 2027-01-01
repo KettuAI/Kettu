@@ -296,6 +296,52 @@
 .k-art__more .ui-as-menu {
   width: calc(232px * var(--ui-scale));
 }
+/* On the Artifacts page the title has the whole line; Pin and More come up over its end, and leave
+   the line under it alone. */
+.k-art[data-on-page] .k-art__head {
+  padding-right: 10px;
+}
+.k-art[data-on-page] .k-art__meta[data-tile] {
+  margin-right: 0;
+}
+.k-art__more[data-page] {
+  top: 9px;
+  right: 9px;
+  display: flex;
+  gap: 4px;
+  padding: 0 2px 0 30px;
+  border-radius: 13px;
+  background: linear-gradient(90deg, transparent, var(--bg-surface) 26px);
+  pointer-events: none;
+}
+.k-art:is(:hover, :focus-within) .k-art__more[data-page],
+.k-art__more[data-page]:has([aria-expanded='true']) {
+  pointer-events: auto;
+}
+.k-art__more[data-page] .k-art__more-btn {
+  transform: none;
+}
+.k-art__pinned {
+  display: grid;
+  flex: none;
+  color: var(--faint, var(--shell-faint));
+}
+.k-art__meta[data-tile] > .k-art__folder.k-art__folder {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-left: 2px;
+}
+.k-art__folder svg {
+  flex: none;
+}
+.k-art__folder > span {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
 /* The line: the kind and version shorten first, the time never; another host follows the time. */
 .k-art__mark {
   display: flex;
@@ -1075,7 +1121,7 @@
 .k-art__meta[data-tile][data-drop='2'] > .k-art__ver {
   display: none;
 }
-.k-art[data-form='tile'] .k-art__more {
+.k-art[data-form='tile'] .k-art__more:not([data-page]) {
   top: 9px;
 }
 .k-tile-flip__label {

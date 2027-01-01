@@ -793,7 +793,7 @@ export interface SessionManagerDeps {
   /** Fallback Bot work permission ceiling lookup from the Bot dispatch ledger (for legacy sessions). */
   botWorkPermission?(sessionId: string): RemoteSessionPermission | null
   /** Default visibility for a Bot's new project work sessions (`bot_private` or `project`). */
-  botDefaultWorkVisibility?(botId: string): BotWorkVisibility
+  botDefaultWorkVisibility?(botId: string, sessionId?: string): BotWorkVisibility
   /** Notifies BotManager when a local `bot_work` session's visibility changes in place. */
   onBotWorkVisibilityChanged?(sessionId: string, visibility: BotWorkVisibility): void
   /** Called when a local `bot_work` session pauses on a permission, question, plan, or elicitation. */

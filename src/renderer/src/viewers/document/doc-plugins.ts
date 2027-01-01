@@ -20,6 +20,9 @@ import {
   type NodeView,
   type ViewMutationRecord,
 } from '@tiptap/pm/view'
+import type { DocQuoteRange } from '@shared/artifact-comments'
+import { hashDocumentText } from '@shared/artifact-runtime/document-sheet'
+import { snippet } from '@shared/artifact-runtime/page-messages'
 import { wordDiff } from '@shared/word-diff'
 import { drawTex, renderTex } from '@renderer/features/session/markdown/tex'
 import { plainLines } from './agent-cursor'
@@ -37,6 +40,7 @@ export interface Marks {
   step: number | null
   focus: number | null
   quote: string | null
+  quoteRange?: DocQuoteRange
   /** The nodes an agent is writing, from and to, its tag, optional mark drawer, and its cursor when the window knows. */
   held: {
     from: number
@@ -240,7 +244,16 @@ function findQuoteRange(
   node: PMNode,
   offset: number,
   quote: string,
+  range?: DocQuoteRange,
 ): { from: number; to: number } | null {
+  // A block can move intact between versions, or its contents may have changed under the range.
+  if (range && range.to <= node.content.size) {
+    const { from, to } = range
+    const words = node.textBetween(from, to, ' ').replace(/\s+/g, ' ').trim()
+    if (snippet(words) === quote && hashDocumentText(words) === range.hash) {
+      return { from: offset + 1 + from, to: offset + 1 + to }
+    }
+  }
   const withLeaves = quoteSegments(node, offset, true)
   const hit = matchExact(withLeaves, quote) ?? matchCollapsed(withLeaves, quote)
   if (hit || !withLeaves.some((s) => s.leaf)) return hit
@@ -311,7 +324,7 @@ function build(doc: PMNode, marks: Marks): DecorationSet {
       )
     }
     if (marks.focus === index && marks.quote) {
-      const range = findQuoteRange(node, offset, marks.quote)
+      const range = findQuoteRange(node, offset, marks.quote, marks.quoteRange)
       if (range) out.push(Decoration.inline(range.from, range.to, { class: 'kd-cmark' }))
     }
     if (marks.room?.index === index) {
