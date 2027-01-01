@@ -207,6 +207,7 @@ const CONDITIONAL_ROWS: ReadonlySet<SettingId> = new Set<SettingId>([
   'browser.auto-close-tabs',
   'browser.idle-detach',
   'browser.remembered-sites',
+  'browser.image-sites',
   'computer-use.allow-remote-agent-automation',
   'computer-use.pause-on-use',
   'computer-use.stop-shortcut',

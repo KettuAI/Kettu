@@ -397,7 +397,10 @@ function SettingsLayout({
     // Redirect legacy Browser / Permissions site & always-allow rows into Always allow sub-pages.
     if (
       (active === 'browser' || (active === 'permissions' && item === null)) &&
-      (asked === 'allowed-sites' || asked === 'remembered-sites' || asked === 'image-sites')
+      (asked === 'allowed-sites' ||
+        asked === 'remembered-sites' ||
+        asked === 'risky-links' ||
+        asked === 'image-sites')
     ) {
       openSettingsRow('permissions', 'always-allow-sites', asked)
       return

@@ -4459,6 +4459,23 @@ describe('web link previews setting', () => {
   })
 })
 
+describe('loading what an address seems to carry without asking', () => {
+  it('is off unless the user turned it on, and stays with the client', async () => {
+    expect((await SettingsStore.load(dir)).get().thread.loadRiskyLinks).toBe(false)
+    const patch = validateSettingsPatch({ thread: { loadRiskyLinks: true } })
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().thread.loadRiskyLinks).toBe(true)
+    for (const bad of ['true', 1, null, []]) {
+      expect(() => validateSettingsPatch({ thread: { loadRiskyLinks: bad } })).toThrow()
+      await save({ version: 1, thread: { loadRiskyLinks: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.loadRiskyLinks).toBe(false)
+    }
+  })
+})
+
 describe('the sites whose pictures load by themselves', () => {
   it('starts empty, replaces the list whole and takes nothing but hosts', async () => {
     expect(DEFAULT_SETTINGS.thread.autoLoadImagesFrom).toEqual([])

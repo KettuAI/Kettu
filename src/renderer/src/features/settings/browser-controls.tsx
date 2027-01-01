@@ -201,7 +201,7 @@ export function RememberedSitesList({ label }: { label: ReactNode }) {
   )
 }
 
-/** The websites whose pictures in replies load by themselves. */
+/** The websites the user trusted up to 0.2.4, whose pictures never ask. */
 export function ImageSitesList({ label }: { label: ReactNode }) {
   const { t } = useTranslation('settings')
   const { useSettingsStore } = useHostScope()
@@ -230,24 +230,21 @@ export function ImageSitesList({ label }: { label: ReactNode }) {
       <BlockLine text={label}>
         <ControlError error={error} />
       </BlockLine>
-      {sites.length === 0 && <p className="k-muted">{t('browser.imageSites.empty')}</p>}
-      {sites.length > 0 && (
-        <div className="k-inset k-list">
-          {sites.map((site) => (
-            <div key={site} className="k-list__row">
-              <span className="k-list__name">{site}</span>
-              <SetButton
-                variant="ghost"
-                loading={busy === site}
-                disabled={busy !== null && busy !== site}
-                onClick={() => void remove(site)}
-              >
-                {t('browser.rememberedSites.remove')}
-              </SetButton>
-            </div>
-          ))}
-        </div>
-      )}
+      <div className="k-inset k-list">
+        {sites.map((site) => (
+          <div key={site} className="k-list__row">
+            <span className="k-list__name">{site}</span>
+            <SetButton
+              variant="ghost"
+              loading={busy === site}
+              disabled={busy !== null && busy !== site}
+              onClick={() => void remove(site)}
+            >
+              {t('browser.rememberedSites.remove')}
+            </SetButton>
+          </div>
+        ))}
+      </div>
     </>
   )
 }
