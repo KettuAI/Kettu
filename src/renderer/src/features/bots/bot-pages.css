@@ -3457,8 +3457,8 @@ button.kbs-crumb:hover {
   height: 100%;
   min-height: 0;
 }
-/* Invisible resize handle centered on the 1px divider between chat and Bot column; its line covers
-   the divider, which starts below the title row. */
+/* Invisible resize handle centered on the 1px divider between chat and Bot column. Its grip is the
+   one of every edge that can be dragged (styles/affect/shell.css). */
 .kbp-divider-handle {
   position: absolute;
   top: 0;
@@ -3470,22 +3470,6 @@ button.kbs-crumb:hover {
   touch-action: none;
   user-select: none;
   outline: none;
-}
-.kbp-divider-handle::before {
-  content: '';
-  position: absolute;
-  top: var(--sheet-body);
-  bottom: 0;
-  left: 3px;
-  width: 2px;
-  background: var(--border-strong);
-  opacity: 0;
-  transition: opacity var(--duration-fast) ease;
-}
-.kbp-divider-handle:hover::before,
-.kbp-divider-handle[data-separator='active']::before,
-.kbp-divider-handle:focus-visible::before {
-  opacity: 1;
 }
 
 /* The column itself: docked right of a 1px divider, or floating card in narrow windows. */

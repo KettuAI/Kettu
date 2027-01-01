@@ -68,6 +68,7 @@ import { mentionPaths, useComposerTarget } from './mention-lines'
 import type { WorkspaceRoot } from './multi-root'
 import { copyPaths, hostFilePath, openTerminalIn, showFileInManager } from './operations'
 import { toLocalDesktopPath } from './wsl-local'
+import { useShownFileLists } from './use-shown-file-lists'
 import {
   folderOf,
   foldersAbove,
@@ -348,6 +349,8 @@ export function MultiRootFileTree({
       anchor: selected,
     })
   }, [columnKey, expanded, revealed, treeRevealSeq, selected])
+
+  useShownFileLists(roots.flatMap(({ path }) => (expanded.has(rootKey(path)) ? [path] : [])))
 
   // The folder the user opened last, not yet read; those opened again on their own explain nothing.
   const clicked = useRef<string | null>(null)

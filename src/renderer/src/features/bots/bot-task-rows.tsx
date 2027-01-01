@@ -23,6 +23,7 @@ import {
   type BotView,
 } from '@shared/bots'
 import type { BotSshAccessDecision } from '@shared/thread'
+import { taskStepPlace } from '@shared/task-steps'
 import type { TaskSummary } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
@@ -119,12 +120,10 @@ export function WorkflowRow({ bot, task }: { bot: BotView; task: TaskSummary }) 
   const who = current?.agentId ? agentName(current.agentId, current.hostId ?? null) : null
   const openWorkflow = () => openTask(task.id)
   const openDetail = () => openBotTask(bot.id, 'workflow', task.id)
-  const stepDesc =
-    task.at !== null
-      ? [t('workflow.stepShort', { at: task.at, total: task.steps.length }), current?.name, who]
-          .filter(Boolean)
-          .join(' · ')
-      : current?.name
+  const place = taskStepPlace(task)
+  const stepDesc = place
+    ? [t('workflow.stepShort', place), current?.name, who].filter(Boolean).join(' · ')
+    : current?.name
   const elapsedMinutes = Math.max(1, Math.round((now - task.createdAt) / 60_000))
   const elapsed =
     elapsedMinutes < 60

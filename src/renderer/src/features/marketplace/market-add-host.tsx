@@ -10,12 +10,14 @@ import {
   type SmartAddKind,
   type SmartAddTab,
 } from '@shared/marketplace-discover'
+import { roleText, templateText } from '@shared/template-view'
 import type { ThemeInstallResult } from '@shared/themes'
 import { toast } from '@renderer/components/ui/toast'
 import type { Conflict } from '@renderer/features/settings/theme-replace-dialog'
 import { useReason } from '@renderer/features/settings/theme-reason'
 import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { useAvatarPacksStore } from '@renderer/stores/avatar-packs'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -265,7 +267,9 @@ export function useMarketAddController(): MarketAddController {
                 })
               } else {
                 readyToast(
-                  t('get.ready.installed', { name: added.template.name }),
+                  t('get.ready.installed', {
+                    name: templateText(added.template, currentLocale()).name,
+                  }),
                   t('templates.botWhere'),
                 )
                 if (single) setMarketplaceTab('installed', 'templates')
@@ -286,7 +290,9 @@ export function useMarketAddController(): MarketAddController {
                 })
               } else {
                 readyToast(
-                  t('get.ready.installed', { name: added.role.title }),
+                  t('get.ready.installed', {
+                    name: roleText(added.role, currentLocale()).name,
+                  }),
                   t('templates.roleWhere'),
                 )
                 if (single) setMarketplaceTab('installed', 'templates')

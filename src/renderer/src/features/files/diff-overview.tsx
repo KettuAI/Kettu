@@ -1,121 +1,152 @@
-import { memo, useMemo } from 'react'
-import type { DiffChanges } from './diff-changes'
-import type { DiffDiscussionMark } from './diff-discussions'
+import { memo, useLayoutEffect, useMemo, useState, type RefObject } from 'react'
+import { DIFFS_TAG_NAME } from '@pierre/diffs'
+import {
+  mergeOverviewBands,
+  nearestOverviewChange,
+  splitOverviewGeometry,
+  type OverviewGeometry,
+} from '@shared/diff-overview'
+import type { SplitDiffLayout } from '@shared/split-diff'
+import type { DiffChange } from './diff-changes'
+import { clampDiscussionTop, type DiffDiscussionMark } from './diff-discussions'
 
-interface Mark {
-  tone: 'added' | 'removed' | 'mod' | 'gone'
-  top: number
-  height: number
-}
-
-// Closer than this they are one mark, so a file changed all over does not draw thousands.
-const MERGE_PERCENT = 0.15
-
-function marksOf({ list, lines }: DiffChanges, split: boolean): Mark[] {
-  const marks: Mark[] = []
-  const last: Partial<Record<Mark['tone'], Mark>> = {}
-  const total = Math.max(1, lines)
-  const add = (tone: Mark['tone'], from: number, count: number, denom: number) => {
-    if (count === 0) return
-    const top = (from / denom) * 100
-    const height = (count / denom) * 100
-    const before = last[tone]
-    if (before && top - (before.top + before.height) < MERGE_PERCENT) {
-      before.height = top + height - before.top
-      return
-    }
-    marks.push((last[tone] = { tone, top, height }))
-  }
-  if (split) {
-    // In split view each change spans max(deletions, additions) on the shared scroll axis, and
-    // carries the three split colors: blue modified, green added, gray deleted.
-    let saved = 0
-    for (const change of list) saved += Math.min(change.deletions, change.additions)
-    const splitTotal = Math.max(1, total - saved)
-    let overlapSoFar = 0
-    for (const change of list) {
-      const tone: Mark['tone'] =
-        change.deletions === 0 ? 'added' : change.additions === 0 ? 'gone' : 'mod'
-      const span = Math.max(change.deletions, change.additions)
-      add(tone, change.top - overlapSoFar, span, splitTotal)
-      overlapSoFar += Math.min(change.deletions, change.additions)
-    }
-    return marks
-  }
-  for (const change of list) {
-    add('removed', change.top, change.deletions, total)
-    add('added', change.top + change.deletions, change.additions, total)
-  }
-  return marks
-}
-
-/**
- * The strip at the diff's right edge with every change of the whole file; a click goes to the
- * nearest one. The keyboard and screen readers have the step buttons for the same.
- */
-export const DiffOverview = memo(function DiffOverview({
-  changes,
-  split = false,
-  gone,
-  onGoTo,
-  discussions,
-  onGoToDiscussion,
-}: {
-  changes: DiffChanges
-  /** Whether the diff is shown side by side, whose colors are blue/green/gray. */
-  split?: boolean
-  /** The file was deleted, which its lines show in gray. */
-  gone: boolean
+interface OverviewProps {
+  discussions: readonly DiffDiscussionMark[]
   onGoTo: (index: number) => void
-  /** Optional PR/MR review discussion marks along the strip. */
-  discussions?: readonly DiffDiscussionMark[]
-  onGoToDiscussion?: (mark: DiffDiscussionMark) => void
+  onGoToDiscussion: (mark: DiffDiscussionMark) => void
+}
+
+export const SplitOverview = memo(function SplitOverview({
+  layout,
+  height,
+  ...props
+}: OverviewProps & { layout: SplitDiffLayout; height: number }) {
+  const geometry = useMemo(() => splitOverviewGeometry(layout, height), [layout, height])
+  return <DiffOverview {...props} {...geometry} />
+})
+
+/** A width-only resize can leave every hit target and discussion at the same position. */
+function sameGeometry(previous: OverviewGeometry, { bands, threads }: OverviewGeometry): boolean {
+  if (previous.bands.length !== bands.length || previous.threads.size !== threads.size) return false
+  for (const [id, top] of threads) {
+    if (previous.threads.get(id) !== top) return false
+  }
+  return bands.every((band, index) => {
+    const old = previous.bands[index]!
+    return (
+      old.index === band.index &&
+      old.tone === band.tone &&
+      old.top === band.top &&
+      old.height === band.height
+    )
+  })
+}
+
+export const UnifiedOverview = memo(function UnifiedOverview({
+  scrollerRef,
+  drawnTick,
+  discussions,
+  changes,
+  ...props
+}: OverviewProps & {
+  scrollerRef: RefObject<HTMLDivElement | null>
+  drawnTick: number
+  changes: readonly DiffChange[]
+  gone: boolean
 }) {
-  const marks = useMemo(() => marksOf(changes, split), [changes, split])
+  const [geometry, setGeometry] = useState<OverviewGeometry>({ bands: [], threads: new Map() })
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current
+    const host = scroller?.querySelector(DIFFS_TAG_NAME)
+    if (!scroller || !host) return
+    const measure = () => {
+      const root = host.shadowRoot
+      if (!root || scroller.scrollHeight <= 0) return
+      const scale = 100 / scroller.scrollHeight
+      const origin = scroller.getBoundingClientRect().top - scroller.scrollTop
+      // Index the rendered rows once instead of querying the entire diff for each change.
+      const removed = new Map<number, HTMLElement>()
+      const added = new Map<number, HTMLElement>()
+      const rows =
+        changes.length === 0
+          ? []
+          : root.querySelectorAll<HTMLElement>(
+              '[data-line][data-line-type="change-deletion"], [data-line][data-line-type="change-addition"]',
+            )
+      for (const row of rows) {
+        const side = row.dataset.lineType === 'change-deletion' ? removed : added
+        side.set(Number(row.dataset.line), row)
+      }
+      const bands: OverviewGeometry['bands'] = []
+      const add = (index: number, tone: 'removed' | 'added', start: number, count: number) => {
+        if (!count) return
+        const side = tone === 'removed' ? removed : added
+        const first = side.get(start)
+        const last = side.get(start + count - 1)
+        if (!first || !last) return
+        const top = first.getBoundingClientRect().top
+        const bottom = last.getBoundingClientRect().bottom
+        bands.push({
+          index,
+          tone,
+          top: (top - origin) * scale,
+          height: (bottom - top) * scale,
+        })
+      }
+      changes.forEach((change, index) => {
+        add(index, 'removed', change.deletionStart, change.deletions)
+        add(index, 'added', change.additionStart, change.additions)
+      })
+      const threads = new Map<string, number>()
+      const notes =
+        discussions.length === 0 ? [] : scroller.querySelectorAll<HTMLElement>('[data-thread-id]')
+      for (const el of notes) {
+        const id = el.dataset.threadId
+        if (!id) continue
+        // A discussion outside a partial patch can exist without a slot in the diff.
+        const rect = el.getBoundingClientRect()
+        if (rect.width === 0 && rect.height === 0) continue
+        threads.set(id, (rect.top - origin) * scale)
+      }
+      const next = { bands, threads }
+      setGeometry((previous) => (sameGeometry(previous, next) ? previous : next))
+    }
+    // Reobserve on discussion changes too: threads can move without a resize or redraw.
+    const observer = new ResizeObserver(measure)
+    observer.observe(scroller)
+    observer.observe(host)
+    return () => observer.disconnect()
+  }, [scrollerRef, drawnTick, changes, discussions])
+  return <DiffOverview {...props} discussions={discussions} {...geometry} />
+})
+
+function DiffOverview({
+  bands,
+  threads,
+  gone = false,
+  discussions,
+  onGoTo,
+  onGoToDiscussion,
+}: OverviewProps & OverviewGeometry & { gone?: boolean }) {
+  const marks = useMemo(() => mergeOverviewBands(bands), [bands])
   return (
     <div
       aria-hidden
       className="kp-diff-overview"
       onClick={(event) => {
-        if (changes.list.length === 0) return
         const box = event.currentTarget.getBoundingClientRect()
-        const ratio = Math.max(0, Math.min(1, (event.clientY - box.top) / box.height))
-        if (split) {
-          let saved = 0
-          for (const change of changes.list) saved += Math.min(change.deletions, change.additions)
-          const splitTotal = Math.max(1, changes.lines - saved)
-          const target = ratio * splitTotal
-          let nearest = 0
-          let distance = Infinity
-          let overlapSoFar = 0
-          changes.list.forEach(({ top, deletions, additions }, index) => {
-            const start = top - overlapSoFar
-            const span = Math.max(deletions, additions)
-            const away = Math.max(start - target, target - (start + span), 0)
-            if (away < distance) [nearest, distance] = [index, away]
-            overlapSoFar += Math.min(deletions, additions)
-          })
-          onGoTo(nearest)
-          return
-        }
-        const line = ratio * changes.lines
-        let nearest = 0
-        let distance = Infinity
-        changes.list.forEach(({ top, deletions, additions }, index) => {
-          const away = Math.max(top - line, line - (top + deletions + additions), 0)
-          if (away < distance) [nearest, distance] = [index, away]
-        })
-        onGoTo(nearest)
+        const nearest = nearestOverviewChange(bands, event.clientY - box.top, box.height)
+        if (nearest !== null) onGoTo(nearest)
       }}
     >
       {marks.map((mark) => (
         <i
-          key={`${mark.tone}:${mark.top}`}
+          key={`${mark.tone}:${mark.index}`}
           data-tone={gone ? 'gone' : mark.tone}
           style={{ top: `${mark.top}%`, height: `${mark.height}%` }}
         />
       ))}
-      {discussions?.map((mark) => (
+      {discussions.map((mark) => (
         <button
           key={`disc:${mark.id}`}
           type="button"
@@ -123,13 +154,13 @@ export const DiffOverview = memo(function DiffOverview({
           data-resolved={mark.resolved ? '' : undefined}
           title={mark.label}
           aria-label={mark.label}
-          style={{ top: `${mark.top}%` }}
+          style={{ top: `${clampDiscussionTop(threads.get(mark.id) ?? mark.top)}%` }}
           onClick={(event) => {
             event.stopPropagation()
-            onGoToDiscussion?.(mark)
+            onGoToDiscussion(mark)
           }}
         />
       ))}
     </div>
   )
-})
+}

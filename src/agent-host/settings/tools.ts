@@ -370,7 +370,7 @@ export class SettingsTools {
       ) {
         throw new Refusal(`${item.name} can no longer be undone here.`)
       }
-      const now = this.valueOf(row, snapshot, facts) ?? null
+      const now = this.valueOf(row, snapshot, facts, ctx) ?? null
       if (!sameValue(now, item.to.value)) {
         throw new StaleUndo(`${item.place} › ${item.name} changed again since.`)
       }
@@ -401,7 +401,8 @@ export class SettingsTools {
     plugins: { row: Row; to: SettingScalar }[],
     memoryItems: { row: Row; to: SettingScalar }[] = [],
   ): Promise<void> {
-    if (patches.length > 0) await this.deps.apply(mergePatches(patches))
+    const merged = mergePatches(patches)
+    if (Object.keys(merged).length > 0) await this.deps.apply(merged)
     for (const { row, to } of plugins) {
       const at = row.item!.indexOf(':')
       await this.deps.setPluginSetting(row.item!.slice(0, at), row.item!.slice(at + 1), to)
@@ -552,8 +553,9 @@ export class SettingsTools {
     row: Row,
     snapshot: SettingsSnapshot,
     facts: SettingFacts,
+    ctx?: CatalogContext,
   ): SettingScalar | undefined {
-    if (row.entry.get) return row.entry.get(snapshot.file, row.item)
+    if (row.entry.get) return row.entry.get(snapshot.file, row.item, ctx)
     const fact = facts[toolId(row.id, row.item)]
     return fact === undefined ? undefined : fact
   }
@@ -678,7 +680,7 @@ export class SettingsTools {
     const name = this.nameOf(row, ctx, t)
     const english = this.nameOf(row, ctx, en)
     const place = this.place(row, ctx, t)
-    const value = this.valueOf(row, snapshot, facts)
+    const value = this.valueOf(row, snapshot, facts, ctx)
     const text = this.valueText(row, value, ctx, t)
     const access = this.access(row, snapshot.file, plugin)
     const limit = plugin ? pluginAccess(entry) : 'open'
@@ -856,7 +858,7 @@ export class SettingsTools {
           continue
         }
       }
-      const from = this.valueOf(row, snapshot, facts) ?? null
+      const from = this.valueOf(row, snapshot, facts, ctx) ?? null
       if (sameValue(from, coerced.value)) {
         unchanged.push(`${place} › ${name}`)
         continue

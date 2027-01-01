@@ -3,8 +3,10 @@
 // stall worth knowing about, so main asks each visible page for a reply instead.
 
 import type { BrowserWindow, Session, WebContents } from 'electron'
+import { ownScriptFile } from '@shared/app-scheme'
 import type { WindowContent } from '@shared/window-content'
 import { createLogger, type Logger } from './log'
+import { heldByPage } from './memory-log'
 
 const PING_MS = 2_000
 const REPORT_AFTER_MS = 5_000
@@ -26,6 +28,8 @@ export interface WatchedPage {
   /** The JavaScript call stack as V8 writes it; never settles while no script runs. */
   stack(): Promise<string | void>
   url(): string
+  /** How much the page holds, in numbers and kinds only. */
+  held(): object
 }
 
 export type HangEnd = 'closed' | 'reloaded' | 'crashed'
@@ -44,6 +48,8 @@ interface Hang {
 interface Entry {
   page: WatchedPage
   shows: WindowContent | null
+  /** When it last told what it shows, which it does at each switch. */
+  switchedAt: number
   ping: symbol | null
   since: number
   /** How long the page has not replied, without the time the computer slept. */
@@ -67,7 +73,15 @@ export class HangWatch<Key extends object> {
   constructor(private readonly options: HangWatchOptions) {}
 
   add(key: Key, page: WatchedPage): void {
-    this.entries.set(key, { page, shows: null, ping: null, since: 0, waitedMs: 0, hang: null })
+    this.entries.set(key, {
+      page,
+      shows: null,
+      switchedAt: 0,
+      ping: null,
+      since: 0,
+      waitedMs: 0,
+      hang: null,
+    })
     if (this.timer) return
     this.lastCheck = Date.now()
     this.timer = setInterval(() => this.check(), PING_MS)
@@ -76,7 +90,9 @@ export class HangWatch<Key extends object> {
 
   setContent(key: Key, content: WindowContent): void {
     const entry = this.entries.get(key)
-    if (entry) entry.shows = content
+    if (!entry) return
+    entry.shows = content
+    entry.switchedAt = Date.now()
   }
 
   setSuspended(suspended: boolean): void {
@@ -150,8 +166,9 @@ export class HangWatch<Key extends object> {
       return
     }
     this.reports.push(now)
-    const { page, shows, since } = entry
+    const { page, shows, switchedAt, since } = entry
     const url = page.url()
+    const held = page.held()
     const write = (text: string | void): boolean => {
       const stack = text ? stackFrames(text, url) : []
       if (stack.length === 0 && this.options.debugged) return false
@@ -160,6 +177,9 @@ export class HangWatch<Key extends object> {
         shows: shows?.main ?? 'unknown',
         side: shows?.side ?? null,
         since: new Date(since).toISOString(),
+        // The page may switch once more after it was asked, and get stuck by that.
+        afterSwitchMs: shows ? Math.max(0, since - switchedAt) : null,
+        held,
         stack: stack.length > 0 ? stack : 'not available',
       })
       return true
@@ -198,7 +218,6 @@ function within(promise: Promise<string | void>, ms: number): Promise<string | v
 }
 
 const FUNCTION_NAME = /^(?:(?:async|new) )*[\w$#.<>]{1,80}$/
-const SCRIPT_FILE = /^[\w.-]{1,100}\.[cm]?[jt]sx?$/
 
 /**
  * The frames of a V8 call stack as `name (file:line:column)`, and nothing else of its text: a
@@ -211,23 +230,12 @@ export function stackFrames(raw: string, pageUrl: string): string[] {
     if (!frame) continue
     const name = frame[1]?.replace(/ \[as .*\]$/, '') ?? '<anonymous>'
     const place = /^(.*):(\d+):(\d+)$/.exec(frame[2]!)
-    const file = place && scriptFile(place[1]!, pageUrl)
+    const file = place && ownScriptFile(place[1]!, pageUrl)
     const where = file ? `${file}:${place[2]}:${place[3]}` : 'elsewhere'
     frames.push(`${FUNCTION_NAME.test(name) ? name : '<unknown>'} (${where})`)
     if (frames.length === MAX_FRAMES) break
   }
   return frames
-}
-
-/** The file name of one of the page's own scripts, or null for any other address. */
-function scriptFile(url: string, pageUrl: string): string | null {
-  const script = URL.parse(url)
-  const base = URL.parse('.', pageUrl)
-  if (!script || !base) return null
-  if (script.protocol !== base.protocol || script.host !== base.host) return null
-  if (!script.pathname.startsWith(base.pathname)) return null
-  const name = script.pathname.split('/').pop() ?? ''
-  return SCRIPT_FILE.test(name) ? name : null
 }
 
 /**
@@ -276,6 +284,7 @@ export function watchWindowHangs(
     ping: async () => contents.mainFrame.executeJavaScript('0'),
     stack: async () => contents.mainFrame.collectJavaScriptCallStack(),
     url: () => contents.getURL(),
+    held: () => heldByPage(contents),
   })
   contents.on('did-navigate', () => {
     loaded = true

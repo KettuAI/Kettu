@@ -2,6 +2,7 @@
 // active board references refresh within 30s-60s, while non-board references stay heavily cached.
 
 import { classifyReferenceErrorMessage } from '@shared/git'
+import { because } from '../spawn-counts'
 
 /** How often an open reference pinned on the board is read again when checks are pending or just shown. */
 export const BOARD_REFERENCE_PENDING_MS = 30_000
@@ -56,6 +57,8 @@ export interface ReferenceWatchDeps {
   cached: (url: string) => { at: number; live: boolean; pending?: boolean } | undefined
   /** Reads a reference; `fresh` bypasses general caching for due board or explicit refreshes. */
   read: (url: string, fresh?: boolean) => Promise<unknown>
+  /** Whether nobody can see the subscriber for now, so nothing is read again for it. */
+  isResting?: (subscriberId: string) => boolean
 }
 
 export interface ReferenceWatchOptions {
@@ -73,6 +76,8 @@ export interface ReferenceWatcher {
   ): void
   /** Forces an immediate fresh read of currently watched live references (or `urls` when given). */
   refreshLive(urls?: readonly string[]): void
+  /** Reads what grew stale while the subscriber rested. */
+  resume(subscriberId: string): void
   watchers(url: string): string[]
   release(subscriberId: string): void
   stop(): void
@@ -101,7 +106,8 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
   function watched(): { all: string[]; board: Set<string> } {
     const board = new Set<string>()
     const seen = new Set<string>()
-    for (const entry of subscribers.values()) {
+    for (const [subscriberId, entry] of subscribers) {
+      if (deps.isResting?.(subscriberId)) continue
       for (const url of entry.board) board.add(url)
       for (const url of entry.all) seen.add(url)
     }
@@ -208,7 +214,8 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
     timer = setTimeout(() => {
       timer = null
       timerAt = Infinity
-      queueSweep({ onShown: false, refresh: false, force: false, targets: null })
+      const sweep = { onShown: false, refresh: false, force: false, targets: null }
+      because('timer', () => queueSweep(sweep))
     }, delay)
     timer.unref()
   }
@@ -258,6 +265,10 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
       const targets = urls === undefined ? null : new Set(urls)
       if (targets !== null && targets.size === 0) return
       queueSweep({ onShown: false, refresh: false, force: true, targets })
+    },
+    resume(subscriberId) {
+      const targets = new Set(subscribers.get(subscriberId)?.all)
+      if (targets.size > 0) queueSweep({ onShown: true, refresh: true, force: false, targets })
     },
     watchers(url) {
       return [...subscribers].filter(([, entry]) => entry.all.includes(url)).map(([id]) => id)

@@ -305,14 +305,14 @@ export interface OrderHostSidebarItemsParams<
 
 /**
  * Orders a host's unpinned No project group, named project groups, and projects for both `manual`
- * and `activity` modes.
+ * and `activity` modes. The named groups always come last, so every row under a group's heading is
+ * one of its own and no project in no group reads as a member of the group above it.
  *
- * - In `manual` mode, No project sits first (when visible), followed by groups in manual order and
- *   ungrouped projects in manual order.
- * - In `activity` mode, No project, named groups (with their member projects sorted internally and
- *   metrics rolled up across members), and ungrouped projects compete together by live activity so
- *   running or needs-attention work always rises above idle projects, empty groups, and idle No
- *   project entries.
+ * - In `manual` mode, No project sits first (when visible), followed by ungrouped projects in manual
+ *   order and groups in manual order.
+ * - In `activity` mode, No project and the ungrouped projects compete by live activity, and so do
+ *   the named groups below them (with their member projects sorted internally and metrics rolled up
+ *   across members), so running or needs-attention work rises above idle entries in each part.
  */
 export function orderHostSidebarItems<TProject extends { path: string; groupId?: string | null }>(
   params: OrderHostSidebarItemsParams<TProject>,
@@ -336,11 +336,11 @@ export function orderHostSidebarItems<TProject extends { path: string; groupId?:
       return out
     }
     const { grouped, ungrouped } = partitionProjectsByGroup(projects, groups)
-    for (const { group, projects: members } of grouped) {
-      out.push({ kind: 'group', key: groupKey(group.id), group, projects: members })
-    }
     for (const project of ungrouped) {
       out.push({ kind: 'project', key: project.path, project })
+    }
+    for (const { group, projects: members } of grouped) {
+      out.push({ kind: 'group', key: groupKey(group.id), group, projects: members })
     }
     return out
   }
@@ -400,7 +400,11 @@ export function orderHostSidebarItems<TProject extends { path: string; groupId?:
     }
   }
 
-  scored.sort(compareProjectActivity)
+  scored.sort(
+    (a, b) =>
+      Number(a.entry.kind === 'group') - Number(b.entry.kind === 'group') ||
+      compareProjectActivity(a, b),
+  )
   return scored.map((item) => item.entry)
 }
 

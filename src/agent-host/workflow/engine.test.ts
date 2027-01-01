@@ -368,6 +368,7 @@ async function harness(
       merges.push({ cwd, branch })
       return (await options.merge?.(branch)) ?? { merged: true, conflicts: [], error: null }
     },
+    abortMerge: async () => {},
     contains: async () => false,
     snapshot: async () => 'before',
     changedSince: async () => [],
@@ -1673,6 +1674,7 @@ steps:
       steps: 2,
       durationMs: 0,
       deliverables: delivered,
+      result: 'Did it and ran the checks.',
       written: null,
     })
 
@@ -5021,6 +5023,7 @@ steps:
           if (cwd.endsWith('/repo-b')) return 'bbb222'
           return null
         },
+        abortMerge: async () => {},
         contains: async (cwd, branch) => {
           containsCalls.push({ cwd, branch })
           return false
@@ -5134,6 +5137,7 @@ steps:
         multiRecord(req.branch ?? 'kettu/multi-conflict', req.base),
       git: {
         head: async (cwd) => (cwd.endsWith('/repo-a') || cwd.endsWith('/repo-b') ? 'abc123' : null),
+        abortMerge: async () => {},
         contains: async (cwd, branch) => mergedPairs.has(`${cwd}::${branch}`),
         merging: async (cwd) => repoAConflicting && cwd.endsWith('/repo-a'),
         conflicts: async (cwd) =>
@@ -5318,6 +5322,7 @@ steps:
         multiRecord(req.branch ?? 'kettu/wide-multi', req.base),
       git: {
         head: async (cwd) => (cwd.endsWith('/repo-a') || cwd.endsWith('/repo-b') ? 'abc123' : null),
+        abortMerge: async () => {},
         contains: async (cwd, branch) => mergedPairs.has(`${cwd}::${branch}`),
         merge: async (cwd, branch) => {
           mergeCalls.push({ cwd, branch })
@@ -9629,6 +9634,7 @@ steps:
     const h = await harness({
       workflows: { parallel: PARALLEL },
       git: {
+        abortMerge: async () => {},
         contains: async (_cwd, branch) => firstBranchResolved && branch === 'kettu/task-front',
         merge: async (_cwd, branch, _message, options) => {
           if (branch === 'kettu/task-front') {

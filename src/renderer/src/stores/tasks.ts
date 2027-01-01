@@ -153,7 +153,11 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
     a.unread !== b.unread ||
     a.manualUnread !== b.manualUnread ||
     a.updatedAt !== b.updatedAt ||
+    a.endedEarly !== b.endedEarly ||
+    a.result !== b.result ||
     a.sendBackLimit !== b.sendBackLimit ||
+    a.endedEarly !== b.endedEarly ||
+    a.result !== b.result ||
     a.steps.length !== b.steps.length ||
     (a.edges?.length ?? -1) !== (b.edges?.length ?? -1) ||
     a.agents.length !== b.agents.length
@@ -174,7 +178,11 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
       s1.startedAt !== s2.startedAt ||
       s1.roundStartedAt !== s2.roundStartedAt ||
       s1.endedAt !== s2.endedAt ||
-      s1.question !== s2.question
+      s1.question !== s2.question ||
+      s1.skipped !== s2.skipped ||
+      s1.stoppedHalfway !== s2.stoppedHalfway ||
+      s1.handedIn !== s2.handedIn ||
+      s1.did !== s2.did
     ) {
       return false
     }

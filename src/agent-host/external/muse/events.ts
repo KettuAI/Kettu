@@ -35,6 +35,129 @@ const IMAGE_NAMES: Readonly<Record<string, string>> = {
 
 /** Where mused puts the paths of images it uploaded with a message. */
 const UPLOADED = /\n*\[Attached (?:image|file): [^\]\n]*\]\s*$/
+const WIDGET_LINE = /^[ \t]*\[\[hatch_widget:([^\]\r\n]+)\]\][ \t]*$/
+const QUOTE = /^(?: {0,3}>[ \t]?)+/
+const LIST_ITEM = /^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+/
+// Not trim(), which takes other spaces for blank too.
+const BLANK = /^[ \t]*$/
+const FENCE = /^[ \t]*(`{3,}|~{3,})(.*)$/
+
+const widthOf = (blank: string): number => blank.replaceAll('\t', '    ').length
+const indentOf = (line: string): number => widthOf(/^[ \t]*/.exec(line)![0])
+
+/** Tells of a text's lines, asked in order, which belong to a code fence, in lists and quotes too. */
+function codeLines(): (line: string) => boolean {
+  let fence: { mark: string; quoted: boolean; within: number; most: number } | null = null
+  let quoted = false
+  // How far in the text of each list item around the line starts, the outermost first.
+  let items: number[] = []
+  return (line) => {
+    const quote = QUOTE.exec(line)?.[0] ?? ''
+    if (fence && (quote || !fence.quoted)) {
+      const body = fence.quoted ? line.slice(quote.length) : line
+      // A line further out than its list item ends the fence unclosed.
+      if (BLANK.test(body) || indentOf(body) >= fence.within) {
+        const [, mark = '', rest = ''] = FENCE.exec(body) ?? []
+        const closes =
+          mark.startsWith(fence.mark) && BLANK.test(rest) && indentOf(body) <= fence.most
+        if (closes) fence = null
+        return true
+      }
+    }
+    fence = null
+    if (quoted !== (quote !== '')) items = []
+    quoted = quote !== ''
+    let rest = line.slice(quote.length)
+    if (BLANK.test(rest)) return false
+    const indent = indentOf(rest)
+    items = items.filter((width) => width <= indent)
+    let column = 0
+    for (let item = LIST_ITEM.exec(rest); item; item = LIST_ITEM.exec(rest)) {
+      column += widthOf(item[0])
+      items.push(column)
+      rest = rest.slice(item[0].length)
+    }
+    column += indentOf(rest)
+    const [, mark, info = ''] = FENCE.exec(rest) ?? []
+    // Four spaces make a line code by itself, except further down in a list item.
+    if (!mark || (items.length === 0 && column > 3)) return false
+    if (mark.startsWith('`') && info.includes('`')) return false
+    const within = items.at(-1) ?? 0
+    fence = { mark, quoted, within, most: Math.max(within + 3, column) }
+    return true
+  }
+}
+
+function isOptionWidget(widget: Json): boolean {
+  const kind = (text(widget.kind) ?? text(widget.type))?.trim().toLowerCase()
+  return kind === undefined || kind.includes('option') || kind.includes('choice')
+}
+
+function widgetOptions(widget: Json): string[] {
+  const data = record(widget.data)
+  const items = [data.options, data.choices, widget.options, widget.choices].find(
+    (value): value is unknown[] => Array.isArray(value) && value.length > 0,
+  )
+  if (!items) return []
+  return items.flatMap((item) => {
+    const o = record(item)
+    const label = [item, o.label, o.text, o.title, o.name, o.value].map(text).find(Boolean)
+    const clean = label?.replace(/[\r\n]+/g, ' ').trim()
+    return clean ? [clean] : []
+  })
+}
+
+function safeFence(body: string): string {
+  let len = 3
+  for (const m of body.matchAll(/`+/g)) {
+    if (m[0].length + 1 > len) len = m[0].length + 1
+  }
+  return '`'.repeat(len)
+}
+
+function renderWidget(widget: Json): string {
+  if (isOptionWidget(widget)) {
+    const options = widgetOptions(widget)
+    if (options.length > 0) {
+      const rows = options.map((o) => `| ${o.replaceAll('|', '\\|')} |`).join('\n')
+      const fence = safeFence(rows)
+      return `${fence}ui choice\nliteral: true\n| Option |\n| --- |\n${rows}\n${fence}`
+    }
+  }
+  return text(widget.fallback_text) ?? text(widget.display_text) ?? ''
+}
+
+function resolveWidgets(raw: string, event: Json, payload: Json): string {
+  if (!raw.includes('[[hatch_widget:')) return raw
+  const byId = new Map<string, Json>()
+  for (const w of [...list(event.widgets), ...list(payload.widgets)]) {
+    const id = text(w.widget_id) ?? text(w.id)
+    if (id) byId.set(id.trim(), w)
+  }
+  const lines = raw.split(/\r?\n/)
+  const out: string[] = []
+  const isCode = codeLines()
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (isCode(line)) {
+      out.push(line)
+      continue
+    }
+    const match = WIDGET_LINE.exec(line)
+    if (!match) {
+      out.push(line)
+      continue
+    }
+    const widget = byId.get(match[1]!.trim())
+    const rendered = widget ? renderWidget(widget) : ''
+    if (rendered) {
+      out.push(rendered)
+    } else if (out.at(-1)?.trim() === '' && lines[i + 1]?.trim() === '') {
+      i++
+    }
+  }
+  return out.join('\n')
+}
 
 const metadataOf = (payload: Json): Json => {
   const { metadata } = payload
@@ -163,11 +286,21 @@ function dedupeFiles(files: readonly ExternalFile[], seen: Set<string>): Externa
   })
 }
 
+export interface MuseRead extends ExternalRead {
+  /**
+   * Replies to the user's last message that show nothing, since all they said was a widget there
+   * is no text for: no messages, but they tell that the assistant answered, and whether it still
+   * writes.
+   */
+  unshown: string[]
+}
+
 /** The messages in `events`, the oldest first, and whether the last one is still answered. */
-export function readEvents(events: readonly Json[]): ExternalRead {
+export function readEvents(events: readonly Json[]): MuseRead {
   const ordered = [...events].sort((a, b) => seqOf(a) - seqOf(b))
   const messages: ExternalMessage[] = []
   const seenSources = new Set<string>()
+  let unshown: string[] = []
   // Null until the user's last message is in sight: an older one may lie before these events.
   let working: boolean | null = null
   for (const event of ordered) {
@@ -178,6 +311,7 @@ export function readEvents(events: readonly Json[]): ExternalRead {
       .reduce((first, value) => first ?? value)
     if (name === 'message.user') {
       seenSources.clear()
+      unshown = []
       const words = eventText(event).replace(UPLOADED, '')
       const ref = text(payload.request_id) ?? text(payload.client_message_id)
       const own = eventFiles(event)
@@ -197,19 +331,22 @@ export function readEvents(events: readonly Json[]): ExternalRead {
       continue
     }
     if (name !== 'message.assistant' || isAside(payload)) continue
-    const words = eventText(event)
+    const rawWords = eventText(event)
     if (isCommentary(payload)) {
-      if (words.trim())
-        messages.push({ id: eventId(event), at, kind: 'thought', text: words.trim() })
+      if (rawWords.trim())
+        messages.push({ id: eventId(event), at, kind: 'thought', text: rawWords.trim() })
       continue
     }
+    const words = resolveWidgets(rawWords, event, payload)
     const streaming = isStreaming(event, payload)
     const proactive = isUnasked(payload)
     const rawFiles = eventFiles(event)
     const own = dedupeFiles(rawFiles, seenSources)
     if (!words.trim() && own.length === 0) {
+      if (proactive) continue
+      if (rawWords.trim()) unshown.push(`${eventId(event)}\0${rawWords}`)
       if (streaming) working = true
-      else if (rawFiles.length > 0 && !proactive) working = false
+      else if (rawFiles.length > 0 || rawWords.trim()) working = false
       continue
     }
     if (!proactive) working = streaming
@@ -223,5 +360,5 @@ export function readEvents(events: readonly Json[]): ExternalRead {
       proactive,
     })
   }
-  return { messages, working, asks: [] }
+  return { messages, working, asks: [], unshown }
 }

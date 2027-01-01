@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { HostEvent } from '@shared/agent-host'
 import { setLogLevel, setPerfSampling, setVerboseRecords, writeLog } from '@shared/log/process-log'
-import { emitHostScaleBaseline, noteHostAliveProbe, startAgentHostPerf } from './perf'
+import { emitHostScaleBaseline, hostMemory, noteHostAliveProbe, startAgentHostPerf } from './perf'
 import { ARTIFACT_ID } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
 import { parseSessionBrowserTabs, type SessionBrowserTab } from '@shared/browser'
@@ -23,8 +23,11 @@ import type { ProtocolBridgeAnswer } from './bridge'
 import { createGitService } from './git'
 import { AgentHost } from './host'
 import type { HostOptions } from './host/options'
+import { noteCodeRead } from './host/startup'
+import { because } from './spawn-counts'
 import { nodeThreadWorker } from './threads/store'
-import { nodeUsageWorker } from './usage/store'
+import { coreUsageWorkers } from './usage/core-worker'
+import { nodeUsageWorker, type UsageWorkerFactory } from './usage/store'
 
 export interface StartedAgentHost {
   /**
@@ -80,6 +83,7 @@ function fakeExternalOf(env: NodeJS.ProcessEnv): HostOptions['fakeExternal'] {
 }
 
 export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>): StartedAgentHost {
+  noteCodeRead()
   const send = (message: HostToMain): void => control.send(message)
   let host: Promise<AgentHost> | null = null
   let createdHost: AgentHost | null = null
@@ -96,6 +100,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     }
     configureAgyWorker(message.agyWorkerPath ?? null)
     userDataPath = message.userDataPath
+    const usageWorker: UsageWorkerFactory = (file) =>
+      nodeUsageWorker(new Worker(message.usageWorkerPath, { workerData: { file } }))
     host = AgentHost.start({
       userDataPath: message.userDataPath,
       appVersion: message.appVersion,
@@ -133,8 +139,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       mirrorTraffic: !message.isPackaged && process.env.KETTU_ACP_LOG === '1',
       threadWorker: (data) =>
         nodeThreadWorker(new Worker(message.threadWorkerPath, { workerData: data })),
-      usageWorker: (file) =>
-        nodeUsageWorker(new Worker(message.usageWorkerPath, { workerData: { file } })),
+      usageWorker: message.corePath
+        ? coreUsageWorkers(message.corePath, usageWorker, (level, text) =>
+            writeLog(level, 'host', text),
+          )
+        : usageWorker,
     })
     host.then(
       () => {
@@ -181,11 +190,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
   control.onMessage((message) => {
     switch (message.type) {
       case 'host:init':
-        init(message)
+        because('start', () => init(message))
         break
       case 'host:alive':
         noteHostAliveProbe()
-        send({ type: 'host:alive' })
+        send({ type: 'host:alive', ...hostMemory() })
         break
       case 'host:settings':
         withHost((h) => h.updateSettings(message.settings))

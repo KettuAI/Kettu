@@ -131,6 +131,11 @@ function byChangedLines(changes: TurnChange[]): TurnChange[] {
     .map(({ change }) => change)
 }
 
+/** Made apart from the card, whose first render, and so its first diffs, it would keep. */
+function repoKeyOn(hostId: string | null): (raw: string) => string {
+  return (raw) => (hostId !== null && hostOfPath(raw) === null ? onHost(hostId, raw) : raw)
+}
+
 const EMPTY_ENTRIES: (ThreadEntry | undefined)[] = []
 const EMPTY_STRINGS: string[] = []
 
@@ -301,11 +306,7 @@ export const ChangesCard = memo(function ChangesCard({
     return ownerProject && !hasWorktree ? s.repositories[ownerProject.path] : undefined
   })
   const projectHostId = hostOfPath(projectPath)
-  const qualifyRepoKey = useMemo(
-    () => (raw: string) =>
-      projectHostId !== null && hostOfPath(raw) === null ? onHost(projectHostId, raw) : raw,
-    [projectHostId],
-  )
+  const qualifyRepoKey = useMemo(() => repoKeyOn(projectHostId), [projectHostId])
   const statusKeys = useMemo(() => {
     const keys = new Set<string>([projectPath])
     const add = (raw: string | null | undefined) => {
@@ -1271,7 +1272,10 @@ function ChangeRow({
         />
       </ContextMenu>
       <CollapsibleContent className={PANEL} keepMounted={false}>
-        <div className="flex flex-col gap-2 px-1.5 pt-1 pb-2">
+        <div
+          className="flex flex-col gap-2 px-1.5 pt-1 pb-2"
+          data-holds-steps={JSON.stringify(change.entryIds)}
+        >
           {needsFull ? (
             activeError ? (
               <div className="flex items-center gap-2 px-2 py-1 text-xs text-muted-foreground">

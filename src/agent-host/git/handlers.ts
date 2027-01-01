@@ -13,6 +13,7 @@ import type { EnvironmentService } from '../shell-env'
 import type { EncodingChoice } from '../text-encoding/decode'
 import type { WorktreeManager } from '../worktrees/manager'
 import type { GitServiceApi } from './api'
+import type { RepositoryTarget } from './repositories'
 import type { GitRetains } from './retains'
 import type { FileWriteLock } from './revert-change'
 
@@ -81,15 +82,21 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       }
       return gitCall((g) => g.status(canonical))
     },
-    'git.repositories': ({ projectPath }) =>
+    'git.repositories': ({ projectPath, repositories: named }) =>
       gitProjectCall(projectPath, async (g, canonical) => {
         await env.ready()
+        const read = (targets: readonly RepositoryTarget[]) =>
+          g.repositories(
+            targets.filter(
+              ({ root }) => !named || named.some((path) => samePath(path, root, platform)),
+            ),
+          )
         const taskFolder = sessions.worktreeByFolder(canonical)
         if (taskFolder?.worktree.repositories) {
           const owner =
             projects.find(taskFolder.record.projectOwner ?? taskFolder.record.projectPath) ?? null
           const projectRepos = owner ? await projects.repositoriesOf(owner) : []
-          return g.repositories(
+          return read(
             taskFolder.worktree.repositories.map((entry) => {
               const matched = projectRepos.find((r) => samePath(r.path, entry.repo, platform))
               return {
@@ -103,14 +110,14 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
         const record = projects.find(canonical) ?? (await projects.matchRepository(canonical))
         if (record) {
           const repositories = await projects.repositoriesOf(record)
-          return g.repositories(
+          return read(
             repositories
               .filter((repository) => repository.git && repository.missing !== true)
               .map(({ path, name, source }) => ({ root: path, name, source })),
           )
         }
         if (!(await isInRepository(canonical, platform))) return []
-        return g.repositories([
+        return read([
           {
             root: canonical,
             name: folderName(canonical, platform),
@@ -149,7 +156,10 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
     'git.pullRequestFiles': ({ projectPath, url }) =>
       gitProjectCall(projectPath, (g, p) => g.pullRequestFiles(p, url)),
     'git.pullRequestDiscussions': ({ projectPath, url }) =>
-      gitProjectCall(projectPath, (g, p) => g.pullRequestDiscussions(p, url)),
+      gitProjectCall(projectPath, (g, p) => {
+        g.pullRequestOpened(url)
+        return g.pullRequestDiscussions(p, url)
+      }),
     'git.replyPullRequestDiscussion': ({ projectPath, ...request }, { portId }) => {
       if (!isUserPort(portId)) {
         throw new HostError('forbidden', t('git.discussions.notUser'))
@@ -298,7 +308,11 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       gitProjectCall(projectPath, (g, p) => g.compareWorkingTree(p, oid)),
     'git.compareCommits': ({ projectPath, base, head }) =>
       gitProjectCall(projectPath, (g, p) => g.compareCommits(p, base, head)),
-    'git.pullRequest': ({ url, fresh }) => gitCall((g) => g.pullRequest(url, fresh)),
+    'git.pullRequest': ({ url, fresh }) =>
+      gitCall((g) => {
+        g.pullRequestOpened(url)
+        return g.pullRequest(url, fresh)
+      }),
     'git.issue': ({ url, fresh }) => gitCall((g) => g.issue(url, fresh)),
     'git.stack': ({ url, fresh }) => gitCall((g) => g.stack(url, fresh)),
     'git.searchReferences': ({ owner, repo, query }) =>
@@ -314,7 +328,11 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
     'git.commitAuthorAvatars': ({ projectPath, commits }) =>
       gitProjectCall(projectPath, (g, p) => g.commitAuthorAvatars(p, commits)),
     'git.currentPullRequest': ({ projectPath }) =>
-      gitProjectCall(projectPath, (g, p) => g.currentPullRequest(p)),
+      gitProjectCall(projectPath, async (g, p) => {
+        const pr = await g.currentPullRequest(p)
+        if (pr) g.pullRequestOpened(pr.url)
+        return pr
+      }),
     'git.tools': () => gitCall((g) => g.tools()),
   }
 }

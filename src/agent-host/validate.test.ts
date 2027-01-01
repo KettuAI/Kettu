@@ -1174,6 +1174,24 @@ describe('createValidators', () => {
     expect(shot(`/api/v1/marketplace/listings/${id}/screenshots/${sha}`).shot.sha256).toBe(sha)
     rejects(() => shot(`https://example.com/${sha}`))
     rejects(() => shot(`/api/v1/marketplace/listings/${id}/screenshots/../icon`))
+    // So do a version's icon and preview image, in full or in the size a list names.
+    const image = (rest: string) => shot(`/api/v1/marketplace/listings/${id}/versions/${rest}`)
+    expect(image('1.0.0-rc.1/icon').shot.sha256).toBe(sha)
+    expect(image('1.0.0/preview/card').shot.sha256).toBe(sha)
+    rejects(() => image('../icon'))
+    rejects(() => image('1.0.0/files/theme.json'))
+    rejects(() => image('1.0.0/icon/../../2.0.0/files/a'))
+
+    // A list may be asked for without its pictures, and the workflows' own texts a page at a time.
+    expect(posix['market.community']({ textOnly: true })).toEqual({ textOnly: true })
+    expect(posix['market.community']({ textOnly: false })).toEqual({})
+    rejects(() => posix['market.community']({ textOnly: 1 }))
+    const texts = (items: unknown) => posix['market.communityTexts']({ items })
+    expect(texts([{ id, version: '1.0.0', other: 1 }])).toEqual({
+      items: [{ id, version: '1.0.0' }],
+    })
+    rejects(() => texts([{ id, version: '../1' }]))
+    rejects(() => texts(Array.from({ length: 51 }, () => ({ id, version: '1.0.0' }))))
 
     // A first publish's screenshots: the folder's by path and new ones by their bytes, in order.
     const first = (screenshots: unknown) =>
@@ -2221,7 +2239,12 @@ describe('createValidators', () => {
       projectPath: '/p',
       known: 'ab',
     })
+    expect(posix['files.list']({ projectPath: '/p', background: true })).toEqual({
+      projectPath: '/p',
+      background: true,
+    })
     rejects(() => posix['files.list']({ projectPath: '/p', known: 1 }))
+    rejects(() => posix['files.list']({ projectPath: '/p', background: 'yes' }))
     rejects(() => posix['files.list']({ projectPath: 'p' }))
 
     const listFolder = posix['files.listFolder']
@@ -3050,6 +3073,29 @@ describe('attachments', () => {
     rejects(() => posix['sessions.blob']({ sessionId: 's', hash: '../../etc/passwd' }))
     rejects(() => posix['sessions.blob']({ sessionId: 's', hash: hash.toUpperCase() }))
     rejects(() => posix['sessions.blob']({ hash }))
+    const url = 'https://example.com/a.png'
+    const image = (ask: unknown) => posix['links.image']({ sessionId: 's', url, ask })
+    expect(image({ how: 'click', sites: ['x.com'] })).toEqual({
+      sessionId: 's',
+      url,
+      ask: { how: 'click' },
+    })
+    expect(image({ how: 'trusted', sites: ['x.com'] }).ask).toEqual({
+      how: 'trusted',
+      sites: ['x.com'],
+    })
+    for (const ask of [
+      undefined,
+      {},
+      { how: 'any' },
+      { how: 'trusted' },
+      { how: 'trusted', sites: ['https://x.com'] },
+      { how: 'trusted', sites: ['*.x.com'] },
+      { how: 'trusted', sites: Array.from({ length: 501 }, (_, i) => `a${i}.com`) },
+    ]) {
+      rejects(() => image(ask))
+    }
+    rejects(() => posix['links.image']({ url, ask: { how: 'click' } }))
     expect(posix['sessions.entry']({ sessionId: 's', entryId: 'toolu_1', more: 1 })).toEqual({
       sessionId: 's',
       entryId: 'toolu_1',
@@ -3673,6 +3719,12 @@ describe('computer use requests', () => {
     expect(posix['git.repositories']({ projectPath: '/p', extra: 1 })).toEqual({
       projectPath: '/p',
     })
+    expect(
+      posix['git.repositories']({ projectPath: '/p', repositories: ['/p/a', '/b', '/b'] }),
+    ).toEqual({ projectPath: '/p', repositories: ['/p/a', '/b'] })
+    for (const repositories of [[], ['a'], [1], '/p/a', Array(129).fill('/p/a')]) {
+      rejects(() => posix['git.repositories']({ projectPath: '/p', repositories }))
+    }
     rejects(() => posix['git.repositories']({ projectPath: 'relative' }))
     rejects(() => posix['git.repositories']({}))
     rejects(() => windows['git.repositories']({ projectPath: '/posix' }))
@@ -5617,6 +5669,56 @@ describe('worktree requests', () => {
           worktree: bad,
         }),
       )
+    }
+  })
+
+  it('takes the steps the user leaves out only as a list of step ids', () => {
+    const start = {
+      projectPath: '/repo',
+      workflowId: 'reviewed',
+      text: 'Ship feature',
+      agentId: 'codex',
+    }
+    const answer = { id: 'wfs-aaaaaaaaaaaa', answer: 'start' }
+    const skip = ['review', 'test', 'review']
+    expect(posix['tasks.start']({ ...start, skip })).toMatchObject({ skip: ['review', 'test'] })
+    expect(posix['workflows.answerSuggestion']({ ...answer, skip })).toEqual({
+      ...answer,
+      skip: ['review', 'test'],
+    })
+    expect(posix['tasks.start'](start)).not.toHaveProperty('skip')
+    const many = Array.from({ length: 200 }, (_, i) => `step-${i}`)
+    for (const bad of ['review', null, [''], [1], ['a'.repeat(65)], many]) {
+      rejects(() => posix['tasks.start']({ ...start, skip: bad }))
+      rejects(() => posix['workflows.answerSuggestion']({ ...answer, skip: bad }))
+    }
+  })
+
+  it('checks what changes a running task: a step left out, an early end, another outcome', () => {
+    const taskId = 't-0123456789ab'
+    const skipped = { taskId, stepId: 'review', skip: true }
+    expect(posix['tasks.skipStep']({ ...skipped, more: 1 })).toEqual(skipped)
+    for (const bad of [{ skip: undefined }, { skip: 'yes' }, { stepId: '' }, { taskId: '../x' }]) {
+      rejects(() => posix['tasks.skipStep']({ ...skipped, ...bad }))
+    }
+
+    expect(posix['tasks.finishEarly']({ taskId })).toEqual({ taskId })
+    rejects(() => posix['tasks.finishEarly']({}))
+
+    const changed = { taskId, stepId: 'review', outcome: 'Fail' }
+    expect(posix['tasks.changeOutcome'](changed)).toEqual(changed)
+    expect(posix['tasks.changeOutcome']({ ...changed, note: 'Make it blue' })).toEqual({
+      ...changed,
+      note: 'Make it blue',
+    })
+    for (const bad of [
+      { outcome: '' },
+      { outcome: 'x'.repeat(61) },
+      { note: 5 },
+      { note: 'x'.repeat(200_000) },
+      { stepId: undefined },
+    ]) {
+      rejects(() => posix['tasks.changeOutcome']({ ...changed, ...bad }))
     }
   })
 

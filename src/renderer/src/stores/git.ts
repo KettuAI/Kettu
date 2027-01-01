@@ -47,6 +47,8 @@ import {
   needsRepositorySummaries,
   normalizeRepoPathKey,
   projectsWithRepoPath,
+  sameRepoPath,
+  withReadSummaries,
 } from './project-repos'
 import { applyFetchedStatusesToSummaries, isNoRemoteFetchError } from './board-git'
 
@@ -534,6 +536,7 @@ export function showProjects(paths: readonly string[]): void {
   const next = [...new Set(paths)]
   if (next.length === livePaths.length && next.every((path, i) => path === livePaths[i])) return
   const previous = livePaths
+  const shownBefore = shownRepositoryProjects()
   livePaths = next
   for (const path of previous) {
     if (next.includes(path)) continue
@@ -554,6 +557,29 @@ export function showProjects(paths: readonly string[]): void {
       .then((pr) => receiveCurrentPr(projectPath, pr))
       .catch(() => {})
   }
+  // What turns changed in a project that was out of view until now.
+  for (const summaryKey of shownRepositoryProjects()) {
+    if (shownBefore.has(summaryKey) || !staleRepositories.has(summaryKey)) continue
+    void loadProjectRepositories(summaryKey, { force: true }).catch(() => {})
+  }
+}
+
+/** The projects and worktrees in view that have several repositories, by their summaries' key. */
+export function shownRepositoryProjects(): Set<string> {
+  const projects = useProjectsStore.getState().projects
+  const loadedKeys = Object.keys(useGitStore.getState().repositories)
+  const shown = new Set<string>()
+  for (const livePath of livePaths) {
+    for (const project of projectsWithRepoPath(projects, livePath)) {
+      if (needsRepositorySummaries(project)) shown.add(project.path)
+    }
+    for (const summaryKey of loadedKeys) {
+      if (!isPathWithinRepo(livePath, summaryKey)) continue
+      const matched = projects.find((project) => project.path === summaryKey)
+      if (!matched || needsRepositorySummaries(matched)) shown.add(summaryKey)
+    }
+  }
+  return shown
 }
 
 /** Refreshes the shown projects, for window focus; the host coalesces repeated calls. */
@@ -566,25 +592,11 @@ export function refreshShownProject(): void {
   }
   // Only refresh multi-repo summaries for projects/worktrees currently in view; inactive sidebar
   // projects stay on demand (hover, open, or turn completion) to avoid background git status storms.
-  const projects = useProjectsStore.getState().projects
   const loadedSummaries = useGitStore.getState().repositories
-  const shownSummaryKeys = new Set<string>()
-  for (const livePath of livePaths) {
-    for (const project of projectsWithRepoPath(projects, livePath)) {
-      if (needsRepositorySummaries(project) && project.path in loadedSummaries) {
-        shownSummaryKeys.add(project.path)
-      }
+  for (const summaryKey of shownRepositoryProjects()) {
+    if (summaryKey in loadedSummaries) {
+      void loadProjectRepositories(summaryKey, { force: true }).catch(() => {})
     }
-    for (const summaryKey of Object.keys(loadedSummaries)) {
-      if (!isPathWithinRepo(livePath, summaryKey)) continue
-      const matched = projects.find((project) => project.path === summaryKey)
-      if (!matched || needsRepositorySummaries(matched)) {
-        shownSummaryKeys.add(summaryKey)
-      }
-    }
-  }
-  for (const summaryKey of shownSummaryKeys) {
-    void loadProjectRepositories(summaryKey, { force: true }).catch(() => {})
   }
   syncReferences(true)
 }
@@ -634,11 +646,8 @@ export function forgetHostGit(hostId: string): void {
   for (const path of repoAllRefreshInFlight.keys()) {
     if (hostOfPath(path) === hostId) repoAllRefreshInFlight.delete(path)
   }
-  for (const [path, timer] of repoRefreshTimers) {
-    if (hostOfPath(path) === hostId) {
-      clearTimeout(timer)
-      repoRefreshTimers.delete(path)
-    }
+  for (const path of staleRepositories) {
+    if (hostOfPath(path) === hostId) staleRepositories.delete(path)
   }
   for (const key of activePullRequestDrafts.keys()) {
     if (key.startsWith(prefix)) activePullRequestDrafts.delete(key)
@@ -697,11 +706,11 @@ export function forgetHostGit(hostId: string): void {
 }
 
 const REPO_CACHE_MS = 4_000
-const REPO_TURN_DEBOUNCE_MS = 1_500
 const MULTI_REPO_FETCH_CONCURRENCY = 4
 const repoLoads = new Map<string, Promise<RepositorySummary[]>>()
 const repoLoadedAt = new Map<string, number>()
-const repoRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
+/** Projects in which a turn ended since all of their repositories were read. */
+export const staleRepositories = new Set<string>()
 const repoAllRefreshInFlight = new Map<string, Promise<RefreshAllRepositoriesResult>>()
 
 /** 多仓库项目统一刷新的聚合结果，供看板顶部按钮反馈执行状态。 */
@@ -722,13 +731,14 @@ export interface RefreshAllRepositoriesResult {
 
 /**
  * Loads lightweight summaries of every Git repository in `projectPath`, deduplicating concurrent
- * requests and skipping classic single-root projects so they incur no extra RPC overhead.
+ * requests and skipping classic single-root projects so they incur no extra RPC overhead. `only`
+ * reads these repositories again whatever is cached, and keeps what is known of the others.
  */
 export function loadProjectRepositories(
   projectPath: string,
-  opts?: { force?: boolean },
+  opts?: { force?: boolean; only?: string[] },
 ): Promise<RepositorySummary[]> {
-  const force = opts?.force === true
+  const force = opts?.force === true || opts?.only !== undefined
   const project = useProjectsStore.getState().projects.find((p) => p.path === projectPath)
   if (!force && project) {
     if (isSingleRootRepoProject(project)) return Promise.resolve([])
@@ -758,10 +768,16 @@ export function loadProjectRepositories(
     repositoriesError: { ...s.repositoriesError, [projectPath]: null },
   }))
 
-  const run = host('git.repositories', { projectPath })
+  // Some alone need what is known of the others, which a read under way may still replace.
+  const known = (root: string) => cached?.some((item) => sameRepoPath(item.root, root)) === true
+  const only = !pending && opts?.only?.every(known) ? opts.only : null
+  if (only === null) staleRepositories.delete(projectPath)
+  const run = host('git.repositories', { projectPath, ...(only && { repositories: only }) })
     .then(
-      (summaries) => {
-        repoLoadedAt.set(projectPath, Date.now())
+      (read) => {
+        const held = useGitStore.getState().repositories[projectPath] ?? []
+        const summaries = only ? withReadSummaries(held, read) : read
+        if (only === null) repoLoadedAt.set(projectPath, Date.now())
         useGitStore.setState((s) => ({
           repositories: { ...s.repositories, [projectPath]: summaries },
           repositoriesLoading: { ...s.repositoriesLoading, [projectPath]: false },
@@ -782,21 +798,8 @@ export function loadProjectRepositories(
       if (repoLoads.get(projectPath) === run) repoLoads.delete(projectPath)
     })
 
-  repoLoads.set(projectPath, run)
+  if (only === null) repoLoads.set(projectPath, run)
   return run
-}
-
-/** Schedules a debounced summary refresh for a multi-repo project (e.g. after a session turn ends). */
-export function scheduleProjectRepositoriesRefresh(projectPath: string): void {
-  const existing = repoRefreshTimers.get(projectPath)
-  if (existing) clearTimeout(existing)
-  repoRefreshTimers.set(
-    projectPath,
-    setTimeout(() => {
-      repoRefreshTimers.delete(projectPath)
-      void loadProjectRepositories(projectPath, { force: true }).catch(() => {})
-    }, REPO_TURN_DEBOUNCE_MS),
-  )
 }
 
 /**

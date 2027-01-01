@@ -372,7 +372,10 @@ const CALLOUT_ICONS: Record<CalloutKind, IconSvgElement> = {
   caution: AlertDiamondIcon,
 }
 
-const codePlugin = createCodePlugin({ themes: [kettuCodeTheme('light'), kettuCodeTheme('dark')] })
+const codePlugin = createCodePlugin({
+  themes: [kettuCodeTheme('light'), kettuCodeTheme('dark')],
+  compilesAtOnce: true,
+})
 type Language = Parameters<typeof codePlugin.highlight>[0]['language']
 const highlight: Highlight = (code, language, done) =>
   codePlugin.highlight(

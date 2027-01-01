@@ -3,8 +3,17 @@
 // Zero scripts, zero binaries, zero private paths or credentials.
 
 import { parseDocument, stringify, visit } from 'yaml'
+import { languageTag } from './listing-locale'
 import { isReadmeFile, LISTING_FILE } from './listing-manifest'
-import type { BotAvatarPalette, BotAvatarPreset } from './bots'
+import {
+  BOT_MAX_CONCURRENT_MAX,
+  BOT_MAX_CONCURRENT_MIN,
+  BOT_MAX_DAILY_MAX,
+  BOT_MAX_DAILY_MIN,
+  type BotAvatarPalette,
+  type BotAvatarPreset,
+} from './bots'
+import { isTimeLimit, TIME_LIMITS } from './routines'
 
 export const BOT_TEMPLATE_FORMAT = 1 as const
 export const BOT_TEMPLATE_MANIFEST = 'bot.yaml'
@@ -285,6 +294,8 @@ export interface BotTemplateManifest {
     events: string[]
   }
   starters: string[]
+  /** The starters by language, when the template gives them so. */
+  startersByLanguage?: Record<string, string[]>
 }
 
 export type BotTemplateSource =
@@ -464,6 +475,28 @@ function cleanLine(value: unknown, max: number): string | null {
   const text = value.trim()
   if (text === '' || text.length > max || /[\r\n\0]/.test(text)) return null
   return text
+}
+
+function cleanStarters(list: readonly unknown[]): string[] {
+  return list
+    .slice(0, BOT_TEMPLATE_LIMITS.starters)
+    .map((line) => cleanLine(line, 160))
+    .filter((line): line is string => line !== null)
+}
+
+const wholeNumber = (min: number, max: number) => ({
+  allows: (value: number) => Number.isInteger(value) && value >= min && value <= max,
+  says: `a whole number from ${min} to ${max}`,
+})
+
+/** The limits a template may set, each within what a Bot can have. */
+const TEMPLATE_LIMITS = {
+  maxConcurrent: wholeNumber(BOT_MAX_CONCURRENT_MIN, BOT_MAX_CONCURRENT_MAX),
+  maxDailyRuns: wholeNumber(BOT_MAX_DAILY_MIN, BOT_MAX_DAILY_MAX),
+  maxRunMinutes: {
+    allows: (value: number) => isTimeLimit(value),
+    says: `one of ${TIME_LIMITS.join(', ')}`,
+  },
 }
 
 function readLocalizedText(
@@ -810,14 +843,11 @@ export function validateBotTemplateFiles(
     if (rawEffort) defaults.effort = rawEffort
     if (isObject(parsed.defaults.limits)) {
       const lim: NonNullable<NonNullable<BotTemplateManifest['defaults']>['limits']> = {}
-      if (typeof parsed.defaults.limits.maxConcurrent === 'number') {
-        lim.maxConcurrent = parsed.defaults.limits.maxConcurrent
-      }
-      if (typeof parsed.defaults.limits.maxDailyRuns === 'number') {
-        lim.maxDailyRuns = parsed.defaults.limits.maxDailyRuns
-      }
-      if (typeof parsed.defaults.limits.maxRunMinutes === 'number') {
-        lim.maxRunMinutes = parsed.defaults.limits.maxRunMinutes
+      for (const [key, { allows, says }] of Object.entries(TEMPLATE_LIMITS)) {
+        const value = parsed.defaults.limits[key]
+        if (value === undefined || value === null) continue
+        if (typeof value === 'number' && allows(value)) lim[key as keyof typeof lim] = value
+        else wrong(`defaults.limits.${key} must be ${says}.`)
       }
       if (Object.keys(lim).length > 0) defaults.limits = lim
     }
@@ -967,21 +997,16 @@ export function validateBotTemplateFiles(
     : []
 
   // Starters
-  const starters: string[] = []
+  let starters: string[] = []
+  const startersByLanguage: Record<string, string[]> = {}
   if (Array.isArray(parsed.starters)) {
-    for (const s of parsed.starters.slice(0, BOT_TEMPLATE_LIMITS.starters)) {
-      const clean = cleanLine(s, 160)
-      if (clean) starters.push(clean)
-    }
+    starters = cleanStarters(parsed.starters)
   } else if (isObject(parsed.starters)) {
-    const firstList =
-      (Array.isArray(parsed.starters.en)
-        ? parsed.starters.en
-        : Object.values(parsed.starters).find(Array.isArray)) ?? []
-    for (const s of (firstList as unknown[]).slice(0, BOT_TEMPLATE_LIMITS.starters)) {
-      const clean = cleanLine(s, 160)
-      if (clean) starters.push(clean)
+    for (const [language, list] of Object.entries(parsed.starters)) {
+      const lines = Array.isArray(list) ? cleanStarters(list) : []
+      if (languageTag(language) && lines.length > 0) startersByLanguage[language] = lines
     }
+    starters = startersByLanguage.en ?? Object.values(startersByLanguage)[0] ?? []
   }
 
   if (problems.length > 0 || !nameInfo.text) {
@@ -1020,6 +1045,7 @@ export function validateBotTemplateFiles(
     tools: { skills, mcp },
     suggestedEntries: { routines, channels, events },
     starters,
+    ...(Object.keys(startersByLanguage).length > 1 ? { startersByLanguage } : {}),
   }
 
   return {

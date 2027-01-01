@@ -6,11 +6,8 @@ import {
   DIGEST_DIFF_BYTES,
   DIGEST_INPUT_BYTES,
   DIGEST_OUTPUT_BYTES,
-  digestEntries,
-  digestEntry,
-  isPageDigested,
-  markPageDigested,
-} from './digest'
+} from '@shared/tool-digest'
+import { digestEntries, digestEntry, isPageDigested, markPageDigested } from './digest'
 
 const tool = (changes: Partial<ToolEntry> = {}): ToolEntry => ({
   kind: 'tool',

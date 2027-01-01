@@ -9,7 +9,9 @@ import { createExec } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
 import { createWorktreeGit } from '../worktrees/git'
 import { BranchWorktrees, keptWorktrees, taskWorktreeRemoval } from './branch-worktrees'
+import { createTaskGit } from './git'
 import type { LaneRecord, TaskRecord } from './model'
+import { abortWorktreeMerge, mergeWorktreeBranch, worktreeMergeState } from './worktree-git'
 
 const ENV = {
   GIT_AUTHOR_NAME: 't',
@@ -342,5 +344,31 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
       const own = (await branches.left(record)).find((entry) => entry.own)
       expect(own!.state).toMatchObject({ unpushed: 1, merged: false })
     })
+  })
+
+  it('gives up a merge that conflicts, which leaves the folder as it was', async () => {
+    const taskGit = createTaskGit(createExec(() => ({ ...process.env, ...ENV })).exec)
+    const main = worktree('task')
+    const front = worktree('task-front')
+    for (const [at, text] of [
+      [main.path, 'main'],
+      [front.path, 'front'],
+    ] as const) {
+      await writeFile(path.join(at, 'a.txt'), text)
+      git(at, 'commit', '-q', '-am', text)
+    }
+    await writeFile(path.join(main.path, 'draft.txt'), 'not committed')
+    const head = git(main.path, 'rev-parse', 'HEAD')
+
+    const result = await mergeWorktreeBranch(taskGit, main, front, 'Merge task-front')
+    expect(result).toEqual({ merged: false, conflicts: ['a.txt'], error: null })
+    await abortWorktreeMerge(taskGit, main)
+
+    expect(await worktreeMergeState(taskGit, main)).toEqual({ merging: false, conflicts: [] })
+    expect(git(main.path, 'rev-parse', 'HEAD')).toBe(head)
+    expect(git(main.path, 'status', '--porcelain')).toBe('?? draft.txt')
+    expect(git(main.path, 'show', 'HEAD:a.txt')).toBe('main')
+    // Without one, it does nothing.
+    await abortWorktreeMerge(taskGit, main)
   })
 })

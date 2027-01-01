@@ -221,11 +221,18 @@ jobs:
           fi
           xcodebuild -version
       # scrcpy's server for Android, checked by its SHA-256, the MCP bridge on every runner with the
-      # runner's Rust, and on macOS the iOS helpers and the notch island's, built from native/ with
-      # its Xcode; the package ships them as the helpers resource.
+      # runner's Rust, kettu-core with the Go installed below, and on macOS the iOS helpers and the
+      # notch island's, built from native/ with its Xcode; the package ships them as the helpers
+      # resource.
       - name: Show the Rust toolchain
         shell: bash
         run: cargo --version || echo "::warning::No Rust on this runner; it ships without the MCP bridge"
+      # For kettu-core, which is switched off and so holds up no release.
+      - uses: actions/setup-go@v7
+        continue-on-error: true
+        with:
+          go-version-file: native/core/go.mod
+          cache-dependency-path: native/core/go.sum
       - name: Fetch and build the device helpers
         run: node tools/install/device-helpers.mjs
       # Rebuild node-pty inside an AlmaLinux 8 (glibc 2.28) container so both the Linux daemon
@@ -310,6 +317,18 @@ jobs:
           check "$mount/Kettu.app"
           ditto -x -k dist/*.zip "$unzipped"
           check "$unzipped/Kettu.app"
+      # Started as it was packaged and signed. While it is switched off a failure shows on the run but
+      # holds up no release.
+      - name: Try kettu-core from the package
+        continue-on-error: true
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            macOS) program="$(ls -d dist/mac*/Kettu.app | head -n 1)/Contents/Resources/helpers/kettu-core" ;;
+            Windows) program="$(ls -d dist/win*-unpacked | head -n 1)/resources/helpers/kettu-core.exe" ;;
+            *) program="$(ls -d dist/linux*-unpacked | head -n 1)/resources/helpers/kettu-core" ;;
+          esac
+          node tools/workflow/check-core.mjs "$program"
       # No build is released unless it opens and every page of it does: the packaged app is opened
       # in a throwaway profile and clicked through (the first run, the sidebar, the composer's menus
       # and every Settings section), in English with the classic sidebar and in Chinese with the

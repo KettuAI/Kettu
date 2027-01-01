@@ -699,9 +699,17 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
       providerModelEffortLevels('deepseek', {
         id: 'deepseek-chat',
       }),
-    ).toEqual([])
+    ).toEqual(['off', 'low', 'high', 'max'])
 
-    expect(providerModelEffortLevels('deepseek', null)).toEqual([])
+    expect(providerModelEffortLevels('deepseek', null)).toEqual(['off', 'low', 'high', 'max'])
+    expect(providerModelEffortLevels('deepseek', undefined)).toEqual(['off', 'low', 'high', 'max'])
+
+    expect(
+      providerModelEffortLevels('deepseek', {
+        id: 'plain-non-reasoning',
+        reasoning: false,
+      }),
+    ).toEqual([])
 
     const optionWithOff = buildProviderEffortOption('deepseek', {
       id: 'deepseek-v4.1-flash',
@@ -733,12 +741,22 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
     )
     expect(optionWithPicked?.value).toBe('off')
 
-    // DeepSeek custom provider resolution must not inherit colliding official cached levels.
+    // DeepSeek custom provider resolution must not inherit colliding official cached levels:
+    // reasoning: false offers none, while unknown reasoning uses DSH defaults rather than cached choices.
     const collidingProvider = {
       models: [
         {
           id: 'deepseek-flash',
           name: 'Custom Flash Plain',
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'custom' as const,
+          reasoning: false,
+        },
+        {
+          id: 'deepseek-v4-unknown',
+          name: 'Custom Unknown Reasoning',
           contextWindow: null,
           price: null,
           enabled: true,
@@ -769,6 +787,17 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
           { value: 'max', name: 'Max' },
         ],
       },
+      'deepseek-v4-unknown': {
+        id: 'effort',
+        name: 'Reasoning',
+        category: 'thought_level',
+        type: 'select',
+        value: 'medium',
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+        ],
+      },
       'deepseek-v4-pro': {
         id: 'effort',
         name: 'Reasoning',
@@ -793,6 +822,40 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
         pickedValue: 'high',
       }),
     ).toBeUndefined()
+    expect(
+      resolvePickerEffortOption({
+        isBotMode: false,
+        harnessId: 'deepseek',
+        providerView: { providerId: 'p-custom', protocol: 'chat', model: 'deepseek-flash' },
+        providerRecord: collidingProvider,
+        knownLevels: officialCached,
+        fallbackOption: undefined,
+        pickedValue: 'high',
+      }),
+    ).toBeUndefined()
+
+    const customUnknown = resolveProviderEffortOption({
+      harnessId: 'deepseek',
+      providerView: { providerId: 'p-custom', protocol: 'chat', model: 'deepseek-v4-unknown' },
+      providerRecord: collidingProvider,
+      knownLevels: officialCached,
+      fallbackOption: undefined,
+      pickedValue: 'high',
+    })
+    expect(customUnknown?.id).toBe('effort')
+    expect(customUnknown?.value).toBe('high')
+    expect(customUnknown?.choices.map((c) => c.value)).toEqual(['off', 'low', 'high', 'max'])
+
+    const pickerUnknown = resolvePickerEffortOption({
+      isBotMode: false,
+      harnessId: 'deepseek',
+      providerView: { providerId: 'p-custom', protocol: 'chat', model: 'deepseek-v4-unknown' },
+      providerRecord: collidingProvider,
+      knownLevels: officialCached,
+      fallbackOption: undefined,
+      pickedValue: 'high',
+    })
+    expect(pickerUnknown).toEqual(customUnknown)
     const optionWithMedium = buildProviderEffortOption(
       'deepseek',
       {

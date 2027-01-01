@@ -39,6 +39,7 @@ import { PaneContext, usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { RestartBanner } from './restart-banner'
+import { useFollows } from '@renderer/hooks/use-follows'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { errorMessage, host, resolveSessionHost } from '@renderer/lib/host'
 import { dispatchGoalAction } from '@renderer/lib/remote-session-compat'
@@ -48,7 +49,12 @@ import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
 import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
 import { openBotSwarm } from '@renderer/stores/bot-panel'
-import { ensureFiles, ensureFreshFiles, keepFilesFresh, refreshFiles } from '@renderer/stores/files'
+import {
+  ensureFiles,
+  ensureFreshFiles,
+  keepFilesFresh,
+  retryFileLists,
+} from '@renderer/stores/files'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import {
   findProjectForSession,
@@ -116,6 +122,9 @@ import { useWaitingPause } from './use-waiting-pause'
 import { firstWaiting, pressWaitingCard } from './waiting-card'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
+
+/** The longest a loaded conversation waits for its turn while other updates keep coming. */
+const THREAD_LIMIT_MS = 600
 
 /** A session: its thread, and the composer or the subagent bar under it. */
 export function SessionView({
@@ -298,6 +307,8 @@ function SessionBody({
   const empty = useThreadsStore((s) => (s.replicas[sessionId]?.state?.order.length ?? 0) === 0)
   const session = useSessionView(sessionId)
   const renderersReady = useRenderersReady()
+  // The composer and the thread in one go would hold the window up when a conversation has loaded.
+  const showsThread = useFollows(!!session && renderersReady, THREAD_LIMIT_MS)
   const hostId = hostOfSession(summary)
   const name = agentName(summary.agentId, hostId)
   const agentRemoved = useAgentsStore((s) => isAgentRemoved(s, summary.agentId, hostId))
@@ -368,16 +379,13 @@ function SessionBody({
     }
   }, [workspaceRootsKey])
 
-  const wasRunningRef = useRef(false)
+  // The end of a turn refreshes them by itself, whether the session shows or not.
+  const rootsBefore = useRef(workspaceRootsKey)
   useEffect(() => {
     const roots = workspaceRootsKey.split('\0').filter(Boolean)
-    const turnEnded = wasRunningRef.current && !running
-    wasRunningRef.current = running
+    if (rootsBefore.current !== workspaceRootsKey) retryFileLists(roots)
+    rootsBefore.current = workspaceRootsKey
     if (roots.length === 0) return
-    if (turnEnded) {
-      for (const root of roots) refreshFiles(root)
-      return
-    }
     return scheduleAfterPaintIdle(() => {
       for (const root of roots) {
         if (running) ensureFiles(root)
@@ -641,7 +649,7 @@ function SessionBody({
         )}
       </ColumnScroller>
     )
-  } else if (!renderersReady) {
+  } else if (!showsThread) {
     body = (
       <ColumnScroller>
         <ThreadSkeleton />
@@ -848,9 +856,13 @@ function SessionBody({
             />
           )}
         </VisitPresence>
-        <EachVisit>
-          <Announcer summary={summary} name={name} />
-        </EachVisit>
+        {/* In a box of its own: an element that comes or goes right in the session's can have the
+            browser restyle the whole session. */}
+        <div className="contents">
+          <EachVisit>
+            <Announcer summary={summary} name={name} />
+          </EachVisit>
+        </div>
         <PausedTitle pause={waitingPause.keys} />
         {sides && <SideChats sessionId={sessionId} connected={!away} />}
       </div>

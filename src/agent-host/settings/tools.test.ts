@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { gateFor, type AccessTier } from '../permission-gates'
+import { chooseAtLimitTakeover, resolveAtLimitRule } from '@shared/at-limit'
 import type { SettingsSnapshot } from '@shared/host-control'
 import type { ModeRank } from '@shared/permission-modes'
 import { DEFAULT_SETTINGS, type SettingsFile, type SettingsPatch } from '@shared/settings'
@@ -1016,13 +1017,21 @@ describe('SettingsTools agents.at-limit failover chain preservation (#13373)', (
     { id: 'claude-code', name: 'Claude Code', harnessId: 'claude-code' },
   ] as const
 
-  function makeAtLimitTools(directAccess: boolean, initial: Partial<SettingsFile> = {}) {
+  function makeAtLimitTools(
+    directAccess: boolean,
+    initial: Partial<SettingsFile> = {},
+    agents: Awaited<ReturnType<SettingsToolsDeps['local']>>['agents'] = [...localAgents],
+  ) {
     let file: SettingsFile = {
       ...structuredClone(DEFAULT_SETTINGS),
       ...initial,
       general: { ...DEFAULT_SETTINGS.general, ...initial.general },
     }
     const recorded: SettingChangeItem[] = []
+    const applySpy = vi.fn(async (patch: SettingsPatch) => {
+      file = mergeSettings(file, patch)
+      return snapshot()
+    })
     const snapshot = (): SettingsSnapshot => ({
       file: structuredClone(file),
       facts: {},
@@ -1031,13 +1040,10 @@ describe('SettingsTools agents.at-limit failover chain preservation (#13373)', (
     const tools = new SettingsTools({
       platform: 'linux',
       read: async () => snapshot(),
-      apply: async (patch) => {
-        file = mergeSettings(file, patch)
-        return snapshot()
-      },
+      apply: applySpy,
       setPluginSetting: vi.fn(async () => {}),
       local: async () => ({
-        agents: [...localAgents],
+        agents,
         harnesses: [
           { id: 'codex', name: 'Codex' },
           { id: 'claude-code', name: 'Claude Code' },
@@ -1063,6 +1069,7 @@ describe('SettingsTools agents.at-limit failover chain preservation (#13373)', (
     return {
       tools,
       recorded,
+      applySpy,
       file: () => file,
       setFile: (next: SettingsFile) => {
         file = next
@@ -1076,8 +1083,23 @@ describe('SettingsTools agents.at-limit failover chain preservation (#13373)', (
       general: { ...DEFAULT_SETTINGS.general, autoSwitchAccountOnLimit: true },
     })
 
-    // Direct patch matching legacy mode leaves atLimit unset instead of writing empty to: [].
-    expect(CATALOG['agents.at-limit'].patch?.('swap', h.file(), 'codex')).toEqual({})
+    const liveCtx = {
+      platform: 'linux' as const,
+      desktop: true,
+      cloud: false,
+      agents: [...localAgents],
+      harnesses: [
+        { id: 'codex' as const, name: 'Codex' },
+        { id: 'claude-code' as const, name: 'Claude Code' },
+      ],
+      modes: {},
+      plugins: [],
+    }
+    // Without ctx, stale agentOrder ['pi'] has no same-harness peer, so legacy mode is wait.
+    expect(CATALOG['agents.at-limit'].patch?.('wait', h.file(), 'codex')).toEqual({})
+    expect(() => CATALOG['agents.at-limit'].patch?.('swap', h.file(), 'codex')).toThrow()
+    // With ctx exposing live codex~2, legacy mode is swap and patch returns {} instead of to: [].
+    expect(CATALOG['agents.at-limit'].patch?.('swap', h.file(), 'codex', liveCtx)).toEqual({})
     expect(h.file().atLimit.codex).toBeUndefined()
 
     // Switching away from legacy swap records wait, and switching back seeds live peers (not []).
@@ -1104,16 +1126,225 @@ describe('SettingsTools agents.at-limit failover chain preservation (#13373)', (
       to: [{ agent: 'claude-code', model: 'opus' }],
     })
 
-    // Unset agent switching from non-legacy wait to swap skips disabled peers instead of writing [].
+    // Unset agent with no enabled same-harness peer refuses swap instead of seeding a model-less
+    // cross-harness step that fails at runtime with model_unavailable.
     const next = structuredClone(h.file())
     delete next.atLimit.codex
     next.general.autoSwitchAccountOnLimit = false
     next.disabledAgents = ['codex~2']
     h.setFile(next)
-    await h.tools.call(caller, CHANGE_SETTINGS, {
+    const refused = await h.tools.call(caller, CHANGE_SETTINGS, {
       changes: [{ id: 'agents.at-limit:codex', value: 'swap' }],
     })
-    expect(h.file().atLimit.codex).toEqual({ mode: 'swap', to: [{ agent: 'claude-code' }] })
+    expect(refused.isError).toBe(true)
+    expect(h.file().atLimit.codex).toBeUndefined()
+
+    // End-to-end verification: seeded same-harness rule resolves and takes over without model_unavailable.
+    const modelOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model' as const,
+      type: 'select' as const,
+      value: 'gpt-5',
+      choices: [{ value: 'gpt-5', name: 'GPT-5', modelId: 'gpt-5' }],
+    }
+    const seededRule = resolveAtLimitRule({
+      agentId: 'codex',
+      atLimit: { codex: { mode: 'swap', to: [{ agent: 'codex~2' }] } },
+      agentOrder: ['codex', 'codex~2', 'claude-code'],
+    })
+    const takeover = chooseAtLimitTakeover({
+      home: { agentId: 'codex', model: 'gpt-5' },
+      currentAgentId: 'codex',
+      rule: seededRule,
+      homeConfig: [modelOption],
+      candidates: [
+        { id: 'codex', name: 'Codex', state: 'ready', config: [modelOption] },
+        { id: 'codex~2', name: 'Codex 2', state: 'ready', config: [modelOption] },
+        { id: 'claude-code', name: 'Claude Code', state: 'ready', config: [] },
+      ],
+      now: 1,
+    })
+    expect(takeover.target?.agentId).toBe('codex~2')
+    expect(takeover.skipped).toEqual([])
+  })
+
+  it('aligns legacy mode with resolveAtLimitRule and avoids empty swap rules (Triggers A & B)', async () => {
+    const ctx = {
+      platform: 'linux' as const,
+      desktop: true,
+      cloud: false,
+      agents: [...localAgents],
+      harnesses: [
+        { id: 'codex' as const, name: 'Codex' },
+        { id: 'claude-code' as const, name: 'Claude Code' },
+      ],
+      modes: {},
+      plugins: [],
+    }
+
+    // Trigger A: autoSwitchAccountOnLimit is on, codex~2 is disabled, only cross-harness claude-code is enabled.
+    const hA = makeAtLimitTools(true, {
+      agentOrder: ['codex', 'codex~2', 'claude-code'],
+      disabledAgents: ['codex~2'],
+      general: {
+        ...DEFAULT_SETTINGS.general,
+        autoSwitchAccountOnLimit: true,
+        continueAfterLimit: true,
+      },
+    })
+    const expectedA = resolveAtLimitRule({
+      agentId: 'codex',
+      atLimit: hA.file().atLimit,
+      autoSwitchAccountOnLimit: true,
+      continueAfterLimit: true,
+      agentOrder: ['codex', 'claude-code'],
+    })
+    expect(expectedA.mode).toBe('wait')
+    expect(CATALOG['agents.at-limit'].get?.(hA.file(), 'codex', ctx)).toBe('wait')
+    expect(CATALOG['agents.at-limit'].patch?.('wait', hA.file(), 'codex', ctx)).toEqual({})
+    expect(() => CATALOG['agents.at-limit'].patch?.('swap', hA.file(), 'codex', ctx)).toThrow()
+
+    await hA.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.at-limit:codex', value: 'stop' }],
+    })
+    expect(hA.file().atLimit.codex).toEqual({ mode: 'stop', to: [] })
+    await hA.tools.undo(hA.recorded)
+    expect(hA.file().atLimit.codex).toBeUndefined()
+
+    const stopFile = structuredClone(hA.file())
+    stopFile.general.continueAfterLimit = false
+    expect(CATALOG['agents.at-limit'].get?.(stopFile, 'codex', ctx)).toBe('stop')
+    expect(
+      resolveAtLimitRule({
+        agentId: 'codex',
+        autoSwitchAccountOnLimit: true,
+        continueAfterLimit: false,
+        agentOrder: ['codex', 'claude-code'],
+      }).mode,
+    ).toBe('stop')
+
+    // Trigger B: autoSwitchAccountOnLimit is on with only one enabled agent.
+    const soloAgents = [{ id: 'codex' as const, name: 'Codex', harnessId: 'codex' as const }]
+    const hB = makeAtLimitTools(
+      true,
+      {
+        agentOrder: ['codex'],
+        general: {
+          ...DEFAULT_SETTINGS.general,
+          autoSwitchAccountOnLimit: true,
+          continueAfterLimit: true,
+        },
+      },
+      soloAgents,
+    )
+    expect(
+      CATALOG['agents.at-limit'].get?.(hB.file(), 'codex', { ...ctx, agents: soloAgents }),
+    ).toBe('wait')
+    await hB.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.at-limit:codex', value: 'stop' }],
+    })
+    await hB.tools.undo(hB.recorded)
+    expect(hB.file().atLimit.codex).toBeUndefined()
+    // Adding a peer later still picks up legacy fallback automatically.
+    expect(
+      resolveAtLimitRule({
+        agentId: 'codex',
+        atLimit: hB.file().atLimit,
+        autoSwitchAccountOnLimit: true,
+        agentOrder: ['codex', 'codex~2'],
+      }),
+    ).toEqual({
+      mode: 'swap',
+      to: [{ agent: 'codex~2' }],
+      waitWhenAllExhausted: true,
+      legacy: true,
+    })
+
+    // Existing empty wait rule refuses swap when no peer exists instead of storing { mode: 'swap', to: [] }.
+    hB.setFile(mergeSettings(hB.file(), { atLimit: { codex: { mode: 'wait', to: [] } } }))
+    const denied = await hB.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.at-limit:codex', value: 'swap' }],
+    })
+    expect(denied.isError).toBe(true)
+    expect(hB.file().atLimit.codex).toEqual({ mode: 'wait', to: [] })
+  })
+
+  it('handles partial snapshots, filters fake-agent without ctx, and skips empty apply', async () => {
+    const partial = {
+      atLimit: { codex: { mode: 'wait' } },
+      general: { autoSwitchAccountOnLimit: true },
+    } as unknown as SettingsFile
+    expect(CATALOG['agents.at-limit'].get?.(partial, 'codex')).toBe('wait')
+    expect(CATALOG['agents.at-limit'].patch?.('wait', partial, 'codex')).toEqual({
+      atLimit: { codex: null },
+    })
+
+    const noCtxFile = {
+      ...structuredClone(DEFAULT_SETTINGS),
+      agentOrder: ['codex', 'fake-agent', 'codex~2'],
+      disabledAgents: ['codex~2'],
+      general: { ...DEFAULT_SETTINGS.general, autoSwitchAccountOnLimit: true },
+    } as SettingsFile
+    expect(CATALOG['agents.at-limit'].get?.(noCtxFile, 'codex')).toBe('wait')
+    expect(() => CATALOG['agents.at-limit'].patch?.('swap', noCtxFile, 'codex')).toThrow()
+
+    // Empty merged patch skips deps.apply when the state changed to match before approval applied.
+    const h = makeAtLimitTools(false, {
+      agentOrder: ['codex', 'codex~2'],
+      general: {
+        ...DEFAULT_SETTINGS.general,
+        autoSwitchAccountOnLimit: false,
+        continueAfterLimit: true,
+      },
+    })
+    const staleEntry = structuredClone(h.file())
+    const answerResolve: { fn?: () => void } = {}
+    let readCount = 0
+    const tools = new SettingsTools({
+      platform: 'linux',
+      read: async () => {
+        readCount += 1
+        if (readCount >= 2) {
+          const matched = structuredClone(staleEntry)
+          matched.general.autoSwitchAccountOnLimit = true
+          return { file: matched, facts: {}, desktop: true }
+        }
+        return { file: structuredClone(staleEntry), facts: {}, desktop: true }
+      },
+      apply: h.applySpy,
+      setPluginSetting: vi.fn(async () => {}),
+      local: async () => ({
+        agents: [...localAgents],
+        harnesses: [
+          { id: 'codex', name: 'Codex' },
+          { id: 'claude-code', name: 'Claude Code' },
+        ],
+        modes: {},
+        plugins: [],
+        facts: {},
+      }),
+      directAccess: () => false,
+      ask: () => ({
+        entryId: 'ask-empty',
+        answer: new Promise((resolve) => {
+          answerResolve.fn = () => resolve({ decision: 'change' })
+        }),
+      }),
+      recorded: () => 'rec-empty',
+      settle: () => {},
+      open: () => true,
+      words: (key) => key,
+      english: (key) => key,
+    })
+    const pending = tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.at-limit:codex', value: 'swap' }],
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    answerResolve.fn?.()
+    await pending
+    expect(h.applySpy).not.toHaveBeenCalled()
   })
 
   it('forwards catalog context through approval (answered) and undo paths', async () => {

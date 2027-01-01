@@ -291,7 +291,10 @@ describe('buildReportFiles and personal details', () => {
               name: "Ann's MacBook",
               direct: { addresses: [{ host: 'home.example.com', port: 60021 }] },
             },
-            thread: { alwaysOpenIn: { 'bank.example.com': 'browser' } },
+            thread: {
+              alwaysOpenIn: { 'bank.example.com': 'browser' },
+              autoLoadImagesFrom: ['photos.example.com'],
+            },
             appearance: { theme: 'dark' },
           },
         }),
@@ -362,7 +365,10 @@ describe('buildReportFiles and personal details', () => {
       .map((line) => JSON.parse(line))
     expect(main[0].data.patch.appearance).toEqual({ theme: 'dark' })
     expect(main[0].data.patch.remote.name).toBe('<set>')
-    expect(main[0].data.patch.thread.alwaysOpenIn).toEqual({ count: 1 })
+    expect(main[0].data.patch.thread).toEqual({
+      alwaysOpenIn: { count: 1 },
+      autoLoadImagesFrom: { count: 1 },
+    })
     expect(main[1].data.patch.proxy.url).toBe('http://<redacted>@proxy.example.com:8080')
     expect(main[1].data.by).toBe('agent')
     expect(main[2].data.item).toBe('p/notes/~%2Fwork%2Facme')

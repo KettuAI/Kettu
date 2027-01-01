@@ -128,9 +128,13 @@ function positiveAmount(value: unknown): number {
   return parsed !== null && parsed > 0 ? parsed : 0
 }
 
+export function hasCodebuddyPlanPrefix(label: string): boolean {
+  return /^codebuddy\b/i.test(label)
+}
+
 function formatPlanTier(planName: string | null): string | undefined {
   if (!planName) return undefined
-  return /^codebuddy\b/i.test(planName) ? planName : `Codebuddy ${planName}`
+  return hasCodebuddyPlanPrefix(planName) ? planName : `Codebuddy ${planName}`
 }
 
 /** Validates `auth.domain` against Codebuddy's allowlisted hosts and returns its `https://` origin. */

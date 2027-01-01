@@ -29,7 +29,7 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
-import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
+import { useGitStore } from '@renderer/stores/git'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import {
   compactDisplayPath,
@@ -45,6 +45,7 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { showRepositories } from '@renderer/stores/turn-repositories'
 import { THIS_COMPUTER } from '@renderer/stores/view'
 import { botRoleSummary, formatBotModelShort } from './bot-row-line'
 import { useHostLabel } from './host-label'
@@ -541,7 +542,7 @@ function ProjectCard({
   const { repos, changes } = useRepoCounts(project)
   const reposPath = project && isMultiRepoProject(project) ? project.path : null
   useEffect(() => {
-    if (reposPath) void loadProjectRepositories(reposPath).catch(() => {})
+    if (reposPath) return showRepositories(reposPath)
   }, [reposPath])
   const hostLabel = useHostLabel(hostId)
   const sessions = [

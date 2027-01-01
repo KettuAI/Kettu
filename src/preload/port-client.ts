@@ -51,7 +51,7 @@ interface Pending {
 }
 
 type Queued =
-  | ({ kind: 'request'; method: string; params: unknown } & Pending)
+  | ({ kind: 'request'; method: string; params: unknown; cause: string | undefined } & Pending)
   | { kind: 'notify'; method: string; params: unknown }
 
 export function portError(code: PortErrorCode, message: string, data?: unknown): PortRejection {
@@ -95,7 +95,7 @@ export class PortClient<Event> {
     if (!options.lazy) this.connect()
   }
 
-  request(method: string, params: unknown): Promise<unknown> {
+  request(method: string, params: unknown, cause?: string): Promise<unknown> {
     if (typeof method !== 'string' || !this.options.methods.includes(method)) {
       return Promise.reject(portError('unknown_method', `Unknown method "${String(method)}"`))
     }
@@ -110,8 +110,8 @@ export class PortClient<Event> {
     }
     return new Promise((resolve, reject) => {
       const pending = this.limited(method, { resolve, reject })
-      if (this.port) this.post(this.port, method, params, pending)
-      else this.enqueue({ kind: 'request', method, params, ...pending })
+      if (this.port) this.post(this.port, method, params, cause, pending)
+      else this.enqueue({ kind: 'request', method, params, cause, ...pending })
     })
   }
 
@@ -230,11 +230,17 @@ export class PortClient<Event> {
     this.state = null
   }
 
-  private post(port: ClientPort, method: string, params: unknown, pending: Pending): void {
+  private post(
+    port: ClientPort,
+    method: string,
+    params: unknown,
+    cause: string | undefined,
+    pending: Pending,
+  ): void {
     const id = this.nextId++
     this.inFlight.set(id, pending)
     try {
-      port.postMessage({ type: 'request', id, method, params })
+      port.postMessage({ type: 'request', id, method, params, ...(cause && { cause }) })
     } catch (error) {
       // Params that cannot be cloned, such as functions, never reach the host.
       this.inFlight.delete(id)
@@ -267,7 +273,7 @@ export class PortClient<Event> {
     for (const entry of queued) {
       if (entry.kind === 'notify') this.postNotify(port, entry.method, entry.params)
       else
-        this.post(port, entry.method, entry.params, {
+        this.post(port, entry.method, entry.params, entry.cause, {
           resolve: entry.resolve,
           reject: entry.reject,
         })

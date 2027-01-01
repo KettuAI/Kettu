@@ -2,6 +2,7 @@
 // session next, and what the user's choice on the delivery card sends into it. Kettu adds no rules
 // of its own: the steps are the ones the role file asks for.
 
+import type { BotRequest } from '@shared/bots'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { isBotWorkRulesContext } from '@shared/prompt-headers'
 import { cutText } from '@shared/whole-text'
@@ -816,6 +817,7 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
 }
 
 const LEGACY_BOT_WORK_ROLE_HEADING_RE = /(?:^|\n)## Role instructions \(ROLE\.md\)(?:\r?\n|$)/
+const ROLE_HEADING = '## Role instructions (ROLE.md)'
 const WORK_RULES_HEADING = '## Work rules (from ROLE.md)'
 const DELIVERY_RULES_HEADING = '## Delivery & check rules (apply only when changing code)'
 const WORK_RULES_OPEN_TAG = '<kettu-bot-work-rules>'
@@ -859,6 +861,36 @@ export function workRulesContext(params: {
     botHandle: params.botHandle,
     workRules,
   })
+}
+
+/**
+ * The context block of work outside a worktree. A job handed over to the Bot runs in the Bot's own
+ * folder as that Bot, so it gets the whole `ROLE.md`. Everything else gets only the work rules,
+ * also the work that job sends on, which keeps the job's source but has it as its parent.
+ */
+export function plainWorkContext(
+  request: Pick<BotRequest, 'source' | 'workspace' | 'parentRequestId'>,
+  params: { botName: string; botHandle: string; role: string },
+): string | null {
+  const handedOver =
+    request.source.kind === 'handoff' && request.workspace === true && !request.parentRequestId
+  return handedOver ? handedOverJobContext(params) : workRulesContext(params)
+}
+
+/** The whole role for a job handed over to a Bot; `null` for a Bot without one. */
+function handedOverJobContext(params: {
+  botName: string
+  botHandle: string
+  role: string
+}): string | null {
+  if (!params.role) return null
+  return [
+    WORK_RULES_OPEN_TAG,
+    `You are Kettu Bot "${params.botName}" (@${params.botHandle}), working on one job that was handed over to you. This session is that job alone, and your last message is the answer that goes back.`,
+    'Do the job as your role below says, within your granted permissions. Your owner does not read along: where the role has you settle something with them first, go by the job and your memory, and name in the answer what stays open.',
+    `\n${ROLE_HEADING}\n${params.role}`,
+    WORK_RULES_CLOSE_TAG,
+  ].join('\n')
 }
 
 /**

@@ -353,6 +353,7 @@ import type {
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
+import type { WorkCause } from './perf'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { AgentProtocol } from './agent-protocol'
 export type { AgentProtocol } from './agent-protocol'
@@ -445,6 +446,7 @@ import type {
   MarketDirectorySort,
   MarketIcon,
   MarketIconType,
+  MarketLocaleText,
   MarketProblem,
   MarketPublished,
   MarketPublisher,
@@ -540,6 +542,7 @@ import type {
 } from './git'
 import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion, PathPlaces } from './remote/host-admin'
+import type { RemoteImageAsk, RemoteImageResult } from './remote-images'
 import type { ReportOrigin } from './report'
 import type { RoutineChat, RoutineChats } from './routine-delivery'
 import type {
@@ -660,6 +663,8 @@ export interface AttachmentBytes {
 export interface AgentAccount {
   kind: 'account' | 'api_key' | 'external' | 'gateway' | 'none'
   label: string // "Claude Max", "ChatGPT Plus", "Anthropic API key"
+  /** CodeBuddy sign-in supplied the label, rather than billing. */
+  nicknameLabel?: true
   email: string | null
   /** The subscription's multiple of the base plan, such as "5x" of Claude Max; absent when unknown. */
   tier?: string
@@ -2699,6 +2704,9 @@ export interface HostContract
   }
   // The Kettu Marketplace's public listings and the account's own Only me ones, matching `q` and
   // of `kind` when given, read again after a few minutes or on `refresh`. Reads no file of any.
+  // With `textOnly`, as in the calls below, the answer never waits for a picture: it only names
+  // them, and the client asks for each one it shows with `market.screenshot` or
+  // `avatarPacks.previewAsset`.
   'market.community': {
     params: {
       q?: string
@@ -2709,21 +2717,36 @@ export interface HostContract
       runtimeTier?: MarketRuntimeTier
       cursor?: string
       refresh?: boolean
+      textOnly?: boolean
     }
     result: CommunityDirectory
   }
-  'market.communityListing': { params: { id: string }; result: CommunityListing }
+  'market.communityListing': {
+    params: { id: string; textOnly?: boolean }
+    result: CommunityListing
+  }
+  /** The names and lines workflow listings have in their own files, by listing id. */
+  'market.communityTexts': {
+    params: { items: { id: string; version: string }[] }
+    result: Record<string, Record<string, MarketLocaleText>>
+  }
   /**
    * The people side of the Marketplace: publishers, feedback, counts and tips. A failure is an
    * answer, so a client tells a service without a part from one that could not be reached.
    */
-  'market.people': { params: { call: MarketPeopleCall }; result: MarketPeopleAnswer }
+  'market.people': {
+    params: { call: MarketPeopleCall; textOnly?: boolean }
+    result: MarketPeopleAnswer
+  }
   /** The listing a `kettu://marketplace/...` link names; nothing is installed or counted. */
   'market.sharedListing': { params: { address: string }; result: MarketSharedListing }
   /** Whether the host's Kettu is too old to install a listing's current version. */
   'market.communityNeeds': { params: { id: string }; result: CommunityNeeds }
   // What a person at Kettu picked for Discover's Featured, in order; empty when nobody did.
-  'market.communityFeatured': { params: { refresh?: boolean }; result: CommunityItem[] }
+  'market.communityFeatured': {
+    params: { refresh?: boolean; textOnly?: boolean }
+    result: CommunityItem[]
+  }
   // A workflow listing's flow for its page, before it is added: only the current version's
   // `workflow.yaml` is read, checked and parsed; nothing is kept on the host or run.
   'market.communityWorkflow': { params: { id: string }; result: CommunityWorkflow }
@@ -2777,7 +2800,10 @@ export interface HostContract
     params: { id: string; type: MarketIconType; data: string }
     result: MineListing
   }
-  /** A listing's screenshot as a checked data URL; null when it did not come or did not pass. */
+  /**
+   * A listing's screenshot, icon or preview image as a checked data URL; null when it did not come
+   * or did not pass.
+   */
   'market.screenshot': { params: { shot: MarketIcon }; result: string | null }
   'market.withdrawVersion': { params: { id: string; version: string }; result: MineListing }
   'market.deleteListing': { params: { id: string }; result: void }
@@ -3185,6 +3211,7 @@ export interface HostContract
       botId: string
       chatId: string
       text: string
+      language?: string
       content?: UserContent[]
       start?: BotChatStart
       preparedId?: string
@@ -3440,6 +3467,13 @@ export interface HostContract
     params: { url: string }
     result: WebLinkPreviewResult
   }
+  // A picture of a reply that lies on the web, kept with the session once it was loaded; its bytes
+  // are read with `sessions.blob`.
+  'links.image': {
+    params: { sessionId: string; url: string; ask: RemoteImageAsk }
+    result: RemoteImageResult
+  }
+  'links.cancelImage': { params: { sessionId: string; url: string }; result: void }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   'commands.list': { params: void; result: { commands: KettuCommand[] } }
   // Kettu's roles that the plugins that are on and the user's own folder hold, for New session and sessions.
@@ -3536,6 +3570,8 @@ export interface HostContract
       maxDurationMinutes?: number | null
       // Optional workspace selection for `start`: `false` runs in the project folder, or worktree options.
       worktree?: TaskWorktreeChoice
+      // Steps the user left out on the card, by id, for `start`.
+      skip?: string[]
       // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
       language?: string
     }
@@ -3605,6 +3641,19 @@ export interface HostContract
       /** The same for a call repeated because its answer was lost, which runs once. */
       requestId?: string
     }
+    result: TaskView
+  }
+  // Leaves a step out, or takes it in again with `skip: false`. A step at work stops and the task
+  // goes on after it with every change kept; taking in a step already passed stops what came after.
+  'tasks.skipStep': {
+    params: { taskId: string; stepId: string; skip: boolean }
+    result: TaskView
+  }
+  // Ends the task as done where it is: what runs stops, the steps after it are not done.
+  'tasks.finishEarly': { params: { taskId: string }; result: TaskView }
+  // Gives a finished step another of its outcomes and goes on from there, stopping what came after.
+  'tasks.changeOutcome': {
+    params: { taskId: string; stepId: string; outcome: string; note?: string }
     result: TaskView
   }
   // Lets a step that waits for the user, or is held by them, go on.
@@ -4281,8 +4330,12 @@ export interface HostContract
   // `git.unwatch` names, so one screen leaving leaves the others watching.
   'git.status': { params: { projectPath: string; watcher?: string }; result: GitStatus }
   // One summary per git repository of the project, read once and cached briefly; it keeps none
-  // of them live, which `git.status` on its `root` does.
-  'git.repositories': { params: { projectPath: string }; result: RepositorySummary[] }
+  // of them live, which `git.status` on its `root` does. With `repositories`, only of those named,
+  // by their paths; hosts from before it answer with all of them.
+  'git.repositories': {
+    params: { projectPath: string; repositories?: string[] }
+    result: RepositorySummary[]
+  }
   'git.unwatch': { params: { projectPath: string; watcher?: string }; result: void }
   'git.fetch': { params: { projectPath: string }; result: GitOperation }
   'git.pull': { params: { projectPath: string }; result: GitOperation }
@@ -4407,8 +4460,12 @@ export interface HostContract
   // The ids of these the host still holds, for the drafts that name them; each is kept from now.
   'attachments.held': { params: { ids: string[] }; result: string[] }
   // `known` is the digest of the list the caller holds: while it is still right the answer says so
-  // and leaves the list out, which is megabytes in a large project.
-  'files.list': { params: { projectPath: string; known?: string }; result: FileList }
+  // and leaves the list out, which is megabytes in a large project. Nobody waits for a `background`
+  // one: its reads let the host's other work go first.
+  'files.list': {
+    params: { projectPath: string; known?: string; background?: boolean }
+    result: FileList
+  }
   // Keeps the connection told, with `files.changed`, when the project's folder changes on disk,
   // until `files.unwatch`.
   'files.watch': { params: { projectPath: string }; result: void }
@@ -5367,6 +5424,7 @@ export const HOST_METHODS = [
   'market.saveDraftEdits',
   'market.community',
   'market.communityListing',
+  'market.communityTexts',
   'market.people',
   'market.sharedListing',
   'market.communityNeeds',
@@ -5673,6 +5731,8 @@ export const HOST_METHODS = [
   'bots.answerMemoryProposal',
   ...PLUGIN_METHODS,
   'links.preview',
+  'links.image',
+  'links.cancelImage',
   'commands.list',
   'roles.list',
   'roles.listEditable',
@@ -5706,6 +5766,9 @@ export const HOST_METHODS = [
   'tasks.triggerInput',
   'tasks.completeStep',
   'tasks.retriggerStep',
+  'tasks.skipStep',
+  'tasks.finishEarly',
+  'tasks.changeOutcome',
   'tasks.retry',
   'tasks.clearAsking',
   'tasks.reopenRound',
@@ -6215,7 +6278,11 @@ export interface TaskLogResult {
 }
 
 export interface AgentsApi {
-  request<M extends HostMethod>(method: M, params: HostParams<M>): Promise<HostResult<M>>
+  request<M extends HostMethod>(
+    method: M,
+    params: HostParams<M>,
+    cause?: WorkCause,
+  ): Promise<HostResult<M>>
   onEvent(listener: (event: HostEvent) => void): () => void
   /** Calls the listener with the current state, if there is one yet, and then on every change. */
   onConnection(listener: (state: PortConnectionState) => void): () => void

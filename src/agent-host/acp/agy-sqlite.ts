@@ -19,7 +19,7 @@ export const DEFAULT_AGY_SQLITE_RETRIES = 0
 /** 后台扫描路径（如用量日志读取）使用的锁等待与重试配置。 */
 export const BACKGROUND_AGY_SQLITE_OPTIONS: Readonly<AgySqliteReadOptions> = {
   busyTimeoutMs: 150,
-  retries: 1,
+  retries: 2,
 }
 const SQLITE_BUSY = 5
 const SQLITE_LOCKED = 6
@@ -136,8 +136,7 @@ export async function withAgySqliteReadOnly<T>(
       }
       return query(db)
     } catch (error) {
-      if (attempt < retries && isBusyError(error)) continue
-      throw error
+      if (attempt >= retries || !isBusyError(error)) throw error
     } finally {
       if (db) {
         try {
@@ -147,6 +146,7 @@ export async function withAgySqliteReadOnly<T>(
         }
       }
     }
+    await new Promise<void>((r) => setTimeout(r, 25 * (attempt + 1)).unref?.())
   }
   return null
 }

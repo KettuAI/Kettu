@@ -33,7 +33,7 @@
   height: calc(40px * var(--ui-scale));
   border-radius: calc(var(--radius) * 11 / 6);
 }
-.k-mkt-tile:not([data-size]) svg {
+.k-mkt-tile:not([data-size]) > svg {
   width: 22px;
   height: 22px;
 }
@@ -42,7 +42,7 @@
   height: 64px;
   border-radius: 17px;
 }
-.k-mkt-tile[data-size='big'] svg {
+.k-mkt-tile[data-size='big'] > svg {
   width: 32px;
   height: 32px;
 }
@@ -51,9 +51,13 @@
   height: 20px;
   border-radius: var(--radius);
 }
-.k-mkt-tile[data-size='small'] svg {
+.k-mkt-tile[data-size='small'] > svg {
   width: 12px;
   height: 12px;
+}
+/* A Bot's face fills its tile, whatever the tile's size */
+.mkt-bot-tile {
+  --bot-avatar-size: 100%;
 }
 /* A tile in a color keeps a hairline edge, so a dark one stays a tile on the dark theme */
 .k-mkt-scroll .k-mkt-tile[data-filled] {
@@ -101,15 +105,15 @@
 .k-mkt-scroll .k-mkt-tile[data-quiet] {
   color: var(--muted);
 }
-.k-mkt-tile[data-quiet]:not([data-size]) svg {
+.k-mkt-tile[data-quiet]:not([data-size]) > svg {
   width: 20px;
   height: 20px;
 }
-.k-mkt-tile[data-size='small'][data-quiet] svg {
+.k-mkt-tile[data-size='small'][data-quiet] > svg {
   width: 12px;
   height: 12px;
 }
-.k-mkt-tile[data-size='big'][data-quiet] svg {
+.k-mkt-tile[data-size='big'][data-quiet] > svg {
   width: 30px;
   height: 30px;
 }

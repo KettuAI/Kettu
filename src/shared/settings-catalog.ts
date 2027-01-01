@@ -239,7 +239,7 @@ export interface CatalogEntry {
     item: string | null,
   ): { takes: string; coerce(value: unknown): { value: SettingScalar } | { error: string } } | null
   /** The value in the settings file; absent for what the host reads elsewhere, as a fact. */
-  get?(file: SettingsFile, item: string | null): SettingScalar
+  get?(file: SettingsFile, item: string | null, ctx?: CatalogContext): SettingScalar
   /** The patch that sets the value, for the kinds agents may change. */
   patch?(
     value: SettingScalar,
@@ -2373,6 +2373,17 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'list',
     get: (file) => Object.keys(file.thread.alwaysOpenIn).length,
+  },
+  'browser.image-sites': {
+    section: 'permissions',
+    row: 'image-sites',
+    group: 'permissions.groups.alwaysAllow',
+    name: 'browser.imageSites.name',
+    description: 'browser.imageSites.description',
+    keywords: 'browser.imageSites.keywords',
+    part: 'desktop',
+    kind: 'list',
+    get: (file) => file.thread.autoLoadImagesFrom.length,
   },
   'browser.clear-data': {
     section: 'browser',

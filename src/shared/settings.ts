@@ -1,4 +1,5 @@
 import type { AtLimitRule, AtLimitSettings } from './at-limit'
+import { normalizeProxyCredential } from './proxy-text'
 import type { BrowserEngineMode, BrowserIdleDetachMode } from './browser'
 import type { ComputerUseSettings } from './computer-use'
 import {
@@ -343,6 +344,8 @@ export interface SettingsFile {
   startedSessionsLimitsVersion?: 1
   /** Set once Usage on this computer was turned on for a file from when it defaulted to off. */
   usageLogsVersion?: 1
+  /** Set once closing the side panel with its last tab was turned on for a file from when it defaulted to off. */
+  closeSidePanelWithLastTabVersion?: 1
   /** The changes of a project's folder the settings have followed, by id. */
   projectMoves?: string[]
   initialSetup: InitialSetup
@@ -416,6 +419,8 @@ export interface SettingsFile {
     alwaysOpenIn: Record<string, LinkDestination>
     autoTranslateThoughts: boolean // translate each finished thought that is not in the app's language
     webLinkPreviews: boolean // automatically fetch Open Graph previews for public web links in replies
+    // Whole hosts whose pictures in replies load by themselves. Only the user adds one.
+    autoLoadImagesFrom: string[]
   }
   browser: {
     defaultEngine: BrowserEngineMode // built-in by default; sessions may switch on demand
@@ -1342,13 +1347,16 @@ export function checkCustomProxyUrl(raw: string): CustomProxyUrlIssue | null {
 }
 
 /**
- * Normalizes a custom proxy URL for storage by trimming whitespace and removing a single trailing
- * slash when the URL is otherwise valid.
+ * Normalizes valid custom proxy URLs by trimming whitespace, escaping literal credential percents,
+ * and removing a single trailing slash.
  */
 export function normalizeCustomProxyUrl(raw: string): string {
   const trimmed = raw.trim()
   if (checkCustomProxyUrl(trimmed) !== null) return trimmed
-  return trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed
+  const normalized = trimmed.replace(/\/\/([^/?#\\]*@)/, (_, auth: string) => {
+    return `//${normalizeProxyCredential(auth)}`
+  })
+  return normalized.endsWith('/') ? normalized.slice(0, -1) : normalized
 }
 
 /**
@@ -1460,6 +1468,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   remoteDirectVersion: 1,
   startedSessionsLimitsVersion: 1,
   usageLogsVersion: 1,
+  closeSidePanelWithLastTabVersion: 1,
   initialSetup: { done: false },
   general: {
     language: 'system',
@@ -1514,6 +1523,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     alwaysOpenIn: {},
     autoTranslateThoughts: false,
     webLinkPreviews: true,
+    autoLoadImagesFrom: [],
   },
   browser: {
     defaultEngine: 'builtin',
@@ -1555,7 +1565,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarHover: true,
     sidebarAutoFollow: true,
     sidebarActivityTime: true,
-    closeSidePanelWithLastTab: false,
+    closeSidePanelWithLastTab: true,
     sidebarArrangement: 'byHost',
     projectSort: 'manual',
     thisComputerName: 'thisComputer',

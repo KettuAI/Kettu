@@ -1,6 +1,7 @@
 // Per-agent quota-exhaustion rule, as the settings catalog lists its choice.
 
-import { defaultAtLimitSteps, type AtLimitMode } from './at-limit'
+import { harnessOf } from './agents'
+import { defaultAtLimitSteps, resolveAtLimitRule, type AtLimitMode } from './at-limit'
 import type { CatalogContext, CatalogEntry } from './settings-catalog'
 import type { SettingsFile, SettingsPatch } from './settings'
 import type { AgentId } from './thread'
@@ -8,22 +9,24 @@ import type { AgentId } from './thread'
 const isAgent = (ctx: CatalogContext, item: string | null) =>
   item !== null && ctx.agents.some((agent) => agent.id === item)
 
-const legacyMode = (file: SettingsFile): AtLimitMode =>
-  file.general.autoSwitchAccountOnLimit ? 'swap' : file.general.continueAfterLimit ? 'wait' : 'stop'
-
-function defaultSwapSteps(file: SettingsFile, agentId: AgentId, ctx?: CatalogContext) {
-  const disabled = new Set(file.disabledAgents)
-  const known = ctx ? ctx.agents.map((agent) => agent.id) : file.agentOrder
+function enabledAgents(file: SettingsFile, ctx?: CatalogContext): AgentId[] {
+  const disabled = new Set(file.disabledAgents ?? [])
+  const order = file.agentOrder ?? []
+  const known = ctx ? ctx.agents.map((a) => a.id) : order
   const allowed = ctx ? new Set(known) : null
-  const seen = new Set<AgentId>()
-  const candidates: { id: AgentId }[] = []
-  for (const id of [...file.agentOrder, ...known]) {
-    if (seen.has(id) || disabled.has(id) || (allowed && !allowed.has(id))) continue
-    seen.add(id)
-    candidates.push({ id })
-  }
-  return defaultAtLimitSteps({ agentId, candidates })
+  return [...new Set([...order, ...known])].filter(
+    (id) => !disabled.has(id) && harnessOf(id) !== 'fake-agent' && (!allowed || allowed.has(id)),
+  )
 }
+
+const modeOf = (file: SettingsFile, id: AgentId, order: readonly AgentId[], own = true) =>
+  resolveAtLimitRule({
+    agentId: id,
+    ...(own ? { atLimit: file.atLimit } : {}),
+    continueAfterLimit: file.general?.continueAfterLimit !== false,
+    autoSwitchAccountOnLimit: file.general?.autoSwitchAccountOnLimit === true,
+    agentOrder: order,
+  }).mode
 
 export const atLimitEntries = {
   'agents.at-limit': {
@@ -43,23 +46,29 @@ export const atLimitEntries = {
       { value: 'swap', label: { key: 'agents.atLimit.modes.swap.label' } },
       { value: 'stop', label: { key: 'agents.atLimit.modes.stop.label' } },
     ],
-    get: (file, item) => file.atLimit?.[item as AgentId]?.mode ?? legacyMode(file),
+    get: (file, item, ctx) => modeOf(file, item as AgentId, enabledAgents(file, ctx)),
     patch: (value, file, item, ctx): SettingsPatch => {
       const agentId = item as AgentId
       const existing = file.atLimit?.[agentId]
+      const existingTo = Array.isArray(existing?.to) ? existing.to : []
       const mode = value as AtLimitMode
-      if (!existing && mode === legacyMode(file)) return {}
-      const to =
-        existing && existing.to.length > 0
-          ? existing.to
-          : mode === 'swap'
-            ? defaultSwapSteps(file, agentId, ctx)
-            : (existing?.to ?? [])
-      return {
-        atLimit: {
-          [agentId]: { mode, to },
-        },
+      const order = enabledAgents(file, ctx)
+      const legacy = modeOf(file, agentId, order, false)
+      if (existingTo.length === 0 && mode === legacy && mode !== 'swap') {
+        return existing ? { atLimit: { [agentId]: null } } : {}
       }
+      if (!existing && mode === legacy) return {}
+      if (existingTo.length > 0) return { atLimit: { [agentId]: { mode, to: existingTo } } }
+      if (mode === 'swap') {
+        const harness = harnessOf(agentId)
+        const to = defaultAtLimitSteps({
+          agentId,
+          candidates: order.filter((id) => harnessOf(id) === harness).map((id) => ({ id })),
+        })
+        if (to.length === 0) throw new Error(`No enabled same-harness backup agent for ${agentId}.`)
+        return { atLimit: { [agentId]: { mode, to } } }
+      }
+      return { atLimit: { [agentId]: { mode, to: [] } } }
     },
   },
 } satisfies Record<string, CatalogEntry>

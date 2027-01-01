@@ -19,6 +19,7 @@ import {
 import { SERVICE_NAME } from '../service-name'
 import { askUserText, lastReportBlock, questionIn, WAIT_FIELD } from './ask-user'
 import { stepOf } from './graph'
+import { isLeftOut, landing } from './left-out'
 import type { RoundRecord, TaskRecord } from './model'
 import { cutText } from '@shared/whole-text'
 
@@ -30,13 +31,17 @@ export const REMOTE_REPORT_FENCE = 'kettu-step-report'
 const STOP_ON_USER_REQUEST =
   'If the user asks you to stop, stop immediately, reply briefly to acknowledge, do not report the step, and do not continue working.'
 
+const NOTE_FIRST =
+  'Let the first sentence of `note` say in brief, in the language the user writes in, what this ' +
+  'step made or found: the user is shown it on its own.'
+
 /** What every step session is told about how the flow works, once. */
 const HOW =
   `Kettu moves the task along the workflow; you never start, skip or end steps yourself. When your ` +
   `step is done, call \`${REPORT_TOOL}\` of the \`${SERVICE_NAME}\` MCP server with one of the ` +
   `outcomes below and what the step hands in. Kettu checks the report and refuses it with what ` +
   `to fix when something is missing; fix it and report again. Do not end your turn before your ` +
-  `report is accepted. When the step made something for the user beyond its document, such as an ` +
+  `report is accepted. ${NOTE_FIRST} When the step made something for the user beyond its document, such as an ` +
   `installer or a build sent to a store, pass it in \`deliverables\`, so the user finds it when ` +
   `the task ends. ` +
   askUserText(`call \`${REPORT_TOOL}\` with only \`${WAIT_FIELD}\`, your question,`) +
@@ -51,7 +56,8 @@ const HOW_INTERACTIVE =
   `abuse blocking question cards just to keep the session open. Only after the user confirms this ` +
   `step is complete and ready to move on, call \`${REPORT_TOOL}\` of the \`${SERVICE_NAME}\` MCP ` +
   `server with one of the outcomes below and what the step hands in. Kettu checks the report and ` +
-  `refuses it with what to fix when something is missing; fix it and report again. When the step ` +
+  `refuses it with what to fix when something is missing; fix it and report again. ` +
+  `${NOTE_FIRST} When the step ` +
   `made something for the user beyond its document, such as an installer or a build sent to a ` +
   `store, pass it in \`deliverables\`, so the user finds it when the task ends. ` +
   STOP_ON_USER_REQUEST
@@ -117,12 +123,24 @@ function formatAttachmentsContext(
 function arrowText(task: TaskRecord, step: WorkflowStep, outcome: WorkflowOutcome): string {
   if (outcome.end === 'done') return 'ends the task as done'
   if (outcome.end === 'dropped') return 'ends the task without doing it'
-  const names = outcome.to.map((id) => `"${stepOf(task.workflow, id)?.name ?? id}"`).join(' and ')
+  const named = (ids: readonly string[]) =>
+    ids.map((id) => `"${stepOf(task.workflow, id)?.name ?? id}"`).join(' and ')
+  const names = named(outcome.to)
+  const leftOut = named(outcome.to.filter((id) => isLeftOut(task, id)))
   const back = outcome.to.some(
     (id) => stepIndex(task.workflow, id) <= stepIndex(task.workflow, step.id),
   )
-  if (back) return `sends the work back to ${names}; say in the note what must change`
-  return outcome.to.length > 1 ? `starts ${names} at once` : `goes on to ${names}`
+  if (back) {
+    return leftOut
+      ? `goes back to ${names}, but the user left ${leftOut} out, so nobody changes anything there`
+      : `sends the work back to ${names}; say in the note what must change`
+  }
+  const starts = leftOut ? landing(task.workflow, task.skipped ?? [], outcome.to) : outcome.to
+  const next =
+    starts.length === 0
+      ? 'ends the task'
+      : `${starts.length > 1 ? 'starts' : 'goes on to'} ${named(starts)}${starts.length > 1 ? ' at once' : ''}`
+  return leftOut ? `${next}, since the user left ${leftOut} out` : next
 }
 
 function handInText(step: WorkflowStep): string {
@@ -172,10 +190,15 @@ function earlierText(
   resolveAttachment?: StepAttachmentResolver,
 ): string | null {
   const rounds = earlier(task, round)
-  if (rounds.length === 0) return null
   const lines = rounds.map((r) => {
     const step = stepOf(task.workflow, r.stepId)
     const parts = [`- ${step?.name ?? r.stepId}: ${r.outcome}`]
+    if (r.changed) {
+      parts[0] += `, as the user decided; its own report said "${r.changed.from}"`
+      if (r.changed.note) {
+        parts.push(`  The user on this: ${r.changed.note.replace(/\n/g, '\n  ')}`)
+      }
+    }
     if (r.document) {
       parts.push(
         `  Document "${r.document.title}" (\`${r.document.artifactId}\`, version ${r.document.version}); read it with \`read_artifact\`.`,
@@ -185,22 +208,43 @@ function earlierText(
     if (r.note) parts.push(`  Note: ${r.note.replace(/\n/g, '\n  ')}`)
     const attText = formatAttachmentsContext(r.userInput?.attachments, resolveAttachment)
     if (attText) parts.push(`  ${attText.replace(/\n/g, '\n  ')}`)
+    if (isLeftOut(task, r.stepId)) parts.push(`  ${LEFT_OUT}`)
     return parts.join('\n')
   })
-  return lines.join('\n')
+  for (const step of task.workflow.steps.slice(0, stepIndex(task.workflow, round.stepId))) {
+    if (!isLeftOut(task, step.id) || rounds.some((r) => r.stepId === step.id)) continue
+    lines.push(`- ${step.name}: ${LEFT_OUT}`)
+  }
+  return lines.length > 0 ? lines.join('\n') : null
 }
+
+const LEFT_OUT =
+  'left out by the user, who decided that it is not done. Do not do its work yourself and do not ' +
+  'hold it against the task.'
 
 function sentBackText(task: TaskRecord, round: RoundRecord): string | null {
   const back = round.sentBack
   if (!back) return null
-  const from = stepOf(task.workflow, back.stepId)?.name ?? back.stepId
+  const sender = stepOf(task.workflow, back.stepId)
+  const from = sender?.name ?? back.stepId
+  // An agent's step whose outcome the user chose anew: they may do so past the arrow's limit.
+  const changed = back.by === 'person' && sender?.by === 'agent' && back.stepId !== round.stepId
   const who = back.by === 'person' ? 'The user' : `The step "${from}"`
-  const lines = [`${who} sent this step back (${back.count} of ${back.limit} times on this arrow).`]
+  const lines = [
+    changed
+      ? `The user wants this step done again, after the step "${from}" was already done.`
+      : `${who} sent this step back (${back.count} of ${back.limit} times on this arrow).`,
+  ]
   if (back.note) lines.push(`What must change:\n${back.note}`)
   if (back.comments.length > 0) {
     lines.push('Open comments on your document:\n' + back.comments.map((c) => `- ${c}`).join('\n'))
   }
-  lines.push('Address every point, then report again.')
+  lines.push(
+    changed && !back.note && back.comments.length === 0
+      ? 'They did not say what must change. Check your work against the task and what the later ' +
+          'steps found, make it better, then report again.'
+      : 'Address every point, then report again.',
+  )
   return lines.join('\n\n')
 }
 
@@ -424,7 +468,7 @@ function remoteHowText(step: WorkflowStep, coordinatorName: string): string {
     `  "outcome": ${outcomes.length > 0 ? `<one of ${outcomes}>` : '"done"'},\n` +
     `  "note": "What you did and how you verified it"${docField}\n` +
     '}\n```\n\n' +
-    `Optional: include \`"deliverables": [{ "title": "...", "detail": "...", "path": "..." }]\` ` +
+    `${NOTE_FIRST} Optional: include \`"deliverables": [{ "title": "...", "detail": "...", "path": "..." }]\` ` +
     `(or \`"url": "https://..."\`) for files or links you produced beyond the document. ` +
     askUserText(ASK_IN_REPLY) +
     ` ${STOP_ON_USER_REQUEST}`
@@ -537,7 +581,7 @@ function localStructuredHowText(step: WorkflowStep): string {
     `  "outcome": ${outcomes.length > 0 ? `<one of ${outcomes}>` : '"done"'},\n` +
     `  "note": "What you did and how you verified it"${docField}\n` +
     '}\n```\n\n' +
-    `Optional: include \`"deliverables": [{ "title": "...", "detail": "...", "path": "..." }]\` ` +
+    `${NOTE_FIRST} Optional: include \`"deliverables": [{ "title": "...", "detail": "...", "path": "..." }]\` ` +
     `(or \`"url": "https://..."\`) for files or links you produced beyond the document. ` +
     askUserText(ASK_IN_REPLY) +
     ` ${STOP_ON_USER_REQUEST}`

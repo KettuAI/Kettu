@@ -21,7 +21,7 @@ function Fallback({ tex, error, copyTex }: { tex: string; error: TexError; copyT
 }
 
 /** KaTeX's drawing of `tex` in an element React leaves to it, or its source (formulaView). */
-function Formula({ tex, display }: { tex: string; display: boolean }) {
+function Formula({ tex, display, reveal }: { tex: string; display: boolean; reveal?: string }) {
   const live = useContext(LiveContext)
   const ref = useRef<HTMLSpanElement>(null)
   const drawn = useRef<{ tex: string; display: boolean } | null>(null)
@@ -73,6 +73,7 @@ function Formula({ tex, display }: { tex: string; display: boolean }) {
         hidden={view !== 'drawing'}
         data-math-inline={display ? undefined : ''}
         data-tex={view === 'drawing' ? copyTex : undefined}
+        data-reveal={reveal}
       />
       {failed && view === 'marked' && (
         <Fallback tex={failed.tex} error={failed.error} copyTex={copyTex} />
@@ -82,9 +83,9 @@ function Formula({ tex, display }: { tex: string; display: boolean }) {
   )
 }
 
-/** A formula in a line of text, at the text's own line height. */
-export function InlineMath({ tex }: { tex: string }) {
-  return <Formula tex={tex} display={false} />
+/** A formula in a line of text, at the text's own line height. `reveal`: see `reveal-marks.ts`. */
+export function InlineMath({ tex, reveal }: { tex: string; reveal?: string }) {
+  return <Formula tex={tex} display={false} reveal={reveal} />
 }
 
 /**

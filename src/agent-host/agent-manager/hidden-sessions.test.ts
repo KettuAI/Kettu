@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentAccount } from '@shared/agent-host'
+import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type AddedAgent, type HostSettings } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import type { ExitInfo, SpawnedAgent } from '../agent-process'
@@ -75,6 +75,7 @@ interface SetUpOptions {
   capabilities?: Partial<AgentInit['capabilities']>
   request?: (launch: Launch, method: string) => Promise<unknown>
   readAuthStatus?: (launch: Launch, hooks: ConnectionHooks) => Promise<void>
+  readLimits?: () => Promise<PlanLimit[]>
   onLogout?: (launch: Launch) => Promise<void>
   onStop?: (launch: Launch) => Promise<void> | void
 }
@@ -151,6 +152,7 @@ async function setUp(options?: SetUpOptions) {
       ...(options?.readAuthStatus
         ? { readAuthStatus: async () => options.readAuthStatus!(launch, ctx.hooks) }
         : {}),
+      ...(options?.readLimits ? { readLimits: options.readLimits } : {}),
       close: () => {
         launch.closed = true
         for (const wait of launch.pending.values()) {
@@ -160,7 +162,8 @@ async function setUp(options?: SetUpOptions) {
       },
     } as unknown as AgentConnection
   }
-  const driver: ProcessDriver = { kind: 'process', reads: {}, connect } as unknown as ProcessDriver
+  const reads = options?.readLimits ? { limits: true } : {}
+  const driver: ProcessDriver = { kind: 'process', reads, connect } as unknown as ProcessDriver
   const agents = new AgentManager({
     catalog: [def],
     platform,
@@ -482,6 +485,66 @@ describe('AgentManager hidden session activity', () => {
     expect(launches[0]?.stopped).toBe(false)
     await vi.advanceTimersByTimeAsync(1_000)
     expect(launches[0]?.stopped).toBe(true)
+  })
+})
+
+describe('a process started to read the quota', () => {
+  const readLimits = async (): Promise<PlanLimit[]> => [
+    {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 30,
+      resetsAt: null,
+      state: 'ok',
+      observedAt: Date.now(),
+    },
+  ]
+  const seconds = (count: number): Promise<unknown> => vi.advanceTimersByTimeAsync(count * 1_000)
+
+  it('ends soon after the answer when nothing else asked for it', async () => {
+    const { agents, launches } = await setUp({ readLimits })
+    vi.useFakeTimers()
+
+    await agents.refreshLimits('codex')
+    expect(agents.status('codex').limits).toHaveLength(1)
+    await seconds(9)
+    expect(launches[0]?.stopped).toBe(false)
+    await seconds(1)
+    expect(launches[0]?.stopped).toBe(true)
+    expect(agents.runtime('codex')).toBeNull()
+    expect(agents.status('codex').limits).toHaveLength(1)
+  })
+
+  it('waits for the next answer when it is asked again', async () => {
+    const { agents, launches } = await setUp({ readLimits })
+    vi.useFakeTimers()
+
+    await agents.refreshLimits('codex')
+    await seconds(9)
+    await agents.refreshLimits('codex')
+    await seconds(9)
+    expect(launches[0]?.stopped).toBe(false)
+    await seconds(1)
+    expect(launches[0]?.stopped).toBe(true)
+    expect(launches).toHaveLength(1)
+  })
+
+  it.each([
+    ['asked for it since', ['quota', 'other']],
+    ['had started it', ['other', 'quota']],
+  ])('keeps its five minutes when something else %s', async (_name, asks) => {
+    const { agents, launches } = await setUp({ readLimits })
+    vi.useFakeTimers()
+
+    for (const ask of asks) {
+      if (ask === 'quota') await agents.refreshLimits('codex')
+      else await agents.ensureReady('codex')
+    }
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 1_000)
+    expect(launches[0]?.stopped).toBe(false)
+    await seconds(1)
+    expect(launches[0]?.stopped).toBe(true)
+    expect(launches).toHaveLength(1)
   })
 })
 

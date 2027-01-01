@@ -225,6 +225,18 @@ export function protocolBridgeNotice(root: string): Notice {
   }
 }
 
+/** The licenses of the Go modules built into `kettu-core`, which `native/core/licenses.mjs` lists. */
+export function coreNotice(root: string): Notice {
+  const file = 'native/core/LICENSES.txt'
+  return {
+    name: 'kettu-core modules',
+    version: '',
+    license: 'BSD-3-Clause AND MIT AND Apache-2.0',
+    files: [{ name: file, text: readFileSync(path.join(root, file), 'utf8').trim() }],
+    lines: [],
+  }
+}
+
 /** The notices for the bundled packages, the packed ones and Electron, each package once. */
 export function collectNotices(root: string, bundled: Iterable<string>): Notice[] {
   const dirs = new Set([...bundled].map((dir) => realpathSync(dir)))
@@ -247,7 +259,7 @@ export function collectNotices(root: string, bundled: Iterable<string>): Notice[
   notice.lines.push(
     'Chromium and the libraries it uses: see LICENSES.chromium.html, installed with Kettu.',
   )
-  notices.push(notice, agentMarkNotice(root), protocolBridgeNotice(root))
+  notices.push(notice, agentMarkNotice(root), protocolBridgeNotice(root), coreNotice(root))
   return notices
 }
 

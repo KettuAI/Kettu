@@ -127,6 +127,8 @@ interface StepRingProps {
   /** `segments` draws one separated arc per step; `track` draws one continuous ring with a done tick. */
   look?: 'segments' | 'track'
   size?: number
+  /** Half the space between two segments, in radians. */
+  gap?: number
   className?: string
 }
 
@@ -229,9 +231,13 @@ function KettuTrackStepRing({ steps, size = 14, className }: StepRingProps) {
   )
 }
 
-function KettuStepRing({ steps, size = 14, className }: StepRingProps) {
+function KettuStepRing({
+  steps,
+  size = 14,
+  gap = steps.length > 12 ? 0 : 0.2,
+  className,
+}: StepRingProps) {
   const count = steps.length
-  const gap = count > 12 ? 0 : 0.2
   const point = (angle: number): string =>
     `${(8 + 6 * Math.cos(angle)).toFixed(2)} ${(8 + 6 * Math.sin(angle)).toFixed(2)}`
   return (
