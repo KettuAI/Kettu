@@ -67,6 +67,13 @@ function setup(
 const refused = (over: object) => ({ ok: false, ...over }) as unknown as ChannelSendResult
 
 describe('a result in messages', () => {
+  it('keeps indentation on the first line of a continuation', () => {
+    const first = 'x'.repeat(3980) + '\nif enabled:'
+    const next = '    update()\n    finish()'
+    expect(resultMessages(first + '\n' + next, 'CUT')).toEqual([first, next])
+    expect(resultMessages(first + '\n' + ' '.repeat(3999) + '😀', 'CUT')).toEqual([first, '😀'])
+  })
+
   it('splits a long one between its lines, and says when the rest is left out', () => {
     expect(resultMessages('  short ', 'CUT')).toEqual(['short'])
     const parts = resultMessages(LONG, 'CUT')

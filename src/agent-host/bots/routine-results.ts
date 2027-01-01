@@ -67,7 +67,14 @@ export function resultMessages(text: string, more: string): string[] {
       break
     }
     messages.push(part)
-    rest = rest.slice(end).trimStart()
+    // Skip blank lines, but keep indentation after the last line break.
+    const tail = rest.slice(end)
+    const content = tail.trimStart()
+    const whitespace = tail.slice(0, tail.length - content.length)
+    const start = whitespace.lastIndexOf('\n') + 1
+    // The indentation and at least one whole character must fit together.
+    const firstWidth = content.codePointAt(0)! > 0xffff ? 2 : 1
+    rest = start > 0 && whitespace.length - start + firstWidth <= size ? tail.slice(start) : content
   }
   return messages
 }
@@ -156,6 +163,7 @@ export class RoutineResults {
         channelKey: to.channelKey,
         chatId: to.chatId,
         payload: { ...(sent.length === 0 ? { title } : {}), body },
+        routineContinuation: sent.length > 0,
         callerSessionId: run.sessionId,
         knownChats: botChats(host.bots.get(to.botId)!),
       })

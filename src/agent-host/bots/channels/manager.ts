@@ -1679,17 +1679,14 @@ export class BotChannelManager {
     return list.map((entry) => ({ ...entry }))
   }
 
-  /**
-   * Proactively pushes an outbound message to a verified paired/allowlisted target via the
-   * Tier 2 `botChannel.send` hook, enforcing allowlist, anti-abuse rate limits, unsupported-plugin
-   * fallback, and mandatory audit logging.
-   */
+  /** Send via botChannel.send with target checks, rate limits, plugin fallback and audit logging. */
   async sendProactive(params: {
     botId: string
     channelKey: string
     chatId: string
     threadId?: string | null
     payload: ChannelOutboundPayload
+    routineContinuation?: boolean
     files?: ChannelMessageFiles
     callerSessionId?: string | null
     knownChats?: readonly BotChat[]
@@ -1702,7 +1699,8 @@ export class BotChannelManager {
         : typeof params.threadId === 'string'
           ? params.threadId.trim() || null
           : ''
-    const rawBody = typeof params.payload?.body === 'string' ? params.payload.body.trim() : ''
+    const body = typeof params.payload?.body === 'string' ? params.payload.body : ''
+    const rawBody = params.routineContinuation ? body.trimEnd() : body.trim()
     const rawTitle =
       params.payload?.title === undefined
         ? undefined
