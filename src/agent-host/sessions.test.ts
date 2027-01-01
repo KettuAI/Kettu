@@ -412,6 +412,63 @@ describe('the session index', () => {
     expect(next.sessions[0]?.pullRequests).toBeUndefined()
     expect(next.sessions[0]?.dismissedReferences).toEqual([prUrl, issueUrl])
   })
+
+  it('links and unlinks references on the record, keeping what the session opened', async () => {
+    const { sessions } = manager({}, { agents: lists(['acp-link']) })
+    await sessions.load()
+    const created = await sessions.importSession({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      acpSessionId: 'acp-link',
+    })
+    const prUrl = 'https://github.com/KettuAI/Kettu/pull/14000'
+    const issueUrl = 'https://github.com/KettuAI/Kettu/issues/11770'
+    let saved: SessionsFile | null = null
+    await vi.waitFor(async () => {
+      saved = await index()
+      expect(saved?.sessions).toHaveLength(1)
+    })
+    saved!.sessions[0]!.pullRequests = [prUrl]
+    saved!.sessions[0]!.dismissedReferences = [issueUrl]
+    const reload = manager({}, { agents: lists(['acp-link']) })
+    reload.file.save(saved!)
+    await reload.file.flush()
+    await reload.sessions.load()
+
+    expect(reload.sessions.setReferenceLink(created.id, issueUrl, true, 'user')).toBe(false)
+    expect(reload.sessions.setReferenceLink(created.id, issueUrl, true, 'user')).toBe(true)
+    expect(reload.sessions.setReferenceLink(created.id, prUrl, true, 'agent')).toBe(false)
+    let summary = reload.sessions.summary(created.id)
+    expect(summary.links?.map((link) => [link.url, link.by])).toEqual([
+      [issueUrl, 'user'],
+      [prUrl, 'agent'],
+    ])
+    expect(summary.dismissedReferences).toBeUndefined()
+    expect(summary.prs?.map((pr) => pr.url)).toEqual([prUrl])
+
+    expect(reload.sessions.setReferenceLink(created.id, prUrl, false, 'agent')).toBe(true)
+    expect(reload.sessions.setReferenceLink(created.id, prUrl, false, 'agent')).toBe(false)
+    summary = reload.sessions.summary(created.id)
+    expect(summary.links?.map((link) => link.url)).toEqual([issueUrl])
+    expect(summary.prs).toEqual([])
+
+    await reload.file.flush()
+    const restarted = manager({}, { agents: lists(['acp-link']) })
+    await restarted.sessions.load()
+    expect(restarted.sessions.summary(created.id).links?.map((link) => link.url)).toEqual([
+      issueUrl,
+    ])
+
+    // Dismissing a linked reference unlinks it as well.
+    reload.sessions.dismissReference(created.id, issueUrl)
+    expect(reload.sessions.summary(created.id).links).toBeUndefined()
+
+    await reload.file.flush()
+    const next = (await index())!
+    expect(next.sessions[0]?.links).toBeUndefined()
+    expect(next.sessions[0]?.pullRequests).toEqual([prUrl])
+    expect(next.sessions[0]?.dismissedReferences).toEqual([prUrl, issueUrl])
+  })
 })
 
 describe('importing a session from a terminal', () => {

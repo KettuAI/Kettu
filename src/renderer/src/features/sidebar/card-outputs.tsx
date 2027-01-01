@@ -12,6 +12,7 @@ import { artifactKind } from '@renderer/features/artifacts/model'
 import { KindSketch } from '@renderer/features/artifacts/sketch'
 import { useThumbnail } from '@renderer/features/artifacts/thumbnails'
 import '@renderer/features/artifacts/artifact-card.css'
+import { boardReferenceKey } from '@renderer/features/board/status-model'
 import { ReferenceIcon } from '@renderer/features/git/gh-reference'
 import { referenceTitleOf, useReferenceData } from '@renderer/features/git/gh-reference-data'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
@@ -31,16 +32,26 @@ const TILES = 2
 const ROWS = 3
 
 /**
- * The session's own pull requests, then the references its replies link, latest first, once
- * each.
+ * What is linked to the session, its own pull requests, then the references its replies link,
+ * latest first, once each.
  */
 function referencesOf(summary: SessionSummary, outputs: SessionOutputs): GitHubReference[] {
   const refs: GitHubReference[] = []
-  const seen = new Set<string>()
-  for (const url of [...(summary.prs ?? []).map((pr) => pr.url), ...outputs.references]) {
+  // The outputs may be older than a detach made in another window or by the agent.
+  const seen = new Set<string>(
+    (summary.dismissedReferences ?? []).flatMap((url) => {
+      const ref = githubReferenceOf(url)
+      return ref ? [boardReferenceKey(ref)] : []
+    }),
+  )
+  const linked = [...(summary.links ?? [])].reverse().map((link) => link.url)
+  for (const url of [
+    ...linked,
+    ...(summary.prs ?? []).map((pr) => pr.url),
+    ...outputs.references,
+  ]) {
     const ref = githubReferenceOf(url)
-    const scope = ref?.kind === 'stack' ? 'stack:' : ''
-    const key = ref && `${scope}${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase()
+    const key = ref && boardReferenceKey(ref)
     if (!ref || !key || seen.has(key)) continue
     seen.add(key)
     refs.push(ref)

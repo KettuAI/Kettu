@@ -315,8 +315,8 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       }),
     'git.issue': ({ url, fresh }) => gitCall((g) => g.issue(url, fresh)),
     'git.stack': ({ url, fresh }) => gitCall((g) => g.stack(url, fresh)),
-    'git.searchReferences': ({ owner, repo, query }) =>
-      gitCall((g) => g.searchReferences(owner, repo, query)),
+    'git.searchReferences': ({ owner, repo, query, exact, fresh }) =>
+      gitCall((g) => g.searchReferences(owner, repo, query, { exact, fresh })),
     // Its first sweep probes gh, so it waits for the environment as every other git call does.
     'git.watchReferences': ({ urls, boardUrls, refresh }, { portId }) =>
       gitCall(async (g) => {

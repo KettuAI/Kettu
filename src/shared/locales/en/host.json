@@ -137,6 +137,7 @@
       "cannotSelfApprove": "This request requires the user's approval and cannot be approved by the Bot. Call escalate_work_request to show it to the user."
     },
     "notFound": "This session no longer exists",
+    "linksFull": "A session keeps at most {{count}} linked issues and pull requests. Unlink one first.",
     "subSessionProject": "A sub-session belongs to the project of its parent",
     "subSessionNested": "Only a top-level session can have sub-sessions",
     "subSessionNotUser": "Only a user session can have sub-sessions",

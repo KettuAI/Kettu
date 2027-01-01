@@ -279,6 +279,28 @@ describe('createValidators', () => {
     rejects(() => dismiss({ url: 'https://github.com/KettuAI/Kettu/pull/1' }))
   })
 
+  it('normalizes the link of sessions.linkReference and requires whether to link', () => {
+    const link = posix['sessions.linkReference']
+    expect(
+      link({
+        sessionId: 's',
+        url: 'https://github.com/KettuAI/Kettu/pull/3059/files',
+        linked: true,
+        extra: 1,
+      }),
+    ).toEqual({ sessionId: 's', url: 'https://github.com/KettuAI/Kettu/pull/3059', linked: true })
+    expect(link({ sessionId: 's', url: 'KettuAI/Kettu#3028', linked: false })).toEqual({
+      sessionId: 's',
+      url: 'https://github.com/KettuAI/Kettu/issues/3028',
+      linked: false,
+    })
+    rejects(() => link({ sessionId: 's', url: 'https://github.com/KettuAI/Kettu/stacks/1' }))
+    rejects(() => link({ sessionId: 's', url: 'https://example.com/a/b/pull/1', linked: true }))
+    rejects(() => link({ sessionId: 's', url: 'KettuAI/Kettu#3028' }))
+    rejects(() => link({ sessionId: 's', url: 'x'.repeat(501), linked: true }))
+    rejects(() => link({ url: 'KettuAI/Kettu#1', linked: true }))
+  })
+
   it('validates optional projectPath and non-negative integer since for sessions.list', () => {
     const list = posix['sessions.list']
     expect(list(undefined)).toEqual({})
@@ -4601,6 +4623,27 @@ describe('computer use requests', () => {
     rejects(() =>
       posix['git.searchReferences']({ owner: 'KettuAI', repo: 'Kettu', query: 'x'.repeat(121) }),
     )
+  })
+
+  it('takes an exact git.searchReferences only for a positive number GraphQL can hold', () => {
+    const repo = { owner: 'KettuAI', repo: 'Kettu' }
+    expect(
+      posix['git.searchReferences']({ ...repo, query: '14841', exact: true, fresh: true }),
+    ).toEqual({ ...repo, query: '14841', exact: true, fresh: true })
+    expect(posix['git.searchReferences']({ ...repo, query: '2147483647', exact: true })).toEqual({
+      ...repo,
+      query: '2147483647',
+      exact: true,
+    })
+    // False flags add nothing, so an older host sees the request it always did.
+    expect(
+      posix['git.searchReferences']({ ...repo, query: 'fix', exact: false, fresh: false }),
+    ).toEqual({ ...repo, query: 'fix' })
+    for (const query of ['', '0', '014841', '-1', '#14841', '1.5', '2147483648', '12 in:title']) {
+      rejects(() => posix['git.searchReferences']({ ...repo, query, exact: true }))
+    }
+    rejects(() => posix['git.searchReferences']({ ...repo, query: '1', exact: 'yes' }))
+    rejects(() => posix['git.searchReferences']({ ...repo, query: '1', fresh: 1 }))
   })
 
   it('watches only github.com pull request, issue, and stack addresses, a bounded number', () => {

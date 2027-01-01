@@ -14,6 +14,7 @@ import {
   CloudUploadIcon,
   DashboardSquare02Icon,
   GitCommitIcon,
+  Link01Icon,
   RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -29,6 +30,7 @@ import { changedFileCount } from '@shared/git'
 import { isScheduledTask } from '@shared/scheduled-tasks'
 import { arrange } from '@shared/theme-components/layout'
 import type { BackgroundTaskView, ThreadEntry, ToolEntry } from '@shared/thread'
+import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { toast } from '@renderer/components/ui/toast'
 import { subagentRunning, useSubagentDigests } from '@renderer/features/session/subagent/progress'
@@ -61,6 +63,7 @@ import {
   clearBoardFocusRequest,
   moveBoardSection,
   setBoardHistoryOpen,
+  setLinkDialog,
   toggleBoardSection,
   useBoardStore,
 } from '@renderer/stores/board'
@@ -81,6 +84,7 @@ import { newSessionPanelPath } from '@renderer/stores/view'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { branchName } from '@renderer/features/git/popover-keys'
 import { runStep } from '@renderer/features/git/steps'
+import { useCanLinkReferences } from './can-link'
 import { ArtifactRow } from './artifact-row'
 import {
   DRAWER_AUTO_PEEK_MS,
@@ -238,6 +242,7 @@ export function BoardContent({
 }) {
   const { t } = useTranslation('board')
   const summary = useSessionsStore((s) => s.byId[sessionId])
+  const canLink = useCanLinkReferences(sessionId)
   // 按需细粒度订阅看板所需切片，避免流式文本 delta 触发整块 BoardContent 每帧重渲染。
   const tasks = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.background ?? NO_TASKS)
   const written = useThreadsStore((s) => {
@@ -559,6 +564,15 @@ export function BoardContent({
     status: statusPartition.all.length > 0 || plugged.lines.length > 0,
     artifacts: artifacts.length > 0,
   }
+  // A session that links nothing yet keeps a quiet Status to link from, once the board shows
+  // anything else; a board with nothing at all offers it in its empty state instead.
+  const linkInvite =
+    canLink &&
+    !hasSectionContent.status &&
+    sectionOrder.some(
+      (id) => id !== 'status' && hasSectionContent[id] && !hiddenSections?.includes(id),
+    )
+  if (linkInvite) hasSectionContent.status = true
 
   const visibleSections = sectionOrder.filter(
     (id) => hasSectionContent[id] && !hiddenSections?.includes(id),
@@ -1023,6 +1037,19 @@ export function BoardContent({
           id={id}
           index={index}
           title={t('sections.status')}
+          headerAction={
+            canLink && !linkInvite ? (
+              <button
+                type="button"
+                className="kb-sec-header-action"
+                title={t('status.linkAction')}
+                aria-label={t('status.linkAction')}
+                onClick={() => setLinkDialog(sessionId)}
+              >
+                <PaneIcon icon={Link01Icon} size={13} />
+              </button>
+            ) : undefined
+          }
           open={singleLayer ? isSingleLayerOpen(id) : open}
           onToggleOpen={() => (singleLayer ? toggleSingleLayer(id) : toggleBoardSection(id))}
           rollup={joinRollup(rollupParts)}
@@ -1041,7 +1068,12 @@ export function BoardContent({
           place={place}
           drawerContent={singleLayer ? undefined : foldedList}
         >
-          {singleLayer ? (
+          {linkInvite ? (
+            <button type="button" className="kb-sec-more" onClick={() => setLinkDialog(sessionId)}>
+              <PaneIcon icon={Link01Icon} size={11} />
+              <span className="kb-sec-more__label">{t('status.linkInvite')}</span>
+            </button>
+          ) : singleLayer ? (
             foldedList
           ) : (
             <>
@@ -1342,7 +1374,14 @@ export function BoardContent({
               icon={<PaneIcon icon={DashboardSquare02Icon} size={20} />}
               title={t('empty.title')}
               text={t('empty.text')}
-            />
+            >
+              {canLink && (
+                <Button variant="outline" size="sm" onClick={() => setLinkDialog(sessionId)}>
+                  <PaneIcon icon={Link01Icon} size={13} />
+                  {t('status.linkAction')}
+                </Button>
+              )}
+            </PaneEmpty>
           ) : (
             <div className="kb-scroll">
               <SortableList onMove={handleMove}>

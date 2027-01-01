@@ -16,6 +16,7 @@ import {
   FolderOpenIcon,
   GitBranchIcon,
   Layout2ColumnIcon,
+  Link01Icon,
   LinkSquare02Icon,
   MessageAdd01Icon,
   PencilEdit02Icon,
@@ -84,6 +85,7 @@ import { mapWslPathToWindows } from '@shared/wsl-path'
 import { OpenInEditorMenu } from '@renderer/features/files/open-in-editor-menu'
 import { isLocalProject } from '@renderer/features/files/operations'
 import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
+import { ReferenceIcon } from '@renderer/features/git/gh-reference'
 import { PrIcon } from '@renderer/features/git/pr-icon'
 import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { modelName } from '@renderer/features/session/conversation-markdown'
@@ -118,7 +120,7 @@ import {
   useAgentsStore,
 } from '@renderer/stores/agents'
 import { useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
-import { pullRequestOf, useGitStore } from '@renderer/stores/git'
+import { issueOf, pullRequestOf, useGitStore } from '@renderer/stores/git'
 import {
   isAway,
   useHostSupportsExistingWorktree,
@@ -199,6 +201,8 @@ import { workAtStake, type WorkAtStake } from './running-work'
 import { RunningWorkList } from './running-work-list'
 import { dissolveRows } from './row-dust'
 import { markReturning } from './row-exit'
+import { setLinkDialog } from '@renderer/stores/board'
+import { linkedIssues } from './row-badges'
 import { sessionPullRequests } from './session-prs'
 import { MenuWhat } from './sidebar-menu-parts'
 import { SubagentsMenu } from './subagents-menu'
@@ -820,44 +824,51 @@ export function SessionMenuItems({
             <DropdownMenuShortcut>{formatShortcut('Mod+W')}</DropdownMenuShortcut>
           </DropdownMenuItem>
         )
-      case 'pullRequest': {
+      case 'referencesMenu': {
         const prs = sessionPullRequests(summary)
-        if (prs.length === 1) {
-          const pr = prs[0]!
-          return (
-            <DropdownMenuItem
-              key={name}
-              {...props}
-              render={<a {...sessionLinkProps(pr.url, id)} />}
-            >
-              <PrIcon state={pr.state} />
-              {t('row.openPullRequest', { number: pr.number })}
-              {shortcut}
-            </DropdownMenuItem>
-          )
-        }
+        const issues = linkedIssues(summary)
         return (
-          prs.length > 1 && (
-            <DropdownMenuSub key={name}>
-              <DropdownMenuSubTrigger>
-                <PrIcon state={null} />
-                {t('row.pullRequests')}
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="w-80">
-                {prs.map((pr) => (
-                  <DropdownMenuItem key={pr.url} render={<a {...sessionLinkProps(pr.url, id)} />}>
-                    <PrIcon state={pr.state} />
-                    <span className="shrink-0 text-tertiary tabular-nums">
-                      {pr.repo}#{pr.number}
-                    </span>
-                    <PrTitle url={pr.url} hostId={hostId} />
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          )
+          <DropdownMenuSub key={name}>
+            <DropdownMenuSubTrigger>
+              <PrIcon state={null} />
+              {t('row.references')}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="w-80">
+              {prs.map((pr) => (
+                <DropdownMenuItem key={pr.url} render={<a {...sessionLinkProps(pr.url, id)} />}>
+                  <PrIcon state={pr.state} />
+                  <ReferenceName repo={pr.repo} number={pr.number} />
+                  <ReferenceTitle url={pr.url} hostId={hostId} />
+                </DropdownMenuItem>
+              ))}
+              {issues.map((issue) => (
+                <DropdownMenuItem
+                  key={issue.url}
+                  render={<a {...sessionLinkProps(issue.url, id)} />}
+                >
+                  <IssueMenuIcon url={issue.url} hostId={hostId} />
+                  <ReferenceName repo={issue.repo} number={issue.number} />
+                  <ReferenceTitle url={issue.url} hostId={hostId} />
+                </DropdownMenuItem>
+              ))}
+              {context.link && (
+                <>
+                  <DropdownMenuSeparator />
+                  {item('linkReference')}
+                </>
+              )}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
         )
       }
+      case 'linkReference':
+        return (
+          <DropdownMenuItem key={name} {...props} onClick={() => setLinkDialog(summary.id)}>
+            <MenuGlyph icon={Link01Icon} />
+            {t('row.linkReference')}
+            {shortcut}
+          </DropdownMenuItem>
+        )
       case 'openInEditor':
         return localSessionDir ? <OpenInEditorMenu key={name} path={localSessionDir} /> : null
       case 'showInFolder':
@@ -1107,6 +1118,7 @@ export function SessionMenuItems({
     restart: restart !== null,
     scripts: place === 'more' && scripts !== undefined,
     remind,
+    link: summary.origin !== 'bot_work' || botWorkVisibility === 'project',
     ownWindow: !window.kettu.sessionWindows
       ? undefined
       : own
@@ -1866,8 +1878,24 @@ function DeleteSessionDialogInner({
   )
 }
 
-/** A pull request's title in the menu, once its details have loaded somewhere. */
-function PrTitle({ url, hostId }: { url: string; hostId: string | null }) {
-  const title = useGitStore((s) => pullRequestOf(s, hostId, url)?.title ?? '')
+function ReferenceName({ repo, number }: { repo: string; number: number }) {
+  return (
+    <span className="shrink-0 text-tertiary tabular-nums">
+      {repo}#{number}
+    </span>
+  )
+}
+
+/** A linked pull request's or issue's title in the menu, once its details have loaded somewhere. */
+function ReferenceTitle({ url, hostId }: { url: string; hostId: string | null }) {
+  const title = useGitStore(
+    (s) => pullRequestOf(s, hostId, url)?.title ?? issueOf(s, hostId, url)?.title ?? '',
+  )
   return <span className="min-w-0 flex-1 truncate">{title}</span>
+}
+
+/** A linked issue's state icon, or the plain issue icon until its details load. */
+function IssueMenuIcon({ url, hostId }: { url: string; hostId: string | null }) {
+  const issue = useGitStore((s) => issueOf(s, hostId, url))
+  return <ReferenceIcon kind="issue" data={issue ? { kind: 'issue', issue } : null} />
 }

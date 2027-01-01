@@ -512,6 +512,7 @@ import type {
 } from './memory'
 import type { GitDiscussionsContract } from './git-discussions'
 import { GIT_COMMIT_ACTION_METHODS } from './git'
+import type { SessionLinkFields, SessionLinksContract } from './session-links'
 import type {
   BranchList,
   ChangedFile,
@@ -532,6 +533,7 @@ import type {
   ProjectWorktreeSettings,
   ReferenceLookup,
   ProjectRepositorySource,
+  RepositoryReferenceSearchParams,
   RepositoryReferenceSearchResult,
   RepositorySummary,
   RepositoryVisibility,
@@ -1796,7 +1798,7 @@ import type {
   SessionSendParams,
 } from './session-auto-archive'
 export type { SessionAutoArchived } from './session-auto-archive'
-export interface SessionSummary {
+export interface SessionSummary extends SessionLinkFields {
   id: string
   agentId: AgentId
   /** The agent, model and level the user chose, while another agent has the session after a limit. */
@@ -2372,7 +2374,8 @@ export interface HostContract
     AvatarPackContract,
     CardContract,
     TemplateContract,
-    BotRemoteHandoffContract {
+    BotRemoteHandoffContract,
+    SessionLinksContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -4299,8 +4302,6 @@ export interface HostContract
   'sessions.unarchive': { params: { sessionId: string }; result: SessionChangeOutcome | undefined }
   // unread false: seen, as showing it would mark it.
   'sessions.markUnread': { params: { sessionId: string; unread: boolean }; result: void }
-  // Detaches a GitHub PR, issue or stack URL from the session's board and sidebar references.
-  'sessions.dismissReference': { params: { sessionId: string; url: string }; result: void }
   'sessions.delete': { params: { sessionId: string }; result: SessionChangeOutcome | undefined }
   // Once per index: the sessions left with no message go, except `keep`, those with a draft.
   'sessions.removeEmpty': { params: { keep: string[] }; result: void }
@@ -4401,9 +4402,8 @@ export interface HostContract
   'git.issue': { params: { url: string; fresh?: boolean }; result: IssueLookup }
   // A github.com pull request stack URL; degrades cleanly when unsupported or unreadable.
   'git.stack': { params: { url: string; fresh?: boolean }; result: PullRequestStackLookup }
-  // Lists recent issues/PRs for a GitHub repository, or searches them by number or title.
   'git.searchReferences': {
-    params: { owner: string; repo: string; query: string }
+    params: RepositoryReferenceSearchParams
     result: RepositoryReferenceSearchResult
   }
   'git.watchReferences': {
@@ -5615,6 +5615,7 @@ export const HOST_METHODS = [
   'sessions.unarchive',
   'sessions.markUnread',
   'sessions.dismissReference',
+  'sessions.linkReference',
   'sessions.delete',
   'sessions.reportDrafts',
   'sessions.unreadable',

@@ -5,6 +5,8 @@
 import type { Platform } from '@shared/platform'
 import { pathKey } from '../paths'
 import type { SessionRecord } from '../storage'
+import { linkKeys } from './links'
+import { githubReferenceKey } from './pull-requests'
 
 export interface SessionIndexState {
   listed: boolean
@@ -29,6 +31,7 @@ interface IndexedSession {
   projectPathKey: string | null
   listedProjectKey: string | null
   prUrls: string[]
+  linkKeys: string[]
   branchKey: { projectKey: string; branch: string } | null
   rootStructKey: string
 }
@@ -94,6 +97,8 @@ export class SessionIndexes {
   private readonly unarchivedTopLevel = new Set<string>()
   private readonly listedByProject = new Map<string, Set<string>>()
   private readonly byPrUrl = new Map<string, Set<string>>()
+  /** Sessions by the issues and pull requests linked to them, `owner/repo#12` in lower case. */
+  private readonly byLinkKey = new Map<string, Set<string>>()
   private readonly byProjectBranch = new Map<
     string,
     { projectPath: string; branches: Map<string, Set<string>> }
@@ -191,6 +196,13 @@ export class SessionIndexes {
       }
       for (const url of nextPrUrls) addMember(this.byPrUrl, url, id)
     }
+    const nextLinkKeys = linkKeys(record)
+    if (!prev || !sameStrings(prev.linkKeys, nextLinkKeys)) {
+      if (prev) {
+        for (const key of prev.linkKeys) removeMember(this.byLinkKey, key, id)
+      }
+      for (const key of nextLinkKeys) addMember(this.byLinkKey, key, id)
+    }
 
     // 6. Project+branch index (for O(projects) pullRequestLoaded branch lookup)
     const nextBranch =
@@ -217,6 +229,7 @@ export class SessionIndexes {
       projectPathKey: nextProjectPathKey,
       listedProjectKey: nextListedProjectKey,
       prUrls: nextPrUrls,
+      linkKeys: nextLinkKeys,
       branchKey: nextBranch,
       rootStructKey: nextRootKey,
     })
@@ -236,6 +249,7 @@ export class SessionIndexes {
         removeMember(this.listedByProject, prev.listedProjectKey, sessionId)
       }
       for (const url of prev.prUrls) removeMember(this.byPrUrl, url, sessionId)
+      for (const key of prev.linkKeys) removeMember(this.byLinkKey, key, sessionId)
       if (prev.branchKey) {
         this.removeProjectBranch(prev.branchKey.projectKey, prev.branchKey.branch, sessionId)
       }
@@ -292,8 +306,8 @@ export class SessionIndexes {
   }
 
   /**
-   * Returns only the sessions associated with `url`, either via explicit `record.pullRequests` or
-   * via a project branch whose cached PR matches `url` (querying each project once, never once per
+   * Returns only the sessions associated with `url`, either via explicit `record.pullRequests`, a
+   * link, or via a project branch whose cached PR matches `url` (querying each project once, never once per
    * session).
    */
   sessionsMatchingPrUrl(
@@ -305,6 +319,7 @@ export class SessionIndexes {
     if (direct) {
       for (const id of direct) matched.add(id)
     }
+    for (const id of this.sessionsLinkedTo(url)) matched.add(id)
     if (branchPrsForProject) {
       for (const { projectPath, branches } of this.byProjectBranch.values()) {
         const prs = branchPrsForProject(projectPath)
@@ -317,6 +332,13 @@ export class SessionIndexes {
       }
     }
     return [...matched]
+  }
+
+  /** The sessions an issue or pull request is linked to, by any of its URLs. */
+  sessionsLinkedTo(url: string): string[] {
+    const key = githubReferenceKey(url)
+    const ids = key ? this.byLinkKey.get(key) : undefined
+    return ids ? [...ids] : []
   }
 
   /**

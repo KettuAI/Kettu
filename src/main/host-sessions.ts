@@ -54,6 +54,7 @@ const ON_DEMAND_WAKE_METHODS: ReadonlySet<string> = new Set([
   'sessions.planContinue',
   'sessions.resumeInterrupted',
   'sessions.rename',
+  'sessions.linkReference',
   'sessions.archive',
   'sessions.unarchive',
   'sessions.delete',

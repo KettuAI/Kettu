@@ -8,6 +8,7 @@ import {
   GITHUB_STACK_URL,
   githubIssueUrl,
   githubReferenceOf,
+  isExactReferenceNumber,
   isRepositoryName,
   type GitTools,
   type IssueLookup,
@@ -20,7 +21,7 @@ import {
 } from '@shared/git'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import type { BranchPullRequest } from './api'
+import type { BranchPullRequest, ReferenceSearchOptions } from './api'
 import type { Exec } from './exec'
 import {
   searchRepositoryReferences,
@@ -29,7 +30,11 @@ import {
   viewPullRequestByUrl,
   viewPullRequestStackByUrl,
 } from './gh'
+import { findReferenceNumber } from './reference-number'
 import { createReferenceWatcher, REFERENCE_REFRESH_MS } from './references'
+
+// Marks the cache key of an exact number lookup.
+const EXACT_KEY = 'exact\0'
 
 export type KnownPullRequest = { state: PullRequestState; failing: boolean }
 
@@ -97,6 +102,7 @@ export interface ReferenceStore {
     owner: string,
     repo: string,
     query: string,
+    options?: ReferenceSearchOptions,
   ) => Promise<RepositoryReferenceSearchResult>
   knownPullRequest: (url: string) => KnownPullRequest | null
   avatarUrl: (login: string) => Promise<string | null>
@@ -299,15 +305,19 @@ export function createReferenceStore(deps: ReferenceStoreDeps): ReferenceStore {
     owner: string,
     repo: string,
     query: string,
+    exact: boolean,
+    fresh: boolean,
   ): Promise<RepositoryReferenceSearchResult> {
-    const tools = await getTools()
+    const tools = await getTools(fresh)
     let value: RepositoryReferenceSearchResult
     if (tools.gh.state === 'not-installed') {
       value = { kind: 'unavailable', reason: 'gh-missing' }
     } else if (tools.gh.state === 'signed-out') {
       value = { kind: 'unavailable', reason: 'gh-signed-out' }
     } else {
-      value = await searchRepositoryReferences(exec, owner, repo, query, homedir())
+      value = exact
+        ? await findReferenceNumber(exec, owner, repo, query, homedir())
+        : await searchRepositoryReferences(exec, owner, repo, query, homedir())
       if (value.kind === 'unavailable' && value.reason === 'gh-signed-out') {
         deps.invalidateTransientTools()
       }
@@ -390,14 +400,17 @@ export function createReferenceStore(deps: ReferenceStoreDeps): ReferenceStore {
     owner: string,
     repo: string,
     query: string,
+    { exact = false, fresh = false }: ReferenceSearchOptions = {},
   ): Promise<RepositoryReferenceSearchResult> {
     if (isDisposed()) throw new Error('The git service is disposed')
     if (!GITHUB_LOGIN.test(owner) || !isRepositoryName(repo)) {
       throw new Error('Not a GitHub repository')
     }
     const normalized = query.trim().slice(0, 100)
-    const key = `${owner.toLowerCase()}/${repo.toLowerCase()}\0${normalized.toLowerCase()}`
-    const cached = referenceSearchCache.get(key)
+    if (exact && !isExactReferenceNumber(normalized)) throw new Error('Not a reference number')
+    // An exact lookup answers another question than a search of the same text, so each has its own.
+    const key = `${exact ? EXACT_KEY : ''}${owner.toLowerCase()}/${repo.toLowerCase()}\0${normalized.toLowerCase()}`
+    const cached = fresh ? undefined : referenceSearchCache.get(key)
     if (cached) {
       const ttl =
         cached.value.kind === 'ok'
@@ -409,7 +422,7 @@ export function createReferenceStore(deps: ReferenceStoreDeps): ReferenceStore {
     }
     let load = referenceSearchLoads.get(key)
     if (!load) {
-      load = track(loadReferenceSearch(key, owner, repo, normalized)).finally(() =>
+      load = track(loadReferenceSearch(key, owner, repo, normalized, exact, fresh)).finally(() =>
         referenceSearchLoads.delete(key),
       )
       referenceSearchLoads.set(key, load)
@@ -539,6 +552,11 @@ export function createReferenceStore(deps: ReferenceStoreDeps): ReferenceStore {
         }
       }
       for (const [key, entry] of referenceSearchCache) {
+        // What an exact lookup found depends on which repositories the account can see.
+        if (key.startsWith(EXACT_KEY)) {
+          referenceSearchCache.delete(key)
+          continue
+        }
         if (
           entry.value.kind === 'unavailable' &&
           (entry.value.reason === 'gh-missing' || entry.value.reason === 'gh-signed-out')

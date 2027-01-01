@@ -553,7 +553,6 @@ import {
   type RenderedTurn,
 } from './carried-context'
 import {
-  MAX_DISMISSED_REFERENCES,
   type EarlierAgent,
   type JsonFile,
   type PendingCarry,
@@ -724,6 +723,8 @@ import {
   githubReferenceKey,
   sessionPullRequests,
 } from './sessions/pull-requests'
+import { addDismissed, addLink, dropLink, removeLink } from './sessions/links'
+import type { SessionLinkSource } from '@shared/session-links'
 import { RunRetention } from './sessions/run-retention'
 import {
   workDir,
@@ -4689,6 +4690,7 @@ export class SessionManager {
       ...(record.dismissedReferences && record.dismissedReferences.length > 0
         ? { dismissedReferences: [...record.dismissedReferences] }
         : {}),
+      ...(record.links ? { links: record.links.map((link) => ({ ...link })) } : {}),
       cache: record.cache ?? null,
       model: record.model ?? null,
       effort:
@@ -24187,12 +24189,10 @@ export class SessionManager {
     if (!key) return
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.recordOf(sessionId)
-    let changed = false
+    let changed = dropLink(record, key)
     const dismissed = dismissedReferenceKeys(record)
     if (!dismissed.has(key)) {
-      record.dismissedReferences = [...(record.dismissedReferences ?? []), ref.url].slice(
-        -MAX_DISMISSED_REFERENCES,
-      )
+      addDismissed(record, ref.url)
       changed = true
     }
     if (record.pullRequests) {
@@ -24203,7 +24203,30 @@ export class SessionManager {
         changed = true
       }
     }
-    if (!changed) return
+    if (changed) this.referencesChanged(sessionId)
+  }
+
+  /**
+   * Links an issue or pull request, by its canonical URL, to the session or unlinks it. Returns
+   * whether it was linked before; an unlink hides it from what the session finds by itself.
+   */
+  setReferenceLink(
+    sessionId: string,
+    url: string,
+    linked: boolean,
+    by: SessionLinkSource,
+  ): boolean {
+    const record = this.live.get(sessionId)?.record ?? this.recordOf(sessionId)
+    const key = githubReferenceKey(url)
+    const was = (record.links ?? []).some((link) => githubReferenceKey(link.url) === key)
+    if (linked ? addLink(record, url, by, this.now()) : removeLink(record, url)) {
+      this.referencesChanged(sessionId)
+    }
+    return was
+  }
+
+  private referencesChanged(sessionId: string): void {
+    const live = this.live.get(sessionId)
     if (live) {
       this.persist(live)
       this.touch(sessionId)

@@ -1,11 +1,13 @@
 import { memo, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { FlashIcon } from '@hugeicons/core-free-icons'
+import { FlashIcon, Link01Icon, Unlink01Icon } from '@hugeicons/core-free-icons'
 import { isAutoFixEligible } from '@shared/autofix'
-import { ReferenceHoverCard } from '@renderer/features/git/gh-reference'
+import { toast } from '@renderer/components/ui/toast'
+import { REFERENCE_CARD_DELAY_MS, ReferenceHoverCard } from '@renderer/features/git/gh-reference'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
+import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import {
   autoFixHostKey,
@@ -20,13 +22,22 @@ import {
   setBoardDesktopDrag,
   setBoardDragPointer,
   setBoardMobileDrag,
+  setSessionReferenceLink,
   useBoardStore,
 } from '@renderer/stores/board'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeSidePanel } from '@renderer/stores/view'
+import { useCanLinkReferences } from './can-link'
+import {
+  holdReferencePreviews,
+  onReferencePreviewsReleased,
+  referencePreviewsHeld,
+  releaseReferencePreviews,
+} from './reference-hover-gate'
 import { Ago } from './row-parts'
 import type { BoardStatusEntry } from './status-model'
 import { BranchPair, StatusRow } from './status-row'
+import './reference-row.css'
 
 const LONG_PRESS_MS = 320
 const LONG_PRESS_MOVE_PX = 8
@@ -36,6 +47,24 @@ function formatRefNumber(entry: BoardStatusEntry): string {
   if (entry.reference.kind === 'stack') return `Stack #${entry.reference.number}`
   // A transferred issue has another number where it lives now.
   return `#${entry.issue?.number ?? entry.reference.number}`
+}
+
+/**
+ * Where the keyboard's focus goes when a row it was on may go away: the next row, the one
+ * before it, or else the section's link button. Returns what focuses it, if the focus was lost.
+ */
+function nextFocus(row: HTMLElement | null): (() => void) | null {
+  if (!row) return null
+  const list = row.parentElement
+  const siblings = list ? [...list.querySelectorAll<HTMLElement>(':scope > .kb-ref-item')] : []
+  const at = siblings.indexOf(row)
+  const others = [...siblings.slice(at + 1), ...siblings.slice(0, Math.max(at, 0)).reverse()]
+  const header = row.closest('[data-section]')?.querySelector<HTMLElement>('.kb-sec-header-action')
+  return () => {
+    if (row.isConnected && row.contains(document.activeElement)) return
+    const next = others.find((item) => item.isConnected)?.querySelector<HTMLElement>('.kb-hit')
+    ;(next ?? header)?.focus()
+  }
 }
 
 /**
@@ -63,6 +92,8 @@ export const BoardStatusRow = memo(function BoardStatusRow({
   )
   const anyDragging = useBoardStore((s) => s.desktopDrag !== null || s.mobileDrag !== null)
   const projectPath = useSessionsStore((s) => s.byId[sessionId]?.projectPath ?? '')
+  const canLinkSession = useCanLinkReferences(sessionId)
+  const [linking, setLinking] = useState(false)
   const watch = useAutoFixStore((s) => s.byHost[autoFixHostKey(hostId)]?.[reference.url] ?? null)
   const isAutoFixPending = useAutoFixStore((s) =>
     Boolean(s.pending[autoFixPendingKey(hostId, reference.url)]),
@@ -76,14 +107,43 @@ export const BoardStatusRow = memo(function BoardStatusRow({
   const pressOrigin = useRef<{ x: number; y: number } | null>(null)
   const desktopArmCleanup = useRef<(() => void) | null>(null)
   const suppressClick = useRef(false)
+  const rowRef = useRef<HTMLDivElement>(null)
+  const wakeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(
     () => () => {
       if (pressTimer.current) clearTimeout(pressTimer.current)
+      if (wakeTimer.current) clearTimeout(wakeTimer.current)
       desktopArmCleanup.current?.()
       desktopArmCleanup.current = null
     },
     [],
+  )
+
+  // When a link or unlink held the previews shut, the row the pointer then rests on starts its
+  // own delay, since the card's trigger saw the pointer arrive while they were held.
+  useEffect(
+    () =>
+      onReferencePreviewsReleased(sessionId, (row) => {
+        if (row !== rowRef.current) return
+        if (wakeTimer.current) clearTimeout(wakeTimer.current)
+        wakeTimer.current = setTimeout(() => {
+          wakeTimer.current = null
+          const here = rowRef.current
+          const board = useBoardStore.getState()
+          if (
+            here?.matches(':hover') &&
+            // Resting on the row's buttons never opens the card over them.
+            !here.querySelector('.kb-ref-slot__actions:hover, .kb-st-trailing:hover') &&
+            board.desktopDrag === null &&
+            board.mobileDrag === null &&
+            !referencePreviewsHeld(sessionId)
+          ) {
+            setHoverOpen(true)
+          }
+        }, REFERENCE_CARD_DELAY_MS)
+      }),
+    [sessionId],
   )
 
   const refNum = formatRefNumber(entry)
@@ -105,20 +165,16 @@ export const BoardStatusRow = memo(function BoardStatusRow({
       </>
     ) : undefined
 
+  // The time has a cell of its own at the row's end, which the row's buttons take on hover.
+  const time =
+    entry.updatedAt > 0 ? (
+      <time className="kb-sub-time">
+        <Ago at={entry.updatedAt} />
+      </time>
+    ) : null
+
   const subtitle = pr ? (
-    <>
-      <BranchPair head={pr.head} base={pr.base} />
-      {entry.updatedAt > 0 && (
-        <>
-          <span className="kb-sub-dot" aria-hidden>
-            ·
-          </span>
-          <time className="kb-sub-time">
-            <Ago at={entry.updatedAt} />
-          </time>
-        </>
-      )}
-    </>
+    <BranchPair head={pr.head} base={pr.base} />
   ) : issue ? (
     <>
       {issue.closedBy ? (
@@ -135,39 +191,13 @@ export const BoardStatusRow = memo(function BoardStatusRow({
       {issue.labels.length === 0 && !issue.closedBy && issue.comments > 0 && (
         <span className="kb-sub-seg">{t('status.comments', { count: issue.comments })}</span>
       )}
-      {entry.updatedAt > 0 && (
-        <>
-          {(issue.closedBy || issue.labels.length > 0 || issue.comments > 0) && (
-            <span className="kb-sub-dot" aria-hidden>
-              ·
-            </span>
-          )}
-          <time className="kb-sub-time">
-            <Ago at={entry.updatedAt} />
-          </time>
-        </>
-      )}
     </>
   ) : stack ? (
-    <>
-      {stack.base && (
-        <code className="kb-sub-code" title={`→ ${stack.base}`}>
-          {`→ ${stack.base}`}
-        </code>
-      )}
-      {entry.updatedAt > 0 && (
-        <>
-          {stack.base && (
-            <span className="kb-sub-dot" aria-hidden>
-              ·
-            </span>
-          )}
-          <time className="kb-sub-time">
-            <Ago at={entry.updatedAt} />
-          </time>
-        </>
-      )}
-    </>
+    stack.base ? (
+      <code className="kb-sub-code" title={`→ ${stack.base}`}>
+        {`→ ${stack.base}`}
+      </code>
+    ) : null
   ) : (
     <span className="kb-sub-seg kb-sub-seg--flex">{`${reference.owner}/${reference.repo}`}</span>
   )
@@ -285,6 +315,41 @@ export const BoardStatusRow = memo(function BoardStatusRow({
         ? t('status.autofix.toggleOff')
         : t('status.autofix.enable')
 
+  const canLink = canLinkSession && reference.kind !== 'stack'
+  const linkTitle = entry.linked ? t('status.unlink') : t('status.link')
+  const linkTrailing = canLink ? (
+    <button
+      type="button"
+      className={cn('kb-trail-btn', entry.linked && 'kb-trail-btn--danger')}
+      aria-label={linkTitle}
+      title={linkTitle}
+      aria-busy={linking || undefined}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation()
+        if (linking) return
+        setLinking(true)
+        // The rows move, so no preview opens under a pointer that stays where it clicked.
+        const byKeyboard = event.detail === 0
+        holdReferencePreviews(sessionId, byKeyboard ? null : { x: event.clientX, y: event.clientY })
+        setHoverOpen(false)
+        const refocus = byKeyboard ? nextFocus(rowRef.current) : null
+        setSessionReferenceLink(sessionId, reference.url, !entry.linked)
+          .catch((error: unknown) => {
+            releaseReferencePreviews(sessionId)
+            toast(t(entry.linked ? 'status.unlinkFailed' : 'status.linkFailed'), undefined, {
+              tone: 'warning',
+              description: errorMessage(error),
+            })
+          })
+          .finally(() => setLinking(false))
+        if (refocus) requestAnimationFrame(() => refocus())
+      }}
+    >
+      <PaneIcon icon={entry.linked ? Unlink01Icon : Link01Icon} size={11} />
+    </button>
+  ) : null
+
   const autoFixTrailing = showAutoFix ? (
     <button
       type="button"
@@ -318,7 +383,8 @@ export const BoardStatusRow = memo(function BoardStatusRow({
 
   const rowElement = (
     <div
-      className="kb-item kb-status-item"
+      ref={rowRef}
+      className="kb-item kb-status-item kb-ref-item"
       data-rank={entry.priorityTier}
       data-dragging={dragging || undefined}
       draggable={false}
@@ -334,7 +400,11 @@ export const BoardStatusRow = memo(function BoardStatusRow({
             {...linkProps}
             draggable={false}
             className="kb-hit"
-            aria-label={t('status.openExternal', { ref: `${refNum} ${title}` })}
+            aria-label={t('status.openExternal', {
+              ref: [refNum, title, pr && metric ? `+${pr.additions} -${pr.deletions}` : '']
+                .filter(Boolean)
+                .join(' '),
+            })}
             onClick={(event) => {
               if (suppressClick.current || isBoardClickSuppressed()) {
                 suppressClick.current = false
@@ -357,13 +427,32 @@ export const BoardStatusRow = memo(function BoardStatusRow({
         iconTone={markTone}
         badgeDot={classified.badgeDot}
         title={title}
-        subinfo={refNum}
+        subinfo={
+          entry.linked ? (
+            <span className="kb-st-linked" title={t('status.linked')}>
+              <PaneIcon icon={Link01Icon} size={10} />
+              {refNum}
+            </span>
+          ) : (
+            refNum
+          )
+        }
         metric={metric}
         label={statusLabel}
         labelTone={classified.tone}
         subtitle={subtitle}
-        trailing={autoFixTrailing}
-        trailingOnHover={activePhase === null}
+        timeSlot={time}
+        narrowSubinfo={refNum}
+        // An AutoFix at work always shows; otherwise it waits for the hover with the link button.
+        trailing={
+          linkTrailing || (activePhase === null && autoFixTrailing) ? (
+            <>
+              {linkTrailing}
+              {activePhase === null && autoFixTrailing}
+            </>
+          ) : undefined
+        }
+        pinnedTrailing={activePhase !== null ? autoFixTrailing : undefined}
         subother={entry.extension?.subother ?? autoFixSubother}
       />
     </div>
@@ -380,11 +469,13 @@ export const BoardStatusRow = memo(function BoardStatusRow({
       align="start"
       sideOffset={10}
       open={dragging || anyDragging ? false : hoverOpen}
-      onOpenChange={(next) => {
+      onOpenChange={(next, reason) => {
         if (dragging || anyDragging) {
           setHoverOpen(false)
           return
         }
+        // The keyboard's focus still opens a preview; only a pointer that did not move is held.
+        if (next && reason !== 'trigger-focus' && referencePreviewsHeld(sessionId)) return
         setHoverOpen(next)
       }}
       trigger={rowElement}

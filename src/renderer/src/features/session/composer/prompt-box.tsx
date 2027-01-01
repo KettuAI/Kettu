@@ -54,13 +54,10 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { draftAttachments } from '@renderer/stores/attachments'
 import { sortedBots, useBotsStore } from '@renderer/stores/bots'
-import { rememberReferenceSummary, useGitStore } from '@renderer/stores/git'
+import { rememberReferenceSummary } from '@renderer/stores/git'
+import { useGitHubReposOf } from '@renderer/features/git/use-github-repos'
 import { useOtherHost } from '@renderer/stores/hosts'
-import {
-  collectProjectGitHubRepos,
-  findProjectForRepoPath,
-  resolveActiveRepository,
-} from '@renderer/stores/project-repos'
+import { findProjectForRepoPath } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
@@ -369,46 +366,10 @@ export const PromptBox = memo(function PromptBox({
       !box.noProject && projectPath ? findProjectForRepoPath(projects, projectPath) : undefined,
     [box.noProject, projectPath, projects],
   )
-  const ownerPath = ownerProject?.path ?? null
-  const githubReposKey = useGitStore((s) => {
-    if (box.noProject || !projectPath) return ''
-    const summaries = ownerPath ? s.repositories[ownerPath] : undefined
-    const selectedRepo = ownerPath ? s.selectedRepo[ownerPath] : undefined
-    const activeRepoRoot = resolveActiveRepository({
-      project: ownerProject,
-      summaries,
-      sessionFolder: projectPath,
-      selectedRepo,
-    })
-    const { repos, currentRepo } = collectProjectGitHubRepos({
-      project: ownerProject,
-      sessionFolder: projectPath,
-      activeRepoRoot,
-      statusMap: s.status,
-      summaries,
-    })
-    const cur = currentRepo ? `${currentRepo.owner}/${currentRepo.repo}` : ''
-    return `${cur}\0${repos.map((r) => `${r.owner}/${r.repo}`).join(',')}`
-  })
-  const { githubRepos, currentGitHubRepo } = useMemo(() => {
-    if (!githubReposKey) return { githubRepos: [], currentGitHubRepo: null }
-    const sep = githubReposKey.indexOf('\0')
-    const curStr = githubReposKey.slice(0, sep)
-    const listStr = githubReposKey.slice(sep + 1)
-    const parse = (raw: string) => {
-      const slash = raw.indexOf('/')
-      return slash > 0 ? { owner: raw.slice(0, slash), repo: raw.slice(slash + 1) } : null
-    }
-    return {
-      currentGitHubRepo: curStr ? parse(curStr) : null,
-      githubRepos: listStr
-        ? listStr
-            .split(',')
-            .map(parse)
-            .filter((item): item is { owner: string; repo: string } => item !== null)
-        : [],
-    }
-  }, [githubReposKey])
+  const { repos: githubRepos, currentRepo: currentGitHubRepo } = useGitHubReposOf(
+    ownerProject,
+    box.noProject ? null : projectPath || null,
+  )
   const hasGitHubRepos = githubRepos.length > 0
 
   // Derive composition state via `useSyncExternalStore` subscribed to `source` and composition

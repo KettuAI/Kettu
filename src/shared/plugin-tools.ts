@@ -137,6 +137,10 @@ export const PLUGIN_TOOL_GROUPS = {
     request_file_access: { closed: 'trust' },
     ...each(AGENT, [
       'set_session_visibility',
+      'link_issue',
+      'unlink_issue',
+      'link_pull_request',
+      'unlink_pull_request',
       'suggest_next_message',
       'read_kettu_guide',
       'list_skills',

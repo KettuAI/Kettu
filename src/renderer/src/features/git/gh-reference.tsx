@@ -343,8 +343,8 @@ function Head({
   pill: ReactNode
   when: string | null
 }) {
-  // A transferred issue is named by where it lives now, not by the link that led to it.
-  const place = data?.kind === 'issue' ? data.issue : reference
+  // Named as GitHub spells it, and a transferred issue by where it lives now, not by the link.
+  const place = data?.kind === 'issue' ? data.issue : data?.kind === 'pull' ? data.pr : reference
   return (
     <div className="flex min-w-0 items-center gap-2">
       {pill ?? (
@@ -938,6 +938,9 @@ export function ReferenceCard({
 export const REFERENCE_CARD_CLASS =
   'flex w-[calc(340px*var(--ui-scale))] flex-col gap-2.5 px-3.5 pt-3.5 pb-3.25'
 
+/** How long the pointer rests on a reference before its card opens. */
+export const REFERENCE_CARD_DELAY_MS = 400
+
 /** A trigger of the app's own, such as a sidebar badge, that shows a reference's card on hover. */
 export function ReferenceHoverCard({
   reference,
@@ -961,22 +964,23 @@ export function ReferenceHoverCard({
   /** What the card lines up with, when not the trigger, such as the whole sidebar row. */
   anchor?: () => Element | null
   open?: boolean
-  onOpenChange?: (open: boolean) => void
+  /** `reason` says what asked, as Base UI names it, such as `trigger-hover` or `trigger-focus`. */
+  onOpenChange?: (open: boolean, reason: string) => void
 }) {
   const [mounted, setMounted] = useState(Boolean(open))
   if (open && !mounted) setMounted(true)
   return (
     <HoverCard
       open={open}
-      onOpenChange={(next) => {
+      onOpenChange={(next, details) => {
         if (next) setMounted(true)
-        onOpenChange?.(next)
+        onOpenChange?.(next, details.reason)
       }}
       onOpenChangeComplete={(next) => {
         if (!next) setMounted(false)
       }}
     >
-      <HoverCardTrigger render={trigger} delay={400} />
+      <HoverCardTrigger render={trigger} delay={REFERENCE_CARD_DELAY_MS} />
       {mounted && (
         <HoverCardContent
           side={side}

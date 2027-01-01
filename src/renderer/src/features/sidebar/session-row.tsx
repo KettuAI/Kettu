@@ -1,4 +1,5 @@
 import { RowClock } from '@renderer/features/reminders/row-clock'
+import { useBoardStore } from '@renderer/stores/board'
 import { usePendingReminder } from '@renderer/stores/reminders'
 import {
   memo,
@@ -114,7 +115,7 @@ import { runPinSession, useHasHostLayer } from './pin-actions'
 import { RenameHints } from './rename-hints'
 import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
-import { badgeInUse } from './row-badges'
+import { badgeInUse, linkedIssues } from './row-badges'
 import { RowToolTooltip } from './row-tool-tooltip'
 import { hasSessionIndicator, rowStatus, useQuotaBack, type RowStatus } from './row-status'
 import { SidebarFold } from './sidebar-fold'
@@ -131,6 +132,7 @@ import { WorktreeRowMark } from '@renderer/features/session/worktree/worktree-ta
 import { StepTitleDisplay } from '@renderer/features/tasks/step-title'
 import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { StoppedWorkflowRow } from './task-row'
+import { IssueBadge } from './issue-badge'
 import { PrBadge } from './pr-badge'
 import { SubagentBadge } from './subagent-badge'
 import { shownSessionOrder } from './shown-rows'
@@ -164,6 +166,7 @@ const BADGE_WORKTREE = 1
 const BADGE_PR = 2
 const BADGE_SUBAGENT = 4
 const BADGE_REMINDER = 8
+const BADGE_ISSUE = 16
 
 // Isolated leaf component so the shared 30 s clock tick never re-renders the whole session row.
 export const SessionRowTime = memo(function SessionRowTime({ updatedAt }: { updatedAt: number }) {
@@ -566,7 +569,11 @@ export const SessionRow = memo(function SessionRow({
     handleContextOpenChange(true, nativeEvent ? { event: nativeEvent } : undefined)
   }
 
-  const menuFinalFocus = () => (rename.menu.finalFocus() ? (buttonRef.current ?? true) : false)
+  // The link dialog takes the focus it opens with, which the menu must not take back.
+  const menuFinalFocus = () =>
+    rename.menu.finalFocus() && useBoardStore.getState().linkDialog === null
+      ? (buttonRef.current ?? true)
+      : false
   const ownHints = useRenameHints(rename.renaming)
   const { level, pad, treeBase, treeLeft } = sidebarRowLayout({ indent, branch, depth })
   const cache = useSessionCache(summary)
@@ -638,6 +645,8 @@ export const SessionRow = memo(function SessionRow({
   )
   const hasWorktreeBadge = Boolean(summary.worktree)
   const hasPrBadge = useMemo(() => sessionPullRequests(summary).length > 0, [summary])
+  const { links, prs } = summary
+  const hasIssueBadge = useMemo(() => linkedIssues({ links, prs }).length > 0, [links, prs])
   const hasSubagentBadge = useViewStore(
     (s) =>
       !away &&
@@ -647,6 +656,7 @@ export const SessionRow = memo(function SessionRow({
   const activeBadgeBits =
     (hasWorktreeBadge ? BADGE_WORKTREE : 0) |
     (hasPrBadge ? BADGE_PR : 0) |
+    (hasIssueBadge ? BADGE_ISSUE : 0) |
     (hasSubagentBadge ? BADGE_SUBAGENT : 0) |
     BADGE_REMINDER
   const badgeOpen = (badgeMask & activeBadgeBits) !== 0
@@ -793,6 +803,16 @@ export const SessionRow = memo(function SessionRow({
       onPopupOpenChange={(open) => setBadgeOpen(BADGE_WORKTREE, open)}
     />
   )
+  const issuesMark = hasIssueBadge && (
+    <IssueBadge
+      summary={summary}
+      onOpen={() => {
+        cancelCardTimers()
+        setCardOpen(false)
+      }}
+      onPopupOpenChange={(open) => setBadgeOpen(BADGE_ISSUE, open)}
+    />
+  )
   const pullsMark = hasPrBadge && (
     <PrBadge
       summary={summary}
@@ -843,6 +863,7 @@ export const SessionRow = memo(function SessionRow({
       {titleText}
       <RowHostName hostId={hostId} />
       {worktreeMark}
+      {issuesMark}
       {pullsMark}
       {inlineChildToggle ? (
         <span
@@ -1318,7 +1339,12 @@ export const SessionRow = memo(function SessionRow({
         agent: mark,
         title: titleText,
         worktree: worktreeMark,
-        pulls: pullsMark,
+        pulls: (issuesMark || pullsMark) && (
+          <>
+            {issuesMark}
+            {pullsMark}
+          </>
+        ),
         subagents: subagentsMark,
         time: <SessionRowTime updatedAt={summary.updatedAt} />,
         status: archivePending ? (
@@ -1429,7 +1455,7 @@ export const SessionRow = memo(function SessionRow({
         data-has-badges={
           sidebarRowHasBadges({
             hasWorktreeBadge,
-            hasPrBadge,
+            hasPrBadge: hasPrBadge || hasIssueBadge,
             hasSubagentBadge,
             inlineChildToggle,
           }) || reminder

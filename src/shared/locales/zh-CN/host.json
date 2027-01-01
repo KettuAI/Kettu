@@ -137,6 +137,7 @@
       "cannotSelfApprove": "这个请求需要用户本人审批，Bot 不能自行放行。请调用 escalate_work_request 把它转给用户处理。"
     },
     "notFound": "这个会话已经不存在了",
+    "linksFull": "一个会话最多绑定 {{count}} 个 Issue 和 PR，请先解绑一些。",
     "subSessionProject": "子会话要和它的父会话在同一个项目里",
     "subSessionNested": "只有顶层会话可以创建子会话",
     "subSessionNotUser": "只有普通用户会话可以创建子会话",

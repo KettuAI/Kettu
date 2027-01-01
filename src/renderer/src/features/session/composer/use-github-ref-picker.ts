@@ -8,7 +8,7 @@ import { hostAt } from '@renderer/lib/host'
 import { mergeMultiRepoReferenceResults, type GitHubRefRow } from './github-picker'
 
 // Debounce remote `gh` searches while typing so cached recent items filter instantaneously.
-const SEARCH_DEBOUNCE_MS = 200
+export const SEARCH_DEBOUNCE_MS = 200
 // Short client-side cache for each repository's recent issues/PRs so reopening `#` is instant.
 const CLIENT_CACHE_MS = 60_000
 const MAX_CLIENT_CACHE = 40

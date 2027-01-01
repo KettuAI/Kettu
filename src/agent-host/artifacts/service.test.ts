@@ -105,6 +105,11 @@ describe('the servers a session attaches with', () => {
       'archive_completed_subsessions',
       'unarchive_session',
       'mark_session_read',
+      // Linking only changes what the calling session's own row and board show.
+      'link_issue',
+      'unlink_issue',
+      'link_pull_request',
+      'unlink_pull_request',
       'start_session',
       'read_session_history',
       'send_message',

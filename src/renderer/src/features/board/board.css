@@ -1543,38 +1543,6 @@
   pointer-events: auto;
 }
 
-.kb-st-trailing--hover {
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--duration-fast) ease;
-}
-
-/* 仅 hover 时显现的操作槽在静默态脱离占位，避免白白压缩副标题（如 PR 源分支名）。 */
-.kb-st-row2--hover-trail .kb-st-trailing--hover {
-  position: absolute;
-  top: 50%;
-  right: 0;
-  margin-left: 0;
-  padding-left: 10px;
-  background: linear-gradient(to right, transparent, var(--kb-row-surface) 38%);
-  transform: translateY(-50%);
-}
-
-.kb-item:hover .kb-st-trailing--hover,
-.kb-item:focus-within .kb-st-trailing--hover {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.kb-item:hover .kb-st-row2--hover-trail .kb-st-trailing--hover,
-.kb-item:focus-within .kb-st-row2--hover-trail .kb-st-trailing--hover {
-  background: linear-gradient(
-    to right,
-    transparent,
-    color-mix(in srgb, var(--bg-hover) 100%, var(--kb-row-surface)) 38%
-  );
-}
-
 .kb-trail-btn {
   display: inline-grid;
   place-items: center;
@@ -1605,6 +1573,19 @@
   border-color: var(--danger-border);
   background: var(--danger-tint);
   color: var(--danger);
+}
+
+/* A link or unlink still on its way to the host. */
+.kb-trail-btn[aria-busy='true'] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* A linked reference's number carries a link mark, which sets it apart from a found one. */
+.kb-st-linked {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
 }
 
 /* 运行中子智能体与后台任务的常驻显性停止按钮（浅红危险态 / 中性请求取消态 / 显性禁用态）。 */
