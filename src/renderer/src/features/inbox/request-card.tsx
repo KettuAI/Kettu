@@ -500,7 +500,7 @@ export function RequestCardBody({
     const live = useSuggestionsStore.getState().byId[item.suggestion.id] ?? item.suggestion
     const displayAgent = agentName(item.agentId, item.agentHostId)
     return (
-      <div className="ks-thread">
+      <div className="ks-thread" onClickCapture={ignoreRepeatClick}>
         <WorkflowSuggestionCard card={live} hostId={item.hostId} agent={displayAgent} />
       </div>
     )
@@ -525,7 +525,7 @@ function TaskRequestBody({ item, onClose }: { item: InboxTaskItem; onClose: () =
   const [stopping, setStopping] = useState(false)
   const question = item.task.steps.find((s) => s.question)?.question
   return (
-    <div>
+    <div onClickCapture={ignoreRepeatClick}>
       <div className="k-ib-ask">
         <div className="k-ib-ask__top">
           <span className="k-ib-ask__icon">
