@@ -320,7 +320,8 @@ export class Hosts {
       log: agentLog,
       modulePath: bundle('agent-host.cjs'),
       socketName: 'agent-host',
-      execArgv: ['--expose-gc'],
+      // Node.js lets the space for new objects grow to several times this, and keeps it.
+      execArgv: ['--expose-gc', '--max-semi-space-size=8'],
       env: {
         ...options.env,
         UV_THREADPOOL_SIZE: options.env.UV_THREADPOOL_SIZE || '16',

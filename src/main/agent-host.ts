@@ -109,7 +109,6 @@ import type { AgentId } from '@shared/thread'
 import { GrantRequests } from './grant-requests'
 import { HostAckRequests } from './host-ack-requests'
 import type { HostAhead } from './host-ahead'
-import { AGENT_HOST_EXEC_ARGV } from './idle-gc'
 import { openExternalHttpUrl, revealLocalPath, trashAll } from './agent-host-shell'
 import type { MarketKeysPush } from './market-keys'
 import { marketCallOf } from './market-api'
@@ -145,7 +144,6 @@ const HOST_PROCESS: HostProcess = {
   label: 'agent-host',
   modulePath: agentHostPath,
   serviceName: 'Kettu Agent Host',
-  execArgv: [...AGENT_HOST_EXEC_ARGV],
   env: { UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || '16' },
 }
 
