@@ -1,8 +1,8 @@
 import { chmodSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { tempFolder } from '../testing/temp'
-import { coreUsageWorkers } from './core-worker'
+import { coreEnv, coreUsageWorkers } from './core-worker'
 import type { UsageReply, UsageRequest } from './protocol'
 import type { UsageWorker } from './store'
 
@@ -99,5 +99,29 @@ describe.skipIf(process.platform === 'win32')('usage worker in a program of its 
     const heard = listen(worker)
     await worker.terminate()
     expect(heard.exits).toEqual([null])
+  })
+})
+
+describe('the environment of the program', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('names the zone times are read in, or gives its offset when it has no name', () => {
+    const named = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+    const as = (timeZone: string | undefined): void => {
+      named.mockReturnValue({ timeZone } as Intl.ResolvedDateTimeFormatOptions)
+    }
+    as('America/New_York')
+    expect(coreEnv()['TZ']).toBe('America/New_York')
+    const behind = vi.spyOn(Date.prototype, 'getTimezoneOffset')
+    for (const [name, minutes, offset] of [
+      [undefined, -480, '+08:00'],
+      ['+08:00', 480, '-08:00'],
+      ['Etc/Unknown', 0, '+00:00'],
+      [undefined, 210, '-03:30'],
+    ] as const) {
+      as(name)
+      behind.mockReturnValue(minutes)
+      expect(coreEnv()['TZ']).toBe(offset)
+    }
   })
 })

@@ -108,10 +108,11 @@ func parseTime(text string) (time.Time, bool) {
 	if s.bad || hour > 24 || minute > 59 || second > 59 || (hour == 24 && minute+second+nano > 0) {
 		return time.Time{}, false
 	}
-	zone := time.Local
+	var zone *time.Location
 	rest := strings.TrimPrefix(s.text, " ")
 	switch {
 	case rest == "":
+		return local(time.Date(year, time.Month(month), day, hour, minute, second, nano, time.UTC)), true
 	case strings.EqualFold(rest, "z"), strings.EqualFold(rest, "utc"), strings.EqualFold(rest, "gmt"):
 		zone = time.UTC
 	default:
@@ -133,4 +134,22 @@ func parseTime(text string) (time.Time, bool) {
 		zone = time.FixedZone("", offset)
 	}
 	return time.Date(year, time.Month(month), day, hour, minute, second, nano, zone), true
+}
+
+// local is the time the computer's clock shows what wall, in UTC, says. Of an hour the clock shows
+// twice it is the first, and one the clock skips is counted from before the skip, as JavaScript does
+// it; Go leaves open which of the two it takes.
+func local(wall time.Time) time.Time {
+	at := func(near time.Time) time.Time {
+		_, offset := near.In(time.Local).Zone()
+		return wall.Add(-time.Duration(offset) * time.Second)
+	}
+	before := at(wall.AddDate(0, 0, -1))
+	if at(before).Equal(before) {
+		return before
+	}
+	if after := at(before); at(after).Equal(after) {
+		return after
+	}
+	return before
 }

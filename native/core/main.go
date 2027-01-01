@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
-	"strings"
 	"time"
 	_ "time/tzdata" // Some systems, such as small containers, have no time zones of their own.
 
@@ -87,14 +86,14 @@ func limitUse() {
 	lowerPriority()
 }
 
-// followZone reads times without a zone in the one TZ names, as the app does. Go looks for it only
-// among the system's own zones, and on Windows not at all.
+// followZone reads times without a zone in the one the host gives as TZ, a name or an offset such as
+// +08:00. Go would look for a name only among the system's own zones, and on Windows not at all.
 func followZone() {
-	name := strings.TrimPrefix(os.Getenv("TZ"), ":")
-	if name == "" {
-		return
-	}
-	if zone, err := time.LoadLocation(name); err == nil {
+	name := os.Getenv("TZ")
+	if at, err := time.Parse("-07:00", name); err == nil {
+		_, offset := at.Zone()
+		time.Local = time.FixedZone(name, offset)
+	} else if zone, err := time.LoadLocation(name); err == nil && name != "" {
 		time.Local = zone
 	}
 }
