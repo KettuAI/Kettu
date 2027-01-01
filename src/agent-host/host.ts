@@ -4377,7 +4377,7 @@ export class AgentHost {
         },
         busy: (counts) => {
           options.send({ type: 'host:busy-changed', ...counts })
-          this.housekeeping?.noteBusyCounts(counts.running)
+          this.housekeeping?.noteTurns()
         },
         subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.star.turnCompleted(),
@@ -5218,13 +5218,14 @@ export class AgentHost {
         this.syncedChanges.saw(event)
         this.pluginWorkspace.saw(event)
       },
-      onRequestActivity: (active) => this.housekeeping.noteRequestActivity(active),
+      onRequestEnd: (method) => this.housekeeping.noteRequest(method),
       log,
     })
     this.housekeeping = createHostHousekeeping({
       isStartupLoading: () => this.startupLoading,
       hub: this.hub,
       sessions: this.sessions,
+      diagnostics: this.diagnostics,
       threads: this.threads,
       usage: this.usage,
       reminders: this.reminders,

@@ -8225,11 +8225,12 @@ export class SessionManager {
     return this.countBotWorkSessions(botId) + this.countBotMainSessions(botId)
   }
 
-  /** Whether any live session currently has an active turn in flight. */
+  /** Whether a turn, the agent's own included, or a side question is in flight in any session. */
   hasActiveTurn(): boolean {
-    if (this.runningSessionIds.size > 0) return true
+    if (this.runningSessionIds.size > 0 || this.sideRuns.size > 0) return true
     for (const live of this.live.values()) {
-      if (live.turn !== null || live.thread.session.status === 'running') return true
+      const { status } = live.thread.session
+      if (live.turn !== null || live.agentTurn || status === 'running') return true
     }
     return false
   }
