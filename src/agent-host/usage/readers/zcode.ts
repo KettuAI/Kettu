@@ -210,16 +210,10 @@ function rowOf(row: Row, agentId: AgentId, fallbackAt: number): UsageRow | null 
 }
 
 function tableColumns(db: DatabaseSync, table: string): Set<string> {
-  try {
-    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name?: unknown }[]
-    return new Set(
-      cols
-        .map((col) => (typeof col.name === 'string' ? col.name.toLowerCase() : ''))
-        .filter(Boolean),
-    )
-  } catch {
-    return new Set()
-  }
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name?: unknown }[]
+  return new Set(
+    cols.map((col) => (typeof col.name === 'string' ? col.name.toLowerCase() : '')).filter(Boolean),
+  )
 }
 
 function readWatermark(cursor: FileCursor | null): string | null {
@@ -375,7 +369,7 @@ export function createZCodeReader(agentId: AgentId = AGENT_ID): LogReader {
         const rawCursor = context.cursor(cursorId)
         const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
         if (unchanged(cursor, change.size, change.mtimeNs)) continue
-        if (partly.waits(file, change)) continue
+        if (partly.waits(file, change) || failed.waits(file, change)) continue
         pending.push({ file, change, cursorId })
       }
 
@@ -391,7 +385,6 @@ export function createZCodeReader(agentId: AgentId = AGENT_ID): LogReader {
         context.signal.throwIfAborted()
         const fallbackAt = Number(item.change.mtimeNs / 1_000_000n)
         try {
-          failed.recall(item.file, item.change)
           if (readDatabase(item.file, agentId, fallbackAt, context)) {
             context.commit([], {
               id: item.cursorId,
@@ -404,9 +397,13 @@ export function createZCodeReader(agentId: AgentId = AGENT_ID): LogReader {
             })
           } else await partly.add(item.file, new Error('sessions left out'), item.change)
         } catch (error) {
-          if (!context.signal.aborted) await failed.add(item.file, error, item.change)
-          if (!isBusy(error)) throw error
-          context.log('info', `${item.file} is busy; it is read again later`)
+          if (context.signal.aborted) throw error
+          await failed.add(item.file, error, item.change)
+          if (isBusy(error)) {
+            context.log('info', `${item.file} is busy; it is read again later`)
+          } else {
+            context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
+          }
         } finally {
           context.done(item.change.bytes)
         }

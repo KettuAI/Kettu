@@ -88,7 +88,14 @@ func (r *reader) read(scan *logs.Scan, db *sqlite.DB, file *shared.Changed) (who
 
 	next := r.CursorAt(file)
 	if file.Cursor != nil {
-		next.Offset = file.Cursor.Offset
+		last, err := db.Value("SELECT MAX(id) FROM local_runtime_token_usage")
+		if err != nil {
+			return false, err
+		}
+		// A database made anew under the same path starts its ids again.
+		if shared.Count(shared.NumberIn(last)) >= file.Cursor.Offset {
+			next.Offset = file.Cursor.Offset
+		}
 	}
 	var rows []logs.Row
 	err = shared.Each(scan, db, query, func(v []any) {

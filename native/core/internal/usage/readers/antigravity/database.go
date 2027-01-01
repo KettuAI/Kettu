@@ -93,11 +93,13 @@ func (r *reader) databases(scan *logs.Scan, folders []folder, counted map[string
 				continue
 			}
 			seen[key] = true
+			cursor := scan.CursorOf(file, folder.agentID)
 			found, err := lookAt(file)
 			if err != nil || found == nil {
+				// Antigravity is writing it; as in Scan, its transcript never stands in for it then.
+				counted[session] = counted[session] || hadSteps(cursor)
 				continue
 			}
-			cursor := scan.CursorOf(file, folder.agentID)
 			if cursor.Unchanged(found.Size, found.MtimeNs) {
 				if known := conversationStateOf(cursor); known != nil {
 					counted[session] = counted[session] || known.TotalSteps > 0
