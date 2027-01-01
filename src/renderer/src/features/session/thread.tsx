@@ -2231,8 +2231,6 @@ export const Thread = memo(function Thread({
 
   const onContentPointerLeave = useCallback(() => hoverReply(null), [])
 
-  // Read, not watched: an estimate matters only until its item first lays out.
-  const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
   const renderedCount = items.length - shownFrom
   const canVirtualize = windowState !== null && renderedCount > windowConfig.windowThreshold
   const tailCutoff = items.length - windowConfig.pinTail
@@ -2286,7 +2284,9 @@ export const Thread = memo(function Thread({
               <WorkflowPlacesContext value={places}>
                 {items.slice(shownFrom).map((item, shownIndex) => {
                   const index = shownFrom + shownIndex
-                  const estimate = estimateOf(item, byId)
+                  // Read, not watched. Read above, every callback would keep the thread it saw.
+                  const { state } = useThreadsStore.getState().replicas[sessionId] ?? {}
+                  const estimate = estimateOf(item, state?.byId)
                   const spacingClass = index > 0 ? spacing(item, items[index - 1]!) : ''
                   const gapPlaceholder = gapOpen && index >= gapStart && index < gapEnd
                   const measured = canVirtualize ? windowState.heights.get(item.key) : undefined
