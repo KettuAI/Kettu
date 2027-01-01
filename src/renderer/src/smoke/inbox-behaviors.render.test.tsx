@@ -40,11 +40,16 @@ import {
 import { useTimeAsk } from '@renderer/features/reminders/model'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { botKey, routineKey, sessionKey } from '@renderer/lib/host'
+import { setWindowBlurred } from '@renderer/lib/page-visibility'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import {
+  flushingSessionListHosts,
+  listedRemoteSessionHosts,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { openOverview, shownBotId, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
@@ -106,6 +111,10 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setWindowBlurred(false)
+  for (const h of [...listedRemoteSessionHosts()]) {
+    useSessionsStore.getState().setAll([], h, { clearHydrated: true })
+  }
   inboxUndoQueue.clearForTest()
   vi.restoreAllMocks()
   cleanup()
@@ -2090,10 +2099,36 @@ describe('Inbox review fixes (items 2–13)', () => {
     fakeDialog.remove()
     customControl.remove()
 
-    // Clicking inside the Inbox sheet acknowledges the item and marks it + the session read
-    // (and markRead's own updatedAt bump keeps inboxBotId stable).
     const sheet = container.querySelector('.k-ib-sheet')!
+    // Clicking a portaled menu/dialog inside the Inbox sheet or sending an IME composition key
+    // (`keyCode: 229`) must NOT acknowledge background arrivals.
+    const innerMenu = document.createElement('div')
+    innerMenu.setAttribute('role', 'menu')
+    const innerMenuBtn = document.createElement('button')
+    innerMenu.append(innerMenuBtn)
+    sheet.append(innerMenu)
+    fireEvent.pointerDown(innerMenuBtn)
+    fireEvent.click(innerMenuBtn)
+    fireEvent.keyDown(document.body, { key: 'r', keyCode: 229 })
+    await settle()
+    expect(markReadSpy).not.toHaveBeenCalled()
+    expect(useViewStore.getState().inboxBotId).toBeNull()
+    innerMenu.remove()
+
+    // First click directly into an unfocused visible Inbox window (`isWindowUnfocused() === true`
+    // and `document.hasFocus() === false` when capture-phase `pointerdown` fires, before focus
+    // settles) acknowledges and marks the item + session read once focus settles, without needing
+    // a second click.
+    setWindowBlurred(true)
+    const focusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
     fireEvent.pointerDown(sheet)
+    await settle()
+    expect(markReadSpy).not.toHaveBeenCalled()
+    act(() => {
+      focusSpy.mockReturnValue(true)
+      setWindowBlurred(false)
+      window.dispatchEvent(new Event('focus'))
+    })
     await settle()
     expect(useViewStore.getState().inboxBotId).toBe(bot.id)
     expect(markReadSpy).toHaveBeenCalledWith('bot-bg-report-1', false)
@@ -3555,6 +3590,259 @@ describe('Inbox review fixes (items 2–13)', () => {
       } finally {
         nowSpy2.mockRestore()
       }
+    } finally {
+      delete kettuTarget['hosts']
+    }
+  })
+
+  it('#14146: guards multi-item live batches, full disconnect/reconnect, setAll try/finally, and streaming hot-path', async () => {
+    const bot = useBotsStore.getState().byId['release-bot']!
+    const baseSession = useSessionsStore.getState().byId['finished']!
+    const mainA = 'batch-main-a'
+    const mainB = 'batch-main-b'
+    const botAId = 'batch-bot-a'
+    const botBId = 'batch-bot-b'
+    useBotsStore.setState({
+      byId: {
+        [botAId]: { ...bot, id: botAId, name: 'Batch Bot A', mainSessionId: mainA, unread: false },
+        [botBId]: { ...bot, id: botBId, name: 'Batch Bot B', mainSessionId: mainB, unread: false },
+      },
+      loaded: true,
+      loadedHosts: { '': true },
+    })
+    useSessionsStore.setState({
+      byId: {
+        [mainA]: {
+          ...baseSession,
+          id: mainA,
+          origin: 'bot_main',
+          bot: { botId: botAId, botName: 'Batch Bot A', role: 'main' },
+          attention: 'none',
+        },
+        [mainB]: {
+          ...baseSession,
+          id: mainB,
+          origin: 'bot_main',
+          bot: { botId: botBId, botName: 'Batch Bot B', role: 'main' },
+          attention: 'none',
+        },
+      },
+      loaded: true,
+      error: null,
+    })
+    useAgentInboxStore.setState({
+      byId: {},
+      hosts: {},
+      supportsV2ByHost: { local: true },
+      loadedHosts: { local: true },
+      loaded: true,
+    })
+    useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const markReadSpy = vi
+      .spyOn(useAgentInboxStore.getState(), 'markRead')
+      .mockImplementation(async (id, unread = false) => {
+        useAgentInboxStore.setState((s) => ({
+          byId: { ...s.byId, [id]: { ...s.byId[id]!, unread } },
+        }))
+      })
+
+    render(
+      <TooltipProvider>
+        <InboxPage embedded />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    // 1. Multi-item live batch update sharing a tick with `supportsV2ByHost` keeps ALL arrived items unread.
+    const batch1 = makeItem({
+      id: 'batch-live-1',
+      sessionId: mainA,
+      botId: botAId,
+      sender: { kind: 'bot', id: botAId },
+      title: 'Batch arrival 1',
+      unread: true,
+    })
+    const batch2 = makeItem({
+      id: 'batch-live-2',
+      sessionId: mainB,
+      botId: botBId,
+      sender: { kind: 'bot', id: botBId },
+      title: 'Batch arrival 2',
+      unread: true,
+    })
+    act(() => {
+      useAgentInboxStore.setState((s) => ({
+        ...s,
+        byId: { [batch1.id]: batch1, [batch2.id]: batch2 },
+        hosts: { [batch1.id]: null, [batch2.id]: null },
+        supportsV2ByHost: { ...s.supportsV2ByHost, 'extra-host': true },
+      }))
+    })
+    await settle()
+    expect(markReadSpy).not.toHaveBeenCalled()
+    act(() => {
+      useInboxUiStore.getState().selectSender(inboxSenderHostKey(null, { kind: 'bot', id: botBId }))
+    })
+    await settle()
+    expect(markReadSpy).not.toHaveBeenCalled()
+
+    // 2. Streaming `upsert` ticks that do not alter `attention === 'unread'` do NOT invoke `useBotsStore.getState`.
+    const botsGetStateSpy = vi.spyOn(useBotsStore, 'getState')
+    botsGetStateSpy.mockClear()
+    act(() => {
+      useSessionsStore.getState().upsert({
+        ...useSessionsStore.getState().byId[mainA]!,
+        updatedAt: Date.now() + 100,
+      })
+    })
+    expect(botsGetStateSpy).not.toHaveBeenCalled()
+    botsGetStateSpy.mockRestore()
+
+    // 3. Exception safety: a throwing subscriber during `setAll` never leaves `flushingSessionListHosts` stuck.
+    const ERR_HOST = '8'.repeat(32)
+    let throwOnce = true
+    const unsubThrow = useSessionsStore.subscribe(() => {
+      if (throwOnce) {
+        throwOnce = false
+        throw new Error('subscriber boom')
+      }
+    })
+    try {
+      useSessionsStore
+        .getState()
+        .setAll([{ ...baseSession, id: sessionKey(ERR_HOST, 'err-s1') }], ERR_HOST)
+      expect(() =>
+        useSessionsStore.getState().upsert(useSessionsStore.getState().byId[mainA]!),
+      ).toThrow('subscriber boom')
+      expect(flushingSessionListHosts().size).toBe(0)
+    } finally {
+      unsubThrow()
+      useSessionsStore.getState().setAll([], ERR_HOST, { clearHydrated: true })
+    }
+
+    // 4. Full remote disconnect (`clearHydrated: true` + `loadedHosts` clear + `hostClosed`) and reconnect
+    //    never re-seeds unread sessions or Bots that completed turns while disconnected.
+    cleanup()
+    markReadSpy.mockClear()
+    const RECONN_HOST = '9'.repeat(32)
+    const rcBotRaw = 'rc-bot'
+    const rcBotId = botKey(RECONN_HOST, rcBotRaw)
+    const rcMainId = sessionKey(RECONN_HOST, 'rc-main')
+    const rcPriorReport = makeItem({
+      id: 'rc-prior-1',
+      sessionId: 'rc-main',
+      botId: rcBotRaw,
+      sender: { kind: 'bot', id: rcBotRaw },
+      title: 'Already-read report before disconnect',
+      unread: false,
+      createdAt: 1_000,
+      updatedAt: 1_000,
+    })
+    const kettuTarget = window.kettu as unknown as Record<string, unknown>
+    kettuTarget['hosts'] = {
+      request: vi.fn(async (h: string, method: string) => {
+        if (h === RECONN_HOST && method === 'agentInbox.list') {
+          return { items: [rcPriorReport], muted: [], now: Date.now() }
+        }
+        return {}
+      }),
+    }
+    try {
+      useSessionsStore.getState().setAll(
+        [
+          {
+            ...baseSession,
+            id: rcMainId,
+            origin: 'bot_main',
+            bot: { botId: rcBotRaw, botName: 'RC Bot', role: 'main' },
+            attention: 'none',
+          },
+        ],
+        RECONN_HOST,
+      )
+      useBotsStore.setState({
+        byId: {
+          [rcBotId]: {
+            ...bot,
+            id: rcBotId,
+            name: 'RC Bot',
+            mainSessionId: rcMainId,
+            unread: false,
+          },
+        },
+        loaded: true,
+        loadedHosts: { '': true, [RECONN_HOST]: true },
+      })
+      await useAgentInboxStore.getState().load(RECONN_HOST)
+      useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+      useInboxUiStore
+        .getState()
+        .selectSender(inboxSenderHostKey(RECONN_HOST, { kind: 'bot', id: rcBotRaw }))
+
+      render(
+        <TooltipProvider>
+          <InboxPage embedded />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBe(rcBotId)
+
+      // Remote host disconnects (`clearHydrated: true`, `loadedHosts` cleared, `hostClosed`).
+      act(() => {
+        useSessionsStore.getState().setAll([], RECONN_HOST, { clearHydrated: true })
+        useBotsStore.setState((s) => {
+          const nextById = { ...s.byId }
+          delete nextById[rcBotId]
+          const nextLoaded = { ...s.loadedHosts }
+          delete nextLoaded[RECONN_HOST]
+          return { byId: nextById, loadedHosts: nextLoaded }
+        })
+        useAgentInboxStore.getState().hostClosed(RECONN_HOST)
+      })
+      await settle()
+
+      // Remote host reconnects after Bot finished an offline turn (`unread: true`, `attention: 'unread'`).
+      await act(async () => {
+        useSessionsStore.getState().setAll(
+          [
+            {
+              ...baseSession,
+              id: rcMainId,
+              origin: 'bot_main',
+              bot: { botId: rcBotRaw, botName: 'RC Bot', role: 'main' },
+              attention: 'unread',
+            },
+          ],
+          RECONN_HOST,
+        )
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [rcBotId]: {
+              ...bot,
+              id: rcBotId,
+              name: 'RC Bot',
+              mainSessionId: rcMainId,
+              unread: true,
+            },
+          },
+          loadedHosts: { ...s.loadedHosts, [RECONN_HOST]: true },
+        }))
+        await useAgentInboxStore.getState().load(RECONN_HOST)
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(RECONN_HOST, { kind: 'bot', id: rcBotRaw }))
+      })
+      await settle()
+
+      expect(useSessionsStore.getState().byId[rcMainId]?.attention).toBe('unread')
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      fireEvent.keyDown(document.body, { key: 'r' })
+      await settle()
+      expect(useSessionsStore.getState().byId[rcMainId]?.attention).toBe('none')
+      expect(useViewStore.getState().inboxBotId).toBe(rcBotId)
     } finally {
       delete kettuTarget['hosts']
     }

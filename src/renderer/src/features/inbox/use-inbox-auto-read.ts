@@ -1,69 +1,542 @@
 import { useEffect, useState } from 'react'
-import { botKey as bk, hostOfSessionKey as x, sessionKeyForHost as sk } from '@renderer/lib/host'
-import * as g0 from '@renderer/lib/page-visibility'
-import { inboxSync as sy, useAgentInboxStore as bx } from '@renderer/stores/agent-inbox'
-import { useBotsStore as bt } from '@renderer/stores/bots'
-import { sessionListState as ls, useSessionsStore as ss } from '@renderer/stores/sessions'
-import { useViewStore as v } from '@renderer/stores/view'
-import { useInboxUiStore as ui } from './inbox-store'
+import type { AgentInboxItem } from '@shared/agent-inbox'
+import { agentInboxHostKey } from '@shared/home-inbox'
+import { botKey, hostOfBotKey, hostOfSessionKey, sessionKeyForHost } from '@renderer/lib/host'
+import {
+  isPageHidden,
+  isWindowUnfocused,
+  subscribePageVisibility,
+  subscribeWindowBlurred,
+} from '@renderer/lib/page-visibility'
+import { inboxSync, isFlushingInboxLoad, useAgentInboxStore } from '@renderer/stores/agent-inbox'
+import { useBotsStore } from '@renderer/stores/bots'
+import {
+  flushingSessionListHosts,
+  listedRemoteSessionHosts,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
+import { useViewStore } from '@renderer/stores/view'
+import { useInboxUiStore } from './inbox-store'
 import type { InboxSenderRow } from './senders-model'
-const [SR, BOX] = ['sidebarResetSeq', '.k-ib-sheet,.k-ib-panel,.k-oi-two,.k-oi-empty-wrap'] as const
-const [o, MENU] = [Object.keys, '[role^=menu],[role=listbox],[role$=dialog]']
-const NO = 'input,textarea,select,[data-sidebar-activity-view],.ui-as-side,.kettu-ab-panel'
-const V = (i = bx.getState().byId[0]!) => [i.updatedAt, i.title, i.context, i.times].join('|')
-const f0 = () => !g0.isPageHidden() && !g0.isWindowUnfocused() && document.hasFocus()
-const L = (s = bt.getState()) => o(s.loaded ? { ...s.loadedHosts, '': 1 } : s.loadedHosts)
-const mkM = () => Object.fromEntries(Object.values(bx.getState().byId).map((i) => [i.id, V(i)]))
-const uB = (b = bt.getState().byId) => new Set(o(b).flatMap((k) => (b[k]?.unread ? `b:${k}` : [])))
-const mkU = (s = ss.getState().byId) =>
-  o(s).reduce((u, k) => (s[k]?.attention === 'unread' && u.add(`s:${k}`), u), uB())
-const c0 = () => [mkM(), mkU(), Date.now(), new Set(o(bx.getState().loadedHosts))] as const
-function okK(e: KeyboardEvent, t = e.target instanceof Element ? e.target : null): boolean {
-  if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || t?.closest(MENU)) return false
-  if (t?.closest(BOX)) return !/^(Shift|Control|Alt|Meta|Escape|Tab)$/.test(e.key)
-  const g = !(e.defaultPrevented || t?.closest(`${NO},.cm-editor`) || ui.getState().requestCardOpen)
-  return g && /^(ArrowUp|ArrowDown|r|R)$/.test(e.key) && !(t as HTMLElement)?.isContentEditable
+
+const INBOX_SURFACE_SELECTOR = '.k-ib-sheet, .k-ib-panel, .k-oi-two, .k-oi-empty-wrap'
+const OVERLAY_SELECTOR = '[role^="menu"], [role="listbox"], [role$="dialog"]'
+const NON_INBOX_CHROME_SELECTOR =
+  'input, textarea, select, [data-sidebar-activity-view], .ui-as-side, .kettu-ab-panel, .cm-editor'
+const FOCUS_RESTORE_CLICK_WINDOW_MS = 1_000
+
+function itemRevision(
+  item: Pick<AgentInboxItem, 'updatedAt' | 'title' | 'context' | 'times'>,
+): string {
+  return `${item.updatedAt}|${item.title}|${item.context}|${item.times ?? ''}`
 }
-export function useInboxAutoRead(r: InboxSenderRow | null | undefined): string | false {
-  const [q] = useState(() => [f0(), bx.getState(), L(), ...c0()] as const)
-  const [[fg, m, u, d, e], set] = useState(() => [q[0], q[3], q[4], q[1].byId, 1 + ':'] as const)
+
+export function isForegroundWindow(): boolean {
+  if (isPageHidden() || isWindowUnfocused()) return false
+  if (typeof document !== 'undefined' && typeof document.hasFocus === 'function') {
+    return document.hasFocus()
+  }
+  return true
+}
+
+export function useWindowForeground(): boolean {
+  const [foreground, setForeground] = useState(isForegroundWindow)
   useEffect(() => {
-    const [ac, lv, H] = [new AbortController(), new Set(), new Set(q[2])]
-    let [m0, u0, pu, t0, sn, e0] = [{ ...q[3] }, new Set(q[4]), q[4], q[5], new Set(q[6]), 1]
-    const P = () => set([f0(), { ...m0 }, new Set(u0), bx.getState().byId, `${e0}:`])
-    const R = () => (([m0, u0, t0, sn] = c0()), (pu = new Set(u0)), e0++, lv.clear(), P())
-    const fx = (t = '', f: (h: string | null) => unknown, c = 0, s = bx.getState(), n = mkU()) => {
-      for (const k of [...u0]) if (!n.has(k) && u0.delete(k)) c++
-      for (const k of n) if ((t < 'b' || k[0] === t) && !pu.has(k) && !f(x(k.slice(2)))) lv.add(k)
-      for (const i of Object.values(s.byId)) {
-        const [h, b] = [s.hosts[i.id] ?? null, i.botId || (i.sender?.kind === 'bot' && i.sender.id)]
-        if (lv.has(`i:${i.id}`) || !f(h) || (t !== 'a' && !(i.id in m0))) continue
-        const ks = [t !== 'b' && `s:${sk(i.sessionId, h)}`, t !== 's' && b && `b:${bk(h, b)}`]
-        const g = t !== 'a' || i.updatedAt < t0 + sy(h)
-        if (!g && i.unread) [`i:${i.id}`, ...ks].forEach((k) => k && (c++, lv.add(k), u0.delete(k)))
-        else if (t === 'a' && m0[i.id] !== V(i)) c += ((m0[i.id] = V(i)), 1)
-        ks.forEach((k) => g && k && n.has(k) && !lv.has(k) && (c++, u0.add(k)))
+    const sync = () => setForeground(isForegroundWindow())
+    const unsubVisibility = subscribePageVisibility(sync)
+    const unsubBlurred = subscribeWindowBlurred(sync)
+    window.addEventListener('focus', sync)
+    window.addEventListener('blur', sync)
+    sync()
+    return () => {
+      unsubVisibility()
+      unsubBlurred()
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('blur', sync)
+    }
+  }, [])
+  return foreground
+}
+
+function hydratedBotHostKeys(state = useBotsStore.getState()): string[] {
+  const keys = Object.keys(state.loadedHosts).filter((key) => Boolean(state.loadedHosts[key]))
+  const localLoaded = Boolean(state.loadedHosts['']) || (state.loaded && state.error === null)
+  if (localLoaded && !keys.includes('')) keys.push('')
+  return keys
+}
+
+function hydratedInboxHostKeys(state = useAgentInboxStore.getState()): string[] {
+  return Object.keys(state.loadedHosts).filter((key) => Boolean(state.loadedHosts[key]))
+}
+
+function hydratedSessionHostIds(state = useSessionsStore.getState()): Set<string | null> {
+  const hosts = new Set<string | null>(listedRemoteSessionHosts())
+  if (state.loaded) hosts.add(null)
+  for (const id in state.byId) {
+    if (!Object.hasOwn(state.byId, id)) continue
+    const hostId = hostOfSessionKey(id)
+    if (hostId !== null) hosts.add(hostId)
+  }
+  return hosts
+}
+
+function collectAcknowledgedItems(
+  byId = useAgentInboxStore.getState().byId,
+): Record<string, string> {
+  const snapshot: Record<string, string> = {}
+  for (const item of Object.values(byId)) {
+    snapshot[item.id] = itemRevision(item)
+  }
+  return snapshot
+}
+
+function collectUnreadBots(byId = useBotsStore.getState().byId): Set<string> {
+  const unread = new Set<string>()
+  for (const id in byId) {
+    if (Object.hasOwn(byId, id) && byId[id]?.unread) unread.add(id)
+  }
+  return unread
+}
+
+function collectUnreadSessions(byId = useSessionsStore.getState().byId): Set<string> {
+  const unread = new Set<string>()
+  for (const id in byId) {
+    if (Object.hasOwn(byId, id) && byId[id]?.attention === 'unread') unread.add(id)
+  }
+  return unread
+}
+
+function isInsideInboxSurface(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  if (target.closest(OVERLAY_SELECTOR)) return false
+  return Boolean(target.closest(INBOX_SURFACE_SELECTOR))
+}
+
+function isQualifyingInboxKeydown(event: KeyboardEvent): boolean {
+  if (event.isComposing || event.keyCode === 229) return false
+  if (event.metaKey || event.ctrlKey || event.altKey) return false
+  const target = event.target instanceof Element ? event.target : null
+  if (target?.closest(OVERLAY_SELECTOR)) return false
+  if (target?.closest(INBOX_SURFACE_SELECTOR)) {
+    return !/^(Shift|Control|Alt|Meta|Escape|Tab)$/.test(event.key)
+  }
+  if (
+    event.defaultPrevented ||
+    target?.closest(NON_INBOX_CHROME_SELECTOR) ||
+    useInboxUiStore.getState().requestCardOpen ||
+    (target instanceof HTMLElement && target.isContentEditable)
+  ) {
+    return false
+  }
+  return /^(ArrowUp|ArrowDown|r|R)$/.test(event.key)
+}
+
+interface InitialBaseline {
+  foreground: boolean
+  inboxState: ReturnType<typeof useAgentInboxStore.getState>
+  botHostKeys: string[]
+  sessionHosts: Set<string | null>
+  inboxHostKeys: string[]
+  items: Record<string, string>
+  unreadBots: Set<string>
+  unreadSessions: Set<string>
+  openedAt: number
+}
+
+interface AutoReadViewState {
+  foreground: boolean
+  acknowledgedItems: Record<string, string>
+  acknowledgedBots: ReadonlySet<string>
+  acknowledgedSessions: ReadonlySet<string>
+  itemsById: Record<string, AgentInboxItem>
+  epochPrefix: string
+}
+
+function captureInitialBaseline(): InitialBaseline {
+  const inboxState = useAgentInboxStore.getState()
+  const botsState = useBotsStore.getState()
+  const sessionsState = useSessionsStore.getState()
+  return {
+    foreground: isForegroundWindow(),
+    inboxState,
+    botHostKeys: hydratedBotHostKeys(botsState),
+    sessionHosts: hydratedSessionHostIds(sessionsState),
+    inboxHostKeys: hydratedInboxHostKeys(inboxState),
+    items: collectAcknowledgedItems(inboxState.byId),
+    unreadBots: collectUnreadBots(botsState.byId),
+    unreadSessions: collectUnreadSessions(sessionsState.byId),
+    openedAt: Date.now(),
+  }
+}
+
+export function useInboxAutoRead(sender: InboxSenderRow | null | undefined): string | false {
+  const [baseline] = useState(captureInitialBaseline)
+  const [viewState, setViewState] = useState<AutoReadViewState>(() => ({
+    foreground: baseline.foreground,
+    acknowledgedItems: baseline.items,
+    acknowledgedBots: baseline.unreadBots,
+    acknowledgedSessions: baseline.unreadSessions,
+    itemsById: baseline.inboxState.byId,
+    epochPrefix: '1:',
+  }))
+
+  useEffect(() => {
+    const abortController = new AbortController()
+    const liveItems = new Set<string>()
+    const liveBots = new Set<string>()
+    const liveSessions = new Set<string>()
+
+    const seenBotHosts = new Set<string>(baseline.botHostKeys)
+    const seenSessionHosts = new Set<string | null>(baseline.sessionHosts)
+    const seenInboxHosts = new Set<string>(baseline.inboxHostKeys)
+
+    let acknowledgedItems: Record<string, string> = { ...baseline.items }
+    let acknowledgedBots = new Set<string>(baseline.unreadBots)
+    let acknowledgedSessions = new Set<string>(baseline.unreadSessions)
+    let knownUnreadBots = new Set<string>(baseline.unreadBots)
+    let knownUnreadSessions = new Set<string>(baseline.unreadSessions)
+    let openedAt = baseline.openedAt
+    let interactionEpoch = 1
+    let pendingFocusAckUntil = 0
+
+    const publish = () => {
+      setViewState({
+        foreground: isForegroundWindow(),
+        acknowledgedItems: { ...acknowledgedItems },
+        acknowledgedBots: new Set(acknowledgedBots),
+        acknowledgedSessions: new Set(acknowledgedSessions),
+        itemsById: useAgentInboxStore.getState().byId,
+        epochPrefix: `${interactionEpoch}:`,
+      })
+    }
+
+    const acknowledgeNow = () => {
+      const inboxState = useAgentInboxStore.getState()
+      const botsState = useBotsStore.getState()
+      const sessionsState = useSessionsStore.getState()
+      acknowledgedItems = collectAcknowledgedItems(inboxState.byId)
+      knownUnreadBots = collectUnreadBots(botsState.byId)
+      knownUnreadSessions = collectUnreadSessions(sessionsState.byId)
+      acknowledgedBots = new Set(knownUnreadBots)
+      acknowledgedSessions = new Set(knownUnreadSessions)
+      for (const hostKey of hydratedInboxHostKeys(inboxState)) seenInboxHosts.add(hostKey)
+      for (const hostKey of hydratedBotHostKeys(botsState)) seenBotHosts.add(hostKey)
+      for (const hostId of hydratedSessionHostIds(sessionsState)) seenSessionHosts.add(hostId)
+      openedAt = Date.now()
+      interactionEpoch += 1
+      pendingFocusAckUntil = 0
+      liveItems.clear()
+      liveBots.clear()
+      liveSessions.clear()
+      publish()
+    }
+
+    const syncForeground = () => {
+      const nowForeground = isForegroundWindow()
+      if (nowForeground && pendingFocusAckUntil > 0) {
+        if (performance.now() <= pendingFocusAckUntil) {
+          acknowledgeNow()
+          return
+        }
+        pendingFocusAckUntil = 0
       }
-      if ((pu = n) && c) P()
+      setViewState((prev) =>
+        prev.foreground === nowForeground ? prev : { ...prev, foreground: nowForeground },
+      )
     }
-    const B = (a = L().filter((h) => !H.has(h) && H.add(h))) => fx('b', (h) => a.includes(h ?? ''))
-    const X = ({ byId: n, supportsV2ByHost: y, ...s } = bx.getState(), p = q[1], w = p.byId) => {
-      const nh = o(s.loadedHosts).filter((h) => s.loadedHosts[h] && !sn.has(h) && sn.add(h))
-      const [k, z] = !nh.length && y === p.supportsV2ByHost ? o(n).filter((c) => n[c] !== w[c]) : []
-      if (k && !z && (!w[k] || (n[k]?.unread && V(n[k]) !== V(w[k])))) lv.add(`i:${k}`)
-      fx('a', (h) => nh.includes(h || 'local'), +(n !== w || f0() !== q[0]))
+
+    const seedFromEligibleReports = (
+      source: 'inbox' | 'bots' | 'sessions',
+      isHydratingHost: (hostId: string | null) => boolean,
+    ): boolean => {
+      const inboxState = useAgentInboxStore.getState()
+      let changed = false
+      for (const item of Object.values(inboxState.byId)) {
+        const hostId = inboxState.hosts[item.id] ?? null
+        if (liveItems.has(item.id) || !isHydratingHost(hostId)) continue
+        if (source !== 'inbox' && !(item.id in acknowledgedItems)) continue
+
+        const rawBot = item.botId || (item.sender?.kind === 'bot' ? item.sender.id : null)
+        const scopedSessionId = sessionKeyForHost(item.sessionId, hostId)
+        const scopedBotId = rawBot ? botKey(hostId, rawBot) : null
+        const provenPreOpen = source !== 'inbox' || item.updatedAt < openedAt + inboxSync(hostId)
+
+        if (!provenPreOpen && item.unread) {
+          liveItems.add(item.id)
+          if (scopedSessionId !== null) {
+            liveSessions.add(scopedSessionId)
+            acknowledgedSessions.delete(scopedSessionId)
+          }
+          if (scopedBotId) {
+            liveBots.add(scopedBotId)
+            acknowledgedBots.delete(scopedBotId)
+          }
+          changed = true
+          continue
+        }
+
+        if (source === 'inbox') {
+          const rev = itemRevision(item)
+          if (acknowledgedItems[item.id] !== rev) {
+            acknowledgedItems[item.id] = rev
+            changed = true
+          }
+        }
+
+        if (
+          provenPreOpen &&
+          source !== 'bots' &&
+          scopedSessionId !== null &&
+          knownUnreadSessions.has(scopedSessionId) &&
+          !liveSessions.has(scopedSessionId) &&
+          !acknowledgedSessions.has(scopedSessionId)
+        ) {
+          acknowledgedSessions.add(scopedSessionId)
+          changed = true
+        }
+
+        if (
+          provenPreOpen &&
+          source !== 'sessions' &&
+          scopedBotId !== null &&
+          knownUnreadBots.has(scopedBotId) &&
+          !liveBots.has(scopedBotId) &&
+          !acknowledgedBots.has(scopedBotId)
+        ) {
+          acknowledgedBots.add(scopedBotId)
+          changed = true
+        }
+      }
+      return changed
     }
-    const z = [bx.subscribe(X), g0.subscribePageVisibility(P), g0.subscribeWindowBlurred(P)]
-    z.push((B(), ss.subscribe((_, p) => fx('s', (h) => ls(h) === 1 && !!(h || !p.loaded)))))
-    z.push(v.subscribe((s, p) => s[SR].overview !== p[SR].overview && f0() && R()))
-    z.push(ui.subscribe(({ heldUnreadSenderKey: k }, p) => k && k !== p.heldUnreadSenderKey && R()))
-    const onDown = (e: Event) => f0() && (e.target as Element | null)?.closest?.(BOX) && R()
-    for (const k of (X(), ['focus', 'blur'])) window.addEventListener(k, P, { signal: ac.signal })
-    window.addEventListener('pointerdown', onDown, { capture: true, signal: ac.signal })
-    document.addEventListener('keydown', (e) => f0() && okK(e) && R(), { signal: ac.signal })
-    return z.push(bt.subscribe(() => B())) ? () => (z.forEach((f) => f()), ac.abort()) : void 0
-  }, [q])
-  if (!fg || !r || (r.bot?.unread && !u.has(`b:${r.bot.id}`))) return false
-  const g = r.session?.attention !== 'unread' || r.session.manualUnread || u.has(`s:${r.sessionId}`)
-  return !!g && r.itemIds.every((k) => m[k] && (!d[k]?.unread || m[k] === V(d[k]))) && e + r.key
+
+    const reconcileBots = () => {
+      const botsState = useBotsStore.getState()
+      const currentHostKeys = hydratedBotHostKeys(botsState)
+      const newlyHydratedHosts = new Set<string>()
+      for (const hostKey of currentHostKeys) {
+        if (!seenBotHosts.has(hostKey)) {
+          seenBotHosts.add(hostKey)
+          newlyHydratedHosts.add(hostKey)
+        }
+      }
+
+      const currentUnread = collectUnreadBots(botsState.byId)
+      let changed = false
+      for (const botId of [...acknowledgedBots]) {
+        if (!currentUnread.has(botId)) {
+          acknowledgedBots.delete(botId)
+          changed = true
+        }
+      }
+      for (const botId of currentUnread) {
+        if (!knownUnreadBots.has(botId)) {
+          const hostKey = hostOfBotKey(botId) ?? ''
+          if (!newlyHydratedHosts.has(hostKey)) {
+            liveBots.add(botId)
+          }
+        }
+      }
+      knownUnreadBots = currentUnread
+
+      if (newlyHydratedHosts.size > 0) {
+        if (seedFromEligibleReports('bots', (hostId) => newlyHydratedHosts.has(hostId ?? ''))) {
+          changed = true
+        }
+      }
+      if (changed) publish()
+    }
+
+    const reconcileSessions = (
+      nextState = useSessionsStore.getState(),
+      prevState?: ReturnType<typeof useSessionsStore.getState>,
+    ) => {
+      if (prevState && nextState.byId === prevState.byId && nextState.loaded === prevState.loaded) {
+        return
+      }
+
+      const flushing = flushingSessionListHosts()
+      const newlyHydratedHosts = new Set<string | null>()
+      for (const hostId of flushing) {
+        if (!seenSessionHosts.has(hostId)) {
+          seenSessionHosts.add(hostId)
+          newlyHydratedHosts.add(hostId)
+        }
+      }
+      if (!prevState) {
+        for (const hostId of hydratedSessionHostIds(nextState)) {
+          if (!seenSessionHosts.has(hostId)) {
+            seenSessionHosts.add(hostId)
+            newlyHydratedHosts.add(hostId)
+          }
+        }
+      }
+
+      let changed = false
+      for (const sessionId of [...knownUnreadSessions]) {
+        if (nextState.byId[sessionId]?.attention !== 'unread') {
+          knownUnreadSessions.delete(sessionId)
+          if (acknowledgedSessions.delete(sessionId)) changed = true
+        }
+      }
+      for (const id in nextState.byId) {
+        if (!Object.hasOwn(nextState.byId, id)) continue
+        if (nextState.byId[id]?.attention !== 'unread') continue
+        if (!knownUnreadSessions.has(id)) {
+          knownUnreadSessions.add(id)
+          const hostId = hostOfSessionKey(id)
+          if (!newlyHydratedHosts.has(hostId)) {
+            liveSessions.add(id)
+          }
+        }
+      }
+
+      if (newlyHydratedHosts.size > 0) {
+        if (seedFromEligibleReports('sessions', (hostId) => newlyHydratedHosts.has(hostId))) {
+          changed = true
+        }
+      }
+      if (changed) publish()
+    }
+
+    const reconcileInbox = (
+      nextState = useAgentInboxStore.getState(),
+      prevState = baseline.inboxState,
+    ) => {
+      const byIdChanged = nextState.byId !== prevState.byId
+      const newlyHydratedKeys = new Set<string>()
+      for (const hostKey of hydratedInboxHostKeys(nextState)) {
+        if (!seenInboxHosts.has(hostKey)) {
+          seenInboxHosts.add(hostKey)
+          newlyHydratedKeys.add(hostKey)
+        }
+      }
+
+      if (byIdChanged) {
+        for (const id in nextState.byId) {
+          if (!Object.hasOwn(nextState.byId, id)) continue
+          const nextItem = nextState.byId[id]!
+          const prevItem = prevState.byId[id]
+          if (nextItem === prevItem) continue
+          const hostId = nextState.hosts[id] ?? null
+          const hostKey = agentInboxHostKey(hostId)
+          const inFirstLoad =
+            isFlushingInboxLoad(hostId) &&
+            (!seenInboxHosts.has(hostKey) || newlyHydratedKeys.has(hostKey))
+          if (inFirstLoad) continue
+
+          if (!prevItem || (nextItem.unread && itemRevision(nextItem) !== itemRevision(prevItem))) {
+            liveItems.add(id)
+          }
+        }
+      }
+
+      let changed = byIdChanged
+      if (newlyHydratedKeys.size > 0) {
+        if (
+          seedFromEligibleReports('inbox', (hostId) =>
+            newlyHydratedKeys.has(agentInboxHostKey(hostId)),
+          )
+        ) {
+          changed = true
+        }
+      }
+      if (changed || isForegroundWindow() !== baseline.foreground) {
+        publish()
+      }
+    }
+
+    reconcileBots()
+    reconcileSessions()
+    reconcileInbox()
+
+    const unsubs = [
+      useAgentInboxStore.subscribe((state, prev) => reconcileInbox(state, prev)),
+      useBotsStore.subscribe((state, prev) => {
+        if (
+          state.byId === prev.byId &&
+          state.loaded === prev.loaded &&
+          state.loadedHosts === prev.loadedHosts
+        ) {
+          return
+        }
+        reconcileBots()
+      }),
+      useSessionsStore.subscribe((state, prev) => reconcileSessions(state, prev)),
+      subscribePageVisibility(syncForeground),
+      subscribeWindowBlurred(syncForeground),
+      useViewStore.subscribe((state, prev) => {
+        if (
+          state.sidebarResetSeq.overview !== prev.sidebarResetSeq.overview &&
+          isForegroundWindow()
+        ) {
+          acknowledgeNow()
+        }
+      }),
+      useInboxUiStore.subscribe((state, prev) => {
+        if (state.heldUnreadSenderKey && state.heldUnreadSenderKey !== prev.heldUnreadSenderKey) {
+          acknowledgeNow()
+        }
+      }),
+    ]
+
+    const onPointerDown = (event: Event) => {
+      if (isPageHidden() || !isInsideInboxSurface(event.target)) return
+      if (isForegroundWindow()) {
+        acknowledgeNow()
+      } else {
+        pendingFocusAckUntil = performance.now() + FOCUS_RESTORE_CLICK_WINDOW_MS
+      }
+    }
+
+    const onClick = (event: Event) => {
+      if (
+        pendingFocusAckUntil > 0 &&
+        !isPageHidden() &&
+        isForegroundWindow() &&
+        isInsideInboxSurface(event.target)
+      ) {
+        acknowledgeNow()
+      }
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isForegroundWindow() && isQualifyingInboxKeydown(event)) {
+        acknowledgeNow()
+      }
+    }
+
+    window.addEventListener('focus', syncForeground, { signal: abortController.signal })
+    window.addEventListener('blur', syncForeground, { signal: abortController.signal })
+    window.addEventListener('pointerdown', onPointerDown, {
+      capture: true,
+      signal: abortController.signal,
+    })
+    window.addEventListener('click', onClick, {
+      capture: true,
+      signal: abortController.signal,
+    })
+    document.addEventListener('keydown', onKeyDown, { signal: abortController.signal })
+
+    return () => {
+      for (const unsub of unsubs) unsub()
+      abortController.abort()
+    }
+  }, [baseline])
+
+  if (!viewState.foreground || !sender) return false
+  if (sender.bot?.unread && !viewState.acknowledgedBots.has(sender.bot.id)) return false
+  const sessionEligible =
+    sender.session?.attention !== 'unread' ||
+    sender.session.manualUnread === true ||
+    (sender.sessionId !== null && viewState.acknowledgedSessions.has(sender.sessionId))
+  if (!sessionEligible) return false
+
+  const itemsEligible = sender.itemIds.every((id) => {
+    const ackRev = viewState.acknowledgedItems[id]
+    if (!ackRev) return false
+    const current = viewState.itemsById[id]
+    return !current?.unread || ackRev === itemRevision(current)
+  })
+  return itemsEligible ? `${viewState.epochPrefix}${sender.key}` : false
 }

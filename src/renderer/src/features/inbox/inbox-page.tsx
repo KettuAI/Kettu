@@ -5,7 +5,7 @@
 // - Keyboard shortcuts: ArrowUp/ArrowDown switch sender in visual group order, R focuses reply input.
 
 import './inbox.css'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { InboxIcon, TickDouble02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { partitionInboxSenders } from '@shared/inbox-groups'
@@ -32,32 +32,9 @@ import { InboxSenderList, InboxUndoBannerBar } from './inbox-sidebar-list'
 import { useInboxUiStore } from './inbox-store'
 import { RequestBar } from './request-bar'
 import { useInboxSenders } from './senders-model'
-import { useInboxAutoRead } from './use-inbox-auto-read'
+import { useInboxAutoRead, useWindowForeground } from './use-inbox-auto-read'
 
 const BotWorkbench = lazyPart(() => import('@renderer/features/bots/bot-workbench'))
-
-function isWindowInForeground(): boolean {
-  if (typeof document === 'undefined') return true
-  if (document.visibilityState === 'hidden') return false
-  if (typeof document.hasFocus === 'function') return document.hasFocus()
-  return true
-}
-
-function useWindowForeground(): boolean {
-  const [foreground, setForeground] = useState(isWindowInForeground)
-  useEffect(() => {
-    const sync = () => setForeground(isWindowInForeground())
-    document.addEventListener('visibilitychange', sync)
-    window.addEventListener('focus', sync)
-    window.addEventListener('blur', sync)
-    return () => {
-      document.removeEventListener('visibilitychange', sync)
-      window.removeEventListener('focus', sync)
-      window.removeEventListener('blur', sync)
-    }
-  }, [])
-  return foreground
-}
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false

@@ -2000,8 +2000,10 @@ function collectProtectedOpenIds(
   return protectedIds
 }
 
-const listSt = new Map<string | null, 1 | 2>()
-export const sessionListState = (h: string | null) => listSt.get(h) ?? 0
+const flushingListHosts = new Set<string | null>()
+const activeListedRemoteHosts = new Set<string>()
+export const flushingSessionListHosts = (): ReadonlySet<string | null> => flushingListHosts
+export const listedRemoteSessionHosts = (): ReadonlySet<string> => activeListedRemoteHosts
 export const useSessionsStore = create<SessionsStore>()((set, get) => {
   const flushPendingSetAll = () => {
     if (pendingSetAll.size === 0) return
@@ -2016,7 +2018,12 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
 
     for (const [hostId, entry] of entries) {
       replacedHosts.add(hostId)
-      if (!entry.clearHydrated && !listSt.has(hostId)) listSt.set(hostId, 1)
+      if (entry.clearHydrated) {
+        if (hostId !== null) activeListedRemoteHosts.delete(hostId)
+      } else {
+        flushingListHosts.add(hostId)
+        if (hostId !== null) activeListedRemoteHosts.add(hostId)
+      }
       if (hostId === null) includesLocal = true
       for (const summary of entry.summaries) {
         archivedLazyBridge?.notePresent(summary.id)
@@ -2029,89 +2036,92 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
       }
     }
 
-    set((state) => {
-      // Preserve archived sessions currently open in panes (plus their ancestor/family chain) so
-      // host reconnects and refreshes do not blank out an open archived session view.
-      let keepOpenIds: Set<string> | null = null
-      if (openIds && openIds.size > 0) {
-        for (const [hostId, entry] of entries) {
-          if (entry.clearHydrated) continue
-          for (const id of openIds) {
-            const existing = state.byId[id]
-            if (!existing || hostOfSession(existing) !== hostId) continue
-            if (!sessionArchived(state.byId, id)) continue
-            keepOpenIds ??= new Set<string>()
-            let cursor: SessionSummary | undefined = existing
-            while (cursor && !keepOpenIds.has(cursor.id)) {
-              keepOpenIds.add(cursor.id)
-              cursor = cursor.parentId ? state.byId[cursor.parentId] : undefined
-            }
-            for (const descendantId of collectSubtreeIds(state.byId, existing.id)) {
-              keepOpenIds.add(descendantId)
+    try {
+      set((state) => {
+        // Preserve archived sessions currently open in panes (plus their ancestor/family chain) so
+        // host reconnects and refreshes do not blank out an open archived session view.
+        let keepOpenIds: Set<string> | null = null
+        if (openIds && openIds.size > 0) {
+          for (const [hostId, entry] of entries) {
+            if (entry.clearHydrated) continue
+            for (const id of openIds) {
+              const existing = state.byId[id]
+              if (!existing || hostOfSession(existing) !== hostId) continue
+              if (!sessionArchived(state.byId, id)) continue
+              keepOpenIds ??= new Set<string>()
+              let cursor: SessionSummary | undefined = existing
+              while (cursor && !keepOpenIds.has(cursor.id)) {
+                keepOpenIds.add(cursor.id)
+                cursor = cursor.parentId ? state.byId[cursor.parentId] : undefined
+              }
+              for (const descendantId of collectSubtreeIds(state.byId, existing.id)) {
+                keepOpenIds.add(descendantId)
+              }
             }
           }
         }
-      }
 
-      const nextById: Record<string, SessionSummary> = {}
-      const updated: { prev: SessionSummary; next: SessionSummary }[] = []
-      const added: SessionSummary[] = []
-      const removed: SessionSummary[] = []
+        const nextById: Record<string, SessionSummary> = {}
+        const updated: { prev: SessionSummary; next: SessionSummary }[] = []
+        const added: SessionSummary[] = []
+        const removed: SessionSummary[] = []
 
-      // The list leaves out side chats, routine runs and task steps; ones already open stay for
-      // their view, and their removal comes as a session.removed event.
-      for (const key in state.byId) {
-        if (!Object.hasOwn(state.byId, key)) continue
-        const summary = state.byId[key]!
-        const summaryHost = hostOfSession(summary)
-        const keepExisting =
-          !replacedHosts.has(summaryHost) ||
-          summary.side ||
-          (summaryHost === null && (summary.origin === 'routine' || summary.origin === 'task')) ||
-          (keepOpenIds !== null && keepOpenIds.has(summary.id))
-        if (incomingById.has(summary.id)) continue
-        if (keepExisting) {
-          nextById[key] = summary
-        } else {
-          removed.push(summary)
+        // The list leaves out side chats, routine runs and task steps; ones already open stay for
+        // their view, and their removal comes as a session.removed event.
+        for (const key in state.byId) {
+          if (!Object.hasOwn(state.byId, key)) continue
+          const summary = state.byId[key]!
+          const summaryHost = hostOfSession(summary)
+          const keepExisting =
+            !replacedHosts.has(summaryHost) ||
+            summary.side ||
+            (summaryHost === null && (summary.origin === 'routine' || summary.origin === 'task')) ||
+            (keepOpenIds !== null && keepOpenIds.has(summary.id))
+          if (incomingById.has(summary.id)) continue
+          if (keepExisting) {
+            nextById[key] = summary
+          } else {
+            removed.push(summary)
+          }
         }
-      }
 
-      for (const [id, summary] of incomingById) {
-        const prev = state.byId[id]
-        if (!prev) {
-          nextById[id] = summary
-          added.push(summary)
-        } else if (sameSummary(prev, summary)) {
-          nextById[id] = prev
-        } else {
-          nextById[id] = summary
-          updated.push({ prev, next: summary })
+        for (const [id, summary] of incomingById) {
+          const prev = state.byId[id]
+          if (!prev) {
+            nextById[id] = summary
+            added.push(summary)
+          } else if (sameSummary(prev, summary)) {
+            nextById[id] = prev
+          } else {
+            nextById[id] = summary
+            updated.push({ prev, next: summary })
+          }
         }
-      }
 
-      if (updated.length === 0 && added.length === 0 && removed.length === 0) {
-        if (!includesLocal || (state.loaded && state.error === null)) return state
-        return { loaded: true, error: null }
-      }
+        if (updated.length === 0 && added.length === 0 && removed.length === 0) {
+          if (!includesLocal || (state.loaded && state.error === null)) return state
+          return { loaded: true, error: null }
+        }
 
-      const prevIndex = sessionIndexes.get(state.byId)
-      if (prevIndex) {
-        const nextIndex = applyIndexChanges(state.byId, nextById, prevIndex, {
-          updated,
-          added,
-          removed,
-        })
-        if (nextIndex) sessionIndexes.set(nextById, nextIndex)
-      }
+        const prevIndex = sessionIndexes.get(state.byId)
+        if (prevIndex) {
+          const nextIndex = applyIndexChanges(state.byId, nextById, prevIndex, {
+            updated,
+            added,
+            removed,
+          })
+          if (nextIndex) sessionIndexes.set(nextById, nextIndex)
+        }
 
-      return {
-        byId: nextById,
-        loaded: includesLocal ? true : state.loaded,
-        error: includesLocal ? null : state.error,
-      }
-    })
-    entries.forEach(([h, e]) => (!h || e.clearHydrated ? listSt.delete(h) : listSt.set(h, 2)))
+        return {
+          byId: nextById,
+          loaded: includesLocal ? true : state.loaded,
+          error: includesLocal ? null : state.error,
+        }
+      })
+    } finally {
+      flushingListHosts.clear()
+    }
   }
 
   const evictArchivedSubtrees = (sessionIds: readonly string[]) => {

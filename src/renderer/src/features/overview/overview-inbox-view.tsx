@@ -88,7 +88,7 @@ import {
   setInboxShownBot,
 } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
-import { useInboxAutoRead } from '@renderer/features/inbox/use-inbox-auto-read'
+import { useInboxAutoRead, useWindowForeground } from '@renderer/features/inbox/use-inbox-auto-read'
 import type { OverviewInboxItem, OverviewInboxModel } from './overview-inbox-model'
 import './overview-inbox.css'
 
@@ -101,29 +101,6 @@ const INBOX_LIST_GLIDE = rowGlide(
 )
 const THIS_WORK_GLIDE = rowGlide('.k-ib-att')
 const REQUEST_UNDO_MS = 4_000
-
-function isWindowInForeground(): boolean {
-  if (typeof document === 'undefined') return true
-  if (document.visibilityState === 'hidden') return false
-  if (typeof document.hasFocus === 'function') return document.hasFocus()
-  return true
-}
-
-function useWindowForeground(): boolean {
-  const [foreground, setForeground] = useState(isWindowInForeground)
-  useEffect(() => {
-    const sync = () => setForeground(isWindowInForeground())
-    document.addEventListener('visibilitychange', sync)
-    window.addEventListener('focus', sync)
-    window.addEventListener('blur', sync)
-    return () => {
-      document.removeEventListener('visibilitychange', sync)
-      window.removeEventListener('focus', sync)
-      window.removeEventListener('blur', sync)
-    }
-  }, [])
-  return foreground
-}
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
