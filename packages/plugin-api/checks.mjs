@@ -669,6 +669,8 @@ export const sessions = {
   },
   /** @param {unknown} given */
   'sessions.get': (given) => ({ id: text({ id: given }, 'id', ID_CHARS) }),
+  /** @param {unknown} given */
+  'sessions.plan': (given) => ({ id: text({ id: given }, 'id', ID_CHARS) }),
   'sessions.read': onSession(['before', 'limit', 'tools', 'toolOutput'], (o) => {
     const before = o.before === undefined ? undefined : whole(o, 'before', 1, 1e9, 1)
     const limit = whole(o, 'limit', 1, 20, 5)

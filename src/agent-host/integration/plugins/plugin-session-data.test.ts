@@ -38,11 +38,14 @@ const SCRIPT = `
       tell(name, { refused: String(error.message) })
     }
   }
+  kettu.on('session.unarchived', ({ session }) => ask('sessions.plan', session.id))
   kettu.on('action.run', async () => {
     const { sessions } = await kettu.call('sessions.list')
     tell('sessions.list', { sessions })
     const id = sessions[0].id
     await ask('sessions.get', id)
+    await ask('sessions.plan', id)
+    await ask('sessions.plan', 'nowhere')
     await ask('sessions.read', { id, tools: true })
     await ask('sessions.search', { id, text: 'secret word' })
     await ask('usage.buckets.list', { from: 0, to: Date.now() + 3600000 })
@@ -158,7 +161,7 @@ describe('plugin-session-data', () => {
     await window.untilStatus(id, 'ready')
     await window.request('sessions.prompt', {
       sessionId: id,
-      content: [{ type: 'text', text: 'Remember the secret word: aardvark' }],
+      content: [{ type: 'text', text: '/plan Remember the secret word: aardvark' }],
     })
     await window.untilStatus(id, 'running')
     await window.untilStatus(id, 'ready')
@@ -212,7 +215,12 @@ describe('plugin-session-data', () => {
 
     // The one that may not read sessions was sent nothing that was written, run or printed.
     expect(of(seenLittle, 'session.output')).toEqual([])
-    for (const name of ['sessions.read', 'sessions.search', 'usage.buckets.list']) {
+    for (const name of [
+      'sessions.plan',
+      'sessions.read',
+      'sessions.search',
+      'usage.buckets.list',
+    ]) {
       expect(of(seenLittle, name)[0]!.refused, name).toMatch(/permission/)
     }
     const activities = of(seenLittle, 'session.activityChanged').flatMap((value) =>
@@ -258,6 +266,30 @@ describe('plugin-session-data', () => {
       more: false,
     })
     expect(of(seenAll, 'sessions.get')[0]).toMatchObject({ projectPath: host.project })
+    // The plan is there whole once its turn ended, and again once the archive closed the session,
+    // when only the store has it.
+    const whole = {
+      steps: [
+        { text: 'Read the failing test', status: 'completed' },
+        { text: 'Find the second clock read', status: 'completed' },
+        { text: 'Thread one timestamp through', status: 'completed' },
+        { text: 'Add a fake-timer regression test', status: 'completed' },
+      ],
+    }
+    expect(of(seenAll, 'session.unarchived')[0]!.session).toMatchObject({
+      state: 'closed',
+      plan: null,
+    })
+    await vi.waitFor(
+      () => {
+        const plans = of(seenBy(host, all), 'sessions.plan')
+        expect(plans.filter((plan) => plan.steps)).toEqual([whole, whole])
+        expect(plans.filter((plan) => plan.refused)).toEqual([
+          { refused: expect.stringContaining('No session nowhere') },
+        ])
+      },
+      { timeout: 10_000, interval: 100 },
+    )
     expect(of(seenAll, 'usage.buckets.list')[0]).toMatchObject({ buckets: expect.any(Array) })
     expect(of(seenAll, 'session.turnEnded')[0]).toHaveProperty('usage')
   })

@@ -8,6 +8,7 @@ import type { LastRequest } from '@shared/model-requests'
 import { effectiveModeOf } from '@shared/permission-modes'
 import { foldBulk, queryWords } from '@shared/search-fold'
 import type { ConfigOption, Patch, ThreadEntry, ToolEntry, TurnUsage } from '@shared/thread'
+import { threadEntries } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import { contentText, type RenderedTurn } from '../carried-context'
 import { pathKey } from '../paths'
@@ -17,6 +18,8 @@ import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live, Turn } from './live'
 import { cachedModeIdOf, storedModeOfRecord } from './native-caller'
+import { pluginPlan, type PluginPlan } from './plan-progress'
+import type { StoredReads } from './stored-reads'
 
 export interface PluginSessionsHost {
   readonly deps: SessionManagerDeps
@@ -33,6 +36,8 @@ export interface PluginSessionsHost {
   historyEntries(
     sessionId: string,
   ): Promise<{ record: SessionRecord; entries: readonly ThreadEntry[] }>
+  /** A session's stored entries of one kind; null when none can be read. */
+  readKind: StoredReads['readKind']
 }
 
 export interface PluginSessionFilter {
@@ -228,6 +233,24 @@ export class PluginSessions {
     if (now) return now.value
     const cachedModeId = cachedModeIdOf(record.agentId, this.host.deps.options)
     return storedModeOfRecord(record, cachedModeId) ?? null
+  }
+
+  /** The plan of the latest turn; null without one. A stored thread is never read whole for it. */
+  async plan(sessionId: string): Promise<PluginPlan | null> {
+    const live = this.host.live.get(sessionId)
+    // A replay fills memory turn by turn; until it ends, the store has the thread as it was.
+    if (live && !live.replaying) return pluginPlan(threadEntries(live.thread))
+    const record = this.recordOf(sessionId)
+    const plans = record && (await this.host.readKind(record, 'plan'))
+    const users = record && plans?.entries.length && (await this.host.readKind(record, 'user'))
+    const now = this.host.live.get(sessionId)
+    // It came into memory, whole, while the store was read.
+    if (now && !now.replaying) return this.plan(sessionId)
+    if (!users) return null
+    const stored = [...plans.entries, ...users.entries].sort((a, b) => a.pos - b.pos)
+    // The store holds what an edit took out of the thread until the edit's cut is written.
+    const cut = stored.findIndex(({ entry }) => entry.id === record.rewound?.entryId)
+    return pluginPlan(stored.slice(0, cut < 0 ? undefined : cut).map(({ entry }) => entry))
   }
 
   /** The messages of a session that hold every word, each with the turn it is in. */

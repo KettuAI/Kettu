@@ -1777,6 +1777,7 @@ export class SessionManager {
       botWorkVisibilityOf: (record) => this.botWorkVisibilityOf(record),
       findMessages: (sessionId, query) => this.threadPages.find(sessionId, query, true),
       historyEntries: (sessionId) => this.histories.historyEntries(sessionId),
+      readKind: (record, kind) => this.storedReads.readKind(record, kind),
     })
     this.threadPages = new ThreadPages({
       folderQuestions: this.folderQuestions,

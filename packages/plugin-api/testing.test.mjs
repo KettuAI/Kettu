@@ -546,7 +546,7 @@ test('options Kettu refuses are refused with its words', async () => {
   const checked = Object.keys(calls).filter(
     (call) =>
       /^(?:files|process|git|sessions|workspace)\./.test(call) &&
-      !['process.list', 'sessions.get', 'sessions.limits'].includes(call),
+      !['process.list', 'sessions.get', 'sessions.plan', 'sessions.limits'].includes(call),
   )
   for (const call of [...checked, 'usage.buckets.list']) {
     await assert.rejects(plugin.call(call, { misspelled: 1 }), /has no option misspelled/, call)
@@ -654,6 +654,7 @@ test('shows sessions, use and what Kettu holds only as the permissions allow', a
         { number: 2, agent: 'codex', user: 'Thanks', assistant: 'The clock runs' },
       ],
     },
+    sessionPlans: { s1: [{ text: 'Wind the clock', status: 'completed' }] },
     usageBuckets: [{ quarterMs: 900_000 }, { quarterMs: 900_000 }, { quarterMs: 1_800_000 }],
     workspace: {
       tasks: /** @type {any} */ ([
@@ -684,6 +685,10 @@ test('shows sessions, use and what Kettu holds only as the permissions allow', a
       [1, 'user'],
     ],
   )
+  await assert.rejects(plugin.call('sessions.plan', 's1'), /needs the permission/)
+  assert.deepEqual(await wide.call('sessions.plan', 's1'), { steps: options.sessionPlans?.s1 })
+  assert.equal(await wide.call('sessions.plan', 's2'), null)
+  await assert.rejects(wide.call('sessions.plan', 's3'), { message: 'No session s3' })
   const range = { from: 0, to: 10_000_000, limit: 1 }
   const page = /** @type {any} */ (await plugin.call('usage.buckets.list', range))
   assert.equal(page.buckets.length, 2)

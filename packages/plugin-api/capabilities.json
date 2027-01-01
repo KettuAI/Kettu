@@ -752,6 +752,7 @@
     ],
     "sessions.list": "sessions.summary",
     "sessions.pin": "sessions.control",
+    "sessions.plan": "sessions.content",
     "sessions.queue": "sessions.control",
     "sessions.read": "sessions.content",
     "sessions.rename": "sessions.control",

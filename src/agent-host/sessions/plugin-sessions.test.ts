@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
-import type { ConfigOption, ThreadEntry, ToolEntry, TurnUsage } from '@shared/thread'
+import { PLUGIN_MESSAGE_LIMIT_CHARS } from '@shared/plugin-host'
+import type { ConfigOption, PlanItem, ThreadEntry, ToolEntry, TurnUsage } from '@shared/thread'
 import type { AgentOptionsStore } from '../agent-options'
 import type { RenderedTurn } from '../carried-context'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live, Turn } from './live'
+import { planProgress } from './plan-progress'
 import {
   addTurnTools,
   PluginSessions,
@@ -83,6 +85,13 @@ function setup(entries: ThreadEntry[] = []) {
     botWorkVisibilityOf: (item) => item.bot?.visibility ?? 'bot_private',
     findMessages: async () => ({ matches: [], capped: false }),
     historyEntries: async (id) => ({ record: records.get(id)!, entries }),
+    readKind: async ({ agentId, acpSessionId }, kind) => ({
+      head: { agentId, acpSessionId },
+      entries: entries
+        .map((entry, pos) => ({ pos, entry }))
+        .filter((item) => item.entry.kind === kind)
+        .reverse(),
+    }),
   }
   return { sessions: new PluginSessions(host), host, records, run, watch, summary }
 }
@@ -225,6 +234,80 @@ describe('what is read of a conversation', () => {
     })
     const found = await sessions.search('mine', 'key', 1)
     expect(found).toMatchObject({ matches: [{ turn: 1, role: 'user' }], more: false })
+  })
+
+  const plan = (id: string, ...statuses: PlanItem['status'][]) =>
+    ({
+      kind: 'plan',
+      id,
+      items: statuses.map((status) => ({ content: id, status })),
+    }) as ThreadEntry
+  const threadOf = (thread: ThreadEntry[]) => ({
+    order: thread.map((entry) => entry.id),
+    byId: Object.fromEntries(thread.map((entry) => [entry.id, entry])),
+  })
+  const first = [user('u1', 'Go'), plan('p1', 'completed', 'completed'), agent('a1', 'Done')]
+  const second = [...first, user('u2', 'More'), plan('p2', 'completed', 'pending'), tool('t1')]
+
+  it('gives the plan of the latest turn alone, the same live and stored', async () => {
+    const read = async (thread: ThreadEntry[], extra: Partial<SessionRecord> = {}) => {
+      const { sessions, records, run } = setup(thread)
+      records.set('mine', record('mine', extra))
+      const stored = await sessions.plan('mine')
+      const session = run('mine', { thread: threadOf(thread) })
+      const live = await sessions.plan('mine')
+      // It is the plan the session's summary counts.
+      expect(live?.steps.length).toBe(planProgress(session.thread)?.total)
+      return { stored, live }
+    }
+    const both = (text: string | null, ...statuses: PlanItem['status'][]) => {
+      const expected =
+        text === null ? null : { steps: statuses.map((status) => ({ text, status })) }
+      return { stored: expected, live: expected }
+    }
+    expect(await read(first)).toEqual(both('p1', 'completed', 'completed'))
+    expect(await read(second)).toEqual(both('p2', 'completed', 'pending'))
+    // A message the agent takes in while it works starts no turn.
+    const steered = [...first, user('u2', 'Also', true)]
+    expect(await read(steered)).toEqual(both('p1', 'completed', 'completed'))
+    expect(await read([...first, user('u2', 'More')])).toEqual(both(null))
+    expect(await read([...first, user('u2', 'More'), plan('p2')])).toEqual(both(null))
+    expect(await read([])).toEqual(both(null))
+    // The store still holds what an edit took out of the thread until its cut is written.
+    const rewound = { entryId: 'u2' } as SessionRecord['rewound']
+    const { stored } = await read(second, { rewound })
+    expect(stored).toEqual(both('p1', 'completed', 'completed').stored)
+    const long = await read([plan('x'.repeat(1_200), 'pending')])
+    expect(long).toEqual(both('x'.repeat(1_000), 'pending'))
+  })
+
+  it('never gives the plan of a turn a replay has only come to', async () => {
+    const { sessions, host, run } = setup(second)
+    const live = run('mine', { replaying: true, thread: threadOf(first) })
+    expect((await sessions.plan('mine'))?.steps[0]!.text).toBe('p2')
+    // The replay ends, with a turn from outside Kettu, while the store is read.
+    const { readKind } = host
+    host.readKind = async (...args) => {
+      const read = await readKind(...args)
+      Object.assign(live, {
+        replaying: false,
+        thread: threadOf([...second, user('u3', 'Outside'), plan('p3', 'pending')]),
+      })
+      return read
+    }
+    expect((await sessions.plan('mine'))?.steps[0]!.text).toBe('p3')
+  })
+
+  it('reads no messages of a session without a plan, and keeps a huge plan small enough', async () => {
+    const none = setup([user('u1', 'Hi'), agent('a1', 'Hello')])
+    const readKind = vi.spyOn(none.host, 'readKind')
+    expect(await none.sessions.plan('mine')).toBeNull()
+    expect(readKind.mock.calls.map(([, kind]) => kind)).toEqual(['plan'])
+
+    const statuses = Array.from({ length: 2_000 }, () => 'pending' as const)
+    const huge = await setup([plan('"'.repeat(1_000), ...statuses)]).sessions.plan('mine')
+    expect(huge?.steps).toHaveLength(2_000)
+    expect(JSON.stringify(huge).length).toBeLessThan(PLUGIN_MESSAGE_LIMIT_CHARS)
   })
 
   it('finds the sessions of a project whatever started them, the latest changed first', () => {
