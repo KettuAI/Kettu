@@ -436,14 +436,16 @@ describe('localTopology', () => {
     expect(linksOf(topology, relayNodeId(OWN)).map((entry) => entry.id)).toEqual([inbound.id])
 
     const outbound = topology.links.find((entry) => entry.to === computerNodeId('h2'))!
+    // Outbound client counters (`bytesIn: 8_000` downloaded, `bytesOut: 16_000` uploaded) are
+    // normalized to TopoLink's host perspective (`bytesOut` = ↓ download, `bytesIn` = ↑ upload).
     expect(outbound).toMatchObject({
       via: 'p2p',
       signal: relayNodeId(HK),
       standby: { relay: relayNodeId(HK) },
-      bytesIn: 8_000,
-      bytesOut: 16_000,
-      dataBytesIn: 7_500,
-      dataBytesOut: 15_000,
+      bytesIn: 16_000,
+      bytesOut: 8_000,
+      dataBytesIn: 15_000,
+      dataBytesOut: 7_500,
       dataLane: { via: 'p2p', path: 'p2p', streams: 1 },
       p2p: { state: 'connected' },
     })

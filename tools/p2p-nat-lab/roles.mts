@@ -547,7 +547,7 @@ async function runClient(sockPath: string): Promise<void> {
         const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-nat-client-'))
         const hosts = await HostStore.load(dir, log)
         const rankedList: RankedRegion[] = [
-          { id: 'sg', url: REGIONAL_ORIGIN, rtt: 20, bulk: true, group: 'official' },
+          { id: 'sg', url: REGIONAL_ORIGIN, rtt: 20, bulk: true, group: 'community' },
           { id: 'main', url: MAIN_ORIGIN, rtt: 60 },
         ]
         const regions: ClientRegions = {
@@ -714,7 +714,12 @@ async function runClient(sockPath: string): Promise<void> {
             frame: decoded,
           }
         } catch (err) {
-          if (err instanceof PortRequestError) {
+          if (
+            err instanceof PortRequestError &&
+            err.code === 'restricted' &&
+            (err.data as { officialRelayRestricted?: unknown } | undefined)
+              ?.officialRelayRestricted === true
+          ) {
             return {
               ok: false,
               failedClosed: true,

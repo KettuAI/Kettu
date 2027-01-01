@@ -18,11 +18,23 @@ import {
   type P2pMessage,
   type PeerSystem,
 } from '@shared/remote/p2p'
-import type { PathRef, PathTimes } from '@shared/remote/paths'
-import type { Hello, Welcome } from '@shared/remote/protocol'
+import {
+  shouldPreferP2pRtt,
+  SLOWER_P2P_RECHECK_MS,
+  type PathRef,
+  type PathTimes,
+} from '@shared/remote/paths'
+import {
+  parseClosing,
+  parseWelcome,
+  type ClosingReason,
+  type Hello,
+  type Welcome,
+} from '@shared/remote/protocol'
+import { relayOrigin } from '@shared/remote/relay'
 import type { DataLaneReport, P2pLinkStatus } from '@shared/remote/sessions'
 import type { Transport } from '@shared/remote/transport'
-import type { Via } from './dial'
+import { pathKey, type Via } from './dial'
 
 export interface ClientP2pSessionLike {
   readonly open: boolean
@@ -100,13 +112,32 @@ export class ClientLinkP2p {
   }
 
   /**
-   * Decides whether a Data Lane dial should try P2P ahead of relay: skips P2P when P2P already
-   * measured slower than the active relay and an uncapped permitted relay is available.
+   * Decides whether a Data Lane dial should try P2P ahead of relay: only skips P2P when P2P
+   * previously measured slower than a relay AND one of `eligibleRelays` (actually permitted for
+   * this specific Data Lane) has a measured RTT that beats `p2pRtt`. For Remote Desktop, callers
+   * pass only self-hosted `own-relay` candidates so working high-RTT P2P is never skipped in
+   * favor of an official cloud relay.
    */
-  shouldTryForDataLane(options: { bypassBackoff?: boolean; hasUncappedRelay: boolean }): boolean {
+  shouldTryForDataLane(options: {
+    bypassBackoff?: boolean
+    eligibleRelays: readonly { url: string; fallbackRtt?: number | null }[]
+  }): boolean {
     if (options.bypassBackoff) return true
+    const decision = this.connector.activeSlowerDecision
+    if (decision && options.eligibleRelays.length > 0) {
+      const times = this.deps.times()
+      for (const candidate of options.eligibleRelays) {
+        const origin = relayOrigin(candidate.url) ?? candidate.url
+        const key = pathKey({ relay: origin })
+        const measuredRtt =
+          times.rtt(key) ??
+          (decision.relayKey === key ? decision.relayRtt : (candidate.fallbackRtt ?? null))
+        if (measuredRtt !== null && !shouldPreferP2pRtt(decision.p2pRtt, measuredRtt)) {
+          return false
+        }
+      }
+    }
     if (this.hasActivePeer) return true
-    if (this.isSlowerThanRelay && options.hasUncappedRelay) return false
     return this.canAttempt
   }
 
@@ -116,9 +147,9 @@ export class ClientLinkP2p {
   }
 
   /** Records anti-flap cooldown when a degraded P2P session promotes its faster standby relay. */
-  onPromotedFromSlowPeer(p2pRtt: number | null, relayRtt: number | null): void {
+  onPromotedFromSlowPeer(p2pRtt: number | null, relayRtt: number | null, relayKey?: string): void {
     this.upgrader.cancel()
-    this.connector.noteSlowerThanRelay(p2pRtt ?? 0, relayRtt ?? 0)
+    this.connector.noteSlowerThanRelay(p2pRtt ?? 0, relayRtt ?? 0, SLOWER_P2P_RECHECK_MS, relayKey)
   }
 
   linkStatus(onPeerControl: boolean): P2pLinkStatus {
@@ -214,6 +245,118 @@ export class ClientLinkP2p {
     })
     return { transport }
   }
+}
+
+export interface EligibleDataRelay {
+  url: string
+  fallbackRtt?: number | null
+}
+
+export function buildEligibleDataRelays(params: {
+  hasRelayRoute: boolean
+  ownOnly: boolean
+  ownUrls: readonly string[]
+  bulkRegions?: readonly { url: string; bulk?: boolean; rtt?: number | null }[]
+  regionRtt?: (url: string) => number | null
+}): EligibleDataRelay[] {
+  if (!params.hasRelayRoute) return []
+  const own = params.ownUrls.map((url) => ({ url }))
+  if (params.ownOnly) return own
+  const bulk =
+    params.bulkRegions?.flatMap((r) =>
+      r.bulk ? [{ url: r.url, fallbackRtt: params.regionRtt?.(r.url) ?? r.rtt ?? null }] : [],
+    ) ?? []
+  return [...own, ...bulk]
+}
+
+/** Awaits the host's Data Lane `welcome` frame after `hello`, failing on `closing`, drop, or timeout. */
+export function waitDataLaneWelcome(
+  channel: DeviceChannel,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<Welcome> {
+  return new Promise<Welcome>((resolve, reject) => {
+    if (signal.aborted) {
+      const error = new Error('Data lane dial aborted')
+      error.name = 'AbortError'
+      return reject(error)
+    }
+    let settled = false
+    let closingReason: ClosingReason | null = null
+    const cleanup = (): void => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    }
+    const succeed = (welcome: Welcome): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(welcome)
+    }
+    const fail = (error: Error): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
+    const onAbort = (): void => {
+      const error = new Error('Data lane dial aborted')
+      error.name = 'AbortError'
+      fail(error)
+    }
+    const timer = setTimeout(() => {
+      fail(
+        new PortRequestError({
+          code: 'timeout',
+          message: 'Timed out waiting for data lane welcome',
+        }),
+      )
+    }, timeoutMs)
+
+    signal.addEventListener('abort', onAbort, { once: true })
+    channel.onMessage((value) => {
+      if (settled) return
+      const closing = parseClosing(value)
+      if (closing) {
+        closingReason = closing.reason
+        fail(
+          new PortRequestError({
+            code:
+              closing.reason === 'removed' || closing.reason === 'other_account'
+                ? 'forbidden'
+                : 'unavailable',
+            message: `Host closed data lane: ${closing.reason}`,
+          }),
+        )
+        return
+      }
+      const welcome = parseWelcome(value)
+      if (!welcome) {
+        fail(
+          new PortRequestError({
+            code: 'unavailable',
+            message: 'Host answered data lane hello with an invalid welcome',
+          }),
+        )
+        return
+      }
+      succeed(welcome)
+    })
+    void channel.closed.then(() => {
+      if (settled) return
+      fail(
+        new PortRequestError({
+          code:
+            closingReason === 'removed' || closingReason === 'other_account'
+              ? 'forbidden'
+              : 'host_offline',
+          message: closingReason
+            ? `Host closed data lane: ${closingReason}`
+            : 'Data lane closed before welcome',
+        }),
+      )
+    })
+  })
 }
 
 export async function dialP2pDataChannel<T>(params: {

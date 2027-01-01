@@ -3,7 +3,16 @@
 // `kettu-data`), backoff, and anonymous daily P2P failure telemetry schema.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Channel } from './channel'
 import type { DataChannelLike } from './datachannel-transport'
+import {
+  ControlP2pUpgrader,
+  filterComparedLinkRoutes,
+  PeerConnector,
+  pickComparedLinkRoute,
+} from './link-p2p'
+import { generateKeyPair, Handshake } from './noise'
+import { PathTimes, SLOWER_P2P_RECHECK_MS, type PathRef } from './paths'
 import {
   diagnoseNatFromCandidates,
   iceServersOf,
@@ -747,5 +756,210 @@ describe('ICE candidate filtering, srflx reservation, and signed region forwardi
 
     offer.close()
     host.close()
+  })
+})
+
+describe('PeerConnector, ControlP2pUpgrader, and manual preferred-relay vs P2P comparisons', () => {
+  it('keeps an active RTCPeerConnection alive across noteSlowerThanRelay while kettu-data is open', async () => {
+    const sys = fakeSystem()
+    const connector = new PeerConnector()
+
+    const ctrlPromise = connector.open({
+      label: P2P_LABEL,
+      features: ['p2p', 'p2p-data'],
+      system: sys,
+      send: () => {},
+      isClosed: () => false,
+    })
+    await flush()
+    const pc = sys.peers[0]!
+    pc.connectionState = 'connected'
+    pc.channels[0]!.open()
+    const ctrlTransport = await ctrlPromise
+
+    const dataPromise = connector.open({
+      label: P2P_DATA_LABEL,
+      features: ['p2p', 'p2p-data'],
+      system: sys,
+      send: () => {},
+      isClosed: () => false,
+    })
+    await flush()
+    pc.channels[1]!.open()
+    const dataTransport = await dataPromise
+
+    // Control Lane finds P2P slower than relay and closes its own channel + records slower_than_relay.
+    ctrlTransport.close()
+    connector.noteSlowerThanRelay(180, 25, SLOWER_P2P_RECHECK_MS, 'relay https://sg.relay.kettu.sh')
+    expect(pc.closed).toBe(false)
+    expect(connector.status(false)).toMatchObject({
+      state: 'slower_than_relay',
+      p2pRtt: 180,
+      relayRtt: 25,
+    })
+
+    // Once the companion Data Lane transport finishes, the shared RTCPeerConnection closes cleanly.
+    dataTransport.close()
+    expect(pc.closed).toBe(true)
+  })
+
+  it('arms the 5-minute SLOWER_P2P_RECHECK_MS timer after clearing controller when P2P measures slower', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    let p2pDelayMs = 200
+    const sys = fakeSystem()
+
+    const connector = new PeerConnector()
+    const times = new PathTimes()
+    const relayRef: PathRef = { key: 'relay https://sg.relay.kettu.sh', relay: true }
+    times.sample(relayRef.key, 20)
+
+    let movedCount = 0
+    const session = { id: 'relay-session-1' }
+    const waitIdle = async (): Promise<void> => {
+      for (let i = 0; i < 200 && upgrader.isRunning; i++) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+    }
+    const upgrader = new ControlP2pUpgrader(connector, {
+      isStopped: () => false,
+      currentSession: () => session,
+      isRelaySession: () => true,
+      currentPathRef: () => relayRef,
+      isTaking: () => false,
+      canResume: () => true,
+      comparingPromise: () => null,
+      hasDirectRoutes: () => false,
+      sessionFeatures: () => ['p2p'],
+      sendSignal: (_s, msg) => {
+        if (msg.type !== 'p2p.offer') return
+        const pc = sys.peers.at(-1)!
+        pc.connectionState = 'connected'
+        const ch = pc.channels[0]!
+        void (async () => {
+          const responder = await Handshake.create({
+            role: 'responder',
+            pattern: 'IK',
+            staticKey: hostKey,
+            accept: () => true,
+          })
+          let responderChannel: Channel | null = null
+          const origSend = ch.send.bind(ch)
+          ch.send = (frame: Uint8Array) => {
+            origSend(frame)
+            if (responderChannel) return void responderChannel.receive(frame)
+            void (async () => {
+              await responder.readMessage(frame)
+              vi.advanceTimersByTime(p2pDelayMs)
+              const reply = await responder.writeMessage()
+              responderChannel = new Channel(await responder.split(), {
+                write: (out) => ch.onmessage?.({ data: out }),
+                message: () => {},
+                end: () => {},
+              })
+              ch.onmessage?.({ data: reply })
+            })()
+          }
+          ch.open()
+        })()
+      },
+      peers: () => sys,
+      hostKey: () => hostKey.publicKey,
+      deviceKey: () => deviceKey,
+      times: () => times,
+      handshakeTimeoutMs: () => 5_000,
+      defaultUpgradeDelayMs: () => 10,
+      moveToPeer: ({ channel, transport }) => {
+        movedCount++
+        channel.close()
+        transport.close()
+      },
+    })
+
+    upgrader.schedule(10)
+    vi.advanceTimersByTime(10)
+    await waitIdle()
+
+    expect(upgrader.isRunning).toBe(false)
+    expect(movedCount).toBe(0)
+    expect(connector.status(false)).toMatchObject({ state: 'slower_than_relay' })
+    expect(sys.peers).toHaveLength(1)
+
+    // Advance past the 5-minute recheck timer after P2P improves to 15ms: re-probe runs and upgrades!
+    p2pDelayMs = 15
+    vi.advanceTimersByTime(SLOWER_P2P_RECHECK_MS)
+    await waitIdle()
+
+    expect(sys.peers).toHaveLength(2)
+    expect(movedCount).toBe(1)
+    upgrader.closeAll()
+  })
+
+  it('allows a faster manual preferred relay to replace degraded P2P while keeping LAN-direct untouched', () => {
+    const times = new PathTimes()
+    const prefRelay: PathRef = { key: 'relay https://hk.relay.kettu.sh', relay: true }
+    const otherRelay: PathRef = { key: 'relay https://us.relay.kettu.sh', relay: true }
+    const lanDirect: PathRef = { key: 'direct 192.168.1.10', relay: false }
+    const p2p: PathRef = { key: 'p2p', relay: false }
+
+    times.sample(prefRelay.key, 25)
+    times.sample(p2p.key, 210)
+    times.sample(lanDirect.key, 190)
+
+    // On P2P, candidates include LAN-direct + the manually preferred relay (excluding other relays).
+    const filteredOnP2p = filterComparedLinkRoutes({
+      allRoutes: [lanDirect, prefRelay, otherRelay],
+      current: p2p,
+      standbyRef: null,
+      preferred: prefRelay.key,
+      suspect: false,
+      times,
+    })
+    expect(filteredOnP2p).toEqual([lanDirect, prefRelay])
+
+    // Degraded P2P (210ms) moves to the faster preferred relay (25ms), or promotes warm standby.
+    expect(
+      pickComparedLinkRoute({
+        current: p2p,
+        opened: [prefRelay],
+        standbyRef: null,
+        preferred: prefRelay.key,
+        effectiveFailing: false,
+        times,
+      }),
+    ).toEqual({ target: prefRelay, promoteStandby: false })
+
+    expect(
+      pickComparedLinkRoute({
+        current: p2p,
+        opened: [],
+        standbyRef: prefRelay,
+        preferred: prefRelay.key,
+        effectiveFailing: false,
+        times,
+      }),
+    ).toEqual({ target: null, promoteStandby: true })
+
+    // On LAN-direct, manual preferred relay never replaces direct LAN!
+    const filteredOnLan = filterComparedLinkRoutes({
+      allRoutes: [lanDirect, prefRelay, otherRelay],
+      current: lanDirect,
+      standbyRef: null,
+      preferred: prefRelay.key,
+      suspect: false,
+      times,
+    })
+    expect(filteredOnLan).toEqual([])
+    expect(
+      pickComparedLinkRoute({
+        current: lanDirect,
+        opened: [prefRelay],
+        standbyRef: null,
+        preferred: prefRelay.key,
+        effectiveFailing: false,
+        times,
+      }),
+    ).toEqual({ target: null, promoteStandby: false })
   })
 })

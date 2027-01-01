@@ -1686,9 +1686,7 @@ class DeviceSession {
   /** Whether the latest welcome advertised P2P signaling, and this session's responder state. */
   private offersP2p = false
   private p2p: PeerAnswers | null = null
-  /** When the session opened, which its owner's report says. */
   private readonly openedAt: number = Date.now()
-  /** Bytes of the connections the session moved off. */
   private readonly moved: ByteCounts = { in: 0, out: 0 }
 
   constructor(
@@ -1698,6 +1696,7 @@ class DeviceSession {
     port: PortChannel,
   ) {
     const { options } = server
+    server.dataLaneStats.noteSessionStarted(device.id)
     this.now = options.now ?? Date.now
     this.port = port
     this.resumable = version >= RESUME_VERSION

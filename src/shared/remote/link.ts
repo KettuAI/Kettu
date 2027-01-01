@@ -25,20 +25,18 @@ import {
   type Pong,
 } from './keepalive'
 import type { KeyPair } from './noise'
-import { ControlP2pUpgrader, PeerConnector } from './link-p2p'
 import {
-  isP2pMessage,
-  P2P_DATA_LABEL,
-  parseP2p,
-  type P2pFailureReason,
-  type PeerSystem,
-} from './p2p'
+  ControlP2pUpgrader,
+  filterComparedLinkRoutes,
+  PeerConnector,
+  pickComparedLinkRoute,
+} from './link-p2p'
+import { isP2pMessage, parseP2p, type P2pFailureReason, type PeerSystem } from './p2p'
 import {
   CompareTimer,
   PathTimes,
   PROBE_TIMEOUT_MS,
-  rankPaths,
-  shouldMove,
+  SLOWER_P2P_RECHECK_MS,
   type PathRef,
 } from './paths'
 import { bytesOf, isBinary } from './places'
@@ -52,6 +50,7 @@ import {
   PROTOCOL_VERSION,
   RESUME_MS,
   RESUME_VERSION,
+  STANDBY_FEATURE,
   STRUCTURED_DIFF_FEATURE,
   TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
@@ -499,6 +498,8 @@ export class HostLink {
   private readonly compares = new CompareTimer(() => void this.compare())
   /** The connection a move left, until its move is welcomed or it takes the session back. */
   private aside: Aside | null = null
+  /** Warm relay kept on standby after upgrading a session to a direct or P2P route. */
+  private standby: Aside | null = null
   private readonly p2p: PeerConnector
   private readonly p2pUpgrader: ControlP2pUpgrader<Session>
 
@@ -571,25 +572,12 @@ export class HostLink {
     }
   }
 
-  /**
-   * Opens a WebRTC `kettu-data` DataChannel transport over this active Control Lane session.
-   * Reuses an already-open `RTCPeerConnection` when possible (single-PC dual-channel) and reports
-   * anonymous punch outcomes via `options.punched`.
-   */
-  async openP2pDataTransport(
+  /** Opens a WebRTC `kettu-data` DataChannel transport over this active Control Lane session. */
+  openP2pDataTransport(
     signal?: AbortSignal,
     options?: { bypassBackoff?: boolean },
   ): Promise<Transport> {
-    const initial = this.session
-    const startedOnline = initial !== null
-    return this.p2p.open({
-      label: P2P_DATA_LABEL,
-      features: initial?.welcome.features ?? [],
-      system: this.options.peers ?? null,
-      send: (message) => {
-        if (this.session) this.send({ ...message })
-      },
-      isClosed: () => this.stopped || !startedOnline || (!this.session && !this.taking),
+    return this.p2pUpgrader.openDataTransport({
       signal,
       bypassBackoff: options?.bypassBackoff,
       makeAbortError: aborted,
@@ -597,8 +585,7 @@ export class HostLink {
   }
 
   private closeP2pOffers(): void {
-    this.p2pUpgrader.cancel()
-    this.p2p.closeAll()
+    this.p2pUpgrader.closeAll()
   }
 
   /** Immediately retries background WebRTC P2P upgrade for this link, bypassing backoff. */
@@ -1071,6 +1058,8 @@ export class HostLink {
     this.closePendingAttempts()
     this.aside?.close()
     this.aside = null
+    this.standby?.close()
+    this.standby = null
     this.resumeToken = null
     const ended = linkError('host_restarted', 'This browser no longer connects to the host')
     this.lose(ended)
@@ -1124,10 +1113,26 @@ export class HostLink {
     }
     const resumed = askedResume && welcome.resumed !== undefined
     if (this.keptTimer) clearTimeout(this.keptTimer)
+    if (
+      resumed &&
+      !route.relay &&
+      welcome.features.includes(STANDBY_FEATURE) &&
+      this.aside?.open &&
+      this.aside.via.route.relay
+    ) {
+      this.standby?.close()
+      this.standby = this.aside
+      this.aside = null
+    } else {
+      // A move's welcome: the connection it left goes, the host having dropped it too.
+      this.aside?.close()
+      this.aside = null
+      if (!resumed || route.relay) {
+        this.standby?.close()
+        this.standby = null
+      }
+    }
     this.keptTimer = null
-    // A move's welcome: the connection it left goes, the host having dropped it too.
-    this.aside?.close()
-    this.aside = null
     if (!resumed) {
       // The host has none of the last session, so what was in flight on it is lost.
       this.lose(linkError('host_restarted', 'The connection to the host ended'))
@@ -1228,6 +1233,16 @@ export class HostLink {
       this.times.failed(session.route.key)
       if (session.route.key === 'p2p') this.p2p.clearActivePeer()
       this.options.onRouteFailed?.(session.route)
+      if (resumable(session) && this.resumeToken !== null && this.standby?.open) {
+        const standby = this.standby
+        this.standby = null
+        return void this.promote(standby)
+      }
+      this.standby?.close()
+      this.standby = null
+    } else {
+      this.standby?.close()
+      this.standby = null
     }
     this.dropped(reason, resumable(session))
   }
@@ -1278,59 +1293,71 @@ export class HostLink {
     if (!resumable(session) || this.resumeToken === null) return false
     const preferred = this.options.preferredRelay?.() ?? null
     const suspect = failing || earlySession !== undefined
-    const allOthers = this.routes().filter((route) => route.key !== session.route.key)
-    const others =
-      !suspect && preferred !== null
-        ? !session.route.relay && session.route.key !== 'p2p'
-          ? allOthers.filter((route) => !route.relay)
-          : session.route.key === preferred
-            ? allOthers.filter((route) => !route.relay)
-            : allOthers.filter((route) => !route.relay || route.key === preferred)
-        : allOthers
-    if (others.length === 0) return false
-    this.compares.started()
+    const standby = this.standby?.open ? this.standby : null
+    const standbyRoute = standby?.via.route ?? null
+    const standbyRef: PathRef | null = standbyRoute
+      ? {
+          key: standbyRoute.key,
+          relay: standbyRoute.relay,
+          ...(standbyRoute.penaltyMs !== undefined ? { penaltyMs: standbyRoute.penaltyMs } : {}),
+        }
+      : null
+    const current: PathRef = {
+      key: session.route.key,
+      relay: session.route.relay,
+      ...(session.route.penaltyMs !== undefined ? { penaltyMs: session.route.penaltyMs } : {}),
+    }
+    const others = filterComparedLinkRoutes({
+      allRoutes: this.routes(),
+      current,
+      standbyRef,
+      preferred,
+      suspect,
+      times: this.times,
+    })
+    if (others.length === 0 && !standbyRef) return false
+    if (others.length > 0) this.compares.started()
     const probed = await Promise.all(others.map((route) => this.probe(route)))
     const opened = probed.flatMap(({ opened, ...route }) => (opened ? [{ ...route, opened }] : []))
     for (const path of probed) {
       if (path.opened) this.times.sample(path.key, path.opened.channel.handshakeMs)
       else this.times.failed(path.key)
     }
-    const current: PathRef = {
-      key: session.route.key,
-      relay: session.route.relay,
-      ...(session.route.penaltyMs !== undefined ? { penaltyMs: session.route.penaltyMs } : {}),
-    }
     const effectiveFailing =
       failing || (earlySession === session && session.keepalive?.pingPending === true)
     const moving = this.session === session && !this.taking && !this.stopped
-    let target: (LinkRoute & { opened: Opened }) | null = null
-    if (moving) {
-      if (!effectiveFailing && preferred !== null) {
-        const directOpened = opened.filter((path) => !path.relay)
-        if (directOpened.length > 0) {
-          const rankedDirect: PathRef[] = rankPaths([current, ...directOpened], this.times)
-          const bestDirect = directOpened.find((path) => path === rankedDirect[0])
-          if (bestDirect && shouldMove(current, bestDirect, this.times, false)) {
-            target = bestDirect
-          }
-        }
-        if (!target && session.route.relay && session.route.key !== preferred) {
-          // Manual switch to a different reachable relay bypasses MOVE_RATIO so selection applies immediately.
-          target = opened.find((path) => path.key === preferred) ?? null
-        }
-      } else {
-        const ranked: PathRef[] = rankPaths([current, ...opened], this.times)
-        // Off a failing or unresponsive route, the best of the others will do.
-        const best = opened.find(
-          (path) => path === (effectiveFailing ? ranked.find((r) => r !== current) : ranked[0]),
-        )
-        target = best && shouldMove(current, best, this.times, effectiveFailing) ? best : null
-      }
-    }
+    const { target, promoteStandby } = moving
+      ? pickComparedLinkRoute({
+          current,
+          opened,
+          standbyRef,
+          preferred,
+          effectiveFailing,
+          times: this.times,
+        })
+      : { target: null, promoteStandby: false }
     for (const path of opened) if (path !== target) path.opened.channel.close()
+    if (promoteStandby && standby && standbyRef) {
+      if (session.route.key === 'p2p' && standbyRef.relay) {
+        this.p2p.noteSlowerThanRelay(
+          this.times.rtt('p2p') ?? 0,
+          this.times.rtt(standbyRef.key) ?? 0,
+          SLOWER_P2P_RECHECK_MS,
+          standbyRef.key,
+        )
+      }
+      this.standby = null
+      await this.promote(standby)
+      return true
+    }
     if (!target) return false
     if (session.route.key === 'p2p' && target.relay) {
-      this.p2p.noteSlowerThanRelay(this.times.rtt('p2p') ?? 0, this.times.rtt(target.key) ?? 0)
+      this.p2p.noteSlowerThanRelay(
+        this.times.rtt('p2p') ?? 0,
+        this.times.rtt(target.key) ?? 0,
+        SLOWER_P2P_RECHECK_MS,
+        target.key,
+      )
     }
     await this.move(target.opened, target)
     return true
@@ -1555,13 +1582,22 @@ export class HostLink {
     from.keepalive?.stop()
     this.session = null
     this.acks.pause()
+    const keepStandby =
+      !route.relay && from.route.relay && from.welcome.features.includes(STANDBY_FEATURE)
     this.aside = new AsideConnection(
       from.channel,
       { route: from.route, transport: from.transport },
-      { ...(this.options.keepalive ? { timings: this.options.keepalive } : {}) },
+      {
+        ...(this.options.keepalive ? { timings: this.options.keepalive } : {}),
+        rtt: (rtt: number) => this.times.sample(from.route.key, rtt),
+      },
     )
     void opened.channel
-      .send({ ...this.options.hello, resume: { token, received: this.acks.received } })
+      .send({
+        ...this.options.hello,
+        resume: { token, received: this.acks.received },
+        ...(keepStandby ? { standby: 'keep' as const } : {}),
+      })
       .catch(() => opened.channel.close())
     const untrackOpened = this.trackPending(() => {
       opened.channel.close()
@@ -1601,6 +1637,19 @@ export class HostLink {
   private async promote(aside: Aside): Promise<void> {
     const gen = this.generation
     if (this.isStale(gen)) return aside.close()
+    this.p2pUpgrader.cancel()
+    const from = this.session
+    if (from) {
+      from.keepalive?.stop()
+      this.session = null
+      this.acks.pause()
+      this.aside?.close()
+      this.aside = new AsideConnection(
+        from.channel,
+        { route: from.route, transport: from.transport },
+        { ...(this.options.keepalive ? { timings: this.options.keepalive } : {}) },
+      )
+    }
     this.taking = true
     const opened: Opened = {
       channel: aside.promote(this.acks.received),

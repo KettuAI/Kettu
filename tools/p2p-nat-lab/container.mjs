@@ -7,6 +7,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
+import os from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 
@@ -23,14 +24,15 @@ const { values } = parseArgs({
 const suite = values.suite ?? 'all'
 const filter = (values.filter ?? '').toLowerCase()
 const isNative = Boolean(values.native)
+const RUN_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'kettu-nat-lab-'))
 
 const BUNDLE_SRC = values.bundle ?? '/opt/lab-mount/lab-bundle.mjs'
-const BUNDLE = isNative ? path.resolve('lab-bundle.native.tmp.mjs') : '/opt/lab/lab-bundle.mjs'
+const BUNDLE = isNative ? path.join(RUN_DIR, 'lab-bundle.mjs') : '/opt/lab/lab-bundle.mjs'
 fs.copyFileSync(BUNDLE_SRC, BUNDLE)
 
-const SOCK_WAN = '/tmp/kettu-lab/wan.sock'
-const SOCK_HOST = '/tmp/kettu-lab/host.sock'
-const SOCK_CLIENT = '/tmp/kettu-lab/client.sock'
+const SOCK_WAN = path.join(RUN_DIR, 'wan.sock')
+const SOCK_HOST = path.join(RUN_DIR, 'host.sock')
+const SOCK_CLIENT = path.join(RUN_DIR, 'client.sock')
 
 /** @param {string} cmd */
 function sh(cmd) {
@@ -82,10 +84,21 @@ function rpc(sockPath, method, params = {}) {
 async function waitForSocket(sockPath, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if (fs.existsSync(sockPath)) return
+    const listening = await new Promise((resolve) => {
+      const probe = net.createConnection(sockPath)
+      probe.once('connect', () => {
+        probe.end()
+        resolve(true)
+      })
+      probe.once('error', () => {
+        probe.destroy()
+        resolve(false)
+      })
+    })
+    if (listening) return
     await sleep(60)
   }
-  throw new Error(`Socket did not appear: ${sockPath}`)
+  throw new Error(`Socket listener did not start: ${sockPath}`)
 }
 
 /**
@@ -120,14 +133,15 @@ function nsip(ns, args) {
 
 function setupTopology() {
   if (isNative) {
-    // Isolate mounts so bind-mounting a throwaway /etc/hosts and /var/run/netns never touches the host OS.
-    const tmpHosts = '/tmp/kettu-lab-hosts'
+    // Isolate /etc/hosts and mount a private tmpfs over /run inside this user+mount namespace so
+    // non-root runs succeed even when /var/run/netns does not exist on the host OS.
+    const tmpHosts = path.join(RUN_DIR, 'hosts')
     fs.copyFileSync('/etc/hosts', tmpHosts)
     fs.appendFileSync(tmpHosts, '\n203.0.113.10 relay.kettu.lab\n203.0.113.11 sg.relay.kettu.lab\n')
     sh(`
-      mount --bind ${tmpHosts} /etc/hosts
-      mkdir -p /tmp/kettu-lab-netns /var/run/netns
-      mount --bind /tmp/kettu-lab-netns /var/run/netns
+      mount --bind "${tmpHosts}" /etc/hosts
+      mount -t tmpfs tmpfs /run
+      mkdir -p /run/netns
     `)
   } else {
     fs.appendFileSync(
@@ -676,6 +690,8 @@ try {
     const slowP2pName = 'fault: slow P2P (240ms) keeps fast relay -> retryP2p'
     if (matchesFilter(slowP2pName)) {
       let tcAvailable = true
+      /** @type {unknown} */
+      let tcSetupError = null
       try {
         sh(`
           nsenter --net=/var/run/netns/ns-nat-b sh -e -c '
@@ -684,10 +700,23 @@ try {
             tc filter add dev veth-nb-wan protocol ip parent 1:0 prio 3 u32 match ip dst 203.0.113.2/32 flowid 1:3
           '
         `)
-      } catch {
+      } catch (err) {
         tcAvailable = false
+        tcSetupError = err
       }
-      if (tcAvailable) {
+      if (!tcAvailable) {
+        const msg = tcSetupError instanceof Error ? tcSetupError.message : String(tcSetupError)
+        const note = `tc netem unavailable: ${msg.split('\n')[0] ?? 'failed'}`
+        console.log(`FAIL ${slowP2pName.padEnd(48)}     0 ms  ${note}`)
+        results.push({
+          name: slowP2pName,
+          pass: false,
+          outcome: 'tc-netem-unavailable',
+          ms: 0,
+          note,
+          details: { error: msg },
+        })
+      } else {
         try {
           await rpc(SOCK_HOST, 'resetTracking')
           const t0 = performance.now()
@@ -819,22 +848,20 @@ try {
     fs.writeFileSync(values.out, `${JSON.stringify(summary, null, 2)}\n`)
   }
   console.log(
-    `\n${passed === results.length ? 'PASSED' : 'FAILED'}: ${passed}/${results.length} scenarios`,
+    `\n${results.length > 0 && passed === results.length ? 'PASSED' : 'FAILED'}: ${passed}/${results.length} scenarios`,
   )
-  if (passed !== results.length) process.exitCode = 1
+  if (results.length === 0 || passed !== results.length) process.exitCode = 1
 } finally {
-  if (isNative) {
-    try {
-      fs.rmSync(BUNDLE, { force: true })
-    } catch {
-      // Ignore cleanup errors.
-    }
-  }
   for (const proc of children) {
     try {
       proc.kill('SIGKILL')
     } catch {
       // Ignore already exited child.
     }
+  }
+  try {
+    fs.rmSync(RUN_DIR, { recursive: true, force: true })
+  } catch {
+    // Ignore cleanup errors.
   }
 }

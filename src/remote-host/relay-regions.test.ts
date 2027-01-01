@@ -533,4 +533,38 @@ describe('the channel messages for regions', () => {
     // Duplicate id upgraded to the connected RTT.
     expect(msg!.regions.find((r) => r.id === 'off-1')?.rtt).toBe(12)
   })
+
+  it('clears stale RegionSource ETag and fires hostChanged when ingestSignedList adopts a peer list', async () => {
+    const dir = tempDir()
+    let hostChanged = 0
+    const loaded = await RemoteRegions.load({
+      userDataPath: dir,
+      main: MAIN,
+      app: 'desktop',
+      keys: KEYS,
+      device: false,
+      accessToken: () => null,
+      relayToken: () => null,
+      relayOn: () => true,
+      plan: () => {},
+      hostChanged: () => {
+        hostChanged++
+      },
+      timesChanged: () => {},
+      log,
+    })
+    cleanups.push(() => loaded.stop())
+
+    // Simulate a previously cached primary ETag before adopting a peer-forwarded SignedRegionList.
+    ;(loaded.source as unknown as { etag: string | null }).etag = '"etag-old-serial"'
+    expect(await loaded.ingestSignedList(vectors.regions.signed)).toBe(true)
+    expect((loaded.source as unknown as { etag: string | null }).etag).toBeNull()
+    expect(loaded.signedList()).toEqual(vectors.regions.signed)
+    expect(loaded.stun()).toEqual(vectors.regions.list.stun ?? [])
+    expect(hostChanged).toBe(1)
+
+    // Re-ingesting the identical signed payload is a no-op and does not re-fire hostChanged.
+    expect(await loaded.ingestSignedList(vectors.regions.signed)).toBe(false)
+    expect(hostChanged).toBe(1)
+  })
 })

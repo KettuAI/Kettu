@@ -18,7 +18,7 @@ import {
   type RtcPeerConnection,
   type RtcSessionDescription,
 } from './p2p'
-import type { Welcome } from './protocol'
+import { STANDBY_FEATURE, type Welcome } from './protocol'
 import type { Transport } from './transport'
 
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
@@ -1768,6 +1768,194 @@ describe('HostLink background Control Lane P2P upgrade and single-PC dual-channe
     expect(Array.from(await gotBytes)).toEqual([1, 2, 3, 4])
 
     dataTransport.close()
+    link.stop()
+    hostAnswers.close()
+  })
+
+  it('sends standby:keep on relay->P2P upgrade and immediately promotes warm relay standby if P2P drops', async () => {
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const devicePeers: LinkedFakePc[] = []
+    const hostPeers: LinkedFakePc[] = []
+    const tryPairPeers = (): void => {
+      const d = devicePeers.find((p) => !p.remotePeer && !p.closed)
+      const h = hostPeers.find((p) => !p.remotePeer && !p.closed)
+      if (d && h) queueMicrotask(() => d.connectWith(h))
+    }
+    const deviceSys: PeerSystem = {
+      stun: () => [],
+      create: (cfg) => {
+        const pc = new LinkedFakePc(cfg)
+        devicePeers.push(pc)
+        tryPairPeers()
+        return pc
+      },
+    }
+    const hostSys: PeerSystem = {
+      stun: () => [],
+      create: (cfg) => {
+        const pc = new LinkedFakePc(cfg)
+        hostPeers.push(pc)
+        tryPairPeers()
+        return pc
+      },
+    }
+
+    let relayHostChannel: Channel | null = null
+    let activeP2pDeviceTransport: Transport | null = null
+    let p2pHelloStandby: unknown = undefined
+    let standbyPromotes = 0
+    let relayDials = 0
+    let relayClosed = 0
+
+    const hostAnswers = new PeerAnswers({
+      system: hostSys,
+      send: (msg) => void relayHostChannel?.send({ kind: 'json', value: msg }),
+      accept: (transport, label) => {
+        if (label === P2P_LABEL) attachResponder(transport, 'p2p')
+      },
+    })
+
+    const attachResponder = (transport: Transport, kind: 'relay' | 'p2p'): void => {
+      void (async () => {
+        const handshake = await Handshake.create({
+          role: 'responder',
+          pattern: 'IK',
+          staticKey: hostKey,
+          accept: () => true,
+        })
+        let channel: Channel | null = null
+        transport.onMessage((frame) => {
+          if (channel) return void channel.receive(frame)
+          void (async () => {
+            await handshake.readMessage(frame)
+            const reply = await handshake.writeMessage()
+            channel = new Channel(await handshake.split(), {
+              write: (out) => transport.send(out),
+              message: (msg) => {
+                if (msg.kind !== 'json') return
+                const val = msg.value as Record<string, unknown>
+                if (val.type === 'hello') {
+                  if (kind === 'relay') relayHostChannel = channel
+                  else p2pHelloStandby = val.standby
+                  void channel?.send({
+                    kind: 'json',
+                    value: {
+                      ...makeWelcome(),
+                      protocol: 3,
+                      features: [P2P_FEATURE, P2P_DATA_FEATURE, STANDBY_FEATURE],
+                      resume: `tok-${kind}`,
+                      ...(val.resume ? { resumed: { request: 0 } } : {}),
+                    },
+                  })
+                  return
+                }
+                if (val.type === 'standby.promote') {
+                  standbyPromotes++
+                  void channel?.send({
+                    kind: 'json',
+                    value: {
+                      ...makeWelcome(),
+                      protocol: 3,
+                      features: [P2P_FEATURE, P2P_DATA_FEATURE, STANDBY_FEATURE],
+                      resume: 'tok-promoted',
+                      resumed: { request: 0 },
+                    },
+                  })
+                  return
+                }
+                if (isP2pMessage(val)) {
+                  const sig = parseP2p(val)
+                  if (sig) hostAnswers.signal(sig)
+                }
+              },
+              end: () => {},
+            })
+            transport.send(reply)
+          })()
+        })
+      })()
+    }
+
+    const relayRoute: LinkRoute = {
+      key: 'relay https://relay.standby.test',
+      relay: true,
+      dial: () => {
+        relayDials++
+        let deviceIn: ((data: Uint8Array) => void) | null = null
+        let hostIn: ((data: Uint8Array) => void) | null = null
+        const hostSide: Transport = {
+          send: (f) => queueMicrotask(() => deviceIn?.(f)),
+          onMessage: (l) => void (hostIn = l),
+          onClose: () => {},
+          close: () => {},
+          buffered: () => 0,
+          drained: async () => {},
+          pause: () => {},
+          resume: () => {},
+        }
+        const deviceSide: Transport = {
+          send: (f) => queueMicrotask(() => hostIn?.(f)),
+          onMessage: (l) => void (deviceIn = l),
+          onClose: () => {},
+          close: () => {
+            relayClosed++
+          },
+          buffered: () => 0,
+          drained: async () => {},
+          pause: () => {},
+          resume: () => {},
+        }
+        attachResponder(hostSide, 'relay')
+        return Promise.resolve(deviceSide)
+      },
+    }
+
+    const origOpen = deviceSys.create.bind(deviceSys)
+    deviceSys.create = (cfg) => {
+      const pc = origOpen(cfg) as LinkedFakePc
+      const origCreateDc = pc.createDataChannel.bind(pc)
+      pc.createDataChannel = (label) => {
+        const dc = origCreateDc(label) as LinkedFakeChannel
+        if (label === P2P_LABEL) {
+          activeP2pDeviceTransport = {
+            send: () => {},
+            onMessage: () => {},
+            onClose: () => {},
+            close: () => dc.close(),
+            buffered: () => 0,
+            drained: async () => {},
+            pause: () => {},
+            resume: () => {},
+          }
+        }
+        return dc
+      }
+      return pc
+    }
+
+    const link = new HostLink({
+      dial: relayRoute.dial,
+      routes: () => [relayRoute],
+      hostKey: hostKey.publicKey,
+      key: deviceKey,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      peers: deviceSys,
+      compareAfterMs: 25,
+    })
+
+    link.start()
+    await expect.poll(() => link.currentRoute?.key, { timeout: 5_000 }).toBe('p2p')
+    expect(p2pHelloStandby).toBe('keep')
+    expect(relayDials).toBe(1)
+    expect(relayClosed).toBe(0)
+
+    // Drop the upgraded P2P channel: HostLink must promote the warm standby relay without redialing!
+    activeP2pDeviceTransport!.close()
+    await expect.poll(() => link.currentRoute?.key, { timeout: 5_000 }).toBe(relayRoute.key)
+    expect(standbyPromotes).toBe(1)
+    expect(relayDials).toBe(1)
+
     link.stop()
     hostAnswers.close()
   })

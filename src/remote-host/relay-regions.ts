@@ -1146,13 +1146,8 @@ export class RemoteRegions {
     }
     const verified = await this.source.verifyDetailed(candidate)
     if (!verified.ok) return false
-    this.source.list = verified.list
-    this.source.signed = candidate
     for (const region of verified.list.regions) this.ids.set(region.url, region.id)
-    this.files.regions.save({
-      version: 1,
-      saved: { signed: candidate, etag: null, serial: this.source.serial.current },
-    })
+    this.source.adopt(candidate, verified.list)
     return true
   }
 

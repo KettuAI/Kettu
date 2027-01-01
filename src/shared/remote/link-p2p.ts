@@ -6,6 +6,7 @@ import { startDeviceChannel, type DeviceChannel } from './device-channel'
 import type { KeyPair } from './noise'
 import {
   P2P_DATA_FEATURE,
+  P2P_DATA_LABEL,
   P2P_FEATURE,
   P2P_LABEL,
   P2pBackoff,
@@ -17,7 +18,9 @@ import {
   type PeerSystem,
 } from './p2p'
 import {
+  rankPaths,
   RECENT_DROP_COOLDOWN_MS,
+  shouldMove,
   shouldPreferP2p,
   SLOWER_P2P_RECHECK_MS,
   type PathRef,
@@ -53,6 +56,13 @@ function defaultAbortError(): Error {
   return err
 }
 
+export interface SlowerThanRelayDecision {
+  readonly p2pRtt: number
+  readonly relayRtt: number
+  readonly relayKey?: string
+  readonly until: number
+}
+
 /**
  * Manages outbound WebRTC `PeerOffer` signaling, single-`RTCPeerConnection` dual-channel sharing,
  * single-flight punch coalescing, and exponential failure backoff for one remote host link.
@@ -62,7 +72,7 @@ export class PeerConnector {
   private activePeer: PeerOffer | null = null
   private inflight: InflightPunch | null = null
   private lastFailure: P2pFailureReason | null = null
-  private slowerDecision: { p2pRtt: number; relayRtt: number; until: number } | null = null
+  private slowerDecision: SlowerThanRelayDecision | null = null
   readonly backoff: P2pBackoff
 
   constructor(
@@ -77,7 +87,7 @@ export class PeerConnector {
 
   /** Current P2P negotiation state and last failure reason for topology observability. */
   status(isPeerActive: boolean): P2pLinkStatus {
-    if (isPeerActive || this.hasActivePeer) return { state: 'connected' }
+    if (isPeerActive) return { state: 'connected' }
     if (this.inflight !== null) return { state: 'punching' }
     const now = (this.options.now ?? Date.now)()
     if (this.slowerDecision !== null) {
@@ -88,6 +98,7 @@ export class PeerConnector {
         ...(this.slowerDecision.until > now ? { retryAt: this.slowerDecision.until } : {}),
       }
     }
+    if (this.hasActivePeer) return { state: 'connected' }
     if (this.lastFailure !== null) {
       const waitMs = this.backoff.retryAfterMs()
       return {
@@ -97,6 +108,13 @@ export class PeerConnector {
       }
     }
     return { state: 'idle' }
+  }
+
+  /** Active `slower_than_relay` decision while within its cooldown window, or null when expired. */
+  get activeSlowerDecision(): SlowerThanRelayDecision | null {
+    if (!this.slowerDecision) return null
+    const now = (this.options.now ?? Date.now)()
+    return now < this.slowerDecision.until ? this.slowerDecision : null
   }
 
   /** Remaining ms before re-probing a P2P route that previously measured slower than the relay. */
@@ -129,20 +147,28 @@ export class PeerConnector {
   }
 
   /**
-   * Records that P2P punched cleanly at `p2pRtt` ms but lost the speed comparison to the active
-   * relay (`relayRtt` ms), closing any idle peer connection until the next re-check window.
+   * Records that P2P punched cleanly at `p2pRtt` ms but lost the speed comparison to `relayKey`
+   * (`relayRtt` ms). Pure bookkeeping: never tears down `activePeer`, so any companion Data Lane
+   * stream (`kettu-data`) or rollback Control channel sharing the peer stays uninterrupted until
+   * its own transport closes (`SharedPeerConnection` closes the peer once all channels close).
    */
-  noteSlowerThanRelay(p2pRtt: number, relayRtt: number, ttlMs = SLOWER_P2P_RECHECK_MS): void {
+  noteSlowerThanRelay(
+    p2pRtt: number,
+    relayRtt: number,
+    ttlMs = SLOWER_P2P_RECHECK_MS,
+    relayKey?: string,
+  ): void {
     const now = (this.options.now ?? Date.now)()
     this.lastFailure = null
     this.slowerDecision = {
       p2pRtt: Math.max(0, p2pRtt),
       relayRtt: Math.max(0, relayRtt),
+      ...(relayKey ? { relayKey } : {}),
       until: now + Math.max(1_000, ttlMs),
     }
-    const peer = this.activePeer
-    this.activePeer = null
-    peer?.close()
+    if (this.activePeer && !this.activePeer.isReusable) {
+      this.activePeer = null
+    }
     this.options.onStateChange?.()
   }
 
@@ -438,6 +464,36 @@ export class ControlP2pUpgrader<TSession> {
     this.schedule(0, true)
   }
 
+  closeAll(): void {
+    this.cancel()
+    this.connector.closeAll()
+  }
+
+  openDataTransport(params: {
+    signal?: AbortSignal
+    bypassBackoff?: boolean
+    makeAbortError?: () => Error
+  }): Promise<Transport> {
+    const initial = this.host.currentSession()
+    const startedOnline = initial !== null
+    return this.connector.open({
+      label: P2P_DATA_LABEL,
+      features: initial ? this.host.sessionFeatures(initial) : [],
+      system: this.host.peers(),
+      send: (message) => {
+        const active = this.host.currentSession()
+        if (active) this.host.sendSignal(active, message)
+      },
+      isClosed: () =>
+        this.host.isStopped() ||
+        !startedOnline ||
+        (!this.host.currentSession() && !this.host.isTaking()),
+      signal: params.signal,
+      bypassBackoff: params.bypassBackoff,
+      makeAbortError: params.makeAbortError,
+    })
+  }
+
   schedule(delayMs?: number, force = false): void {
     if (this.timer) {
       clearTimeout(this.timer)
@@ -492,6 +548,7 @@ export class ControlP2pUpgrader<TSession> {
     const controller = new AbortController()
     this.controller = controller
     let transport: Transport | null = null
+    let recheckDelayMs: number | null = null
     try {
       transport = await this.connector.open({
         label: P2P_LABEL,
@@ -550,12 +607,18 @@ export class ControlP2pUpgrader<TSession> {
         return
       }
 
-      const speed = shouldPreferP2p(this.host.currentPathRef(session), this.host.times())
+      const relayRef = this.host.currentPathRef(session)
+      const speed = shouldPreferP2p(relayRef, this.host.times())
       if (!speed.prefer) {
         channel.close()
         openedTransport.close()
-        this.connector.noteSlowerThanRelay(speed.p2pRtt ?? channel.handshakeMs, speed.relayRtt ?? 0)
-        this.schedule(SLOWER_P2P_RECHECK_MS)
+        this.connector.noteSlowerThanRelay(
+          speed.p2pRtt ?? channel.handshakeMs,
+          speed.relayRtt ?? 0,
+          SLOWER_P2P_RECHECK_MS,
+          relayRef.key,
+        )
+        recheckDelayMs = SLOWER_P2P_RECHECK_MS
         return
       }
 
@@ -564,6 +627,79 @@ export class ControlP2pUpgrader<TSession> {
       transport?.close()
     } finally {
       if (this.controller === controller) this.controller = null
+      if (recheckDelayMs !== null) this.schedule(recheckDelayMs)
     }
   }
+}
+
+export function filterComparedLinkRoutes<TRoute extends PathRef>(params: {
+  allRoutes: readonly TRoute[]
+  current: PathRef
+  standbyRef: PathRef | null
+  preferred: string | null
+  suspect: boolean
+  times: PathTimes
+}): TRoute[] {
+  const { allRoutes, current, standbyRef, preferred, suspect, times } = params
+  const allOthers = allRoutes.filter(
+    (route) =>
+      route.key !== current.key &&
+      !(
+        !suspect &&
+        standbyRef &&
+        route.key === standbyRef.key &&
+        times.rtt(standbyRef.key) !== null
+      ),
+  )
+  if (!suspect && preferred !== null) {
+    if (!current.relay && current.key !== 'p2p') return allOthers.filter((route) => !route.relay)
+    if (current.key === preferred) return allOthers.filter((route) => !route.relay)
+    return allOthers.filter((route) => !route.relay || route.key === preferred)
+  }
+  return allOthers
+}
+
+export function pickComparedLinkRoute<TOpened extends PathRef>(params: {
+  current: PathRef
+  opened: readonly TOpened[]
+  standbyRef: PathRef | null
+  preferred: string | null
+  effectiveFailing: boolean
+  times: PathTimes
+}): { target: TOpened | null; promoteStandby: boolean } {
+  const { current, opened, standbyRef, preferred, effectiveFailing, times } = params
+  let target: TOpened | null = null
+  let promoteStandby = false
+
+  if (!effectiveFailing && preferred !== null) {
+    const directOpened = opened.filter((path) => !path.relay)
+    if (directOpened.length > 0) {
+      const rankedDirect = rankPaths([current, ...directOpened], times)
+      const bestDirect = directOpened.find((path) => path === rankedDirect[0])
+      if (bestDirect && shouldMove(current, bestDirect, times, false)) {
+        target = bestDirect
+      }
+    }
+    if (!target && current.relay && current.key !== preferred) {
+      target = opened.find((path) => path.key === preferred) ?? null
+    } else if (!target && current.key === 'p2p') {
+      const openedPref = opened.find((path) => path.key === preferred) ?? null
+      const prefRef: PathRef | null =
+        openedPref ?? (standbyRef?.key === preferred ? standbyRef : null)
+      if (prefRef && !shouldPreferP2p(prefRef, times).prefer) {
+        if (openedPref) target = openedPref
+        else if (standbyRef?.key === preferred) promoteStandby = true
+      }
+    }
+    return { target, promoteStandby }
+  }
+
+  const kept: PathRef[] = standbyRef ? [standbyRef] : []
+  const ranked = rankPaths([current, ...kept, ...opened], times)
+  const bestRef = effectiveFailing ? ranked.find((r) => r !== current) : ranked[0]
+  if (bestRef && shouldMove(current, bestRef, times, effectiveFailing)) {
+    target = opened.find((path) => path === bestRef) ?? null
+    if (!target && standbyRef && bestRef === standbyRef) promoteStandby = true
+  }
+  return { target, promoteStandby }
 }

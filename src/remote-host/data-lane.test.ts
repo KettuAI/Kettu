@@ -1144,3 +1144,80 @@ describe('Data Lane 跨版本不支持 lane.open 快失败与脱敏诊断日志'
     ])
   })
 })
+
+describe('Data Lane per-session byte baselines and periodic traffic notifications', () => {
+  it('excludes settled Data Lane bytes from prior sessions and emits periodic live traffic updates', async () => {
+    const env = await setupPair({ dataLaneIdleMs: 120 })
+    env.router.registerCore('sync', (req) => {
+      const s = req.accept()
+      s.onData((chunk) => {
+        s.consume(chunk.byteLength)
+        void s.write(chunk)
+      })
+      s.onEnd(() => void s.end())
+    })
+
+    // Start client so a Control Lane session opens alongside the Data Lane.
+    env.client.start()
+    await vi.waitFor(() => {
+      expect(env.client.list()[0]?.connection.state).toBe('online')
+      expect(env.server.sessionReports()).toHaveLength(1)
+    })
+
+    // Stream payload while keeping the stream open to verify live 1s traffic notification fires!
+    const stream1 = await env.client.openDataStream(env.knownHost.id, {
+      kind: 'core',
+      service: 'sync',
+    })
+    const payload = new Uint8Array(2048).fill(0x5a)
+    let echoed = 0
+    stream1.onData((chunk) => {
+      stream1.consume(chunk.byteLength)
+      echoed += chunk.byteLength
+    })
+    await stream1.write(payload)
+    await vi.waitFor(() => expect(echoed).toBe(payload.byteLength))
+
+    // Without closing the stream, both server and client report live Data Lane bytes within ~1.2s.
+    await vi.waitFor(
+      () => {
+        const hostReport = env.server.sessionReports()[0]!
+        const clientConn = env.client.list()[0]!.connection
+        expect(hostReport.dataBytesIn ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
+        expect(hostReport.dataBytesOut ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
+        if (clientConn.state === 'online') {
+          expect(clientConn.dataBytesIn ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
+          expect(clientConn.dataBytesOut ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
+        }
+      },
+      { timeout: 3_000 },
+    )
+
+    // Close stream1 and let the Data Lane settle via idle timeout so bytes move into settledBytes.
+    await stream1.end()
+    await stream1.done
+    await vi.waitFor(() => {
+      expect(env.server.dataLaneCount(env.paired.id)).toBe(0)
+      expect(env.client.dataLaneCount(env.knownHost.id)).toBe(0)
+    })
+
+    // Restart the Control Lane session cleanly (simulating a brand-new session after disconnect):
+    // prior settled Data Lane bytes must NOT bleed into the new session's report!
+    await env.client.stop()
+    await vi.waitFor(() => expect(env.server.sessionReports()).toHaveLength(0))
+    env.client.start()
+    await vi.waitFor(() => {
+      expect(env.client.list()[0]?.connection.state).toBe('online')
+      expect(env.server.sessionReports()).toHaveLength(1)
+    })
+
+    const freshHostReport = env.server.sessionReports()[0]!
+    const freshClientConn = env.client.list()[0]!.connection
+    expect(freshHostReport.dataBytesIn).toBeUndefined()
+    expect(freshHostReport.dataBytesOut).toBeUndefined()
+    if (freshClientConn.state === 'online') {
+      expect(freshClientConn.dataBytesIn).toBeUndefined()
+      expect(freshClientConn.dataBytesOut).toBeUndefined()
+    }
+  })
+})

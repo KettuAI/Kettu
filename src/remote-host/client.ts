@@ -52,6 +52,7 @@ import {
   failurePenalty,
   rankPaths,
   shouldMove,
+  shouldPreferP2p,
   type PathRef,
 } from '@shared/remote/paths'
 import {
@@ -96,7 +97,13 @@ import {
   type P2pFailureReason,
   type PeerSystem,
 } from '@shared/remote/p2p'
-import { ClientLinkP2p, dialP2pDataChannel } from './client-p2p'
+import {
+  buildEligibleDataRelays,
+  ClientLinkP2p,
+  dialP2pDataChannel,
+  waitDataLaneWelcome,
+  type EligibleDataRelay,
+} from './client-p2p'
 import type { Transport } from '@shared/remote/transport'
 import { pairingCode, type PairingPayload } from '@shared/remote/pairing'
 import {
@@ -1827,6 +1834,18 @@ class HostLink {
         // Switching to the manually chosen reachable relay bypasses MOVE_RATIO immediately.
         target = opened.find((path) => 'relay' in path.via && path.via.relay === preferred) ?? null
         move = target
+      } else if (!target && 'peer' in session.via) {
+        const openedPref =
+          opened.find((path) => 'relay' in path.via && path.via.relay === preferred) ?? null
+        const prefRef =
+          openedPref ??
+          (standby && 'relay' in standby.via && standby.via.relay === preferred
+            ? (kept[0] ?? null)
+            : null)
+        if (prefRef && !shouldPreferP2p(prefRef, this.times).prefer) {
+          move = prefRef
+          target = openedPref
+        }
       }
     } else if (!effectiveFailing && effective.mode === 'priority' && currentTier !== null) {
       // Direct LAN always wins over relay.
@@ -1884,13 +1903,18 @@ class HostLink {
     }
     for (const path of opened) if (path !== target) path.channel.close()
     if (target) {
+      if ('peer' in session.via && 'relay' in target.via) {
+        const key = pathKey(target.via)
+        this.p2p.onPromotedFromSlowPeer(this.times.rtt('p2p'), this.times.rtt(key), key)
+      }
       this.move(target.channel, target.via)
       return true
     }
     // The standby is the faster path: it takes the session over and the direct path goes.
     if (!move || !standby || move !== kept[0]) return false
     if ('peer' in session.via && 'relay' in standby.via) {
-      this.p2p.onPromotedFromSlowPeer(this.times.rtt('p2p'), this.times.rtt(pathKey(standby.via)))
+      const key = pathKey(standby.via)
+      this.p2p.onPromotedFromSlowPeer(this.times.rtt('p2p'), this.times.rtt(key), key)
     }
     this.promote(standby)
     return true
@@ -1915,7 +1939,16 @@ class HostLink {
     if ('relay' in current) {
       return [...list, ...this.regionCandidates(host, current.relay, failing)]
     }
-    if (!failing && this.preferredRelayUrl(host) !== null) return list
+    const preferred = this.preferredRelayUrl(host)
+    if (!failing && preferred !== null) {
+      if (!('peer' in current)) return list
+      if (this.standby && 'relay' in this.standby.via && this.standby.via.relay === preferred) {
+        return list
+      }
+      const prefKey = pathKey({ relay: preferred })
+      const matching = this.regionCandidates(host, '', failing).filter((c) => c.key === prefKey)
+      if (matching.length > 0) return [...list, ...matching]
+    }
     const relay = this.standby ? null : this.relayRoute(host)
     if (typeof relay === 'function') {
       list.push({
@@ -2956,12 +2989,16 @@ class HostLink {
     return this.p2p.hasActivePeer
   }
 
-  canAttemptP2p(options?: { bypassBackoff?: boolean; hasUncappedRelay?: boolean }): boolean {
-    if (!options) return this.p2p.canAttempt
-    return this.p2p.shouldTryForDataLane({
-      bypassBackoff: options.bypassBackoff,
-      hasUncappedRelay: options.hasUncappedRelay === true,
-    })
+  canAttemptP2p(options?: {
+    bypassBackoff?: boolean
+    eligibleRelays?: readonly EligibleDataRelay[]
+  }): boolean {
+    return options
+      ? this.p2p.shouldTryForDataLane({
+          bypassBackoff: options.bypassBackoff,
+          eligibleRelays: options.eligibleRelays ?? [],
+        })
+      : this.p2p.canAttempt
   }
 
   /**
@@ -2987,6 +3024,7 @@ class HostLink {
     this.acks.reset()
     this.requests.lose()
     this.forwards.closeAll()
+    this.client.resetDataLaneBaseline(this.id)
     this.mainPort.close()
     this.client.options.hostPortClosed?.(this.id)
   }
@@ -6806,6 +6844,30 @@ export class HostClient {
     return this.dataLanes.hostReport(hostId)
   }
 
+  resetDataLaneBaseline(hostId: string): void {
+    this.dataLanes.resetHostBaseline(hostId)
+  }
+
+  private eligibleFastDataRelays(
+    host: KnownHost,
+    hostId: string,
+    hasRelayRoute: boolean,
+    ownOnly: boolean,
+  ): EligibleDataRelay[] {
+    const ownUrls =
+      host.relay && this.options.relay
+        ? this.ownRelaysFor(host.relay, hostId, this.options.relay.main).map((o) => o.url)
+        : []
+    const regions = this.options.relay?.regions
+    return buildEligibleDataRelays({
+      hasRelayRoute,
+      ownOnly,
+      ownUrls,
+      bulkRegions: regions?.rankedForData?.(hostId)?.regions,
+      regionRtt: (url) => regions?.regionRtt?.(url) ?? null,
+    })
+  }
+
   /** 返回当前存活的客户端数据面连接总数（可按主机 ID 过滤）。 */
   dataLaneCount(hostId?: string): number {
     return this.dataLanes.laneCount(hostId)
@@ -7290,13 +7352,15 @@ export class HostClient {
         }
       }
 
-      // Stage 2: WebRTC P2P NAT Traversal (skipped when P2P measured slower than an allowed relay).
+      // Stage 2: WebRTC P2P NAT Traversal (for Remote Desktop, never skipped for official relays;
+      // only skipped if a configured self-hosted own-relay measured faster than P2P).
       let p2pError: unknown = null
+      const rdOwnRelays = this.eligibleFastDataRelays(host, hostId, relayFn !== null, true)
       if (
         canTryP2p &&
         link?.canAttemptP2p({
           bypassBackoff: dialOptions?.bypassP2pBackoff,
-          hasUncappedRelay: relayFn !== null,
+          eligibleRelays: rdOwnRelays,
         })
       ) {
         try {
@@ -7373,20 +7437,12 @@ export class HostClient {
         : this.timeoutMs
 
     const onDirectControl = linkInfo?.routeKind === 'lan-direct' || linkInfo?.routeKind === 'direct'
-    const hasOwnRelay = Boolean(
-      host.relay &&
-      this.options.relay &&
-      this.ownRelaysFor(host.relay, hostId, this.options.relay.main).length > 0,
-    )
-    const hasBulkOfficial = Boolean(
-      this.options.relay?.regions?.rankedForData?.(hostId)?.regions.some((r) => r.bulk),
-    )
-    const hasUncappedRelay = relayFn !== null && (hasOwnRelay || hasBulkOfficial)
+    const eligibleRelays = this.eligibleFastDataRelays(host, hostId, relayFn !== null, false)
     if (
       canTryP2p &&
       link &&
       !onDirectControl &&
-      link.canAttemptP2p({ bypassBackoff: dialOptions?.bypassP2pBackoff, hasUncappedRelay })
+      link.canAttemptP2p({ bypassBackoff: dialOptions?.bypassP2pBackoff, eligibleRelays })
     ) {
       if (!link.hasActivePeer() && addresses.length > 0) {
         const quickDirectMs = Math.min(
@@ -7587,96 +7643,6 @@ function waitHeadStart(
     const timer = setTimeout(finish, ms)
     signal.addEventListener('abort', onAbort, { once: true })
     void allDirectFailed.then(finish)
-  })
-}
-
-/** 等待主机响应数据面 `hello` 的 `welcome` 帧；若收到 `closing`、超时或断连则以规范错误拒绝。 */
-function waitDataLaneWelcome(
-  channel: DeviceChannel,
-  timeoutMs: number,
-  signal: AbortSignal,
-): Promise<Welcome> {
-  return new Promise<Welcome>((resolve, reject) => {
-    if (signal.aborted) {
-      const error = new Error('Data lane dial aborted')
-      error.name = 'AbortError'
-      return reject(error)
-    }
-    let settled = false
-    let closingReason: ClosingReason | null = null
-    const cleanup = (): void => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', onAbort)
-    }
-    const succeed = (welcome: Welcome): void => {
-      if (settled) return
-      settled = true
-      cleanup()
-      resolve(welcome)
-    }
-    const fail = (error: Error): void => {
-      if (settled) return
-      settled = true
-      cleanup()
-      reject(error)
-    }
-    const onAbort = (): void => {
-      const error = new Error('Data lane dial aborted')
-      error.name = 'AbortError'
-      fail(error)
-    }
-    const timer = setTimeout(() => {
-      fail(
-        new PortRequestError({
-          code: 'timeout',
-          message: 'Timed out waiting for data lane welcome',
-        }),
-      )
-    }, timeoutMs)
-
-    signal.addEventListener('abort', onAbort, { once: true })
-    channel.onMessage((value) => {
-      if (settled) return
-      const closing = parseClosing(value)
-      if (closing) {
-        closingReason = closing.reason
-        fail(
-          new PortRequestError({
-            code:
-              closing.reason === 'removed' || closing.reason === 'other_account'
-                ? 'forbidden'
-                : 'unavailable',
-            message: `Host closed data lane: ${closing.reason}`,
-          }),
-        )
-        return
-      }
-      const welcome = parseWelcome(value)
-      if (!welcome) {
-        fail(
-          new PortRequestError({
-            code: 'unavailable',
-            message: 'Host answered data lane hello with an invalid welcome',
-          }),
-        )
-        return
-      }
-      succeed(welcome)
-    })
-    void channel.closed.then(() => {
-      if (settled) return
-      fail(
-        new PortRequestError({
-          code:
-            closingReason === 'removed' || closingReason === 'other_account'
-              ? 'forbidden'
-              : 'host_offline',
-          message: closingReason
-            ? `Host closed data lane: ${closingReason}`
-            : 'Data lane closed before welcome',
-        }),
-      )
-    })
   })
 }
 

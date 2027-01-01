@@ -412,17 +412,22 @@ class Builder {
     }
   }
 
-  private toTopoDataLane(lane: DataLaneReport | undefined): TopoDataLane | undefined {
+  private toTopoDataLane(
+    lane: DataLaneReport | undefined,
+    fromClient = false,
+  ): TopoDataLane | undefined {
     if (!lane) return undefined
     const relay =
       lane.relay && isRelayVia(lane.via) ? this.relayFor(lane.relay, poolOf(lane.via)) : undefined
+    const bytesIn = fromClient ? lane.bytesOut : lane.bytesIn
+    const bytesOut = fromClient ? lane.bytesIn : lane.bytesOut
     return {
       via: lane.via,
       path: pathKindOf(lane.via),
       ...(relay ? { relay } : {}),
       streams: lane.streams,
-      ...(lane.bytesIn !== undefined ? { bytesIn: lane.bytesIn } : {}),
-      ...(lane.bytesOut !== undefined ? { bytesOut: lane.bytesOut } : {}),
+      ...(bytesIn !== undefined ? { bytesIn } : {}),
+      ...(bytesOut !== undefined ? { bytesOut } : {}),
     }
   }
 
@@ -540,7 +545,10 @@ class Builder {
       'address' in connection && (via === 'lan-direct' || via === 'direct')
         ? privateAddress(connection.address.host)
         : null
-    const dataLane = this.toTopoDataLane(connection.dataLane)
+    const dataLane = this.toTopoDataLane(connection.dataLane, true)
+    // `HostConnection` counts from the client's side (`bytesIn` = downloaded from host,
+    // `bytesOut` = uploaded to host); normalize to `TopoLink`'s host perspective (`bytesOut` = ↓,
+    // `bytesIn` = ↑).
     this.links.push({
       id: `${from}>${to}`,
       from,
@@ -552,10 +560,10 @@ class Builder {
       rtt: connection.rtt ?? (relay ? (this.relays.get(relay)?.rtt ?? null) : null),
       rttScope: connection.rtt !== undefined || !relay ? 'end' : 'relay',
       since: computer.lastOnlineAt ?? null,
-      ...(connection.bytesIn !== undefined ? { bytesIn: connection.bytesIn } : {}),
-      ...(connection.bytesOut !== undefined ? { bytesOut: connection.bytesOut } : {}),
-      ...(connection.dataBytesIn !== undefined ? { dataBytesIn: connection.dataBytesIn } : {}),
-      ...(connection.dataBytesOut !== undefined ? { dataBytesOut: connection.dataBytesOut } : {}),
+      ...(connection.bytesOut !== undefined ? { bytesIn: connection.bytesOut } : {}),
+      ...(connection.bytesIn !== undefined ? { bytesOut: connection.bytesIn } : {}),
+      ...(connection.dataBytesOut !== undefined ? { dataBytesIn: connection.dataBytesOut } : {}),
+      ...(connection.dataBytesIn !== undefined ? { dataBytesOut: connection.dataBytesIn } : {}),
       ...(dataLane ? { dataLane } : {}),
       ...(connection.p2p ? { p2p: connection.p2p } : {}),
       ...(address ? { address } : {}),

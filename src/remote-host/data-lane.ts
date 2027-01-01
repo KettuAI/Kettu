@@ -289,6 +289,7 @@ export class HostDataLane {
   private readonly onEnded: () => void
   private readonly peekWireBytes: (() => { in: number; out: number }) | null
   private readonly onStreamsChanged: (() => void) | null
+  private onTraffic: (() => void) | null = null
   private payloadBytesIn = 0
   private payloadBytesOut = 0
   private keepalive: Keepalive | null = null
@@ -332,6 +333,7 @@ export class HostDataLane {
           this.channel.send({ kind: 'json', value: message }),
         sendBytes: (stream: number, data: Uint8Array) => {
           this.payloadBytesOut += data.byteLength
+          this.onTraffic?.()
           return this.channel.send({ kind: 'bytes', stream, data })
         },
         buffered: () => this.transport.buffered(),
@@ -380,12 +382,17 @@ export class HostDataLane {
     return { in: this.payloadBytesIn, out: this.payloadBytesOut }
   }
 
+  setTrafficListener(listener: (() => void) | null): void {
+    this.onTraffic = listener
+  }
+
   /** 接收一条来自已认证设备的加密通道消息。 */
   receive(message: ChannelMessage): void {
     if (this.closed) return
     this.keepalive?.heard()
     if (message.kind === 'bytes') {
       this.payloadBytesIn += message.data.byteLength
+      this.onTraffic?.()
     } else {
       const pingPong = keepaliveMessage(message.value)
       if (pingPong === 'ping') this.sendKeepalive({ type: 'pong' } satisfies Pong)
@@ -477,17 +484,21 @@ export class HostDataLane {
 export class HostDataLaneTracker {
   private readonly live = new Set<HostDataLane>()
   private readonly settledBytes = new Map<string, { in: number; out: number }>()
+  private readonly sessionBaselines = new Map<string, { in: number; out: number }>()
   private notifyTimer: ReturnType<typeof setTimeout> | null = null
+  private trafficTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(private readonly onChanged: () => void) {}
 
   added(lane: HostDataLane): void {
+    lane.setTrafficListener(() => this.trafficChanged())
     this.live.add(lane)
     this.onChanged()
   }
 
   ended(lane: HostDataLane): void {
     if (!this.live.delete(lane)) return
+    lane.setTrafficListener(null)
     const last = lane.bytes()
     const prev = this.settledBytes.get(lane.device.id) ?? { in: 0, out: 0 }
     this.settledBytes.set(lane.device.id, {
@@ -495,6 +506,12 @@ export class HostDataLaneTracker {
       out: prev.out + last.out,
     })
     this.onChanged()
+  }
+
+  /** Captures a Data Lane byte baseline when a brand-new `DeviceSession` opens (kept on resume). */
+  noteSessionStarted(deviceId: string): void {
+    const raw = this.rawTotals(deviceId)
+    this.sessionBaselines.set(deviceId, { in: raw.bytesIn, out: raw.bytesOut })
   }
 
   changed(): void {
@@ -506,16 +523,28 @@ export class HostDataLaneTracker {
     this.notifyTimer.unref?.()
   }
 
+  private trafficChanged(): void {
+    if (this.notifyTimer || this.trafficTimer) return
+    this.trafficTimer = setTimeout(() => {
+      this.trafficTimer = null
+      this.onChanged()
+    }, 1_000)
+    this.trafficTimer.unref?.()
+  }
+
   stop(): void {
     if (this.notifyTimer) clearTimeout(this.notifyTimer)
     this.notifyTimer = null
+    if (this.trafficTimer) clearTimeout(this.trafficTimer)
+    this.trafficTimer = null
     this.live.clear()
   }
 
-  snapshot(deviceId: string): {
-    dataBytesIn: number
-    dataBytesOut: number
-    dataLane?: DataLaneReport
+  private rawTotals(deviceId: string): {
+    bytesIn: number
+    bytesOut: number
+    primary: HostDataLane | null
+    totalStreams: number
   } {
     const settled = this.settledBytes.get(deviceId) ?? { in: 0, out: 0 }
     let bytesIn = settled.in
@@ -533,6 +562,19 @@ export class HostDataLaneTracker {
         primary = lane
       }
     }
+
+    return { bytesIn, bytesOut, primary, totalStreams }
+  }
+
+  snapshot(deviceId: string): {
+    dataBytesIn: number
+    dataBytesOut: number
+    dataLane?: DataLaneReport
+  } {
+    const { bytesIn: rawIn, bytesOut: rawOut, primary, totalStreams } = this.rawTotals(deviceId)
+    const baseline = this.sessionBaselines.get(deviceId)
+    const bytesIn = Math.max(0, rawIn - (baseline?.in ?? 0))
+    const bytesOut = Math.max(0, rawOut - (baseline?.out ?? 0))
 
     return {
       dataBytesIn: bytesIn,
@@ -596,6 +638,7 @@ export interface ClientDataLaneOptions {
   idleMs?: number
   keepalive?: KeepaliveTimings
   onStreamsChanged?: () => void
+  onTrafficChanged?: () => void
   onEnded: () => void
 }
 
@@ -618,6 +661,7 @@ export class ClientDataLane {
   private readonly log: LogFn
   private readonly idleMs: number
   private readonly onStreamsChanged: (() => void) | null
+  private readonly onTrafficChanged: (() => void) | null
   private readonly onEnded: () => void
   private _bytesIn = 0
   private _bytesOut = 0
@@ -654,6 +698,7 @@ export class ClientDataLane {
     this.log = options.log
     this.idleMs = options.idleMs ?? DATA_LANE_IDLE_MS
     this.onStreamsChanged = options.onStreamsChanged ?? null
+    this.onTrafficChanged = options.onTrafficChanged ?? null
     this.onEnded = options.onEnded
 
     this.mux = new StreamMux({
@@ -662,6 +707,7 @@ export class ClientDataLane {
         sendJson: (message: DataLaneControlMessage) => this.channel.send(message),
         sendBytes: (stream: number, data: Uint8Array) => {
           this._bytesOut += data.byteLength
+          this.onTrafficChanged?.()
           return this.channel.sendBytes(stream, data)
         },
         buffered: () => this.channel.buffered(),
@@ -693,6 +739,7 @@ export class ClientDataLane {
     this.channel.onBytes((stream, data) => {
       if (this._closed) return
       this._bytesIn += data.byteLength
+      this.onTrafficChanged?.()
       this.keepalive?.heard()
       this.mux.handleBytes(stream, data)
     })
@@ -911,7 +958,9 @@ export class ClientDataLanePool {
   private readonly drainingLanes = new Map<string, Set<ClientDataLane>>()
   private readonly pendingDials = new Map<string, PendingDial>()
   private readonly settledBytes = new Map<string, { in: number; out: number }>()
+  private readonly hostBaselines = new Map<string, { in: number; out: number }>()
   private notifyTimer: ReturnType<typeof setTimeout> | null = null
+  private trafficTimer: ReturnType<typeof setTimeout> | null = null
   private closed = false
 
   constructor(private readonly options: ClientDataLanePoolOptions) {}
@@ -925,11 +974,20 @@ export class ClientDataLanePool {
     this.notifyTimer.unref?.()
   }
 
-  /** Returns live Data Lane route, active stream count, and cumulative bytes for `hostId`. */
-  hostReport(hostId: string): {
-    dataBytesIn: number
-    dataBytesOut: number
-    dataLane?: DataLaneReport
+  private scheduleTrafficNotify(): void {
+    if (!this.options.onChanged || this.notifyTimer || this.trafficTimer) return
+    this.trafficTimer = setTimeout(() => {
+      this.trafficTimer = null
+      if (!this.closed) this.options.onChanged?.()
+    }, 1_000)
+    this.trafficTimer.unref?.()
+  }
+
+  private rawHostTotals(hostId: string): {
+    bytesIn: number
+    bytesOut: number
+    totalStreams: number
+    primary: ClientDataLane | null
   } {
     const settled = this.settledBytes.get(hostId) ?? { in: 0, out: 0 }
     let bytesIn = settled.in
@@ -952,7 +1010,25 @@ export class ClientDataLanePool {
         fallbackLane ??= lane
       }
     }
-    const primary = active ?? fallbackLane
+    return { bytesIn, bytesOut, totalStreams, primary: active ?? fallbackLane }
+  }
+
+  /** Captures a Data Lane byte baseline when a client Control Lane session ends or resets. */
+  resetHostBaseline(hostId: string): void {
+    const raw = this.rawHostTotals(hostId)
+    this.hostBaselines.set(hostId, { in: raw.bytesIn, out: raw.bytesOut })
+  }
+
+  /** Returns live Data Lane route, active stream count, and cumulative bytes for `hostId`. */
+  hostReport(hostId: string): {
+    dataBytesIn: number
+    dataBytesOut: number
+    dataLane?: DataLaneReport
+  } {
+    const { bytesIn: rawIn, bytesOut: rawOut, totalStreams, primary } = this.rawHostTotals(hostId)
+    const baseline = this.hostBaselines.get(hostId)
+    const bytesIn = Math.max(0, rawIn - (baseline?.in ?? 0))
+    const bytesOut = Math.max(0, rawOut - (baseline?.out ?? 0))
     return {
       dataBytesIn: bytesIn,
       dataBytesOut: bytesOut,
@@ -1064,6 +1140,8 @@ export class ClientDataLanePool {
     this.closed = true
     if (this.notifyTimer) clearTimeout(this.notifyTimer)
     this.notifyTimer = null
+    if (this.trafficTimer) clearTimeout(this.trafficTimer)
+    this.trafficTimer = null
     const hostIds = new Set<string>([
       ...[...this.pendingDials.values()].map((pending) => pending.hostId),
       ...this.activeLanes.keys(),
@@ -1160,6 +1238,7 @@ export class ClientDataLanePool {
       idleMs: this.options.idleMs,
       keepalive: this.options.keepalive,
       onStreamsChanged: () => this.scheduleNotify(),
+      onTrafficChanged: () => this.scheduleTrafficNotify(),
       onEnded: () => {
         unsubscribeDrain?.()
         unsubscribeDrain = null

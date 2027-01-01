@@ -97,8 +97,18 @@ async function localPeerSystem(
           const origSend = dc.send.bind(dc)
           dc.send = (data: Uint8Array) => {
             const ms = delayMs()
-            if (ms > 0) setTimeout(() => origSend(data), ms)
-            else origSend(data)
+            if (ms > 0) {
+              setTimeout(() => {
+                if (dc.readyState !== 'open') return
+                try {
+                  origSend(data)
+                } catch {
+                  // Ignore late timer sends after DataChannel teardown.
+                }
+              }, ms)
+            } else {
+              origSend(data)
+            }
           }
           return dc
         }
@@ -115,6 +125,7 @@ async function setupOfficialRelayP2pEnv(options: {
   clientP2pGate?: () => boolean
   clientP2pDelayMs?: () => number
   compareAfterMs?: number
+  keepalive?: { quietMs: number; answerMs: number }
 }) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-p2p-rd-'))
   const hostDir = path.join(dir, 'host')
@@ -297,6 +308,7 @@ async function setupOfficialRelayP2pEnv(options: {
     peers: () => ((options.clientP2pGate?.() ?? true) ? clientPeers : null),
     punched: (opened, reason) => punchEvents.push({ opened, ...(reason ? { reason } : {}) }),
     ...(options.compareAfterMs !== undefined ? { compareAfterMs: options.compareAfterMs } : {}),
+    ...(options.keepalive ? { keepalive: options.keepalive } : {}),
     connect: async () => {
       throw new Error('ECONNREFUSED')
     },
@@ -631,6 +643,7 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
       clientP2p: true,
       clientP2pDelayMs: () => p2pDelay,
       compareAfterMs: 40,
+      keepalive: { quietMs: 80, answerMs: 2_000 },
     })
 
     // P2P punches cleanly, measures >=200ms vs <30ms on the regional relay, and keeps the faster relay!
@@ -658,6 +671,25 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
     expect(fastRelayTransfer.lane.via).toMatchObject({ relay: REGIONAL })
     await fastRelayTransfer.stream.cancel()
 
+    // Remote Desktop (`rd/control` + `rd/video`) MUST NOT skip working P2P for an official cloud
+    // relay even when Control Lane recorded `slower_than_relay` against that official relay!
+    const mainSocketsBeforeRd = env.relays.relay(MAIN).sockets.length
+    const regionalSocketsBeforeRd = env.relays.relay(REGIONAL).sockets.length
+    const rdControl = await env.client.openDataStreamWithLane(
+      env.knownHost.id,
+      {
+        kind: 'plugin',
+        pluginId: REMOTE_DESKTOP_ID,
+        channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
+      },
+      { viewerId: 'rd_slow_p2p', mode: 'control' },
+    )
+    expect(rdControl.lane.via).toEqual({ peer: true })
+    expect(rdControl.lane.viaOfficialRelay).toBe(false)
+    expect(env.relays.relay(MAIN).sockets.length).toBe(mainSocketsBeforeRd)
+    expect(env.relays.relay(REGIONAL).sockets.length).toBe(regionalSocketsBeforeRd)
+    await rdControl.stream.cancel()
+
     // Once cross-border congestion clears, one-click retryP2p re-measures and upgrades to P2P!
     p2pDelay = 0
     env.client.retryP2p(env.knownHost.id)
@@ -673,7 +705,24 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
       },
       { timeout: 10_000 },
     )
-  }, 20_000)
+
+    // If P2P later degrades and the user selects a manual preferred relay that beats degraded P2P,
+    // Control Lane switches to that faster preferred relay and records slower_than_relay!
+    p2pDelay = 220
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    env.client.setRelayPreference(REGIONAL)
+    await vi.waitFor(
+      () => {
+        const conn = env.client.list().find((h) => h.id === env.knownHost.id)!.connection
+        expect(conn).toMatchObject({
+          state: 'online',
+          relay: REGIONAL,
+          p2p: { state: 'slower_than_relay' },
+        })
+      },
+      { timeout: 10_000 },
+    )
+  }, 25_000)
 })
 
 async function startLocalUdpStunServer(options: {
@@ -873,5 +922,60 @@ describe('Real UDP STUN RTT prober, NAT classifier, and zero-third-party StunPoo
       },
       { timeout: 5_000 },
     )
+  })
+
+  it('bounds hung own-relay /v1 warm-up in prepare() and discards stale cloud STUN results when Local Mode flips mid-probe', async () => {
+    const cloudStunA = await startLocalUdpStunServer({
+      mode: 'echo',
+      delayMs: 120,
+      mappedPort: 50001,
+    })
+    const cloudStunB = await startLocalUdpStunServer({
+      mode: 'echo',
+      delayMs: 120,
+      mappedPort: 50002,
+    })
+    const create = await loadPeers(log)
+    expect(create).not.toBeNull()
+
+    // 1) A hung own-relay `/v1` request must NOT block `prepare()` for the entire 15s punch budget.
+    const hungPool = new StunPool({
+      factory: () => create,
+      cloudAllowed: () => true,
+      ownRelays: () => [{ url: 'https://192.0.2.99:9443' }],
+      fetchOwnInfo: () => new Promise(() => {}),
+      signedStun: () => [`127.0.0.1:${cloudStunA.port}`],
+      envStun: () => [],
+      probeOptions: { timeoutMs: 300 },
+    })
+    const t0 = Date.now()
+    const hungPrepared = await hungPool.peerSystem()!.prepare!()
+    const elapsedMs = Date.now() - t0
+    expect(elapsedMs).toBeLessThan(3_500)
+    expect(hungPrepared.stun).toEqual([`stun:127.0.0.1:${cloudStunA.port}`])
+
+    // 2) Flipping Local Mode (`cloudAllowed = false`) while a cloud STUN UDP probe is in flight
+    // must discard both cloud STUN URLs and the cloud-derived NAT classification (CWE-200 guard).
+    let allowCloud = true
+    const policyPool = new StunPool({
+      factory: () => create,
+      cloudAllowed: () => allowCloud,
+      signedStun: () => [`127.0.0.1:${cloudStunA.port}`, `127.0.0.1:${cloudStunB.port}`],
+      envStun: () => [],
+      probeOptions: { timeoutMs: 400 },
+    })
+    const pendingPrepare = policyPool.peerSystem()!.prepare!()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    allowCloud = false
+    policyPool.invalidate()
+
+    const afterPolicyFlip = await pendingPrepare
+    expect(afterPolicyFlip).toEqual({ stun: [] })
+    expect(policyPool.diagnostics()).toEqual({
+      available: true,
+      nat: 'unknown',
+      stunSources: [],
+      stunCount: 0,
+    })
   })
 })

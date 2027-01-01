@@ -24,7 +24,7 @@ import {
 } from '@shared/remote/topology'
 import { byRoundTrip, poolNodeId, poolNodes, poolOfNode } from '@shared/remote/topology-relays'
 import { isWeb } from '@renderer/lib/platform'
-import { useNow } from '@renderer/lib/use-now'
+import { useNow, useSeconds } from '@renderer/lib/use-now'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { Pill, SetButton, SettingSwitch } from '../settings/controls'
 import { DeviceIcon, HostIcon } from '../settings/remote-parts'
@@ -398,6 +398,18 @@ function p2pReasonText(
   return t('remote.topology.inspector.p2pPending')
 }
 
+function P2pReasonNote({
+  status,
+  nodeP2p,
+}: {
+  status: P2pLinkStatus | undefined
+  nodeP2p: P2pNodeDiagnostics | undefined
+}) {
+  const { t } = useTranslation('settings')
+  const now = useSeconds()
+  return <p className="topo-note">{p2pReasonText(t, status, nodeP2p, now)}</p>
+}
+
 function endIcon(end: TopoEnd): ReactNode {
   return end.kind === 'device' ? (
     <DeviceIcon
@@ -458,12 +470,17 @@ function EndInspector({
       </div>
     </>
   )
-  const canRetryLinkP2p =
-    Boolean(onRetryP2p) &&
+  const linkFrom = link ? topology.ends.find((e) => e.id === link.from) : undefined
+  const linkTo = link ? topology.ends.find((e) => e.id === link.to) : undefined
+  const retryP2pTarget: string | null | undefined =
     link !== undefined &&
     isRelayVia(link.via) &&
-    (link.source === 'client' || Boolean(end.hostId)) &&
-    link.p2p?.state !== 'punching'
+    link.p2p?.state !== 'punching' &&
+    linkFrom?.self === true &&
+    (link.source === 'client' || isWeb)
+      ? (linkTo?.hostId ?? null)
+      : undefined
+  const canRetryLinkP2p = Boolean(onRetryP2p) && retryP2pTarget !== undefined
   const details = (
     <div className="topo-actions">
       {link && (
@@ -477,7 +494,7 @@ function EndInspector({
       {canRetryLinkP2p && (
         <SetButton
           icon={<HugeiconsIcon icon={RefreshIcon} size={14} strokeWidth={1.9} />}
-          onClick={() => onRetryP2p?.(end.hostId ?? null)}
+          onClick={() => onRetryP2p?.(retryP2pTarget)}
         >
           {t('remote.topology.inspector.retryP2p')}
         </SetButton>
@@ -670,14 +687,14 @@ function EndInspector({
               <button
                 type="button"
                 className="topo-link"
-                onClick={() => onRetryP2p?.(end.hostId ?? null)}
+                onClick={() => onRetryP2p?.(retryP2pTarget)}
               >
                 {t('remote.topology.inspector.retryP2p')}
               </button>
             ) : undefined
           }
         >
-          <p className="topo-note">{p2pReasonText(t, link.p2p, topology.p2p, now)}</p>
+          <P2pReasonNote status={link.p2p} nodeP2p={topology.p2p} />
         </Section>
       )}
       <Section title={t('remote.topology.inspector.standby')}>

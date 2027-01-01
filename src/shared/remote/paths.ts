@@ -299,6 +299,19 @@ export function shouldMove(
 }
 
 /**
+ * Pure RTT comparison helper evaluating whether a healthy P2P route (`p2pRtt` ms) should be
+ * preferred over an eligible relay (`relayRtt` ms, with optional `relayPenaltyMs` load penalty).
+ */
+export function shouldPreferP2pRtt(p2pRtt: number, relayRtt: number, relayPenaltyMs = 0): boolean {
+  if (p2pRtt <= relayRtt + MIN_RELAY_ADVANTAGE_MS) return true
+  const p2pScore = effectiveRtt(p2pRtt)
+  const relayScore = (effectiveRtt(relayRtt) + Math.max(0, relayPenaltyMs)) * NO_RELAY_MARGIN
+  if (p2pScore > relayScore) return false
+  if (relayPenaltyMs <= 0 && p2pRtt > relayRtt + MAX_P2P_RTT_OVERHEAD_MS) return false
+  return true
+}
+
+/**
  * Evaluates whether a newly probed `'p2p'` path should take over from `currentRelay` based on
  * measured end-to-end RTT, jitter, failure history, and server load penalty.
  */

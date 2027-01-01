@@ -371,7 +371,10 @@ export class StunProber {
   }
 
   /** Probes `urls` over UDP (or returns a fresh cached / in-flight result). */
-  probe(urls: readonly string[]): Promise<StunProbeSnapshot> {
+  probe(
+    urls: readonly string[],
+    runOptions?: { shouldCache?: () => boolean },
+  ): Promise<StunProbeSnapshot> {
     if (urls.length === 0) {
       return Promise.resolve({ ranked: [], nat: 'unknown', samples: [] })
     }
@@ -379,20 +382,26 @@ export class StunProber {
     if (this.cached && this.cached.key === key && this.now() - this.cached.at < this.ttlMs) {
       return Promise.resolve(this.cached.snapshot)
     }
-    if (this.inflight && this.inflight.key === key) {
+    if (this.inflight && this.inflight.key === key && !runOptions?.shouldCache) {
       return this.inflight.promise
     }
     const promise = probeStunServers(urls, this.options).then((snapshot) => {
-      this.cached = { key, at: this.now(), snapshot }
+      if (!runOptions?.shouldCache || runOptions.shouldCache()) {
+        this.cached = { key, at: this.now(), snapshot }
+      }
       if (this.inflight?.promise === promise) this.inflight = null
       return snapshot
     })
-    this.inflight = { key, promise }
+    if (!this.inflight || this.inflight.key !== key) {
+      this.inflight = { key, promise }
+    }
     return promise
   }
 }
 
 const OWN_RELAY_STUN_TTL_MS = 30 * 60_000
+/** Maximum time `prepare()` waits on uncached own-relay `/v1` discovery before starting ICE. */
+const OWN_RELAY_WARM_BUDGET_MS = 1_500
 
 export interface OwnRelayEndpointRef {
   url: string
@@ -434,14 +443,16 @@ export class StunPool {
   private readonly ownCache = new Map<string, { at: number; stun: string[] }>()
   private readonly ownInflight = new Map<string, Promise<string[]>>()
   private readonly now: () => number
+  private policyEpoch = 0
 
   constructor(private readonly options: StunPoolOptions) {
     this.now = options.probeOptions?.now ?? Date.now
     this.prober = new StunProber(options.probeOptions)
   }
 
-  /** Clears cached UDP RTT rankings (e.g. on network change or system resume). */
+  /** Clears cached UDP RTT rankings (e.g. on network change, Local mode toggle, or wake). */
   invalidate(): void {
+    this.policyEpoch++
     this.prober.invalidate()
   }
 
@@ -515,7 +526,7 @@ export class StunPool {
     return { urls, sources }
   }
 
-  private async warmOwnRelays(): Promise<void> {
+  private async warmOwnRelays(budgetMs?: number): Promise<void> {
     const fetchInfo = this.options.fetchOwnInfo
     const list = this.options.ownRelays?.() ?? []
     if (!fetchInfo || list.length === 0) return
@@ -550,7 +561,24 @@ export class StunPool {
       }
       tasks.push(pending)
     }
-    if (tasks.length > 0) await Promise.all(tasks)
+    if (tasks.length === 0) return
+    const all = Promise.all(tasks)
+    if (budgetMs === undefined || budgetMs <= 0) {
+      await all
+      return
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        all,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, budgetMs)
+          ;(timer as unknown as { unref?: () => void }).unref?.()
+        }),
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
   }
 
   peerSystem(): PeerSystem | null {
@@ -560,13 +588,30 @@ export class StunPool {
       create,
       stun: () => selectStunServers(this.prober.peekRanked(this.candidates())),
       prepare: async () => {
-        await this.warmOwnRelays()
+        await this.warmOwnRelays(OWN_RELAY_WARM_BUDGET_MS)
+        const epochBefore = this.policyEpoch
+        const cloudBefore = this.options.cloudAllowed()
         const candidates = this.candidates()
         if (candidates.length === 0) return { stun: [] }
         const prevNat = this.prober.lastNat
-        const snapshot = await this.prober.probe(candidates)
+        const snapshot = await this.prober.probe(candidates, {
+          shouldCache: () =>
+            this.policyEpoch === epochBefore && this.options.cloudAllowed() === cloudBefore,
+        })
+        const currentCandidates = this.candidates()
+        if (currentCandidates.length === 0) return { stun: [] }
+        const policySame =
+          this.policyEpoch === epochBefore && this.options.cloudAllowed() === cloudBefore
+        if (!policySame) {
+          // Policy changed mid-probe (e.g. Local Mode enabled): discard stale cloud URLs and NAT
+          // classification from the previous policy generation.
+          this.prober.invalidate()
+          return { stun: selectStunServers(currentCandidates) }
+        }
+        const allowed = new Set(currentCandidates.map((u) => u.toLowerCase()))
+        const eligibleRanked = snapshot.ranked.filter((u) => allowed.has(u.toLowerCase()))
         if (snapshot.nat !== prevNat) this.options.onChanged?.()
-        return { stun: selectStunServers(snapshot.ranked), nat: snapshot.nat }
+        return { stun: selectStunServers(eligibleRanked), nat: snapshot.nat }
       },
       signedRegions: () =>
         this.options.cloudAllowed() ? (this.options.signedList?.() ?? null) : null,
