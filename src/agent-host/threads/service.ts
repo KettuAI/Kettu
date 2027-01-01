@@ -12,6 +12,11 @@ import { DiffCompactor, type DiffCompactorOptions } from './diff-compactor'
 import type { ThreadReply, ThreadRequest, ThreadWorkerData } from './protocol'
 import { prepareTransferable } from './transfer'
 
+/** How long after the start the media files a crash left behind are removed. */
+const BLOB_SWEEP_DELAY_MS = 60_000
+/** How long after its last request a worker lets its page caches go, also while the host works. */
+const CACHE_IDLE_MS = 30_000
+
 /**
  * Opens the database at `file`, reports how with a `ready` reply, and returns the handler that
  * answers each request in the order it arrives.
@@ -52,6 +57,7 @@ export function startThreadService(
   let reads: IndexReads | null = null
   let diffCompactor: DiffCompactor | null = null
   let stopWalFolding: (() => void) | null = null
+  let blobSweep: ReturnType<typeof setTimeout> | null = null
   let closed = false
   let nextReaderToken = 1
   const readerAcks = new Map<number, () => void>()
@@ -94,6 +100,15 @@ export function startThreadService(
       diffCompactor = new DiffCompactor(db, log, compaction)
       diffCompactor.start()
       const writer = db
+      blobSweep = setTimeout(() => {
+        try {
+          const removed = writer.sweepBlobs()
+          if (removed > 0) log('info', `Removed ${removed} media files no session names`)
+        } catch (error) {
+          log('warn', `Could not sweep the media files: ${(error as Error).message}`)
+        }
+      }, BLOB_SWEEP_DELAY_MS)
+      blobSweep.unref()
       stopWalFolding = startWalFolding(
         {
           'thread database': (minBytes) => writer.foldWal(minBytes),
@@ -106,6 +121,15 @@ export function startThreadService(
   }
   let recoveries = db?.recoveries ?? 0
   const bots = reader ? null : new BotRecordsService(path.dirname(file), log)
+  const shrinkCaches = (): void => {
+    if (closed) return
+    db?.shrinkMemory()
+    if (reads) reads.shrinkMemory()
+    else indexer?.current()?.shrinkMemory()
+    bots?.shrinkMemory()
+  }
+  const cacheIdle = setTimeout(shrinkCaches, CACHE_IDLE_MS)
+  cacheIdle.unref()
   return (request) => {
     if (request.op === 'searchReaderAck') {
       const resolve = readerAcks.get(request.token)
@@ -114,15 +138,13 @@ export function startThreadService(
       return
     }
     if (request.op === 'shrinkMemory') {
-      if (!closed) {
-        db?.shrinkMemory()
-        if (reads) reads.shrinkMemory()
-        else indexer?.current()?.shrinkMemory()
-        bots?.shrinkMemory()
-      }
+      shrinkCaches()
+      // The host asks only while no agent works, which is when this thread may collect too.
+      globalThis.gc?.()
       reply({ type: 'result', id: request.id, value: null })
       return
     }
+    cacheIdle.refresh()
     if (request.op === 'bots') {
       reply(
         bots?.answer(request.id, request.call) ?? {
@@ -179,6 +201,8 @@ export function startThreadService(
       for (const resolve of readerAcks.values()) resolve()
       readerAcks.clear()
       stopWalFolding?.()
+      if (blobSweep) clearTimeout(blobSweep)
+      clearTimeout(cacheIdle)
     }
     try {
       const answered = run(db, request, indexer, reads, diffCompactor)

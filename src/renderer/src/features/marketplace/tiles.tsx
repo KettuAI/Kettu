@@ -3,8 +3,10 @@
 import { useEffect, type CSSProperties } from 'react'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { SiteIconImage } from '@renderer/components/site-icon-image'
+import { useMarketPicture } from '@renderer/stores/market-pictures'
 import { loadSiteIcons, requestSiteIcon, useSiteIcon } from '@renderer/stores/site-icons'
 import { tileArt, type TileSize, type TileSubject } from './tile-art'
+import { useNear } from './use-near'
 
 /**
  * The icon of the site a remote server connects to, as links in replies show a site's: main loads
@@ -38,7 +40,10 @@ export function ItemTile({
   /** Neutral unified tile surface for compact popovers where saturated tiles would clash. */
   surface?: 'default' | 'neutral'
 }) {
-  const art = tileArt(subject)
+  const image = subject.kind === 'kettu-plugin' && !subject.icon ? (subject.image ?? null) : null
+  const { ref, near } = useNear(image !== null)
+  const icon = useMarketPicture(image, near)
+  const art = tileArt(icon && subject.kind === 'kettu-plugin' ? { ...subject, icon } : subject)
   const artNeutral = art.type === 'glyph' && art.neutral === true
   const site =
     !quiet && !artNeutral && art.type === 'glyph' && subject.kind === 'mcp'
@@ -51,6 +56,7 @@ export function ItemTile({
   if (art.type === 'image') {
     return (
       <span
+        ref={ref}
         aria-hidden
         className="ui-as-int-logo k-mkt-tile"
         data-size={sized}
@@ -70,6 +76,7 @@ export function ItemTile({
     } as CSSProperties
     return (
       <span
+        ref={ref}
         aria-hidden
         className="ui-as-int-logo k-mkt-tile"
         data-size={sized}
@@ -92,6 +99,7 @@ export function ItemTile({
   if (logo !== null) {
     return (
       <span
+        ref={ref}
         aria-hidden
         className="ui-as-int-logo k-mkt-tile"
         data-size={sized}
@@ -104,6 +112,7 @@ export function ItemTile({
   if (quiet || neutral) {
     return (
       <span
+        ref={ref}
         aria-hidden
         className="ui-as-int-logo k-mkt-tile"
         data-size={sized}
@@ -116,6 +125,7 @@ export function ItemTile({
   }
   return (
     <span
+      ref={ref}
       aria-hidden
       className="ui-as-int-logo k-mkt-tile"
       data-size={sized}

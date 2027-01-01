@@ -2,7 +2,7 @@
 // arrangement. Items pinned globally (`pinScope === 'sidebar'`) and pinned project groups live in
 // the top cross-computer Pinned section and are excluded here.
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -36,17 +36,12 @@ import {
   hostGroup,
   hostOfSession,
   hostsWithNoProjectSessions,
-  keepSameNodes,
   noProjectGroup,
-  pinnedSummaries,
   pinnedTree,
   projectSessionTree,
   reorderRowIds,
   sessionTree,
-  sideChatsForSummaries,
-  sortedSidebarRows,
   useSessionsStore,
-  type SessionNode,
 } from '@renderer/stores/sessions'
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { PINNED_GROUP, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
@@ -58,22 +53,14 @@ import {
   type FolderIndicatorKind,
   type FolderStatus,
 } from './folder-status'
+import { GroupRow } from './group-row'
+import { pinnedLiveTree, useLiveRows } from './live-rows'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
 import { CollapsedFolderIndicator } from './session-indicator'
-import { SessionRow } from './session-row'
 import { toggleGroup } from './sidebar-group-actions'
 import { SortableGroup, SortableList } from './sortable-list'
-import { TaskRow } from './task-row'
 import { useSidebarStatusMatches, type SidebarStatusMatches } from './use-sidebar-status-matches'
-
-function useKeptNodes(next: SessionNode[]): SessionNode[] {
-  const [kept, setKept] = useState({ from: next, nodes: next })
-  if (kept.from === next) return kept.nodes
-  const nodes = keepSameNodes(kept.nodes, next)
-  setKept({ from: next, nodes })
-  return nodes
-}
 
 type FoldedHostStatusTuple = readonly [
   kind: FolderIndicatorKind | null,
@@ -364,21 +351,15 @@ export const HostPinnedGroup = memo(function HostPinnedGroup({
   const sortMode: PinnedSessionSortMode = localNoProject?.pinnedSessionSort ?? 'pin'
   const customOrder = localNoProject?.pinnedSessionOrder
   const canSort = canSortPinnedSessions(localNoProject)
-  const summaries = useSessionsStore(useShallow((s) => pinnedSummaries(s.byId)))
-  const sideChats = useSessionsStore(
-    useShallow((s) => sideChatsForSummaries(s.byId, pinnedSummaries(s.byId))),
-  )
-  const tree = useKeptNodes(
-    useMemo(
-      () =>
-        pinnedTree(Object.fromEntries([...summaries, ...sideChats].map((x) => [x.id, x]))).filter(
-          (node) =>
-            isHostPinned(node.summary) &&
-            hostOfSession(node.summary) === hostId &&
-            !isSessionInArchivedProject(node.summary, allProjects),
-        ),
-      [summaries, sideChats, hostId, allProjects],
-    ),
+  const live = useMemo(
+    () =>
+      pinnedLiveTree(
+        (session) =>
+          isHostPinned(session) &&
+          hostOfSession(session) === hostId &&
+          !isSessionInArchivedProject(session, allProjects),
+      ),
+    [hostId, allProjects],
   )
   const tasks = useTasksStore(
     useShallow((s) =>
@@ -389,10 +370,11 @@ export const HostPinnedGroup = memo(function HostPinnedGroup({
       }),
     ),
   )
-  const baseRows = useMemo(
-    () => sortedSidebarRows(tree, tasks, sortMode, customOrder, 'bottom'),
-    [tree, tasks, sortMode, customOrder],
-  )
+  const { rows: baseRows } = useLiveRows(live, tasks, {
+    mode: sortMode,
+    custom: customOrder,
+    unlisted: 'bottom',
+  })
   const awaySet = useMemo(() => new Set(away ?? []), [away])
   const rows = useMemo(() => {
     if (!hasStatusFilters) return baseRows
@@ -557,26 +539,16 @@ export const HostPinnedGroup = memo(function HostPinnedGroup({
         <ul ref={listRef} data-pinned-rows="" className="flex flex-col">
           <RenameScope value={groupKey}>
             <AnimatePresence initial={false}>
-              {rows.map((row) =>
-                row.kind === 'session' ? (
-                  <SessionRow
-                    key={row.id}
-                    node={row.node}
-                    sortGroupKey={
-                      canSort && !hasStatusFilters && rows.length > 1 ? groupKey : undefined
-                    }
-                  />
-                ) : row.kind === 'task' ? (
-                  <TaskRow
-                    key={row.id}
-                    task={row.task}
-                    origin={row.origin}
-                    sortGroupKey={
-                      canSort && !hasStatusFilters && rows.length > 1 ? groupKey : undefined
-                    }
-                  />
-                ) : null,
-              )}
+              {rows.map((row) => (
+                <GroupRow
+                  key={row.id}
+                  row={row}
+                  live={live}
+                  sortGroupKey={
+                    canSort && !hasStatusFilters && rows.length > 1 ? groupKey : undefined
+                  }
+                />
+              ))}
             </AnimatePresence>
           </RenameScope>
           <GroupRenameHints scope={groupKey} />

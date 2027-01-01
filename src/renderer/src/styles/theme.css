@@ -567,7 +567,14 @@
   --sheet-body: calc(var(--title-row) + var(--border-width));
   /* The desk around the sheets: from the window's edges and between two sheets. */
   --sheet-gap: calc(8px * var(--spacing-scale));
-  /* Interactive pointer hit strip centered on the outer right-panel divider; visible line stays 1px. */
+  /* The outline of a card on the desk, seen without the pointer on it, and a step deeper for the
+     pane in focus in a split view. */
+  --sheet-edge: var(--border-strong);
+  --sheet-edge-focused: color-mix(in srgb, var(--text-primary) 34%, transparent);
+  /* The grip on an edge that can be dragged, at hover and while it is dragged. */
+  --grip-fill: color-mix(in srgb, var(--text-primary) 28%, transparent);
+  --grip-fill-active: color-mix(in srgb, var(--text-primary) 50%, transparent);
+  /* The strip that takes the pointer, centered on the divider of the side panel. */
   --panel-resizer-hit: 14px;
   /* 页面缩放倍率（来自外观设置）；macOS 交通灯尺寸不随页面缩放变化，按 macOS 26+ 60pt 物理灯宽预留占位。 */
   --zoom: 1;
@@ -848,6 +855,10 @@
       (2px + (24px * var(--ui-scale))) + 16px
   );
 }
+/* A session's own window has no sidebar, and no controls in its top left corner. */
+:root[data-client='desktop'][data-own-window][data-own-window] {
+  --corner-controls: 0px;
+}
 :root[data-font-ui='system'] {
   --theme-ui-face: var(--face-system);
   --theme-ui-latin: var(--face-system-latin);
@@ -922,6 +933,36 @@
 
 @utility tabular {
   font-variant-numeric: tabular-nums;
+}
+
+/* Git surface, line, selection, and popover tokens shared across cold-boot styles (tray popovers,
+   Files pane diff headers, changes-card buttons) and lazy Git views; built from the theme's tokens
+   on every theme scope so installed themes color them too. */
+:root,
+[data-theme] {
+  --git-bar: light-dark(var(--bg-subtle), color-mix(in srgb, var(--bg-surface) 77%, var(--bg-app)));
+  /* What a field or an outlined button is filled with on the gray. */
+  --git-well: var(--bg-raised);
+  --git-line: rgb(from var(--fill-ink) r g b / 9%);
+  --git-button-line: rgb(from var(--fill-ink) r g b / 15%);
+  /* The selected row while its list has the focus, and while it has not. */
+  --git-select: light-dark(
+    rgb(from var(--control-on) r g b / 14%),
+    rgb(from var(--control-on) r g b / 24%)
+  );
+  --git-select-idle: light-dark(
+    rgb(from var(--fill-ink) r g b / 7.5%),
+    rgb(from var(--fill-ink) r g b / 10%)
+  );
+  --git-zebra: light-dark(
+    rgb(from var(--fill-ink) r g b / 1.7%),
+    rgb(from var(--fill-ink) r g b / 2.9%)
+  );
+  --git-pop-bg: light-dark(var(--bg-raised), var(--bg-surface));
+  --git-pop-head: light-dark(
+    var(--git-bar),
+    color-mix(in srgb, var(--fill-ink) 3.5%, var(--bg-surface))
+  );
 }
 
 /* System reduce-motion and app Reduce motion always override theme motion tokens. */

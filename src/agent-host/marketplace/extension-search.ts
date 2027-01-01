@@ -8,7 +8,7 @@ export type SearchRiskSummary =
 
 export interface SearchResultItem {
   id: string
-  kind: 'plugin' | 'skill' | 'theme' | 'mcp'
+  kind: 'plugin' | 'skill' | 'theme' | 'mcp' | 'bot-template' | 'role' | 'avatar-pack' | 'card'
   title: string
   publisher: string
   trust: 'official' | 'verified' | 'community' | 'private'
@@ -30,6 +30,14 @@ export function communityKindToSearch(
       return 'theme'
     case 'mcp-server':
       return 'mcp'
+    case 'bot-template':
+      return 'bot-template'
+    case 'role':
+      return 'role'
+    case 'avatar-pack':
+      return 'avatar-pack'
+    case 'card':
+      return 'card'
     default:
       return null
   }
@@ -45,13 +53,28 @@ export function searchKindToCommunity(kind: SearchResultItem['kind']): Publishab
       return 'theme'
     case 'mcp':
       return 'mcp-server'
+    case 'bot-template':
+      return 'bot-template'
+    case 'role':
+      return 'role'
+    case 'avatar-pack':
+      return 'avatar-pack'
+    case 'card':
+      return 'card'
   }
 }
 
 /** The most a listing says it runs; one that says nothing either way is never content only. */
 export function communityRiskSummary(item: CommunityItem): SearchRiskSummary {
-  if (item.kind === 'theme') return 'theme'
-  if (item.kind === 'skill') return 'content-only'
+  if (item.kind === 'theme' || item.kind === 'avatar-pack') return 'theme'
+  if (
+    item.kind === 'skill' ||
+    item.kind === 'bot-template' ||
+    item.kind === 'role' ||
+    item.kind === 'card'
+  ) {
+    return 'content-only'
+  }
   if (item.kind === 'mcp-server') return 'includes-mcp'
   const adds = new Set(item.adds?.map((group) => group.label.toLowerCase()))
   if (item.runtimeTier === 3 || item.native || adds.has('native')) return 'native-tier3'

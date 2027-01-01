@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { isSchedule, isTimeZone, type Schedule } from './routines'
 import {
+  DAY,
   localDateString,
+  MINUTE,
   nextRuns,
   occurrencesBetween,
   resolveOnceAt,
@@ -414,5 +416,108 @@ describe('cron schedules across DST transitions (#7524)', () => {
     )
     expect(calls[0]?.params?.count).toBeUndefined()
     expect(calls[1]?.params?.count).toBe(2)
+  })
+})
+
+describe('dense cron fast path and single-day polling (#14440)', () => {
+  it('matches fractional, extreme, and midnight zones across nextRuns and single-day polls', () => {
+    const M = MINUTE
+    const cases: Array<[string, string, number, string, number]> = [
+      ['Asia/Kathmandu', '2026-06-15T00:00:00Z', 15 * M, '2026-06-15T00:05:00Z', 3],
+      ['America/St_Johns', '2027-01-15T03:30:00Z', DAY - 1, '2027-01-15T03:35:00Z', 287],
+      ['Pacific/Kiritimati', '2026-06-14T10:00:00Z', DAY - 5 * M, '2026-06-14T10:05:00Z', 287],
+      ['Etc/GMT+12', '2026-06-15T12:00:00Z', DAY - 5 * M, '2026-06-15T12:05:00Z', 287],
+      ['Asia/Shanghai', '2026-06-14T23:55:00Z', 10 * M, '2026-06-15T00:00:00Z', 2],
+      ['Asia/Shanghai', '2026-06-15T15:55:00Z', 10 * M, '2026-06-15T16:00:00Z', 2],
+    ]
+    for (const [timeZone, fromIso, spanMs, firstIso, count] of cases) {
+      const schedule: Schedule = { kind: 'cron', expression: '*/5 * * * *', timeZone }
+      const from = Date.parse(fromIso)
+      const to = from + spanMs
+      const runs = nextRuns(schedule, from, { count: 400, until: to })
+      expect(runs.length).toBe(count)
+      expect(runs[0]).toEqual({ at: Date.parse(firstIso), shift: null })
+      expect(occurrencesBetween(schedule, from, to)).toEqual({
+        first: runs[0],
+        last: runs[runs.length - 1],
+        count,
+      })
+    }
+  })
+
+  it('handles exact, fractional-ms, non-contiguous, and non-matching-day boundaries', () => {
+    const cron: Schedule = { kind: 'cron', expression: '5,25,50 2,7,19 * * *', timeZone: 'UTC' }
+    const slotAt = Date.parse('2026-06-15T07:25:00.000Z')
+    const emptyWindows: Array<[number, number]> = [
+      [Date.parse('2026-06-15T00:00:00Z'), Date.parse('2026-06-15T02:04:59.999Z')],
+      [Date.parse('2026-06-15T02:25:00Z'), Date.parse('2026-06-15T02:49:59.999Z')],
+      [Date.parse('2026-06-15T02:50:00Z'), Date.parse('2026-06-15T07:04:59.999Z')],
+      [Date.parse('2026-06-15T19:50:00Z'), Date.parse('2026-06-15T23:59:59.999Z')],
+      [slotAt, slotAt + 1],
+      [slotAt - 0.5, slotAt - 0.1],
+    ]
+    for (const [from, to] of emptyWindows) {
+      expect(occurrencesBetween(cron, from, to)).toBeNull()
+      expect(nextRuns(cron, from, { count: 1, until: to })).toEqual([])
+    }
+    expect(occurrencesBetween(cron, slotAt - 0.5, slotAt + 0.5)).toEqual({
+      first: { at: slotAt, shift: null },
+      last: { at: slotAt, shift: null },
+      count: 1,
+    })
+    expect(nextRuns(cron, slotAt - 0.5, { count: 2 })).toEqual([
+      { at: slotAt, shift: null },
+      { at: Date.parse('2026-06-15T07:50:00Z'), shift: null },
+    ])
+    expect(nextRuns(cron, slotAt + 0.5, { count: 1 })).toEqual([
+      { at: Date.parse('2026-06-15T07:50:00Z'), shift: null },
+    ])
+    const mondayOnly: Schedule = { kind: 'cron', expression: '*/5 * * * 1', timeZone: 'UTC' }
+    const tuesday = Date.parse('2026-06-16T10:00:00Z')
+    expect(occurrencesBetween(mondayOnly, tuesday, tuesday + 30 * MINUTE)).toBeNull()
+    const morning: Schedule = { kind: 'cron', expression: '*/5 9 * * *', timeZone: 'UTC' }
+    expect(nextRuns(morning, Date.parse('2026-06-15T18:00:00Z'))).toEqual([
+      { at: Date.parse('2026-06-16T09:00:00Z'), shift: null },
+    ])
+  })
+
+  it('preserves DST fallback deduplication and sparse-vs-dense threshold agreement', () => {
+    const M = MINUTE
+    const dstCases: Array<[string, string, number, string, 'gap' | 'overlap', number]> = [
+      ['America/New_York', '2027-03-14T06:56:00Z', 9 * M, '2027-03-14T07:00:00Z', 'gap', 2],
+      ['America/New_York', '2027-11-07T04:56:00Z', 14 * M, '2027-11-07T05:00:00Z', 'overlap', 3],
+      ['America/St_Johns', '2027-03-14T05:26:00Z', 9 * M, '2027-03-14T05:30:00Z', 'gap', 2],
+      ['Pacific/Chatham', '2027-09-25T13:56:00Z', 9 * M, '2027-09-25T14:00:00Z', 'gap', 2],
+      ['America/Godthab', '2027-03-28T00:56:00Z', 9 * M, '2027-03-28T01:00:00Z', 'gap', 2],
+    ]
+    for (const [timeZone, fromIso, spanMs, firstIso, shift, count] of dstCases) {
+      const schedule: Schedule = { kind: 'cron', expression: '*/5 * * * *', timeZone }
+      const from = Date.parse(fromIso)
+      const to = from + spanMs
+      const runs = nextRuns(schedule, from, { count: 10, until: to })
+      expect(runs.length).toBe(count)
+      expect(runs[0]).toEqual({ at: Date.parse(firstIso), shift })
+      expect(occurrencesBetween(schedule, from, to)).toEqual({
+        first: runs[0],
+        last: runs[runs.length - 1],
+        count,
+      })
+    }
+    const ny: Schedule = { kind: 'cron', expression: '*/5 * * * *', timeZone: 'America/New_York' }
+    const repeatStart = Date.parse('2027-11-07T05:56:00Z')
+    expect(occurrencesBetween(ny, repeatStart, repeatStart + 63 * M)).toBeNull()
+
+    const from = Date.parse('2027-03-13T12:00:00Z')
+    const to = Date.parse('2027-03-16T12:00:00Z')
+    for (const expression of ['0 9 * * *', '0 */6 * * *', '0 0,6,12,18,23 * * *']) {
+      const schedule: Schedule = { kind: 'cron', expression, timeZone: 'America/New_York' }
+      const runs = nextRuns(schedule, from, { count: 50, until: to })
+      expect(runs.length).toBeGreaterThan(0)
+      expect(occurrencesBetween(schedule, from, to)).toEqual({
+        first: runs[0],
+        last: runs[runs.length - 1],
+        count: runs.length,
+      })
+    }
   })
 })

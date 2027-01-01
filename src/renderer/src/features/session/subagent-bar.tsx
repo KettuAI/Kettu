@@ -3,8 +3,7 @@ import { ArrowLeft02Icon, StopIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import type { SessionSummary } from '@shared/agent-host'
-import type { ConfigOption, SessionView } from '@shared/thread'
+import type { ConfigOption } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -13,9 +12,11 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { agentName } from '@renderer/stores/agents'
 import { openBotSwarm } from '@renderer/stores/bot-panel'
+import type { SteadySummary } from '@renderer/stores/session-nodes'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { toggleSidePane, useViewStore } from '@renderer/stores/view'
 import { ComposerFoot } from './composer/composer-foot'
+import type { SessionHead } from './session-head'
 import { subagentRan, useSubagentNames } from './subagent/model'
 
 const NO_CONFIG: ConfigOption[] = []
@@ -28,8 +29,8 @@ export function SubagentBar({
   summary,
   session,
 }: {
-  summary: SessionSummary
-  session: SessionView | undefined
+  summary: SteadySummary
+  session: SessionHead | undefined
 }) {
   const { t } = useTranslation('session')
   const parent = useSessionsStore((s) => (summary.parentId ? s.byId[summary.parentId] : undefined))

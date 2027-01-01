@@ -57,6 +57,7 @@ import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibi
 import { sessionFolder } from '@renderer/lib/session-folder'
 import {
   flushFrame,
+  flushWhenFree,
   registerThreadFrameFlush,
   scheduleFrameFlush,
   type ThreadFlushMode,
@@ -659,7 +660,7 @@ function ensureBackgroundTimer(): void {
   }
   backgroundTimer = setTimeout(() => {
     backgroundTimer = null
-    flushFrame('all')
+    flushWhenFree('all')
   }, BACKGROUND_FLUSH_MS)
 }
 

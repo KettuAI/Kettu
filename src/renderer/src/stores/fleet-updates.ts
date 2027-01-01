@@ -2620,7 +2620,8 @@ export async function cancelFleetBatch(): Promise<void> {
     (n) =>
       n.phase === 'downloading' ||
       n.phase === 'waiting_idle' ||
-      n.phase === 'awaiting_confirmation',
+      n.phase === 'awaiting_confirmation' ||
+      (n.phase === 'checking' && n.status?.phase === 'accepted'),
   )
   deferredRemoteRestarts.clear()
   stopFleetHarnessBatch()
@@ -2836,6 +2837,7 @@ export function computeFleetSummary(now: number): FleetSummary {
         fleetLatestChannel: selfChannel,
         inBatch: Boolean(fleet.batchActive && fleet.batchMembers[SELF_KEY]),
         batchSkipped: Boolean(fleet.batchSkipped[SELF_KEY]),
+        updating: fleet.pendingActions[SELF_KEY] === 'downloading',
         now,
       }),
     )
@@ -2880,6 +2882,7 @@ export function computeFleetSummary(now: number): FleetSummary {
         confirmedIdleVersion: confirmedIdleVersionOf(host.id, remoteStatus),
         inBatch: Boolean(fleet.batchActive && fleet.batchMembers[host.id]),
         batchSkipped: Boolean(fleet.batchSkipped[host.id]),
+        updating: fleet.pendingActions[host.id] === 'downloading',
         now,
       }),
     )
@@ -2939,6 +2942,7 @@ export function useFleetSummary(): FleetSummary {
       restartSessions: s.restartSessions,
       completed: s.completed,
       localErrors: s.localErrors,
+      pendingActions: s.pendingActions,
     })),
   )
   // The summary reads only how many sessions run on each host, so other session updates pass.

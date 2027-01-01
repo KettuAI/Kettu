@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { mermaidCore } from './tools/build/mermaid-core.ts'
 import { noCircularChunks } from './tools/build/no-circular-chunks.ts'
 import { viewerParts } from './tools/build/viewer-parts.ts'
 
@@ -21,7 +22,7 @@ export default defineConfig({
       { find: /^cn$/, replacement: source('src/renderer/src/lib/utils.ts') },
     ],
   },
-  plugins: [react(), tailwindcss(), noCircularChunks(), viewerParts()],
+  plugins: [react(), tailwindcss(), mermaidCore(), noCircularChunks(), viewerParts()],
   build: {
     outDir: source('out/viewers'),
     emptyOutDir: true,

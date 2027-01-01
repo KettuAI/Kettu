@@ -417,6 +417,30 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
 })
 
 describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flush', () => {
+  /** An added account signed in with a token file of its own. */
+  async function workAccount(): Promise<HostSettings['addedAgents'][number]> {
+    const configDir = await tempFolder('kettu-agy-work-')
+    const tokenPath = antigravityTokenFile(
+      configDir,
+      process.platform === 'win32' ? 'win32' : process.platform,
+    )
+    await mkdir(path.dirname(tokenPath), { recursive: true })
+    await writeFile(
+      tokenPath,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.work',
+          refresh_token: '1//work',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+        id_token_email: 'work@example.com',
+      }),
+      'utf8',
+    )
+    return { id: 'antigravity~work', name: 'Work', configDir, created: true }
+  }
+
   async function createAgyManager(options: {
     version: string
     busyRef: { count: number }
@@ -830,30 +854,10 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     await agents.stopAll()
   })
 
-  it('flushes isolated accounts on sessionActivityChanged (waitingBackground) once cooldown elapses while keeping keyring accounts protected (#6277)', async () => {
+  it('reads isolated accounts on sessionActivityChanged (waitingBackground) every five minutes while keeping keyring accounts protected (#6277)', async () => {
     const busyRef = { count: 1 }
     const activeTurnRef = { count: 1 }
     const liveRef = { count: 1 }
-    const isolatedFolder = await tempFolder('kettu-agy-wait-flush-')
-    const tokenPath = antigravityTokenFile(
-      isolatedFolder,
-      process.platform === 'win32' ? 'win32' : process.platform,
-    )
-    await mkdir(path.dirname(tokenPath), { recursive: true })
-    await writeFile(
-      tokenPath,
-      JSON.stringify({
-        token: {
-          access_token: 'ya29.work',
-          refresh_token: '1//work',
-          expiry: '2099-01-01T00:00:00Z',
-        },
-        auth_method: 'oauth-personal',
-        id_token_email: 'work@example.com',
-      }),
-      'utf8',
-    )
-
     const usageJson = JSON.stringify({
       status: 'SUCCESS',
       command: {
@@ -886,9 +890,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       busyRef,
       liveRef,
       activeTurnRef,
-      addedAgents: [
-        { id: 'antigravity~work', name: 'Work', configDir: isolatedFolder, created: true },
-      ],
+      addedAgents: [await workAccount()],
       runProgram,
     })
 
@@ -905,8 +907,14 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       await new Promise((resolve) => setTimeout(resolve, 25))
       expect(runProgram).toHaveBeenCalledTimes(1)
 
-      // Past 60s cooldown, waitingBackground activity signal flushes isolated account immediately.
+      // Past it, a read that has to start a program still waits: nobody asked for the numbers.
       clock += 50_000
+      agents.sessionActivityChanged('antigravity~work')
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      // Past five minutes, the signal reads the isolated account immediately.
+      clock += 4 * 60_000
       agents.sessionActivityChanged('antigravity~work')
       await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2), { timeout: 10_000 })
 
@@ -914,6 +922,104 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       agents.sessionActivityChanged('antigravity')
       await new Promise((resolve) => setTimeout(resolve, 25))
       expect(runProgram).toHaveBeenCalledTimes(2)
+    } finally {
+      nowSpy.mockRestore()
+    }
+    await agents.stopAll()
+  })
+
+  it('asks the connection of an added account at work and starts a program only when it cannot tell', async () => {
+    const usageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  id: 'gemini-5h',
+                  window: '5h',
+                  remaining_fraction: 0.55,
+                  reset_time: '2099-01-01T05:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(usageJson)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
+    })
+    let clock = Date.now()
+    let live: number | null = 47
+    const readLiveLimits = vi.fn(
+      async (known?: readonly PlanLimit[]): Promise<PlanLimit[] | null> =>
+        live === null ? null : [{ ...known![0]!, usedPercent: live, observedAt: clock }],
+    )
+    const work = 'antigravity~work'
+    const agents = await createAgyManager({
+      version: '1.5.32',
+      busyRef: { count: 1 },
+      liveRef: { count: 1 },
+      activeTurnRef: { count: 1 },
+      addedAgents: [await workAccount()],
+      // The default account has no plan to ask for here.
+      signInShown: null,
+      readLiveLimits,
+      runProgram,
+    })
+    await agents.ensureReady(work)
+    const used = (): number | null | undefined => agents.status(work).limits[0]?.usedPercent
+    const changes = async (ms: number): Promise<void> => {
+      clock += ms
+      agents.sessionActivityChanged(work)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      // The first numbers come from the agent's own report, which names the models.
+      await agents.refreshLimits(work)
+      expect(runProgram).toHaveBeenCalledTimes(1)
+      expect(readLiveLimits).not.toHaveBeenCalled()
+      expect(used()).toBeCloseTo(45)
+
+      // From then on the connection answers, for what changes in its sessions and for a menu.
+      await changes(70_000)
+      expect(readLiveLimits).toHaveBeenCalledTimes(1)
+      expect(used()).toBe(47)
+      live = 51
+      clock += 10 * 60_000
+      await agents.refreshLimits(work)
+      expect(readLiveLimits).toHaveBeenCalledTimes(2)
+      expect(used()).toBe(51)
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      // No answer leaves the numbers as they are, and it is not asked again at every change.
+      live = null
+      await changes(70_000)
+      await changes(70_000)
+      expect(readLiveLimits).toHaveBeenCalledTimes(3)
+      expect(agents.status(work).limits[0]).toMatchObject({ usedPercent: 51, state: 'ok' })
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      // Five minutes after the last numbers, the agent's own report reads them again.
+      await changes(3 * 60_000)
+      await vi.waitFor(() => expect(used()).toBeCloseTo(45), { timeout: 10_000 })
+      expect(runProgram).toHaveBeenCalledTimes(2)
+      expect(readLiveLimits).toHaveBeenCalledTimes(3)
+
+      // Asked for by hand, the report always reads, whatever the connection could tell.
+      live = 60
+      clock += 10 * 60_000
+      await agents.refreshLimits(work, { force: true, probePlan: false })
+      expect(runProgram).toHaveBeenCalledTimes(3)
+      expect(readLiveLimits).toHaveBeenCalledTimes(3)
     } finally {
       nowSpy.mockRestore()
     }

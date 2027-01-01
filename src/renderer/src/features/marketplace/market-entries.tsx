@@ -22,6 +22,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { useAvatarPacksStore } from '@renderer/stores/avatar-packs'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useMarketPicture } from '@renderer/stores/market-pictures'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
@@ -68,9 +69,16 @@ import { serverSubject, skillSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
 import { useGetCard, useListingCard } from './card-get'
 import { CardCover } from './card-sample'
+import {
+  useGetBotTemplate,
+  useGetMarketRole,
+  useListingBotTemplate,
+  useListingMarketRole,
+} from './template-get'
 import { MarketTips } from './tip-coin'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
 import { useListingText } from './use-item-text'
+import { useNear } from './use-near'
 import {
   setWorkflowEnabled,
   reviewWorkflowVersion,
@@ -522,6 +530,10 @@ function ListingCard({ item, view }: { item: CommunityItem; view: EntryView }) {
       return <PackCard item={item} view={view} />
     case 'card':
       return <ReplyCard item={item} view={view} />
+    case 'bot-template':
+      return <BotTemplateCard item={item} view={view} />
+    case 'role':
+      return <RoleTemplateCard item={item} view={view} />
     case 'workflow':
       return <ListedWorkflowCard item={item} view={view} />
     case 'skill':
@@ -756,10 +768,12 @@ function ThemeCard({ item, view }: { item: CommunityItem; view: EntryView }) {
   // A theme follows the account to every computer; what it is put on is the device in front.
   const theme = useMarketplaceThemeAction(item.id, listed.name)
   const label = useActionLabel(listed.name)
+  const { ref: frame, near } = useNear(!view.mixed && !item.themeImage)
+  const cover = useMarketPicture(item.themeImage ? null : item.theme?.image, near)
   const images = useThemePreviewImages(
     theme.installed?.id ?? null,
     theme.installed?.theme,
-    item.themeImage,
+    item.themeImage ?? cover,
   )
   const colors = (mode: 'light' | 'dark') =>
     item.theme?.preview[mode] ??
@@ -780,7 +794,12 @@ function ThemeCard({ item, view }: { item: CommunityItem; view: EntryView }) {
         used={theme.inUse}
         picture={
           view.mixed ? undefined : (
-            <ThemePicture light={colors('light')} dark={colors('dark')} image={images[0] ?? null} />
+            <ThemePicture
+              light={colors('light')}
+              dark={colors('dark')}
+              image={images[0] ?? null}
+              frame={frame}
+            />
           )
         }
         pictureLine={listed.description}
@@ -893,6 +912,88 @@ function ReplyCard({ item, view }: { item: CommunityItem; view: EntryView }) {
             deed={newer ? 'new' : 'get'}
             busy={busy}
             label={busy && !newer ? t('market.is.installing') : verb}
+            ariaLabel={label(verb)}
+            disabled={offline}
+            onClick={() => void get(item.id)}
+          />
+        )
+      }
+    />
+  )
+}
+
+function BotTemplateCard({ item, view }: { item: CommunityItem; view: EntryView }) {
+  const { t } = useTranslation('marketplace')
+  const offline = useHostAway(useHostScope().hostId) !== null
+  const listed = useListed(item, view)
+  const cached = useListingBotTemplate(item.id)
+  const { busy, startFromTemplate } = useGetBotTemplate()
+  const label = useActionLabel(listed.name)
+  const newer = cached && item.version && item.version !== cached.version ? item.version : null
+  const verb = t(newer ? 'market.do.review' : 'market.do.use')
+  return (
+    <MarketCard
+      {...listed}
+      note={newer ? { tone: 'new', text: t('market.is.updateReady', { version: newer }) } : null}
+      action={
+        newer ? (
+          <CardButton
+            deed="new"
+            label={verb}
+            ariaLabel={label(verb)}
+            disabled={offline}
+            onClick={listed.onOpen}
+          />
+        ) : (
+          <CardButton
+            deed={cached ? 'own' : 'get'}
+            busy={busy}
+            label={busy ? t('market.is.installing') : verb}
+            ariaLabel={label(verb)}
+            disabled={offline}
+            onClick={() => void startFromTemplate(item.id, cached)}
+          />
+        )
+      }
+    />
+  )
+}
+
+function RoleTemplateCard({ item, view }: { item: CommunityItem; view: EntryView }) {
+  const { t } = useTranslation('marketplace')
+  const offline = useHostAway(useHostScope().hostId) !== null
+  const listed = useListed(item, view)
+  const role = useListingMarketRole(item.id)
+  const { busy, get } = useGetMarketRole()
+  const label = useActionLabel(listed.name)
+  const newer = role && item.version && item.version !== role.version ? item.version : null
+  const verb = t(newer ? 'market.do.review' : 'market.do.install')
+  return (
+    <MarketCard
+      {...listed}
+      note={
+        newer
+          ? { tone: 'new', text: t('market.is.updateReady', { version: newer }) }
+          : role && !role.enabled
+            ? OFF(t)
+            : null
+      }
+      action={
+        role && !newer ? (
+          <Here />
+        ) : newer ? (
+          <CardButton
+            deed="new"
+            label={verb}
+            ariaLabel={label(verb)}
+            disabled={offline}
+            onClick={listed.onOpen}
+          />
+        ) : (
+          <CardButton
+            deed="get"
+            busy={busy}
+            label={busy ? t('market.is.installing') : verb}
             ariaLabel={label(verb)}
             disabled={offline}
             onClick={() => void get(item.id)}

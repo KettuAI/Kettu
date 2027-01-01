@@ -588,10 +588,13 @@ export function BrowserExternalConnectionRow() {
 
       {remainingInstalledBrowsers.map((browser) => {
         const hostRegistered = status?.nativeHostBrowsers.includes(browser.name) ?? false
-        const isLive = mode === 'autoconnect' && browser.devToolsActivePortFound
+        const isLive =
+          mode === 'autoconnect' &&
+          (browser.devToolsActivePortFound ||
+            (readyPort !== null && status?.browserName === browser.name))
         const subText =
           mode === 'autoconnect'
-            ? browser.devToolsActivePortFound
+            ? isLive
               ? t('browser.engine.portReady')
               : t('browser.engine.installed')
             : hostRegistered
@@ -611,11 +614,7 @@ export function BrowserExternalConnectionRow() {
               </ItemLine>
             </Thing>
             <span className="k-ext-muted-pill" data-live={isLive || undefined}>
-              {mode === 'autoconnect'
-                ? browser.devToolsActivePortFound
-                  ? t('browser.engine.portReady')
-                  : t('browser.engine.installed')
-                : t('browser.engine.notOpen')}
+              {mode === 'autoconnect' ? subText : t('browser.engine.notOpen')}
             </span>
           </div>
         )

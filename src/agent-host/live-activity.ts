@@ -24,9 +24,11 @@ import type {
   HostActivityWaitingMeta,
 } from '@shared/host-control'
 import type { FollowStepState } from '@shared/remote/push'
+import { keptSteps } from '@shared/task-steps'
 import { cutText } from '@shared/whole-text'
 import { formatStepTitle, type RoundView, type TaskNeed, type TaskView } from '@shared/workflow'
 import { t } from './i18n'
+import { endedBody } from './workflow/brought-about'
 import { WORKING } from './workflow/views'
 
 /** 失败状态在实时活动中的展示窗口（15 分钟）。 */
@@ -72,6 +74,16 @@ const VALID_STEP_STATES = new Set<FollowStepState>([
   'error',
 ])
 
+/** `ids` once each and in order, as the host keeps them, so a long list is seldom sorted here. */
+function inOrder(ids: readonly string[]): string[] {
+  const ordered = ids.every((id, i) => i === 0 || ids[i - 1]! < id)
+  return ordered ? [...ids] : [...new Set(ids)].sort()
+}
+
+function sameIds(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  return a?.length === b?.length && (a?.every((id, i) => id === b![i]) ?? true)
+}
+
 function openPullRequestOf(session: SessionSummary): number | undefined {
   if (session.prs) {
     const open = session.prs.find((pr) => pr.state === 'open' || pr.state === 'draft')
@@ -84,9 +96,8 @@ function openPullRequestOf(session: SessionSummary): number | undefined {
 }
 
 function stepStatesOf(task: TaskView): FollowStepState[] | undefined {
-  if (task.steps.length === 0) return undefined
   const out: FollowStepState[] = []
-  for (const step of task.steps) {
+  for (const step of keptSteps(task)) {
     if (VALID_STEP_STATES.has(step.state as FollowStepState)) {
       out.push(step.state as FollowStepState)
     }
@@ -241,21 +252,22 @@ function buildTaskPlan(
   names: ReadonlyMap<string, string>,
   currentStepId: string | undefined,
 ): HostActivityRunning['plan'] {
-  const total = task.steps.length
+  const steps = keptSteps(task)
+  const total = steps.length
   if (total <= 0) return undefined
   let done = 0
-  for (const step of task.steps) {
+  for (const step of steps) {
     if (step.state === 'done') done++
   }
   done = Math.min(done, total)
 
   const currentName =
     (currentStepId ? names.get(currentStepId)?.trim() : undefined) ??
-    task.steps.find((s) => s.state === 'running')?.name.trim() ??
-    task.steps.find((s) => s.state === 'needs_you')?.name.trim() ??
-    task.steps.find((s) => s.state === 'waiting')?.name.trim() ??
-    task.steps.find((s) => s.state === 'error')?.name.trim() ??
-    task.steps.find((s) => s.state !== 'done')?.name.trim() ??
+    steps.find((s) => s.state === 'running')?.name.trim() ??
+    steps.find((s) => s.state === 'needs_you')?.name.trim() ??
+    steps.find((s) => s.state === 'waiting')?.name.trim() ??
+    steps.find((s) => s.state === 'error')?.name.trim() ??
+    steps.find((s) => s.state !== 'done')?.name.trim() ??
     undefined
 
   let lastCompleted: string | undefined
@@ -269,8 +281,8 @@ function buildTaskPlan(
     }
   }
   if (!lastCompleted) {
-    for (let i = task.steps.length - 1; i >= 0; i--) {
-      const step = task.steps[i]!
+    for (let i = steps.length - 1; i >= 0; i--) {
+      const step = steps[i]!
       if (step.state !== 'done') continue
       const name = step.name.trim()
       if (name && name !== currentName) {
@@ -292,6 +304,7 @@ function isRoundActivelyWorking(round: RoundView, limitedStepIds: ReadonlySet<st
   return (
     WORKING.has(round.state) &&
     !round.awaitingUser &&
+    !round.heldByUser &&
     !round.pausedByCircuitBreaker &&
     !limitedStepIds.has(round.stepId)
   )
@@ -553,14 +566,11 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
     if (task.status === 'done') {
       const endedAt = task.endedAt ?? task.updatedAt
       const lastDoneRound = pickLatestRound(task.rounds.filter((r) => r.state === 'done'))
+      // Ended early with a step halfway, it came to nothing the step before could tell.
+      const cutShort = task.endedEarly === true && !task.result
       const doneBody =
-        firstNonEmptyLine(lastDoneRound?.note) ??
-        (task.workflowName.trim()
-          ? t('tasks.endedBody', {
-              workflow: task.workflowName.trim(),
-              steps: task.steps.length,
-            })
-          : undefined)
+        (cutShort ? undefined : firstNonEmptyLine(lastDoneRound?.note)) ??
+        (task.workflowName.trim() ? endedBody(task.workflowName.trim(), task.steps) : undefined)
       const donePlan = buildTaskPlan(task, names, undefined)
       followTasks[task.id] = {
         title,
@@ -619,7 +629,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       (w) => w.blocked !== null && w.blocked.kind !== 'picking',
     )
     const askingRounds = task.rounds.filter((r) => {
-      if (!WORKING.has(r.state)) return false
+      if (!WORKING.has(r.state) || r.heldByUser) return false
       if (r.asking) return true
       const localSid = usableLocalSessionId(r)
       if (!localSid || !stepSessionSummary) return false
@@ -645,6 +655,9 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       limitedWorkingRounds.length > 0 ||
       blockedWaitings.length > 0
     const errNeed = taskErrorNeed(task)
+
+    // A task held by the user with no active work, pending wait, or error stays out of live activity.
+    if (!hasActiveWork && !hasHumanOrBlockedWait && !errNeed) continue
 
     // 2c. 纯失败卡死态（无任何活跃运行或人工审核/交互步骤，仅有 stuck / end_merge 错误）：
     // 按与普通会话一致的 15 分钟窗口纳入 `error`，避免卡死任务永久伪装为运行中。
@@ -914,7 +927,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       ...(followRunning.length > 0 ? { running: followRunning } : {}),
       ...(followBackground.length > 0 ? { background: followBackground } : {}),
       ...(input.activeSessionIds !== undefined
-        ? { sessions: [...new Set(input.activeSessionIds)].sort() }
+        ? { sessions: inOrder(input.activeSessionIds) }
         : {}),
       ...(input.bots !== undefined ? { bots: botsRecord } : {}),
       ...(input.projects !== undefined ? { projects: projectsRecord } : {}),
@@ -937,7 +950,9 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
 
 /** The snapshots one after another, which tell when background tasks ended and what is no news. */
 export class LiveActivityReport {
+  /** The last snapshot without the ids of all sessions, and those ids. */
   private lastJson = ''
+  private lastIds: string[] | undefined
   /** By session that waits on background tasks, when the turn that left them ended. */
   private waiting = new Map<string, number>()
   /** By session whose tasks are over, that turn's end and when they ended. */
@@ -950,9 +965,12 @@ export class LiveActivityReport {
       ...input,
       backgroundEndedAt: (s) => this.over.get(s.id)?.at,
     })
-    const json = JSON.stringify(activity)
-    if (json === this.lastJson) return null
+    // The ids seldom change and are most of the text, so they are compared on their own.
+    const { sessions: ids, ...follow } = activity.follow ?? {}
+    const json = JSON.stringify({ ...activity, follow })
+    if (json === this.lastJson && sameIds(ids, this.lastIds)) return null
     this.lastJson = json
+    this.lastIds = ids
     return activity
   }
 

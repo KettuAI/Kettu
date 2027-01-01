@@ -227,6 +227,7 @@ import {
   type OmpMode,
   type OmpPolicyDecision,
 } from './omp-access'
+import { removeUnpromptedOmpSession } from '../omp/hidden-session'
 import {
   appendOmpModelChange,
   findOmpSessionFile,
@@ -396,6 +397,7 @@ import {
 } from './hidden-permission'
 import {
   CODEBUDDY_NO_PERSIST_FLAG,
+  closesHidden,
   DELETE_AGAIN_MS,
   hiddenRemoval,
   offersSessionFlag,
@@ -1316,6 +1318,14 @@ export class AcpConnection implements AgentConnection {
         // The same for managed Auto, which keeps to these settings whatever agy's version.
         let autoAsks = agyAsks
 
+        const evalPlatform = this.hooks.platform ?? (process.platform as Platform)
+        const evalShell: 'posix' | 'powershell' =
+          evalPlatform === 'win32'
+            ? shellKindForPath(readWindowsEnv(this.hooks.env ?? {}, 'SHELL'), 'win32') === 'posix'
+              ? 'posix'
+              : 'powershell'
+            : 'posix'
+
         if (this.agy) {
           await this.readAgyConfigServers()
           agyMcp = resolveAgyMcpIdentity(asked, this.agyKnownMcpServers(ctx.params.sessionId))
@@ -1333,13 +1343,6 @@ export class AcpConnection implements AgentConnection {
           const userAskRules = autoMode
             ? await this.agyUserAskRules.read(this.hooks.home)
             : undefined
-          const evalPlatform = this.hooks.platform ?? (process.platform as Platform)
-          const evalShell: 'posix' | 'powershell' =
-            evalPlatform === 'win32'
-              ? shellKindForPath(readWindowsEnv(this.hooks.env ?? {}, 'SHELL'), 'win32') === 'posix'
-                ? 'posix'
-                : 'powershell'
-              : 'posix'
           const rulesWin = askRulesWin(this.version)
           if (!fullAccess && (autoMode || rulesWin)) {
             const asks = mustAsk(asked, await this.agyAskPolicies.read(), {
@@ -1526,6 +1529,7 @@ export class AcpConnection implements AgentConnection {
               toolEntryId: entryId,
               output,
               options,
+              ...(evalShell === 'powershell' ? { shell: evalShell } : {}),
               ...(mcpTool !== undefined ? { mcpTool } : {}),
               ...(riskDecision
                 ? {
@@ -7999,8 +8003,11 @@ export class AcpConnection implements AgentConnection {
       }
       return
     }
-    if (removal === 'close' || removal === 'close-unprompted' || removal === 'close-and-clean') {
+    if (closesHidden(removal)) {
       await this.closeSession(sessionId).catch(failed)
+      if (removal === 'close-unprompted-file') {
+        await removeUnpromptedOmpSession(sessionId, this.hooks).catch(failed)
+      }
       return
     }
     await this.deleteSession(sessionId).catch(failed)

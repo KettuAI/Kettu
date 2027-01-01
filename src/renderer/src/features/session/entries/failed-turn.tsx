@@ -150,7 +150,7 @@ export function ProtocolConversionFailedActions({
     // The composer under this very thread: split panes and kept sessions draw other ones beside it.
     const trigger = event.currentTarget
       .closest('.ks-session')
-      ?.querySelector<HTMLElement>('.kettu-agent-picker .ui-mdpc__trigger:not(:disabled)')
+      ?.querySelector<HTMLElement>('.kettu-agent-picker [data-model-picker-trigger]:enabled')
     const summary = useSessionsStore.getState().byId[sessionId]
     const hostId = summary ? hostOfSession(summary) : null
     if (trigger && hasOtherProvider(sessionId, hostId)) trigger.click()
@@ -159,7 +159,7 @@ export function ProtocolConversionFailedActions({
   return (
     <>
       <div className="col-start-2 mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
-        <Button type="button" size="compact" onClick={useAnotherProvider}>
+        <Button type="button" size="compact" disabled={retrying} onClick={useAnotherProvider}>
           {t('protocolConversion.useAnotherProvider')}
         </Button>
         <Button type="button" size="compact" variant="outline" disabled={retrying} onClick={retry}>

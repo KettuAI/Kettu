@@ -55,7 +55,7 @@
       "openRoutine": "打开定时任务",
       "newSubsession": "新建子会话",
       "continue": "继续执行",
-      "stopFlow": "停止需求…"
+      "stopFlow": "停止工作流…"
     },
     "status": {
       "workflowStopped": "已停止",
@@ -154,14 +154,16 @@
       "archiveCount_other": "归档 {{count}} 件"
     },
     "stopDialog": {
-      "singleFlowTitle": "停止需求「{{title}}」？",
-      "singleFlowBody": "正在做的步骤会停下，停下后不能恢复；各步骤的会话、工作树和分支都留着。",
+      "singleFlowTitle": "停止工作流「{{title}}」？",
+      "singleFlowBodyStep": "正在做的「{{step}}」会停下，后面的步骤不再做。改好的文件和每一步的会话都留着。",
+      "singleFlowBody": "正在做的步骤会停下，后面的步骤不再做。改好的文件和每一步的会话都留着。",
       "singleSessionTitle": "停止「{{title}}」？",
       "manyTitle_other": "停止这 {{count}} 件？",
-      "mixedBody": "会话停下后还能继续，需求停下就结束了；会话、工作树和分支都留着。",
-      "manyFlowsBody": "正在做的步骤会停下，需求停下后不能恢复；各步骤的会话、工作树和分支都留着。",
+      "mixedBody": "会话停下后还能继续，工作流停下就结束了；改好的文件和每一步的会话都留着。",
+      "manyFlowsBody": "正在做的步骤会停下，后面的步骤不再做。改好的文件和每一步的会话都留着。",
       "manySessionsBody": "这些会话正在跑的回合会停下，之后可以继续。",
-      "keepGoing": "继续做"
+      "keepGoing": "继续做",
+      "stopWorkflow": "停止工作流"
     },
     "toast": {
       "sent": "已发送",

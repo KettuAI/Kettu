@@ -47,6 +47,8 @@ export interface TaskGit {
     message: string,
     options?: GitCallOptions,
   ): Promise<MergeResult>
+  /** Gives up an unfinished merge, which leaves the files as they were before it. */
+  abortMerge(cwd: string): Promise<void>
   /** Whether `branch` is already part of what `cwd` has checked out. */
   contains(cwd: string, branch: string, options?: GitCallOptions): Promise<boolean>
   /**
@@ -183,6 +185,10 @@ export function createTaskGit(exec: Exec): TaskGit {
       const found = await conflicts(cwd, options)
       if (found.length > 0) return { merged: false, conflicts: found, error: null }
       return { merged: false, conflicts: [], error: failureText(result) }
+    },
+    async abortMerge(cwd) {
+      const result = await git(cwd, ['merge', '--abort'])
+      if (!ok(result)) throw new Error(commandFailureText('git merge --abort', result))
     },
     async contains(cwd, branch, options) {
       const result = await git(

@@ -15,6 +15,8 @@ export interface ListedPageProps {
   themeImage?: string | null
   /** A pack's first faces as the host's data URLs, by character. */
   avatarPackPreviews?: CommunityItem['avatarPackPreviews']
+  /** A Bot template's static avatar image as a checked data URL, when present. */
+  botTemplateAvatar?: string | null
   /** The listing's screenshots as the host's data URLs. */
   screenshots?: readonly string[]
   tab: MarketplaceTab

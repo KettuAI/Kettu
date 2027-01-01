@@ -440,7 +440,7 @@ describe('orderHostSidebarItems', () => {
     expect(entries.map((entry) => entry.key)).toEqual(['no-project', '/running-older', '/idle'])
   })
 
-  it('sorts named groups, projects within groups, ungrouped projects, and No project together in activity mode', () => {
+  it('sorts ungrouped projects and No project by activity, then named groups and the projects in them', () => {
     const groups: ProjectGroup[] = [
       { id: 'empty-grp', name: 'Empty Group', order: 0 },
       { id: 'backend', name: 'Backend', order: 1 },
@@ -473,10 +473,10 @@ describe('orderHostSidebarItems', () => {
 
     expect(entries.map((entry) => entry.key)).toEqual([
       '/u-waiting',
-      'project-group:backend',
       'no-project',
-      'project-group:empty-grp',
       '/u-empty',
+      'project-group:backend',
+      'project-group:empty-grp',
     ])
 
     const backendEntry = entries.find((entry) => entry.key === 'project-group:backend')

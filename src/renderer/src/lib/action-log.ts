@@ -7,16 +7,18 @@ import { placeOf, useViewStore } from '@renderer/stores/view'
 const FLUSH_MS = 2000
 const FLUSH_COUNT = 50
 const MAX_VALUE_CHARS = 128
+// A busy page is told of its long frames late, after more may have happened.
+const MAX_RECENT = 8
 
 let queue: ActionReport[] = []
 let timer: ReturnType<typeof setTimeout> | null = null
 // The place last recorded, kept across a remount so the same place is not recorded twice.
 let last = ''
-let lastActionName: string | undefined
+const recent: { name: string; at: number }[] = []
 
-/** The most recent recorded user action name, used to tag renderer performance spikes. */
-export function lastRecordedAction(): string | undefined {
-  return lastActionName
+/** The last action before `time`, both on the clock of `performance.now()`. */
+export function lastActionBefore(time: number): { name: string; at: number } | undefined {
+  return recent.findLast((action) => action.at <= time)
 }
 
 function flush(): void {
@@ -29,7 +31,8 @@ function flush(): void {
 }
 
 export function recordAction(name: string, data?: ActionReport['data']): void {
-  lastActionName = name
+  recent.push({ name, at: performance.now() })
+  if (recent.length > MAX_RECENT) recent.shift()
   queue.push({ at: Date.now(), name, ...(data && { data }) })
   if (queue.length >= FLUSH_COUNT) flush()
   else timer ??= setTimeout(flush, FLUSH_MS)

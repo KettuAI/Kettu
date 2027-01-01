@@ -36,7 +36,6 @@ import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { dismissToast, undoToast } from '@renderer/components/ui/toast'
 import type { ToastId } from '@renderer/components/affect/toaster'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useHostHas } from '@renderer/lib/host-features'
 import { cameraGlide, openGlide, viewerCard } from '@renderer/lib/motion'
 import { slideClear } from './card-room'
@@ -739,19 +738,12 @@ export const CanvasEditor = memo(function CanvasEditor({
         place({ x: x + wider / 2, y, z })
       }
     }
-    const resizeDefer = createShellResizeDeferrer(el, () => {
-      syncSize(el.clientWidth, el.clientHeight)
-    })
     const observer = new ResizeObserver(([entry]) => {
-      if (resizeDefer.defer()) return
       if (!entry) return
       syncSize(entry.contentRect.width, entry.contentRect.height)
     })
     observer.observe(el)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [refit, place, restore])
 
   // Another page takes the camera it was left at, or lands on its frames.

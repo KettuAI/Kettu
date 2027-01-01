@@ -3,7 +3,7 @@
 import { BubbleChatIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { localizeUpstreamTitlesState } from '@shared/session-title-settings'
-import { DEFAULT_SETTINGS } from '@shared/settings'
+import { DEFAULT_SETTINGS, questionLayoutOf } from '@shared/settings'
 import { useHostContext } from '@renderer/lib/host-features'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useViewStore } from '@renderer/stores/view'
@@ -20,6 +20,7 @@ import {
   BoardPlacement,
   GuidedQuestions,
   NewSessionBoard,
+  QuestionLayoutChoice,
   ReplyCardsChoice,
   RestoreAttachmentsOnCancel,
   RestorePromptOnCancel,
@@ -34,10 +35,12 @@ export function useConversationSection(): SectionDef {
   const onHost = useHostContext()
   const { useSettingsStore } = useHostScope()
   const board = group('board', t('conversation.groups.board'))
+  const questionGroup = group('question', t('conversation.groups.question'))
   const composer = group('composer', t('conversation.groups.composer'))
   const display = group('display', t('conversation.groups.display'))
   const sessionTitlesGroup = group('session-titles', t('conversation.groups.sessionTitles'))
   const boardPlacement = useViewStore((s) => s.boardPlacement)
+  const questionLayout = useSettingsStore((s) => questionLayoutOf(s.settings.thread.questionLayout))
   const restorePromptOnCancel = useSettingsStore(
     (s) => s.settings.thread.restorePromptOnCancel ?? DEFAULT_SETTINGS.thread.restorePromptOnCancel,
   )
@@ -80,11 +83,21 @@ export function useConversationSection(): SectionDef {
         render: () => <NewSessionBoard />,
       },
       {
-        id: 'guided-questions',
-        setting: 'conversation.guided-questions',
-        group: group('question', t('conversation.groups.question')),
-        render: () => <GuidedQuestions label={t('conversation.guidedQuestions.name')} />,
+        id: 'question-layout',
+        setting: 'conversation.question-layout',
+        group: questionGroup,
+        render: () => <QuestionLayoutChoice label={t('conversation.questionLayout.name')} />,
       },
+      ...(questionLayout === 'steps'
+        ? [
+            {
+              id: 'guided-questions',
+              setting: 'conversation.guided-questions',
+              group: questionGroup,
+              render: () => <GuidedQuestions label={t('conversation.guidedQuestions.name')} />,
+            } satisfies RowDef,
+          ]
+        : []),
       {
         id: 'restore-prompt-on-cancel',
         setting: 'conversation.restore-prompt-on-cancel',

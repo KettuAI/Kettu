@@ -1,6 +1,6 @@
 // Puts the app's helpers in a folder, `out/helpers` by default: scrcpy's server for Android,
-// downloaded at a pinned version and checked by its SHA-256, the MCP bridge on every system, and
-// on macOS the two iOS helpers, all built from `native/`; beside the folder go macOS's Dock tile
+// downloaded at a pinned version and checked by its SHA-256, the MCP bridge and kettu-core on every
+// system, and on macOS the two iOS helpers, all built from `native/`; beside the folder go macOS's Dock tile
 // plug-in and process addon. Dynamic Island (`sh.kettu.dynamic-island`)
 // lives and releases independently in `KettuAI/plugins`. The release run calls this before
 // packaging, which ships the folder as the app's `helpers` resource; `pnpm fetch:device-helpers`
@@ -60,6 +60,13 @@ try {
   build('browser-host')
 } catch (error) {
   console.log(`::warning::${error.message}; the app ships without the browser extension host`)
+}
+// Switched off for now, and without it the host's own threads do its work, so neither does this one
+// stop a build.
+try {
+  build('core')
+} catch (error) {
+  console.log(`::warning::${error.message}; the app ships without kettu-core`)
 }
 if (process.platform === 'darwin') {
   build('ios-usb-capture')

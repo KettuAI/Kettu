@@ -374,6 +374,10 @@
       "group": "workflows",
       "permission": "automation"
     },
+    "manage_task": {
+      "group": "workflows",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
     "mark_session_read": {
       "group": "sessions",
       "permission": "sessions.control"

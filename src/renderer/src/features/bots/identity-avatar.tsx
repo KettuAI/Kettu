@@ -9,7 +9,8 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { clearBotAvatarPick, useViewStore } from '@renderer/stores/view'
-import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
+import type { PendingAvatarUpload } from './avatar-image'
+import { AvatarPicker } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
 
 export function IdentityAvatar({

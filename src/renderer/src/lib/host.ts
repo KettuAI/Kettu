@@ -65,6 +65,7 @@ import {
 import { i18n } from './i18n'
 import { keepArtifactHosts, keptArtifactHosts } from './kept-artifact-hosts'
 import { noteHostRequest } from './own-answers'
+import { requestCause } from './request-cause'
 
 export {
   dispatchShowOnHosts,
@@ -573,7 +574,11 @@ export function hostAt<M extends HostMethod>(
       ? (params as { sessionId: string }).sessionId
       : undefined
   if (hostId === null) {
-    const request = window.kettu.agents.request(method, params).then((result) => {
+    const cause = requestCause()
+    const asked = cause
+      ? window.kettu.agents.request(method, params, cause)
+      : window.kettu.agents.request(method, params)
+    const request = asked.then((result) => {
       fromLocalHost(method, result, contextSessionId)
       return result
     }, rethrowPortError)
@@ -654,7 +659,8 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
     } else if (
       ((key === 'folders' && isProjectCall(method)) ||
         (key === 'repositories' &&
-          (method === 'sessions.create' ||
+          (method === 'git.repositories' ||
+            method === 'sessions.create' ||
             method === 'tasks.start' ||
             method === 'workflows.answerSuggestion' ||
             method === 'projects.setWorktreeSettings' ||
@@ -692,6 +698,8 @@ export function fromHost(
   result: unknown,
   sessionId?: string,
 ): unknown {
+  // Provider entries and agent bindings contain host-native IDs, not session references.
+  if (method.startsWith('providers.') || method.startsWith('agentProviders.')) return result
   if (
     method === 'agents.list' ||
     method === 'agents.check' ||

@@ -469,12 +469,26 @@ export class ConfigWatch {
 
   /**
    * Triggers non-blocking option refreshes for slots with changed external configs or stale cached
-   * model lists. Agents that have to start for it take turns, a few at a time.
+   * model lists. Agents that have to start for it take turns, a few at a time. While the app
+   * launches it waits: then the agent new sessions start with is read first, the others after it.
    */
   async refreshStaleConfigOptions(): Promise<void> {
+    const { launchWork } = this.host.deps
+    if (!launchWork?.holds('options')) return this.readStaleOptions()
+    const first = this.host.deps.settings().defaultAgent
+    if (first) {
+      launchWork.later('options', async () => {
+        await this.readStaleOptions(first)
+        await this.host.slots.get(first)?.optionsRun
+      })
+    }
+    launchWork.later('options', () => this.readStaleOptions(), true)
+  }
+
+  private async readStaleOptions(only?: AgentId): Promise<void> {
     if (this.host.stopped()) return
     for (const slot of this.host.slots.values()) {
-      if (!this.host.has(slot.id)) continue
+      if (!this.host.has(slot.id) || (only !== undefined && slot.id !== only)) continue
       if (slot.optionsRun || slot.firstOptionsRun || this.staleSlots.has(slot)) continue
       const freshness = optionsFreshnessOf(slot.def)
       if (freshness.skipBackgroundWhenBusy) {
@@ -1259,7 +1273,7 @@ export class ConfigWatch {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
-    slot.proxyIdleFlush = (async () => {
+    slot.proxyIdleFlush = Promise.resolve().then(async () => {
       try {
         if (this.host.stopped() || !slot.proxyRestartPending) return
         if (busySessionCount(slot, this.host.hooks()) > 0) return
@@ -1275,7 +1289,7 @@ export class ConfigWatch {
       } finally {
         slot.proxyIdleFlush = null
       }
-    })()
+    })
   }
 
   async reconcileCodexRuntime(
@@ -1332,7 +1346,7 @@ export class ConfigWatch {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
-    slot.codexIdleFlush = (async () => {
+    slot.codexIdleFlush = Promise.resolve().then(async () => {
       try {
         if (this.host.stopped() || !slot.codexRestartPending) return
         if (busySessionCount(slot, this.host.hooks()) > 0) return
@@ -1381,7 +1395,7 @@ export class ConfigWatch {
       } finally {
         slot.codexIdleFlush = null
       }
-    })()
+    })
   }
 
   /** 检查 Claude Code（含附加配置账号）的用户级与可选项目级 settings*.json 指纹是否失效。 */

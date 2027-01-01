@@ -81,6 +81,7 @@ export function ShellBlock({
   output,
   status,
   bare = false,
+  heldBySide = false,
   full = false,
   fullKey,
   forceOpenNonce = 0,
@@ -91,6 +92,7 @@ export function ShellBlock({
   output: string | null
   status: ToolEntry['status']
   bare?: boolean
+  heldBySide?: boolean
   full?: boolean
   fullKey?: string
   forceOpenNonce?: number
@@ -122,6 +124,8 @@ export function ShellBlock({
   const whole = command.includes('\n') || command.length > LONG_COMMAND
   const failed = (exit.code !== null && exit.code !== 0) || status === 'failed'
   const waiting = printed === '' && toolCallStatus(status) === 'running'
+  const showOutput = printed !== '' || (!heldBySide && (failed || bare))
+  if (!whole && !showOutput) return null
   return (
     <div data-selectable="" className="ks-shell">
       {whole && (
@@ -139,7 +143,7 @@ export function ShellBlock({
           </Clamp>
         </ToolCallSection>
       )}
-      {(printed !== '' || failed || bare) && (
+      {showOutput && (
         <ToolCallSection
           label={t('toolCall.section.output')}
           extra={

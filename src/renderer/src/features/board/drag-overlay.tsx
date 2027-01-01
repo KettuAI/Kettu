@@ -4,6 +4,7 @@ import { Delete02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { emitAppEvent } from '@renderer/app/events'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
+import { queryShown } from '@renderer/lib/covered'
 import { cn } from '@renderer/lib/utils'
 import {
   dismissSessionReference,
@@ -78,8 +79,8 @@ interface DiscardingDrop {
 
 function findComposerElement(sessionId: string): HTMLElement | null {
   return (
-    document.querySelector<HTMLElement>(`[data-composer-session="${CSS.escape(sessionId)}"]`) ??
-    document.querySelector<HTMLElement>('[data-composer]')
+    queryShown(`[data-composer-session="${CSS.escape(sessionId)}"]`) ??
+    queryShown('[data-composer]')
   )
 }
 
@@ -89,7 +90,7 @@ function findComposerRect(sessionId: string): DOMRect | null {
 }
 
 function findThreadBodyRect(sessionId: string): DOMRect | null {
-  const exact = document.querySelector<HTMLElement>(`[data-thread-body="${CSS.escape(sessionId)}"]`)
+  const exact = queryShown(`[data-thread-body="${CSS.escape(sessionId)}"]`)
   const node =
     exact ??
     [...document.querySelectorAll<HTMLElement>('[data-thread-body]')].find((body) =>
@@ -599,8 +600,6 @@ export function BoardDragOverlay() {
   useEffect(() => {
     if (!hasDesktopDrag) return
 
-    document.body.classList.add('kb-drag-active')
-
     const finish = (event: PointerEvent | null) => {
       const current = useBoardStore.getState().desktopDrag
       setDesktopOver({ trash: false, composer: false })
@@ -666,7 +665,6 @@ export function BoardDragOverlay() {
     window.addEventListener('blur', onCancel)
     window.addEventListener('keydown', onKeyDown, true)
     return () => {
-      document.body.classList.remove('kb-drag-active')
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp, true)
       window.removeEventListener('pointercancel', onCancel, true)
@@ -801,6 +799,7 @@ export function BoardDragOverlay() {
 
     return createPortal(
       <>
+        <div className="kb-drag-cursor" aria-hidden />
         <div
           ref={trashRef}
           className="kb-desktop-trash"

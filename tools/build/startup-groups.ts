@@ -2,7 +2,7 @@
 // file of every set of modules that the same later parts of the app share, which came to over 300,
 // and each is one more request that a start waits for.
 
-import type { Rolldown } from 'vite'
+import { normalizePath, type Rolldown } from 'vite'
 
 type ChunkingContext = Parameters<
   Extract<Rolldown.CodeSplittingGroup['name'], (...args: never[]) => unknown>
@@ -16,7 +16,11 @@ interface Graph {
 
 function readGraph(pages: Readonly<Record<string, string>>, context: ChunkingContext): Graph {
   const reach = (page: string, dynamic: boolean): Set<string> => {
-    const seen = new Set([page])
+    // The bundler names modules with forward slashes on Windows too.
+    const entry = normalizePath(page)
+    // Without its page nothing is grouped, which only a slow start would tell.
+    if (!context.getModuleInfo(entry)) throw new Error(`No page ${entry} to group a start by`)
+    const seen = new Set([entry])
     // A set walks what is added to it on the way.
     for (const id of seen) {
       const info = context.getModuleInfo(id)

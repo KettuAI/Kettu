@@ -62,13 +62,27 @@
   color: var(--on-fill);
   font-variant-numeric: tabular-nums;
 }
+.kettu-overview-badge__pill[data-clickable] {
+  cursor: pointer;
+  transition: filter var(--duration-xs, 100ms) ease;
+}
+.kettu-overview-badge__pill[data-clickable]:hover {
+  filter: brightness(1.08);
+}
 .kettu-overview-badge__dot {
   display: none;
 }
 .ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__pill {
   display: none;
 }
-.ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__dot {
+.ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__pill[data-clickable] {
+  cursor: pointer;
+  transition: filter var(--duration-xs, 100ms) ease;
+}
+.kettu-overview-badge__pill[data-clickable]:hover {
+  filter: brightness(1.08);
+}
+.kettu-overview-badge__dot {
   display: block;
   position: absolute;
   top: 4px;
@@ -88,6 +102,14 @@
   width: 16px;
   height: 16px;
   margin-left: auto;
+  border-radius: 50%;
+}
+.kettu-market-signal__slot[data-clickable] {
+  cursor: pointer;
+  transition: background-color var(--duration-xs, 100ms) ease;
+}
+.kettu-market-signal__slot[data-clickable]:hover {
+  background: color-mix(in srgb, var(--shell-accent) 16%, transparent);
 }
 .kettu-market-signal__dot {
   display: block;
@@ -808,8 +830,10 @@ li[data-row-exit='dust'] > * {
 .ui-as-side__nav[data-scrolled] > .ui-as-side__group:first-child::after {
   background: var(--border-subtle);
 }
-/* When a single-computer or workspace scope row sits under the nav, move the scroll hairline beneath it. */
-.ui-as-side__nav:has(> .kettu-host-scope) > .ui-as-side__group:first-child::after {
+/* When a single-computer or workspace scope row sits under the nav, move the scroll hairline beneath
+   it. The menu is asked, not the nav, whose own `:has()` would have much of the list styled again
+   for every new row. */
+.ui-as-side__nav > .ui-as-side__group:first-child:has(+ .kettu-host-scope)::after {
   background: transparent;
 }
 .ui-as-side__nav > .kettu-host-scope::after {
@@ -1325,17 +1349,21 @@ li[data-row-exit='dust'] > * {
 .ui-as-app[data-collapsed] .kettu-host-body {
   gap: 0;
 }
-.ui-as-app[data-collapsed] .kettu-pg-body {
-  padding-left: 0;
-}
-.ui-as-app[data-collapsed] .kettu-pg-section + .kettu-pg-section,
-.ui-as-app[data-collapsed] .kettu-pg-ungrouped,
-.ui-as-app[data-collapsed]
-  .kettu-pg-list[data-sort='activity']
-  > .kettu-pg-section:not(:first-child),
-.ui-as-app[data-collapsed]
-  .kettu-pg-list[data-sort='activity']
-  > .kettu-pg-section
-  + .kettu-pg-project-slot {
+.ui-as-app[data-collapsed] .kettu-pg-list > .kettu-pg-section:not(:first-child),
+.ui-as-app[data-collapsed] .kettu-pg-list > [data-pin-key]:not(:first-child) > .kettu-pg-section {
   margin-top: 0;
+}
+
+/* Sidebar Projects header icon button matches AddProjectButton. */
+.kettu-import-sessions-btn {
+  flex: none;
+  margin: -4px 0;
+}
+
+.ui-as-app[data-collapsed] .kettu-import-sessions-btn {
+  display: none;
+}
+
+.kettu-ab-view__tools > .kettu-import-sessions-btn {
+  margin: 0;
 }

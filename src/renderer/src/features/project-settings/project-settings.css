@@ -79,6 +79,10 @@
   color: var(--shell-ink);
   font-weight: 500;
 }
+/* The list clips when scrolling in narrow views and rows sit 1 px apart, so focus rings stay inside. */
+.kettu-ps__pages > button:focus-visible {
+  outline-offset: -2px;
+}
 .kettu-ps__pages > button > span {
   min-width: 0;
   overflow: hidden;
@@ -271,7 +275,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The row's action takes the place of its branch while the row is pointed at; nothing moves. */
+/* The row's action takes the place of its branch while the row is pointed at; nothing moves. What
+   stands there is named, since `*` after a hover has everything inside any hovered element styled
+   again. */
 .kettu-ps__action {
   position: absolute;
   z-index: 1;
@@ -286,8 +292,8 @@
 .kettu-ps__action:focus-within {
   opacity: 1;
 }
-.kettu-ps__row:hover .kettu-ps__action ~ *,
-.kettu-ps__action:focus-within ~ * {
+.kettu-ps__row:hover .kettu-ps__action ~ .kettu-ps__branch,
+.kettu-ps__action:focus-within ~ .kettu-ps__branch {
   opacity: 0;
 }
 @media (hover: none) {
@@ -296,7 +302,7 @@
     order: 1;
     opacity: 1;
   }
-  .kettu-ps__row:hover .kettu-ps__action ~ * {
+  .kettu-ps__row:hover .kettu-ps__action ~ .kettu-ps__branch {
     opacity: 1;
   }
 }

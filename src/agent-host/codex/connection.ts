@@ -133,10 +133,10 @@ import {
   type Settings,
 } from './config'
 import {
+  codexCalibratedUsageUpdate,
   extractConfiguredPermissionConfig,
-  extractConfiguredReasoningEffort,
-  extractConfiguredReasoningSummary,
   extractConfiguredServiceTier,
+  readCodexSessionDefaults,
 } from './config-read'
 import { extractConfiguredMcp, type ConfiguredMcpServers } from './configured-mcp'
 import { estimateMcpServers, estimateSkills } from './context'
@@ -208,7 +208,7 @@ import type {
   UserInput,
 } from './protocol'
 import { neutralCodexCwd } from './neutral-cwd'
-import { readCodexDefaultMode, readCodexReasoningConfig } from './originator'
+import { readCodexDefaultMode } from './originator'
 import { isPersistentReasoningEffort } from '../sessions/default-mode-questions'
 import { CodexToolLoopController } from './tool-loop'
 import { codexContextWindows, type CodexContextWindows } from './context-windows'
@@ -449,6 +449,8 @@ interface ThreadRecord {
   configuredReasoningSummary: boolean
   /** Effective `features.default_mode_request_user_input` applied when opening/resuming this thread. */
   defaultModeRequestUserInput: boolean
+  /** Configured `model_auto_compact_token_limit` for this thread, or null when unset. */
+  autoCompactLimit: number | null
 }
 
 /** Wire response of Codex 0.164+ `thread/sample`. */
@@ -505,6 +507,7 @@ function threadRecord(
     nativePolicy: null,
     configuredReasoningSummary: false,
     defaultModeRequestUserInput: true,
+    autoCompactLimit: null,
   }
 }
 
@@ -1482,6 +1485,8 @@ export class CodexConnection implements AgentConnection {
     record.dynamicMcpServers = built.dynamicMcpServers
     record.configuredReasoningSummary = built.configuredReasoningSummary === true
     record.defaultModeRequestUserInput = built.defaultModeRequestUserInput !== false
+    record.autoCompactLimit = built.autoCompactLimit ?? null
+    record.mapper.setAutoCompactLimit(record.autoCompactLimit)
     this.windows.opened(record.id, built.window)
     if (built.skills) this.skillLists.opened(record.id, cwd, options, built.skills, saved)
   }
@@ -1501,20 +1506,14 @@ export class CodexConnection implements AgentConnection {
         : options.hidden === undefined
           ? await this.readConfigForSession(cwd)
           : null
-    let configuredSummary = configResponse
-      ? extractConfiguredReasoningSummary(configResponse, options.projectTrusted === true)
-      : null
-    let configuredEffort = configResponse
-      ? extractConfiguredReasoningEffort(configResponse, options.projectTrusted === true)
-      : null
-    if (configResponse === null && options.hidden === undefined && this.launch) {
-      const disk = await readCodexReasoningConfig(this.launch.env, {
-        platform: this.launch.platform,
-        specEnv: this.launch.spec.env,
-      })
-      configuredSummary = disk.summary
-      configuredEffort = disk.effort
-    }
+    const defaults = await readCodexSessionDefaults(
+      configResponse,
+      options.projectTrusted === true,
+      configResponse === null && options.hidden === undefined && this.launch
+        ? { env: this.launch.env, platform: this.launch.platform, specEnv: this.launch.spec.env }
+        : null,
+    )
+    const { summary: configuredSummary, effort: configuredEffort, autoCompactLimit } = defaults
     const disableForPersistent =
       knownEffort !== undefined
         ? isPersistentReasoningEffort(knownEffort)
@@ -1527,6 +1526,7 @@ export class CodexConnection implements AgentConnection {
     const meta = {
       configuredReasoningSummary: configuredSummary !== null,
       defaultModeRequestUserInput: built.defaultModeRequestUserInput,
+      autoCompactLimit,
     }
     const provider = options.providerLaunch?.codexThreadConfig
     if (provider) {
@@ -4007,22 +4007,15 @@ export class CodexConnection implements AgentConnection {
           snapshot?.modelContextWindow ||
           0
         if (size <= 0) continue
-        if (!currentUsage || currentUsage.used !== calibrated || currentUsage.size !== size) {
+        const nextUsage = codexCalibratedUsageUpdate(
+          currentUsage,
+          calibrated,
+          size,
+          record.autoCompactLimit,
+        )
+        if (nextUsage) {
           target.apply({
-            patches: [
-              {
-                op: 'session.update',
-                changes: {
-                  usage: {
-                    used: calibrated,
-                    size,
-                    cost: currentUsage?.cost ?? null,
-                    tokens: currentUsage?.tokens ?? null,
-                    ...(currentUsage?.cache ? { cache: currentUsage.cache } : {}),
-                  },
-                },
-              },
-            ],
+            patches: [{ op: 'session.update', changes: { usage: nextUsage } }],
             effects: [],
           })
         }

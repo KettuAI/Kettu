@@ -194,6 +194,7 @@ import {
   type Standing,
   type StandingTarget,
 } from './session-tools/plugin-caller'
+import { withOpenQuestion } from './session-tools/open-question'
 import { LIST_TARGETS_TOOL, LEVEL_NAMES } from './session-tools/schema'
 import {
   args,
@@ -2873,6 +2874,9 @@ export class SessionTools {
       caller,
       true,
     )
+    const parentId =
+      caller.external?.transport === 'plugin' ? caller.external.parentSessionId : undefined
+    if (parentId && remoteHost?.hostId) throw notAllowed('Plugin child must run on same host.')
     // Work in the Bot's own folder goes to a project through the same path as the main chat;
     // a Bot workspace Routine always routes through botDispatch so Bot grants and limits apply.
     const hasExplicitProject = typeof projectParam === 'string' && projectParam.trim() !== ''
@@ -3128,6 +3132,7 @@ export class SessionTools {
       })
       try {
         started = await this.deps.start(ownerId, {
+          ...(parentId === undefined ? {} : { parentId }),
           prompt,
           ...(value === undefined ? {} : { title: value }),
           ...(agentId === undefined ? {} : { agentId }),
@@ -3145,6 +3150,7 @@ export class SessionTools {
         this.noteStartSuccess(localFailureKey)
       } catch (error) {
         this.noteStartFailure(localFailureKey, error)
+        if (parentId !== undefined && error instanceof HostError) mapHostError(error)
         if (
           error instanceof HostError &&
           (error.code === 'invalid_params' || error.code === 'git_error')
@@ -4046,6 +4052,8 @@ export class SessionTools {
     const reported = external ? false : report(o)
     const urgent = now(o)
     const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
+    const told = (sent: CallToolResult) =>
+      withOpenQuestion(sent, this.deps.stepAsksUser, remoteHost?.hostId ?? null)
     const botId = this.callerBot(caller)
 
     if (remoteHost && remoteHost.hostId) {
@@ -4120,7 +4128,7 @@ export class SessionTools {
         const useNow = activeBot ? urgent && ownerDirect && activeBot.level !== 'read' : urgent
         const attributedBot = activeBot ?? ownWorkBot
         try {
-          return await this.deps.dispatcher!.sendRemoteFromTool({
+          const delivered = await this.deps.dispatcher!.sendRemoteFromTool({
             originSessionId: ownerId,
             targetHost: remoteHost,
             targetSessionId: sid,
@@ -4130,6 +4138,8 @@ export class SessionTools {
             ...(attributedBot ? { bot: attributedBot } : {}),
             ...(!activeBot && ownWorkBot ? { ownBotWork: true } : {}),
           })
+          if (reported && !reportFlag && !activeBot) this.deps.noteWorkDelegated?.(ownerId)
+          return delivered
         } catch (error) {
           await rearmed?.rollback().catch(() => {})
           throw error
@@ -4178,7 +4188,7 @@ export class SessionTools {
         }
       }
       const label = `session ${targetId} on "${remoteHost.name}"`
-      if (bot) return this.botSent(label, targetId, bot, delivery, urgent, allowBotNow)
+      if (bot) return told(this.botSent(label, targetId, bot, delivery, urgent, allowBotNow))
       const message =
         delivery.delivered === 'sent'
           ? `Sent to ${label}.`
@@ -4189,11 +4199,13 @@ export class SessionTools {
               : delivery.reason
                 ? `Could not send it now (${delivery.reason}); queued for ${label}, it goes when its turn ends.`
                 : `Queued for ${label}; it goes when its turn ends.`
-      return result(message, {
-        id: targetId,
-        delivered: delivery.delivered,
-        ...(delivery.reason ? { reason: delivery.reason } : {}),
-      })
+      return told(
+        result(message, {
+          id: targetId,
+          delivered: delivery.delivered,
+          ...(delivery.reason ? { reason: delivery.reason } : {}),
+        }),
+      )
     }
 
     const session = this.localTarget(caller, id(o, true))
@@ -4255,6 +4267,7 @@ export class SessionTools {
           const delivery = useNow
             ? await this.deps.sendFromBot!(session.id, value, from, { now: true })
             : await this.deps.sendFromBot!(session.id, value, from)
+          if (reported && !botReportFlag) this.deps.noteWorkDelegated?.(caller.sessionId)
           return { bot, delivery }
         }
         let sent: { bot: FromBot; delivery: ToolDelivery }
@@ -4287,14 +4300,9 @@ export class SessionTools {
             })
           }
         }
-        return this.botSent(
-          `"${titleOf(session)}" (id: ${session.id})`,
-          session.id,
-          sent.bot,
-          sent.delivery,
-          urgent,
-          allowNow,
-        )
+        const label = `"${titleOf(session)}" (id: ${session.id})`
+        const { bot, delivery } = sent
+        return told(this.botSent(label, session.id, bot, delivery, urgent, allowNow))
       }
     }
     // 鉴权通过且未走 handoffFollowUp / sendFromBot 时，向本地 bot_work 返工前显式重新武装任务状态。
@@ -4321,6 +4329,7 @@ export class SessionTools {
         },
         urgent,
       )
+      if (reported && !localReportFlag) this.deps.noteWorkDelegated?.(ownerId)
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
       mapHostError(error, {
@@ -4341,7 +4350,7 @@ export class SessionTools {
             : reason
               ? `Could not send it now (${reason}); queued for ${label}, it goes when its turn ends.`
               : `Queued for ${label}; it goes when its turn ends.`
-    return result(message, { id: session.id, delivered, ...(reason ? { reason } : {}) })
+    return told(result(message, { id: session.id, delivered, ...(reason ? { reason } : {}) }))
   }
 
   /** Switches an existing idle local or paired-host session's agent or options in place. */
@@ -4659,6 +4668,9 @@ export class SessionTools {
         ...(from !== undefined ? { from } : {}),
         ...(botUserSession ? { botUserSession: true } : {}),
       })
+      if (followUpText !== undefined && reported && from?.report === false) {
+        this.deps.noteWorkDelegated?.(ownerId)
+      }
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
       mapHostError(error, {
@@ -4980,6 +4992,9 @@ export class SessionTools {
         ...(attributedBot ? { bot: attributedBot } : {}),
         ...(botUserSession ? { botUserSession: true } : {}),
       })
+      if (params.followUpText !== undefined && params.reported && !reportFlag) {
+        this.deps.noteWorkDelegated?.(ownerId)
+      }
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
       mapHostError(error, {

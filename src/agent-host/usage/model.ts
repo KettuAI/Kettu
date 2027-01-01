@@ -4,7 +4,7 @@
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import type { UsageSource } from '@shared/usage'
-import prices from './prices.json'
+import prices from '../../../native/core/internal/usage/logs/prices.json'
 
 export type { UsageSource }
 
@@ -43,6 +43,8 @@ export interface UsageRow {
   usageUnknown?: boolean
   /** Read from a line a fork copied; the session it was copied from keeps the row. Not stored. */
   copied?: boolean
+  /** A backfill may add missing keys but must not replace existing rows. Not stored. */
+  insertOnly?: boolean
 }
 
 /** One model's part of a running total. */

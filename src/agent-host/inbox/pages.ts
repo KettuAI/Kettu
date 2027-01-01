@@ -54,6 +54,9 @@ export function pageOfItems(
   size: number,
   cursor?: string,
 ): AgentInboxPage {
+  if (!Number.isSafeInteger(size) || size < 1) {
+    throw invalidParams('page must be a positive integer')
+  }
   const after = cursor === undefined ? null : parseCursor(cursor)
   const rest = items
     .map((item) => ({ item, key: keyOf(item) }))

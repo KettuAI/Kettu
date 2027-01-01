@@ -281,6 +281,8 @@ export const claudeDiskReader: DiskSessionReader = {
         const slice = await readBoundedHeadTail(file, DEFAULT_HEAD_BYTES, DEFAULT_TAIL_BYTES)
         if (!slice || slice.size === 0) return null
         const stem = p.basename(file, '.jsonl')
+        // A fork can retain the source session ID in its copied records. Claude resumes by filename.
+        const hasNativeFilename = UUID_RE.exec(stem)?.[0] === stem
         const headUuids: string[] = []
         const tailUuids: string[] = []
         let compactStart: ClaudeTranscript['compactStart'] = null
@@ -297,7 +299,7 @@ export const claudeDiskReader: DiskSessionReader = {
         for (const line of headLines(slice)) {
           const parsed = parseClaudeTurnLine(line)
           if (!parsed) continue
-          if (parsed.sessionId) sessionId = parsed.sessionId
+          if (!hasNativeFilename && parsed.sessionId) sessionId = parsed.sessionId
           if (parsed.cwd && !cwd) cwd = parsed.cwd
           if (parsed.title) title = parsed.title
           if (parsed.model && !model) model = parsed.model

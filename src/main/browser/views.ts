@@ -65,6 +65,7 @@ import { createLogger } from '../log'
 import { isAuxiliaryWindow } from '../window'
 import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
 import type { AllowedSites } from '@shared/ipc'
+import { keepTree } from './accessibility-tree'
 import {
   ANNOTATE_BINDING,
   ANNOTATE_WORLD,
@@ -81,7 +82,8 @@ import {
 } from './cert-exceptions'
 import { appendConsoleError, parseCdpConsoleError } from './console-errors'
 import { deviceCommands, deviceOf, metricsOf } from './emulation'
-import { isBlockingBrowserNotice, LocalMediaRangeTracker } from './media-range'
+import { watchLoad } from './load-watch'
+import { isBlockingBrowserNotice, isUploadRequest, LocalMediaRangeTracker } from './media-range'
 import {
   classifyNavigationGuard,
   formResubmitMessage,
@@ -93,6 +95,7 @@ import {
 } from './navigation-replay'
 import { originOf, BrowserOrigins, type BrowserOriginStore } from './origins'
 import { PageOverlay, type OverlayParent } from './overlay'
+import { isHeldMouse, isUserActivationInput, pageKey } from './page-input'
 import { encodeNativeImageToDataUrl } from './png-encoder'
 import { BrowserPolicy, isAllowedNavigation, isHttp } from './policy'
 import {
@@ -223,6 +226,8 @@ interface Tab {
   /** 当前页面视图是否处于屏幕可见状态，用于在从可见切换为隐藏瞬间刷新 `lastShown`。 */
   shown: boolean
   loading: boolean
+  /** When its page last showed that its load gets on, in ms since the epoch. */
+  loadAliveAt: () => number
   /** Its page was released to stay within the live limit; showing it loads it again. */
   released: boolean
   /** The navigation that has not ended yet, by the page's promise handlers. */
@@ -319,18 +324,6 @@ function abortReason(signal?: AbortSignal): unknown {
   return signal?.reason ?? new Error('aborted')
 }
 
-function isUploadRequest(details: Electron.OnBeforeRequestListenerDetails): boolean {
-  if (details.resourceType === 'ping' || details.resourceType === 'cspReport') return false
-  const method = details.method?.toUpperCase()
-  if (!isHttp(details.url) || method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
-    return false
-  }
-  return (
-    Array.isArray(details.uploadData) &&
-    details.uploadData.some((part) => Boolean(part?.file || part?.blobUUID || part?.bytes?.length))
-  )
-}
-
 function normalizeDialogType(value: unknown): BrowserDialogType {
   return isBrowserDialogType(value) ? value : 'alert'
 }
@@ -400,64 +393,15 @@ interface Browser {
   devtoolsBounds: BrowserBounds | null
 }
 
-/**
- * 判断在 Agent 接管页面期间是否应拦截派发到底层网页的鼠标事件。
- * Agent 控制期间全面拦截用户的点击、滚动与悬停输入，防止滚动视口或触发 hover 菜单导致 Agent 点错元素；
- * Agent 自身通过 CDP 注入的输入在 holdsInput 中会因 isInjecting 为 true 而放行。
- */
-export function isHeldMouse(type: string): boolean {
-  return type.length > 0
-}
-
 /** How far a page zooms with a trackpad pinch, which magnifies it without laying it out again. */
 export const MAX_PINCH_ZOOM = 3
 
 /** How long a reset keeps a page at its own size, past Chromium's smart zoom or restored zoom. */
 const PINCH_RESET_MS = 300
 
-/** Input event types that represent an explicit user pointer or touch activation of a page. */
-export function isUserActivationInput(type: string): boolean {
-  return (
-    type === 'mouseDown' ||
-    type === 'contextMenu' ||
-    type === 'touchStart' ||
-    type === 'pointerDown' ||
-    type === 'gestureTapDown' ||
-    type === 'gestureTap'
-  )
-}
-
-/**
- * The page's own keys: `Mod+[`, `Mod+]`, `Mod+R`, `Mod+T`, `Mod+F`, `Alt+Cmd+I` / `Ctrl+Shift+I`,
- * and outside macOS `Alt+Left` and `Alt+Right` as well, the platform's back and forward in a browser.
- */
-export function pageKey(
-  input: Input,
-  platform: NodeJS.Platform,
-): 'back' | 'forward' | 'reload' | 'new-tab' | 'find' | 'devtools' | null {
-  if (input.type !== 'keyDown' || input.isAutoRepeat) return null
-  const key = input.key.toLowerCase()
-  const isKeyI = input.code === 'KeyI' || key === 'i'
-  if (platform === 'darwin') {
-    if (input.meta && input.alt && !input.control && !input.shift && isKeyI) return 'devtools'
-  } else {
-    if (input.control && input.shift && !input.alt && !input.meta && isKeyI) return 'devtools'
-  }
-  if (input.alt) {
-    if (platform === 'darwin' || input.control || input.meta || input.shift) return null
-    return input.code === 'ArrowLeft' ? 'back' : input.code === 'ArrowRight' ? 'forward' : null
-  }
-  if (!(platform === 'darwin' ? input.meta : input.control)) return null
-  if (input.key === '[') return 'back'
-  if (input.key === ']') return 'forward'
-  if (key === 't' && !input.shift) return 'new-tab'
-  if ((input.code === 'KeyF' || key === 'f') && !input.shift) return 'find'
-  return key === 'r' ? 'reload' : null
-}
-
 export interface BrowserViewsDeps {
-  /** The window the pages sit over; null while none exists. */
-  window(): BrowserWindow | null
+  /** The window a session's pages sit over, the main one without a session; null while none exists. */
+  window(sessionId?: string): BrowserWindow | null
   /** 无可见主窗口时按需创建隐藏宿主窗口承载后台内置浏览器；未提供时保持无窗口报错 */
   ensureWindow?(): BrowserWindow | null
   /** 当前是否允许按需创建隐藏宿主窗口（例如应用退出流程中返回 false） */
@@ -587,6 +531,7 @@ export class BrowserViews {
           },
           () => {
             if (tab) this.emitTab(tab)
+            this.scheduleIdleRelease()
           },
         )
       },
@@ -604,7 +549,7 @@ export class BrowserViews {
       ...(deps.originWaitMs !== undefined ? { waitMs: deps.originWaitMs } : {}),
     })
     this.overlay = new PageOverlay({
-      window: () => deps.window(),
+      window: () => deps.window(this.tabs.get(this.overlayTab ?? '')?.sessionId),
       systemLocale: deps.systemLocale ?? 'en',
       settings: () => deps.settings!(),
       themes: () => deps.themes!(),
@@ -831,7 +776,7 @@ export class BrowserViews {
       const attached =
         this.tabsOf(browser).some(
           (tab) => tab.hostWindow === window || tab.devtoolsHostWindow === window,
-        ) || this.visibleWindow() === window
+        ) || this.visibleWindow(browser.sessionId) === window
       if (!attached) continue
       if (browser.shown || browser.frozen || browser.devtoolsFrozen) {
         browser.shown = false
@@ -994,7 +939,7 @@ export class BrowserViews {
     browser.framed = true
     browser.pageFrameHidden = false
     this.lastBounds = bounds
-    const visible = this.visibleWindow()
+    const visible = this.visibleWindow(sessionId)
     const movedSessions = visible
       ? this.reattachToWindow(visible, browser, { deferBrowser: browser })
       : null
@@ -1131,10 +1076,22 @@ export class BrowserViews {
     )
   }
 
-  /** 返回当前可用的可见桌面主窗口 */
-  private visibleWindow(): BrowserWindow | null {
-    const window = this.deps.window()
+  /** 返回承载该会话的可见窗口：会话自己的独立窗口，否则为主窗口 */
+  private visibleWindow(sessionId?: string): BrowserWindow | null {
+    const window = this.deps.window(sessionId)
     return window !== null && !window.isDestroyed() ? window : null
+  }
+
+  /** Whether `window` can show a session's pages: the main window, or one session's own. */
+  private isHost(window: BrowserWindow): boolean {
+    const shows = (sessionId?: string) => this.visibleWindow(sessionId) === window
+    return shows() || [...this.browsers.keys()].some(shows)
+  }
+
+  /** Whether a session shows in another window than `window`. */
+  private isElsewhere(sessionId: string, window: BrowserWindow): boolean {
+    const own = this.visibleWindow(sessionId)
+    return own !== null && own !== window
   }
 
   /** 返回当前存活的后台隐藏宿主窗口 */
@@ -1168,8 +1125,8 @@ export class BrowserViews {
   }
 
   /** 优先返回可见桌面主窗口，无可见窗口时按需回退到隐藏宿主窗口 */
-  private resolveHostWindow(createIfMissing: boolean): BrowserWindow | null {
-    const visible = this.visibleWindow()
+  private resolveHostWindow(createIfMissing: boolean, sessionId: string): BrowserWindow | null {
+    const visible = this.visibleWindow(sessionId)
     if (visible) return visible
     const hidden = this.liveHiddenWindow()
     if (hidden) return hidden
@@ -1263,6 +1220,7 @@ export class BrowserViews {
       }
     }
     for (const tab of this.tabs.values()) {
+      if (this.isElsewhere(tab.sessionId, window)) continue
       const pageStale =
         tab.view !== null &&
         ((hidden !== null && hidden !== window && tab.hostWindow === hidden) ||
@@ -1336,6 +1294,7 @@ export class BrowserViews {
     let moved = false
     this.preservingHostFocus(window, () => {
       for (const tab of this.tabs.values()) {
+        if (this.isElsewhere(tab.sessionId, window)) continue
         if (this.attachTabToWindow(tab, window)) moved = true
       }
     })
@@ -1353,11 +1312,14 @@ export class BrowserViews {
    * 无损迁入后台隐藏宿主窗口，避免在途或远程浏览器会话被窗口关闭打断。
    */
   parkDrivingViews(closingWindow: BrowserWindow): void {
+    // A session's own window leaves every page to the main window, which shows the session next.
+    const main = this.visibleWindow()
+    const adopting = main !== closingWindow ? main : null
     const toPark: { browser: Browser; tab: Tab }[] = []
     for (const browser of this.browsers.values()) {
       const driving =
         browser.driving || (this.deps.control?.(browser.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
-      if (!driving) continue
+      if (!driving && !adopting) continue
       for (const tab of this.tabsOf(browser)) {
         if (tab.view && tab.hostWindow === closingWindow) {
           toPark.push({ browser, tab })
@@ -1365,7 +1327,7 @@ export class BrowserViews {
       }
     }
     if (toPark.length === 0) return
-    const hidden = this.acquireHiddenWindow()
+    const hidden = adopting ?? this.acquireHiddenWindow()
     if (!hidden) return
     for (const { browser, tab } of toPark) {
       const view = tab.view
@@ -1409,6 +1371,7 @@ export class BrowserViews {
     this.hostFocus.delete(closedWindow)
     const hidden = this.liveHiddenWindow()
     for (const [sessionId, browser] of [...this.browsers]) {
+      if (this.isElsewhere(sessionId, closedWindow)) continue
       const keptInHidden =
         hidden !== null &&
         this.tabsOf(browser).some((tab) => tab.view !== null && tab.hostWindow === hidden)
@@ -1653,7 +1616,7 @@ export class BrowserViews {
     // Hidden views (sidebar closed, another tab/session shown, frozen, or hidden window) do not
     // pump compositor frames on macOS Chromium unless a frame subscription holds a capturer ref.
     let releaseFrames: (() => void) | null = null
-    if (!this.isShown(tab) || !this.isWindowVisible()) {
+    if (!this.isShown(tab) || !this.isWindowVisible(tab.sessionId)) {
       releaseFrames = this.subscribeFrames(tab)
       this.invalidateTab(tab)
     }
@@ -1985,7 +1948,7 @@ export class BrowserViews {
       return 'closed'
     }
     if (mode === 'docked') {
-      const hostWindow = this.resolveHostWindow(false)
+      const hostWindow = this.resolveHostWindow(false, tab.sessionId)
       if (!hostWindow || hostWindow.isDestroyed()) return tab.devtoolsMode
       if (tab.devtoolsMode === 'docked' && tab.devtoolsView) {
         if (tab.devtoolsHostWindow !== hostWindow) {
@@ -2092,7 +2055,7 @@ export class BrowserViews {
     browser.devtoolsBounds = bounds
     const selected = this.selectedTab(browser)
     if (selected && selected.devtoolsMode === 'docked') {
-      const visible = this.visibleWindow()
+      const visible = this.visibleWindow(sessionId)
       if (visible && selected.devtoolsView && selected.devtoolsHostWindow !== visible) {
         this.reparentDevToolsToWindow(selected, visible)
         this.reclaimHiddenWindowIfIdle()
@@ -2200,6 +2163,7 @@ export class BrowserViews {
     if (tab.loading && !contents.isLoading()) {
       tab.loading = false
       this.emitTab(tab)
+      this.scheduleIdleRelease()
     }
   }
 
@@ -2337,8 +2301,8 @@ export class BrowserViews {
         browser.frozen = false
         browser.frozenStill = null
         this.syncThrottling(browser)
-        this.syncHostFocus(this.visibleWindow())
-        this.preservingHostFocus(this.visibleWindow(), () => {
+        this.syncHostFocus(this.visibleWindow(browser.sessionId))
+        this.preservingHostFocus(this.visibleWindow(browser.sessionId), () => {
           this.present(browser)
           this.syncOverlay()
         })
@@ -2436,8 +2400,8 @@ export class BrowserViews {
         browser.devtoolsFrozen = false
         browser.devtoolsFrozenStill = null
         this.syncThrottling(browser)
-        this.syncHostFocus(this.visibleWindow())
-        this.preservingHostFocus(this.visibleWindow(), () => {
+        this.syncHostFocus(this.visibleWindow(browser.sessionId))
+        this.preservingHostFocus(this.visibleWindow(browser.sessionId), () => {
           this.present(browser)
         })
       },
@@ -2699,6 +2663,7 @@ export class BrowserViews {
     for (const tab of this.tabsOf(browser)) {
       const keepWarm = driving || (browser.shown && browser.frozen && tab.id === selectedId)
       this.contentsOf(tab)?.setBackgroundThrottling(!keepWarm)
+      keepTree(this.contentsOf(tab), driving)
       const keepDevToolsWarm = browser.shown && browser.devtoolsFrozen && tab.id === selectedId
       this.devtoolsContentsOf(tab)?.setBackgroundThrottling(!keepDevToolsWarm)
     }
@@ -2761,6 +2726,7 @@ export class BrowserViews {
       lastShown: Date.now(),
       shown: false,
       loading: false,
+      loadAliveAt: () => 0,
       released: false,
       pending: null,
       asking: false,
@@ -2816,7 +2782,7 @@ export class BrowserViews {
    */
   private present(browser: Browser): void {
     const selected = browser.strip.selected
-    const window = this.visibleWindow()
+    const window = this.visibleWindow(browser.sessionId)
     const movedSessions = window
       ? this.reattachToWindow(window, browser.shown ? browser : undefined, {
           deferBrowser: browser,
@@ -2957,7 +2923,8 @@ export class BrowserViews {
     // Chromium reports the held-up navigation as finished; it settles when the answer comes.
     tab.loading = false
     this.originWaiters(tab.sessionId, true)
-    void this.origins.ask(tab.sessionId, origin, tab.id).then((decision) => {
+    const answer = this.origins.ask(tab.sessionId, origin, tab.id)
+    void answer.then((decision) => {
       tab.asking = false
       if (pendingNav) this.navReplay.endOriginPrompt(tab.id, pendingNav)
       this.originWaiters(tab.sessionId, false)
@@ -2996,6 +2963,8 @@ export class BrowserViews {
       })
       this.emitTab(tab)
     })
+    // Once the above has dealt with the answer, only a load it let through may keep the tab.
+    void answer.finally(() => this.scheduleIdleRelease())
   }
 
   /**
@@ -3021,10 +2990,10 @@ export class BrowserViews {
     const restart = (): void => {
       if (done) return
       clearTimeout(timer)
-      timer = setTimeout(
-        () => finish({ ok: false, error: 'Navigation timed out' }),
-        NAVIGATION_TIMEOUT_MS,
-      )
+      timer = setTimeout(() => {
+        finish({ ok: false, error: 'Navigation timed out' })
+        this.scheduleIdleRelease()
+      }, NAVIGATION_TIMEOUT_MS)
     }
     restart()
     tab.pending = finish
@@ -3074,7 +3043,7 @@ export class BrowserViews {
     const hadView = tab.view !== null
     const view = tab.view ?? this.create(tab)
     if (hadView) {
-      const visible = this.visibleWindow()
+      const visible = this.visibleWindow(tab.sessionId)
       if (visible && tab.hostWindow !== visible) {
         const moved = this.reattachToWindow(visible, this.browsers.get(tab.sessionId))
         if (moved.size > 0) this.syncOverlay()
@@ -3100,7 +3069,7 @@ export class BrowserViews {
   /** Whether the pane shows this tab now. */
   private isShown(tab: Tab): boolean {
     const browser = this.browsers.get(tab.sessionId)
-    const hostWindow = tab.hostWindow ?? this.visibleWindow()
+    const hostWindow = tab.hostWindow ?? this.visibleWindow(tab.sessionId)
     return (
       !!browser &&
       browser.shown &&
@@ -3114,7 +3083,7 @@ export class BrowserViews {
 
   /** Makes the tab's page, adopting a popup's contents that Chromium made for `window.open`. */
   private create(tab: Tab, adopt?: WebContents): WebContentsView {
-    const window = this.resolveHostWindow(true)
+    const window = this.resolveHostWindow(true, tab.sessionId)
     if (!window || window.isDestroyed()) throw new NoBrowserWindowError()
     this.releaseFor(tab)
     const view = adopt
@@ -3169,7 +3138,6 @@ export class BrowserViews {
       const controlActive = (this.deps.control?.(tab.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
       const agentInTurn = browser?.strip.agent === tab.id && (controlActive || !!browser?.driving)
       const busy =
-        tab.loading ||
         tab.asking ||
         tab.pending !== null ||
         tab.dialog !== null ||
@@ -3181,6 +3149,7 @@ export class BrowserViews {
         live: tab.view !== null,
         lastShown: tab.lastShown,
         keep: tab === making || onScreen || agentInTurn || busy,
+        loadAliveAt: tab.loading ? tab.loadAliveAt() : null,
       }
     })
   }
@@ -3333,8 +3302,8 @@ export class BrowserViews {
     if (viewport.name === 'desktop' && scale === 1 && tab.frozenDesktopWidth === null) {
       const browser = this.browsers.get(tab.sessionId)
       const onVisibleWindow =
-        this.isWindowVisible() &&
-        (tab.hostWindow === null || tab.hostWindow === this.visibleWindow())
+        this.isWindowVisible(tab.sessionId) &&
+        (tab.hostWindow === null || tab.hostWindow === this.visibleWindow(tab.sessionId))
       if (browser?.framed && this.isShown(tab) && onVisibleWindow) return false
     }
     return true
@@ -3518,8 +3487,8 @@ export class BrowserViews {
   }
 
   /** Whether the host window can currently present native browser views. */
-  private isWindowVisible(): boolean {
-    const window = this.deps.window()
+  private isWindowVisible(sessionId: string): boolean {
+    const window = this.deps.window(sessionId)
     if (!window || window.isDestroyed()) return false
     if (typeof window.isVisible === 'function' && !window.isVisible()) return false
     if (typeof window.isMinimized === 'function' && window.isMinimized()) return false
@@ -3730,7 +3699,7 @@ export class BrowserViews {
   }
 
   private isHostWindowFocused(window: BrowserWindow | null): window is BrowserWindow {
-    if (!window || window.isDestroyed() || window !== this.visibleWindow()) return false
+    if (!window || window.isDestroyed() || !this.isHost(window)) return false
     if (typeof window.isFocused === 'function' && !window.isFocused()) return false
     return liveContents(window) !== null
   }
@@ -3747,7 +3716,7 @@ export class BrowserViews {
 
   /** Watches the visible host window's renderer focus transitions without leaking destroyed windows. */
   private watchHostWindow(window: BrowserWindow): HostFocusState | null {
-    if (window.isDestroyed() || window !== this.visibleWindow()) return null
+    if (window.isDestroyed() || !this.isHost(window)) return null
     const existing = this.hostFocus.get(window)
     if (existing) return existing
     const contents = liveContents(window)
@@ -3880,7 +3849,7 @@ export class BrowserViews {
     tab.activeUploads.clear()
     this.mediaRange.clearTab(tab.id)
     const view = tab.view
-    const hostWindow = tab.hostWindow ?? this.visibleWindow()
+    const hostWindow = tab.hostWindow ?? this.visibleWindow(tab.sessionId)
     const keepHostFocus = this.isHostRendererFocused(hostWindow)
     const wasTabFocused = view ? this.isContentsFocused(view.webContents) : false
     tab.view = null
@@ -3996,6 +3965,7 @@ export class BrowserViews {
   private wire(tab: Tab, view: WebContentsView): void {
     const contents = view.webContents
     const emit = () => this.emitTab(tab)
+    tab.loadAliveAt = watchLoad(contents)
     contents.on('did-start-loading', () => {
       this.syncHostFocus(tab.hostWindow)
       tab.loading = true
@@ -4131,6 +4101,7 @@ export class BrowserViews {
       emit()
       if (tab.asking) return
       this.endNavigation(tab, { ok: false, error })
+      this.scheduleIdleRelease()
     })
     // A crashed or hung page shows as it was; the pane says so, with Reload.
     const fail = (kind: 'crashed' | 'unresponsive', message: string): void => {
@@ -4142,6 +4113,7 @@ export class BrowserViews {
       if (this.browsers.get(tab.sessionId)?.strip.agent === tab.id) {
         this.deps.failed?.(tab.sessionId, kind, message)
       }
+      this.scheduleIdleRelease()
     }
     contents.on('render-process-gone', (_event, details) => {
       // A page closed on purpose is gone before its renderer.
@@ -4152,7 +4124,6 @@ export class BrowserViews {
       if (browser && browser.strip.selected === tab.id) this.abortPendingThaw(browser)
       log.warn(`A page's renderer is gone: ${details.reason} (${details.exitCode})`)
       fail('crashed', 'The page crashed.')
-      this.scheduleIdleRelease()
     })
     contents.on('unresponsive', () => {
       log.warn('A page stopped responding')
@@ -4321,7 +4292,7 @@ export class BrowserViews {
       tab.consoleErrors = []
       const browser = this.browsers.get(tab.sessionId)
       if (browser && browser.strip.selected === tab.id) this.cancelFreeze(browser)
-      const hostWindow = tab.hostWindow ?? this.visibleWindow()
+      const hostWindow = tab.hostWindow ?? this.visibleWindow(tab.sessionId)
       const keepHostFocus = this.isHostRendererFocused(hostWindow)
       const wasTabFocused = this.isContentsFocused(contents)
       if (hostWindow && !hostWindow.isDestroyed()) hostWindow.contentView.removeChildView(view)
@@ -4354,12 +4325,12 @@ export class BrowserViews {
   /** Mod+T typed in a page or its overlay: a new tab, whose address field takes the keys. */
   private newTabFromKey(sessionId: string): void {
     if (this.newTab(sessionId) === null) return
-    liveContents(this.deps.window())?.focus()
+    liveContents(this.deps.window(sessionId))?.focus()
   }
 
   /** Mod+F typed in a page or its overlay: return focus to the window and open the find bar. */
   private openFindFromKey(sessionId: string): void {
-    const contents = liveContents(this.deps.window())
+    const contents = liveContents(this.deps.window(sessionId))
     if (!contents) return
     contents.focus()
     sendEvent(contents, 'app:shortcut', {
@@ -4410,7 +4381,7 @@ export class BrowserViews {
 
   private isDevToolsShown(tab: Tab): boolean {
     const browser = this.browsers.get(tab.sessionId)
-    const hostWindow = tab.devtoolsHostWindow ?? tab.hostWindow ?? this.visibleWindow()
+    const hostWindow = tab.devtoolsHostWindow ?? tab.hostWindow ?? this.visibleWindow(tab.sessionId)
     return (
       !!browser &&
       browser.shown &&
@@ -4599,11 +4570,13 @@ export class BrowserViews {
     }
     if (dtView) {
       const keepHostFocus =
-        dtHost !== null && dtHost === this.visibleWindow() && this.isHostRendererFocused(dtHost)
+        dtHost !== null &&
+        dtHost === this.visibleWindow(tab.sessionId) &&
+        this.isHostRendererFocused(dtHost)
       const wasFocused = this.isContentsFocused(dtView.webContents)
       if (dtHost && !dtHost.isDestroyed()) dtHost.contentView.removeChildView(dtView)
       if (!dtView.webContents.isDestroyed()) dtView.webContents.close()
-      if (keepHostFocus || wasFocused) this.restoreHostFocus(this.visibleWindow())
+      if (keepHostFocus || wasFocused) this.restoreHostFocus(this.visibleWindow(tab.sessionId))
     }
     this.closeDetachedDevToolsWindow(tab)
     if (wasOpen && !tab.shown) tab.lastShown = Date.now()
@@ -4690,7 +4663,7 @@ export class BrowserViews {
     if (this.isReadOnly(tab.sessionId)) return true
     if (this.isAgentControlled(tab)) return true
     if (tab.pending !== null) return true
-    const visible = this.visibleWindow()
+    const visible = this.visibleWindow(tab.sessionId)
     if (!visible) return true
     const hidden = this.liveHiddenWindow()
     if (hidden && tab.hostWindow === hidden) return true
@@ -4923,7 +4896,7 @@ export class BrowserViews {
     )
     if (!annotation) return
     // Return keyboard focus to the host window so the session composer can immediately accept notes.
-    liveContents(this.deps.window())?.focus()
+    liveContents(this.deps.window(tab.sessionId))?.focus()
     this.deps.annotated?.({ sessionId: tab.sessionId, tabId: tab.id, annotation })
   }
 
@@ -5013,7 +4986,7 @@ export class BrowserViews {
     const shortcuts = this.deps.settings?.().shortcuts
     const key = forwardedKey(input, process.platform, shortcuts?.overrides, shortcuts?.captureArea)
     if (!key) return false
-    const contents = liveContents(this.deps.window())
+    const contents = liveContents(this.deps.window(sessionId))
     if (!contents) return true
     // Mod+L goes to the pane's address field, which needs the keyboard back from the page.
     if (key.key.toLowerCase() === 'l' && !key.shiftKey && !key.altKey) contents.focus()
@@ -5038,9 +5011,21 @@ export class BrowserViews {
     return this.deps.settings?.().appearance.zoom ?? 1
   }
 
+  /** The browser the overlay is for: of those in view the one an agent uses, in front first. */
+  private overlayBrowser(): Browser | undefined {
+    const uses = (b: Browser) => (this.deps.control?.(b.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
+    const front = (b: Browser) => this.visibleWindow(b.sessionId)?.isFocused?.() === true
+    const seen = [...this.browsers.values()].filter((b) => {
+      const window = this.visibleWindow(b.sessionId)
+      const covered = window !== null && this.htmlFullscreenWindows.has(window)
+      return b.shown && !b.frozen && !b.pageFrameHidden && !covered
+    })
+    return seen.find((b) => uses(b) && front(b)) ?? seen.find(uses) ?? seen[0]
+  }
+
   /** Where the overlay goes for a tab: beside the page, over the same box. */
   private overlayParent(tab: Tab): OverlayParent | null {
-    const window = this.deps.window()
+    const window = this.deps.window(tab.sessionId)
     const contents = this.contentsOf(tab)
     if (!tab.view || !contents || !window || window.isDestroyed()) return null
     const browser = this.browsers.get(tab.sessionId)
@@ -5061,11 +5046,7 @@ export class BrowserViews {
    * user's other tabs never get it.
    */
   private syncOverlay(): void {
-    const window = this.visibleWindow()
-    const hostFullscreen = Boolean(window && this.htmlFullscreenWindows.has(window))
-    const browser = hostFullscreen
-      ? undefined
-      : [...this.browsers.values()].find((b) => b.shown && !b.frozen && !b.pageFrameHidden)
+    const browser = this.overlayBrowser()
     const agentId = browser?.strip.agent ?? null
     const shown =
       browser && agentId !== null && browser.strip.selected === agentId
@@ -5227,8 +5208,10 @@ export class BrowserViews {
         }
       }
       // Agent 结束对浏览器控制时，从此刻重新开始隐藏空闲计时，避免长回合结束后立刻被回收。
-      if ((this.deps.control?.(sessionId) ?? IDLE_CONTROL).kind === 'idle' && browser.strip.agent) {
-        const agentTab = this.tabs.get(browser.strip.agent)
+      if ((this.deps.control?.(sessionId) ?? IDLE_CONTROL).kind === 'idle') {
+        // `setDriving` says so after the check below, or never when the turn changed browsers.
+        browser.driving = false
+        const agentTab = browser.strip.agent ? this.tabs.get(browser.strip.agent) : null
         if (agentTab && !agentTab.shown) agentTab.lastShown = Date.now()
       }
       this.syncThrottling(browser)

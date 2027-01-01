@@ -576,6 +576,121 @@ describe('GitService independent AutoFix PR watch poll pool', () => {
     await service.dispose()
   })
 
+  /** A watched pull request that is green and never changes by itself, and its checkout. */
+  function quietPullRequest() {
+    vi.useFakeTimers()
+    const url = 'https://github.com/acme/repo/pull/90'
+    const folder = '/tmp/demo-repo'
+    const passed = { name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }
+    const state = { asked: 0, title: 'Quiet', ahead: 1, checks: [passed] }
+    const answer = (stdout: string) => ({ code: 0, stdout, stderr: '', failure: null, message: '' })
+    const exec: Exec = async (cmd, args) => {
+      if (cmd === 'git') {
+        if (args[0] === 'rev-parse') return answer(`${folder}\n${folder}/.git\n${folder}/.git\n`)
+        if (args[0] === 'config') {
+          return answer(
+            'remote.origin.url\nhttps://github.com/acme/repo.git\0' +
+              'branch.feat/90.remote\norigin\0branch.feat/90.merge\nrefs/heads/feat/90\0',
+          )
+        }
+        if (args[0] !== 'status') return answer('')
+        return answer(
+          `# branch.oid ${'a'.repeat(40)}\0# branch.head feat/90\0` +
+            `# branch.upstream origin/feat/90\0# branch.ab +${state.ahead} -0\0`,
+        )
+      }
+      if (args[0] === '--version') return answer('gh version 2.70.0\n')
+      if (args[0] === 'auth') return answer('github.com\n  Logged in to github.com account dev')
+      state.asked += 1
+      return answer(
+        JSON.stringify({
+          url,
+          number: 90,
+          title: state.title,
+          state: 'OPEN',
+          isDraft: false,
+          headRefName: 'feat/90',
+          baseRefName: 'main',
+          headRefOid: 'sha-90',
+          statusCheckRollup: state.checks,
+          reviewDecision: null,
+          mergeStateStatus: 'CLEAN',
+          updatedAt: '2026-11-30T00:00:00Z',
+        }),
+      )
+    }
+    const service = createGitService({ env: process.env, log: () => {} }, { exec })
+    service.watchAutoFixPullRequest(url, folder)
+    /** How often it is asked about while the seconds pass. */
+    const askedIn = async (seconds: number): Promise<number> => {
+      const before = state.asked
+      await vi.advanceTimersByTimeAsync(seconds * 1000)
+      return state.asked - before
+    }
+    return { service, url, folder, state, askedIn }
+  }
+
+  it('asks less and less about a pull request that stays quiet, until it changes', async () => {
+    const { service, state, askedIn } = quietPullRequest()
+    expect(await askedIn(10)).toBe(1)
+    expect(await askedIn(5 * 60)).toBe(15)
+    expect(await askedIn(10 * 60)).toBe(20)
+    expect(await askedIn(45 * 60)).toBe(45)
+    expect(await askedIn(60 * 60)).toBe(30)
+    state.title = 'No longer quiet'
+    expect(await askedIn(120)).toBe(1)
+    expect(await askedIn(5 * 60)).toBe(15)
+    expect(await askedIn(10 * 60)).toBe(20)
+    await service.dispose()
+  })
+
+  it('asks as often as before for as long as a check runs, also once another failed', async () => {
+    const { service, state, askedIn } = quietPullRequest()
+    const running = { name: 'e2e', status: 'IN_PROGRESS', conclusion: '' }
+    state.checks = [running]
+    await askedIn(2 * 60 * 60)
+    expect(await askedIn(60)).toBe(6)
+    state.checks = [running, { name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' }]
+    await askedIn(2 * 60 * 60)
+    expect(await askedIn(60)).toBe(3)
+    await service.dispose()
+  })
+
+  it.each<[string, (quiet: ReturnType<typeof quietPullRequest>) => void | Promise<unknown>]>([
+    ['the user opens it', ({ service, url }) => service.pullRequestOpened(url)],
+    [
+      'the user opens it after the computer slept',
+      ({ service, url }) => {
+        vi.setSystemTime(Date.now() + 8 * 60 * 60_000)
+        service.pullRequestOpened(url)
+      },
+    ],
+    ['a turn ends in its folder', ({ service, folder }) => service.turnEnded(folder, 's')],
+    [
+      'its branch is pushed',
+      ({ service, folder, state }) => {
+        state.ahead = 0
+        return service.status(folder)
+      },
+    ],
+    [
+      'something else reads that it changed',
+      ({ service, url, state }) => {
+        state.title = 'No longer quiet'
+        return service.pullRequest(url, true)
+      },
+    ],
+  ])('asks often about a quiet pull request again once %s', async (_name, happen) => {
+    const quiet = quietPullRequest()
+    await quiet.askedIn(10 + 2 * 60 * 60)
+    await quiet.service.status(quiet.folder)
+    expect(await quiet.askedIn(1)).toBe(0)
+    await happen(quiet)
+    expect(await quiet.askedIn(20)).toBe(1)
+    expect(await quiet.askedIn(60)).toBe(3)
+    await quiet.service.dispose()
+  })
+
   it('prevents fork or closed PR loads from clobbering checked-out branch currentPullRequest state (M-5)', async () => {
     const execFileAsync = promisify(execFile)
     const repo = await tempFolder('kettu-git-sync-m5-')

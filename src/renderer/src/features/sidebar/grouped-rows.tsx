@@ -117,7 +117,7 @@ function pointerOf(event: DragStartEvent | DragMoveEvent | DragEndEvent): { x: n
 }
 
 /**
- * Lists `items` under their groups, then the ones in none, with sibling-bridge drag & drop for
+ * Lists the `items` in no group, then the groups with theirs, with sibling-bridge drag & drop for
  * reordering groups and dragging rows into, out of, and across groups without shadowing inner
  * session row draggables. Items name themselves by `path`, whatever kind of row they are.
  */
@@ -275,16 +275,34 @@ export function GroupedRows<T extends GroupItem, G extends ProjectGroup>({
           : null
       }
 
-      // 3b. Natural vertical overshoot below the last ungrouped project row.
-      const ungroupedProjectEls = projectEls.filter((el) => !el.dataset.pgProjectGroup)
-      const lastUngroupedEl = ungroupedProjectEls.at(-1)
-      if (lastUngroupedEl) {
-        const lastRect = lastUngroupedEl.getBoundingClientRect()
-        if (point.y > lastRect.bottom && point.y <= lastRect.bottom + SORTABLE_DROP_SLOP_Y_PX) {
-          const targetPath = lastUngroupedEl.dataset.pgProjectPath!
+      // 3b. The drop zone below the groups that takes a row out of its group.
+      const zoneEl = container.querySelector<HTMLElement>('[data-pg-ungrouped-zone]')
+      if (zoneEl) {
+        const rect = zoneEl.getBoundingClientRect()
+        if (point.y >= rect.top - 4 && point.y <= rect.bottom + 16) {
           const plan = planDrop({
             draggedPath: source.path,
-            target: { kind: 'project-slot', targetPath, targetGroupId: null, position: 'after' },
+            target: { kind: 'to-ungrouped' },
+          })
+          return plan ? { kind: 'to-ungrouped', draggedPath: source.path, plan } : null
+        }
+      }
+
+      // 4. Natural vertical overshoot below the last row in no group, or below the list's last row.
+      const listBottom = container.getBoundingClientRect().bottom
+      const lastEls = [
+        projectEls.findLast((el) => !el.dataset.pgProjectGroup),
+        projectEls.findLast((el) => el.getBoundingClientRect().bottom >= listBottom - 4),
+      ]
+      for (const lastEl of lastEls) {
+        if (!lastEl) continue
+        const lastRect = lastEl.getBoundingClientRect()
+        if (point.y > lastRect.bottom && point.y <= lastRect.bottom + SORTABLE_DROP_SLOP_Y_PX) {
+          const targetPath = lastEl.dataset.pgProjectPath!
+          const targetGroupId = lastEl.dataset.pgProjectGroup || null
+          const plan = planDrop({
+            draggedPath: source.path,
+            target: { kind: 'project-slot', targetPath, targetGroupId, position: 'after' },
           })
           return plan
             ? {
@@ -296,32 +314,6 @@ export function GroupedRows<T extends GroupItem, G extends ProjectGroup>({
               }
             : null
         }
-      }
-
-      // 4. Ungrouped drop zone when dragging a grouped project out to top-level.
-      const ungroupedEl = container.querySelector<HTMLElement>('[data-pg-ungrouped-zone]')
-      if (ungroupedEl) {
-        const rect = ungroupedEl.getBoundingClientRect()
-        if (point.y >= rect.top - 4 && point.y <= rect.bottom + 16) {
-          const plan = planDrop({
-            draggedPath: source.path,
-            target: { kind: 'to-ungrouped' },
-          })
-          return plan ? { kind: 'to-ungrouped', draggedPath: source.path, plan } : null
-        }
-      }
-
-      const containerRect = container.getBoundingClientRect()
-      if (
-        source.groupId !== null &&
-        point.y > containerRect.bottom - 12 &&
-        point.y <= containerRect.bottom + 28
-      ) {
-        const plan = planDrop({
-          draggedPath: source.path,
-          target: { kind: 'to-ungrouped' },
-        })
-        return plan ? { kind: 'to-ungrouped', draggedPath: source.path, plan } : null
       }
 
       return null
@@ -396,6 +388,25 @@ export function GroupedRows<T extends GroupItem, G extends ProjectGroup>({
           className="kettu-pg-list"
           data-pg-dragging={dragging !== null || undefined}
         >
+          {partitioned.ungrouped.length > 0 && (
+            <div className="kettu-pg-ungrouped">
+              {partitioned.ungrouped.map((item) => (
+                <DraggableSlot
+                  key={item.path}
+                  item={item}
+                  groupId={null}
+                  disabled={!canDragItems}
+                  isDragging={dragging?.kind === 'item' && dragging.path === item.path}
+                  dropPosition={
+                    dropTarget?.kind === 'item-slot' && dropTarget.targetPath === item.path
+                      ? dropTarget.position
+                      : null
+                  }
+                  renderItem={renderItem}
+                />
+              ))}
+            </div>
+          )}
           {partitioned.grouped.map(({ group, projects: sectionItems }, index) => (
             <Fragment key={group.id}>
               {renderSection(group, sectionItems, {
@@ -419,25 +430,6 @@ export function GroupedRows<T extends GroupItem, G extends ProjectGroup>({
               })}
             </Fragment>
           ))}
-          {partitioned.ungrouped.length > 0 && (
-            <div className="kettu-pg-ungrouped" data-pg-ungrouped-zone="">
-              {partitioned.ungrouped.map((item) => (
-                <DraggableSlot
-                  key={item.path}
-                  item={item}
-                  groupId={null}
-                  disabled={!canDragItems}
-                  isDragging={dragging?.kind === 'item' && dragging.path === item.path}
-                  dropPosition={
-                    dropTarget?.kind === 'item-slot' && dropTarget.targetPath === item.path
-                      ? dropTarget.position
-                      : null
-                  }
-                  renderItem={renderItem}
-                />
-              ))}
-            </div>
-          )}
           {showUngroupedDropZone && (
             <div
               className="kettu-pg-ungroup-drop"

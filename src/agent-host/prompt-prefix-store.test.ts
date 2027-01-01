@@ -1169,10 +1169,12 @@ describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', ()
     managers.push(sessions)
 
     type InternalPrefixApi = {
-      loadFrozenPromptPrefix(
-        record: SessionRecord,
-        freshPrefix: boolean,
-      ): Promise<PromptPrefixPayload | null>
+      frozenPrefixes: {
+        loadFrozenPromptPrefix(
+          record: SessionRecord,
+          freshPrefix: boolean,
+        ): Promise<PromptPrefixPayload | null>
+      }
       attachOptions(
         sessionId: string,
         record: SessionRecord,
@@ -1190,7 +1192,9 @@ describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', ()
       model: 'gpt-6.1-sol',
       promptPrefixRef: { acpSessionId: 'thread-offline-stale', hash: legacyHash },
     })
-    expect(await internal.loadFrozenPromptPrefix(staleRecordBefore, false)).toBeNull()
+    expect(
+      await internal.frozenPrefixes.loadFrozenPromptPrefix(staleRecordBefore, false),
+    ).toBeNull()
     expect(staleRecordBefore.promptPrefixRef).toBeUndefined()
 
     const staleRecordAfterModelSwitch = makeRecord(repoDir, {
@@ -1223,7 +1227,7 @@ describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', ()
         systemPromptAppend: `<kettu-guide>\nStatic guide.\n</kettu-guide>\n\n${MODERN_WORKTREE_BOT_CONTEXT}`,
       },
     })
-    expect(await internal.loadFrozenPromptPrefix(appendOnlyStale, false)).toBeNull()
+    expect(await internal.frozenPrefixes.loadFrozenPromptPrefix(appendOnlyStale, false)).toBeNull()
 
     // 3. Previously active worktree bot_work session whose worktree was removed must not reuse
     //    its old frozen <kettu-bot-work> prefix.
@@ -1258,7 +1262,7 @@ describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', ()
       bot: { botId: 'bot-ops', role: 'main', botName: 'Ops', botHandle: 'ops' },
       promptPrefixRef: { acpSessionId: 'thread-main-wrong-tag', hash: modernWtHash },
     })
-    expect(await internal.loadFrozenPromptPrefix(mainWithWorkTag, false)).toBeNull()
+    expect(await internal.frozenPrefixes.loadFrozenPromptPrefix(mainWithWorkTag, false)).toBeNull()
 
     const workWithMainTag = makeRecord(repoDir, {
       id: 'offline-work-wrong-tag',
@@ -1276,7 +1280,7 @@ describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', ()
         botContext: MAIN_BOT_CONTEXT,
       },
     })
-    expect(await internal.loadFrozenPromptPrefix(workWithMainTag, false)).toBeNull()
+    expect(await internal.frozenPrefixes.loadFrozenPromptPrefix(workWithMainTag, false)).toBeNull()
 
     // 5. Normal in-place control sample (botContext: null) hits frozen cache byte-for-byte before
     //    and after model change.
@@ -1286,7 +1290,7 @@ describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', ()
       model: 'gpt-5.6-luna',
       promptPrefixRef: { acpSessionId: 'thread-offline-clean', hash: cleanHash },
     })
-    const loadedClean = await internal.loadFrozenPromptPrefix(cleanRecord, false)
+    const loadedClean = await internal.frozenPrefixes.loadFrozenPromptPrefix(cleanRecord, false)
     expect(loadedClean).toEqual(cleanInPlacePayload)
     const attachClean = await internal.attachOptions(cleanRecord.id, cleanRecord, runtime)
     expect(attachClean.botContext).toBeUndefined()

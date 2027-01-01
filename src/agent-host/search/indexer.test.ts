@@ -735,6 +735,43 @@ describe('Indexer streaming deferral and crash recovery', () => {
     }
   })
 
+  it('keeps a thread that was first written while it looks for those that fell behind', async () => {
+    const { threadFile, indexFile } = tempPaths()
+    const db = ThreadDb.open(threadFile, () => {})
+    const index = SearchIndex.open(indexFile, () => {})
+    const idle = Promise.withResolvers<void>()
+    const indexer = new Indexer(db, index, indexFile, () => {}, {
+      startDelayMs: 0,
+      sliceRestMs: 0,
+      onIdle: idle.resolve,
+    })
+    try {
+      commitWrite(db, indexer, 's-removed', {
+        head,
+        entries: [{ pos: 0, entry: user('u0', 'Removed meanwhile') }],
+      })
+      // It takes the row of a thread removed after that row was read.
+      const read = db.threadMarks.bind(db)
+      vi.spyOn(db, 'threadMarks').mockImplementationOnce((after, limit) => {
+        const marks = read(after, limit)
+        db.remove(['s-removed'])
+        indexer.removed(['s-removed'])
+        commitWrite(db, indexer, 's-written', {
+          head,
+          entries: [{ pos: 0, entry: user('u1', 'Written meanwhile') }],
+        })
+        return marks
+      })
+      indexer.start()
+      await idle.promise
+      expect(index.find(queryWords('meanwhile')).map((c) => c.sessionId)).toEqual(['s-written'])
+      expect(index.mark('s-written')).toBe(db.threadState('s-written')!.updatedAt)
+    } finally {
+      indexer.stop()
+      db.close()
+    }
+  })
+
   it('recovers from remove failure during damaged-index rebuild without getting stuck on a closed handle (#11753)', async () => {
     const { threadFile, indexFile } = tempPaths()
     const db = ThreadDb.open(threadFile, () => {})

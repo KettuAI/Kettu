@@ -1,21 +1,28 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
   ArrowDown01Icon,
   Cancel01Icon,
   Chatting01Icon,
   MoreHorizontalIcon,
+  PictureInPictureExitIcon,
   SidebarRightIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { SessionSummary } from '@shared/agent-host'
 import { countSwarmActivity } from '@shared/swarm'
-import type { SessionView } from '@shared/thread'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { putBack } from '@renderer/app/session-window'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { useGlideRows } from '@renderer/components/glide-rows'
 import type { SessionWorkspaceModel } from '@renderer/features/session/session-header-hooks'
@@ -32,21 +39,25 @@ import {
 } from '@renderer/features/side-window/side-header-menu'
 import { useSideTool } from '@renderer/features/side-window/use-sides'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { useSessionView } from '@renderer/features/session/use-thread'
 import { usePane } from '@renderer/features/split/pane-context'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   DeleteSessionDialog,
   SessionMenuHeader,
   SessionMenuItems,
-} from '@renderer/features/sidebar/session-menu'
+} from '@renderer/features/sidebar/session-menu-lazy'
 import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { ownSession } from '@renderer/lib/window-role'
 import { cn } from '@renderer/lib/utils'
 import { useDevicesStore } from '@renderer/stores/devices'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
+import type { SteadySummary } from '@renderer/stores/session-nodes'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import {
   botOfPanel,
@@ -67,6 +78,7 @@ import {
 } from '@renderer/stores/view'
 import { usePhoneWindow } from './narrow'
 import { reopenSidePanel } from './open-surfaces'
+import type { PartName } from './parts'
 import { requestSurfaceListFocus, SURFACE_ICON } from './surface-icons'
 import { PaneIcon } from './panel-button'
 import { BarGroup } from './top-bar'
@@ -105,7 +117,6 @@ export function HeaderTools({
   projectPath,
   panel,
   summary,
-  session,
   onRename,
   onNewSubSession,
   menu,
@@ -114,8 +125,7 @@ export function HeaderTools({
   /** 当前会话对应的侧边面板标识，或新建会话时的面板标识。 */
   panel: string
   /** 所属会话摘要；传入 `onRename` 时额外渲染会话更多菜单。 */
-  summary?: SessionSummary
-  session?: SessionView
+  summary?: SteadySummary
   onRename?: () => void
   onNewSubSession?: () => void
   /** 关闭会话菜单后的焦点移交配置。 */
@@ -132,7 +142,8 @@ export function HeaderTools({
     return origin !== undefined && origin !== 'subagent'
   })
   const ref = useRef<HTMLDivElement>(null)
-  const fixedSlots = (pane?.split ? 1 : 0) + (panelOpen ? 0 : 1)
+  const own = ownSession()
+  const fixedSlots = (pane?.split || own ? 1 : 0) + (panelOpen ? 0 : 1)
   const slots = useToolSlots(ref, fixedSlots)
   const tools = useBarTools({
     panel,
@@ -155,7 +166,6 @@ export function HeaderTools({
       {summary && onRename && onNewSubSession && (
         <SessionMoreMenu
           summary={summary}
-          session={session}
           onRename={onRename}
           onNewSubSession={onNewSubSession}
           menu={menu}
@@ -182,6 +192,7 @@ export function HeaderTools({
             shortcut={tool.shortcut}
             running={tool.running}
             pressed={tool.open}
+            part={tool.open ? undefined : `pane:${tool.id}`}
             onClick={tool.onSelect}
           >
             {tool.dot && <span aria-hidden data-tool={tool.id} className={dotClass(tool.dot)} />}
@@ -189,6 +200,7 @@ export function HeaderTools({
         ),
       )}
       <ClosePaneButton />
+      {own && <PutBackButton sessionId={own.sessionId} />}
       <SidePanelButton panel={panel} projectPath={projectPath} hiddenTools={hidden} />
     </BarGroup>
   )
@@ -363,6 +375,19 @@ export function ClosePaneButton() {
   )
 }
 
+/** Puts a session's own window back in the main window. */
+function PutBackButton({ sessionId }: { sessionId: string }) {
+  const { t } = useTranslation('sidebar')
+  return (
+    <BarButton
+      id="put-back"
+      label={t('row.putBack')}
+      icon={PictureInPictureExitIcon}
+      onClick={() => void putBack(sessionId)}
+    />
+  )
+}
+
 /** 顶栏 28px 图标按钮，悬停展示提示。 */
 function BarButton({
   id,
@@ -373,6 +398,7 @@ function BarButton({
   notices,
   running = false,
   pressed,
+  part,
   onClick,
   children,
 }: {
@@ -384,6 +410,8 @@ function BarButton({
   notices?: readonly string[]
   running?: boolean
   pressed?: boolean
+  /** What `onClick` needs the code of. */
+  part?: PartName
   onClick: () => void
   children?: ReactNode
 }) {
@@ -394,6 +422,7 @@ function BarButton({
       type="button"
       aria-label={label}
       aria-pressed={pressed}
+      data-opens={part}
       onClick={onClick}
       className="kp-tool"
     />,
@@ -448,6 +477,7 @@ export function SidePanelButton({
   const sessionId = panelSession(panel)
   const browserSessionId = panelBrowserSession(panel)
   const shown = useShownVisiblePane(panel, projectPath) !== undefined
+  const last = useViewStore((s) => s.sideLast[panel])
   const pageNews = useBrowserStore((s) => (browserSessionId ? !!s.unseen[browserSessionId] : false))
   const deviceNews = useDevicesStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const sidePanelShortcut = useFormattedShortcut('toggleSidePanel')
@@ -472,6 +502,7 @@ export function SidePanelButton({
       mark={mark}
       shortcut={sidePanelShortcut}
       notices={notices}
+      part={last && `pane:${last}`}
       onClick={() => {
         if (context && !context.focused) focusPane(context.paneId)
         if (reopenSidePanel(panel, projectPath)) requestSurfaceListFocus(panel)
@@ -488,15 +519,13 @@ export function SidePanelButton({
  */
 export function SessionMoreMenu({
   summary,
-  session,
   onRename,
   onNewSubSession,
   menu,
   trigger = 'tool',
   scripts,
 }: {
-  summary: SessionSummary
-  session: SessionView | undefined
+  summary: SteadySummary
   onRename: () => void
   onNewSubSession: () => void
   menu?: { finalFocus: () => boolean; onOpenChangeComplete: (open: boolean) => void }
@@ -540,28 +569,48 @@ export function SessionMoreMenu({
         </Tooltip>
         <DropdownMenuContent
           align="start"
-          className="w-68"
+          className={summary.task ? 'min-w-68' : 'w-68'}
           finalFocus={menu?.finalFocus}
           onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
         >
-          <SessionMenuHeader summary={summary} session={session} />
-          <SessionMenuItems
-            summary={summary}
-            place="more"
-            onRename={onRename}
-            onNewSubSession={onNewSubSession}
-            onDelete={() => setDeleting(true)}
-            onClose={() => setOpen(false)}
-            scripts={scripts}
-          />
+          <PartBoundary>
+            <MoreMenuContent
+              sessionId={summary.id}
+              onRename={onRename}
+              onNewSubSession={onNewSubSession}
+              onDelete={() => setDeleting(true)}
+              onClose={() => setOpen(false)}
+              scripts={scripts}
+            />
+          </PartBoundary>
         </DropdownMenuContent>
       </DropdownMenu>
-      <DeleteSessionDialog
-        sessionId={summary.id}
-        title={sessionTitle(summary)}
-        open={deleting}
-        onOpenChange={setDeleting}
-      />
+      {deleting && (
+        <PartBoundary>
+          <DeleteSessionDialog
+            sessionId={summary.id}
+            title={sessionTitle(summary)}
+            open={deleting}
+            onOpenChange={setDeleting}
+          />
+        </PartBoundary>
+      )}
+    </>
+  )
+}
+
+/** What the open More menu holds. It follows the session, which the button for it does not. */
+function MoreMenuContent({
+  sessionId,
+  ...items
+}: { sessionId: string } & Omit<ComponentProps<typeof SessionMenuItems>, 'summary' | 'place'>) {
+  const summary = useSessionsStore((s) => s.byId[sessionId])
+  const session = useSessionView(sessionId)
+  if (!summary) return null
+  return (
+    <>
+      <SessionMenuHeader summary={summary} session={session} />
+      <SessionMenuItems summary={summary} place="more" {...items} />
     </>
   )
 }

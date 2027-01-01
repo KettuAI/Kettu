@@ -11,7 +11,8 @@ import type { KnownExpiry } from '@shared/prompt-cache'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { resetDay, resetTime, scheduledTime } from '@renderer/lib/format'
-import { agentName } from '@renderer/stores/agents'
+import { useToday } from '@renderer/lib/use-now'
+import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import { cn } from '@renderer/lib/utils'
 import { CacheRing } from './cache-status'
 import type { FolderStatus } from './folder-status'
@@ -46,6 +47,13 @@ export function SessionIndicator({
   className?: string
 }) {
   const { t } = useTranslation('sidebar')
+  const today = useToday()
+  const wait = status.limitWait
+  const nextAgent = useAgentsStore(() =>
+    wait?.continuesBy && wait.continuesBy !== wait.agentId
+      ? agentName(wait.continuesBy, wait.hostId)
+      : null,
+  )
 
   let mark = null
   let shownKind: SideStatusOrigin | null = null
@@ -105,7 +113,7 @@ export function SessionIndicator({
       const text =
         label ??
         (nextAt !== undefined
-          ? t('indicator.scheduledNext', { work, time: scheduledTime(nextAt) })
+          ? t('indicator.scheduledNext', { work, time: scheduledTime(nextAt, today) })
           : t('indicator.scheduled', { work }))
       mark = (
         <span
@@ -144,15 +152,14 @@ export function SessionIndicator({
         <TurnDots phase="thinking" />
       </span>
     )
-  } else if (status.limitWait) {
-    const { continuesAt, continuesBy, agentId, hostId } = status.limitWait
-    const time = continuesAt !== null ? resetTime(continuesAt) : null
-    const who = continuesBy && continuesBy !== agentId ? agentName(continuesBy, hostId) : null
+  } else if (wait) {
+    const { continuesAt } = wait
+    const time = continuesAt !== null ? resetTime(continuesAt, today) : null
     const text =
       label ??
       (time
-        ? who
-          ? t('indicator.limitWaitBy', { time, agent: who })
+        ? nextAgent
+          ? t('indicator.limitWaitBy', { time, agent: nextAgent })
           : t('indicator.limitWait', { time })
         : t('indicator.limitStopped'))
     return (
@@ -165,7 +172,7 @@ export function SessionIndicator({
           className,
         )}
       >
-        {continuesAt !== null ? resetDay(continuesAt) : t('indicator.limitStoppedShort')}
+        {continuesAt !== null ? resetDay(continuesAt, today) : t('indicator.limitStoppedShort')}
       </span>
     )
   } else if (expiring) {

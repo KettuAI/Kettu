@@ -428,7 +428,7 @@ export function openLocalMarketplaceInbox(): void {
   }
   if (
     main.kind !== 'marketplace' ||
-    main.item !== null ||
+    Boolean(main.item) ||
     main.tab !== 'installed' ||
     main.hostId
   ) {

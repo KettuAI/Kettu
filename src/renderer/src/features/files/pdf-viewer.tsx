@@ -16,6 +16,8 @@ const FIT_MARGIN = 24
 const SNAP = 0.05
 /** A wheel or pinch of this many pixels doubles the zoom by `e`. */
 const WHEEL_ZOOM = 0.01
+/** How long the pages stand still, while an edge is dragged, before they are drawn again. */
+const DRAG_DRAWING_DELAY_MS = 400
 
 /** Where each PDF was left, so another tab and back finds the page it was on. */
 const positions = new BoundedMap<string, number>(100)
@@ -133,10 +135,22 @@ export default function PdfStage({
         if (atFit || viewer.currentScale < fit) zoomTo(fit)
         else report()
       }
+      // While an edge is dragged the pages are scaled as they are, and drawn sharp at its end.
+      const followFit = () => {
+        if (!viewer.pagesCount) return
+        const next = widthFit()
+        if (!atFit && viewer.currentScale >= next) return
+        fit = next
+        atFit = true
+        viewer.updateScale({
+          drawingDelay: DRAG_DRAWING_DELAY_MS,
+          scaleFactor: next / viewer.currentScale,
+        })
+      }
       const resizeDefer = createShellResizeDeferrer(container, syncFit)
       const resized = new ResizeObserver(() => {
-        if (resizeDefer.defer()) return
-        syncFit()
+        if (resizeDefer.defer()) followFit()
+        else syncFit()
       })
       resized.observe(container)
 

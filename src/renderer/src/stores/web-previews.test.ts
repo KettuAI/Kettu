@@ -125,6 +125,16 @@ vi.mock('zustand', async () => {
   }
 })
 
+const mockEffect = (create: () => void | (() => void), deps?: readonly unknown[]) => {
+  const inst = activeInstance!
+  const idx = inst.cursor++
+  const prev = inst.effects[idx]
+  if (!prev || depsChanged(prev.deps, deps)) {
+    inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+    inst.pendingEffects.push(idx)
+  }
+}
+
 vi.mock('react', () => ({
   useContext: (ctx: { _currentValue?: unknown }) => ctx._currentValue ?? null,
   useState: <T>(initial: T | (() => T)): [T, (next: T | ((prev: T) => T)) => void] => {
@@ -142,15 +152,10 @@ vi.mock('react', () => ({
     }
     return [inst.states[idx] as T, setState]
   },
-  useEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
-    const inst = activeInstance!
-    const idx = inst.cursor++
-    const prev = inst.effects[idx]
-    if (!prev || depsChanged(prev.deps, deps)) {
-      inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
-      inst.pendingEffects.push(idx)
-    }
-  },
+  useEffect: (create: () => void | (() => void), deps?: readonly unknown[]) =>
+    mockEffect(create, deps),
+  useLayoutEffect: (create: () => void | (() => void), deps?: readonly unknown[]) =>
+    mockEffect(create, deps),
 }))
 
 interface FakeObserver {

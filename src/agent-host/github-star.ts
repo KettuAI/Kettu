@@ -188,7 +188,8 @@ export class GitHubStar {
 
   async state(): Promise<GitHubStarState> {
     await this.load()
-    void this.ensureChecked()
+    // Once it is known to be given, GitHub is not asked again at every start.
+    if (!this.data.starred) void this.ensureChecked()
     return this.view()
   }
 

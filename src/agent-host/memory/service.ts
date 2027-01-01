@@ -862,7 +862,7 @@ export class MemoryService {
   // Host-owned validation & secret scanning.
 
   /** The draft as it is written: trimmed, single-line title/description, within bounds, secret-free. */
-  private clean(draft: MemoryDraft): MemoryDraft {
+  private clean(draft: MemoryDraft, raw = ''): MemoryDraft {
     if (
       typeof draft !== 'object' ||
       draft === null ||
@@ -894,7 +894,7 @@ export class MemoryService {
         params: { max: MEMORY_BODY_CHARS },
       })
     }
-    const secret = secretKind(`${title}\n${description}\n${body}`)
+    const secret = secretKind(`${title}\n${description}\n${body}`) ?? secretKind(raw)
     if (secret !== null) {
       throw new MemoryError(
         'secret',
@@ -1266,7 +1266,9 @@ export class MemoryService {
       updatedAt: number
     },
   ): Promise<void> {
-    if (!isValidBuiltinMemoryId(input.id)) return
+    if (!isValidBuiltinMemoryId(input.id)) {
+      throw new MemoryError('invalid', 'Invalid memory ID.')
+    }
     const driverScope = await this.toDriverScope(scope, false)
     const layer = this.builtin.layerFor(driverScope)
     const clean = this.clean({
@@ -1275,10 +1277,15 @@ export class MemoryService {
       body: input.body,
     })
     await this.exclusive(async () => {
-      const saved = await inLayerTurn(layer, async () => {
+      await inLayerTurn(layer, async () => {
         const entries = await this.builtin.readLayer(layer)
         const existing = await this.builtin.readEntry(layer, input.id)
-        if (!existing && entries.length >= MEMORY_ENTRIES_PER_LAYER) return false
+        if (!existing && entries.length >= MEMORY_ENTRIES_PER_LAYER) {
+          throw new MemoryError(
+            'full',
+            `This memory has reached its limit of ${MEMORY_ENTRIES_PER_LAYER} entries.`,
+          )
+        }
         const entry: MemoryEntry = {
           id: input.id,
           ...clean,
@@ -1300,9 +1307,8 @@ export class MemoryService {
           ...entries.filter((other) => other.id !== entry.id),
           entry,
         ])
-        return true
       })
-      if (saved) this.changed(scope)
+      this.changed(scope)
     })
   }
 
@@ -1633,7 +1639,11 @@ export class MemoryService {
           `This memory holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Update or forget an entry instead.`,
         )
       }
-      const restoredTitle = parseEntry(record.memoryId, record.before).entry.title
+      // Parsing omits frontmatter comments and extra fields, so scan the raw file too.
+      const restoredTitle = this.clean(
+        parseEntry(record.memoryId, record.before).entry,
+        record.before,
+      ).title
       const currentTitle =
         current === null ? null : parseEntry(record.memoryId, current).entry.title
       const twin = findTitleConflict(entries, record.memoryId, currentTitle, restoredTitle)

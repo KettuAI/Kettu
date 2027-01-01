@@ -5,6 +5,7 @@ import {
   useEffect,
   useEffectEvent,
   useImperativeHandle,
+  useInsertionEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -178,13 +179,13 @@ function attributes(label: string, popover: PopoverAria | null): Extension {
 }
 
 // 输入框正文与会话区 .ks-thread 统一使用 --thread-prose-size，并与 .markdown 样式保持一致。
-// 用户拖拽后通过 --box-height 固定高度；未拖拽时随内容自动撑高。
+// 用户拖拽后通过 --box-height 固定高度；未拖拽时随内容自动撑高，上限可由页面用 --box-most 改写。
 const theme = EditorView.theme({
   '&': {
     flex: '0 1 auto',
     minHeight: '0',
     height: 'var(--box-height, auto)',
-    maxHeight: 'var(--box-height, min(40svh, 24rem))',
+    maxHeight: 'var(--box-height, var(--box-most, min(40svh, 24rem)))',
     overflow: 'hidden',
     color: 'var(--text-primary)',
   },
@@ -261,6 +262,29 @@ const theme = EditorView.theme({
   },
 })
 
+/**
+ * The box's editor. It stays while its session waits behind another, since to build it again took
+ * longer than all else of the session, and measures nothing then: to measure it, the browser would
+ * have to lay out the session it is in.
+ */
+class ComposerView extends EditorView {
+  private resting = false
+
+  rest(): void {
+    if (this.root.activeElement === this.contentDOM) this.contentDOM.blur()
+    this.resting = true
+  }
+
+  wake(): void {
+    this.resting = false
+    this.requestMeasure()
+  }
+
+  override requestMeasure(...request: Parameters<EditorView['requestMeasure']>): void {
+    if (!this.resting) super.requestMeasure(...request)
+  }
+}
+
 export function ComposerEditor({
   ref,
   initialText,
@@ -285,7 +309,7 @@ export function ComposerEditor({
 }: {
   ref: Ref<ComposerEditorHandle>
   initialText: string
-  /** Live draft reader used when an Activity-kept editor re-mounts its CodeMirror view. */
+  /** Reads the draft as it is now, for an editor that was kept while its session was out of view. */
   readInitialText?: () => string
   label: string
   placeholder: string
@@ -315,7 +339,7 @@ export function ComposerEditor({
   onCompositionEnd: () => void
 }) {
   const host = useRef<HTMLDivElement>(null)
-  const view = useRef<EditorView | null>(null)
+  const view = useRef<ComposerView | null>(null)
   const [parts] = useState(() => ({
     placeholder: new Compartment(),
     editable: new Compartment(),
@@ -324,7 +348,7 @@ export function ComposerEditor({
     undoHistory: new Compartment(),
   }))
   const beforeRecall = useRef<BeforeRecall | null>(null)
-  // Always reflects the latest live draft and props when Activity re-mounts the editor view.
+  // The draft and the props as they are when the box shows, also when it shows again.
   const readInitial = useEffectEvent(() => ({
     initialText: readInitialText ? readInitialText() : initialText,
     placeholder,
@@ -359,104 +383,110 @@ export function ComposerEditor({
   useLayoutEffect(() => {
     const first = readInitial()
     const { doc, selection } = composerInitialStateConfig(first.initialText)
-    const editor = new EditorView({
-      parent: host.current!,
-      state: EditorState.create({
-        doc,
-        selection,
-        extensions: [
-          Prec.highest(
-            EditorView.domEventHandlers({
-              keydown: (event) => keyDown(event),
-              paste: (event) => pasted(event),
-              // Undo from a menu, which presses no key.
-              beforeinput: (event, view) => {
-                if (event.inputType !== 'historyUndo' || !undone(undoDepth(view.state))) {
-                  return false
-                }
-                event.preventDefault()
-                return true
-              },
-              // Files and message pictures dropped on the box are attachments, which the column's drop handler adds;
-              // board references are inserted at the active caret by the composer's drop handler,
-              // and artifact rows become references through the box's.
-              drop: (event) =>
-                !!event.dataTransfer?.types.includes('Files') ||
-                !!event.dataTransfer?.types.includes(PICTURE_DRAG_TYPE) ||
-                !!event.dataTransfer?.types.includes('application/x-kettu-board-ref') ||
-                !!event.dataTransfer?.types.includes(ARTIFACT_DRAG_TYPE),
-              focus: () => {
-                focused()
+    const leave = (): void => {
+      view.current?.rest()
+      beforeRecall.current = null
+    }
+    const kept = view.current
+    kept?.wake()
+    // With the text it was left with, it goes on as it was, with its caret and what it can undo.
+    if (kept?.state.doc.eq(doc)) return leave
+    const state = EditorState.create({
+      doc,
+      selection,
+      extensions: [
+        Prec.highest(
+          EditorView.domEventHandlers({
+            keydown: (event) => keyDown(event),
+            paste: (event) => pasted(event),
+            // Undo from a menu, which presses no key.
+            beforeinput: (event, view) => {
+              if (event.inputType !== 'historyUndo' || !undone(undoDepth(view.state))) {
                 return false
-              },
-              blur: (event) => {
-                blurred(event)
-                return false
-              },
-              compositionstart: () => {
-                composeStarted()
-                return false
-              },
-              compositionend: () => {
-                composeEnded()
-                return false
-              },
-            }),
-          ),
-          orderedListContinuationObserver,
-          history(),
-          parts.undoHistory.of([]),
-          keymap.of([
-            // A text field's newline: continues or exits Markdown ordered lists, otherwise inserts
-            // a plain newline with no indentation carried from the line above.
-            { key: 'Enter', run: insertComposerNewline, shift: insertComposerNewline },
-            // The composer sends or steers with these; where it does not, they type nothing.
-            { key: 'Mod-Enter', run: () => true, shift: () => true },
-            { key: 'Tab', run: takeSuggestion },
-            {
-              key: 'Mod-z',
-              run: (view) => {
-                if (undone(undoDepth(view.state)) || undo(view)) return true
-                // After removing the last queued item, focus returns to an empty composer; allow
-                // Mod+Z to undo the queued removal when the editor itself has no undo history.
-                return undoDepth(view.state) === 0 && view.state.doc.length === 0
-                  ? undoQueuedRemoval()
-                  : false
-              },
-              preventDefault: true,
+              }
+              event.preventDefault()
+              return true
             },
-            { key: 'Mod-y', mac: 'Mod-Shift-z', run: redo, preventDefault: true },
-            { linux: 'Ctrl-Shift-z', run: redo, preventDefault: true },
-            ...cjkWordKeymap,
-            ...standardKeymap.filter((binding) => binding.key !== 'Enter'),
-          ]),
-          markdownPreview,
-          cjkWordMouseSelection,
-          EditorView.lineWrapping,
-          EditorView.cursorScrollMargin.of({ x: 5, y: 16 }),
-          theme,
-          parts.placeholder.of(emptyBox(first.placeholder, first.suggestion, first.preview)),
-          parts.editable.of(editability(first.disabled)),
-          parts.attributes.of(attributes(first.label, first.popover)),
-          chips(),
-          parts.chips.of(chipHooks.of(first.chipContext)),
-          EditorView.updateListener.of((update) => {
-            if (update.docChanged && !update.transactions.some((tr) => tr.annotation(recalling))) {
-              beforeRecall.current = null
-            }
-            if (update.transactions.some((tr) => tr.annotation(fromBox))) return
-            if (update.docChanged) {
-              const main = update.state.selection.main
-              changed(update.state.doc.toString(), main.empty ? main.head : null)
-            } else if (update.selectionSet) {
-              const main = update.state.selection.main
-              moved(main.empty ? main.head : null)
-            }
+            // Files and message pictures dropped on the box are attachments, which the column's drop handler adds;
+            // board references are inserted at the active caret by the composer's drop handler,
+            // and artifact rows become references through the box's.
+            drop: (event) =>
+              !!event.dataTransfer?.types.includes('Files') ||
+              !!event.dataTransfer?.types.includes(PICTURE_DRAG_TYPE) ||
+              !!event.dataTransfer?.types.includes('application/x-kettu-board-ref') ||
+              !!event.dataTransfer?.types.includes(ARTIFACT_DRAG_TYPE),
+            focus: () => {
+              focused()
+              return false
+            },
+            blur: (event) => {
+              blurred(event)
+              return false
+            },
+            compositionstart: () => {
+              composeStarted()
+              return false
+            },
+            compositionend: () => {
+              composeEnded()
+              return false
+            },
           }),
-        ],
-      }),
+        ),
+        orderedListContinuationObserver,
+        history(),
+        parts.undoHistory.of([]),
+        keymap.of([
+          // A text field's newline: continues or exits Markdown ordered lists, otherwise inserts
+          // a plain newline with no indentation carried from the line above.
+          { key: 'Enter', run: insertComposerNewline, shift: insertComposerNewline },
+          // The composer sends or steers with these; where it does not, they type nothing.
+          { key: 'Mod-Enter', run: () => true, shift: () => true },
+          { key: 'Tab', run: takeSuggestion },
+          {
+            key: 'Mod-z',
+            run: (view) => {
+              if (undone(undoDepth(view.state)) || undo(view)) return true
+              // After removing the last queued item, focus returns to an empty composer; allow
+              // Mod+Z to undo the queued removal when the editor itself has no undo history.
+              return undoDepth(view.state) === 0 && view.state.doc.length === 0
+                ? undoQueuedRemoval()
+                : false
+            },
+            preventDefault: true,
+          },
+          { key: 'Mod-y', mac: 'Mod-Shift-z', run: redo, preventDefault: true },
+          { linux: 'Ctrl-Shift-z', run: redo, preventDefault: true },
+          ...cjkWordKeymap,
+          ...standardKeymap.filter((binding) => binding.key !== 'Enter'),
+        ]),
+        markdownPreview,
+        cjkWordMouseSelection,
+        EditorView.lineWrapping,
+        EditorView.cursorScrollMargin.of({ x: 5, y: 16 }),
+        theme,
+        parts.placeholder.of(emptyBox(first.placeholder, first.suggestion, first.preview)),
+        parts.editable.of(editability(first.disabled)),
+        parts.attributes.of(attributes(first.label, first.popover)),
+        chips(),
+        parts.chips.of(chipHooks.of(first.chipContext)),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged && !update.transactions.some((tr) => tr.annotation(recalling))) {
+            beforeRecall.current = null
+          }
+          if (update.transactions.some((tr) => tr.annotation(fromBox))) return
+          if (update.docChanged) {
+            const main = update.state.selection.main
+            changed(update.state.doc.toString(), main.empty ? main.head : null)
+          } else if (update.selectionSet) {
+            const main = update.state.selection.main
+            moved(main.empty ? main.head : null)
+          }
+        }),
+      ],
     })
-    view.current = editor
+    if (kept) kept.setState(state)
+    else view.current = new ComposerView({ parent: host.current!, state })
     applied.current = {
       placeholder: first.placeholder,
       suggestion: first.suggestion,
@@ -467,13 +497,16 @@ export function ComposerEditor({
       listId: first.popover?.listId,
       activeId: first.popover?.activeId,
     }
-    return () => {
-      editor.destroy()
-      view.current = null
-      applied.current = null
-      beforeRecall.current = null
-    }
+    return leave
   }, [parts])
+  // Only an insertion effect outlasts the time the session is out of view, and ends with the box.
+  useInsertionEffect(
+    () => () => {
+      view.current?.destroy()
+      view.current = null
+    },
+    [],
+  )
 
   // Reconfigure before paint so clearing the editor on send never flashes the previous suggestion.
   useLayoutEffect(() => {

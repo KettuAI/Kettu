@@ -372,8 +372,12 @@
     background-color var(--duration-xs) ease;
 }
 
-.ks-dec__col:hover {
+.ks-dec__col:hover:not(:disabled) {
   background: var(--bg-hover);
+}
+
+.ks-dec__col:disabled {
+  cursor: default;
 }
 
 .ks-dec__col[data-picked='true'] {

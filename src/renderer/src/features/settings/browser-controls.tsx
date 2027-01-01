@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Globe02Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { originLabel } from '@shared/browser'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
@@ -184,6 +185,57 @@ export function RememberedSitesList({ label }: { label: ReactNode }) {
                   ? t('browser.openLinksIn.session')
                   : (browser.name ?? t('browser.openLinksIn.defaultBrowser'))}
               </span>
+              <SetButton
+                variant="ghost"
+                loading={busy === site}
+                disabled={busy !== null && busy !== site}
+                onClick={() => void remove(site)}
+              >
+                {t('browser.rememberedSites.remove')}
+              </SetButton>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
+
+/** The websites whose pictures in replies load by themselves. */
+export function ImageSitesList({ label }: { label: ReactNode }) {
+  const { t } = useTranslation('settings')
+  const { useSettingsStore } = useHostScope()
+  const { thread } = useSettings()
+  const sites = thread.autoLoadImagesFrom ?? DEFAULT_SETTINGS.thread.autoLoadImagesFrom
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const remove = async (site: string) => {
+    setBusy(site)
+    setError(null)
+    try {
+      const { settings, update } = useSettingsStore.getState()
+      const left = settings.thread.autoLoadImagesFrom.filter((known) => known !== site)
+      await update({ thread: { autoLoadImagesFrom: left } })
+      toast(t('browser.rememberedSites.removed', { site }))
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <>
+      <BlockLine text={label}>
+        <ControlError error={error} />
+      </BlockLine>
+      {sites.length === 0 && <p className="k-muted">{t('browser.imageSites.empty')}</p>}
+      {sites.length > 0 && (
+        <div className="k-inset k-list">
+          {sites.map((site) => (
+            <div key={site} className="k-list__row">
+              <span className="k-list__name">{site}</span>
               <SetButton
                 variant="ghost"
                 loading={busy === site}

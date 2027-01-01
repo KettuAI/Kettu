@@ -30,7 +30,14 @@ import {
   type SkillUsageSnapshot,
 } from '@shared/marketplace'
 import { rememberCatalogServer } from '@shared/marketplace-discover'
-import type { CommunityInstalled, CommunityItem, CommunityListing } from '@shared/market-community'
+import {
+  COMMUNITY_TEXTS_MAX,
+  lacksAuthorText,
+  mergeCommunityLocales,
+  type CommunityInstalled,
+  type CommunityItem,
+  type CommunityListing,
+} from '@shared/market-community'
 import type { MarketAuthor } from '@shared/market-people'
 import type {
   MarketDirectorySort,
@@ -41,6 +48,24 @@ import { errorMessage, host, type HostRequest } from '@renderer/lib/host'
 
 /** How long the directory's Community and the installed items' standings are shown before a visit reads them again. */
 const COMMUNITY_MS = 5 * 60_000
+
+export type WorkflowTexts = Record<
+  string,
+  { version: string; locales: NonNullable<CommunityItem['locales']> }
+>
+
+/** The rows with what their own files call them; the same array when that changes none. */
+export function withWorkflowTexts(items: CommunityItem[], texts: WorkflowTexts): CommunityItem[] {
+  let changed = false
+  const named = items.map((item) => {
+    const read = texts[item.id]
+    if (!read || read.version !== item.version || !lacksAuthorText(item.locales)) return item
+    const merged = mergeCommunityLocales(item, read.locales)
+    changed ||= merged !== item
+    return merged
+  })
+  return changed ? named : items
+}
 
 /** What a part of the Kettu Marketplace's directory is read for: a kind, a search, or filters. */
 export interface CommunityScope {
@@ -209,6 +234,8 @@ export interface MarketplaceStore {
   communityListings: Record<string, CommunityListingState>
   /** What a person at Kettu picked for Discover's Featured, in order; null before it is read. */
   featuredPicks: CommunityItem[] | null
+  /** What workflow listings are called in their own files, by listing id. */
+  workflowTexts: WorkflowTexts
   /** What was installed from the Kettu Marketplace and where each stands; null until read. */
   communityInstalled: CommunityInstalled | null
   /** What is being installed or changed, by `busyKey`. */
@@ -271,6 +298,8 @@ export interface MarketplaceStore {
   loadCommunityListing(id: string, refresh?: boolean): Promise<void>
   /** Reads Featured's picks; a failed read leaves none, which hides the section. */
   loadFeatured(refresh?: boolean): Promise<void>
+  /** Reads what the workflows among them are called in their own files, for rows already shown. */
+  readWorkflowTexts(items: readonly CommunityItem[]): Promise<void>
   loadCommunityInstalled(refresh?: boolean): Promise<void>
   /** Checks upstream updates for managed skills in batch. */
   checkSkillUpdates(ids?: string[]): Promise<void>
@@ -379,6 +408,7 @@ export function createMarketplaceStore(
   // By scope key; a first page read voids any read of the same scope still on its way.
   const communityReads = new Map<string, number>()
   const communityMoreInFlight = new Map<string, Promise<void>>()
+  const textsInFlight = new Set<string>()
   // The search query asked for last; all scopes (`all` + category-scoped) for that query coexist
   // while answers to earlier queries are dropped and evicted.
   let activeSearchQuery: string | null = null
@@ -616,6 +646,7 @@ export function createMarketplaceStore(
     communityPages: {},
     communityListings: {},
     featuredPicks: null,
+    workflowTexts: {},
     communityInstalled: null,
     busy: [],
     skillProgress: {},
@@ -846,6 +877,7 @@ export function createMarketplaceStore(
       })
       try {
         const page = await request('market.community', {
+          textOnly: true,
           ...(scope.kind ? { kind: scope.kind } : {}),
           ...(scope.q ? { q: scope.q } : {}),
           ...(scope.category ? { category: scope.category } : {}),
@@ -861,7 +893,7 @@ export function createMarketplaceStore(
             : null
         put({
           signedIn: page.signedIn,
-          items: page.items,
+          items: withWorkflowTexts(page.items, get().workflowTexts),
           yours: page.yours,
           ...(page.authors ? { authors: page.authors } : {}),
           next: page.next,
@@ -872,6 +904,7 @@ export function createMarketplaceStore(
           capped: false,
           at: page.error ? 0 : Date.now(),
         })
+        void get().readWorkflowTexts(page.items)
         // A first page read again starts the section over at its first rows.
         set((s) => ({
           more: Object.fromEntries(
@@ -908,6 +941,7 @@ export function createMarketplaceStore(
         update({ loading: true, moreError: null, capped: false })
         try {
           const page = await request('market.community', {
+            textOnly: true,
             ...(scope.kind ? { kind: scope.kind } : {}),
             ...(scope.q ? { q: scope.q } : {}),
             ...(scope.category ? { category: scope.category } : {}),
@@ -932,12 +966,19 @@ export function createMarketplaceStore(
           // Stop cleanly if the server repeats the exact same cursor without advancing.
           const next = page.next !== null && page.next === nextCursor ? null : page.next
           update({
-            items: [...current.items, ...page.items.filter((item) => !seen.has(item.id))],
+            items: [
+              ...current.items,
+              ...withWorkflowTexts(
+                page.items.filter((item) => !seen.has(item.id)),
+                get().workflowTexts,
+              ),
+            ],
             next,
             total: nextTotal,
             loading: false,
             capped: false,
           })
+          void get().readWorkflowTexts(page.items)
         } catch (e) {
           if (communityReads.get(key) === id && (!scope.q || activeSearchQuery === scope.q)) {
             update({ loading: false, moreError: errorMessage(e) })
@@ -1013,10 +1054,53 @@ export function createMarketplaceStore(
     async loadFeatured(refresh = false) {
       if (get().featuredPicks !== null && !refresh) return
       try {
-        const picks = await request('market.communityFeatured', refresh ? { refresh } : {})
-        set({ featuredPicks: picks })
+        const picks = await request('market.communityFeatured', {
+          textOnly: true,
+          ...(refresh ? { refresh } : {}),
+        })
+        set({ featuredPicks: withWorkflowTexts(picks, get().workflowTexts) })
+        void get().readWorkflowTexts(picks)
       } catch {
         set({ featuredPicks: get().featuredPicks ?? [] })
+      }
+    },
+    async readWorkflowTexts(items) {
+      const known = get().workflowTexts
+      const wanted = items.flatMap(({ id, kind, version, locales }) =>
+        kind === 'workflow' &&
+        version !== null &&
+        lacksAuthorText(locales) &&
+        known[id]?.version !== version &&
+        !textsInFlight.has(id)
+          ? [{ id, version }]
+          : [],
+      )
+      for (let at = 0; at < wanted.length; at += COMMUNITY_TEXTS_MAX) {
+        const asked = wanted.slice(at, at + COMMUNITY_TEXTS_MAX)
+        for (const { id } of asked) textsInFlight.add(id)
+        try {
+          const found = await request('market.communityTexts', { items: asked })
+          const read: WorkflowTexts = {}
+          for (const { id, version } of asked) {
+            if (found[id]) read[id] = { version, locales: found[id] }
+          }
+          if (Object.keys(read).length === 0) continue
+          set((s) => ({
+            workflowTexts: { ...s.workflowTexts, ...read },
+            featuredPicks: s.featuredPicks && withWorkflowTexts(s.featuredPicks, read),
+            communityPages: Object.fromEntries(
+              Object.entries(s.communityPages).map(([key, pages]) => {
+                const named = withWorkflowTexts(pages.items, read)
+                return [key, named === pages.items ? pages : { ...pages, items: named }]
+              }),
+            ),
+          }))
+        } catch {
+          // An older host has put these texts in the rows itself.
+          return
+        } finally {
+          for (const { id } of asked) textsInFlight.delete(id)
+        }
       }
     },
 
@@ -1029,7 +1113,7 @@ export function createMarketplaceStore(
         set((s) => ({ communityListings: { ...s.communityListings, [id]: state } }))
       if (!known?.listing) put({ listing: null, error: null })
       try {
-        const listing = await request('market.communityListing', { id })
+        const listing = await request('market.communityListing', { id, textOnly: true })
         if (listingReads.get(id) === read) put({ listing, error: null })
       } catch (e) {
         if (listingReads.get(id) === read) {

@@ -9,6 +9,15 @@ import {
   isPrivateOrLocalIpHost,
 } from '@shared/browser-address'
 import { httpsOriginOf } from './cert-exceptions'
+import { isHttp } from './policy'
+
+type RequestKinds = NonNullable<Electron.WebRequestFilter['types']>
+
+/** What media is loaded as: part of a page, or the page itself. */
+const MEDIA_KINDS: RequestKinds = ['mainFrame', 'media']
+
+/** What can upload. A kind missing here must not count as one, since its end is not reported. */
+const UPLOAD_KINDS: RequestKinds = ['mainFrame', 'subFrame', 'object', 'xhr']
 
 const MEDIA_EXTENSION_RE = /\.(?:mp4|m4v|webm|mov|ogv|mkv|mp3|m4a|wav|ogg|oga|flac|aac|opus)$/i
 
@@ -103,6 +112,24 @@ function isRangeFailureError(description: string | undefined, errorCode?: number
   if (!description) return false
   const normalized = description.trim().replace(/^net::/i, '')
   return RANGE_FAILURE_ERRORS.has(normalized)
+}
+
+/** Electron drops the other kinds before it calls into JavaScript. */
+function only(types: RequestKinds): Electron.WebRequestFilter {
+  return { urls: ['<all_urls>'], types }
+}
+
+/** Whether a request sends a body, which keeps its page alive until the request ends. */
+export function isUploadRequest(details: Electron.OnBeforeRequestListenerDetails): boolean {
+  if (!UPLOAD_KINDS.some((kind) => kind === details.resourceType)) return false
+  const method = details.method?.toUpperCase()
+  if (!isHttp(details.url) || method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return false
+  }
+  return (
+    Array.isArray(details.uploadData) &&
+    details.uploadData.some((part) => Boolean(part?.file || part?.blobUUID || part?.bytes?.length))
+  )
 }
 
 interface TabMediaRangeState {
@@ -263,9 +290,11 @@ export class LocalMediaRangeTracker {
   installWebRequest(
     wr: {
       onBeforeRedirect?: (
+        filter: Electron.WebRequestFilter,
         listener: (details: Electron.OnBeforeRedirectListenerDetails) => void,
       ) => void
       onSendHeaders?: (
+        filter: Electron.WebRequestFilter,
         listener: (details: {
           id: number
           url: string
@@ -275,6 +304,7 @@ export class LocalMediaRangeTracker {
         }) => void,
       ) => void
       onResponseStarted?: (
+        filter: Electron.WebRequestFilter,
         listener: (details: {
           id: number
           url: string
@@ -284,8 +314,12 @@ export class LocalMediaRangeTracker {
           webContentsId?: number
         }) => void,
       ) => void
-      onCompleted?: (listener: (details: { id: number }) => void) => void
+      onCompleted?: (
+        filter: Electron.WebRequestFilter,
+        listener: (details: { id: number }) => void,
+      ) => void
       onErrorOccurred?: (
+        filter: Electron.WebRequestFilter,
         listener: (details: {
           id: number
           url: string
@@ -305,31 +339,31 @@ export class LocalMediaRangeTracker {
     this.notifyUnsupported = hooks.onUnsupported
     if (typeof wr.onBeforeRedirect === 'function' && hooks.onBeforeRedirect) {
       const forwardRedirect = hooks.onBeforeRedirect
-      wr.onBeforeRedirect((d) => {
+      wr.onBeforeRedirect(only(['mainFrame']), (d) => {
         const tabId = hooks.tabIdOf(d.webContentsId)
         if (tabId) forwardRedirect(tabId, d)
       })
     }
     if (typeof wr.onSendHeaders === 'function') {
-      wr.onSendHeaders((d) => {
+      wr.onSendHeaders(only(MEDIA_KINDS), (d) => {
         const tabId = hooks.tabIdOf(d.webContentsId)
         if (tabId) this.observeSendHeaders(tabId, d)
       })
     }
     if (typeof wr.onResponseStarted === 'function') {
-      wr.onResponseStarted((d) => {
+      wr.onResponseStarted(only(MEDIA_KINDS), (d) => {
         const tabId = hooks.tabIdOf(d.webContentsId)
         if (tabId) this.observeResponseStarted(tabId, d)
       })
     }
     if (typeof wr.onCompleted === 'function') {
-      wr.onCompleted((d) => {
+      wr.onCompleted(only([...MEDIA_KINDS, ...UPLOAD_KINDS]), (d) => {
         this.observeCompleted(d.id)
         hooks.endUpload(d.id)
       })
     }
     if (typeof wr.onErrorOccurred === 'function') {
-      wr.onErrorOccurred((d) => {
+      wr.onErrorOccurred(only([...MEDIA_KINDS, ...UPLOAD_KINDS]), (d) => {
         hooks.endUpload(d.id)
         const tabId = hooks.tabIdOf(d.webContentsId)
         if (!tabId) return

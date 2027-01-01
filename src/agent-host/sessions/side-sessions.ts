@@ -66,7 +66,7 @@ import type { Live } from './live'
 import { settled } from '../threads/model'
 import { unknownSession } from './notices'
 import { requestedTool } from './plugin-requests'
-import { mainNews, readUpTo, sideInstructions, sideReminder } from './side-prompt'
+import { mainNews, readUpTo, sideInstructions, sideKeptNotice, sideReminder } from './side-prompt'
 import { SIDE_STOPPED, sideVerdict } from './side-gate'
 import type { SideReadSnapshot, SideRecord } from './side-record'
 import type { SessionTitlesHost } from './session-titles'
@@ -279,6 +279,9 @@ export class SideSessions {
     const effective: SideAccess = access === 'ask' && holds ? 'read' : access
     if (side.access === effective) return
     const live = await this.host.revive(sessionId)
+    if (effective === 'follow' && this.host.records.has(side.of)) {
+      await this.host.revive(side.of)
+    }
     const before = side.access
     const beforeWantRead = side.wantRead
     side.access = effective
@@ -313,9 +316,22 @@ export class SideSessions {
     const live = await this.host.revive(sessionId)
     const { record } = live
     const side = record.side!
+    if (this.host.records.has(side.of)) await this.host.revive(side.of)
+    const beforeAccess = side.access
+    const beforeWantRead = side.wantRead
+    const wasTold = side.told !== undefined
     side.access = 'follow'
-    await this.syncMode(live, false)
+    delete side.wantRead
+    try {
+      await this.syncMode(live, false)
+    } catch (error) {
+      side.access = beforeAccess
+      if (beforeWantRead) side.wantRead = true
+      throw error
+    }
     delete record.side
+    if (wasTold) record.sideKept = true
+    else delete record.sideKept
     record.parentId = null
     this.host.update(live, { parentId: null })
     this.host.save(live)
@@ -510,7 +526,9 @@ export class SideSessions {
   /** Snapshots how far the outgoing agent had read the main thread, stored on `EarlierAgent`. */
   snapshotRead(record: SessionRecord): { sideRead?: SideReadSnapshot } {
     const { side } = record
-    if (!side) return {}
+    if (!side) {
+      return record.sideKept ? { sideRead: { told: 'read', readAt: null } } : {}
+    }
     return {
       sideRead: {
         ...(side.seen !== undefined ? { seen: side.seen } : {}),
@@ -524,7 +542,16 @@ export class SideSessions {
   /** Restores an earlier agent's main-thread read progress when returning to its native session. */
   restoreRead(record: SessionRecord, back: EarlierAgent | undefined): void {
     const { side } = record
-    if (!side || !back) return
+    if (!side) {
+      if (back?.sideRead?.told !== undefined) {
+        record.sideKept = true
+        delete back.sideRead
+      } else {
+        delete record.sideKept
+      }
+      return
+    }
+    if (!back) return
     if (!back.sideRead) {
       this.renewed(record)
       return
@@ -541,7 +568,10 @@ export class SideSessions {
   /** Updates side access and provider flags when `handOver` assigns `targetAgentId`. */
   onHandOver(live: Live, targetAgentId: AgentId): void {
     const { side } = live.record
-    if (!side) return
+    if (!side) {
+      if (live.record.acpSessionId === '') delete live.record.sideKept
+      return
+    }
     const next = this.accessFor(side, targetAgentId)
     if (side.access === 'read' && next === 'ask') {
       side.access = 'ask'
@@ -768,8 +798,15 @@ export class SideSessions {
     entryId: string | null,
     takeoverEntryId: string | null = null,
   ): Promise<string | null> {
+    if (entryId === null) return null
     const { side } = live.record
-    if (!side || entryId === null) return null
+    if (!side) {
+      if (!live.record.sideKept) return null
+      delete live.record.sideKept
+      this.host.save(live)
+      this.host.touch(live.id)
+      return sideKeptNotice()
+    }
     const now = this.host.now()
     const main = this.host.records.has(side.of) ? await this.host.revive(side.of) : null
     if (main) await this.host.ensureWhole(main)
@@ -852,6 +889,7 @@ export class SideSessions {
 
   /** Has the next message begin as the first one does, once its agent starts a session anew. */
   renewed(record: SessionRecord): void {
+    delete record.sideKept
     if (!record.side) return
     delete record.side.told
     delete record.side.seen
@@ -888,6 +926,7 @@ export class SideSessions {
     if (tool?.question !== undefined) return null
     const verdict = sideVerdict(live.record.agentId, tool, request)
     if (verdict === 'go') return null
+    if (verdict === 'run' && request.mustAsk) return null
     const kind = verdict === 'run' ? 'allow_once' : 'reject_once'
     const option = request.options.find((one) => one.kind === kind)
     if (verdict === 'run') return option ? { optionId: option.id } : null

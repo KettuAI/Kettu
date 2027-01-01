@@ -211,7 +211,7 @@ const SPONSORS = [
   },
   {
     slug: 'codecat',
-    name: { zh: 'Codecat', en: 'Codecat' },
+    name: { zh: '安稳猫 API', en: 'Anwenmao API' },
     tag: { zh: '企业级 · 最高送 ¥6', en: 'Up to ¥6 Free' },
     line1: {
       zh: '满血 Claude / GPT / Gemini，高效少返工',
@@ -283,6 +283,20 @@ const SPONSORS = [
         '    <path d="M22.5 26.2A19.5 6.6 0 1 0 41.5 26.2" transform="rotate(-26 32 32)" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round"/>',
         '  </svg>',
       ].join('\n'),
+  },
+  {
+    slug: 'hualong-ai',
+    name: { zh: '华龙算力', en: 'HuaLongAI' },
+    tag: { zh: '领$2 · 可开票', en: '$2 Free · Invoice' },
+    line1: {
+      zh: '华龙算力提供 GPT、DeepSeek 等模型',
+      en: 'HuaLongAI: GPT, DeepSeek & more',
+    },
+    line2: {
+      zh: '领 $2 体验金 · 支持对公开票 · 全协议接入',
+      en: '$2 trial credit · Business invoices · Sub2API',
+    },
+    icon: (idSuffix) => embedProviderIcon('hualong.svg', idSuffix),
   },
 ]
 

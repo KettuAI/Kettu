@@ -39,8 +39,15 @@
   "examples": {
     "heading": "Start from an example",
     "hint": "Opens New routine with these filled in. Nothing runs until you create it.",
+    "fillHint": "Fills in the name, prompt, schedule and permissions below. Nothing runs until you create it.",
     "use": "Use",
+    "selected": "Applied",
+    "collapse": "Hide",
+    "expand": "Show",
+    "appliedToast": "Applied “{{name}}”",
+    "undo": "Undo",
     "open": "Start from {{name}}",
+    "fill": "Fill from {{name}}",
     "triage": {
       "name": "Morning triage",
       "prompt": "Summarize the issues and pull requests opened or updated since the last run, and flag anything urgent."

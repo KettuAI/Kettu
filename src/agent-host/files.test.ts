@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, type ChildProcess } from 'node:child_process'
 import {
   chmod,
   link,
@@ -16,7 +16,7 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   FILE_LIST_LIMIT,
   FILE_MATCH_CHARS,
@@ -38,7 +38,7 @@ import {
   type InPlaceHandle,
   type RunSystemCommand,
 } from './files'
-import { createExec, type Exec } from './git/exec'
+import { createExec, type Exec, type ExecLane } from './git/exec'
 import { encodeAs } from './testing/encode'
 import { tempFolder } from './testing/temp'
 import { NO_CHOICE } from './text-encoding/decode'
@@ -78,6 +78,68 @@ const exists = (file: string) =>
 
 const rejectsWith = (run: Promise<unknown>, code: string) =>
   expect(run).rejects.toMatchObject({ code })
+
+describe('queued git file lists', () => {
+  it.each([5900, 10100])('allows 10 seconds after slot grant for a %i ms scan', async (runtime) => {
+    const wait = 4300
+    const kills = new Map<number, () => void>()
+    let pid = 1000
+    const { exec } = createExec(() => ({}), {
+      platform: 'darwin',
+      maxConcurrency: 5,
+      control: {
+        platform: 'darwin',
+        async list() {
+          return []
+        },
+        kill(id) {
+          kills.get(id)?.()
+        },
+        async taskkill() {},
+        async delay() {},
+      },
+      runFile(_file, args, _options, done) {
+        const id = ++pid
+        const stdout = args.includes('--stage') ? '100644 abc 0\ta.ts\0' : ''
+        const timer = setTimeout(
+          () => {
+            kills.delete(id)
+            done(null, stdout, '')
+          },
+          args.includes('ls-files') ? runtime : wait,
+        )
+        kills.set(id, () => {
+          kills.delete(id)
+          clearTimeout(timer)
+          done(Object.assign(new Error('killed'), { killed: true }), '', '')
+        })
+        return { pid: id } as ChildProcess
+      },
+    })
+    const { root, files } = await setup(exec)
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      const start = Date.now()
+      const blockers = Array.from({ length: 5 }, () =>
+        exec('git', ['log'], { cwd: root, timeoutMs: 10000 }),
+      )
+      const listing = Promise.allSettled([files.list(root)])
+      // Let list's deferred scan enter the pool before advancing the clock.
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      await vi.runAllTimersAsync()
+      await Promise.all(blockers)
+      const [result] = await listing
+      if (runtime < 10000) {
+        expect(result).toMatchObject({ status: 'fulfilled', value: { paths: ['a.ts'] } })
+      } else {
+        expect(result).toMatchObject({ status: 'rejected', reason: { code: 'git_error' } })
+      }
+      expect(Date.now() - start).toBe(wait + Math.min(runtime, 10000))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
 
 describe('copyName', () => {
   it('puts the copy before the extension, and not in a dot file or a folder', () => {
@@ -140,6 +202,77 @@ describe('answerFileList', () => {
     const changed = answerFileList({ ...list, folders: [] }, first.digest)
     expect(changed).toEqual({ ...list, folders: [], digest: expect.any(String) })
     expect(changed.digest).not.toBe(first.digest)
+  })
+})
+
+describe('FilesService list requests', () => {
+  it('shares one pending scan per root and never reuses a finished list', async () => {
+    const probes: (string | undefined)[] = []
+    const { root, outside, files } = await setup((cmd, args, options) => {
+      if (args.includes('--stage')) probes.push(options.cwd)
+      return noGit(cmd, args, options)
+    })
+    await writeFile(path.join(root, 'a.ts'), '')
+    const [a, b, other] = await Promise.all([
+      files.list(root),
+      files.list(root),
+      files.list(outside),
+    ])
+    expect(a.paths).toEqual(['a.ts'])
+    expect(b).toEqual(a)
+    expect(other.paths).toEqual([])
+    expect(probes.sort()).toEqual([root, outside].sort())
+
+    await writeFile(path.join(root, 'b.ts'), '')
+    expect((await files.list(root)).paths).toEqual(['a.ts', 'b.ts'])
+  })
+
+  it('starts a new scan once I/O has begun, even if the first scan fails', async () => {
+    const scanning = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    let first = true
+    const { root, files } = await setup(async (cmd, args, options) => {
+      if (first) {
+        first = false
+        scanning.resolve()
+        await gate.promise
+        throw new Error('scan failed')
+      }
+      return noGit(cmd, args, options)
+    })
+    const failed = Promise.allSettled([files.list(root), files.list(root)])
+    await scanning.promise
+    const next = files.list(root)
+    gate.resolve()
+    expect((await failed).map((result) => result.status)).toEqual(['rejected', 'rejected'])
+    expect((await next).paths).toEqual([])
+  })
+
+  it('shares a background scan until a command of it starts, and raises it for who waits', async () => {
+    const queued = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const lanes: ExecLane[] = []
+    const { root, files } = await setup(async (cmd, args, options) => {
+      if (args.includes('--stage') && options.lane) {
+        lanes.push(options.lane)
+        queued.resolve()
+        await started.promise
+      }
+      return noGit(cmd, args, options)
+    })
+    const background = files.list(root, true)
+    await queued.promise
+    expect(lanes.map(({ priority }) => priority)).toEqual(['low'])
+    const waited = files.list(root)
+    expect(lanes.map(({ priority }) => priority)).toEqual(['normal'])
+
+    lanes[0]!.begun = true
+    await writeFile(path.join(root, 'later.ts'), '')
+    const after = files.list(root, true)
+    started.resolve()
+    expect(await waited).toBe(await background)
+    expect((await after).paths).toEqual(['later.ts'])
+    expect(lanes).toHaveLength(2)
   })
 })
 

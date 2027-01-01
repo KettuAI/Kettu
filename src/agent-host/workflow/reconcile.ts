@@ -21,6 +21,7 @@ export interface AbandonedRoundCandidate {
   roundId: string
   sessionId: string | null
   laneId: string
+  worktreePath: string | null
   finding: AbandonedRoundFinding
 }
 
@@ -87,11 +88,18 @@ export function inspectLocalRoundSession(
   const continuesAt = summary.lastTurn?.continuesAt
   if (typeof continuesAt === 'number' && continuesAt > now) return null
   if (summary.lastTurn?.reason === 'limit' && summary.lastTurn.continuePaused) return null
+  const lastTurnEndedAt = summary.lastTurn?.endedAt
+  const staleBeforeResume =
+    round.resumedAt != null &&
+    (lastTurnEndedAt !== undefined
+      ? lastTurnEndedAt <= round.resumedAt
+      : typeof summary.updatedAt === 'number' && summary.updatedAt <= round.resumedAt)
   const lastTurnFailed =
     (summary.status === 'closed' || summary.status === 'ready') &&
     summary.lastTurn?.reason === 'failed' &&
+    !staleBeforeResume &&
     (round.startedAt === null || summary.lastTurn.endedAt >= round.startedAt)
-  const failed = summary.status === 'failed' || lastTurnFailed
+  const failed = (summary.status === 'failed' && !staleBeforeResume) || lastTurnFailed
   if (!failed) return null
   return {
     reason: round.state === 'picking' ? 'no_pick' : 'no_report',
@@ -163,7 +171,7 @@ export async function findAbandonedLocalRounds(
           : null
       const finding = inspectLocalRoundSession(round, summary, sessionExists, now, {
         worktreeGone,
-        onlyFatal: Boolean(round.limited),
+        onlyFatal: Boolean(round.limited || round.heldByUser),
       })
       if (!finding) continue
       out.push({
@@ -171,6 +179,7 @@ export async function findAbandonedLocalRounds(
         roundId: round.id,
         sessionId: round.sessionId,
         laneId: round.lane,
+        worktreePath: lane?.worktree?.path ?? null,
         finding,
       })
     }
@@ -263,7 +272,12 @@ export function reconcileBootLocalRound(
   host: ReconcileRoundHost,
   task: TaskRecord,
   round: RoundRecord,
-  deps: { sessions: RoundSessionReader; missingWorktrees: ReadonlySet<string> },
+  deps: {
+    sessions: RoundSessionReader
+    missingWorktrees: ReadonlySet<string>
+    onlyFatal?: boolean
+    checkMissingSession?: boolean
+  },
 ): boolean {
   if (round.hostId) return false
   const lane = task.lanes.find((entry) => entry.id === round.lane)
@@ -271,7 +285,8 @@ export function reconcileBootLocalRound(
     lane?.worktree != null &&
     (lane.state === 'removed' || deps.missingWorktrees.has(lane.worktree.path))
   const canInspectSession = deps.sessions.summary !== undefined
-  const sessionExists = !canInspectSession
+  const checkExists = canInspectSession || deps.checkMissingSession === true
+  const sessionExists = !checkExists
     ? true
     : round.sessionId !== null && deps.sessions.has(round.sessionId)
   const summary =
@@ -280,7 +295,7 @@ export function reconcileBootLocalRound(
       : null
   const finding = inspectLocalRoundSession(round, summary, sessionExists, host.now(), {
     worktreeGone,
-    onlyFatal: Boolean(round.limited),
+    onlyFatal: deps.onlyFatal === true || Boolean(round.limited || round.heldByUser),
   })
   if (!finding) return false
   return applyAbandonedLocalRound(host, task, round, finding)
@@ -307,12 +322,37 @@ export async function reconcileAbandonedRoundsInEngine(engine: {
   if (engine.closed || candidates.length === 0) return false
   return engine.locked(() => {
     if (engine.closed) return false
+    const now = engine.host.now()
     const touched = new Set<TaskRecord>()
     for (const item of candidates) {
       const found = engine.roundOf(item.taskId, item.roundId)
-      if (!found || found.round.sessionId !== item.sessionId) continue
-      if (applyAbandonedLocalRound(engine.host, found.task, found.round, item.finding)) {
-        touched.add(found.task)
+      if (!found) continue
+      const { task, round } = found
+      if (task.status !== 'running' || task.circuitBreaker?.tripped) continue
+      if (round.hostId || round.pausedByCircuitBreaker) continue
+      if (round.state !== 'working' && round.state !== 'picking') continue
+      if (round.sessionId !== item.sessionId) continue
+      // Re-inspect live session & lane state under lock so a round resumed or healed mid-scan is never killed.
+      const liveLane = task.lanes.find((entry) => entry.id === round.lane)
+      const worktreeGone =
+        liveLane?.worktree != null &&
+        (liveLane.state === 'removed' ||
+          (item.finding.markLaneRemoved === true && liveLane.worktree.path === item.worktreePath))
+      const canInspectSession = engine.sessions.summary !== undefined
+      const sessionExists = !canInspectSession
+        ? true
+        : round.sessionId !== null && engine.sessions.has(round.sessionId)
+      const summary =
+        canInspectSession && sessionExists && round.sessionId
+          ? (engine.sessions.summary!(round.sessionId) ?? null)
+          : null
+      const liveFinding = inspectLocalRoundSession(round, summary, sessionExists, now, {
+        worktreeGone,
+        onlyFatal: Boolean(round.limited || round.heldByUser),
+      })
+      if (!liveFinding) continue
+      if (applyAbandonedLocalRound(engine.host, task, round, liveFinding)) {
+        touched.add(task)
       }
     }
     for (const task of touched) engine.save(task)
@@ -322,10 +362,15 @@ export async function reconcileAbandonedRoundsInEngine(engine: {
 }
 
 /** Restores a stuck round back into an active state and clears its frozen `endedAt` timestamp. */
-export function resumeStuckRoundState(round: RoundRecord, nextState: 'working' | 'picking'): void {
+export function resumeStuckRoundState(
+  round: RoundRecord,
+  nextState: 'working' | 'picking',
+  resumedAt?: number,
+): void {
   round.state = nextState
   round.stuck = null
   round.endedAt = null
+  if (resumedAt !== undefined) round.resumedAt = resumedAt
 }
 
 /** Whether a lane's recorded worktree is marked removed or missing on disk and must be recreated. */

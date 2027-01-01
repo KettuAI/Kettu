@@ -2,6 +2,7 @@
 
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import { rawSessionId } from '@shared/session-keys'
 import type { RoundView, TaskStepSummary, TaskSummary, TaskView } from '@shared/workflow'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
@@ -9,6 +10,11 @@ import {
   type ResolvedStepTitle,
   type StepTitleDensity,
 } from '@shared/workflow-step-title'
+
+export interface StepTitleParts extends ResolvedStepTitle {
+  /** The user left the step out; false for the session of a round before that. */
+  skipped: boolean
+}
 
 export function useStepTitleParts({
   density,
@@ -20,13 +26,13 @@ export function useStepTitleParts({
   roundNumber,
 }: {
   density: StepTitleDensity
-  summary?: SessionSummary | null
+  summary?: Pick<SessionSummary, 'id' | 'title' | 'task'> | null
   step?: TaskStepSummary | null
   round?: RoundView | null
   task?: TaskSummary | null
   view?: TaskView | null
   roundNumber?: number | null
-}): ResolvedStepTitle {
+}): StepTitleParts {
   const { t, i18n } = useTranslation('tasks')
   const taskId = task?.id ?? view?.id ?? summary?.task?.taskId ?? null
   const storeTask = useTasksStore((s) => (taskId ? s.summaries[taskId] : undefined))
@@ -35,9 +41,13 @@ export function useStepTitleParts({
   const effectiveTask = task ?? storeTask ?? null
   const effectiveView = view ?? storeView ?? null
   const stepId = step?.id ?? round?.stepId ?? summary?.task?.stepId ?? ''
+  const fresherStepSource =
+    effectiveView && (!effectiveTask || effectiveView.updatedAt >= effectiveTask.updatedAt)
+      ? effectiveView
+      : effectiveTask
   const effectiveStep =
-    step ?? (stepId ? effectiveTask?.steps.find((s) => s.id === stepId) : undefined) ?? null
-  const effectiveRound =
+    step ?? (stepId ? fresherStepSource?.steps.find((s) => s.id === stepId) : undefined) ?? null
+  const rawRound =
     round ??
     (summary?.task?.roundId
       ? effectiveView?.rounds.find((r) => r.id === summary.task!.roundId)
@@ -45,8 +55,21 @@ export function useStepTitleParts({
         ? effectiveView?.rounds.findLast((r) => r.stepId === stepId)
         : undefined) ??
     null
+  const effectiveRound =
+    !round &&
+    rawRound &&
+    effectiveTask &&
+    effectiveView &&
+    effectiveTask.updatedAt > effectiveView.updatedAt &&
+    rawRound.heldByUser !== undefined
+      ? { ...rawRound, heldByUser: undefined }
+      : rawRound
 
-  return resolveStepTitleParts({
+  const latest =
+    !summary ||
+    !effectiveStep?.sessionId ||
+    rawSessionId(effectiveStep.sessionId) === rawSessionId(summary.id)
+  const parts = resolveStepTitleParts({
     density,
     locale: i18n.language,
     summary,
@@ -58,4 +81,5 @@ export function useStepTitleParts({
     workingLabel: t('stepTitle.working'),
     waitingInputLabel: t('stepTitle.waitingInput'),
   })
+  return { ...parts, skipped: latest && effectiveStep?.skipped === true }
 }

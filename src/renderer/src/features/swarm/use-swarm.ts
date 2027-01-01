@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { SessionSummary } from '@shared/agent-host'
 import type {
   SwarmBadgeSummary,
   SwarmMember,
@@ -14,6 +13,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { openBotChat, selectBotChatSession } from '@renderer/features/bots/open-bot-chat'
 import { readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { appendComposerText } from '@renderer/features/session/composer/use-prompt-box'
+import { useSteadySummary } from '@renderer/features/session/session-head'
 import { closeBotSwarm, openBotSwarm } from '@renderer/stores/bot-panel'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { observeSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
@@ -30,7 +30,6 @@ import { requestSwarmApprovalOpen } from './swarm-store'
 export interface SwarmContextValue {
   sessionId: string | null
   coordinatorSessionId: string | null
-  coordinatorSummary: SessionSummary | null
   snapshot: SwarmSnapshot | null
   badge: SwarmBadgeSummary | null
   hasSwarm: boolean
@@ -100,13 +99,10 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
     getCoordinatorSessionId,
     getNullCoordinator,
   )
-  const coordinatorSummary = useSessionsStore((s) =>
-    coordinatorSessionId ? (s.byId[coordinatorSessionId] ?? null) : null,
-  )
   const snapshot = useThreadsStore((s) =>
     coordinatorSessionId ? (s.replicas[coordinatorSessionId]?.state?.session.swarm ?? null) : null,
   )
-  const badge = coordinatorSummary?.swarm ?? null
+  const badge = useSteadySummary(coordinatorSessionId)?.swarm ?? null
   const swarmMember = useThreadsStore((s) =>
     sessionId ? (s.replicas[sessionId]?.state?.session.subagent?.swarmMember ?? null) : null,
   )
@@ -236,7 +232,6 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
     () => ({
       sessionId: normalizedSessionId,
       coordinatorSessionId,
-      coordinatorSummary,
       snapshot,
       badge,
       hasSwarm,
@@ -251,7 +246,6 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
     [
       normalizedSessionId,
       coordinatorSessionId,
-      coordinatorSummary,
       snapshot,
       badge,
       hasSwarm,

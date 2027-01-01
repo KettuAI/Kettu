@@ -4,7 +4,6 @@ import { Alert02Icon, GitBranchIcon, InformationCircleIcon } from '@hugeicons/co
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { SessionBranchNode, SessionSummary } from '@shared/agent-host'
-import type { SessionView } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ListFailed } from '@renderer/components/list-failed'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -12,13 +11,16 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
+import { useToday } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import type { SteadySummary } from '@renderer/stores/session-nodes'
 import { useHeaderChip } from './header-chip'
 import {
   formatBranchTime,
   switchSessionBranch,
   type BranchSwitchBlockReason,
 } from './branch-navigator-model'
+import type { SessionHead } from './session-head'
 import { useBranchNavigatorState, type BranchNavigatorState } from './session-header-hooks'
 
 /** Max visual nesting depth for indentation inside the branch list. */
@@ -52,8 +54,8 @@ export function BranchNavigator({
   archived,
   state: providedState,
 }: {
-  summary: SessionSummary
-  session: SessionView | undefined
+  summary: SteadySummary
+  session: SessionHead | undefined
   archived: boolean
   state?: BranchNavigatorState
 }) {
@@ -143,6 +145,7 @@ export function BranchNavigatorPopoverContent({
 }) {
   const { t } = useTranslation('session')
   const locale = currentLocale()
+  const today = useToday()
   const { data, error: loadError, blocked, setData, refresh } = state
   const [retrying, setRetrying] = useState(false)
   const [switchingId, setSwitchingId] = useState<string | null>(null)
@@ -249,7 +252,7 @@ export function BranchNavigatorPopoverContent({
             const disabled = blocked !== null || switchingId !== null
             const isSwitching = switchingId === node.id
             const title = previewText(t, node)
-            const time = formatBranchTime(node.timestamp, locale)
+            const time = formatBranchTime(node.timestamp, locale, today)
             const rowTooltip = blockedText ?? (node.isCurrent ? t('branches.currentBadge') : title)
 
             return (

@@ -30,7 +30,7 @@ export function SegmentedFlowRing({
   size?: number
 }) {
   const ringSteps: RingStep[] = steps.map((step) => {
-    const visual = overviewFlowStepState(step.state, taskStatus)
+    const visual = overviewFlowStepState(step.state, taskStatus, step)
     if (visual === 'done') return { state: 'done', look: 'k-ov-seg-done' }
     if (visual === 'wait') return { state: 'needs_you', look: 'k-ov-seg-wait' }
     if (visual === 'error') return { state: 'error', look: 'k-ov-seg-error' }
@@ -159,6 +159,7 @@ export function OverviewFlowGraph({
               type="button"
               className="k-ov-node k-ov-node--static"
               data-s={node.state}
+              data-left-out={node.step.skipped ? '' : undefined}
               data-tiny={node.tiny ? '' : undefined}
               data-on={isSelected ? '' : undefined}
               title={node.tiny ? node.label : undefined}
@@ -285,6 +286,7 @@ export function OverviewFlowGraph({
               className="k-ov-node"
               style={style}
               data-s={node.state}
+              data-left-out={node.step.skipped ? '' : undefined}
               data-tiny={node.tiny ? '' : undefined}
               data-on={isSelected ? '' : undefined}
               title={node.tiny ? node.label : undefined}
@@ -330,6 +332,7 @@ export function OverviewFlowGraph({
               style={style}
               title={fullTitle}
               data-s={node.state}
+              data-left-out={node.step.skipped ? '' : undefined}
               data-on={isSelected ? '' : undefined}
               onClick={(event) => {
                 event.stopPropagation()
@@ -368,6 +371,7 @@ export function OverviewFlowGraph({
             className="k-ov-node"
             style={style}
             data-s={node.state}
+            data-left-out={node.step.skipped ? '' : undefined}
             data-on={isSelected ? '' : undefined}
             onClick={(event) => {
               event.stopPropagation()

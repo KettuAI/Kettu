@@ -11,6 +11,7 @@ import path from 'node:path'
 import type { Duplex } from 'node:stream'
 import tls from 'node:tls'
 import type { Platform } from '@shared/platform'
+import { normalizeProxyCredential } from '@shared/proxy-text'
 import {
   addressGroups,
   bypassEntries,
@@ -81,6 +82,8 @@ export function normalizeProxyUrl(raw: string): string | null {
   if (parsed.protocol === 'socks:' || parsed.protocol === 'socks5h:') {
     parsed.protocol = 'socks5:'
   }
+  for (const key of parsed.protocol.startsWith('http') ? (['username', 'password'] as const) : [])
+    parsed[key] = normalizeProxyCredential(parsed[key])
   // Strip trailing slash from bare origin proxy URLs for cleaner agent/log formatting.
   if (parsed.pathname === '/' && !parsed.search && !parsed.hash) {
     return parsed.href.replace(/\/$/, '')
@@ -90,8 +93,9 @@ export function normalizeProxyUrl(raw: string): string | null {
 
 /** Strips any embedded username/password before surfacing a proxy URL in errors or logs. */
 export function redactProxyUrl(proxyUrl: string): string {
-  const parsed = URL.parse(proxyUrl)
-  if (!parsed) return redactCredentialsInText(proxyUrl)
+  const parsed = URL.parse(proxyUrl.trim().replace(/^(?![a-z][a-z0-9+.-]*:\/\/)/i, 'http://'))
+  if (!parsed || (parsed.pathname + parsed.search + parsed.hash).includes('@'))
+    return proxyUrl.trim().replace(/^([a-z][a-z0-9+.-]*:\/\/)?.*@/is, '$1')
   return `${parsed.protocol}//${parsed.host}`
 }
 
@@ -965,13 +969,25 @@ export function createProxyAgent(
   isHttps: boolean,
   options: ProxyAgentOptions = {},
 ): http.Agent | https.Agent {
-  const parsed = URL.parse(proxyUrl)
+  const normalized = normalizeProxyUrl(proxyUrl) ?? ''
+  const parsed = URL.parse(normalized)
   if (!parsed) throw new Error(`Invalid proxy URL: ${redactProxyUrl(proxyUrl)}`)
   if (parsed.protocol === 'socks5:') {
     return isHttps ? new Socks5HttpsAgent(parsed, options) : new Socks5HttpAgent(parsed, options)
   }
+  proxyUrl = normalized
   const proxyEnv = isHttps ? { HTTPS_PROXY: proxyUrl } : { HTTP_PROXY: proxyUrl }
-  return isHttps
+  const agent = isHttps
     ? new https.Agent({ proxyEnv, keepAlive: false })
     : new http.Agent({ proxyEnv, keepAlive: false })
+  const connect = agent.createConnection.bind(agent)
+  agent.createConnection = (opts, done) => {
+    if (typeof done !== 'function') return connect(opts)
+    return connect(opts, (err, socket) => {
+      if (err) err.message = redactCredentialsInText(err.message)
+      if (err?.stack) err.stack = redactCredentialsInText(err.stack)
+      done(err, socket)
+    })
+  }
+  return agent
 }

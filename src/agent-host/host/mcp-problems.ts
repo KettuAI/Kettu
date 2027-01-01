@@ -1,5 +1,6 @@
 // What keeps library servers, or tools of theirs, from a session's agent, for its thread to say.
 
+import { createHash } from 'node:crypto'
 import type { MarketServer } from '@shared/marketplace'
 import type { McpRunState, McpToolChanges } from '@shared/mcp-insight'
 import type { McpSkip } from '../marketplace/servers'
@@ -9,7 +10,7 @@ import type { McpHanded } from './helpers'
 export type McpProblem = { server: string } & (
   | { why: McpSkip }
   | { why: 'copy'; names: string[] }
-  | { why: 'held'; tools: string[] }
+  | { why: 'held'; tools: string[]; serverId: string; batch: string }
   | { why: 'failed'; reason: string }
 )
 
@@ -84,8 +85,14 @@ export class McpProblems {
         const reason = this.deps.mask(id)(state.reason)
         out.push({ server: server.name, why: 'failed', reason })
       }
-      const tools = heldTools(server, this.deps.changes(server))
-      if (tools.length > 0) out.push({ server: server.name, why: 'held', tools })
+      const changes = this.deps.changes(server)
+      const tools = heldTools(server, changes)
+      if (changes && tools.length > 0) {
+        const batch = createHash('sha256')
+          .update(JSON.stringify([sessionId, changes.since, changes.revision, tools.toSorted()]))
+          .digest('hex')
+        out.push({ server: server.name, why: 'held', tools, serverId: id, batch })
+      }
     }
     return out
   }

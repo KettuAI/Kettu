@@ -746,6 +746,8 @@ export class AutoFixService {
         ),
         updatedAt: this.now(),
       })
+      // The next answer starts the retry, which must not wait as long as a quiet pull request's.
+      if (!halted && isStaleRun()) git.watchAutoFixPullRequest(pr.url, latest.projectPath)
     } finally {
       this.activeAborts.delete(pr.url)
       const left = await cleanupAutoFixWorkspace(this.deps.worktrees, workspace)

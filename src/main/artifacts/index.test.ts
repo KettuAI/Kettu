@@ -1,4 +1,15 @@
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -32,13 +43,43 @@ function createFakeSession() {
 
 const thumbnailSession = createFakeSession()
 
+let appVersion = '0.1.0'
+let windowsOpened = 0
+/** What the viewer's page in an offscreen window tells the capture. */
+let viewerState = 'drawn'
+
+/** An offscreen window's page with one frame, the viewer's, whose picture is new each time. */
+function createFakePage() {
+  const picture = `picture ${++windowsOpened}`
+  const mainFrame = { executeJavaScript: async () => undefined, framesInSubtree: [] as unknown[] }
+  mainFrame.framesInSubtree = [mainFrame, { executeJavaScript: async () => viewerState }]
+  return {
+    mainFrame,
+    loadURL: async () => {},
+    isDestroyed: () => false,
+    on: vi.fn(),
+    setAudioMuted: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
+    setWindowOpenHandler: vi.fn(),
+    capturePage: async () => ({
+      isEmpty: () => false,
+      getSize: () => ({ width: 1280, height: 800 }),
+      toJPEG: () => Buffer.from(picture),
+    }),
+  }
+}
+
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 
 vi.mock('electron', () => ({
-  BrowserWindow: class {},
+  BrowserWindow: class {
+    readonly webContents = createFakePage()
+    isDestroyed = () => false
+    destroy = () => {}
+  },
   app: {
     getPath: () => os.tmpdir(),
-    getVersion: () => '0.1.0',
+    getVersion: () => appVersion,
     isPackaged: false,
     commandLine: { appendSwitch: vi.fn() },
   },
@@ -433,5 +474,90 @@ describe('Artifacts.printPdf (#8348)', () => {
     await mkdir(victimDir, { mode: 0o700 })
     await symlink(victimDir, expectedStageDir)
     await expect(artifacts.openExternal(ARTIFACT_ID, 1)).rejects.toThrow(/symlink/i)
+  })
+})
+
+describe('the thumbnails kept on disk', () => {
+  let root: string
+  let contentDir: string
+  let thumbnailDir: string
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    appVersion = '0.1.0'
+    windowsOpened = 0
+    viewerState = 'drawn'
+    root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-artifacts-thumbnails-')))
+    contentDir = path.join(root, 'content')
+    thumbnailDir = path.join(root, 'thumbnails')
+    await mkdir(contentDir)
+    await writeFile(path.join(contentDir, 'document.md'), '# Plan', 'utf8')
+  })
+
+  afterEach(async () => {
+    vi.useRealTimers()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  /** The pictures of a document's card and of it in the dark theme, as the app shows them now. */
+  async function shown(): Promise<string[]> {
+    const artifacts = new Artifacts({
+      content: async () => ({
+        kind: 'found',
+        version: 1,
+        title: 'Plan',
+        key: 'a'.repeat(64),
+        strict: false,
+        type: { name: 'document', format: 1 },
+        files: [{ path: 'document.md', file: path.join(contentDir, 'document.md'), size: 6 }],
+      }),
+      contentDir,
+      thumbnailDir,
+      viewersDir: path.join(root, 'viewers'),
+      importFile: async () => ({ failed: 'unavailable' }),
+      runtime: () => () => {},
+      exportVersion: async () => ({ kind: 'not_found' }),
+    })
+    await artifacts.install(createFakeSession() as never)
+    const pictures: string[] = []
+    for (const ask of [
+      () => artifacts.thumbnail(ARTIFACT_ID, 1, null),
+      () => artifacts.partThumbnail(ARTIFACT_ID, 1, { theme: 'dark' }),
+    ]) {
+      let done = false
+      const asked = ask().finally(() => (done = true))
+      // The waits of a capture pass at once.
+      while (!done) await vi.advanceTimersByTimeAsync(100)
+      const url = (await asked) ?? ''
+      pictures.push(Buffer.from(url.slice(url.indexOf(',') + 1), 'base64').toString('utf8'))
+    }
+    return pictures
+  }
+
+  it('shows the same images of a typed artifact after an update', async () => {
+    expect(await shown()).toEqual(['picture 1', 'picture 2'])
+    appVersion = '0.1.1'
+    expect(await shown()).toEqual(['picture 1', 'picture 2'])
+  })
+
+  it.each(['drawing', 'none'])(
+    'shows but does not keep an image of a viewer that says %s',
+    async (state) => {
+      viewerState = state
+      expect(await shown()).toEqual(['picture 1', 'picture 2'])
+      expect(await readdir(thumbnailDir).catch(() => [])).toEqual([])
+      viewerState = 'drawn'
+      expect(await shown()).toEqual(['picture 3', 'picture 4'])
+    },
+  )
+
+  it('draws an image of a viewer again after a month', async () => {
+    await shown()
+    const old = new Date(Date.now() - 31 * 24 * 60 * 60_000)
+    for (const name of await readdir(thumbnailDir)) {
+      await utimes(path.join(thumbnailDir, name), old, old)
+    }
+    expect(await shown()).toEqual(['picture 3', 'picture 4'])
+    expect(await shown()).toEqual(['picture 3', 'picture 4'])
   })
 })

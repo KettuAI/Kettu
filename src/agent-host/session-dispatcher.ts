@@ -47,7 +47,6 @@ import { mayHaveArrived } from '@shared/pending-send'
 import { formatPortErrorMessage, type PortErrorCode } from '@shared/port-rpc'
 import type { SessionEndedFailure, SessionFailureReason } from '@shared/session-failure'
 import type { FromBot, FromSession, SessionStatus, StopReason, UserContent } from '@shared/thread'
-import { cutText } from '@shared/whole-text'
 import { HostError, invalidParams } from './errors'
 import { isAbsolutePath, samePath } from './paths'
 import { classifyRemoteSessionFailure } from './session-failure'
@@ -58,13 +57,24 @@ import {
   activeTurnDispatchGroup,
   assignDispatchQueueOrder,
   awaitingIdleDispatches,
+  basenameOf,
+  clampLine,
+  dispatchRootId,
+  hasOpenReportingDispatch,
+  isLocalHostRef,
+  maxTimestamp,
   maybeRearmDispatchAwaitingIdle,
+  normalizedDispatchRound,
   orderedTurnDispatches,
   prunePersistedDispatches,
   RemoteIdleCoordinator,
   supersedeAwaitingIdleForOrigin,
+  trackDeliveringReport,
+  type PersistedRemoteDispatch,
 } from './sessions/remote-idle-reports'
 import { hostsUnanswered, requireReachable, wakeStandbyTarget } from './unreachable-host'
+
+export type { PersistedRemoteDispatch }
 
 const LEDGER_VERSION = 1
 const MAX_KEPT_DISPATCHES = 200
@@ -73,43 +83,6 @@ const MAX_SUMMARY_CHARS = 320
 const MAX_ERROR_CHARS = 320
 /** A dispatch that started its session, and the follow-ups to it, whose ids add a round. */
 const STARTED_ID_PREFIX = 'rdisp-'
-
-/** One cross-host dispatch in the ledger the host persists. */
-export interface PersistedRemoteDispatch {
-  id: string
-  kind: 'agent' | 'manual'
-  originSessionId: string
-  targetHostId: string
-  targetHostName: string
-  targetHostPlatform?: Platform
-  targetSessionId: string
-  targetProjectPath: string | null
-  targetProjectName: string | null
-  targetAgentId: AgentId
-  targetAgentName: string
-  targetTitle: string
-  report: boolean
-  startedAt: number
-  sawActive: boolean
-  /** Target's last turn end before the dispatch, to tell a new turn of an existing session. */
-  baseLastTurnAt: number | null
-  /** Execution order among unsettled dispatches targeting the same remote session. */
-  queueOrder?: number
-  /** Head dispatch id whose running turn absorbed this steered follow-up. */
-  steeredIntoDispatchId?: string
-  /** True for an interrupted dispatch until the cancelled prior turn snapshot passes. */
-  skipPriorCancel?: boolean
-  /** Interrupted turn start timestamp, to detect a new turn if the cancel snapshot was dropped. */
-  baseTurnStartedAt?: number | null
-  settled: boolean
-  settledAt?: number
-  /** True after a "not idle" report was delivered and one final idle/terminal report is owed. */
-  awaitingIdle?: boolean
-  status: SessionStatus
-  round: number
-  /** Whether someone else's text set off the turn that sent it; absent before 0.1.97. */
-  outside?: boolean
-}
 
 interface PersistedLedgerFile {
   version: number
@@ -137,6 +110,8 @@ export interface SessionDispatcherDeps {
   sessionTitle(sessionId: string): string
   /** Whether someone else's text set off the session's turn, which what it sends keeps. */
   turnFromOutside?(sessionId: string): boolean
+  /** Notes that `sessionId`'s active turn handed reporting remote work out. */
+  onWorkDelegated?(sessionId: string): void
   /** Records a dispatch's started or report card in the local origin session. */
   recordDelegation(params: RemoteDelegationRecordParams): Promise<{ entryId: string }>
   /** Delivers a remote completion or failure report to the local origin session, waking it. */
@@ -171,45 +146,8 @@ export interface SessionDispatcherDeps {
   now?(): number
 }
 
-function clampLine(text: string, maxChars: number): string {
-  const cleaned = text.replace(/\s+/g, ' ').trim()
-  if (cleaned.length <= maxChars) return cleaned
-  return `${cutText(cleaned, maxChars - 1).trimEnd()}…`
-}
-
 function localAgentStatus(status: AgentStatus): HostTargetAgent['status'] | null {
   return resolveToolAgentStatus(status)
-}
-
-function basenameOf(filePath: string): string {
-  const trimmed = filePath.replace(/[\\/]+$/, '')
-  const sep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
-  return sep >= 0 ? trimmed.slice(sep + 1) : trimmed
-}
-
-function isLocalHostRef(value: string | null | undefined, localName: string): boolean {
-  if (value === undefined || value === null) return true
-  const norm = value.trim().toLowerCase()
-  if (norm === '' || norm === 'local' || norm === 'self' || norm === 'this') return true
-  return localName.trim() !== '' && norm === localName.trim().toLowerCase()
-}
-
-function dispatchRootId(id: string): string {
-  return id.replace(/(?:-r\d+)+$/, '') || id
-}
-
-function normalizedDispatchRound(round: number): number {
-  return Number.isFinite(round) && round >= 1 ? Math.floor(round) : 1
-}
-
-function maxTimestamp(...values: (number | null | undefined)[]): number | null {
-  let max: number | null = null
-  for (const value of values) {
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      max = max === null ? value : Math.max(max, value)
-    }
-  }
-  return max
 }
 
 export class SessionDispatcher {
@@ -239,6 +177,8 @@ export class SessionDispatcher {
   private pendingDispatches = 0
   /** In-flight `stopRemoteSession` guards keyed by `${originSessionId ?? '*'}\0${hostId}\0${sessionId}`. */
   private readonly stoppingRemote = new Map<string, number>()
+  /** In-flight remote reports settled locally and not yet delivered to their origin session. */
+  private readonly deliveringReports = new Map<string, number>()
   private readonly idleWatch: RemoteIdleCoordinator
   /** Last known paired remote hosts, kept as stale while the bridge does not answer. */
   private remoteTargetsCache: HostBridgeTarget[] = []
@@ -309,7 +249,14 @@ export class SessionDispatcher {
   }
 
   /** Whether work the session started on another computer has not ended yet. */
-  hasOpenDispatchFrom(originSessionId: string): boolean {
+  hasOpenDispatchFrom(originSessionId: string, options?: { reportingOnly?: boolean }): boolean {
+    if (options?.reportingOnly) {
+      return hasOpenReportingDispatch(
+        this.dispatches.values(),
+        this.deliveringReports,
+        originSessionId,
+      )
+    }
     for (const item of this.dispatches.values()) {
       if (!item.settled && item.originSessionId === originSessionId) return true
     }
@@ -390,6 +337,8 @@ export class SessionDispatcher {
         this.isStoppingRemote(originSessionId, hostId, sessionId),
       inspectRemoteSession: (hostId, sessionId) => this.inspectRemoteSession(hostId, sessionId),
       commitSettleDispatch: (item, outcome) => this.commitSettleDispatch(item, outcome),
+      beginDeliveringReport: (originSessionId) =>
+        trackDeliveringReport(this.deliveringReports, originSessionId),
       persistAndSync: () => {
         this.pruneAndPersist()
         this.syncEventsNeeded()
@@ -937,6 +886,7 @@ export class SessionDispatcher {
         outside: from.outside === true,
       }
       this.dispatches.set(entry.id, entry)
+      if (report) this.deps.onWorkDelegated?.(params.originSessionId)
       this.pruneAndPersist()
       this.syncEventsNeeded()
     } finally {
@@ -1220,6 +1170,7 @@ export class SessionDispatcher {
           outside: from?.outside === true,
         }
         this.dispatches.set(record.id, record)
+        this.deps.onWorkDelegated?.(params.originSessionId)
         this.pruneAndPersist()
         this.syncEventsNeeded()
         if (replayMinSeq !== null) {
@@ -1503,6 +1454,7 @@ export class SessionDispatcher {
           outside: from?.outside === true,
         }
         this.dispatches.set(record.id, record)
+        this.deps.onWorkDelegated?.(params.originSessionId)
         this.pruneAndPersist()
         this.syncEventsNeeded()
         this.replayCachedSummary(params.targetHost.hostId, params.targetSessionId, activeSinceSeq)
@@ -1934,16 +1886,30 @@ export class SessionDispatcher {
           delete follower.baseTurnStartedAt
         }
       }
+      const releases = toNotify.map(({ item }) =>
+        item.kind === 'agent' && item.report
+          ? trackDeliveringReport(this.deliveringReports, item.originSessionId)
+          : undefined,
+      )
       this.pruneAndPersist()
       this.syncEventsNeeded()
-      for (const settled of toNotify) {
-        await this.notifySettledDispatch(
-          settled.item,
-          settled.outcome,
-          settled.stopReason,
-          settled.errorText,
-          { failure: settled.failure, summary },
-        )
+      try {
+        for (let i = 0; i < toNotify.length; i++) {
+          const settled = toNotify[i]!
+          try {
+            await this.notifySettledDispatch(
+              settled.item,
+              settled.outcome,
+              settled.stopReason,
+              settled.errorText,
+              { failure: settled.failure, summary },
+            )
+          } finally {
+            releases[i]?.()
+          }
+        }
+      } finally {
+        for (const release of releases) release?.()
       }
       await this.idleWatch.processSummary(hostId, summary)
       return
@@ -1977,12 +1943,20 @@ export class SessionDispatcher {
     options?: { deliverReport?: boolean },
   ): Promise<void> {
     if (!this.commitSettleDispatch(item, outcome)) return
+    const release =
+      options?.deliverReport !== false && item.kind === 'agent' && item.report
+        ? trackDeliveringReport(this.deliveringReports, item.originSessionId)
+        : undefined
     this.pruneAndPersist()
     this.syncEventsNeeded()
-    await this.notifySettledDispatch(item, outcome, stopReason, errorText, {
-      ...options,
-      allowRearmIdle: false,
-    })
+    try {
+      await this.notifySettledDispatch(item, outcome, stopReason, errorText, {
+        ...options,
+        allowRearmIdle: false,
+      })
+    } finally {
+      release?.()
+    }
   }
 
   private async notifySettledDispatch(

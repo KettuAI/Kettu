@@ -342,6 +342,30 @@ describe('Antigravity cursors from before #9935', () => {
   })
 })
 
+describe('Antigravity databases that are being written (#14846)', () => {
+  it.each([
+    ['has a rollback journal', (file: string) => writeFileSync(`${file}-journal`, 'journal')],
+    [
+      'has no whole header',
+      (file: string) => writeFileSync(file, Buffer.alloc(statSync(file).size)),
+    ],
+  ])('keeps the transcript out while a database counted before %s', async (_, write) => {
+    const t = setup()
+    t.edit(T0, (db) => t.put(db, 0, PLANNER, { input: 100, at: T0 }))
+    await t.scan()
+    const logs = path.join(t.root, 'brain', SID, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    writeFileSync(
+      path.join(logs, 'transcript.jsonl'),
+      `${JSON.stringify({ step_index: 7, input_tokens: 100, output_tokens: 10 })}\n`,
+    )
+    write(t.file)
+
+    await t.scan()
+    expect(t.rows()).toEqual({ 0: 100 })
+  })
+})
+
 describe('Antigravity shared directory and file deduplication (#12304)', () => {
   const SID2 = '11111111-2222-4333-8444-555555555555'
   const DIR_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir'

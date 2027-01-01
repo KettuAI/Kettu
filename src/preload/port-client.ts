@@ -2,7 +2,13 @@
 // the port itself to the page.
 
 import type { HostResetEvent } from '@shared/ipc'
-import type { FromPort, PortConnectionState, PortError, PortErrorCode } from '@shared/port-rpc'
+import type {
+  FromPort,
+  PortConnectionState,
+  PortError,
+  PortErrorCode,
+  PortReady,
+} from '@shared/port-rpc'
 import {
   BEFORE_FIRST_CONNECTION,
   HeldInput,
@@ -22,7 +28,8 @@ export interface ClientPort {
 /** How a client reaches main: asking for a port, and hearing about ports and resets. */
 export interface PortTransport {
   requestPort(): void
-  onPort(listener: (port: ClientPort) => void): void
+  /** `early`: the host still starts, answers what it can, and says on the port when it is ready. */
+  onPort(listener: (port: ClientPort, early?: boolean) => void): void
   onReset(listener: (event: HostResetEvent) => void): void
 }
 
@@ -50,9 +57,14 @@ interface Pending {
   reject(error: PortRejection): void
 }
 
-type Queued =
-  | ({ kind: 'request'; method: string; params: unknown } & Pending)
-  | { kind: 'notify'; method: string; params: unknown }
+interface Request extends Pending {
+  kind: 'request'
+  method: string
+  params: unknown
+  cause: string | undefined
+}
+
+type Queued = Request | { kind: 'notify'; method: string; params: unknown }
 
 export function portError(code: PortErrorCode, message: string, data?: unknown): PortRejection {
   return { name: 'PortRequestError', code, message, ...(data === undefined ? {} : { data }) }
@@ -78,7 +90,7 @@ export class PortClient<Event> {
   /** What the host said on why it stays down. */
   private reason: string | undefined
   private nextId = 1
-  private readonly inFlight = new Map<number, Pending>()
+  private readonly inFlight = new Map<number, Request>()
   private queued: Queued[] = []
   private readonly held = new HeldInput<Queued>((entry) => {
     this.queued = this.queued.filter((other) => other !== entry)
@@ -86,16 +98,18 @@ export class PortClient<Event> {
   })
   /** Whether there was a port since it was asked for, so one missing now is a dropped one. */
   private attached = false
+  /** The port's host still starts, which the page is not told: it only gets what answers there are. */
+  private early = false
   private readonly eventListeners = new Set<(event: Event) => void>()
   private readonly connectionListeners = new Set<(state: PortConnectionState) => void>()
 
   constructor(private readonly options: PortClientOptions) {
-    options.transport.onPort((port) => this.attach(port))
+    options.transport.onPort((port, early) => this.attach(port, early === true))
     options.transport.onReset((event) => this.reset(event))
     if (!options.lazy) this.connect()
   }
 
-  request(method: string, params: unknown): Promise<unknown> {
+  request(method: string, params: unknown, cause?: string): Promise<unknown> {
     if (typeof method !== 'string' || !this.options.methods.includes(method)) {
       return Promise.reject(portError('unknown_method', `Unknown method "${String(method)}"`))
     }
@@ -110,8 +124,9 @@ export class PortClient<Event> {
     }
     return new Promise((resolve, reject) => {
       const pending = this.limited(method, { resolve, reject })
-      if (this.port) this.post(this.port, method, params, pending)
-      else this.enqueue({ kind: 'request', method, params, ...pending })
+      const request: Request = { kind: 'request', method, params, cause, ...pending }
+      if (this.port) this.post(this.port, request)
+      else this.enqueue(request)
     })
   }
 
@@ -124,7 +139,7 @@ export class PortClient<Event> {
     if (typeof method !== 'string' || !this.options.methods.includes(method)) return
     this.connect()
     if (this.state === 'revoked' || this.state === 'failed') return
-    if (this.port) this.postNotify(this.port, method, params)
+    if (this.port && !this.early) this.postNotify(this.port, method, params)
     else this.enqueue({ kind: 'notify', method, params })
   }
 
@@ -230,15 +245,16 @@ export class PortClient<Event> {
     this.state = null
   }
 
-  private post(port: ClientPort, method: string, params: unknown, pending: Pending): void {
+  private post(port: ClientPort, request: Request): void {
+    const { method, params, cause } = request
     const id = this.nextId++
-    this.inFlight.set(id, pending)
+    this.inFlight.set(id, request)
     try {
-      port.postMessage({ type: 'request', id, method, params })
+      port.postMessage({ type: 'request', id, method, params, ...(cause && { cause }) })
     } catch (error) {
       // Params that cannot be cloned, such as functions, never reach the host.
       this.inFlight.delete(id)
-      pending.reject(portError('invalid_params', (error as Error).message))
+      request.reject(portError('invalid_params', (error as Error).message))
     }
   }
 
@@ -250,28 +266,36 @@ export class PortClient<Event> {
     }
   }
 
-  private attach(port: ClientPort): void {
+  private attach(port: ClientPort, early: boolean): void {
     if (!this.requested) {
       port.close()
       return
     }
     this.dropPort(`The ${this.options.label} connection was replaced`)
     this.port = port
+    this.early = early
     this.nextId = 1
     port.onmessage = (message) => this.receive(port, message.data)
     port.start()
+    if (!early) return this.opened(port)
+    // One-way messages stay, since the next host could not be told them should this one never get
+    // ready.
+    const queued = this.queued
+    this.queued = queued.filter((entry) => entry.kind === 'notify')
+    for (const entry of queued) if (entry.kind === 'request') this.post(port, entry)
+  }
+
+  private opened(port: ClientPort): void {
+    this.early = false
     this.attached = true
     this.setState('connected')
     this.held.release()
-    const queued = this.takeQueued()
-    for (const entry of queued) {
-      if (entry.kind === 'notify') this.postNotify(port, entry.method, entry.params)
-      else
-        this.post(port, entry.method, entry.params, {
-          resolve: entry.resolve,
-          reject: entry.reject,
-        })
-    }
+    for (const entry of this.takeQueued()) this.send(port, entry)
+  }
+
+  private send(port: ClientPort, entry: Queued): void {
+    if (entry.kind === 'notify') this.postNotify(port, entry.method, entry.params)
+    else this.post(port, entry)
   }
 
   private notRunning(): PortRejection {
@@ -322,20 +346,23 @@ export class PortClient<Event> {
 
   /** Forgets the current port; the host will never answer what is still in flight on it. */
   private dropPort(message: string, code: PortErrorCode = 'host_restarted'): void {
-    const port = this.port
+    const { port, early } = this
     this.port = null
+    this.early = false
     if (port) {
       port.onmessage = null
       port.close()
     }
     const inFlight = [...this.inFlight.values()]
     this.inFlight.clear()
-    for (const { reject } of inFlight) reject(portError(code, message))
+    // The host never got ready, so they wait for the next one.
+    if (early) this.queued.unshift(...inFlight)
+    else for (const { reject } of inFlight) reject(portError(code, message))
   }
 
   private receive(port: ClientPort, data: unknown): void {
     if (port !== this.port || typeof data !== 'object' || data === null) return
-    const message = data as FromPort<Event>
+    const message = data as FromPort<Event> | PortReady
     if (message.type === 'event') {
       for (const listener of this.eventListeners) {
         try {
@@ -344,6 +371,10 @@ export class PortClient<Event> {
           console.error(`A ${this.options.label} event listener failed`, error)
         }
       }
+      return
+    }
+    if (message.type === 'ready') {
+      if (this.early) this.opened(port)
       return
     }
     const pending = this.inFlight.get(message.id)

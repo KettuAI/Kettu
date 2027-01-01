@@ -1,4 +1,6 @@
 import { Popover } from '@base-ui/react/popover'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import {
   HOVER_COLLISION_AVOIDANCE,
@@ -8,7 +10,10 @@ import { cn } from '@renderer/lib/utils'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import type { AnchoredFileHoverController } from './file-hover-anchor'
 import { FILE_HOVER_POPUP_SIZE } from './file-hover-model'
-import { FileHoverPreviewCard } from './file-hover-preview'
+
+const FileHoverPreviewCard = lazyPart(() =>
+  import('./file-hover-preview-card').then((m) => ({ default: m.FileHoverPreviewCard })),
+)
 
 /**
  * Single anchored scrollable `FileHoverPreviewCard` popover shared across a file tree, filtered
@@ -61,13 +66,15 @@ export function AnchoredFileHoverPopover({
               )}
             >
               {activeTarget && (
-                <FileHoverPreviewCard
-                  source={activeTarget.source}
-                  path={activeTarget.path}
-                  kind={activeTarget.kind}
-                  range={activeTarget.range}
-                  onOpen={handleOpen}
-                />
+                <PartBoundary>
+                  <FileHoverPreviewCard
+                    source={activeTarget.source}
+                    path={activeTarget.path}
+                    kind={activeTarget.kind}
+                    range={activeTarget.range}
+                    onOpen={handleOpen}
+                  />
+                </PartBoundary>
               )}
             </Popover.Popup>
           </Popover.Positioner>
