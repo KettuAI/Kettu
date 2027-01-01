@@ -61,6 +61,8 @@ const REMOTE_BOTS_CACHE_TTL_MS = 5_000
 const MENTION_REMOTE_TIMEOUT_MS = 2_000
 const MAX_SETTLED_RECORDS = 200
 const REMOTE_HANDOFFS_VERSION = 1
+const TERMINAL_RETRY_DELAYS_MS = [1_000, 3_000, 6_000] as const
+const ACTIVE_STATUSES = new Set(['starting', 'running', 'awaiting_permission'])
 
 /** Origin host metadata recorded on a receiving Bot's `BotHandoffRecord` for a cross-host handoff. */
 export interface BotHandoffRemoteSource {
@@ -480,6 +482,10 @@ export class RemoteBotHandoffs {
   private loadPromise: Promise<void> | null = null
   private persistChain: Promise<void> = Promise.resolve()
   private loaded = false
+  private readonly outboundReconciles = new Map<string, Promise<void>>()
+  private readonly outboundReconcilePending = new Set<string>()
+  private readonly terminalRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private disposed = false
 
   constructor(private readonly host: RemoteBotHandoffsHost) {
     this.filePath = path.join(host.deps.userDataPath, 'state', 'bots-remote-handoffs.json')
@@ -571,6 +577,17 @@ export class RemoteBotHandoffs {
     await this.persistChain
   }
 
+  async dispose(): Promise<void> {
+    this.disposed = true
+    for (const timer of this.terminalRetryTimers.values()) clearTimeout(timer)
+    this.terminalRetryTimers.clear()
+    await this.flush()
+  }
+  private clearTerminalRetry(id: string): void {
+    clearTimeout(this.terminalRetryTimers.get(id))
+    this.terminalRetryTimers.delete(id)
+  }
+
   invalidateCache(): void {
     this.remoteBotsCache = null
   }
@@ -648,6 +665,7 @@ export class RemoteBotHandoffs {
     for (const [id, record] of this.outbound) {
       if (matchesRequestForCancellation(record, requestId, sessionId)) {
         this.outbound.delete(id)
+        this.clearTerminalRetry(id)
         removed.push(record)
       }
     }
@@ -1015,17 +1033,84 @@ export class RemoteBotHandoffs {
     await this.settleOutbound(record, event.status, event.summary, event.endedAt, event.files ?? [])
   }
 
-  /** Reconciles in-flight outbound remote handoffs on `hostId` after reconnect or restart. */
-  async reconcileOutboundForHost(hostId: string): Promise<void> {
+  reconcileOutboundForHost(hostId: string): Promise<void> {
+    if (this.disposed) return Promise.resolve()
+    const existing = this.outboundReconciles.get(hostId)
+    if (existing) return (this.outboundReconcilePending.add(hostId), existing)
+    let run: Promise<void> | null = null
+    run = (async () => {
+      try {
+        do {
+          this.outboundReconcilePending.delete(hostId)
+          await this.reconcileOutboundForHostOnce(hostId).catch((e) =>
+            this.host.deps.log('warn', `Reconcile failed (${hostId}): ${String(e)}`),
+          )
+        } while (!this.disposed && this.outboundReconcilePending.has(hostId))
+      } finally {
+        if (this.outboundReconciles.get(hostId) === run) this.outboundReconciles.delete(hostId)
+        this.outboundReconcilePending.delete(hostId)
+      }
+    })()
+    this.outboundReconciles.set(hostId, run)
+    return run
+  }
+  async reconcileOutboundOnStartup(): Promise<void> {
+    await this.load().catch((e: unknown) => this.host.deps.log('warn', `Load failed: ${String(e)}`))
+    if (this.disposed) return
+    const hosts = new Set([...this.outbound.values()].map((i) => i.targetHostId))
+    await Promise.all([...hosts].map((h) => this.reconcileOutboundForHost(h)))
+  }
+  async onRemoteSessionEvent(
+    event: Extract<BotRemoteEvent, { kind: 'session_update' | 'session_removed' }>,
+  ): Promise<void> {
     await this.load()
+    if (this.disposed || this.outbound.size === 0) return
+    const reqId = event.kind === 'session_update' ? event.botRequestId : undefined
+    const ids: string[] = []
+    for (const i of this.outbound.values()) {
+      if (i.targetHostId !== event.hostId) continue
+      const byReq = reqId !== undefined && i.requestId === reqId
+      if (i.botSessionId === event.sessionId || byReq) {
+        if (byReq && !i.botSessionId) i.botSessionId = event.sessionId
+        ids.push(i.id)
+      }
+    }
+    if (ids.length === 0) return
+    if (event.kind === 'session_update' && (event.workPending || ACTIVE_STATUSES.has(event.status)))
+      return
+    await this.reconcileOutboundForHost(event.hostId)
+    for (const id of ids)
+      if (!this.disposed && this.outbound.has(id)) this.scheduleTerminalRetry(event.hostId, id, 0)
+  }
+  private scheduleTerminalRetry(hostId: string, id: string, attempt: number): void {
+    this.clearTerminalRetry(id)
+    const delay = TERMINAL_RETRY_DELAYS_MS[attempt]
+    if (this.disposed || delay === undefined || !this.outbound.has(id)) return
+    const timer = setTimeout(() => {
+      if (this.terminalRetryTimers.get(id) === timer) this.terminalRetryTimers.delete(id)
+      if (this.disposed || !this.outbound.has(id)) return
+      void this.reconcileOutboundForHost(hostId).then(() => {
+        if (!this.disposed && this.outbound.has(id))
+          this.scheduleTerminalRetry(hostId, id, attempt + 1)
+      })
+    }, delay)
+    timer.unref?.()
+    this.terminalRetryTimers.set(id, timer)
+  }
+
+  private async reconcileOutboundForHostOnce(hostId: string): Promise<void> {
+    await this.load()
+    if (this.disposed) return
     const matching = [...this.outbound.values()].filter((item) => item.targetHostId === hostId)
     for (const record of matching) {
+      if (this.disposed) return
       if (!this.outbound.has(record.id)) continue
       const answer = await this.host.callRemote({
         kind: 'read_remote_handoff',
         hostId,
         handoffId: record.id,
       })
+      if (this.disposed) return
       if (!this.outbound.has(record.id)) continue
       if (!answer.ok || !answer.data || typeof answer.data !== 'object') continue
       const result = answer.data as RemoteAgentHandoffResult
@@ -1063,7 +1148,8 @@ export class RemoteBotHandoffs {
     endedAt: number,
     files: readonly RemoteHandoffFile[],
   ): Promise<void> {
-    if (!this.outbound.delete(record.id)) return
+    if (this.disposed || !this.outbound.delete(record.id)) return
+    this.clearTerminalRetry(record.id)
     this.settlingOutbound.set(record.id, record)
     try {
       if (record.botSessionId) {

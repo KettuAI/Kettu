@@ -1416,6 +1416,7 @@ export class BotManager {
         this.deps.log('warn', `Could not reconcile waiting Bot work on startup: ${String(error)}`)
       })
     }
+    void this.remoteHandoffs.reconcileOutboundOnStartup()
   }
 
   /**
@@ -1819,7 +1820,7 @@ export class BotManager {
       handedOver.then(() => this.drainWrites()),
       this.channels.dispose(),
       this.webhookCalls.settled(),
-      this.remoteHandoffs.flush(),
+      this.remoteHandoffs.dispose(),
     ])
     if (this.loaded) {
       const requests = [...this.requests.values()]
@@ -15271,6 +15272,7 @@ export class BotManager {
     }
     if (event.kind === 'session_removed') {
       await this.remoteReconciler.onRemoteSessionRemoved(event.hostId, event.sessionId)
+      await this.remoteHandoffs.onRemoteSessionEvent(event)
       return
     }
     if (event.kind === 'session_update') {
@@ -15346,7 +15348,7 @@ export class BotManager {
           }
         }
       }
-      if (!request) return
+      if (!request) return this.remoteHandoffs.onRemoteSessionEvent(event)
       this.workers.seen(event.hostId, event.sessionId, event)
       await this.noteRemoteResume(request, event)
       // Read a newer delivery first, so the turn that reported it ends with its card.
