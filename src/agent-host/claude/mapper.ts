@@ -79,7 +79,7 @@ import type {
   ToolUseSummaryMessage,
   UserMessage,
 } from './sdk'
-import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
+import { CLAUDE_HIDDEN as HIDDEN, isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
 import { workflowToolStructured } from '../workflow/tools'
 import { backgroundKind, readsOutput } from './background-kind'
@@ -306,6 +306,7 @@ export class ClaudeMapper {
   private readonly streamed = new Set<string>()
   private readonly replies = new RepliesByUuid()
   private readonly tools = new Map<string, Tool>()
+  private readonly pendingTools = new WeakMap<MapperContext['scope'], Map<string, ToolUseBlock>>()
   /** The task id of the subagent each Agent call started, by the call's id. */
   private readonly subagents = new Map<string, string>()
   /** The session each running subagent's state goes to, by its task id. */
@@ -787,6 +788,8 @@ export class ClaudeMapper {
         deliveries.push({ sessionId, map: (ctx) => this.chunk(ctx, 'thought', messageId, value) })
       } else if (isToolUse(block)) {
         deliveries.push({ sessionId, map: (ctx) => this.toolUse(ctx, block, sessionId, true) })
+      } else if ('tool_use_id' in block) {
+        deliveries.push({ sessionId, map: (ctx) => this.toolResult(ctx, block, undefined) })
       }
     }
     const ownModel = message.message.model
@@ -981,6 +984,8 @@ export class ClaudeMapper {
     const out = output()
     const { name } = block
     if (!preview) this.tools.set(block.id, { name, input: block.input, sessionId })
+    const pending = !preview && !ctx.replaying && (this.pendingTools.get(ctx.scope) ?? new Map())
+    if (pending) this.pendingTools.set(ctx.scope, pending.set(block.id, block))
     // The host wrote the plan or the report from the call itself; a call that waits for an answer keeps its row.
     if (isClaudeRowlessCall(name) && !asked) return out
     if (name === 'TodoWrite') {
@@ -1089,11 +1094,12 @@ export class ClaudeMapper {
     const deliveries: Delivery[] = []
     const blocks = blocksOf(message.message.content)
     for (const block of blocks) {
-      if (!isToolResult(block)) continue
+      if (!('tool_use_id' in block)) continue
       const tool = this.tools.get(block.tool_use_id)
       const sessionId = tool?.sessionId ?? this.route(message)
       const structured = message.tool_use_result
       deliveries.push({ sessionId, map: (ctx) => this.toolResult(ctx, block, structured) })
+      if (!isToolResult(block)) continue
       const write = this.pendingWrites.get(block.tool_use_id)
       if (write) {
         this.pendingWrites.delete(block.tool_use_id)
@@ -1134,6 +1140,8 @@ export class ClaudeMapper {
     structured: unknown,
   ): MapperOutput {
     const out = output()
+    this.pendingTools.get(ctx.scope)?.delete(block.tool_use_id)
+    if (!isToolResult(block)) return out
     if (block.is_error === true && this.unreported.delete(block.tool_use_id)) {
       // A refused command started nothing; the list or an end would say so if Claude Code sent one.
       if (this.unreported.size === 0 && this.working.size === 0 && this.told === null) {
@@ -1734,10 +1742,6 @@ export class ClaudeMapper {
       command: hookString(message.command) ?? tracked?.command,
     })
     const { hookEvent, command } = hook
-    const tool = hookEvent === 'PreToolUse' ? hook.hookMatcher : ''
-    const rowless = tool === null || PLAN_TOOLS.has(tool) || isClaudeRowlessCall(tool)
-    const shown = !rowless || isClaudeRowWhenFailed(tool ?? '')
-    if (exitCode === 2 && shown && EXIT_2_SHOWN.has(hookEvent ?? '')) return []
     const source = hookString(message.source) ?? tracked?.source ?? null
     const stderr = hookString(message.stderr) ?? (tracked?.stderr.trim() ? tracked.stderr : null)
     const stdout = hookString(message.stdout) ?? (tracked?.stdout.trim() ? tracked.stdout : null)
@@ -1763,6 +1767,21 @@ export class ClaudeMapper {
         sessionId: targetSession,
         map: (ctx) => {
           const out = output()
+          if (exitCode === 2 && EXIT_2_SHOWN.has(hookEvent ?? '')) {
+            if (hookEvent !== 'PreToolUse') return out
+            const inline = !hook.hookMatcher && hookName && hookName.replace(/:$/, '') !== hookEvent
+            const part = hook.hookMatcher?.match(/^[\w-]+$/)?.[0] ?? ''
+            const matches = ({ id, name }: ToolUseBlock) =>
+              !this.subagents.has(id) &&
+              (name.includes(part) || (part === 'Task' && name === 'Agent'))
+            const calls = [...(this.pendingTools.get(ctx.scope)?.values() ?? [])].filter(matches)
+            const visible = ({ type, name: n, id }: ToolUseBlock) =>
+              type === 'tool_use' &&
+              !PLAN_TOOLS.has(n) &&
+              (isClaudeRowWhenFailed(n) || SUBAGENT_TOOLS.has(n) || findActiveToolEntryId(ctx, id))
+            const hidden = [...PLAN_TOOLS, ...FILE_WRITES, ...HIDDEN].some((n) => n.includes(part))
+            if (!inline && (calls.length ? calls.every(visible) : !hidden)) return out
+          }
           const previous = this.failedHooks.get(dedupeKey)
           if (
             previous &&
