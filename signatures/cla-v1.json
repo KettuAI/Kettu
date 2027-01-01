@@ -649,6 +649,19 @@
       "created_at": "2027-01-01T04:22:32.831Z",
       "commentId": 8272944769,
       "commentUrl": "https://github.com/KettuAI/Kettu/pull/14636#issuecomment-8272944769"
+    },
+    {
+      "name": "ChaYeWuu",
+      "id": 56117290,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 14885,
+      "prHeadSha": "51186d3fcadb743eb60f5d3e249d0c647289126c",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2027-01-01T05:06:23.977Z",
+      "commentId": 8273506032,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/14885#issuecomment-8273506032"
     }
   ]
 }
