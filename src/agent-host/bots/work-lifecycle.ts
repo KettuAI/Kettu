@@ -467,7 +467,9 @@ async function elevateNow(host: WorkLifecycleHost, params: WorkRaise): Promise<b
   const restore = () => {
     Object.assign(request, before)
     // A follow-up may have put it back to work since.
-    if (request.updatedAt === raisedAt) request.updatedAt = updatedAt
+    if (request.status !== 'running' && request.updatedAt === raisedAt) {
+      request.updatedAt = updatedAt
+    }
   }
   // The order first: cut short in between, the session has less than its order, never more.
   try {

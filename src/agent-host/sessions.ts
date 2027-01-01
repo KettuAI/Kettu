@@ -20042,7 +20042,12 @@ export class SessionManager {
     if (live.proactiveCompact) {
       await this.abortProactiveCompact(live)
     }
+    // Before it connects, as that may wait for the same agent to take the mode of the raise.
+    const held = this.botLevels.isHeldForRaise(live)
+      ? await this.botLevels.outwaitsRaise(live)
+      : null
     const cancelledEarly = cancelledBeforePrompt()
+    if (held && !cancelledEarly) return this.failTurn(live, turn, held)
     if (live.record.rewound) {
       if (cancelledEarly) {
         // The new prompt is already appended to the thread; if the session is still alive and idle
@@ -25282,6 +25287,7 @@ export class SessionManager {
       canSend(status) &&
       !busyTransition &&
       !this.waitsForWorktree(live) &&
+      !this.botLevels.isHeldForRaise(live) &&
       live.pendingInterSession.length === 0 &&
       !this.outsideTurns.waitsForHelpers(live, { from: effectiveFrom })
     ) {

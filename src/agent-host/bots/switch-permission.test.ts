@@ -1036,6 +1036,74 @@ it('fails a message that waits too long for an agent that hangs over the mode of
   expect(h.seen.some((item) => item.text.includes('Too early'))).toBe(false)
 })
 
+it('fails a message that waits too long where the raise has to connect the agent first', async () => {
+  const h = await startHost({ raiseWaitMs: 100 })
+  const work = await h.deliver('full', 'plan')
+  // As once it was idle for long enough.
+  const live = h.liveOf(work.id) as Live
+  const inner = h.sessions as unknown as { detachStale(live: Live): Promise<void> }
+  await inner.detachStale(live)
+  let take: (() => void) | undefined
+  h.hooks.beforeMode = () => new Promise<void>((resolve) => (take = resolve))
+  const asked = work.change({ mode: 'full-access' })
+  await vi.waitFor(() => expect(take).toBeDefined())
+  expect(live.connection).toBeNull()
+  await h.sessions.queue(work.id, [{ type: 'text', text: 'Too early' }])
+  await vi.waitFor(() => expect(h.sessions.summary(work.id).error).toContain('still changing'))
+
+  h.hooks.beforeMode = undefined
+  take!()
+  expect((await asked).isError).toBeUndefined()
+  await h.sessions.queue(work.id, [{ type: 'text', text: 'Go on' }])
+  await vi.waitFor(() =>
+    expect(h.seen.find((item) => item.text.includes('Go on'))).toMatchObject({
+      mode: 'bypassPermissions',
+      level: 'full',
+    }),
+  )
+  expect(h.seen.some((item) => item.text.includes('Too early'))).toBe(false)
+})
+
+it('holds a message back for a raise that begins while its turn connects', async () => {
+  const h = await startHost()
+  const work = await h.deliver('full', 'plan')
+  const inner = h.sessions as unknown as Record<'connect', (live: Live) => Promise<unknown>>
+  const connect = inner.connect.bind(h.sessions)
+  let release: (() => void) | undefined
+  vi.spyOn(inner, 'connect').mockImplementationOnce((live) => {
+    release = h.sessions.holdBotWorkTurns(work.id)
+    return connect(live)
+  })
+  await h.sessions.queue(work.id, [{ type: 'text', text: 'Meanwhile' }])
+  await vi.waitFor(() => expect(release).toBeDefined())
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(h.seen.some((item) => item.text.includes('Meanwhile'))).toBe(false)
+  release!()
+  await vi.waitFor(() => expect(h.seen.some((item) => item.text.includes('Meanwhile'))).toBe(true))
+})
+
+it("keeps another session's message queued however long a raise takes", async () => {
+  const h = await startHost({ raiseWaitMs: 50 })
+  const work = await h.deliver('full', 'plan')
+  let take: (() => void) | undefined
+  h.hooks.beforeMode = () => new Promise<void>((resolve) => (take = resolve))
+  const asked = work.change({ mode: 'full-access' })
+  await vi.waitFor(() => expect(take).toBeDefined())
+  const from: FromSession = { sessionId: 'other', title: 'Other' }
+  const sent = await h.sessions.sendFromTool(work.id, 'Meanwhile', from, false)
+  expect(sent.delivered).toBe('queued')
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  expect(h.sessions.summary(work.id).error).toBeFalsy()
+  h.hooks.beforeMode = undefined
+  take!()
+  expect((await asked).isError).toBeUndefined()
+  await vi.waitFor(() =>
+    expect(h.seen.filter((item) => item.text.includes('Meanwhile'))).toMatchObject([
+      { mode: 'bypassPermissions', level: 'full' },
+    ]),
+  )
+})
+
 it('fails a message whose agent hangs as it is put back after a raise cut short', async () => {
   const first = await startHost()
   const before = await first.deliver('full', 'plan')
@@ -1081,7 +1149,9 @@ it.each([
     const first = work.change({ mode: 'full-access' }).catch((error: Error) => error)
     await vi.waitFor(() => expect(finish).toBeDefined())
     let answered = false
+    const readied = vi.spyOn(h.bots, 'keepWorkToOrder')
     const second = work.change({ mode: 'full-access', text }).finally(() => (answered = true))
+    await vi.waitFor(() => expect(readied).toHaveBeenCalled())
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(answered).toBe(false)
 

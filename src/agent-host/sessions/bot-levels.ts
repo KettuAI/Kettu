@@ -322,11 +322,22 @@ export class BotLevels {
    */
   async refusesTurn(live: Live): Promise<HostError | null> {
     let over = false
-    let refusal: HostError | null = new HostError('busy', t('session.workLevelPending'))
-    const answered = this.putBackForTurn(live, () => over).then((answer) => void (refusal = answer))
-    await settledWithin(answered, this.host.timings.raiseWaitMs)
+    const refusal = await this.inTime(this.putBackForTurn(live, () => over))
     over = true
     return refusal
+  }
+
+  /** Why a turn must not wait any longer for the raise under way; null once that is through. */
+  outwaitsRaise(live: Live): Promise<HostError | null> {
+    return this.inTime(Promise.resolve(this.holds.get(live.id)).then(() => null))
+  }
+
+  /** The answer of `work`, or that it took too long. */
+  private async inTime(work: Promise<HostError | null>): Promise<HostError | null> {
+    let answer: HostError | null = new HostError('busy', t('session.workLevelPending'))
+    const answered = work.then((given) => void (answer = given))
+    await settledWithin(answered, this.host.timings.raiseWaitMs)
+    return answer
   }
 
   /** Waits out a raise and undoes one that was not made, unless the turn is `over` by then. */
