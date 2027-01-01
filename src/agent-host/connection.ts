@@ -936,7 +936,7 @@ export interface SessionOptions {
 
 /** Kettu's memory as a session starts with it. */
 export interface SessionMemory {
-  /** The index of both layers and how to use them, marked as reference data. */
+  /** The memory index and guidance for the session's active layers. */
   text: string
 }
 
