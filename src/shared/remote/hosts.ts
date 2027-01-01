@@ -456,6 +456,8 @@ export interface PathTiming {
   rtt?: number
   /** The relay origin of the connection kept on standby beside the session, when it keeps one. */
   standbyRelay?: string
+  /** True when `standbyRelay` is a self-hosted relay rather than a Kettu cloud relay. */
+  standbyOwn?: true
   /** Cumulative bytes received on this session (Control + Data Lanes). */
   bytesIn?: number
   /** Cumulative bytes sent on this session (Control + Data Lanes). */
@@ -1317,6 +1319,7 @@ function parseConnection(value: unknown): HostConnection | null {
     retrying,
     rtt,
     standbyRelay,
+    standbyOwn,
     bytesIn,
     bytesOut,
     dataBytesIn,
@@ -1356,6 +1359,7 @@ function parseConnection(value: unknown): HostConnection | null {
       ...(parsedFeatures ? { features: parsedFeatures } : {}),
       ...(isRtt(rtt) ? { rtt: Math.round(rtt) } : {}),
       ...(standbyOrigin ? { standbyRelay: standbyOrigin } : {}),
+      ...(standbyOrigin && standbyOwn === true ? { standbyOwn: true as const } : {}),
       ...(isByteCount(bytesIn) ? { bytesIn } : {}),
       ...(isByteCount(bytesOut) ? { bytesOut } : {}),
       ...(isByteCount(dataBytesIn) && dataBytesIn > 0 ? { dataBytesIn } : {}),

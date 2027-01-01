@@ -497,6 +497,21 @@ class Builder {
   }
 
   /** This client's own connection to `computer`, unless its host already reported it. */
+  relayViaFor(origin: string, own?: boolean): SessionVia {
+    if (own) return 'own-relay'
+    const known = this.relays.get(relayNodeId(origin))
+    if (known) {
+      return known.pool === 'own'
+        ? 'own-relay'
+        : known.pool === 'official'
+          ? 'official-relay'
+          : known.pool === 'community'
+            ? 'community-relay'
+            : 'main-relay'
+    }
+    return relayViaOf(origin, this.input)
+  }
+
   addClientLink(computer: TopoComputer, from: string, to: string): void {
     const connection = computer.connection
     if (!connection || connection.state !== 'online') return
@@ -512,7 +527,7 @@ class Builder {
       if (node && !node.names && connection.regionNames) node.names = connection.regionNames
     }
     const standbyOrigin = connection.standbyRelay ? relayOrigin(connection.standbyRelay) : null
-    const standbyVia = standbyOrigin ? relayViaOf(standbyOrigin, this.input) : null
+    const standbyVia = standbyOrigin ? this.relayViaFor(standbyOrigin, connection.standbyOwn) : null
     const standby =
       standbyOrigin && standbyVia
         ? {

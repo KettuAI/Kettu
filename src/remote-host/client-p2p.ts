@@ -146,6 +146,7 @@ export class ClientLinkP2p {
     via: Via,
     rtt: number | null,
     standbyRelay: string | null,
+    standbyOwn: boolean,
     dl: { dataBytesIn: number; dataBytesOut: number; dataLane?: DataLaneReport },
   ): HostConnection {
     const p2p = this.linkStatus('peer' in via)
@@ -153,6 +154,7 @@ export class ClientLinkP2p {
       ...connection,
       ...(rtt !== null ? { rtt: Math.round(rtt) } : {}),
       ...(standbyRelay !== null ? { standbyRelay } : {}),
+      ...(standbyRelay !== null && standbyOwn ? { standbyOwn: true as const } : {}),
       ...(dl.dataBytesIn > 0 ? { bytesIn: dl.dataBytesIn, dataBytesIn: dl.dataBytesIn } : {}),
       ...(dl.dataBytesOut > 0 ? { bytesOut: dl.dataBytesOut, dataBytesOut: dl.dataBytesOut } : {}),
       ...(dl.dataLane ? { dataLane: dl.dataLane } : {}),

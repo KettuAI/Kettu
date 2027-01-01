@@ -3131,6 +3131,7 @@ class HostLink {
       via,
       this.times.rtt(pathKey(via)),
       sb && 'relay' in sb ? sb.relay : null,
+      Boolean(sb && 'relay' in sb && sb.own),
       this.client.dataLaneReport(this.id),
     )
   }

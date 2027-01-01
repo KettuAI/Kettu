@@ -80,12 +80,21 @@ export function webHostMoved(route: WebHostRoute): void {
   ) {
     return
   }
-  const { terminal, features, rtt, standbyRelay } = host.connection
+  const { terminal, features, rtt, standbyRelay, standbyOwn } = host.connection
+  const nextStandbyRelay =
+    'peer' in route
+      ? (standbyRelay ?? ('relay' in host.connection ? host.connection.relay : undefined))
+      : undefined
+  const nextStandbyOwn =
+    'peer' in route
+      ? (standbyOwn ?? ('relay' in host.connection && host.connection.own ? true : undefined))
+      : undefined
   const extra = {
     ...(terminal ? { terminal: true as const } : {}),
     ...(features ? { features } : {}),
     ...(rtt !== undefined ? { rtt } : {}),
-    ...(standbyRelay !== undefined ? { standbyRelay } : {}),
+    ...(nextStandbyRelay !== undefined ? { standbyRelay: nextStandbyRelay } : {}),
+    ...(nextStandbyOwn ? { standbyOwn: true as const } : {}),
   }
   const connection: HostConnection =
     'peer' in route

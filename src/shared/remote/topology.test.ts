@@ -448,6 +448,56 @@ describe('localTopology', () => {
       p2p: { state: 'connected' },
     })
   })
+
+  it('keeps self-hosted standby relay in the own pool when a P2P client link upgrades', () => {
+    const ownUrl = 'http://127.0.0.1:48000'
+    const topology = localTopology({
+      computers: [
+        self({
+          status: status({
+            relay: {
+              state: 'off',
+              ownRelays: [
+                {
+                  id: 'own1',
+                  name: 'Office Relay',
+                  url: ownUrl,
+                  pinned: false,
+                  version: '0.1.0',
+                  rtt: 2,
+                  web: false,
+                  keyEnd: '1234',
+                },
+              ],
+            },
+          }),
+        }),
+        {
+          hostId: 'h-own',
+          name: 'Linux Workstation',
+          platform: 'linux',
+          online: true,
+          status: null,
+          connection: {
+            state: 'online',
+            peer: true,
+            standbyRelay: ownUrl,
+            standbyOwn: true,
+            rtt: 2,
+            p2p: { state: 'connected' },
+          },
+        },
+      ],
+    })
+    const link = topology.links.find((l) => l.to === computerNodeId('h-own'))
+    expect(link?.via).toBe('p2p')
+    expect(link?.standby).toEqual({
+      via: 'own-relay',
+      path: 'own',
+      relay: relayNodeId(ownUrl),
+    })
+    expect(link?.signal).toBe(relayNodeId(ownUrl))
+  })
 })
 
 describe("the account's computers", () => {
