@@ -996,7 +996,10 @@ function filePatches(
   ctx?: CatalogContext,
 ): SettingsPatch[] {
   let current = file
-  return changes.map(({ row, to }) => {
+  const ordered = [...changes].sort(
+    (a, b) => Number(a.row.id === 'agents.at-limit') - Number(b.row.id === 'agents.at-limit'),
+  )
+  return ordered.map(({ row, to }) => {
     const patch = row.entry.patch!(to, current, row.item, ctx)
     current = mergePatches([current as unknown as SettingsPatch, patch]) as unknown as SettingsFile
     return patch
