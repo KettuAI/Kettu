@@ -97,11 +97,27 @@ it('updates just the composer preferences of an open page without reopening it',
       }),
     )
     await settled()
+    const defaults = {
+      thoughtExpand: settings.thread.thoughtExpand,
+      autoExpandTools: settings.thread.autoExpandTools,
+      autoExpandDepth: settings.thread.autoExpandDepth,
+    }
+    const composer = { modelLine, indicators: ['cacheHit'], tokenUnit: 'kmb', limits: 'left' }
+    expect(received).toEqual([{ t: 'composer', composer: { ...composer, thread: defaults } }])
+    const thread = {
+      thoughtExpand: 'expanded',
+      autoExpandTools: 'failed',
+      autoExpandDepth: 'groups',
+    } as const
+    act(() =>
+      useSettingsStore.setState((state) => ({
+        settings: { ...state.settings, thread: { ...state.settings.thread, ...thread } },
+      })),
+    )
+    await settled()
     expect(received).toEqual([
-      {
-        t: 'composer',
-        composer: { modelLine, indicators: ['cacheHit'], tokenUnit: 'kmb', limits: 'left' },
-      },
+      { t: 'composer', composer: { ...composer, thread: defaults } },
+      { t: 'composer', composer: { ...composer, thread } },
     ])
     expect(calls).toEqual(['open'])
   } finally {

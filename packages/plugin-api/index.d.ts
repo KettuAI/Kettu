@@ -2163,7 +2163,7 @@ export interface UiMessage {
 
 export type PageModelPart = 'model' | 'effort' | 'source'
 
-/** How this window labels models and shows usage. */
+/** This window's model line, usage display and conversation expansion defaults. */
 export interface PageComposer {
   readonly modelLine: {
     readonly order: readonly PageModelPart[]
@@ -2174,6 +2174,12 @@ export interface PageComposer {
   readonly tokenUnit: 'locale' | 'kmb'
   /** Whether the quota percentage shows the share used or the share left. */
   readonly limits: 'used' | 'left'
+  /** Initial disclosure state for thoughts, tool groups and tool details. */
+  readonly thread: {
+    readonly thoughtExpand: 'collapsed' | 'expanded'
+    readonly autoExpandTools: 'none' | 'failed' | 'all'
+    readonly autoExpandDepth: 'groups' | 'details' | 'full'
+  }
 }
 
 /** The theme as a page of a `custom` view has it. */

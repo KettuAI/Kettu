@@ -1,7 +1,7 @@
 // A plugin's own page in the window: a frame on an origin of its own, with no network and nothing
 // of the window in reach, whose one way out is messages with the plugin's script.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { SANDBOX_FRAME_PATHS } from '@shared/artifact-policy'
@@ -17,6 +17,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@renderer/components/ui/empty'
+import { useThreadExpandPrefs } from '@renderer/features/session/entries/use-opened'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { readFrameTheme, THEME_COLOR_TOKENS } from '@renderer/lib/frame-theme'
 import { watchFrameTheme } from '@renderer/lib/watch-frame-theme'
@@ -175,13 +176,24 @@ function OpenFrame({
   const indicators = useSettingsStore((s) => s.settings.usage.indicators)
   const tokenUnit = useSettingsStore((s) => s.settings.usage.tokenUnit)
   const limits = useSettingsStore((s) => s.settings.usage.limits)
+  const { thoughtExpand, autoExpandTools, autoExpandDepth } = useThreadExpandPrefs()
+  const composer = useMemo(
+    () => ({
+      modelLine,
+      indicators,
+      tokenUnit,
+      limits,
+      thread: { thoughtExpand, autoExpandTools, autoExpandDepth },
+    }),
+    [modelLine, indicators, tokenUnit, limits, thoughtExpand, autoExpandTools, autoExpandDepth],
+  )
   const [theme] = useState(frameTheme)
   const [html] = useState(() =>
     frameDocument(page, {
       view: entry.view,
       params: entry.params,
       locale: language,
-      composer: { modelLine, indicators, tokenUnit, limits },
+      composer,
       theme,
       fit,
     }),
@@ -285,15 +297,12 @@ function OpenFrame({
     }
   }, [bridge, src, html, theme, id, open])
 
-  const sent = useRef(JSON.stringify({ modelLine, indicators, tokenUnit, limits }))
+  const sent = useRef(composer)
   useEffect(() => {
-    if (!live) return
-    const composer = { modelLine, indicators, tokenUnit, limits }
-    const next = JSON.stringify(composer)
-    if (sent.current === next) return
-    sent.current = next
+    if (!live || sent.current === composer) return
+    sent.current = composer
     link.current?.tell({ t: 'composer', composer })
-  }, [live, modelLine, indicators, tokenUnit, limits])
+  }, [live, composer])
 
   const told = useRef(language)
   useEffect(() => {

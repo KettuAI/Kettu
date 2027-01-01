@@ -4,7 +4,13 @@
 import type { ForwardedKey } from '../ipc'
 import type { ModelLine } from '../model-line'
 import type { LimitView } from '../plan-limits'
-import type { TokenUnit, UsageIndicator } from '../settings'
+import type {
+  AutoExpandDepth,
+  AutoExpandTools,
+  ThoughtExpandMode,
+  TokenUnit,
+  UsageIndicator,
+} from '../settings'
 import { PLUGIN_FRAME_LIMITS } from './policy'
 
 export interface FrameComposer {
@@ -12,6 +18,11 @@ export interface FrameComposer {
   indicators: UsageIndicator[]
   tokenUnit: TokenUnit
   limits: LimitView
+  thread: {
+    thoughtExpand: ThoughtExpandMode
+    autoExpandTools: AutoExpandTools
+    autoExpandDepth: AutoExpandDepth
+  }
 }
 
 export interface FrameTheme {
