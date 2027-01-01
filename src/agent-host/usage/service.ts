@@ -43,8 +43,11 @@ const DEFAULT_RECLAIM_START_DELAY_MS = 5_000
 const DEFAULT_RECLAIM_SLICE_REST_MS = 50
 const DEFAULT_RECLAIM_PAGES_PER_SLICE = 500
 
-/** Calls `run` at most once per `ms`, the last call coming through. */
-function throttle(run: () => void, ms: number): { call(): void; flush(): void } {
+/**
+ * Calls `run` at most once per `ms`, the last call coming through. `later` is for a caller that
+ * goes on for a while and flushes at its end: it waits `ms` even for the first call.
+ */
+function throttle(run: () => void, ms: number): { call(later?: boolean): void; flush(): void } {
   let timer: ReturnType<typeof setTimeout> | null = null
   let last = 0
   const fire = (): void => {
@@ -53,9 +56,9 @@ function throttle(run: () => void, ms: number): { call(): void; flush(): void } 
     run()
   }
   return {
-    call() {
+    call(later = false) {
       if (timer) return
-      const wait = last + ms - Date.now()
+      const wait = later ? ms : last + ms - Date.now()
       if (wait <= 0) fire()
       else timer = setTimeout(fire, wait)
     },
@@ -167,11 +170,11 @@ export function startUsageService(
     signal?: AbortSignal,
   ): Promise<void> {
     try {
-      for (const agentId of agents) if (store.settleHidden(agentId) > 0) changed.call()
+      for (const agentId of agents) if (store.settleHidden(agentId) > 0) changed.call(true)
       for (;;) {
         if (closed || signal?.aborted) return
         const { changed: rows, more } = store.settle(SETTLE_SESSIONS)
-        if (rows > 0) changed.call()
+        if (rows > 0) changed.call(true)
         if (!more) return
         await new Promise((resolve) => setImmediate(resolve))
       }
@@ -185,6 +188,8 @@ export function startUsageService(
     scanning = controller
     progress = { files: 0, bytes: 0, doneFiles: 0, doneBytes: 0 }
     progressed.call()
+    // Right after another scan too: the menu bar panel reads its figures again when one ends.
+    progressed.flush()
     const results: ScanResult[] = []
     let cancelled = false
     // All of them first, since a scan that is cancelled does not get to every agent.
@@ -206,7 +211,7 @@ export function startUsageService(
           failedPeerLogs,
           logFolders,
         )
-        if (released > 0) changed.call()
+        if (released > 0) changed.call(true)
       } catch (error) {
         if (controller.signal.aborted) return { results, cancelled: true }
         log('warn', `Checking who owns shared logs failed: ${(error as Error).message}`)
@@ -229,7 +234,7 @@ export function startUsageService(
           ...(peerPaths && peerPaths.length > 0 ? { peerPaths } : {}),
           cursor: (id) => (ignoreCursor ? null : store.cursor(id)),
           commit: (rows, cursor, totals) => {
-            if (store.write(rows, cursor, totals) > 0) changed.call()
+            if (store.write(rows, cursor, totals) > 0) changed.call(true)
           },
           plan: (files, bytes) => {
             progress!.files += files

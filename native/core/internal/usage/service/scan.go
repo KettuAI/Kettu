@@ -101,6 +101,8 @@ func (s *Service) scan(request *scanRequest) (*scanOutcome, error) {
 	s.now.progress = &progress{}
 	s.now.Unlock()
 	s.progress.call()
+	// Right after another scan too: the menu bar panel reads its figures again when one ends.
+	s.progress.flush()
 	defer func() {
 		s.now.Lock()
 		read := s.now.progress.DoneBytes
