@@ -40,6 +40,12 @@ export interface CommentArea {
   h: number
 }
 
+/** ProseMirror positions relative to the start of a top-level block's content. */
+export interface DocQuoteRange {
+  from: number
+  to: number
+}
+
 /**
  * Where a thread points: a page, or an element of it by its start tag. Its text and page are what
  * the page reported, data that may be false, only ever shown as plain text.
@@ -67,6 +73,8 @@ export interface CommentAnchor {
   area?: CommentArea
   /** Exact quoted words in a document block when selected before commenting. */
   quote?: string
+  /** Which occurrence was selected, when the selection fits in one block. */
+  quoteRange?: DocQuoteRange
   /** A later version has no element that matches, so the thread stays on its page. */
   missing: boolean
 }

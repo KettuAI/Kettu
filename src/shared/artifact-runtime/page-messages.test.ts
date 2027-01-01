@@ -318,6 +318,29 @@ describe('multi-element marquee selections', () => {
   })
 })
 
+describe('document viewer selections', () => {
+  it('keeps the selected occurrence of repeated words and accepts older viewers', () => {
+    const doc = {
+      t: 'select',
+      at: 12,
+      tag: 'p',
+      text: 'One. Two.',
+      quote: '.',
+      box: { x: 5, y: 6, width: 7, height: 8 },
+    }
+    const selected = { ...doc, quoteRange: { from: 8, to: 9 } }
+    expect(parseSelectMessage(keyMessage({ doc: selected }))?.doc).toEqual(selected)
+    expect(parseSelectMessage(keyMessage({ doc }))?.doc).toEqual(doc)
+    for (const quoteRange of [
+      { from: -1, to: 1 },
+      { from: 8, to: 8 },
+      { from: 0, to: 1.5 },
+    ]) {
+      expect(parseSelectMessage(keyMessage({ doc: { ...doc, quoteRange } }))).toBeNull()
+    }
+  })
+})
+
 describe('document viewer diagram and image preview reports', () => {
   it('accepts valid diagram and images/ reports and normalizes relative image paths', () => {
     expect(
