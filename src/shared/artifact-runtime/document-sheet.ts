@@ -40,7 +40,7 @@ const MAX_OFFSET = 64 * 1024 * 1024
 const MAX_PX = 1_000_000
 const SLUG = /^[\p{L}\p{N}_-]{1,80}$/u
 const TAG = /^[a-z][a-z0-9-]{0,31}$/
-const KEPT_HASH = /^[0-9a-f]{16}$/
+const TEXT_HASH = /^[0-9a-f]{16}$/
 
 /** Where something lies in the viewer's document, in CSS pixels from its top left. */
 export interface DocBox {
@@ -339,7 +339,9 @@ export function parseDocQuoteRange(value: unknown): DocQuoteRange | null {
   if (!isRecord(value)) return null
   const from = offset(value.from)
   const to = offset(value.to)
-  return from !== null && to !== null && from < to ? { from, to } : null
+  const hash = value.hash
+  if (typeof hash !== 'string' || !TEXT_HASH.test(hash)) return null
+  return from !== null && to !== null && from < to ? { from, to, hash } : null
 }
 
 function px(value: unknown, signed = false): number | null {
@@ -387,7 +389,7 @@ export function parseDocKept(value: unknown, long = false): DocKept | null {
   if (version !== undefined && (!Number.isSafeInteger(version) || (version as number) < 1)) {
     return null
   }
-  if (hash !== undefined && (typeof hash !== 'string' || !KEPT_HASH.test(hash))) return null
+  if (hash !== undefined && (typeof hash !== 'string' || !TEXT_HASH.test(hash))) return null
   if (autoSave !== undefined && typeof autoSave !== 'boolean') return null
   return {
     at,

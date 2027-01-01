@@ -40,11 +40,8 @@ export interface CommentArea {
   h: number
 }
 
-/** ProseMirror positions relative to the start of a top-level block's content. */
-export interface DocQuoteRange {
-  from: number
-  to: number
-}
+/** Block-relative ProseMirror positions and a fingerprint of the full normalized selection. */
+export type DocQuoteRange = { from: number; to: number; hash: string }
 
 /**
  * Where a thread points: a page, or an element of it by its start tag. Its text and page are what

@@ -43,6 +43,7 @@ import {
   DOC_QUOTE_CHARS,
   DOC_TEXT_CHARS,
   docKeptOf,
+  hashDocumentText,
   type DocAsk,
   type DocHeading,
   type DocKept,
@@ -1532,7 +1533,10 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       t: 'select',
       ...block,
       quote: Array.from(quote).slice(0, DOC_QUOTE_CHARS).join(''),
-      ...(start !== null && { quoteRange: { from: from - start, to: to - start } }),
+      quoteRange:
+        start === null
+          ? undefined
+          : { from: from - start, to: to - start, hash: hashDocumentText(quote) },
       box: docBox(rect),
       ...(pointerDown.current ? {} : { final: true }),
     })

@@ -21,6 +21,7 @@ import {
   type ViewMutationRecord,
 } from '@tiptap/pm/view'
 import type { DocQuoteRange } from '@shared/artifact-comments'
+import { hashDocumentText } from '@shared/artifact-runtime/document-sheet'
 import { snippet } from '@shared/artifact-runtime/page-messages'
 import { wordDiff } from '@shared/word-diff'
 import { drawTex, renderTex } from '@renderer/features/session/markdown/tex'
@@ -248,7 +249,8 @@ function findQuoteRange(
   // A block can move intact between versions, or its contents may have changed under the range.
   if (range && range.to <= node.content.size) {
     const { from, to } = range
-    if (snippet(node.textBetween(from, to, ' ')) === quote) {
+    const words = node.textBetween(from, to, ' ').replace(/\s+/g, ' ').trim()
+    if (snippet(words) === quote && hashDocumentText(words) === range.hash) {
       return { from: offset + 1 + from, to: offset + 1 + to }
     }
   }

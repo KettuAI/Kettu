@@ -3231,9 +3231,14 @@ describe('comment and direct edit requests', () => {
     }
     const comment = (quoteRange: unknown) =>
       posix['artifacts.comment']({ id, anchor: { ...block, quoteRange }, body: 'Hi' })
-    const range = { from: 3, to: 5 }
+    const range = { from: 3, to: 5, hash: '0123456789abcdef' }
     expect(comment({ ...range, extra: true }).anchor.quoteRange).toEqual(range)
-    for (const bad of [null, { from: 4, to: 3 }, { from: 0, to: 2 ** 30 }]) {
+    for (const bad of [
+      null,
+      { ...range, from: 6 },
+      { ...range, to: 2 ** 30 },
+      { ...range, hash: 0 },
+    ]) {
       rejects(() => comment(bad))
     }
   })

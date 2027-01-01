@@ -6,6 +6,7 @@ import {
   DOC_KEPT_CHARS,
   DOC_TEXT_CHARS,
   docKeptOf,
+  hashDocumentText,
 } from './document-sheet'
 import { DECK_NOTES_CHARS, mergeDeckKept, resolveDeckKept } from './deck-sheet'
 import {
@@ -328,13 +329,15 @@ describe('document viewer selections', () => {
       quote: '.',
       box: { x: 5, y: 6, width: 7, height: 8 },
     }
-    const selected = { ...doc, quoteRange: { from: 8, to: 9 } }
+    const hash = hashDocumentText(doc.quote)
+    const selected = { ...doc, quoteRange: { from: 8, to: 9, hash } }
     expect(parseSelectMessage(keyMessage({ doc: selected }))?.doc).toEqual(selected)
     expect(parseSelectMessage(keyMessage({ doc }))?.doc).toEqual(doc)
     for (const quoteRange of [
-      { from: -1, to: 1 },
-      { from: 8, to: 8 },
-      { from: 0, to: 1.5 },
+      { from: -1, to: 1, hash },
+      { from: 8, to: 8, hash },
+      { from: 0, to: 1.5, hash },
+      { from: 8, to: 9, hash: 'invalid' },
     ]) {
       expect(parseSelectMessage(keyMessage({ doc: { ...doc, quoteRange } }))).toBeNull()
     }
