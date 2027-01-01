@@ -945,7 +945,9 @@ async function parentSignatures(parentId: string, cutoff: bigint, scan: Scan): P
     if (maxAt !== null && (reached === null || maxAt > reached)) reached = maxAt
   // A parent last written before the fork holds all it will ever hold up to it, as when a
   // finished thread is forked; cc-switch waits on such a fork forever.
-  const settled = ordered.every((file) => file.mtimeNs < cutoff)
+  // A compressed `.jsonl.zst` parent is already archived, and compression updates its mtime
+  // past the fork cutoff even though its last recorded event predates the fork.
+  const settled = ordered.every((file) => file.compressed || file.mtimeNs < cutoff)
   if (!settled && (reached === null || reached < cutoff)) {
     throw new Deferral(`its parent ${parentId} has not been written up to the fork yet`, deps)
   }

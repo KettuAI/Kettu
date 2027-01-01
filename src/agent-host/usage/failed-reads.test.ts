@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
@@ -47,13 +47,13 @@ const at = (second: number): string => new Date(Date.UTC(2026, 11, 20, 10, 0, se
 const line = (type: string, second: number, payload: object): string =>
   `${JSON.stringify({ type, timestamp: at(second), payload })}\n`
 
-const count = (second: number, total: number): string => {
+const count = (second: number, total: number, last = 10): string => {
   const usage = (input: number) => ({
     input_tokens: input,
     cached_input_tokens: 0,
     output_tokens: 0,
   })
-  const info = { total_token_usage: usage(total), last_token_usage: usage(10) }
+  const info = { total_token_usage: usage(total), last_token_usage: usage(last) }
   return line('event_msg', second, { type: 'token_count', info })
 }
 
@@ -155,5 +155,76 @@ describe('logs that cannot be read', () => {
     now += 1e12
     expect(failed.waits('a', stamp)).toBe(true)
     expect(failed.waits('a', { ...stamp, size: 2 })).toBe(false)
+  })
+})
+
+describe('forked rollouts with compressed parents', () => {
+  const afterFork = new Date(Date.UTC(2026, 11, 20, 10, 5, 0))
+  const forkedStart = (id: string, second: number, extra: object = {}): string =>
+    line('session_meta', second, { id, cwd: '/repo/demo', ...extra }) +
+    line('turn_context', second, { model: 'gpt-5.4' })
+
+  it('counts a forked rollout once its compressed parent mtime is bumped past the fork cutoff', async () => {
+    const parentFile = rollout(PARENT, start(PARENT) + count(1, 10), true)
+    utimesSync(parentFile, afterFork, afterFork)
+    rollout(
+      FORKS[0],
+      forkedStart(FORKS[0], 60, { forked_from_id: PARENT }) + count(1, 10) + count(65, 25, 15),
+      true,
+    )
+    const { rows, logs, scan } = scanner(createCodexReader())
+
+    await scan()
+
+    expect(logs.filter((m) => m.includes('has not been written up to the fork yet'))).toEqual([])
+    expect(rows).toHaveLength(2)
+    expect(rows.find((row) => row.sessionId === PARENT)?.input).toBe(10)
+    expect(rows.find((row) => row.sessionId === FORKS[0])?.input).toBe(15)
+  })
+
+  it('counts a thread_spawn child rollout whose compressed parent predates the spawn cutoff', async () => {
+    const parentFile = rollout(PARENT, start(PARENT) + count(1, 10), true)
+    utimesSync(parentFile, afterFork, afterFork)
+    rollout(
+      FORKS[1],
+      forkedStart(FORKS[1], 60, {
+        source: { subagent: { thread_spawn: { parent_thread_id: PARENT } } },
+      }) + count(65, 25, 15),
+      true,
+    )
+    const { rows, logs, scan } = scanner(createCodexReader())
+
+    await scan()
+
+    expect(logs.filter((m) => m.includes('has not been written up to the fork yet'))).toEqual([])
+    expect(rows.map((row) => row.sessionId).sort()).toEqual([PARENT, FORKS[1]].sort())
+  })
+
+  it('still defers when an uncompressed parent copy has mtime past the fork cutoff', async () => {
+    const parentText = start(PARENT) + count(1, 10)
+    const plainParent = rollout(PARENT, parentText, false)
+    utimesSync(plainParent, afterFork, afterFork)
+    rollout(
+      FORKS[0],
+      forkedStart(FORKS[0], 60, { forked_from_id: PARENT }) + count(65, 25, 15),
+      true,
+    )
+    const first = scanner(createCodexReader())
+    await first.scan()
+    expect(first.logs.some((m) => m.includes('has not been written up to the fork yet'))).toBe(true)
+    expect(first.rows.map((row) => row.sessionId)).toEqual([PARENT])
+
+    // Adding a compressed archived copy must not bypass the active uncompressed copy.
+    const archivedDir = path.join(home, '.codex', 'archived_sessions')
+    mkdirSync(archivedDir, { recursive: true })
+    const archivedParent = path.join(archivedDir, `rollout-2026-12-20T10-00-00-${PARENT}.jsonl.zst`)
+    writeFileSync(archivedParent, zstdCompressSync(parentText))
+    utimesSync(archivedParent, afterFork, afterFork)
+    const second = scanner(createCodexReader())
+    await second.scan()
+    expect(second.logs.some((m) => m.includes('has not been written up to the fork yet'))).toBe(
+      true,
+    )
+    expect(second.rows.map((row) => row.sessionId)).toEqual([PARENT])
   })
 })
