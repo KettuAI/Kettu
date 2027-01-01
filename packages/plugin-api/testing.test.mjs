@@ -695,7 +695,7 @@ test('shows sessions, use and what Kettu holds only as the permissions allow', a
     })
     await assert.rejects(() => one.call('sessions.usage', 's1'), /needs the permission/)
   }
-  assert.deepEqual(await plugin.call('sessions.usage', 's1'), options.sessionUsage.s1)
+  assert.deepEqual(await plugin.call('sessions.usage', 's1'), options.sessionUsage?.s1)
   await assert.rejects(() => plugin.call('sessions.usage', 'unknown'), /No session/)
   const range = { from: 0, to: 10_000_000, limit: 1 }
   const page = /** @type {any} */ (await plugin.call('usage.buckets.list', range))
