@@ -1390,7 +1390,7 @@ export function inferExternalBrowserIdFromName(
   const lower = name.trim().toLowerCase()
   if (!lower) return null
   if (lower.includes('vivaldi')) return 'vivaldi'
-  if (lower.includes('ego lite') || lower.includes('ego-lite')) return 'ego-lite'
+  if (/\bego[\s-]+lite\b/.test(lower)) return 'ego-lite'
   if (lower.includes('edge')) return 'edge'
   if (lower.includes('brave')) return 'brave'
   if (/\barc\b/.test(lower)) return 'arc'

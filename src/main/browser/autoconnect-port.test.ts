@@ -211,6 +211,57 @@ describe('findActivePort and detectDesktopBrowsers', () => {
     })
   })
 
+  it('discovers ego lite DevToolsActivePort at the macOS support root', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'kettu-autoconnect-ego-root-'))
+    dirs.push(home)
+    const egoSupport = join(home, 'Library', 'Application Support', 'Citro Labs', 'ego lite')
+    await mkdir(egoSupport, { recursive: true })
+    await writeFile(join(egoSupport, 'DevToolsActivePort'), '9224\n/devtools/browser/ego-root\n')
+
+    const env = {
+      platform: 'darwin' as const,
+      home,
+      localAppData: null,
+      configHome: null,
+      programFiles: [],
+    }
+
+    expect(await detectDesktopBrowsers(env)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'ego-lite',
+          installed: true,
+          userDataDir: egoSupport,
+          devToolsActivePortFound: true,
+        }),
+      ]),
+    )
+  })
+
+  it('ignores an invalid ego lite DevToolsActivePort when a later candidate is valid', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'kettu-autoconnect-ego-stale-'))
+    dirs.push(home)
+    const egoSupport = join(home, 'Library', 'Application Support', 'Citro Labs', 'ego lite')
+    const userDataDir = join(egoSupport, 'User Data')
+    await mkdir(userDataDir, { recursive: true })
+    await writeFile(join(egoSupport, 'DevToolsActivePort'), 'not-a-port\n')
+    await writeFile(join(userDataDir, 'DevToolsActivePort'), '9225\n/devtools/browser/ego-2\n')
+
+    const env = {
+      platform: 'darwin' as const,
+      home,
+      localAppData: null,
+      configHome: null,
+      programFiles: [],
+    }
+
+    const detected = await detectDesktopBrowsers(env)
+    expect(detected.find((entry) => entry.id === 'ego-lite')).toMatchObject({
+      userDataDir,
+      devToolsActivePortFound: true,
+    })
+  })
+
   it('discovers Vivaldi DevToolsActivePort on Windows and Linux', async () => {
     const winHome = await mkdtemp(join(tmpdir(), 'kettu-autoconnect-win-'))
     const linuxHome = await mkdtemp(join(tmpdir(), 'kettu-autoconnect-linux-'))

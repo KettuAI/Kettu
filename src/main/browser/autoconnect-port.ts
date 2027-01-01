@@ -247,17 +247,6 @@ export function chromiumBrowserSpecs(env: AutoConnectEnv): ChromiumBrowserSpec[]
       apps: ['/usr/bin/chromium', '/usr/bin/chromium-browser'],
       supportsAutoConnect: true,
     },
-    {
-      id: 'ego-lite',
-      name: 'ego lite',
-      userDataDirs: [
-        join(config, 'ego-lite'),
-        join(config, 'ego lite'),
-        join(config, 'Citro Labs', 'ego lite'),
-      ],
-      apps: ['/usr/bin/ego-lite', '/usr/bin/ego', '/opt/ego-lite/ego', '/opt/ego/ego'],
-      supportsAutoConnect: true,
-    },
   ]
 }
 
@@ -279,7 +268,12 @@ async function firstExisting(paths: readonly string[]): Promise<string | null> {
 
 async function firstWithDevToolsPort(paths: readonly string[]): Promise<string | null> {
   for (const candidate of paths) {
-    if (await pathExists(join(candidate, 'DevToolsActivePort'))) return candidate
+    try {
+      const raw = await readFile(join(candidate, 'DevToolsActivePort'), 'utf8')
+      if (parseDevToolsActivePort(raw)) return candidate
+    } catch {
+      // Missing or unreadable port files are skipped like absent directories.
+    }
   }
   return null
 }
