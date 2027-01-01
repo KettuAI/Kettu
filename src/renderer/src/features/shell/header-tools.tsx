@@ -78,6 +78,7 @@ import {
 } from '@renderer/stores/view'
 import { usePhoneWindow } from './narrow'
 import { reopenSidePanel } from './open-surfaces'
+import type { PartName } from './parts'
 import { requestSurfaceListFocus, SURFACE_ICON } from './surface-icons'
 import { PaneIcon } from './panel-button'
 import { BarGroup } from './top-bar'
@@ -191,6 +192,7 @@ export function HeaderTools({
             shortcut={tool.shortcut}
             running={tool.running}
             pressed={tool.open}
+            part={tool.open ? undefined : `pane:${tool.id}`}
             onClick={tool.onSelect}
           >
             {tool.dot && <span aria-hidden data-tool={tool.id} className={dotClass(tool.dot)} />}
@@ -396,6 +398,7 @@ function BarButton({
   notices,
   running = false,
   pressed,
+  part,
   onClick,
   children,
 }: {
@@ -407,6 +410,8 @@ function BarButton({
   notices?: readonly string[]
   running?: boolean
   pressed?: boolean
+  /** What `onClick` needs the code of. */
+  part?: PartName
   onClick: () => void
   children?: ReactNode
 }) {
@@ -417,6 +422,7 @@ function BarButton({
       type="button"
       aria-label={label}
       aria-pressed={pressed}
+      data-opens={part}
       onClick={onClick}
       className="kp-tool"
     />,
@@ -471,6 +477,7 @@ export function SidePanelButton({
   const sessionId = panelSession(panel)
   const browserSessionId = panelBrowserSession(panel)
   const shown = useShownVisiblePane(panel, projectPath) !== undefined
+  const last = useViewStore((s) => s.sideLast[panel])
   const pageNews = useBrowserStore((s) => (browserSessionId ? !!s.unseen[browserSessionId] : false))
   const deviceNews = useDevicesStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const sidePanelShortcut = useFormattedShortcut('toggleSidePanel')
@@ -495,6 +502,7 @@ export function SidePanelButton({
       mark={mark}
       shortcut={sidePanelShortcut}
       notices={notices}
+      part={last && `pane:${last}`}
       onClick={() => {
         if (context && !context.focused) focusPane(context.paneId)
         if (reopenSidePanel(panel, projectPath)) requestSurfaceListFocus(panel)

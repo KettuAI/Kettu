@@ -1005,6 +1005,7 @@ export const SessionRow = memo(function SessionRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-session-id={summary.id}
+      data-opens={summary.origin === 'bot_main' ? 'bot' : undefined}
       data-row-stop={tabStopDisabled ? undefined : summary.id}
       data-popup-open={menuOpen || cardOpen ? '' : undefined}
       tabIndex={tabStop ? 0 : -1}

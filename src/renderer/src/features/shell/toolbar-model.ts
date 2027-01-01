@@ -25,6 +25,7 @@ import { newSession } from '@renderer/app/actions'
 import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
 import { HISTORY_SHORTCUTS, showHistory } from '@renderer/app/history'
 import { toast } from '@renderer/components/ui/toast'
+import type { PartName } from '@renderer/features/shell/parts'
 import { focusedPane } from '@renderer/features/split/layout'
 import type { ActivityBucket } from '@renderer/features/sidebar/activity-sessions'
 import { errorMessage } from '@renderer/lib/host'
@@ -52,6 +53,12 @@ export const SIDEBAR_WIDTH_STORAGE_KEY = 'sidebar-width'
 
 /** Whether Always on top belongs in the toolbar: a browser has no window to keep on top. */
 export const canCustomizeToolbarPin = !isWeb
+
+/** What `runToolbarItem` needs the code of. */
+export const TOOLBAR_ITEM_PART: Partial<Record<KettuToolbarItem, PartName>> = {
+  overview: 'overview',
+  terminal: 'pane:terminal',
+}
 
 /** Each movable toolbar item's Hugeicon glyph, matching its action elsewhere in the app. */
 export const TOOLBAR_ITEM_ICON: Record<KettuToolbarItem, IconSvgElement> = {

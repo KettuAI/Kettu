@@ -23,6 +23,7 @@ export const KETTU_PAGES: readonly OwnPage[] = [
     icon: KanbanIcon,
     label: () => i18n.t('sidebar:nav.overview'),
     open: openOverview,
+    part: 'overview',
     shows: (main) => main.kind === 'overview',
   },
   {
@@ -30,6 +31,7 @@ export const KETTU_PAGES: readonly OwnPage[] = [
     icon: StackStarIcon,
     label: () => i18n.t('sidebar:nav.artifacts'),
     open: openArtifacts,
+    part: 'artifacts',
     shows: (main) =>
       main.kind === 'artifacts' || (main.kind === 'artifact' && main.back.kind === 'artifacts'),
   },
@@ -38,6 +40,7 @@ export const KETTU_PAGES: readonly OwnPage[] = [
     icon: TimeScheduleIcon,
     label: () => i18n.t('sidebar:nav.routines'),
     open: openRoutines,
+    part: 'routines',
     shows: (main) => main.kind === 'routines' || main.kind === 'routine',
   },
   {
@@ -45,6 +48,7 @@ export const KETTU_PAGES: readonly OwnPage[] = [
     icon: Store01Icon,
     label: () => i18n.t('sidebar:nav.marketplace'),
     open: () => openMarketplace(),
+    part: 'marketplace',
     shows: (main) => main.kind === 'marketplace',
   },
   {
@@ -52,6 +56,7 @@ export const KETTU_PAGES: readonly OwnPage[] = [
     icon: PieChartIcon,
     label: () => i18n.t('usage:nav.usage'),
     open: openUsage,
+    part: 'usage',
     shows: (main) => main.kind === 'usage',
   },
 ]

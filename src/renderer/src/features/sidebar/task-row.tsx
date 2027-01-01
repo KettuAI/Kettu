@@ -449,6 +449,7 @@ export const TaskRow = memo(function TaskRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-task-id={task.id}
+      data-opens="task"
       data-row-stop={tabStopDisabled ? undefined : task.id}
       tabIndex={tabStop ? 0 : -1}
       role={selecting ? 'treeitem' : undefined}
@@ -876,7 +877,7 @@ export const StoppedWorkflowRow = memo(function StoppedWorkflowRow({
     menuMounted || moreMounted ? (
       <>
         <MenuWhat name={task.title} hostId={hostId} />
-        <DropdownMenuItem onClick={() => openTask(task.id)}>
+        <DropdownMenuItem data-opens="task" onClick={() => openTask(task.id)}>
           <MenuGlyph icon={LinkSquare02Icon} />
           {t('sidebar:row.open')}
         </DropdownMenuItem>
@@ -902,6 +903,7 @@ export const StoppedWorkflowRow = memo(function StoppedWorkflowRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-stopped-workflow-row=""
+      data-opens={hasSteps ? undefined : 'task'}
       data-task-id={task.id}
       data-row-stop={tabStopDisabled ? undefined : task.id}
       tabIndex={tabStop ? 0 : -1}
@@ -1355,6 +1357,7 @@ const StepRowItem = memo(function StepRowItem({
             className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
             data-sidebar-row=""
             data-session-id={sessionId ?? undefined}
+            data-opens={sessionId ? undefined : 'task'}
             data-row-stop={tabStopDisabled ? undefined : row.id}
             tabIndex={tabStop ? 0 : -1}
             aria-current={current ? 'page' : undefined}

@@ -57,6 +57,7 @@ import { LineCounts } from '@renderer/features/git/parts/counts'
 import { findBotWorkSessionForRepo } from '@renderer/features/bots/bot-open-targets'
 import { useDeletedGitPaths, useRepoChangesMap } from '@renderer/features/git/use-git-data'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import type { PartName } from '@renderer/features/shell/parts'
 import { relativePath } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
@@ -835,6 +836,7 @@ export const ChangesCard = memo(function ChangesCard({
               title={
                 primaryAction.kind === 'open-file' ? t('changes.openInFiles') : t('changes.review')
               }
+              data-opens={partOfAction(primaryAction)}
               onClick={() => runPrimaryAction(primaryAction)}
             >
               <Icon icon={primaryAction.kind === 'open-file' ? File01Icon : ViewIcon} size={14} />
@@ -874,6 +876,7 @@ export const ChangesCard = memo(function ChangesCard({
         primaryAction && {
           label: reviewLabel,
           onPress: () => runPrimaryAction(primaryAction),
+          more: { 'data-opens': partOfAction(primaryAction) },
         }
       }
       commitRepoPath={singleCommitRepo}
@@ -884,6 +887,12 @@ export const ChangesCard = memo(function ChangesCard({
     />
   )
 }, sameChangesCardProps)
+
+/** What an action needs the code of; a recorded change opens in the card itself. */
+function partOfAction({ kind }: TurnChangePrimaryAction): PartName | undefined {
+  if (kind === 'recorded-diff') return undefined
+  return kind === 'diff' ? 'pane:diff' : 'pane:files'
+}
 
 function ThemedSingleChanges({
   drawn,
@@ -924,6 +933,7 @@ function ThemedSingleChanges({
         commitAction && {
           label: commitActionLabel(plan.active, plan.prKind, t, true),
           onPress: () => onCommit(commitAction, plan.active),
+          more: { 'data-opens': 'pane:git' },
         }
       }
       list={list}
@@ -1089,6 +1099,7 @@ function ChangeGroupSection({
               title={
                 primaryAction.kind === 'open-file' ? t('changes.openInFiles') : t('changes.review')
               }
+              data-opens={partOfAction(primaryAction)}
               onClick={() => onPrimaryAction(primaryAction)}
             >
               <Icon icon={primaryAction.kind === 'open-file' ? File01Icon : ViewIcon} size={13} />
@@ -1246,6 +1257,7 @@ function ChangeRow({
           type="button"
           className="ks-page-btn focus-ring"
           title={t('files:htmlPreview.inKettu')}
+          data-opens="pane:browser"
           onClick={onPage}
         >
           <Icon icon={BrowserIcon} size={13} />
@@ -1319,6 +1331,7 @@ function ChangeRowMenu({
     <ContextMenuContent className="min-w-56">
       {fileOpenTarget !== null && (
         <ContextMenuItem
+          data-opens="pane:files"
           onClick={() =>
             openFile(panelProjectPath, fileOpenTarget.path, null, {
               preview: true,
