@@ -6,6 +6,11 @@ import { join } from 'node:path'
 // and of its host processes reads it instead of compiling megabytes again.
 
 const FOLDER = 'compile-cache'
+/**
+ * Where an AppImage runs from: a folder with another name at every start. Node.js finds compiled code
+ * by the path of its script, so what such a start keeps is never read, and the next adds its own.
+ */
+const APPIMAGE_MOUNT = /\/\.mount_[^/]+\//
 /** By now what starts with a process has been loaded, and a start is no longer held up. */
 const FLUSH_DELAY_MS = 20_000
 
@@ -34,9 +39,18 @@ export function compileCacheFor(userData: string, version: string): string {
   return join(userData, FOLDER, version)
 }
 
-/** Removes what other versions left. */
-export async function removeOldCompileCaches(userData: string, version: string): Promise<void> {
+/** Whether the next start of the app would find what this one keeps. */
+export function keepsCompileCache(execPath = process.execPath): boolean {
+  return !APPIMAGE_MOUNT.test(execPath)
+}
+
+/** Removes what other versions left, and everything when this start keeps nothing. */
+export async function removeOldCompileCaches(
+  userData: string,
+  version: string | null,
+): Promise<void> {
   const root = join(userData, FOLDER)
+  if (version === null) return rm(root, { recursive: true, force: true }).catch(() => {})
   const names = await readdir(root).catch(() => [])
   await Promise.all(
     names
