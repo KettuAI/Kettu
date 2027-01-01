@@ -1453,6 +1453,14 @@
   font: inherit;
   cursor: pointer;
 }
+/* The ring goes around the whole tab, its archive button too, not through the middle of it. */
+.kbw-chat__btn:focus-visible {
+  outline: none;
+}
+.kbw-chat:has(> .kbw-chat__btn:focus-visible) {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
 .kbw-chat__t {
   overflow: hidden;
   text-overflow: ellipsis;
