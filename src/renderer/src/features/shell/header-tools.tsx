@@ -59,6 +59,7 @@ import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import type { SteadySummary } from '@renderer/stores/session-nodes'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { useAwayKeys } from '@renderer/stores/tab-windows'
 import {
   botOfPanel,
   closeSplitPane,
@@ -78,8 +79,9 @@ import {
 } from '@renderer/stores/view'
 import { usePhoneWindow } from './narrow'
 import { reopenSidePanel } from './open-surfaces'
+import type { PartName } from './parts'
 import { requestSurfaceListFocus, SURFACE_ICON } from './surface-icons'
-import { PaneIcon } from './panel-button'
+import { AwayCorner, PaneIcon } from './panel-button'
 import { BarGroup } from './top-bar'
 import {
   computeTopBarToolSlots,
@@ -191,6 +193,8 @@ export function HeaderTools({
             shortcut={tool.shortcut}
             running={tool.running}
             pressed={tool.open}
+            away={tool.away}
+            part={tool.open ? undefined : `pane:${tool.id}`}
             onClick={tool.onSelect}
           >
             {tool.dot && <span aria-hidden data-tool={tool.id} className={dotClass(tool.dot)} />}
@@ -216,6 +220,8 @@ interface Tool {
   shortcut?: string
   /** Draws running dots in place of its icon. */
   running?: boolean
+  /** It shows in a window of its own, which a click brings forward. */
+  away?: boolean
   /** Extra state carried for the side chat header menu button. */
   sideState?: SideToolState
   onSelect: () => void
@@ -294,6 +300,9 @@ function useBarTools({
   const swarmShortcut = useFormattedShortcut('toggleSwarm')
   const side = useSideTool(sessionId)
   const sideShortcut = useFormattedShortcut('sideChat')
+  const awayKeys = useAwayKeys(panel)
+  const away = (id: SidePane): { open: false; away: true } | undefined =>
+    awayKeys.has(`${id}:`) ? { open: false, away: true } : undefined
   const tools: Tool[] = []
   if (swarm.hasSwarm && sessionId) {
     const { workingCount: activeCount, needsYouCount: waitingApproval } = countSwarmActivity(
@@ -315,6 +324,7 @@ function useBarTools({
       icon: SURFACE_ICON.swarm,
       open: shownPane === 'swarm',
       dot: swarmDot,
+      ...away('swarm'),
       onSelect: select('swarm'),
     })
   }
@@ -326,6 +336,7 @@ function useBarTools({
       icon: SURFACE_ICON.board,
       open: boardFloating ? floatingBoardOpen : shownPane === 'board',
       dot: boardNews,
+      ...away('board'),
       onSelect: select('board'),
     })
   }
@@ -335,6 +346,7 @@ function useBarTools({
       label: t('headerTools.files'),
       icon: SURFACE_ICON.files,
       open: shownPane === 'files',
+      ...away('files'),
       onSelect: select('files'),
     })
   }
@@ -396,6 +408,8 @@ function BarButton({
   notices,
   running = false,
   pressed,
+  away = false,
+  part,
   onClick,
   children,
 }: {
@@ -407,16 +421,22 @@ function BarButton({
   notices?: readonly string[]
   running?: boolean
   pressed?: boolean
+  away?: boolean
+  /** What `onClick` needs the code of. */
+  part?: PartName
   onClick: () => void
   children?: ReactNode
 }) {
+  const { t } = useTranslation('shell')
   const draw = useWindowAction()
   const hasNotices = !!notices && notices.length > 0
   const { button } = draw(
     <button
       type="button"
-      aria-label={label}
+      aria-label={away ? t('tabWindow.mark', { name: label }) : label}
       aria-pressed={pressed}
+      data-away={away || undefined}
+      data-opens={part}
       onClick={onClick}
       className="kp-tool"
     />,
@@ -431,9 +451,10 @@ function BarButton({
         ) : (
           <PaneIcon icon={icon} size={16} />
         )}
+        {away && <AwayCorner />}
         {children}
       </TooltipTrigger>
-      <TooltipContent className={cn(hasNotices && 'flex-col items-start gap-0.5')}>
+      <TooltipContent className={cn((hasNotices || away) && 'flex-col items-start gap-0.5')}>
         <span>
           {label}
           {shortcut && (
@@ -443,6 +464,7 @@ function BarButton({
             </>
           )}
         </span>
+        {away && <span className="opacity-60">{t('tabWindow.away')}</span>}
         {notices?.map((notice) => (
           <span key={notice} className="opacity-60">
             {notice}
@@ -471,6 +493,7 @@ export function SidePanelButton({
   const sessionId = panelSession(panel)
   const browserSessionId = panelBrowserSession(panel)
   const shown = useShownVisiblePane(panel, projectPath) !== undefined
+  const last = useViewStore((s) => s.sideLast[panel])
   const pageNews = useBrowserStore((s) => (browserSessionId ? !!s.unseen[browserSessionId] : false))
   const deviceNews = useDevicesStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const sidePanelShortcut = useFormattedShortcut('toggleSidePanel')
@@ -495,6 +518,7 @@ export function SidePanelButton({
       mark={mark}
       shortcut={sidePanelShortcut}
       notices={notices}
+      part={last && `pane:${last}`}
       onClick={() => {
         if (context && !context.focused) focusPane(context.paneId)
         if (reopenSidePanel(panel, projectPath)) requestSurfaceListFocus(panel)

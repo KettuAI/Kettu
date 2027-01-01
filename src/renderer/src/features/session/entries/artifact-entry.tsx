@@ -286,6 +286,7 @@ function EntryCard({
     <div
       ref={card}
       className={cn('k-art-room w-full', className)}
+      data-opens="pane:artifact"
       // A double click keeps the tab the first click opened.
       onDoubleClick={() => {
         if (!accessible) return

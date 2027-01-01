@@ -3,22 +3,24 @@
 
 import { useMemo } from 'react'
 import { create } from 'zustand'
+import { addressRisk } from '@shared/address-risk'
 import {
-  MAX_IMAGE_SITES,
+  MAX_IMAGES_PER_REPLY,
   remoteImageUrl,
   type RemoteImageAsk,
   type RemoteImageFailure,
   type RemoteImageResult,
 } from '@shared/remote-images'
 import { DEFAULT_SETTINGS } from '@shared/settings'
-import { toast } from '@renderer/components/ui/toast'
-import { errorCode, errorMessage, host } from '@renderer/lib/host'
-import { i18n } from '@renderer/lib/i18n'
+import { errorCode, host } from '@renderer/lib/host'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 
 export type WebImageState =
-  /** Waits for a click. `site` is where a redirect stopped; one `held` does not load by itself. */
-  | { status: 'idle'; site?: string; held?: true }
+  /**
+   * Not there. One `held` does not load by itself: the user cancelled it or its file is gone, or
+   * the reply already showed `many`.
+   */
+  | { status: 'idle'; held?: 'user' | 'many' }
   | { status: 'loading' }
   | { status: 'saved'; hash: string; size: { width: number; height: number } | null }
   | { status: 'failed'; reason: RemoteImageFailure; code?: number }
@@ -58,12 +60,11 @@ function stateOf(result: RemoteImageResult, ask: RemoteImageAsk): WebImageState 
       const { hash, width, height } = result
       return { status: 'saved', hash, size: width && height ? { width, height } : null }
     }
-    case 'redirected':
-      return { status: 'idle', site: result.site }
     case 'failed':
       return { status: 'failed', reason: result.reason, code: result.status }
+    case 'redirected':
     case 'unloaded':
-      return ask.how === 'saved' ? { status: 'idle' } : { status: 'idle', held: true }
+      return ask.how === 'saved' ? { status: 'idle' } : { status: 'idle', held: 'user' }
   }
 }
 
@@ -92,20 +93,49 @@ export function findWebImage(sessionId: string, url: string): void {
   void request(sessionId, url, { how: 'saved' })
 }
 
-/** Gets a picture because the user asked for it. */
+/** Gets a picture. */
 export function loadWebImage(sessionId: string, url: string): void {
   void request(sessionId, url, { how: 'click' })
 }
 
-/** Gets a picture because the user trusts its site. */
-export function loadTrustedWebImage(sessionId: string, url: string): void {
-  void request(sessionId, url, { how: 'trusted', sites: [...trustedSites()] })
+/** The pictures each reply got or asked for, by session and entry. */
+const counted = new Map<string, Set<string>>()
+const MAX_COUNTED = 500
+
+function countedOf(reply: string): Set<string> {
+  const known = counted.get(reply) ?? new Set<string>()
+  counted.delete(reply)
+  counted.set(reply, known)
+  const oldest = counted.keys().next()
+  if (counted.size > MAX_COUNTED && !oldest.done) counted.delete(oldest.value)
+  return known
+}
+
+/** Counts a picture a reply shows, so as many fewer of it load by themselves. */
+export function countWebImage(sessionId: string, entryId: string | null, url: string): void {
+  countedOf(keyOf(sessionId, entryId ?? '')).add(url)
+}
+
+/** Gets a picture because the reply is in view, unless the reply already got as many as it may. */
+export function autoLoadWebImage(
+  sessionId: string,
+  entryId: string | null,
+  url: string,
+  limited: boolean,
+): void {
+  const known = countedOf(keyOf(sessionId, entryId ?? ''))
+  if (limited && !known.has(url) && known.size >= MAX_IMAGES_PER_REPLY) {
+    put(keyOf(sessionId, url), { status: 'idle', held: 'many' })
+    return
+  }
+  known.add(url)
+  loadWebImage(sessionId, url)
 }
 
 export function cancelWebImage(sessionId: string, url: string): void {
   const key = keyOf(sessionId, url)
   asking.delete(key)
-  put(key, { status: 'idle', held: true })
+  put(key, { status: 'idle', held: 'user' })
   host('links.cancelImage', { sessionId, url }).catch(() => {})
 }
 
@@ -113,7 +143,7 @@ export function cancelWebImage(sessionId: string, url: string): void {
 export function dropWebImage(sessionId: string, url: string, broken: boolean): void {
   put(
     keyOf(sessionId, url),
-    broken ? { status: 'failed', reason: 'unsupported' } : { status: 'idle', held: true },
+    broken ? { status: 'failed', reason: 'unsupported' } : { status: 'idle', held: 'user' },
   )
 }
 
@@ -140,8 +170,23 @@ export function showWebImage(sessionId: string, entryId: string, url: string): (
 
 const NONE: readonly string[] = []
 
-/** The pictures of a reply that wait for a click, each once. */
-export function useWaitingWebImages(sessionId: string, entryId: string | null): readonly string[] {
+/**
+ * Whether it is known of every picture of a reply if it is kept. Until then it is not known how
+ * many more of it may load by themselves.
+ */
+export function useWebImagesKnown(sessionId: string, entryId: string | null): boolean {
+  return useWebImagesStore(({ images, replies }) =>
+    (entryId === null ? NONE : (replies[keyOf(sessionId, entryId)] ?? NONE)).every(
+      (url) => images[keyOf(sessionId, url)] !== undefined,
+    ),
+  )
+}
+
+/** The pictures of a reply that wait only since it showed many, each once. */
+export function useRemainingWebImages(
+  sessionId: string,
+  entryId: string | null,
+): readonly string[] {
   const images = useWebImagesStore((s) => s.images)
   const shown = useWebImagesStore((s) =>
     entryId === null ? NONE : (s.replies[keyOf(sessionId, entryId)] ?? NONE),
@@ -149,8 +194,8 @@ export function useWaitingWebImages(sessionId: string, entryId: string | null): 
   return useMemo(
     () =>
       [...new Set(shown)].filter((url) => {
-        const status = images[keyOf(sessionId, url)]?.status
-        return status === undefined || status === 'idle'
+        const state = images[keyOf(sessionId, url)]
+        return state?.status === 'idle' && state.held !== 'user' && addressRisk(url) === null
       }),
     [images, shown, sessionId],
   )
@@ -158,40 +203,11 @@ export function useWaitingWebImages(sessionId: string, entryId: string | null): 
 
 export const imageSiteOf = (url: string): string => remoteImageUrl(url)?.hostname ?? ''
 
-const trustedSites = (): readonly string[] =>
-  useSettingsStore.getState().settings.thread.autoLoadImagesFrom ??
-  DEFAULT_SETTINGS.thread.autoLoadImagesFrom
-
+/** Whether the user trusted a site by name, which up to 0.2.4 was how its pictures came at all. */
 export function useTrustsImageSite(site: string): boolean {
   return useSettingsStore((s) =>
     (s.settings.thread.autoLoadImagesFrom ?? DEFAULT_SETTINGS.thread.autoLoadImagesFrom).includes(
       site,
     ),
   )
-}
-
-/** Writes the list; says why when it could not. */
-async function setSites(sites: string[]): Promise<boolean> {
-  try {
-    await useSettingsStore.getState().update({ thread: { autoLoadImagesFrom: sites } })
-    return true
-  } catch (error) {
-    toast(errorMessage(error), undefined, { tone: 'warning' })
-    return false
-  }
-}
-
-/** From now on the pictures of a site load once they come near the view. */
-export async function trustImageSite(site: string): Promise<void> {
-  const others = trustedSites().filter((known) => known !== site)
-  if (!(await setSites([...others, site].slice(-MAX_IMAGE_SITES)))) return
-  toast(i18n.t('session:webImage.trusted', { site }), {
-    label: i18n.t('common:actions.undo'),
-    onClick: () => void untrustImageSite(site),
-  })
-}
-
-export async function untrustImageSite(site: string): Promise<void> {
-  if (!(await setSites(trustedSites().filter((known) => known !== site)))) return
-  toast(i18n.t('session:webImage.untrusted', { site }))
 }

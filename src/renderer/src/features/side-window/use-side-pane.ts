@@ -56,7 +56,7 @@ export function useSideComposerMounted(sideId: string | null): boolean {
 /** True when `sideId` just moved to the other home (float <-> panel) whose lazy chunk may still load. */
 function movedToOtherHome(from: SidePlaceKind, sideId: string): boolean {
   const mainId = useSessionsStore.getState().byId[sideId]?.parentId
-  if (!mainId) return false
+  if (!mainId || from === 'window') return false
   if (from === 'float') {
     const view = useViewStore.getState()
     const doc = shownDoc(view, mainId)

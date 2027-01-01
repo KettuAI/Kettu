@@ -432,7 +432,7 @@
     },
     "autoArchiveFinishedBotWork": {
       "name": "自动归档已完成的 Bot 工作会话",
-      "description": "完成后自动归档 Bot 工作会话；关闭后保留在侧边栏，待手动归档。",
+      "description": "完成后自动归档后台私有 Bot 工作会话；在项目内展示的协同工作会话仍保留在项目侧边栏。",
       "keywords": "归档 自动归档 Bot 工作会话 已完成 侧栏 保留 手动 archive auto archive bot work finished"
     },
     "autoArchiveFinishedSessions": {
@@ -1437,11 +1437,10 @@
       "removed": "已移除 {{site}}"
     },
     "imageSites": {
-      "group": "回复里的图片",
-      "name": "自动加载图片的网站",
-      "description": "回复里来自这些网站的图片，滚到时自动加载。",
-      "keywords": "图片 外部图片 网站 自动 加载 始终 移除 image picture external site always load remove",
-      "empty": "还没有。在图片的「加载」菜单里可以添加。"
+      "group": "回复里的图片和链接",
+      "name": "不再询问的网站",
+      "description": "你以前放行过的网站，它们的图片始终显示。",
+      "keywords": "图片 外部图片 网站 自动 加载 始终 移除 image picture external site always load remove"
     },
     "allowedSites": {
       "name": "始终允许的站点",
@@ -1454,6 +1453,11 @@
       "removeFailed": "无法移除 {{origin}}：{{reason}}",
       "in": "在 {{projects}} 中允许",
       "note": "在站点卡片选「此项目始终允许」后会列在这里，之后不再询问。"
+    },
+    "riskyLinks": {
+      "name": "有风险的图片和链接预览也直接显示",
+      "description": "关闭时，地址里像是带着密钥或大段内容的，会先问你。打开后全部直接显示，不再提醒。",
+      "keywords": "图片 外部图片 链接 预览 地址 风险 密钥 泄露 询问 放行 image picture link preview risk key secret always show"
     }
   },
   "computer": {
@@ -6942,7 +6946,7 @@
       "none": "暂无",
       "sites": {
         "name": "网站",
-        "description": "智能体无需询问即可打开的网站、已记住的链接打开方式，以及自动加载图片的网站。"
+        "description": "智能体无需询问即可打开的网站、已记住的链接打开方式，以及回复里的图片和链接预览。"
       },
       "devices": {
         "name": "模拟器与设备",

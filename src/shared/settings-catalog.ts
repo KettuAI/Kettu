@@ -2369,6 +2369,18 @@ const ENTRIES = {
     kind: 'list',
     get: (file) => Object.keys(file.thread.alwaysOpenIn).length,
   },
+  // Without `access`, so an agent that was tricked cannot open the way out it is asked to use.
+  'browser.risky-links': {
+    section: 'permissions',
+    row: 'risky-links',
+    group: 'permissions.groups.alwaysAllow',
+    name: 'browser.riskyLinks.name',
+    description: 'browser.riskyLinks.description',
+    keywords: 'browser.riskyLinks.keywords',
+    part: 'desktop',
+    plugins: 'closed',
+    ...flag('thread', 'loadRiskyLinks', (file) => file.thread.loadRiskyLinks),
+  },
   'browser.image-sites': {
     section: 'permissions',
     row: 'image-sites',

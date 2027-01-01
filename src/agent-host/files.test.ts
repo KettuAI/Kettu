@@ -1026,6 +1026,52 @@ describe('FilesService nested repositories', () => {
     expect(listed.truncated).toBe(false)
   })
 
+  it('walks a submodule whose repository is missing', async () => {
+    const exec = createExec(() => process.env).exec
+    const { root, files } = await setup(exec)
+    const parentGit = await initRepo(exec, root)
+    const sub = path.join(root, 'libs', 'core')
+    const subGit = await initRepo(exec, sub)
+    await writeFile(path.join(sub, 'index.ts'), '')
+    await subGit('add', 'index.ts')
+    const who = ['-c', 'user.email=test@example.com', '-c', 'user.name=Test']
+    await subGit(...who, 'commit', '-q', '-m', 'init sub')
+    await parentGit('add', 'libs/core')
+    await rm(path.join(sub, '.git'), { recursive: true })
+    await writeFile(path.join(sub, '.git'), 'gitdir: ../nowhere\n')
+
+    expect((await files.list(root)).paths).toContain('libs/core/index.ts')
+    expect((await files.list(sub)).paths).toContain('index.ts')
+  })
+
+  it('keeps empty folders when a tracked folder became a link', async () => {
+    const exec = createExec(() => process.env).exec
+    const { root, outside, files } = await setup(exec)
+    const git = await initRepo(exec, root)
+    await mkdir(path.join(root, 'docs'))
+    await writeFile(path.join(root, 'docs', 'guide.md'), '')
+    await git('add', '-A')
+    await rm(path.join(root, 'docs'), { recursive: true })
+    await symlink(outside, path.join(root, 'docs'))
+    await mkdir(path.join(root, 'empty'))
+
+    const listed = await files.list(root)
+    expect(listed.paths).toEqual(['docs'])
+    expect(listed.folders).toEqual(['empty'])
+  })
+
+  it('keeps empty folders whose names start with a colon', async () => {
+    const exec = createExec(() => process.env).exec
+    const { root, files } = await setup(exec)
+    await initRepo(exec, root)
+    await writeFile(path.join(root, '.gitignore'), 'out/\n')
+    for (const name of [':notes', 'empty', 'out']) await mkdir(path.join(root, name))
+
+    const listed = await files.list(root)
+    expect(listed.folders).toEqual([':notes', 'empty'])
+    expect(listed.ignoredFolders).toEqual(['out'])
+  })
+
   it('keeps nested git repositories when sibling non-git folders exceed the list limit', async () => {
     const exec = createExec(() => process.env).exec
     const base = await setup(exec)

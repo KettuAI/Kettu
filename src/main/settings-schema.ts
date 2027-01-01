@@ -1029,6 +1029,7 @@ const SECTION_FIELDS = {
     openLinksIn: oneOf('browser', 'session', 'ask'),
     alwaysOpenIn: isLinkSites,
     webLinkPreviews: isBoolean,
+    loadRiskyLinks: isBoolean,
     autoLoadImagesFrom: imageSitesProblem,
   },
   browser: {

@@ -9,6 +9,7 @@ import type { LookupFunction } from 'node:net'
 import { join } from 'node:path'
 import type { ClientRequestConstructorOptions, Session } from 'electron'
 import { parse } from 'tldts'
+import { addressRisk } from '@shared/address-risk'
 import type { SiteIconEvent, SiteIconMap } from '@shared/ipc'
 import { classifyHost, isPublicIpAddress, normalizeHostName } from '@shared/network-host'
 import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from '../json-file'
@@ -865,7 +866,8 @@ function serviceIconUrl(domain: string): string {
  * The addresses of Google's favicon service to try for a link's site, in order: its full host,
  * then its registrable domain when the host is a subdomain of it. Only names under a public
  * suffix, so an address, an intranet name or a link's path never reaches Google; empty for
- * anything else.
+ * anything else. A subdomain that seems to carry something is left out too, since the service
+ * asks the site for its icon.
  */
 export function linkIconUrls(url: string): string[] {
   const site = URL.parse(url)
@@ -875,9 +877,9 @@ export function linkIconUrls(url: string): string[] {
   const host = site.hostname.replace(/\.$/, '')
   const name = parse(host)
   if (name.isIp !== false || name.domain === null || name.isIcann !== true) return []
-  const urls = [serviceIconUrl(host)]
-  if (name.domain !== host) urls.push(serviceIconUrl(name.domain))
-  return urls
+  if (name.domain === host) return [serviceIconUrl(host)]
+  const full = addressRisk(`https://${host}/`) === null ? [serviceIconUrl(host)] : []
+  return [...full, serviceIconUrl(name.domain)]
 }
 
 /**

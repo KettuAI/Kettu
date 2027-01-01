@@ -300,6 +300,7 @@ function ActivityPageButton({
       data-kettu-slot="sidebar-item"
       data-ab-item={key}
       data-page={key}
+      data-opens={page.part}
       tabIndex={tabIndex}
       aria-label={ariaLabel}
       aria-current={isCurrent ? 'page' : undefined}
@@ -596,6 +597,7 @@ function ActivitySessionsButton({ tabIndex }: { tabIndex: number }) {
       aria-keyshortcuts={showShortcut ? ariaShortcut : undefined}
       aria-current={isLit ? 'page' : undefined}
       data-open={menuOpen ? '' : undefined}
+      data-opens={!isLit && resolvedLast?.target.kind === 'bot' ? 'bot' : undefined}
       onClick={handleClick}
       className="kettu-ab-btn"
     >

@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { use, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   Cancel01Icon,
@@ -13,7 +13,7 @@ import {
   UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { remoteHostOf, type GitResumableOperation, type GitStatus } from '@shared/git'
+import { remoteHostOf, type GitStatus } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -26,6 +26,8 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { PaneTitleContext } from '@renderer/features/shell/pane-title'
+import { PaneContext } from '@renderer/features/shell/panel-button'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { hostPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
@@ -44,6 +46,7 @@ import { branchName, fetchedText, isLinkedWorktree, operationStatusText } from '
 import { runStep } from '../steps'
 import { lastLine } from '../sync'
 import { RepoSwitcher, type AddableWorktreeRepo } from './repo-switcher'
+import { resumableKindOf } from './resumable'
 
 export interface PaneRepoContext {
   projectPath: string
@@ -85,6 +88,44 @@ export function PaneHeader({
   /** Page-specific items placed at the top of the More menu. */
   more?: ReactNode
 }) {
+  const titled = use(PaneTitleContext)
+  const views = (
+    <div className="kg-head__views">
+      {tabs}
+      {tools && <span className="flex-1" />}
+      {tools}
+    </div>
+  )
+  const place = <BranchPlace status={status} repo={repo} />
+  const sides = (
+    <>
+      <FetchFailed status={status} />
+      {sync}
+    </>
+  )
+  if (titled) {
+    return (
+      <GitBar dock="top" className="kg-head" data-titled="">
+        <PaneContext tools={sides}>{place}</PaneContext>
+        {views}
+      </GitBar>
+    )
+  }
+  return (
+    <GitBar dock="top" className="kg-head">
+      <div className="kg-head__top">
+        {place}
+        <span className="flex-1" />
+        {sides}
+        <MoreMenu status={status} more={more} />
+      </div>
+      {views}
+    </GitBar>
+  )
+}
+
+/** The repository and its branch, each of which a click changes, and an operation under way. */
+export function BranchPlace({ status, repo }: { status: GitStatus; repo: PaneRepoContext | null }) {
   const { t } = useTranslation('git')
   const [switching, setSwitching] = useState(false)
   const anchor = useRef<HTMLButtonElement>(null)
@@ -94,68 +135,57 @@ export function PaneHeader({
     head.detached && !operation?.branch ? GitCommitIcon : linked ? FolderLinksIcon : GitBranchIcon
 
   return (
-    <GitBar dock="top" className="kg-head">
-      <div className="kg-head__top">
-        <div className="kg-head__place" data-repo-crumb={repo ? '' : undefined}>
-          {repo && (
-            <RepoSwitcher
-              projectPath={repo.projectPath}
-              activeRepoRoot={repo.activeRepoRoot}
-              items={repo.items}
-              interactive={repo.interactive}
-              canDiscover={repo.canDiscover}
-              addableRepos={repo.addableRepos}
-              onAddRepo={repo.onAddRepo}
-              onRescan={repo.onRescan}
-            />
-          )}
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  ref={anchor}
-                  type="button"
-                  data-git-pane-branch={status.projectPath}
-                  aria-haspopup="dialog"
-                  aria-expanded={switching}
-                  onClick={() => setSwitching(true)}
-                  className="kg-head__pick"
-                />
-              }
-            >
-              <Glyph icon={icon} size={14} className="shrink-0" />
-              <span className="min-w-0 truncate">{branchName(status)}</span>
-              <Glyph icon={UnfoldMoreIcon} size={12} className="shrink-0 text-tertiary" />
-            </TooltipTrigger>
-            <TooltipContent>
-              {t('popover.switchBranch')}
-              {linked && status.repo && (
-                <>
-                  <br />
-                  <span className="font-mono text-code-sm">{hostPath(status.repo.root)}</span>
-                </>
-              )}
-            </TooltipContent>
-          </Tooltip>
-        </div>
-        {operation && (
-          <span
-            data-git-operation-status=""
-            className="shrink-0 text-control whitespace-nowrap text-secondary tabular"
-          >
-            {operationStatusText(operation, t)}
-          </span>
+    <>
+      <div className="kg-head__place app-region-no-drag" data-repo-crumb={repo ? '' : undefined}>
+        {repo && (
+          <RepoSwitcher
+            projectPath={repo.projectPath}
+            activeRepoRoot={repo.activeRepoRoot}
+            items={repo.items}
+            interactive={repo.interactive}
+            canDiscover={repo.canDiscover}
+            addableRepos={repo.addableRepos}
+            onAddRepo={repo.onAddRepo}
+            onRescan={repo.onRescan}
+          />
         )}
-        <span className="flex-1" />
-        <FetchFailed status={status} />
-        {sync}
-        <MoreMenu status={status} more={more} />
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                ref={anchor}
+                type="button"
+                data-git-pane-branch={status.projectPath}
+                aria-haspopup="dialog"
+                aria-expanded={switching}
+                onClick={() => setSwitching(true)}
+                className="kg-head__pick"
+              />
+            }
+          >
+            <Glyph icon={icon} size={14} className="shrink-0" />
+            <span className="min-w-0 truncate">{branchName(status)}</span>
+            <Glyph icon={UnfoldMoreIcon} size={12} className="shrink-0 text-tertiary" />
+          </TooltipTrigger>
+          <TooltipContent>
+            {t('popover.switchBranch')}
+            {linked && status.repo && (
+              <>
+                <br />
+                <span className="font-mono text-code-sm">{hostPath(status.repo.root)}</span>
+              </>
+            )}
+          </TooltipContent>
+        </Tooltip>
       </div>
-      <div className="kg-head__views">
-        {tabs}
-        {tools && <span className="flex-1" />}
-        {tools}
-      </div>
+      {operation && (
+        <span
+          data-git-operation-status=""
+          className="shrink-0 text-control whitespace-nowrap text-secondary tabular"
+        >
+          {operationStatusText(operation, t)}
+        </span>
+      )}
       <BranchSwitcherPopover
         status={status}
         open={switching}
@@ -164,7 +194,7 @@ export function PaneHeader({
         sideOffset={6}
         onOpenChange={setSwitching}
       />
-    </GitBar>
+    </>
   )
 }
 
@@ -198,11 +228,6 @@ export function FetchFailed({ status }: { status: GitStatus }) {
       </TooltipContent>
     </Tooltip>
   )
-}
-
-function resumableKindOf(operation: GitStatus['operation']): GitResumableOperation | null {
-  if (operation?.kind === 'cherry-pick' || operation?.kind === 'revert') return operation.kind
-  return null
 }
 
 /** What is needed now and then: page actions, fetching, copying and opening elsewhere. */

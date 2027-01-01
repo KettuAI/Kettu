@@ -184,7 +184,7 @@
   max-width: calc(100% + 6px);
   text-overflow: ellipsis;
 }
-.mkt-facts > div:has(.mkt-fact-in) dd {
+.mkt-facts > div:has(.mkt-fact-in) > dd {
   overflow: visible;
 }
 .mkt-fact-in {

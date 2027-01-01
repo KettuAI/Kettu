@@ -1,5 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { ArrowDown01Icon, Copy01Icon, GitBranchIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import {
+  ArrowDown01Icon,
+  Copy01Icon,
+  GitBranchIcon,
+  PictureInPictureOnIcon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { computeProjectCardRowLayout } from '@shared/board'
@@ -7,6 +13,7 @@ import { effectiveContextWindow, modelContextWindow } from '@shared/context'
 import { changedFileCount } from '@shared/git'
 import { Bar } from '@renderer/components/ui/bar'
 import { Button } from '@renderer/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { contextSummary, shownUsage } from '@renderer/features/session/composer/context-bar'
@@ -65,12 +72,15 @@ export function ProjectCard({
   sessionId,
   summary,
   projectPath = null,
+  onPopOut,
 }: {
   sessionId: string
   summary?: SessionSummary
   projectPath?: string | null
+  /** Moves the whole board to a window of its own, where it can go to one. */
+  onPopOut?: () => void
 }) {
-  const { t } = useTranslation(['board', 'bots'])
+  const { t } = useTranslation(['board', 'bots', 'shell'])
   const tokenUnit = useTokenUnit()
   const foldId = useId()
   const [open, setOpen] = useState(false)
@@ -248,6 +258,7 @@ export function ProjectCard({
       className="kb-project-card"
       data-open={open}
       data-wrap-tags={rowLayout.wrapTags ? 'true' : undefined}
+      data-pops-out={onPopOut ? '' : undefined}
     >
       <button
         type="button"
@@ -322,6 +333,24 @@ export function ProjectCard({
           </div>
         )}
       </button>
+      {onPopOut && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                className="kp-tool kp-tool--sm kb-proj-out"
+                aria-label={t('shell:tabWindow.open')}
+                data-board-pop-out=""
+                onClick={onPopOut}
+              />
+            }
+          >
+            <PaneIcon icon={PictureInPictureOnIcon} size={14} />
+          </TooltipTrigger>
+          <TooltipContent>{t('shell:tabWindow.open')}</TooltipContent>
+        </Tooltip>
+      )}
 
       <Fold id={foldId} open={open}>
         <div className="kb-project-detail">

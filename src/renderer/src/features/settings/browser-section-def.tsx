@@ -28,7 +28,7 @@ import {
   ImageSitesList,
   RememberedSitesList,
 } from './browser-controls'
-import { ConfirmLinks, OpenLinksIn } from './conversation-controls'
+import { ConfirmLinks, LoadRiskyLinks, OpenLinksIn } from './conversation-controls'
 import { useAllowedSites } from './allowed-sites'
 import { group } from './section-group'
 
@@ -53,6 +53,7 @@ export function useBrowserSection(): SectionDef {
     count: remembered > 0 ? remembered : undefined,
   })
   const imageSites = useSettingsStore((s) => s.settings.thread.autoLoadImagesFrom?.length ?? 0)
+  const replyContent = group('reply-content', t('browser.imageSites.group'))
   const links = group('links-from-agents', t('browser.groups.links'))
   const engineGroup = group('engine', t('browser.groups.engine'))
   const externalSafetyGroup = group('external-safety', t('browser.groups.externalSafety'))
@@ -185,14 +186,22 @@ export function useBrowserSection(): SectionDef {
         ]
       : []),
     {
-      id: 'image-sites',
-      setting: 'browser.image-sites',
-      group: group('image-sites', t('browser.imageSites.group'), {
-        count: imageSites > 0 ? imageSites : undefined,
-      }),
-      layout: 'block',
-      render: (text) => <ImageSitesList label={text} />,
+      id: 'risky-links',
+      setting: 'browser.risky-links',
+      group: replyContent,
+      render: () => <LoadRiskyLinks label={t('browser.riskyLinks.name')} />,
     },
+    ...(imageSites > 0
+      ? [
+          {
+            id: 'image-sites',
+            setting: 'browser.image-sites',
+            group: replyContent,
+            layout: 'block',
+            render: (text) => <ImageSitesList label={text} />,
+          } satisfies RowDef,
+        ]
+      : []),
     {
       id: 'clear-data',
       setting: 'browser.clear-data',

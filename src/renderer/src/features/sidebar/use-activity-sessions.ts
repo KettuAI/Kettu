@@ -9,6 +9,7 @@ import {
   useHostsStore,
   useOtherHosts,
 } from '@renderer/stores/hosts'
+import { useLaunchLists } from '@renderer/stores/launch-lists'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
   activityBucketVersion,
@@ -193,7 +194,7 @@ function useKeptActivityItems(next: ActivityItem[]): ActivityItem[] {
  * Active and unarchived completed sessions & workflow tasks scoped to the sidebar's visible
  * hosts (this computer plus connected remote hosts), along with unified bucket counts.
  */
-export function useActivitySessions(): {
+export function useActivitySessions(visitedIds?: ReadonlySet<string>): {
   items: ActivityItem[]
   counts: ActivityCounts
   showHost: boolean
@@ -205,8 +206,8 @@ export function useActivitySessions(): {
   const taskHosts = useTasksStore((s) => s.hosts)
   const options = useActivityOptions()
   const rawItems = useMemo(
-    () => activityItems(byId, tasks, options.projects, { ...options, taskHosts }),
-    [byId, tasks, taskHosts, options],
+    () => activityItems(byId, tasks, options.projects, { ...options, taskHosts, visitedIds }),
+    [byId, tasks, taskHosts, options, visitedIds],
   )
   const items = useKeptActivityItems(rawItems)
   const counts = useMemo(
@@ -387,17 +388,28 @@ function subscribeActivityCounts(listener: () => void): () => void {
   }
 }
 
+const NOTHING_COUNTED: ActivityCounts = {
+  waiting: 0,
+  interrupted: 0,
+  running: 0,
+  background: 0,
+  completed: 0,
+  unreadCompleted: 0,
+  total: 0,
+}
+
 /**
  * The unified activity counts (sessions + workflow tasks) for the sidebar's head,
  * derived once per commit and shared across every mounted caller so toolbar buttons
- * only re-render when a count actually changes.
+ * only re-render when a count actually changes. None while a launch still reads what they count.
  */
 export function useActivityCounts(): ActivityCounts {
-  return useSyncExternalStore(
+  const counts = useSyncExternalStore(
     subscribeActivityCounts,
     getSharedActivityCounts,
     getSharedActivityCounts,
   )
+  return useLaunchLists((s) => s.reading) ? NOTHING_COUNTED : counts
 }
 
 const unreadCompleted = (): number => getSharedActivityCounts().unreadCompleted

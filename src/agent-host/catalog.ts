@@ -84,7 +84,7 @@ import type { AgentConnection } from './connection'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import type { HostedContext } from './driver'
 import type { OptionsFreshness } from './agent-manager/options-freshness'
-import { findCommand, findCommands, needsShell, type Env } from './find-command'
+import { findCommand, findCommands, needsShell, type Env, type ListFolder } from './find-command'
 import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
 import { t, type HostKey } from './i18n'
 import {
@@ -838,6 +838,7 @@ export interface DetectContext {
   /** The session router every per-session agent launches through; null in a test without one. */
   sessionRouterPath?: string | null
   isExecutable(file: string): Promise<boolean>
+  listFolder?: ListFolder
   /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
   isDesktopApp?(file: string): Promise<boolean>
   isFile?(file: string): Promise<boolean>

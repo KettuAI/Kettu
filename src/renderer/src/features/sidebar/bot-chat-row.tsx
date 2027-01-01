@@ -140,6 +140,7 @@ export const BotSubChatRow = memo(function BotSubChatRow({
       data-sidebar-row=""
       data-row-title={title}
       data-open-work={hasOpenWork ? '' : undefined}
+      data-opens="bot"
       tabIndex={-1}
       title={title}
       aria-current={selected ? 'page' : undefined}

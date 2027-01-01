@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type DragEvent, type KeyboardEvent } from
 import {
   Attachment01Icon,
   Cancel01Icon,
+  PinIcon,
   Search01Icon,
   SquareArrowExpand01Icon,
   StackStarIcon,
@@ -36,9 +37,11 @@ import { shortAgo } from '@renderer/lib/format'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { endArtifactPick, useArtifactPickStore } from '@renderer/stores/artifact-pick'
+import { useArtifactShelfStore } from '@renderer/stores/artifact-shelf'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { isAway, useHostsStore, useOtherHosts } from '@renderer/stores/hosts'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { composeInSession } from '@renderer/stores/tab-session'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   isNewSessionNoProjectPanel,
@@ -60,6 +63,7 @@ import {
   hostGroups,
   LIST_SCOPES,
   scopeArtifacts,
+  splitPinned,
   type DayGroup,
   type ListScope,
 } from './side-list-model'
@@ -106,6 +110,7 @@ export default function ArtifactsListPane({
   const project = summary?.projectPath ?? newSessionPanelPath(panel) ?? projectPath
   const list = useArtifactsStore((s) => s.list)
   const awayLists = useArtifactsStore((s) => s.awayLists)
+  const shelves = useArtifactShelfStore((s) => s.byHost)
   const others = useOtherHosts()
   const hostName = useHostName()
   const shownDoc = useViewStore((s) => s.sideDoc[panel])
@@ -161,39 +166,47 @@ export default function ArtifactsListPane({
         ? formatMonthHeading(group.bucket.year, group.bucket.month, group.bucket.currentYear)
         : t(`sideList.date.${group.bucket.kind}`)
 
-  const sections: Section[] =
+  // A session has few of its own; the longer lists start with what the user pinned.
+  const { pinned, rest } =
+    scope === 'session'
+      ? { pinned: NOTHING, rest: matched }
+      : splitPinned(matched, (artifact) => {
+          const host = artifactHost(artifact.id)
+          return awayHosts.some((other) => other.id === host)
+            ? undefined
+            : shelves[host ?? '']?.pins[artifact.id]
+        })
+  const groups: Section[] =
     scope === 'session'
       ? [{ key: 'all', heading: null, artifacts: matched }]
       : scope === 'all'
-        ? hostGroups(matched, [null, ...others.map((host) => host.id)], artifactHost).map(
-            (group) => {
-              const host = others.find((other) => other.id === group.hostId)
-              const away = host && isAway(host.connection) ? { hostId: host.id } : undefined
-              return {
-                key: `host:${group.hostId ?? ''}`,
-                away,
-                artifacts: group.artifacts,
-                heading: (
-                  <>
-                    <span>
-                      <LocalOrHostIcon platform={host?.platform} />
-                      {hostName(group.hostId)}
+        ? hostGroups(rest, [null, ...others.map((host) => host.id)], artifactHost).map((group) => {
+            const host = others.find((other) => other.id === group.hostId)
+            const away = host && isAway(host.connection) ? { hostId: host.id } : undefined
+            return {
+              key: `host:${group.hostId ?? ''}`,
+              away,
+              artifacts: group.artifacts,
+              heading: (
+                <>
+                  <span>
+                    <LocalOrHostIcon platform={host?.platform} />
+                    {hostName(group.hostId)}
+                  </span>
+                  {away ? (
+                    <span className="k-al-gh__off">
+                      {host?.lastOnlineAt
+                        ? t('sideList.offline', { time: shortAgo(host.lastOnlineAt, now) })
+                        : t('sideList.offlineNever')}
                     </span>
-                    {away ? (
-                      <span className="k-al-gh__off">
-                        {host?.lastOnlineAt
-                          ? t('sideList.offline', { time: shortAgo(host.lastOnlineAt, now) })
-                          : t('sideList.offlineNever')}
-                      </span>
-                    ) : (
-                      <span className="k-al-gh__n">{group.artifacts.length}</span>
-                    )}
-                  </>
-                ),
-              }
-            },
-          )
-        : dayGroups(matched, now).map((group) => {
+                  ) : (
+                    <span className="k-al-gh__n">{group.artifacts.length}</span>
+                  )}
+                </>
+              ),
+            }
+          })
+        : dayGroups(rest, now).map((group) => {
             const heading = dateHeading(group)
             return {
               key: group.key,
@@ -201,6 +214,25 @@ export default function ArtifactsListPane({
               artifacts: group.artifacts,
             }
           })
+  const sections: Section[] =
+    pinned.length === 0
+      ? groups
+      : [
+          {
+            key: 'pinned',
+            artifacts: pinned,
+            heading: (
+              <>
+                <span>
+                  <Glyph icon={PinIcon} size={14} />
+                  {t('page.sections.pinned')}
+                </span>
+                <span className="k-al-gh__n">{pinned.length}</span>
+              </>
+            ),
+          },
+          ...groups,
+        ]
 
   const draft =
     currentComposerTarget(panel)?.draft ??
@@ -211,6 +243,7 @@ export default function ArtifactsListPane({
       hostId,
     })
   const reference = (artifact: ArtifactSummary): void => {
+    if (composeInSession({ kind: 'artifact', id: artifact.id })) return
     attachArtifactToDraft(draft, toAttachedArtifact(artifact))
   }
 

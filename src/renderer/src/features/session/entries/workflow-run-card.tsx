@@ -136,7 +136,12 @@ export function StartedWorkflowCard({
       }
       shut={false}
       actions={
-        <Button size="compact" variant="ghost" onClick={() => openTaskOn(taskId, hostId)}>
+        <Button
+          size="compact"
+          variant="ghost"
+          data-opens="task"
+          onClick={() => openTaskOn(taskId, hostId)}
+        >
           {t('workflow.delivery.openTask')}
         </Button>
       }
@@ -240,7 +245,11 @@ export function WorkflowRunCard({
       const open = () =>
         help.press === 'open' ? openStep(step) : openTaskOn(taskId, hostId, step.id)
       return (
-        <Button size="compact" onClick={open}>
+        <Button
+          size="compact"
+          data-opens={help.press === 'open' && step.sessionId ? undefined : 'task'}
+          onClick={open}
+        >
           {t(help.asks ? 'workflow.run.answer' : 'workflow.run.openThis')}
         </Button>
       )
@@ -373,7 +382,12 @@ export function WorkflowRunCard({
                 <WrittenActions hostId={hostId} taskId={taskId} onError={setError} />
               )}
               {changes.canOpen && !(status === 'done' && changes.clean) && (
-                <Button size="compact" variant="outline" onClick={changes.open}>
+                <Button
+                  size="compact"
+                  variant="outline"
+                  data-opens="pane:git"
+                  onClick={changes.open}
+                >
                   {t('workflow.run.viewChanges')}
                 </Button>
               )}

@@ -16,7 +16,13 @@ import { i18n } from '@renderer/lib/i18n'
 import { isMac, isMod, isWeb, platform } from '@renderer/lib/platform'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { holdsTerminalInput, setSink, useTerminalsStore } from '@renderer/stores/terminals'
+import { composeInSession } from '@renderer/stores/tab-session'
+import {
+  holdsTerminalInput,
+  isTerminalReadOnly,
+  setSink,
+  useTerminalsStore,
+} from '@renderer/stores/terminals'
 import { onColorsChange } from '@renderer/stores/themes'
 import { attachShellIntegration, type ShellIntegration } from './shell-integration'
 import { createTerminalKeyController, terminalPasteShortcut } from './terminal-keys'
@@ -279,13 +285,6 @@ function watchOnce(): void {
  * terminal's owning session when it has one. Mod-click is the terminal's primary link gesture, so
  * it opens at the default planned destination (including localhost in the session browser).
  */
-function isTerminalReadOnly(id: string): boolean {
-  const terminal = useTerminalsStore.getState().byId[id]
-  const sessionId = terminal?.sessionId ?? terminal?.owner?.sessionId
-  if (!sessionId) return false
-  return isSummaryBotWorkReadOnly(useSessionsStore.getState().byId[sessionId])
-}
-
 export function openTerminalLink(
   terminalId: string,
   event: Pick<MouseEvent, 'metaKey' | 'ctrlKey'>,
@@ -895,11 +894,10 @@ export function askAboutSelection(instance: Instance): boolean {
   const text = instance.term.getSelection().replace(/\s+$/, '')
   if (!text) return false
   const fence = text.includes('```') ? '````' : '```'
-  emitAppEvent({
-    kind: 'insert-into-composer',
-    sessionId: null,
-    text: `${fence}\n${text}\n${fence}\n`,
-  })
+  const quote = `${fence}\n${text}\n${fence}\n`
+  if (!composeInSession({ kind: 'text', text: quote })) {
+    emitAppEvent({ kind: 'insert-into-composer', sessionId: null, text: quote })
+  }
   instance.term.clearSelection()
   return true
 }

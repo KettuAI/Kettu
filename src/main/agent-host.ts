@@ -56,7 +56,6 @@ import {
   type SettingsCallAnswer,
   type ThemeCallAnswer,
 } from '@shared/host-control'
-import { coreProgram } from '@shared/core-program'
 import {
   isComputerApp,
   isComputerFrame,
@@ -103,6 +102,7 @@ import { processControl, stopTrees, type ProcessId } from '../agent-host/process
 import { ContentCache } from './artifacts/content-cache'
 import type { BrowserOriginStore } from './browser/origins'
 import { computerHostOptions } from './computer-use'
+import { corePath } from './core-path'
 import { copyProtectedAttachmentInMain, fullDiskAccessStatus, pickAndCopyFile } from './file-access'
 import { saveFileAccessReopen } from '../agent-host/file-access/reopen'
 import type { AgentId } from '@shared/thread'
@@ -644,13 +644,7 @@ export class AgentHost {
           : join(app.getAppPath(), 'tools/fake-agent/main.ts'),
         threadWorkerPath,
         usageWorkerPath,
-        corePath: coreProgram(
-          process.env,
-          process.platform,
-          app.isPackaged
-            ? join(process.resourcesPath, 'helpers')
-            : join(app.getAppPath(), 'out', 'helpers'),
-        ),
+        corePath: corePath(),
         agyWorkerPath,
         // The router runs on the user's Node.js, which cannot read inside app.asar.
         sessionRouterPath: unpackedPath(sessionRouterPath),
@@ -697,14 +691,15 @@ export class AgentHost {
           })),
         ]
       },
-      connectMessage: (windowId, webContents) => {
+      connectMessage: (windowId, webContents, early) => {
         const events = deps.portEvents?.(webContents)
-        return events
-          ? { type: 'host:connect', windowId, events }
-          : { type: 'host:connect', windowId }
+        // What the menu bar panel shows is none of what a host that still starts can answer.
+        if (events) return early ? null : { type: 'host:connect', windowId, events }
+        return { type: 'host:connect', windowId, ...(early ? { early } : {}) }
       },
       shutdownMessage: { type: 'host:shutdown' },
       readyType: 'host:ready',
+      earlyType: 'host:early',
       stoppedType: 'host:stopped',
       alive: {
         ask: { type: 'host:alive' },

@@ -1063,7 +1063,8 @@
   color: var(--thread-ink);
 }
 
-.k-ib-md .markdown h2 + * {
+/* A bare `h2 + *` has every list of the page styled again for an element put into it. */
+:where(.k-ib-md) .markdown h2[data-streamdown] + * {
   margin-top: 6px;
 }
 

@@ -1020,7 +1020,7 @@
   text-overflow: ellipsis;
 }
 
-.k-mcp-session:enabled:hover span {
+.k-mcp-session:enabled:hover .k-mcp-session-title {
   text-decoration: underline;
 }
 

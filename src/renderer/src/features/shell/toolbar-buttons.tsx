@@ -74,6 +74,7 @@ import {
   moveToolbarItem,
   runToolbarItem,
   TOOLBAR_ITEM_ICON,
+  TOOLBAR_ITEM_PART,
   toolbarItemShortcut,
   useFocusedTerminalPanel,
 } from './toolbar-model'
@@ -339,6 +340,7 @@ function TerminalToolbarButton({ side }: { side: ToolbarSide }) {
           aria-label={name}
           aria-keyshortcuts={ariaKey}
           disabled={!panel}
+          data-opens={TOOLBAR_ITEM_PART.terminal}
           onClick={() => runToolbarItem('terminal')}
           className={TITLE_BUTTON}
         />,
@@ -383,6 +385,7 @@ function ActionToolbarButton({
           data-toolbar-item={item}
           data-toolbar-side={side}
           aria-label={name}
+          data-opens={TOOLBAR_ITEM_PART[item]}
           onClick={() => runToolbarItem(item)}
           className={TITLE_BUTTON}
         />,
@@ -559,6 +562,7 @@ function ToolbarMoreButtonMenu({ folded }: { folded: readonly ToolbarItem[] }) {
             <DropdownMenuItem
               key={item}
               disabled={item === 'terminal' && !terminalPanel}
+              data-opens={TOOLBAR_ITEM_PART[item]}
               onClick={() => runToolbarItem(item)}
             >
               <MenuGlyph icon={TOOLBAR_ITEM_ICON[item]} />

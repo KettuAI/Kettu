@@ -149,12 +149,13 @@ describe('SessionManager bot_work memory prompt assembly (#4951)', () => {
     const memory: SessionMemoryDeps = {
       enabled: memoryEnabled,
       botEnabled: botMemoryEnabled,
-      index: async (project, tools, botMemory) =>
+      index: async (project, tools, botMemory, botSession) =>
         indexText({
           project: project ? { name: path.basename(project), entries: [] } : null,
           global: [],
           tools,
           botMemory,
+          botSession,
         }),
       botIndex: async () => '- [prefer-concise] Keep updates concise',
       save: async () => {
@@ -507,7 +508,7 @@ describe('SessionManager bot_work memory prompt assembly (#4951)', () => {
     expect(workMemory).toContain(botMemoryOnFinish(false, false))
     expect(workMemory).not.toContain('layer "project"')
     expect(workMemory).not.toContain('Project memory (project-alpha):')
-    expect(workMemory).not.toContain('Global memory (about the user):')
+    expect(workMemory).not.toContain('Global memory (')
   })
 
   it('omits <kettu-bot-memory> and botMemoryOnFinish when memory.enabled is on and botEnabled is off (#6496)', async () => {
@@ -536,6 +537,8 @@ describe('SessionManager bot_work memory prompt assembly (#4951)', () => {
     expect(attachCalls).toHaveLength(1)
     const workMemory = attachCalls[0]!.memory?.text ?? ''
     expect(workMemory).toContain('Project memory (project-alpha):')
+    expect(workMemory).toContain("ROLE.md, the owner's requests, and project files")
+    expect(workMemory).toContain('Global memory (about the owner):')
     expect(workMemory).not.toContain('<kettu-bot-memory')
     expect(workMemory).not.toContain('When this work is done, in the same last turn')
   })

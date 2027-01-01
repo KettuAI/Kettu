@@ -41,6 +41,7 @@ import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { RestartBanner } from './restart-banner'
 import { useFollows } from '@renderer/hooks/use-follows'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
+import { useShownFor } from '@renderer/hooks/use-shown-for'
 import { errorMessage, host, resolveSessionHost } from '@renderer/lib/host'
 import { dispatchGoalAction } from '@renderer/lib/remote-session-compat'
 import { scheduleAfterPaintIdle } from '@renderer/lib/idle-defer'
@@ -67,6 +68,7 @@ import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stor
 import { useSidesStore, useSideWindow } from '@renderer/stores/sides'
 import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { prefersReducedMotion } from '@renderer/stores/settings'
+import { isAwayTab } from '@renderer/stores/tab-windows'
 import { focusSession, reloadSession, useThreadsStore } from '@renderer/stores/threads'
 import {
   isFloatingBoardOpen,
@@ -126,6 +128,8 @@ import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
 
 /** The longest a loaded conversation waits for its turn while other updates keep coming. */
 const THREAD_LIMIT_MS = 600
+/** What reading a conversation mostly takes: its composer then comes whole, with its controls. */
+const READ_MS = 50
 
 /** A session: its thread, and the composer or the subagent bar under it. */
 export function SessionView({
@@ -310,6 +314,11 @@ function SessionBody({
   const renderersReady = useRenderersReady()
   // The composer and the thread in one go would hold the window up when a conversation has loaded.
   const showsThread = useFollows(!!session && renderersReady, THREAD_LIMIT_MS)
+  // The composer takes text before the session is read, unless that takes no time. Once there it
+  // stays; an agent that only starts takes no message yet.
+  const [takesText, setTakesText] = useState(false)
+  const waited = useShownFor(takesText ? null : READ_MS)
+  if (!takesText && (session || (waited && summary.status !== 'starting'))) setTakesText(true)
   const hostId = hostOfSession(summary)
   const name = agentName(summary.agentId, hostId)
   const agentRemoved = useAgentsStore((s) => isAgentRemoved(s, summary.agentId, hostId))
@@ -380,16 +389,18 @@ function SessionBody({
     }
   }, [workspaceRootsKey])
 
-  // The end of a turn refreshes them by itself, whether the session shows or not.
-  const rootsBefore = useRef(workspaceRootsKey)
+  const before = useRef({ key: workspaceRootsKey, running })
   useEffect(() => {
     const roots = workspaceRootsKey.split('\0').filter(Boolean)
-    if (rootsBefore.current !== workspaceRootsKey) retryFileLists(roots)
-    rootsBefore.current = workspaceRootsKey
+    const sameRoots = before.current.key === workspaceRootsKey
+    // The end of a turn refreshes the lists it changed by itself, whether the session shows or not.
+    const turnEnded = sameRoots && before.current.running && !running
+    if (!sameRoots) retryFileLists(roots)
+    before.current = { key: workspaceRootsKey, running }
     if (roots.length === 0) return
     return scheduleAfterPaintIdle(() => {
       for (const root of roots) {
-        if (running) ensureFiles(root)
+        if (running || turnEnded) ensureFiles(root)
         else ensureFreshFiles(root)
       }
     })
@@ -422,6 +433,7 @@ function SessionBody({
     if (ui.autoRevealed[sessionId] || ui.dismissedAutoOpen[sessionId]) return
     markSwarmAutoRevealed(sessionId)
     addSideTab(sessionId, 'swarm')
+    if (isAwayTab(sessionId, 'swarm:')) return
     if (!phone && !useViewStore.getState().sidePane[sessionId]) {
       if (isBotMain) openBotSwarm(sessionId, botId)
       else toggleSidePane(sessionId, 'swarm', true)
@@ -800,7 +812,7 @@ function SessionBody({
                       ) : unreadableWorktree ? (
                         // 工作树元数据损坏不可读时保持只读，避免误落回项目主目录。
                         <WorktreeGoneComposer />
-                      ) : session ? (
+                      ) : session || (takesText && !hasCustomComposer) ? (
                         // Its menus and its tray, grown upward, open over the thread above it.
                         // Keeping <Composer key={sessionId}> mounted across auto-archive and manual
                         // archive preserves half-typed drafts and prevents scroll/focus jumps.

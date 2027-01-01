@@ -11,7 +11,14 @@ import { programFailure, runProgram, type ProgramOptions, type ProgramRun } from
 import { failureDetails } from './failure-output'
 import { codexBinary, npmCodexEnv } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
-import { findCommand, findCommands, getEnv, needsShell, type Env } from './find-command'
+import {
+  findCommand,
+  findCommands,
+  getEnv,
+  needsShell,
+  type Env,
+  type ListFolder,
+} from './find-command'
 import { t } from './i18n'
 import { isTransientSpawnBusyFailure } from './spawn-retry'
 import { compareVersions } from './versions'
@@ -1009,6 +1016,7 @@ export interface FindCliContext {
   /** The user's Node.js, which runs a script the CLI resolves to. */
   node?: { nodePath: string | null }
   isExecutable(file: string): Promise<boolean>
+  listFolder?: ListFolder
   /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
   isDesktopApp?(file: string): Promise<boolean>
   files: CliFiles

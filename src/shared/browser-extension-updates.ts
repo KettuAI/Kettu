@@ -76,10 +76,45 @@ export interface BrowserExtensionUpdateStatus {
   checkedAt: number | null
   hasOfflineExtension: boolean
   latest: BrowserExtensionReleaseInfo | null
+  /** Connected unpacked instances running the cached release or newer. Empty until a release is known. */
+  currentInstances: Pick<BrowserExtensionOutdatedInstance, 'instanceId' | 'target'>[]
   outdatedInstances: BrowserExtensionOutdatedInstance[]
   dismissedVersion: string | null
   download: BrowserExtensionDownloadState
   error: string | null
+}
+
+export interface BrowserExtensionUpdateDialogState {
+  status: BrowserExtensionUpdateStatus | null
+  dialogOpen: boolean
+  dialogTarget: BrowserExtensionDownloadTarget | null
+  /** Minimum release version for completion, even if the latest release changes. */
+  dialogInitialVersion: string | null
+  /** Outdated instances seen at open or while their target was active, retained for the summary. */
+  dialogInitialInstances: BrowserExtensionOutdatedInstance[]
+  /** Release shown when the selected target completed, retained across status refreshes. */
+  dialogCompletedVersion: string | null
+}
+
+export function getExtensionDialogCompletedVersion(
+  state: BrowserExtensionUpdateDialogState,
+  nextTarget = state.dialogTarget,
+): string | null {
+  if (state.dialogCompletedVersion !== null && nextTarget === state.dialogTarget)
+    return state.dialogCompletedVersion
+  const { status, dialogInitialVersion } = state
+  if (!state.dialogOpen || dialogInitialVersion === null || !status?.latest) return null
+  const selected = state.dialogInitialInstances.filter((inst) => inst.target === nextTarget)
+  const completed =
+    compareExtensionVersions(status.latest.version, dialogInitialVersion) >= 0 &&
+    selected.length > 0 &&
+    !status.outdatedInstances.some((inst) => inst.target === nextTarget) &&
+    selected.every(({ instanceId, target }) =>
+      status.currentInstances?.some(
+        (inst) => inst.instanceId === instanceId && inst.target === target,
+      ),
+    )
+  return completed ? status.latest.version : null
 }
 
 export type BrowserExtensionReleaseNoteTag = 'added' | 'improved' | 'fixed'
@@ -110,6 +145,7 @@ export function emptyBrowserExtensionUpdateStatus(): BrowserExtensionUpdateStatu
     checking: false,
     checkedAt: null,
     hasOfflineExtension: false,
+    currentInstances: [],
     latest: null,
     outdatedInstances: [],
     dismissedVersion: null,

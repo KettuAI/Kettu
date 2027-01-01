@@ -464,7 +464,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     )
 
     const isBrowserSiteRow = (row: RowDef) =>
-      ['allowed-sites', 'remembered-sites', 'image-sites'].includes(row.id) ||
+      ['allowed-sites', 'remembered-sites', 'risky-links', 'image-sites'].includes(row.id) ||
       row.id.startsWith('site-')
 
     const browserPage: SectionDef = {
@@ -606,7 +606,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
                 } satisfies RowDef,
               ]
             : []),
-        ...take(browser, ['image-sites']),
+        ...take(browser, ['risky-links', 'image-sites']),
       ],
     }
 

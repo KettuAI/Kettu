@@ -74,6 +74,7 @@ import { setWindowHidden } from './bootstrap'
 import { disableTerminalWebgl } from '@renderer/features/terminal/xterm-registry'
 import { closeCurrent } from './close'
 import { showViewHere } from './session-window'
+import { composeTab, openPanelHere, showTabHere } from './tab-window'
 import { navigateHistory, toggleHistory } from './history'
 import { hostListed, hostListsFailed, subscribeHostLists } from './host-sessions'
 import { isAutomaticNavigation } from './navigation-context'
@@ -427,7 +428,18 @@ export function useAppCommands(): void {
           break
         case 'show-view':
           coordinator.cancel()
-          showViewHere(command.view)
+          if (command.view.panel) openPanelHere(command.view.panel)
+          else showViewHere(command.view)
+          break
+        case 'show-tab': {
+          const { tab } = command
+          if (tab.sessionId === null) coordinator.cancel()
+          else coordinator.submit({ kind: 'open-session', sessionId: tab.sessionId })
+          showTabHere(tab)
+          break
+        }
+        case 'compose-tab':
+          composeTab(command.tab, command.content)
           break
         case 'show-screen':
           coordinator.cancel()

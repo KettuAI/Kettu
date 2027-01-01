@@ -1,6 +1,6 @@
 // When a project's repositories are read again after a turn: those the turn worked in at once, the
 // others, which only a command that does not name them can have changed, within minutes. A project
-// that no view shows waits until one does.
+// that no view shows waits until one does. The lists of files of its folders follow the turn too.
 
 import type { Project, SessionSummary } from '@shared/agent-host'
 import { diffPathOf, toolContentItems, type ThreadEntry, type ToolEntry } from '@shared/thread'
@@ -47,13 +47,25 @@ function readIfStale(projectPath: string): void {
   if (staleRepositories.has(projectPath) && isShown(projectPath)) readAll(projectPath)
 }
 
+function turnOf(summary: SessionSummary): Turn {
+  const sessionId = summary.id
+  return { sessionId, folder: sessionFolder(summary), prompt: lastPrompt(sessionId) }
+}
+
+/**
+ * Which of the folders the session's turn that just ended ran in, edited or named, in its reply as
+ * well; all of them when that is not known.
+ */
+export function foldersOfTurn(summary: SessionSummary, folders: ReadonlySet<string>): Set<string> {
+  const touched = touchedBy([turnOf(summary)], true)
+  return new Set(touched ? [...folders].filter(touched) : folders)
+}
+
 /** A turn ended in the project, which has several repositories. */
 export function projectTurnEnded(projectPath: string, summary: SessionSummary): void {
   const before = ended.get(projectPath)
   clearTimeout(before?.timer)
-  const sessionId = summary.id
-  const turn = { sessionId, folder: sessionFolder(summary), prompt: lastPrompt(sessionId) }
-  const turns = [...(before?.turns ?? []), turn]
+  const turns = [...(before?.turns ?? []), turnOf(summary)]
   const timer = setTimeout(() => {
     ended.delete(projectPath)
     readAfter(projectPath, turns)
@@ -83,19 +95,29 @@ function readAfter(projectPath: string, turns: readonly Turn[]): void {
 /** The repositories the turns ran in, edited or named in a command; null when that is not known. */
 function workedIn(project: Project, turns: readonly Turn[]): string[] | null {
   const repositories = (project.repositories ?? []).filter((repo) => repo.git && !repo.missing)
+  const touched = touchedBy(turns)
+  if (!touched) return null
+  const found = repositories.filter(({ path }) => touched(path))
+  if (found.length === repositories.length || found.length > MAX_NAMED) return null
+  return found.map(({ path }) => path)
+}
+
+/** Tells the folders the turns worked in; null when that is not known. */
+function touchedBy(
+  turns: readonly Turn[],
+  withReplies = false,
+): ((folder: string) => boolean) | null {
   const named: string[] = []
   for (const turn of turns) {
-    const texts = namedInTurn(turn)
+    const texts = namedInTurn(turn, withReplies)
     if (!texts) return null
     named.push(...texts)
   }
-  const found = repositories.filter(({ path }) => {
+  return (path) => {
     if (turns.some(({ folder }) => isPathWithinRepo(folder, path))) return true
     const name = repoPathBasename(path).toLowerCase()
     return named.some((text) => text.includes(name))
-  })
-  if (found.length === repositories.length || found.length > MAX_NAMED) return null
-  return found.map(({ path }) => path)
+  }
 }
 
 const isPrompt = (entry: ThreadEntry | undefined): boolean =>
@@ -107,7 +129,7 @@ function lastPrompt(sessionId: string): string | undefined {
 }
 
 /** What the calls since the turn's prompt named; null when this window does not hold them all. */
-function namedInTurn({ sessionId, prompt }: Turn): string[] | null {
+function namedInTurn({ sessionId, prompt }: Turn, withReplies: boolean): string[] | null {
   const replica = useThreadsStore.getState().replicas[sessionId]
   if (!replica?.state || replica.gap || prompt === undefined) return null
   const { order, byId } = replica.state
@@ -118,7 +140,7 @@ function namedInTurn({ sessionId, prompt }: Turn): string[] | null {
     const entry = byId[id]
     const text = entry?.kind === 'tool' ? namedInCall(entry) : ''
     if (entry?.kind === 'subagent' || text === null) return null
-    texts.push(text)
+    texts.push(withReplies && entry?.kind === 'agent' ? entry.markdown.toLowerCase() : text)
   }
   return texts
 }

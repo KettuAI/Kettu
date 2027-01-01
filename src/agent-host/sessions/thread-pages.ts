@@ -99,7 +99,10 @@ export interface ThreadPagesHost {
   has(sessionId: string): boolean
   summary(sessionId: string): SessionSummary
   activeOriginEntryIds(live: Live, now?: number): string[]
-  botWorkVisibilityOf(record: Pick<SessionSummary, 'origin' | 'bot'>): BotWorkVisibility
+  botWorkVisibilityOf(
+    record: Pick<SessionSummary, 'origin' | 'bot'> &
+      Partial<Pick<SessionSummary, 'id' | 'projectPath' | 'projectOwner' | 'scratch'>>,
+  ): BotWorkVisibility
   flushPatches(live: Live): void
   flushed(live: Live): Promise<void>
   leftOut(live: Live): number

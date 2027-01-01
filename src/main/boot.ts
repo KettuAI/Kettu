@@ -6,6 +6,7 @@ import { app } from 'electron'
 import {
   compileCacheFor,
   keepsCompileCache,
+  packagedCompileCache,
   removeOldCompileCaches,
   startCompileCache,
 } from './compile-cache'
@@ -17,8 +18,10 @@ stayRunningWithoutMemory()
 
 if (app.isPackaged) {
   const userData = app.getPath('userData')
-  const version = keepsCompileCache() ? app.getVersion() : null
-  if (version !== null) startCompileCache(compileCacheFor(userData, version))
+  const packaged = packagedCompileCache(process.resourcesPath)
+  const version = packaged === null && keepsCompileCache() ? app.getVersion() : null
+  const cache = packaged ?? (version === null ? null : compileCacheFor(userData, version))
+  if (cache !== null) startCompileCache(cache)
   setTimeout(() => void removeOldCompileCaches(userData, version), CLEANUP_DELAY_MS).unref()
 }
 

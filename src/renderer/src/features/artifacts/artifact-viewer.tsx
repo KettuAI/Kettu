@@ -43,6 +43,7 @@ import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMod, isWeb } from '@renderer/lib/platform'
+import { ownTab } from '@renderer/lib/window-role'
 import {
   hasSavedArtifactScroll,
   savedCamera,
@@ -164,6 +165,7 @@ import {
 import { LegacyCanvasTools, OpeningTools } from './viewer-tools-other'
 import { usePageTitles } from './page-titles'
 import { useSwitcher } from './use-switcher'
+import { openedBeside, toOwnWindow } from './own-window'
 import { ArtifactSurface, ViewerEmpty } from './viewer-parts'
 import { ArtifactShell, ViewerSlot, type LeftCard, type RightContent } from './viewer-shell'
 import { DockAfterContext, LEFT_W, tierOf } from './viewer-shell-context'
@@ -834,7 +836,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     page: state.page,
     opened: state.opened,
     controls,
-    beside: panel?.projectPath ? { panel: panel.panel, projectPath: panel.projectPath } : null,
+    beside: openedBeside(panel),
     content,
     area,
     root: frame,
@@ -1340,7 +1342,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const chatSession = useSessionsStore((s) => (sessionId ? (s.byId[sessionId] ?? null) : null))
 
   // A web page asks, and hands its errors to, the session it sits beside, or else the chat's.
-  const besideSession = useSessionsStore((s) => (panel ? (s.byId[panel.panel] ?? null) : null))
+  const besideSession = useSessionsStore((s) => s.byId[openedBeside(panel)?.panel ?? ''] ?? null)
   const target = besideSession ?? chatSession
   const sheetAgent = useMemo<SheetAgent | null>(() => {
     if (!target || !summary || !shown) return null
@@ -2234,7 +2236,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     onOpenChange: (open) => setViewerState(id, { left: open }),
   }
 
-  const switcher = useSwitcher(summary, place.where === 'main')
+  const switcher = useSwitcher(summary, place.where === 'main' && !ownTab())
   const panelSessionId = panel ? panelSession(panel.panel) : null
   const authorOf = useAuthor(id)
   const unseenBy = walk?.unseen
@@ -2308,6 +2310,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     onPresent:
       showing && !states.gone && (shown?.canvas || (isDeck && deck) || diagram) ? present : null,
     onOpenMain: panel ? () => openArtifact(id) : null,
+    onOwnWindow: states.gone ? null : toOwnWindow(summary, panel),
     share:
       showing && shown && shares && !states.gone && !states.inTrash
         ? {

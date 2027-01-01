@@ -8,7 +8,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { openBotBrowser } from '@renderer/stores/bot-panel'
 import { useBrowserStore } from '@renderer/stores/browser'
-import { devicesOf, selectDevice, useDevicesStore } from '@renderer/stores/devices'
+import { dockedDevices, selectDevice, useDevicesStore } from '@renderer/stores/devices'
 import { allowsTerminal } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -21,7 +21,9 @@ import {
   surfaceKey,
   type SurfaceKind,
 } from '@renderer/stores/surface-tabs'
+import { dockedPages, isAwayTab, showTabWindow } from '@renderer/stores/tab-windows'
 import {
+  dockedTerminals,
   setTerminalOrders,
   showTerminal,
   terminalPanel,
@@ -83,28 +85,30 @@ export function reopenSidePanel(panel: string, projectPath: string | null): bool
   const externalBrowser = browserSessionId
     ? browserState?.externalBySession[browserSessionId]
     : undefined
-  const order = (view.sideOrder[panel] ?? []).map(kindOfKey)
+  const order = (view.sideOrder[panel] ?? []).filter((key) => !isAwayTab(panel, key)).map(kindOfKey)
   const has: Record<SurfaceKind, boolean> = {
     terminal:
       projectPath !== null &&
       terminalAllowed &&
       view.terminalPlacement === 'side' &&
-      terminalsOf(useTerminalsStore.getState().byId, panel).length > 0,
+      dockedTerminals(panel).length > 0,
     // The row keeps the place of pages a restart is about to open again.
     browser:
       !isWeb &&
       !!browserSessionId &&
       (hasOpenBrowserSurfaceTab({
-        builtinTabCount: browserState?.bySession[browserSessionId]?.tabs.length ?? 0,
+        builtinTabCount: dockedPages(browserState?.bySession[browserSessionId]).length,
         external: externalBrowser,
         externalTabOpen: browserState?.externalTabOpen[browserSessionId] === true,
       }) ||
         (effectiveBrowserPanelEngine(externalBrowser) === 'builtin' && order.includes('browser'))),
     devices:
-      !remote && !!sessionId && devicesOf(useDevicesStore.getState().devices, sessionId).length > 0,
+      !remote &&
+      !!sessionId &&
+      dockedDevices(useDevicesStore.getState().devices, sessionId).length > 0,
   }
-  const tabs = view.sideTabs[panel] ?? []
-  const docs = (view.sideDocs[panel] ?? []).map(docKey)
+  const tabs = (view.sideTabs[panel] ?? []).filter((tab) => !isAwayTab(panel, `${tab}:`))
+  const docs = (view.sideDocs[panel] ?? []).map(docKey).filter((key) => !isAwayTab(panel, key))
   const boardFloating = !isBotMain && isBoardFloatingNow(view, panel)
   const canShowKind = (kind: SidePane): boolean => {
     if (
@@ -258,6 +262,8 @@ export function revealSurface(
 ): void {
   const sessionId = panelSession(panel)
   const browserSessionId = panelBrowserSession(panel)
+  const tab = { terminal: 'terminal', page: 'browser', device: 'devices' } as const
+  if (showTabWindow(tab[kind], id)) return
   if (kind === 'terminal') {
     toggleTerminal(panel, true)
     showTerminal(panel, id)
@@ -290,20 +296,23 @@ export function liveFallbackExcludingKey(
   const hasTerminal =
     exclude.kind !== 'terminal' &&
     view.terminalPlacement === 'side' &&
-    terminalsOf(useTerminalsStore.getState().byId, panel).length > 0
+    dockedTerminals(panel).length > 0
   const browserState = browserSessionId ? useBrowserStore.getState() : null
   const hasBrowser =
     !isWeb &&
     !!browserSessionId &&
     hasOpenBrowserSurfaceTab({
-      builtinTabCount: browserState?.bySession[browserSessionId]?.tabs.length ?? 0,
+      builtinTabCount: dockedPages(browserState?.bySession[browserSessionId]).length,
       external: browserState?.externalBySession[browserSessionId],
       externalTabOpen: browserState?.externalTabOpen[browserSessionId] === true,
     })
   const hasDevices =
-    !!sessionId && devicesOf(useDevicesStore.getState().devices, sessionId).length > 0
-  const singleTabs = new Set<string>(view.sideTabs[panel] ?? [])
-  const docs = (view.sideDocs[panel] ?? []).filter((tab) => tab.kind !== 'file')
+    !!sessionId && dockedDevices(useDevicesStore.getState().devices, sessionId).length > 0
+  const tabs = (view.sideTabs[panel] ?? []).filter((tab) => !isAwayTab(panel, `${tab}:`))
+  const singleTabs = new Set<string>(tabs)
+  const docs = (view.sideDocs[panel] ?? []).filter(
+    (tab) => tab.kind !== 'file' && !isAwayTab(panel, docKey(tab)),
+  )
   const docKeys = new Set(docs.map(docKey))
   const order = view.sideOrder[panel] ?? []
   const lastExcluded = exclude.key
@@ -328,7 +337,7 @@ export function liveFallbackExcludingKey(
   if (next) return isDocKind(next.kind) ? { docKey: next.key } : (next.kind as SidePane)
   const firstDoc = docs.find((tab) => docKey(tab) !== exclude.key)
   if (firstDoc) return { docKey: docKey(firstDoc) }
-  const firstTab = (view.sideTabs[panel] ?? []).find((tab) => tab !== exclude.kind)
+  const firstTab = tabs.find((tab) => tab !== exclude.kind)
   if (firstTab) return firstTab
   if (hasTerminal) return 'terminal'
   if (hasBrowser) return 'browser'

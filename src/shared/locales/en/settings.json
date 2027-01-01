@@ -433,7 +433,7 @@
     },
     "autoArchiveFinishedBotWork": {
       "name": "Auto-archive finished Bot work sessions",
-      "description": "Archive Bot work sessions when they finish. When off, they stay in the sidebar.",
+      "description": "Archive private Bot work sessions when they finish; work sessions shown in projects stay in the project sidebar.",
       "keywords": "archive auto archive bot work finished sidebar keep manual"
     },
     "autoArchiveFinishedSessions": {
@@ -1440,11 +1440,10 @@
       "removed": "Removed {{site}}"
     },
     "imageSites": {
-      "group": "Images in replies",
-      "name": "Websites whose images load by themselves",
-      "description": "Images from these websites load when you scroll to them.",
-      "keywords": "image picture external site website always load automatic remove",
-      "empty": "None yet. Add one from an image’s Load menu."
+      "group": "Images and links in replies",
+      "name": "Websites that are never asked about",
+      "description": "You allowed these earlier. Their images are always shown.",
+      "keywords": "image picture external site website always load automatic remove"
     },
     "allowedSites": {
       "name": "Always allowed sites",
@@ -1457,6 +1456,11 @@
       "removeFailed": "Couldn’t remove {{origin}}: {{reason}}",
       "in": "Allowed in {{projects}}",
       "note": "Added when you choose “Always for this project” on a site card; agents open them without asking."
+    },
+    "riskyLinks": {
+      "name": "Show risky images and link previews too",
+      "description": "When off, Kettu asks first if an address seems to carry a key or a long piece of text. When on, everything is shown without asking.",
+      "keywords": "image picture link preview external address risk key secret leak ask always show"
     }
   },
   "computer": {
@@ -7075,7 +7079,7 @@
       "none": "None",
       "sites": {
         "name": "Sites",
-        "description": "Websites agents can open without asking, remembered link destinations, and websites whose images load by themselves."
+        "description": "Websites agents can open without asking, remembered link destinations, and images and link previews in replies."
       },
       "devices": {
         "name": "Simulators & devices",

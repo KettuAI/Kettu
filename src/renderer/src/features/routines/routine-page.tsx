@@ -24,13 +24,14 @@ import {
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { decodeProviderModelChoice, resolveProviderEffortOption } from '@shared/agent-providers'
 import type { Project } from '@shared/agent-host'
 import { botRoutineGrantLevel } from '@shared/bot-routine-workspace'
 import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
 import { resolveCreateCompletion } from '@shared/form-draft-match'
 import { keptRunsFields, type KeptRuns } from '@shared/kept-runs'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
-import { resolveRoutineBot } from '@shared/routine-bot'
+import { resolveRoutineBot, scopedRoutineBotId } from '@shared/routine-bot'
 import { hostSendsRoutineResults, type RoutineDelivery } from '@shared/routine-delivery'
 import {
   activeRoutineEditingError,
@@ -61,7 +62,7 @@ import {
 } from '@shared/routines'
 import { schedulesEqual } from '@shared/routine-schedule-editor'
 import type { ScheduleProblem } from '@shared/schedule'
-import type { AgentId } from '@shared/thread'
+import { harnessOf, type AgentId } from '@shared/thread'
 import { backTo } from '@renderer/app/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -85,6 +86,7 @@ import {
 } from '@renderer/features/session/new-session/start-options'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
+import { botPickerLevelsOn, resolveSavedModel } from '@renderer/lib/bot-ui-state'
 import { basename } from '@renderer/lib/format'
 import { botHost, errorMessage, routineHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -97,6 +99,7 @@ import {
   useAgentOptionsStore,
   type OptionValues,
 } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, useAgentsStore, type AgentsStore } from '@renderer/stores/agents'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import { dropFormDraftIfMatching, readFormDraft } from '@renderer/stores/form-drafts'
@@ -760,15 +763,25 @@ function NewRoutineForm({
   )
   const [agentId, setAgentId] = useState<AgentId | null>(initial.form.agentId)
   const [values, setValues] = useState<OptionValues>(initial.form.values)
+  const [carried, setCarried] = useState(initial.form.carried)
+  const unfollow = () => setCarried((kept) => kept && { ...kept, inheritBotAgent: false })
+  const [botId, setBotId] = useState<string | null>(initial.form.botId)
+  // Until it is sent, a copy that follows its Bot shows the agent, model and effort the Bot has.
+  const followedId = carried?.inheritBotAgent ? scopedRoutineBotId(hostId, botId) : null
+  const followed = useBotsStore((s) => (followedId === null ? undefined : s.byId[followedId]))
+  // Once its computer's Bots are read, a Bot that is not among them has nothing to follow.
+  const follows = useBotsStore(
+    (s) => followedId !== null && (!!s.byId[followedId] || !((hostId ?? '') in s.loadedHosts)),
+  )
   const agentAvailability = useAgentsStore((s) =>
     agentId === null ? true : checkHostAgentAvailability(s, agentId, hostId),
   )
-  if (agentId !== null && agentAvailability === false) {
+  if (!followed && agentId !== null && agentAvailability === false) {
     const nextAgent = resolvedDefaultAgent === agentId ? null : resolvedDefaultAgent
     setUserPickedAgent(false)
     setAgentId(nextAgent)
     setValues(initialValues(nextAgent, hostId))
-  } else if (!userPickedAgent && agentId === null && resolvedDefaultAgent !== null) {
+  } else if (!followed && !userPickedAgent && agentId === null && resolvedDefaultAgent !== null) {
     setAgentId(resolvedDefaultAgent)
     setValues(initialValues(resolvedDefaultAgent, hostId))
   }
@@ -781,7 +794,30 @@ function NewRoutineForm({
     initial.form.permissionMode,
   )
   const [allowSubsessions, setAllowSubsessions] = useState(initial.form.allowSubsessions)
-  const [botId, setBotId] = useState<string | null>(initial.form.botId)
+  const followedEntry = useAgentOptionsStore(
+    (s) => followed && optionsOn(s, hostId)[followed.agentId],
+  )
+  const { providers } = useHostModelProviders(hostId)
+  if (followed && !creating) {
+    const own = followed.agentId
+    // What the Bot leaves to its agent is the agent's default, not what a session last used.
+    const model = resolveSavedModel(followedEntry, followed.model) ?? null
+    const custom = decodeProviderModelChoice(model ?? '')
+    const level = resolveProviderEffortOption({
+      harnessId: harnessOf(own),
+      providerView: custom && { providerId: custom.providerId, model: custom.modelId },
+      providerRecord: providers.find((provider) => provider.id === custom?.providerId),
+      knownLevels: followedEntry?.levels,
+      fallbackOption: botPickerLevelsOn(followedEntry, model ?? undefined),
+      pickedValue: followed.effort ?? undefined,
+    })
+    const seed = level ? { [level.id]: (custom ? null : followed.effort) ?? level.value } : {}
+    const shown = applyMenuModelChoice(followedEntry, own, seed, model)
+    if (agentId !== own || JSON.stringify(values) !== JSON.stringify(shown)) {
+      setAgentId(own)
+      setValues(shown)
+    }
+  }
   const [deliverTo, setDeliverTo] = useState<RoutineDelivery | null>(initial.form.deliverTo ?? null)
   const [schedule, setSchedule] = useState<Schedule>(initial.form.schedule)
   const [scheduleResetSeq, setScheduleResetSeq] = useState(0)
@@ -1004,6 +1040,7 @@ function NewRoutineForm({
     botId,
     deliverTo,
     schedule,
+    carried,
   }
   const latestDraftRef = useRef(currentDraft)
   useEffect(() => {
@@ -1040,6 +1077,7 @@ function NewRoutineForm({
       botId,
       deliverTo,
       schedule,
+      carried,
     })
   }, [
     draftKey,
@@ -1063,6 +1101,7 @@ function NewRoutineForm({
     botId,
     deliverTo,
     schedule,
+    carried,
   ])
 
   useBackOnEscape()
@@ -1148,7 +1187,9 @@ function NewRoutineForm({
           agentId,
           projectPath,
           ...(readRoots.length > 0 ? { readRoots } : {}),
-          options: routineOptions(entry, values, agentId),
+          options: follows ? [] : routineOptions(entry, values, agentId),
+          ...(follows ? { inheritBotAgent: true } : {}),
+          ...(botId && carried?.reportPolicy ? { reportPolicy: carried.reportPolicy } : {}),
           trigger: { kind: 'schedule', schedule },
           scope,
           ...(permissionMode !== null ? { permissionMode } : {}),
@@ -1366,6 +1407,7 @@ function NewRoutineForm({
                 setValues(next.values)
                 setReadRoots(next.readRoots)
                 setBotId(next.botId)
+                unfollow()
                 setDeliverTo(null)
               }
             }}
@@ -1375,6 +1417,7 @@ function NewRoutineForm({
             onChoose={(id, model) => {
               markDirty()
               setUserPickedAgent(true)
+              unfollow()
               setAgentId(id)
               const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[id]
               const seed =
@@ -1385,6 +1428,7 @@ function NewRoutineForm({
             }}
             onValues={(optionId, value) => {
               markDirty()
+              unfollow()
               setValues((current) => ({ ...current, [optionId]: value }))
             }}
             timeLimit={timeLimit}
@@ -1424,6 +1468,10 @@ function NewRoutineForm({
             onBotId={(nextBotId) => {
               if (nextBotId !== null && resolveBotHome(nextBotId) !== hostId) return
               markDirty()
+              // The same Bot can come as its own id or as the one scoped to its computer.
+              if (scopedRoutineBotId(hostId, nextBotId) !== scopedRoutineBotId(hostId, botId)) {
+                unfollow()
+              }
               setBotId(nextBotId)
               setDeliverTo(null)
             }}

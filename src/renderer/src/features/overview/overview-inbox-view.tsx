@@ -48,6 +48,7 @@ import {
   type InboxWaitingPager,
 } from '@renderer/features/inbox/inbox-message-view'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { ignoreRepeatClick } from '@renderer/features/inbox/repeat-click'
 import { EntryRequestBody, type RequestUndoRecord } from '@renderer/features/inbox/request-card'
 import { buildRoutineFailureRunSpecs } from '@renderer/features/inbox/routine-runs-model'
 import { sendInboxNote } from '@renderer/features/inbox/send-note'
@@ -1095,7 +1096,7 @@ function WaitingRequestReader({
             </p>
           )}
 
-          <div className="k-oi-big">
+          <div className="k-oi-big" onClickCapture={ignoreRepeatClick}>
             {req.source === 'loading' ? (
               req.error ? (
                 <div className="k-ib-err" data-kettu-region="inbox-request-error">
@@ -1642,6 +1643,7 @@ function FloatingUndoPill({
       data-narrow={narrow ? '' : undefined}
       role="status"
       data-kettu-region="inbox-undo"
+      onClickCapture={ignoreRepeatClick}
     >
       <span className="k-oi-undo__icon" aria-hidden="true">
         <Icon icon={icon} size={15} stroke={2.2} />

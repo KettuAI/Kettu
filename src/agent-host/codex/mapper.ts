@@ -530,6 +530,8 @@ export class ThreadMapper {
   private firstOutputAt: number | null = null
   /** Whether that request's reasoning reached Kettu, so its tokens came after its first output. */
   private reasoned = false
+  /** The number of the request reported last, which Codex may report again. */
+  private reported = 0
   /** Whether the last completed agent message was a final answer rather than commentary. */
   private answered = false
   /** Configured `model_auto_compact_token_limit` for this thread, or null when unset. */
@@ -1537,7 +1539,14 @@ export class ThreadMapper {
         return
       }
       case 'thread/tokenUsage/updated': {
-        const last = (p.tokenUsage as ThreadTokenUsage | undefined)?.last
+        const { last: told, total } = (p.tokenUsage ?? {}) as Partial<ThreadTokenUsage>
+        // Only a new request moves these. Not every provider sums them up.
+        const id = total ? total.inputTokens + total.outputTokens : 0
+        const again = id > 0 && id === this.reported && (told?.inputTokens || told?.outputTokens)
+        if (id > 0) this.reported = id
+        // A repeat tells of a next request that was cut off. One that has yet to write goes on.
+        if (again && this.firstOutputAt === null) return
+        const last = again ? undefined : told
         const firstOutputAt = this.firstOutputAt
         const sentAt = latestTime(this.sentAt, ctx.thread.session.turnStartedAt)
         const reasoned = this.reasoned
@@ -1552,6 +1561,7 @@ export class ThreadMapper {
         const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
         // Codex counts the cached and cache-written input in its input.
         const lastRequest = {
+          ...(id > 0 ? { id } : {}),
           at: sentAt ?? ctx.now,
           input: Math.max(
             0,

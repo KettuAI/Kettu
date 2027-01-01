@@ -1005,6 +1005,7 @@ export const SessionRow = memo(function SessionRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-session-id={summary.id}
+      data-opens={summary.origin === 'bot_main' ? 'bot' : undefined}
       data-row-stop={tabStopDisabled ? undefined : summary.id}
       data-popup-open={menuOpen || cardOpen ? '' : undefined}
       tabIndex={tabStop ? 0 : -1}
@@ -1377,7 +1378,9 @@ export const SessionRow = memo(function SessionRow({
         'relative flex shrink-0 flex-col',
         reorderGroup && 'kettu-sort-row',
         deferPaint && [
-          '[content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]',
+          // Contained under the pointer as well, or each row it passes is laid out twice. The
+          // margin is for what a theme draws around a row.
+          '[overflow-clip-margin:16px] [content-visibility:auto] focus-within:[content-visibility:visible]',
           context
             ? '[contain-intrinsic-size:auto_44px]'
             : '[contain-intrinsic-size:auto_var(--sidebar-row-height)]',

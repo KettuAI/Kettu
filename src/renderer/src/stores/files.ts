@@ -21,6 +21,7 @@ import {
 import type { FileDiff } from '@shared/git'
 import { mediaUrlVersion, sameMediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
+import type { TabWindowFile } from '@shared/tab-window'
 import type { TextEncoding } from '@shared/text-encoding'
 import {
   classifyReplyProjectRef,
@@ -61,6 +62,7 @@ import {
   pinFileAcrossPanels,
   pinUnsavedPreviewTab,
   resolvePanelProject,
+  panelIn,
 } from './file-panels'
 import { digestOf, listAfterError, listFromAnswer, samePaths } from './file-list-answer'
 import {
@@ -82,8 +84,8 @@ import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
 import { explainFolderLink } from './folder-link'
 import { isPathWithinRepo, sameRepoPath } from './project-repos'
 import { forgetOutsideFiles } from './outside-files'
-import { useProjectsStore } from './projects'
 import { useSessionsStore } from './sessions'
+import { openInSessionPanel, showAwayTab } from './tab-windows'
 import { useWebHostStore } from './web-host'
 import {
   changeDocs,
@@ -93,18 +95,13 @@ import {
   openDoc,
   openFileTab,
   openSingleTab,
-  paneProjectPath,
-  panelOf,
   selectFileTab,
   shownDoc,
   shownFileTab,
-  shownPanel,
-  taskPanel,
   useViewStore,
   type DocTab,
   type OpenDocOptions,
 } from './view'
-import { allPanes, focusedPane } from '@renderer/features/split/layout'
 
 export interface ProjectFiles {
   paths: string[]
@@ -1303,51 +1300,6 @@ function fresh(path: string, line: number | null, content: FileContent | null): 
 
 export { forgetFilePanel, notePanel }
 
-/** The side panel in view, when the target view works in `projectPath`. */
-function panelIn(projectPath: string, fromPanel = false): string | null {
-  const state = useViewStore.getState()
-  const projects = useProjectsStore.getState().projects
-  if (state.main.kind === 'bot') {
-    const panel = shownPanel(state, projects)
-    if (!panel) return null
-    if (panelProjects.get(panel) === projectPath) return panel
-    const summary = useSessionsStore.getState().byId[panel]
-    return summary && sessionFolder(summary) === projectPath ? panel : null
-  }
-  if (state.main.kind === 'task') {
-    const panel = taskPanel(state.main.taskId)
-    return panelProjects.get(panel) === projectPath ? panel : null
-  }
-  if (fromPanel) {
-    // Interactions inside the side panel (such as the file tree or Git pane) target the displayed
-    // side panel, which in split view may belong to an unfocused pane kept open beside the focus.
-    const displayed = shownPanel(state, projects)
-    if (displayed) {
-      if (panelProjects.get(displayed) === projectPath) return displayed
-      const owner = allPanes(state.layout).find(
-        (candidate) => panelOf(candidate.view, state.projectPath, projects) === displayed,
-      )
-      if (owner && paneProjectPath(owner.view, state.projectPath, projects) === projectPath) {
-        return displayed
-      }
-    }
-  }
-  const view = focusedPane(state.layout).view
-  const panel = panelOf(view, state.projectPath, projects)
-  if (!panel) return null
-  if (
-    paneProjectPath(view, state.projectPath, projects) === projectPath ||
-    panelProjects.get(panel) === projectPath
-  ) {
-    return panel
-  }
-  if (view.kind === 'session') {
-    const summary = useSessionsStore.getState().byId[view.sessionId]
-    if (summary && sessionFolder(summary) === projectPath) return panel
-  }
-  return null
-}
-
 const filesOf = (projectPath: string): OpenFile[] =>
   useFilesStore.getState().open[projectPath] ?? NO_FILES
 const NO_FILES: OpenFile[] = []
@@ -1604,7 +1556,17 @@ export function openFile(
     sessionId?: string
   } = {},
 ): void {
-  const resolved = !options.agent ? resolveRootFileRef(projectPath, path, options.root) : null
+  const { root } = options
+  const asked: TabWindowFile = {
+    projectPath,
+    path,
+    line,
+    ...(root && { root }),
+    ...(options.preview && { preview: true }),
+    ...(options.agent && { agent: options.agent }),
+  }
+  if (openInSessionPanel({ kind: 'file', ...asked })) return
+  const resolved = !options.agent ? resolveRootFileRef(projectPath, path, root) : null
   const resolvedPath = resolved ? resolved.path : path
   const externalRoot = resolved?.root
   const botId = activeBotPageId(useViewStore.getState().main)
@@ -1620,7 +1582,7 @@ export function openFile(
     return
   }
   const panel = panelIn(projectPath, options.fromPanel === true)
-  if (!panel) return
+  if (!panel || showAwayTab(panel, 'files:', asked)) return
   notePanel(panel, projectPath)
   const { agent, sessionId, preview, fromPanel } = options
   const id = resolved ? resolved.tabId : path
@@ -1675,13 +1637,22 @@ export function revealFolder(
   path: string,
   options: { fromPanel?: boolean; root?: string; sessionId?: string } = {},
 ): void {
+  const { root: folderRoot } = options
+  const asked: TabWindowFile = {
+    projectPath,
+    path,
+    line: null,
+    folder: true,
+    ...(folderRoot && { root: folderRoot }),
+  }
+  if (openInSessionPanel({ kind: 'file', ...asked })) return
   const botId = activeBotPageId(useViewStore.getState().main)
   if (botId) {
     revealFolderOnBotPage(botId, projectPath, path, options, panelProjects)
     return
   }
   const panel = panelIn(projectPath, options.fromPanel === true)
-  if (!panel) return
+  if (!panel || showAwayTab(panel, 'files:', asked)) return
   const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
   // An added folder itself has no path of its own.
   if (!normalized && !options.root) return
@@ -2823,11 +2794,8 @@ export function reloadOpenDiff(projectPath: string, target: DiffTarget): Promise
   return readDiff(projectPath, target)
 }
 
-/**
- * Shows a file's change in a diff tab of the side panel in view: the tab it has, or for a
- * `preview` open the preview tab's place, else a new tab.
- */
-export function openDiff(projectPath: string, target: DiffTarget, options?: OpenDocOptions): void {
+/** The tab that shows the change of `target`. */
+export function diffTab(target: DiffTarget, preview = false): Extract<DocTab, { kind: 'diff' }> {
   const {
     path,
     oldPath,
@@ -2840,7 +2808,7 @@ export function openDiff(projectPath: string, target: DiffTarget, options?: Open
     repoPath,
     toWorkingTree,
   } = target
-  const tab: Extract<DocTab, { kind: 'diff' }> = {
+  return {
     kind: 'diff',
     id: diffId(target),
     path,
@@ -2853,8 +2821,16 @@ export function openDiff(projectPath: string, target: DiffTarget, options?: Open
     ...(prHead && { prHead }),
     projectFile,
     ...(repoPath && { repoPath }),
-    preview: options?.preview ?? false,
+    preview,
   }
+}
+
+/**
+ * Shows a file's change in a diff tab of the side panel in view: the tab it has, or for a
+ * `preview` open the preview tab's place, else a new tab.
+ */
+export function openDiff(projectPath: string, target: DiffTarget, options?: OpenDocOptions): void {
+  const tab = diffTab(target, options?.preview)
   const botId = activeBotPageId(useViewStore.getState().main)
   if (botId) {
     const routed = openDiffOnBotPage(botId, projectPath, tab)
@@ -2914,21 +2890,24 @@ function projectMediaChanged(projectPath: string): void {
 }
 
 /**
- * A session's turn ended: its folders' lists are read again, and the media its tools may have
- * changed is checked once. `followed` when its thread is loaded here, which has noted those tools;
- * otherwise the turn may have written anything.
+ * A session's turn ended: the lists of the folders it `worked` in and of those a view shows are
+ * read again, the others once they are needed, and the media its tools may have changed is checked
+ * once. `followed` when its thread is loaded here, which has noted those tools; otherwise the turn
+ * may have written anything.
  */
 export function sessionTurnEnded(
   sessionId: string,
   folders: Iterable<string>,
   followed: boolean,
+  worked: ReadonlySet<string> | null = null,
 ): void {
   const paths = [...folders]
   if (!followed) markSessionMediaStale(sessionId, paths)
   for (const projectPath of paths) {
     notifyProjectMediaListeners(projectPath)
     invalidateFilePreviewCache({ projectPath })
-    refreshSoon(projectPath, CHANGED_DELAY_MS)
+    const lists = !worked || worked.has(projectPath) || isListShown(projectPath)
+    refreshSoon(projectPath, CHANGED_DELAY_MS, lists)
   }
   recheckStaleMedia()
 }

@@ -814,7 +814,7 @@ export class McpRouter {
       }
       for (const [name, value] of Object.entries(this.deps.headers(server)))
         headers.set(name, value)
-      routingHeaders(headers, init?.body)
+      routingHeaders(headers, init?.body, this.knownTools(server))
       let token: string | null = null
       if (oauth) {
         token = await this.deps.token(server.id)
@@ -1156,11 +1156,84 @@ function sharingOf(server: MarketServer): Sharing {
   return mode === 'folder' ? 'folder' : mode === 'all' ? 'all' : 'session'
 }
 
+const HTTP_TCHAR_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const PRIMITIVE_HEADER_TYPES = new Set(['string', 'integer', 'boolean'])
+const MAX_HEADER_SUFFIX = 128
+
+/** Anything beyond plain printable ASCII (or matching the sentinel prefix) goes as base64. */
+function encodeMcpHeader(value: string): string {
+  const plain = /^[\x20-\x7e]*$/.test(value) && !value.startsWith('=?') && value === value.trim()
+  return plain ? value : `=?base64?${Buffer.from(value).toString('base64')}?=`
+}
+
+/** Projects primitive `tools/call` arguments declared with `x-mcp-header` into `Mcp-Param-*`. */
+function paramHeaders(
+  headers: Headers,
+  toolName: string,
+  args: unknown,
+  tools: readonly unknown[] | null | undefined,
+): void {
+  if (!tools || !isRecord(args)) return
+  const tool = tools.find((entry) => isRecord(entry) && entry.name === toolName)
+  if (!isRecord(tool) || !isRecord(tool.inputSchema)) return
+  const isOkType = (t: unknown) =>
+    t === 'null' || (typeof t === 'string' && PRIMITIVE_HEADER_TYPES.has(t))
+  // Track case-insensitive uniqueness across statically reachable `properties` chains only.
+  const bindings = new Map<string, { suffix: string; path: string[]; type: string } | null>()
+  const active = new WeakSet<object>()
+  const collect = (schema: Record<string, unknown>, path: string[]): void => {
+    const props = schema.properties
+    if (!isRecord(props) || path.length >= 32 || active.has(props)) return
+    active.add(props)
+    try {
+      for (const [prop, child] of Object.entries(props)) {
+        if (!isRecord(child)) continue
+        const next = [...path, prop]
+        collect(child, next)
+        const suffix = child['x-mcp-header']
+        if (typeof suffix !== 'string' || suffix.length > MAX_HEADER_SUFFIX) continue
+        if (!HTTP_TCHAR_RE.test(suffix)) continue
+        const rawTypes = Array.isArray(child.type) ? child.type : [child.type]
+        if (!rawTypes.every(isOkType)) continue
+        const types = new Set(rawTypes.filter((t): t is string => t !== 'null'))
+        if (types.size !== 1) continue
+        const key = suffix.toLowerCase()
+        const type = [...types][0]!
+        bindings.set(key, bindings.has(key) ? null : { suffix, path: next, type })
+      }
+    } finally {
+      active.delete(props)
+    }
+  }
+  collect(tool.inputSchema, [])
+  for (const binding of bindings.values()) {
+    if (!binding) continue
+    let raw: unknown = args
+    for (const key of binding.path) {
+      if (!isRecord(raw) || !Object.hasOwn(raw, key)) {
+        raw = undefined
+        break
+      }
+      raw = raw[key]
+    }
+    let value: string | null = null
+    if (typeof raw === 'string' && binding.type === 'string') value = raw
+    else if (typeof raw === 'number' && Number.isSafeInteger(raw) && binding.type === 'integer')
+      value = String(raw)
+    else if (typeof raw === 'boolean' && binding.type === 'boolean') value = String(raw)
+    if (value !== null) headers.set(`Mcp-Param-${binding.suffix}`, encodeMcpHeader(value))
+  }
+}
+
 /**
- * The stateless protocol's `Mcp-Method` and `Mcp-Name` for a request to a server that speaks
- * it.
+ * The stateless protocol's `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` headers for a request to a
+ * server that speaks it.
  */
-export function routingHeaders(headers: Headers, payload: unknown): void {
+export function routingHeaders(
+  headers: Headers,
+  payload: unknown,
+  tools?: readonly unknown[] | null,
+): void {
   if (typeof payload !== 'string') return
   const modernHeader = headers.get('mcp-protocol-version') === MODERN_VERSION
   if (!modernHeader && !payload.includes(MODERN_VERSION)) return
@@ -1179,12 +1252,9 @@ export function routingHeaders(headers: Headers, payload: unknown): void {
     typeof name === 'string' &&
     ['tools/call', 'prompts/get', 'resources/read'].includes(message.method)
   ) {
-    // Anything beyond plain printable ASCII goes as the specification's base64 form.
-    headers.set(
-      'Mcp-Name',
-      /^[\x20-\x7e]*$/.test(name) && !name.startsWith('=?')
-        ? name
-        : `=?base64?${Buffer.from(name).toString('base64')}?=`,
-    )
+    headers.set('Mcp-Name', encodeMcpHeader(name))
+  }
+  if (message.method === 'tools/call' && typeof message.params?.name === 'string') {
+    paramHeaders(headers, message.params.name, message.params.arguments, tools)
   }
 }

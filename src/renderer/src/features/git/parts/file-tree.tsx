@@ -1010,7 +1010,8 @@ const FileRow = memo(function FileRow({
         deferPaint &&
           !expanded &&
           !menuOpen &&
-          '[contain-intrinsic-size:auto_var(--git-row-height)] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]',
+          // As in the sidebar's rows, the pointer does not lift it, and a theme has the margin.
+          '[contain-intrinsic-size:auto_var(--git-row-height)] [overflow-clip-margin:16px] [content-visibility:auto] focus-within:[content-visibility:visible]',
       )}
     >
       <div
