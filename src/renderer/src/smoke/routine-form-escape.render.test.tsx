@@ -101,6 +101,7 @@ describe('new routine title Escape cancellation (#11484)', () => {
 
     expect(create).toHaveBeenCalledTimes(1)
     expect(create.mock.calls[0]?.[0]).toMatchObject({ name: 'Original' })
+    expect(create.mock.calls[0]?.[0]).not.toHaveProperty('enabled')
   })
 
   it('keeps the edited name on blur and uses it as the baseline for a later Escape', async () => {
@@ -734,6 +735,29 @@ describe('new routine examples Escape and permission reset', () => {
       ).toBeNull()
     }
   })
+})
+
+it.each([false, true])('duplicates a routine with enabled=%s', async (enabled) => {
+  const source = { ...useRoutinesStore.getState().byId['r-000000000001']!, enabled }
+  const create = vi.fn().mockResolvedValue(source)
+  useRoutinesStore.setState({ create })
+  render(
+    <TooltipProvider>
+      <RoutinePage
+        routineId={null}
+        example={null}
+        duplicate={{ sourceId: source.id, hostId: null, draft: duplicateRoutineDraft(source) }}
+        projectPath={source.projectPath}
+      />
+    </TooltipProvider>,
+    guard.rootOptions,
+  )
+  await settle()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Create routine' }))
+  })
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(create.mock.calls[0]![0].enabled).toBe(enabled ? undefined : false)
 })
 
 describe('a copy of a routine that follows its Bot (#12551)', () => {

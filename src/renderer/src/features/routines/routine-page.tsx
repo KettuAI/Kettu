@@ -1189,6 +1189,7 @@ function NewRoutineForm({
           ...(readRoots.length > 0 ? { readRoots } : {}),
           options: follows ? [] : routineOptions(entry, values, agentId),
           ...(follows ? { inheritBotAgent: true } : {}),
+          ...(carried?.enabled === false ? { enabled: false } : {}),
           ...(botId && carried?.reportPolicy ? { reportPolicy: carried.reportPolicy } : {}),
           trigger: { kind: 'schedule', schedule },
           scope,

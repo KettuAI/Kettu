@@ -703,6 +703,7 @@ export function duplicateRoutineName(name: string): string {
 export function duplicateRoutineDraft(routine: Routine): RoutineDraft {
   return {
     name: duplicateRoutineName(routine.name),
+    ...(routine.enabled === false ? { enabled: false } : {}),
     prompt: routine.prompt,
     agentId: routine.agentId,
     projectPath: routine.projectPath,

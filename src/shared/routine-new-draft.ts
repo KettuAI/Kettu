@@ -58,7 +58,7 @@ export interface NewRoutineFormState {
   deliverTo?: RoutineDelivery | null
   schedule: Schedule
   /** What a duplicate keeps of its source that the form has no control for. */
-  carried?: Pick<RoutineDraft, 'inheritBotAgent' | 'reportPolicy'> | null
+  carried?: Pick<RoutineDraft, 'enabled' | 'inheritBotAgent' | 'reportPolicy'> | null
 }
 
 /** Unsaved New routine form draft stored in memory, isolated per host scope and entry variant. */
@@ -561,6 +561,7 @@ export function resolveInitialNewRoutineForm(
       allowSubsessions: copy?.draft.allowSubsessions === true,
       botId,
       carried: copy && {
+        enabled: copy.draft.enabled,
         inheritBotAgent: botId !== null && copy.draft.inheritBotAgent === true,
         reportPolicy: copy.draft.reportPolicy,
       },
