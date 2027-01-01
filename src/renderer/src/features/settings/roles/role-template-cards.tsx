@@ -52,28 +52,24 @@ export function NewRoleTemplates({
     <section className="kro-templates" aria-label={t('roles.templatesSection.heading')}>
       <Collapsible open={open} onOpenChange={handleOpenChange}>
         <CollapsibleTrigger className="kro-tpl-head">
-          <span className="kro-tpl-head__top">
-            <span className="kro-tpl-head__title">
-              <Icon icon={ArrowDown01Icon} size={14} />
-              <span className="kro-tpl-head__heading">{t('roles.templatesSection.heading')}</span>
-              <span className="ui-as-section-head__count">{ROLE_STARTER_TEMPLATES.length}</span>
-              {!open && activeTemplate && (
-                <span className="kro-tpl-head__picked">
-                  <span>{t(activeTemplate.titleKey)}</span>
-                  <Icon icon={Tick02Icon} size={12} />
-                </span>
-              )}
-            </span>
-            <span aria-hidden className="kro-tpl-head__action">
-              {t(open ? 'roles.templatesSection.collapse' : 'roles.templatesSection.expand')}
-            </span>
+          <span className="kro-tpl-head__title">
+            <Icon icon={ArrowDown01Icon} size={14} />
+            <span className="kro-tpl-head__heading">{t('roles.templatesSection.heading')}</span>
+            <span className="ui-as-section-head__count">{ROLE_STARTER_TEMPLATES.length}</span>
+            {!open && activeTemplate && (
+              <span className="kro-tpl-head__picked">
+                <span>{t(activeTemplate.titleKey)}</span>
+                <Icon icon={Tick02Icon} size={12} />
+              </span>
+            )}
           </span>
-          {open && (
-            <span className="kro-tpl-head__note">{t('roles.templatesSection.fillHint')}</span>
-          )}
+          <span aria-hidden className="kro-tpl-head__action">
+            {t(open ? 'roles.templatesSection.collapse' : 'roles.templatesSection.expand')}
+          </span>
         </CollapsibleTrigger>
         <CollapsibleContent className={cn(COLLAPSIBLE_PANEL, 'kro-tpl-panel')}>
           <div className="kro-tpl-panel__body">
+            <p className="kro-tpl-head__note">{t('roles.templatesSection.fillHint')}</p>
             <RoleTemplateCards activeKey={activeKey} disabled={disabled} onSelect={onSelect} />
           </div>
         </CollapsibleContent>
@@ -132,7 +128,9 @@ function RoleTemplateCard({
       className="ui-sg-card kro-tpl-card"
     >
       <b>{title}</b>
-      <p id={descriptionId}>{t(template.descriptionKey)}</p>
+      <span id={descriptionId} className="kro-tpl-card__desc">
+        {t(template.descriptionKey)}
+      </span>
       <span className="kro-tpl-card__foot">
         <Pill>{template.slug}</Pill>
         <span aria-hidden className="kro-tpl-card__use">

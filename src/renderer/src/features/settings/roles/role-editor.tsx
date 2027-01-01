@@ -558,9 +558,8 @@ export function RoleEditorPage({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      clearUndoToast()
     }
-  }, [clearUndoToast])
+  }, [])
 
   useEffect(() => () => clearUndoToast(), [item, clearUndoToast])
 

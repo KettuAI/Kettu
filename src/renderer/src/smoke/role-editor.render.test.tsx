@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { PropsWithChildren } from 'react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EditableKettuRole, SaveKettuRoleParams } from '@shared/agent-host'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
@@ -103,6 +103,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
   removeKey(ROLE_TEMPLATES_OPEN_KEY)
   guard.restore()
@@ -450,10 +451,21 @@ describe('The role editor', () => {
 
     expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).not.toBeNull()
 
+    // Helper note sits inside the panel rather than the trigger button so clicking it does not collapse the panel or bloat the trigger's accessible name.
+    const triggerButton = screen.getByRole('button', { name: /Start from a template/i })
+    expect(triggerButton.textContent).not.toContain('Nothing is created until you save')
+    const helperNote = screen.getByText(/Nothing is created until you save/i)
+    act(() => void fireEvent.click(helperNote))
+    await settle()
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).not.toBeNull()
+
     const reviewerCard = screen.getByRole('button', { name: 'Fill from Code Reviewer' })
+    expect(reviewerCard.querySelector('p')).toBeNull()
     const describedById = reviewerCard.getAttribute('aria-describedby')
     expect(describedById).toBeTruthy()
-    expect(document.getElementById(describedById!)?.textContent).toContain('Strict code review')
+    const descEl = document.getElementById(describedById!)
+    expect(descEl?.tagName).toBe('SPAN')
+    expect(descEl?.textContent).toContain('Strict code review')
     expect(reviewerCard.getAttribute('aria-current')).toBeNull()
     act(() => void fireEvent.click(reviewerCard))
     await settle()
@@ -833,5 +845,129 @@ describe('The role editor', () => {
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Duplicate role')
     expect(field(/^Name/).value).toBe('Beta Role (Copy)')
     expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).toBeNull()
+  })
+
+  it('restores slugTouched=false on Undo, clears undoSnapshotRef on toast auto-dismiss, and handles copy:plugin:* roles', async () => {
+    roles = [
+      {
+        ref: 'plugin:acme-pack:auditor',
+        slug: 'auditor',
+        title: 'Auditor',
+        description: 'Plugin security auditor',
+        body: 'Audit plugin boundaries.',
+        suggests: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'medium' },
+        needs: { skills: ['audit'], mcp: ['scanner'] },
+        origin: { kind: 'plugin', id: 'acme-pack', name: 'acme', title: 'Acme Pack' },
+        file: '/plugins/acme/roles/auditor.md',
+      },
+    ]
+    act(() => openSettingsItem('roles', 'new'))
+    const view = render(
+      <>
+        <Toaster />
+        <Host>
+          <Page />
+        </Host>
+      </>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    // 1. Typing Name without manually editing Slug keeps slugTouched=false; Undo after applying a template restores slugTouched=false.
+    type(/^Name/, 'Draft Writer')
+    expect(field(/^Slug/).value).toBe('draft-writer')
+
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Fill from Code Reviewer' })))
+    await settle()
+    expect(field(/^Slug/).value).toBe('code-reviewer')
+
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Undo' })))
+    await settle()
+    expect(field(/^Name/).value).toBe('Draft Writer')
+    expect(field(/^Slug/).value).toBe('draft-writer')
+
+    type(/^Name/, 'Release Manager')
+    expect(field(/^Slug/).value).toBe('release-manager')
+
+    // 2. When the Undo toast auto-dismisses after its timeout, undoSnapshotRef is cleared so a later template switch does not spawn a stale Undo toast.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      type(/^Role instructions/, 'Expires after toast timeout.')
+      act(
+        () => void fireEvent.click(screen.getByRole('button', { name: 'Fill from Code Reviewer' })),
+      )
+      expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeNull()
+
+      await act(async () => {
+        vi.advanceTimersByTime(8600)
+      })
+      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+
+      act(
+        () =>
+          void fireEvent.click(
+            screen.getByRole('button', { name: 'Fill from Architecture Reviewer' }),
+          ),
+      )
+      expect(field(/^Name/).value).toBe('Architecture Reviewer')
+      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+    view.unmount()
+
+    // 3. Copying a plugin role (copy:plugin:*) starts collapsed, shows plugin copy header/subtitle, resets on template apply, and restores on Undo.
+    act(() =>
+      runWithoutUnsavedGuard(() => openSettingsItem('roles', 'copy:plugin:acme-pack:auditor')),
+    )
+    render(
+      <>
+        <Toaster />
+        <Host>
+          <Page />
+        </Host>
+      </>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Copy role as custom')
+    expect(document.body.textContent).toContain('Acme Pack')
+    expect(document.querySelector('[data-open][data-slot="collapsible-content"]')).toBeNull()
+    expect(field(/^Name/).value).toBe('Auditor (Copy)')
+    expect(field(/^Slug/).value).toBe('auditor-copy')
+
+    act(() => void fireEvent.click(screen.getByRole('button', { name: /Start from a template/i })))
+    await settle()
+    act(
+      () =>
+        void fireEvent.click(
+          screen.getByRole('button', { name: 'Fill from Technical Translator' }),
+        ),
+    )
+    await settle()
+
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('New role')
+    expect(field(/^Name/).value).toBe('Technical Translator')
+    expect(field(/^Required skills/).value).toBe('')
+    expect(field(/^Required MCP servers/).value).toBe('')
+
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Undo' })))
+    await settle()
+
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Copy role as custom')
+    expect(document.body.textContent).toContain('Acme Pack')
+    expect(field(/^Name/).value).toBe('Auditor (Copy)')
+    expect(field(/^Slug/).value).toBe('auditor-copy')
+    expect(field(/^Suggested model/).value).toBe('claude-sonnet-4-6')
+    expect(field(/^Required skills/).value).toBe('audit')
+    expect(field(/^Required MCP servers/).value).toBe('scanner')
+
+    // Also verify the updated zh-CN fill aria-label uses corner quotes matching appliedToast.
+    await act(async () => {
+      await applyLanguage('zh-CN')
+    })
+    await settle()
+    expect(screen.queryByRole('button', { name: '填入「技术翻译官」模板' })).not.toBeNull()
   })
 })
