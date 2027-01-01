@@ -69,15 +69,17 @@ interface Piece {
   named?: string
 }
 
-/** The names before the site's own, the folders and the file of the path, and the parameters. */
+/** The user, the names before the site's own, the path's folders and file, and the parameters. */
 function piecesOf(href: string): Piece[] {
   const pieces: Piece[] = []
   const add = (start: number, end: number, named?: string) => {
     if (end > start) pieces.push({ start, end, ...(named === undefined ? {} : { named }) })
   }
-  const host = href.indexOf('//') + 2
-  const path = href.indexOf('/', host)
+  const authority = href.indexOf('//') + 2
+  const path = href.indexOf('/', authority)
   if (path < 0) return pieces
+  const host = Math.max(authority, href.lastIndexOf('@', path) + 1)
+  add(authority, host - 1)
   const site = href.slice(host, path).split('.').slice(-2).join('.')
   add(host, path - site.length)
 

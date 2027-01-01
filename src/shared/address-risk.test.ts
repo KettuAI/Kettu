@@ -16,6 +16,7 @@ describe('addressRisk', () => {
     'https://example.com/_next/image?url=https%3A%2F%2Fcdn.example.com%2Fblog%2F2026%2Fa-rather-long-name-of-a-picture.png&w=1200&q=75',
     'https://upload.example.org/thumb/%E4%B8%8A%E6%B5%B7%E5%A4%96%E6%BB%A9%E5%A4%9C%E6%99%AF.jpg/800px-%E4%B8%8A%E6%B5%B7%E5%A4%96%E6%BB%A9%E5%A4%9C%E6%99%AF.jpg',
     `https://docs.example.com/guide#${'section-'.repeat(20)}`,
+    'https://user:word@example.com/p.png',
   ])('passes an ordinary address: %s', (address) => {
     expect(addressRisk(address)).toBeNull()
   })
@@ -30,6 +31,11 @@ describe('addressRisk', () => {
     [
       'in an address it holds',
       `https://x.example.com/?u=${encodeURIComponent(`https://y.example.com/?d=${TOKEN}`)}`,
+    ],
+    ['as the user of an address', `https://${TOKEN}@example.com/p.png`],
+    [
+      'as the user of an address it holds',
+      `https://x.example.com/?u=${encodeURIComponent(`https://${TOKEN}@example.com/`)}`,
     ],
     ['by the name of its parameter', 'https://x.example.com/p.png?api_key=a1b2c3d4e5f6g7h8'],
   ])('finds a key %s', (_, address) => {
