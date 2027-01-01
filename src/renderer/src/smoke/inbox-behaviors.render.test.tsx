@@ -3026,6 +3026,192 @@ describe('Inbox review fixes (items 2–13)', () => {
       expect(markReadSpy).toHaveBeenCalledWith('r5-no-now-behind-1', false)
       expect(useSessionsStore.getState().byId[r5MainId]?.attention).toBe('none')
       expect(useViewStore.getState().inboxBotId).toBe(r5BotId)
+
+      // Conservative causal cutoff:
+      // 1. Pre-mount in-flight `load` keeps a same-millisecond tie (`updatedAt === t0`) unread
+      //    while acknowledging a strictly earlier report (`updatedAt === t0 - 1`).
+      // 2. Multi-page `agentInbox.list` tightens the causal lower bound across pages (`-1000 ms` on
+      //    page 1 -> `-10 ms` on page 2) so `t0 - 100 ms` is proven pre-mount while `t0 - 5 ms`
+      //    (inside the 10 ms response-delay uncertainty window) stays conservatively unread.
+      cleanup()
+      markReadSpy.mockClear()
+      const REMOTE_HOST_6 = '1'.repeat(32)
+      const r6TieBotRaw = 'r6-tie-bot'
+      const r6PreBotRaw = 'r6-pre-bot'
+      const r6AmbBotRaw = 'r6-amb-bot'
+      const r6PreBotId = botKey(REMOTE_HOST_6, r6PreBotRaw)
+      const r6TieMainId = sessionKey(REMOTE_HOST_6, 'r6-tie-main')
+      const r6PreMainId = sessionKey(REMOTE_HOST_6, 'r6-pre-main')
+      const r6AmbMainId = sessionKey(REMOTE_HOST_6, 'r6-amb-main')
+      const T_OPEN = 5_000_000
+      let fakeClock = T_OPEN - 20
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeClock)
+      let resolvePage1!: (v: unknown) => void
+      let resolvePage2!: (v: unknown) => void
+      const r6TieReport = makeItem({
+        id: 'r6-tie-1',
+        sessionId: 'r6-tie-main',
+        botId: r6TieBotRaw,
+        sender: { kind: 'bot', id: r6TieBotRaw },
+        title: 'Created in same millisecond just after mount before port registration',
+        unread: true,
+        createdAt: T_OPEN,
+        updatedAt: T_OPEN,
+      })
+      const r6ProvenPreReport = makeItem({
+        id: 'r6-proven-pre-1',
+        sessionId: 'r6-pre-main',
+        botId: r6PreBotRaw,
+        sender: { kind: 'bot', id: r6PreBotRaw },
+        title: 'Created 100 ms before mount, proven pre-mount once page 2 tightens bound',
+        unread: true,
+        createdAt: T_OPEN - 100,
+        updatedAt: T_OPEN - 100,
+      })
+      const r6AmbiguousReport = makeItem({
+        id: 'r6-ambiguous-1',
+        sessionId: 'r6-amb-main',
+        botId: r6AmbBotRaw,
+        sender: { kind: 'bot', id: r6AmbBotRaw },
+        title: 'Within 10 ms response-delay uncertainty window (not proven pre-mount)',
+        unread: true,
+        createdAt: T_OPEN - 5,
+        updatedAt: T_OPEN - 5,
+      })
+      try {
+        kettuTarget['hosts'] = {
+          request: vi.fn((h: string, method: string, params?: { cursor?: string }) => {
+            if (h === REMOTE_HOST_6 && method === 'agentInbox.list') {
+              if (!params?.cursor) {
+                return new Promise((res) => {
+                  resolvePage1 = res
+                })
+              }
+              return new Promise((res) => {
+                resolvePage2 = res
+              })
+            }
+            if (method === 'agentInbox.markRead') {
+              return Promise.resolve({
+                item: { ...r6ProvenPreReport, sessionId: r6PreMainId, unread: false },
+              })
+            }
+            return Promise.resolve({})
+          }),
+        }
+        // Start `load(REMOTE_HOST_6)` BEFORE Inbox mounts (`T_OPEN - 20`).
+        const pendingLoad = useAgentInboxStore.getState().load(REMOTE_HOST_6)
+        fakeClock = T_OPEN
+        useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+        useSessionsStore.getState().setAll(
+          [
+            {
+              ...baseSession,
+              id: r6TieMainId,
+              bot: { botId: r6TieBotRaw, botName: 'R6 Tie Bot', role: 'main' },
+              attention: 'unread',
+            },
+            {
+              ...baseSession,
+              id: r6PreMainId,
+              bot: { botId: r6PreBotRaw, botName: 'R6 Pre Bot', role: 'main' },
+              attention: 'unread',
+            },
+            {
+              ...baseSession,
+              id: r6AmbMainId,
+              bot: { botId: r6AmbBotRaw, botName: 'R6 Amb Bot', role: 'main' },
+              attention: 'unread',
+            },
+          ],
+          REMOTE_HOST_6,
+        )
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [botKey(REMOTE_HOST_6, r6TieBotRaw)]: {
+              ...bot,
+              id: botKey(REMOTE_HOST_6, r6TieBotRaw),
+              name: 'R6 Tie Bot',
+              mainSessionId: r6TieMainId,
+              unread: true,
+            },
+            [r6PreBotId]: {
+              ...bot,
+              id: r6PreBotId,
+              name: 'R6 Pre Bot',
+              mainSessionId: r6PreMainId,
+              unread: true,
+            },
+            [botKey(REMOTE_HOST_6, r6AmbBotRaw)]: {
+              ...bot,
+              id: botKey(REMOTE_HOST_6, r6AmbBotRaw),
+              name: 'R6 Amb Bot',
+              mainSessionId: r6AmbMainId,
+              unread: true,
+            },
+          },
+          loadedHosts: { ...s.loadedHosts, [REMOTE_HOST_6]: true },
+        }))
+        render(
+          <TooltipProvider>
+            <InboxPage embedded />
+          </TooltipProvider>,
+        )
+        await settle()
+
+        // Page 1 sampled on host at `T_OPEN + 100`, arrives at `T_OPEN + 1100` (1000 ms lag -> bound -1000).
+        await act(async () => {
+          fakeClock = T_OPEN + 1_100
+          resolvePage1({
+            items: [r6TieReport, r6ProvenPreReport],
+            nextCursor: 'open:2:r6',
+            muted: [],
+            now: T_OPEN + 100,
+          })
+          await Promise.resolve()
+          await Promise.resolve()
+        })
+        // Page 2 sampled on host at `T_OPEN + 1110`, arrives at `T_OPEN + 1120` (10 ms lag -> bound -10).
+        await act(async () => {
+          fakeClock = T_OPEN + 1_120
+          resolvePage2({
+            items: [r6AmbiguousReport],
+            muted: [],
+            now: T_OPEN + 1_110,
+          })
+          await pendingLoad
+          useInboxUiStore
+            .getState()
+            .selectSender(inboxSenderHostKey(REMOTE_HOST_6, { kind: 'bot', id: r6TieBotRaw }))
+        })
+        await settle()
+        // Same-millisecond tie (`T_OPEN`) stays unread even though `load` started before mount.
+        expect(markReadSpy).not.toHaveBeenCalledWith('r6-tie-1', false)
+        expect(useViewStore.getState().inboxBotId).toBeNull()
+
+        // Ambiguous report (`T_OPEN - 5`, inside 10 ms uncertainty window) stays unread.
+        act(() => {
+          useInboxUiStore
+            .getState()
+            .selectSender(inboxSenderHostKey(REMOTE_HOST_6, { kind: 'bot', id: r6AmbBotRaw }))
+        })
+        await settle()
+        expect(markReadSpy).not.toHaveBeenCalledWith('r6-ambiguous-1', false)
+        expect(useViewStore.getState().inboxBotId).toBeNull()
+
+        // Proven pre-mount report (`T_OPEN - 100 < T_OPEN - 10`) IS acknowledged.
+        act(() => {
+          useInboxUiStore
+            .getState()
+            .selectSender(inboxSenderHostKey(REMOTE_HOST_6, { kind: 'bot', id: r6PreBotRaw }))
+        })
+        await settle()
+        expect(markReadSpy).toHaveBeenCalledWith('r6-proven-pre-1', false)
+        expect(useViewStore.getState().inboxBotId).toBe(r6PreBotId)
+      } finally {
+        nowSpy.mockRestore()
+      }
     } finally {
       delete kettuTarget['hosts']
     }

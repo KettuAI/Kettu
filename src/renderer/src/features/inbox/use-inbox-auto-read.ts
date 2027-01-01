@@ -17,7 +17,7 @@ const mkM = () => new Map(Object.values(bx.getState().byId).map((i) => [i.id, re
 const uB = (b = bt.getState().byId) => new Set(o(b).flatMap((k) => (b[k]?.unread ? `b:${k}` : [])))
 const mkU = (s = ss.getState().byId) =>
   o(s).reduce((u, k) => (s[k]?.attention === 'unread' && u.add(`s:${k}`), u), uB())
-const c0 = () => [mkM(), mkU(), Date.now(), sy()[0], new Set(o(bx.getState().loadedHosts))] as const
+const c0 = () => [mkM(), mkU(), Date.now(), new Set(o(bx.getState().loadedHosts))] as const
 function okK(e: KeyboardEvent, t = e.target instanceof Element ? e.target : null): boolean {
   if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || t?.closest(MENU)) return false
   if (t?.closest(BOX)) return !/^(Shift|Control|Alt|Meta|Escape|Tab)$/.test(e.key)
@@ -28,10 +28,10 @@ export function useInboxAutoRead(r: InboxSenderRow | null | undefined): boolean 
   const [q] = useState(() => [f0(), bx.getState(), ss.getState(), bt.getState(), ...c0()] as const)
   const [[fg, m, u, d], set] = useState(() => [q[0], q[4], q[5], q[1].byId] as const)
   useEffect(() => {
-    const [ac, lv, [fg0, x0, s0, b0, m1, u1, T, M, sn0]] = [new AbortController(), new Set(), q]
-    let [m0, u0, pu, t0, ms, sn] = [new Map(m1), new Set(u1), u1, T, M, new Set(sn0)]
+    const [ac, lv, [fg0, x0, s0, b0, m1, u1, T, sn0]] = [new AbortController(), new Set(), q]
+    let [m0, u0, pu, t0, sn] = [new Map(m1), new Set(u1), u1, T, new Set(sn0)]
     const pub = () => set([f0(), new Map(m0), new Set(u0), bx.getState().byId])
-    const R = () => (([m0, u0, t0, ms, sn] = c0()), (pu = new Set(u0)), lv.clear(), pub())
+    const R = () => (([m0, u0, t0, sn] = c0()), (pu = new Set(u0)), lv.clear(), pub())
     const fx = (t = '', f: (h: string | null) => unknown, c = 0, s = bx.getState(), n = mkU()) => {
       for (const k of [...u0]) if (!n.has(k) && u0.delete(k)) c++
       for (const k of n) if (k[0] === t && !pu.has(k) && !f(x(k.slice(2)))) lv.add(k)
@@ -39,7 +39,7 @@ export function useInboxAutoRead(r: InboxSenderRow | null | undefined): boolean 
         const [h, b] = [s.hosts[i.id] ?? null, i.botId || (i.sender?.kind === 'bot' && i.sender.id)]
         if (lv.has(`i:${i.id}`) || !f(h) || (t !== 'a' && !m0.has(i.id))) continue
         const ks = [t !== 'b' && `s:${sk(i.sessionId, h)}`, t !== 's' && b && `b:${bk(h, b)}`]
-        const g = t !== 'a' || i.updatedAt < t0 + sy(h)[1] + +(sy(h)[0] > 0 && sy(h)[0] < ms)
+        const g = t !== 'a' || i.updatedAt < t0 + sy(h)
         if (!g && i.unread) [`i:${i.id}`, ...ks].forEach((k) => k && (c++, lv.add(k), u0.delete(k)))
         else if (t === 'a' && m0.get(i.id) !== rev(i)) c += m0.set(i.id, rev(i)) ? 1 : 0
         ks.forEach((k) => g && k && n.has(k) && !lv.has(k) && (c++, u0.add(k)))
