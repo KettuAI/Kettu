@@ -2,7 +2,11 @@
 // switching models or providers after a failed custom-provider launch clears `live.failure`
 // instead of wedging in `failed: busy` / `session held`.
 
-import { decodeProviderModelChoice, encodeProviderModelChoice } from '@shared/agent-providers'
+import {
+  decodeProviderModelChoice,
+  encodeProviderModelChoice,
+  KIMI_KETTU_MODEL,
+} from '@shared/agent-providers'
 import { harnessOf, type AgentId } from '@shared/agents'
 import type { ConfigOption, SessionProviderView, SessionStatus } from '@shared/thread'
 import { managedProviderKey, stripManagedProviderPrefix } from '../providers/backup'
@@ -118,6 +122,7 @@ export function providerModelFromConfig(
     return decoded.providerId === provider.providerId ? decoded.modelId : null
   }
   const harness = harnessOf(record.agentId)
+  if (harness === 'kimi' && raw === KIMI_KETTU_MODEL) return null
   if (harness === 'claude-code' && raw === 'default') return null
   if (harness === 'opencode' || harness === 'pi' || harness === 'omp') {
     const prefix = `${managedProviderKey(provider.providerId)}/`
