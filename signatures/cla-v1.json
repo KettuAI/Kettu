@@ -636,6 +636,19 @@
       "created_at": "2027-01-01T01:04:24.853Z",
       "commentId": 8269688777,
       "commentUrl": "https://github.com/KettuAI/Kettu/pull/14842#issuecomment-8269688777"
+    },
+    {
+      "name": "Gransty",
+      "id": 43259753,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 14636,
+      "prHeadSha": "364ddddf7bf805f2b073643367e4008023309138",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2027-01-01T04:22:32.831Z",
+      "commentId": 8272944769,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/14636#issuecomment-8272944769"
     }
   ]
 }
