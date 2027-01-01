@@ -5,6 +5,20 @@ import type { SettingsFile } from './settings'
 import type { SettingId } from './settings-catalog'
 import type { AgentId } from './thread'
 
+/** Escapes literal percents while preserving valid UTF-8 escapes in proxy credentials. */
+export function normalizeProxyCredential(raw: string): string {
+  return raw.replace(/%[\da-f]{2}(?:%[89ab][\da-f])*|%/gi, (s) => {
+    const n = [3, 6, 9, 12].find((n) => {
+      try {
+        return decodeURIComponent(s.slice(0, n)) !== s.slice(0, n)
+      } catch {
+        return false
+      }
+    })
+    return s.slice(0, n ?? 0) + s.slice(n ?? 0).replaceAll('%', '%25')
+  })
+}
+
 /** 将智能体传入的内置浏览器代理文本规范化为 `follow` / `direct` 或原始代理 URL。 */
 export function normalizeBrowserProxyCatalogValue(raw: string): string {
   const trimmed = raw.trim()
