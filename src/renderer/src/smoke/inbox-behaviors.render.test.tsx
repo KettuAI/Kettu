@@ -24,6 +24,8 @@ import * as toastMod from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { dismissAllAttentionNotices, noticeOf } from '@renderer/app/attention-notices'
 import InboxPage from '@renderer/features/inbox/inbox-page'
+import OverviewPage from '@renderer/features/overview/overview-page'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import { inboxUndoQueue, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
@@ -3212,6 +3214,221 @@ describe('Inbox review fixes (items 2–13)', () => {
       } finally {
         nowSpy.mockRestore()
       }
+
+      // Same-ID host removal and re-add while Inbox stays mounted: once a host has hydrated Bots,
+      // clearing `loadedHosts[hostId]` on host removal and re-adding under the same ID must NOT
+      // reseed acknowledgement from an unchanged opening report.
+      cleanup()
+      markReadSpy.mockClear()
+      const REMOTE_HOST_7 = '2'.repeat(32)
+      const r7BotRaw = 'r7-return-bot'
+      const r7BotId = botKey(REMOTE_HOST_7, r7BotRaw)
+      const r7MainId = sessionKey(REMOTE_HOST_7, 'r7-return-main')
+      const r7UnchangedReport = makeItem({
+        id: 'r7-unchanged-1',
+        sessionId: r7MainId,
+        botId: r7BotId,
+        sender: { kind: 'bot', id: r7BotRaw },
+        title: 'Unchanged report from host removed and re-added under same ID',
+        unread: false,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      })
+      useBotsStore.setState({
+        byId: {
+          [r7BotId]: {
+            ...bot,
+            id: r7BotId,
+            name: 'R7 Return Bot',
+            mainSessionId: r7MainId,
+            unread: false,
+          },
+        },
+        loaded: true,
+        loadedHosts: { '': true, [REMOTE_HOST_7]: true },
+      })
+      useSessionsStore.setState({
+        byId: {
+          [r7MainId]: {
+            ...baseSession,
+            id: r7MainId,
+            bot: { botId: r7BotRaw, botName: 'R7 Return Bot', role: 'main' },
+            attention: 'none',
+          },
+        },
+        loaded: true,
+        error: null,
+      })
+      useAgentInboxStore.setState({
+        byId: { [r7UnchangedReport.id]: r7UnchangedReport },
+        hosts: { [r7UnchangedReport.id]: REMOTE_HOST_7 },
+        supportsV2ByHost: { local: true, [REMOTE_HOST_7]: true },
+        loadedHosts: { local: true, [REMOTE_HOST_7]: true },
+        loaded: true,
+      })
+      useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+      useInboxUiStore
+        .getState()
+        .selectSender(inboxSenderHostKey(REMOTE_HOST_7, { kind: 'bot', id: r7BotRaw }))
+      render(
+        <TooltipProvider>
+          <InboxPage embedded />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBe(r7BotId)
+
+      // Host is removed (clearing its Bot readiness) and then returns under the same ID with
+      // `unread: true` alongside the unchanged report: must NOT become eligible for `inboxBotId`.
+      act(() => {
+        useBotsStore.setState((s) => {
+          const nextById = { ...s.byId }
+          delete nextById[r7BotId]
+          const nextLoaded = { ...s.loadedHosts }
+          delete nextLoaded[REMOTE_HOST_7]
+          return { byId: nextById, loadedHosts: nextLoaded }
+        })
+      })
+      await settle()
+      act(() => {
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [r7BotId]: {
+              ...bot,
+              id: r7BotId,
+              name: 'R7 Return Bot',
+              mainSessionId: r7MainId,
+              unread: true,
+            },
+          },
+          loadedHosts: { ...s.loadedHosts, [REMOTE_HOST_7]: true },
+        }))
+      })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      fireEvent.keyDown(document.body, { key: 'r' })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBe(r7BotId)
+
+      // OverviewInboxView repost sequence: after Overview marks a report and session read,
+      // reposting under the same ID and interacting inside Overview Inbox without switching
+      // senders marks the report and session read again (one attempt per acknowledgement, without
+      // retrying failed requests indefinitely).
+      cleanup()
+      markReadSpy.mockClear()
+      const ovBotId = 'ov-repost-bot'
+      const ovMainId = 'ov-repost-main'
+      const ovReport = makeItem({
+        id: 'ov-repost-1',
+        sessionId: ovMainId,
+        botId: ovBotId,
+        sender: { kind: 'bot', id: ovBotId },
+        title: 'Initial Overview report',
+        unread: true,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      })
+      useOverviewUiStore.setState({ tab: 'inbox' })
+      useBotsStore.setState({
+        byId: {
+          [ovBotId]: {
+            ...bot,
+            id: ovBotId,
+            name: 'Overview Repost Bot',
+            mainSessionId: ovMainId,
+            unread: true,
+          },
+        },
+        loaded: true,
+        loadedHosts: { '': true },
+      })
+      useSessionsStore.setState({
+        byId: {
+          [ovMainId]: {
+            ...baseSession,
+            id: ovMainId,
+            bot: { botId: ovBotId, botName: 'Overview Repost Bot', role: 'main' },
+            attention: 'unread',
+          },
+        },
+        loaded: true,
+        error: null,
+      })
+      useAgentInboxStore.setState({
+        byId: { [ovReport.id]: ovReport },
+        hosts: { [ovReport.id]: null },
+        supportsV2ByHost: { local: true },
+        loadedHosts: { local: true },
+        loaded: true,
+      })
+      useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+      const ovSenderKey = inboxSenderHostKey(null, { kind: 'bot', id: ovBotId })
+      useInboxUiStore.getState().selectInboxItem(`inbox:${ovSenderKey}`, { senderKey: ovSenderKey })
+      render(
+        <TooltipProvider>
+          <OverviewPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledTimes(1)
+      expect(markReadSpy).toHaveBeenCalledWith('ov-repost-1', false)
+      expect(useSessionsStore.getState().byId[ovMainId]?.attention).toBe('none')
+      expect(useViewStore.getState().inboxBotId).toBe(ovBotId)
+
+      // Repost under the same ID + new unread session episode while staying on the same sender.
+      markReadSpy.mockClear()
+      act(() => {
+        useBotsStore.setState((s) => ({
+          byId: { ...s.byId, [ovBotId]: { ...s.byId[ovBotId]!, unread: true } },
+        }))
+        useSessionsStore.setState((s) => ({
+          byId: { ...s.byId, [ovMainId]: { ...s.byId[ovMainId]!, attention: 'unread' } },
+        }))
+        useAgentInboxStore.getState().receive(
+          {
+            item: {
+              ...ovReport,
+              title: 'Reposted Overview report under same ID',
+              unread: true,
+              times: 2,
+              updatedAt: 2_000,
+            },
+          },
+          null,
+        )
+      })
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalled()
+      expect(useSessionsStore.getState().byId[ovMainId]?.attention).toBe('unread')
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      // Interact with Overview Inbox without switching senders; simulate a failing `markRead`
+      // rollback first to confirm it attempts once and does not loop or retry on blur/focus.
+      markReadSpy.mockImplementationOnce(async () => {
+        // Optimistic markRead rolled back to `unread: true` at the same acknowledged revision.
+      })
+      const ovTwoPane = document.querySelector('.k-oi-two')!
+      fireEvent.pointerDown(ovTwoPane)
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledTimes(1)
+      expect(markReadSpy).toHaveBeenCalledWith('ov-repost-1', false)
+      expect(useSessionsStore.getState().byId[ovMainId]?.attention).toBe('none')
+      expect(useViewStore.getState().inboxBotId).toBe(ovBotId)
+
+      act(() => {
+        window.dispatchEvent(new Event('blur'))
+        window.dispatchEvent(new Event('focus'))
+      })
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledTimes(1)
+
+      // Another interaction inside Overview Inbox grants one fresh attempt and marks it read.
+      fireEvent.pointerDown(ovTwoPane)
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledTimes(2)
+      expect(useAgentInboxStore.getState().byId['ov-repost-1']?.unread).toBe(false)
     } finally {
       delete kettuTarget['hosts']
     }

@@ -312,10 +312,10 @@ export function OverviewInboxView({
   // Report visible reading-pane sender key accurately so Back on narrow windows stops suppressing
   // toasts for that sender (#12868), and report visible Bot id to `view` store.
   const readingVisible = (!narrow || narrowOpened) && selectedItem !== null
-  const canAutoRead = useInboxAutoRead(readingVisible ? selectedItem?.sender : null)
+  const autoRead = useInboxAutoRead(readingVisible ? selectedItem?.sender : null)
   const visibleSenderKey = readingVisible ? (selectedItem?.senderKey ?? null) : null
   const visibleBotId =
-    canAutoRead &&
+    autoRead &&
     selectedItem?.readerKind === 'inbox' &&
     selectedItem.sender?.sender.kind === 'bot' &&
     selectedItem.sender.bot
@@ -335,11 +335,11 @@ export function OverviewInboxView({
   // Foreground-only auto-mark-read for the opened Inbox sender (respects manual Mark as unread
   // and guards against infinite retry loops if `agentInbox.markRead` fails on a remote host).
   useEffect(() => {
-    const selectionKey = readingVisible ? (selectedItem?.key ?? null) : null
+    const selectionKey = readingVisible ? autoRead || autoReadTriedRef.current.selectionKey : null
     if (autoReadTriedRef.current.selectionKey !== selectionKey) {
       autoReadTriedRef.current = { selectionKey, ids: new Set() }
     }
-    if (!inForeground || !canAutoRead || !readingVisible || !selectedItem?.sender) return
+    if (!inForeground || !autoRead || !readingVisible || !selectedItem?.sender) return
     const sender = selectedItem.sender
     if (heldUnreadSenderKey === sender.key) return
 
@@ -364,7 +364,7 @@ export function OverviewInboxView({
       tried.add(sessionReadKey)
       void markSessionUnread(sender.sessionId, false).catch(() => {})
     }
-  }, [inForeground, canAutoRead, readingVisible, selectedItem, heldUnreadSenderKey])
+  }, [inForeground, autoRead, readingVisible, selectedItem, heldUnreadSenderKey])
 
   // Keyboard navigation: ArrowUp / ArrowDown step across visual list order, R focuses reply.
   useEffect(() => {
