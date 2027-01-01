@@ -5296,6 +5296,73 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await replacing
         mod.claimPreparedForCreate(null, 'codebuddy', 'rp4')
       })
+
+      it('preserves newer draftOption flags and touched state when an older create completes', async () => {
+        const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        useAgentOptionsStore.setState({ byId: { codebuddy: entry }, picks: {}, prepared: null })
+        hostMock.mockResolvedValueOnce(makePreparedSummary('newer-p2', 'codebuddy', entry.config))
+        await mod.prepare(target)
+
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high', { sendToPrepared: false })
+        mod.claimPreparedForCreate(null, 'codebuddy', 'older-p1')
+        mod.sessionStarted(null, 'codebuddy', 'older-session', 'older-p1')
+
+        mod.receivePrepared(
+          {
+            ...makePreparedSummary('newer-p2', 'codebuddy', [model, { ...effort, value: 'high' }]),
+            bot: null,
+          },
+          null,
+        )
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.thought_level).toBe(
+          'high',
+        )
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('thought_level')).toBe(true)
+        mod.claimPreparedForCreate(null, 'codebuddy', 'newer-p2')
+      })
+
+      it('resumes pending 3s settlement when a replacement prepare fails before or after 3s', async () => {
+        const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        useAgentOptionsStore.setState({ byId: { codebuddy: entry }, picks: {}, prepared: null })
+        hostMock.mockResolvedValueOnce(makePreparedSummary('fail-p1', 'codebuddy', entry.config))
+        await mod.prepare(target)
+
+        // Case A: replacement fails before the 3s timer fires.
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high')
+        await vi.advanceTimersByTimeAsync(0)
+        hostMock.mockRejectedValueOnce(new Error('prepare failed'))
+        await mod.prepare(target, true)
+        await vi.advanceTimersByTimeAsync(3000)
+        expect(
+          picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.thought_level,
+        ).toBeUndefined()
+
+        // Case B: replacement fails after the 3s timer fires while opening.
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high')
+        await vi.advanceTimersByTimeAsync(0)
+        let rejectReplace!: (err: Error) => void
+        hostMock.mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectReplace = reject
+            }),
+        )
+        const replacing = mod.prepare(target, true)
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.thought_level).toBe(
+          'high',
+        )
+        rejectReplace(new Error('replace failed'))
+        await replacing
+        expect(
+          picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.thought_level,
+        ).toBeUndefined()
+        mod.claimPreparedForCreate(null, 'codebuddy', 'fail-p1')
+      })
     })
 
     it('uses per-model rememberedEfforts per host, keeps unsupported fallback at model default, and handles legacy hosts without rememberedEfforts (#10227)', async () => {

@@ -87,6 +87,8 @@ const nonRememberedOptions = new Map<string, string | boolean>()
 const touchedDraftOptions = new Map<string, Set<string>>()
 // The latest set of each option, so an earlier answer that lands late does not stand for it.
 const latestSet = new Map<string, number>()
+// 3s fallback settle callbacks deferred while a replacement prepare is opening on the same session.
+const deferredSettles = new Map<string, () => void>()
 // The options the agent refused, by agent and option, until a later set answers or a send reports it.
 const refused = new Map<string, string>()
 let nextSet = 0
@@ -171,12 +173,17 @@ function setPrepared(next: PreparedState | null): void {
   const nextId = next?.summary?.id ?? null
   if (prevId !== nextId) {
     preparedGen += 1
+    deferredSettles.clear()
     if (prev && prevId !== null) {
       optionQueues.delete(prevId)
       clearRefused(prev.hostId, prev.agentId)
     }
   }
   useAgentOptionsStore.setState({ prepared: next })
+}
+
+function runDeferredSettles(): void {
+  for (const fn of [...deferredSettles.values()]) fn()
 }
 
 function optionRank(config: readonly ConfigOption[] | undefined, optionId: string): number {
@@ -199,6 +206,7 @@ function cancelQueuedOption(hostId: string | null, agentId: AgentId, optionId: s
   const key = setKey(hostId, agentId, optionId)
   latestSet.set(key, ++nextSet)
   queuedValues.delete(key)
+  deferredSettles.delete(key)
   refused.delete(key)
 }
 
@@ -406,6 +414,7 @@ async function openPrepared(
     const sshError = hostSshFailureMessage(t.hostId, wakeResult)
     if (sshError) {
       setPrepared({ ...afterWake, opening: false, error: sshError })
+      runDeferredSettles()
       return
     }
   }
@@ -459,6 +468,7 @@ async function openPrepared(
     if (token !== prepareToken || now?.key !== key) return
     const sshError = errorCode(error) === 'host_offline' ? hostSshFailureMessage(t.hostId) : null
     setPrepared({ ...now, opening: false, error: sshError ?? errorMessage(error) })
+    runDeferredSettles()
   }
 }
 
@@ -520,11 +530,15 @@ export function claimPreparedForCreate(
   agentId: AgentId,
   preparedId: string | null,
 ): void {
+  const current = preparedFor(useAgentOptionsStore.getState(), hostId, agentId)
+  if (!current) {
+    clearTouchedOptions(hostId, agentId)
+    clearDraftOptionFlags(hostId, agentId)
+    return
+  }
+  if (preparedId !== null ? current.summary?.id !== preparedId : !current.opening) return
   clearTouchedOptions(hostId, agentId)
   clearDraftOptionFlags(hostId, agentId)
-  const current = preparedFor(useAgentOptionsStore.getState(), hostId, agentId)
-  if (!current) return
-  if (preparedId !== null ? current.summary?.id !== preparedId : !current.opening) return
   prepareToken += 1
   setPrepared(null)
 }
@@ -541,10 +555,12 @@ export function sessionStarted(
   sessionId: string,
   expectedPreparedId?: string | null,
 ): void {
-  clearTouchedOptions(hostId, agentId)
-  clearDraftOptionFlags(hostId, agentId)
   const current = preparedFor(useAgentOptionsStore.getState(), hostId, agentId)
-  if (!current) return
+  if (!current) {
+    clearTouchedOptions(hostId, agentId)
+    clearDraftOptionFlags(hostId, agentId)
+    return
+  }
   if (expectedPreparedId !== undefined) {
     const currentId = current.summary?.id ?? null
     if (
@@ -554,6 +570,8 @@ export function sessionStarted(
       return
     }
   }
+  clearTouchedOptions(hostId, agentId)
+  clearDraftOptionFlags(hostId, agentId)
   prepareToken += 1
   setPrepared(null)
   if (current.summary && current.summary.id !== sessionId) {
@@ -892,7 +910,6 @@ function sendOption(
   }
   const sessionId = summary.id
   const gen = preparedGen
-  const token = prepareToken
   const key = setKey(hostId, agentId, optionId)
   const seq = ++nextSet
   latestSet.set(key, seq)
@@ -950,15 +967,16 @@ function sendOption(
     }
     const settle = (): void => {
       const latest = useAgentOptionsStore.getState().prepared
-      if (
-        gen === preparedGen &&
-        token === prepareToken &&
-        latestSet.get(key) === seq &&
-        !latest?.opening &&
-        latest?.summary?.id === sessionId
-      ) {
-        settlePick(hostId, agentId, optionId, value)
+      if (gen !== preparedGen || latestSet.get(key) !== seq || latest?.summary?.id !== sessionId) {
+        if (deferredSettles.get(key) === settle) deferredSettles.delete(key)
+        return
       }
+      if (latest.opening) {
+        deferredSettles.set(key, settle)
+        return
+      }
+      if (deferredSettles.get(key) === settle) deferredSettles.delete(key)
+      settlePick(hostId, agentId, optionId, value)
     }
     // The RPC returns void. Bound the wait for a summary if the agent silently clamps a pick.
     const config = state.prepared?.summary?.prepared?.config
