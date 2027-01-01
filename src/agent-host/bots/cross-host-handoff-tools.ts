@@ -374,6 +374,7 @@ export async function executeHandoffTool(params: {
     const run = async (extra?: { allowedByOwner?: true; allowedAlways?: true }) =>
       formatRemoteHandoffResult(
         isExternalCaller,
+        ownBotId,
         resolved.target,
         await deps.remoteHandoff!({ ...remoteJob, ...extra }),
         params.readBotWorkTool,
@@ -393,9 +394,22 @@ export async function executeHandoffTool(params: {
     : params.startLocal(targetBot, job)
 }
 
+export function peerHandoffGuidance(botSessionId: string | null, hostId?: string): string {
+  const host = hostId ? ` and host: "${hostId}"` : ''
+  const followUp = botSessionId
+    ? `While the job runs, use send_message with botSessionId as id${host} for follow-ups.`
+    : 'The job is queued and has no session for follow-ups yet.'
+  return (
+    'The requestId belongs to the receiving Bot. Do not poll read_bot_work with it or the ' +
+    `target botId. Wait for the automatic report here. ${followUp} ` +
+    'After delivery, use handoff_to_bot for new work.'
+  )
+}
+
 /** Formats the `handoff_to_bot` tool reply for a cross-host handoff. */
 export function formatRemoteHandoffResult(
   isExternalCaller: boolean,
+  ownBotId: string | null,
   target: RemoteHandoffTarget,
   res: BotHandoffStarted & { hostId: string; hostName: string },
   readBotWorkTool: string,
@@ -412,12 +426,14 @@ export function formatRemoteHandoffResult(
   const where = res.botSessionId
     ? `It works on this job in a session of its own (${res.botSessionId} on host ${target.hostId}).`
     : 'The job waits in its queue and starts in a session of its own.'
+  const handed = `Handed off to Bot "${target.bot.name}" (@${target.bot.handle}) on "${target.hostName}" (${target.hostId}). ${where}`
+  if (!isExternalCaller && ownBotId) {
+    const guidance = peerHandoffGuidance(res.botSessionId, target.hostId)
+    return okResult(`${handed} ${guidance}`, { ...res, guidance })
+  }
   const answer = isExternalCaller
     ? `Read its answer with ${readBotWorkTool}.`
     : `Its answer comes back here as a report that wakes this session. Send follow-ups for ` +
       `this job with send_message (host: "${target.hostId}") to that session while it works; a new job is a new hand-off.`
-  return okResult(
-    `Handed off to Bot "${target.bot.name}" (@${target.bot.handle}) on "${target.hostName}" (${target.hostId}). ${where} ${answer}`,
-    payload,
-  )
+  return okResult(`${handed} ${answer}`, payload)
 }

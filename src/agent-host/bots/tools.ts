@@ -85,7 +85,12 @@ import {
 import type { BotReplyFile } from '@shared/bot-reply-files'
 import { roleSummary } from '@shared/bot-role-summary'
 import { externalBot, externalBotLine } from './external-listing'
-import { executeHandoffTool, findLiveBot, listBotsAcrossHosts } from './cross-host-handoff-tools'
+import {
+  executeHandoffTool,
+  findLiveBot,
+  listBotsAcrossHosts,
+  peerHandoffGuidance,
+} from './cross-host-handoff-tools'
 import type { RemoteHostBots } from '@shared/bot-remote-handoff'
 import type { RemoteHandoffCallParams } from './remote-handoffs'
 import { CONTROL_WAIT_MS } from '@shared/control'
@@ -713,7 +718,8 @@ export const BOT_TOOLS: Tool[] = [
       'handles). The Bot works in a separate session with its own role, memory and space. Only ' +
       "this job's answer and files come back in a report that wakes this session. A calling Bot " +
       'cannot poll read_bot_work with the requestId or target botId. Use send_message with ' +
-      'botSessionId as id only while the job runs. After delivery, use handoff_to_bot for new work. ' +
+      'botSessionId as id only while the job runs. For remote jobs, also pass hostId as host. ' +
+      'After delivery, use handoff_to_bot for new work. ' +
       'Work the user started (in person or in their own Routine) may be passed on ' +
       'again, but never back to a Bot already on its chain. Work from outside (group chats, ' +
       'comments, email, webhooks) may be passed on too: when it may only read, the user first ' +
@@ -2974,13 +2980,7 @@ export class BotTools {
       : 'The job waits in its queue and starts in a session of its own.'
     const handed = `Handed off to Bot "${target.name}" (@${target.handle}). ${where}`
     if (!caller.external && this.deps.botIdOfSession(caller.sessionId)) {
-      const followUp = res.botSessionId
-        ? 'While the job runs, use send_message with botSessionId as id for follow-ups.'
-        : 'The job is queued and has no session for follow-ups yet.'
-      const guidance =
-        'The requestId belongs to the receiving Bot. Do not poll read_bot_work with it or the ' +
-        `target botId. Wait for the automatic report here. ${followUp} ` +
-        'After delivery, use handoff_to_bot for new work.'
+      const guidance = peerHandoffGuidance(res.botSessionId)
       return okResult(`${handed} ${guidance}`, { ...res, guidance })
     }
     const answer = caller.external
