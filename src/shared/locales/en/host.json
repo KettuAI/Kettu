@@ -473,6 +473,7 @@
       "held": {
         "title_one": "{{server}}: 1 tool is held back",
         "title_other": "{{server}}: {{count}} tools are held back",
+        "project": "The server changed or added {{names}} since you accepted its tools, so the agent does not get them yet. Open context usage in this session and select Review under MCP servers to check and accept the changes.",
         "description": "The server changed or added {{names}} since you accepted its tools, so the agent does not get them yet. Look at the changes and accept them on the server’s page in the Marketplace."
       }
     },

@@ -26,7 +26,9 @@ function problemNotice(problem: McpProblem, agent: string): McpNotice {
       return {
         severity: 'warning',
         title: t('notice.mcp.held.title', { server, count: tools.length }),
-        description: t('notice.mcp.held.description', { names }),
+        description: problem.project
+          ? t('notice.mcp.held.project', { names })
+          : t('notice.mcp.held.description', { names }),
       }
     }
     case 'copy':
@@ -59,7 +61,7 @@ const problemKey = (problem: McpProblem): string =>
   JSON.stringify([
     problem.server,
     problem.why,
-    problem.why === 'held' ? [...problem.tools].sort() : null,
+    problem.why === 'held' ? [problem.project, [...problem.tools].sort()] : null,
     problem.why === 'copy' ? [...problem.names].sort() : null,
   ])
 
@@ -72,7 +74,10 @@ function problemLine(problem: Exclude<McpProblem, { why: 'copy' }>): string {
     case 'held': {
       const plain = problem.tools.filter((name) => PLAIN_NAME.test(name)).slice(0, NAMES_SHOWN)
       const names = plain.length > 0 ? ` (such as ${plain.join(', ')})` : ''
-      return `${server}: ${problem.tools.length} of its tools${names} are held back, as the server changed or added them. The user has to accept them on its page in the Marketplace.`
+      const where = problem.project
+        ? "via Review under MCP servers in this session's context usage panel"
+        : 'on its page in the Marketplace'
+      return `${server}: ${problem.tools.length} of its tools${names} are held back, as the server changed or added them. The user has to accept them ${where}.`
     }
     case 'failed':
       return `${server}: it did not connect. Its page in the Marketplace says why.`
