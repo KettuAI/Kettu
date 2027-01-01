@@ -236,8 +236,8 @@ export class BotLevels {
       const live = await this.host.revive(sessionId)
       const { agentId, botWorkRaise: before, botTurnRestore: restore } = live.record
       // The switch has set another mode than the turn that was to put one back.
-      if (restore && modeOptionOf(live)?.value !== restore.applied)
-        delete live.record.botTurnRestore
+      const option = modeOptionOf(live)
+      if (restore && option && option.value !== restore.applied) delete live.record.botTurnRestore
       const mode = knownModeOf(live)
       // Nothing changed, also where the agent has no modes; one just switched to may still tell them.
       const known = mode !== null || beforePrompt || !isTakeoverCarry(live.record.carry)

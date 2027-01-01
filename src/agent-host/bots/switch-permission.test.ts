@@ -766,6 +766,23 @@ it.each([true, false])(
   },
 )
 
+it('puts a session back before the next step of a raise looks at it', async () => {
+  const h = await startHost()
+  const work = await h.deliver('full', 'plan')
+  expect(await h.sessions.lowerBotWork(work.id, 'read', 'start')).toBe(true)
+  await h.sessions.switchAgentFromTool(work.id, {
+    agentId: 'claude-code',
+    mode: 'bypassPermissions',
+  })
+  const steps = [
+    h.sessions.lowerBotWork(work.id, 'read', 'undo'),
+    h.sessions.lowerBotWork(work.id, 'full', 'done'),
+  ]
+  expect(await Promise.all(steps)).toEqual([true, false])
+  expect(h.liveOf(work.id).record).toMatchObject({ botWorkPermission: { level: 'read' } })
+  expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'default' })
+})
+
 it('holds a message back until the raise is saved, and runs it no wider when it cannot be', async () => {
   const h = await startHost()
   const work = await h.deliver('full', 'plan')
