@@ -5,6 +5,7 @@ import {
   filterRoutinesByOwnership,
   isRoutineReportPolicy,
   isRoutineRun,
+  runSessionOf,
   type RoutineRun,
 } from './routines'
 
@@ -63,6 +64,15 @@ describe('shared routines ownership helpers and validation', () => {
     expect(isRoutineRun(makeRun({ reason: 'plan_limit' }))).toBe(true)
     expect(isRoutineRun(makeRun({ reason: null }))).toBe(true)
     expect(isRoutineRun({ ...makeRun(), reason: 'unknown_reason' })).toBe(false)
+  })
+
+  it('reads a run that went into a bound session (#11742)', () => {
+    const bound = makeRun({ reason: 'session_unavailable', targetSessionId: 's-1', joined: true })
+    expect(isRoutineRun(bound)).toBe(true)
+    expect(runSessionOf(bound)).toBe('s-1')
+    expect(runSessionOf(makeRun({ sessionId: 's-2', targetSessionId: 's-1' }))).toBe('s-2')
+    expect(isRoutineRun({ ...makeRun(), targetSessionId: 1 })).toBe(false)
+    expect(isRoutineRun({ ...makeRun(), joined: false })).toBe(false)
   })
 
   it('validates and defaults routine reportPolicy (#7835)', () => {

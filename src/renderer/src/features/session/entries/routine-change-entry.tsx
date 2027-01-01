@@ -62,6 +62,7 @@ export const RoutineChangeEntry = memo(function RoutineChangeEntry({
 type Field =
   | 'name'
   | 'bot'
+  | 'target'
   | 'schedule'
   | 'project'
   | 'agent'
@@ -77,6 +78,7 @@ const FIELDS: Record<RoutineAction, readonly Field[]> = {
   create: [
     'name',
     'bot',
+    'target',
     'schedule',
     'project',
     'agent',
@@ -89,6 +91,7 @@ const FIELDS: Record<RoutineAction, readonly Field[]> = {
   update: [
     'name',
     'bot',
+    'target',
     'enabled',
     'schedule',
     'project',
@@ -99,8 +102,8 @@ const FIELDS: Record<RoutineAction, readonly Field[]> = {
     'allowSubsessions',
     'timeLimit',
   ],
-  delete: ['name', 'bot', 'schedule', 'project', 'agent'],
-  run: ['name', 'bot', 'scope', 'readRoots', 'permissionMode', 'allowSubsessions'],
+  delete: ['name', 'bot', 'target', 'schedule', 'project', 'agent'],
+  run: ['name', 'bot', 'target', 'scope', 'readRoots', 'permissionMode', 'allowSubsessions'],
 }
 
 /** Words for a Routine's settings, in the window's language, for the session's host. */
@@ -123,6 +126,11 @@ function useWords(hostId: string | null) {
         return routine.name
       case 'bot':
         return botDisplay(routine)?.label ?? t('routineChange.noBot')
+      case 'target':
+        if (routine.targetTitle === undefined) return tr('target.eachRun')
+        return `${routine.targetTitle || tr('target.untitled')} · ${tr(
+          `target.sendMode.${routine.sendMode ?? 'queue'}`,
+        )}`
       case 'schedule':
         return scheduleWords(routine.schedule)
       case 'project': {
@@ -180,6 +188,7 @@ function useLabels(): Record<Field | 'prompt', string> {
   return {
     name: t('routineChange.name'),
     bot: t('routineChange.bot'),
+    target: tr('target.title'),
     enabled: t('routineChange.state'),
     schedule: tr('routine.schedule'),
     project: tr('routine.project'),
@@ -236,6 +245,7 @@ function RoutineRows({ entry, hostId }: { entry: Entry; hostId: string | null })
   for (const field of FIELDS[entry.action]) {
     if (!before) {
       if (field === 'bot' && !routine.botId) continue
+      if (field === 'target' && routine.targetTitle === undefined) continue
       if (field === 'readRoots' && (!routine.readRoots || routine.readRoots.length === 0)) continue
       if (field === 'permissionMode' && !routine.permissionMode) continue
       if (field === 'allowSubsessions' && !routine.allowSubsessions) continue
@@ -257,7 +267,7 @@ function RoutineRows({ entry, hostId }: { entry: Entry; hostId: string | null })
       ? entry.sessions
         ? tr('routine.deleteWithSessions', { count: entry.sessions })
         : tr('routine.deleteNoSessions')
-      : entry.action === 'run'
+      : entry.action === 'run' && routine.targetTitle === undefined
         ? t('routineChange.slot', { count: WORKING_RUNS })
         : null
   return (

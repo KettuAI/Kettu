@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { buildPiPermission, type PiPermissionGatePayload } from './permissions'
-import { evaluatePiPermission, PiSessionGrants, type PiPolicyContext } from './policy'
+import { evaluatePiPermission, piGateOf, PiSessionGrants, type PiPolicyContext } from './policy'
 
 const CWD = '/kettu-virtual-workspace/project'
 const HOME = '/Users/tester'
@@ -45,6 +45,7 @@ async function evaluate(
     ...(overrides.allowSessionGrants !== undefined
       ? { allowSessionGrants: overrides.allowSessionGrants }
       : {}),
+    ...(overrides.held !== undefined ? { held: overrides.held } : {}),
     grants: overrides.grants,
     autoAllow: overrides.autoAllow,
     additionalDirectories: overrides.additionalDirectories,
@@ -1164,5 +1165,61 @@ describe('evaluatePiPermission', () => {
       action: 'allow',
       source: 'auto',
     })
+  })
+})
+
+describe("a turn held to Kettu's own scope (#11742)", () => {
+  it("asks Kettu for every call, and no grant of the user's answers for it", async () => {
+    const grants = new PiSessionGrants(PLATFORM)
+    grants.add({ kind: 'mcp_tool', tool: 'mcp__github__create_issue', label: 'github' })
+    grants.add({ kind: 'command_prefix', prefix: ['npm', 'test'], display: 'npm test' })
+    const user = piGateOf({}, false)
+    expect(user).toEqual({ enforced: false, outerScope: false, allowSessionGrants: true })
+    const own = { mode: 'default' as const, grants, ...user }
+    expect(await evaluate('mcp__github__create_issue', {}, own)).toEqual({
+      action: 'allow',
+      source: 'session_grant',
+    })
+
+    const held = { mode: 'default' as const, grants, ...piGateOf({}, true) }
+    expect(held).toMatchObject({ enforced: false, outerScope: true, allowSessionGrants: false })
+    for (const [tool, input] of [
+      ['mcp__github__create_issue', {}],
+      ['bash', { command: 'npm test' }],
+    ] as const) {
+      expect(await evaluate(tool, input, held)).toMatchObject({ action: 'ask', sessionGrant: null })
+    }
+    // An enforced session keeps its own tier and grants once the turn lets go.
+    expect(
+      piGateOf(
+        { enforcePermissions: true, enforcedPermissionMode: 'auto', enforcedSessionGrants: true },
+        false,
+      ),
+    ).toEqual({ enforced: true, outerScope: false, allowSessionGrants: true })
+  })
+
+  it('defers to the outer scope in Plan and Auto too, Plan still refusing all but reads', async () => {
+    const outside = { path: '/etc/hosts' }
+    for (const mode of ['plan', 'auto'] as const) {
+      expect(await evaluate('read', outside, { mode, ...piGateOf({}, false) })).toEqual({
+        action: 'allow',
+        source: 'auto',
+      })
+      expect(await evaluate('read', outside, { mode, ...piGateOf({}, true) })).toMatchObject({
+        action: 'ask',
+        sessionGrant: null,
+      })
+    }
+    expect(
+      await evaluate('bash', { command: 'ls' }, { mode: 'auto', ...piGateOf({}, true) }),
+    ).toMatchObject({ action: 'ask', sessionGrant: null })
+    for (const [tool, input] of [
+      ['bash', { command: 'ls' }],
+      ['write', { path: 'notes.md', content: 'x' }],
+    ] as const) {
+      expect(await evaluate(tool, input, { mode: 'plan', ...piGateOf({}, true) })).toMatchObject({
+        action: 'deny',
+      })
+    }
   })
 })

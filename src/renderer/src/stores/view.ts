@@ -220,6 +220,8 @@ type PageView =
       botId?: string
       /** The project New routine pre-fills, when it opened from a project folder menu. */
       projectPath?: string
+      /** The session New routine binds its runs to, when it opened from that session. */
+      targetSessionId?: string
     }
   // Bot workbench and create/edit configuration screens.
   | { kind: 'bot'; botId: string }
@@ -2630,12 +2632,14 @@ export function openRoutine(
     duplicate,
     botId,
     projectPath,
+    targetSessionId,
   }: {
     replace?: boolean
     example?: RoutineExampleId
     duplicate?: RoutineDuplicateDraft
     botId?: string
     projectPath?: string
+    targetSessionId?: string
   } = {},
 ): void {
   guardViewChange(() => {
@@ -2648,6 +2652,7 @@ export function openRoutine(
           ...(duplicate ? { duplicate } : {}),
           ...(botId ? { botId } : {}),
           ...(projectPath ? { projectPath } : {}),
+          ...(targetSessionId ? { targetSessionId } : {}),
         }
         return {
           main: next,
@@ -5637,7 +5642,7 @@ export function viewKey(view: HistoryView): string {
     case 'new':
       return `new:${view.parentId ?? ''}`
     case 'routine':
-      return `routine:${view.routineId ?? view.example ?? (view.duplicate ? `copy:${view.duplicate.sourceId}` : view.projectPath ? `project:${view.projectPath}` : '')}`
+      return `routine:${view.routineId ?? view.example ?? (view.duplicate ? `copy:${view.duplicate.sourceId}` : view.projectPath ? `project:${view.projectPath}` : view.targetSessionId ? `session:${view.targetSessionId}` : '')}`
     case 'bot':
       return `bot:${view.botId}`
     case 'bot-edit':

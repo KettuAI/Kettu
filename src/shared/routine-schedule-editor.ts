@@ -6,6 +6,9 @@
 import { parseClockInput } from './clock-input'
 import type { Schedule } from './routines'
 import {
+  MINUTE,
+  nextHourOnceAt,
+  resolveOnceAt,
   localDateString,
   scheduleTimeZone,
   systemTimeZone,
@@ -64,6 +67,14 @@ export interface ScheduleEditorState {
   clockNow: number
   /** Newer wall-clock instant captured on mount, edit, or submit revalidation. */
   overrideNow: number | null
+  /** Whether Once's date and time were picked or loaded, rather than suggested for a new routine. */
+  onceManual?: boolean
+  /** Daily's and Weekly's clock while Once shows its own. */
+  periodicTime?: string
+  /** Once's date and time, 'YYYY-MM-DDTHH:mm', while another kind shows. */
+  onceAt?: string
+  /** Whether Once's date and time are the ones suggested, which a later suggestion may move on. */
+  onceSuggested?: boolean
 }
 
 export interface ScheduleEditorInit {
@@ -321,6 +332,7 @@ export function createScheduleEditorState(init: ScheduleEditorInit): ScheduleEdi
     remoteConflict: null,
     clockNow,
     overrideNow,
+    onceManual: copied.kind === 'once',
   }
 }
 
@@ -391,6 +403,8 @@ function applySyncedSchedule(
     hasLocalDraftEdit: false,
     pendingEmits: [],
     remoteConflict: null,
+    onceManual: state.onceManual === true || copied.kind === 'once',
+    ...(copied.kind === 'weekly' ? { periodicTime: undefined } : {}),
   }
 }
 
@@ -537,11 +551,52 @@ function commitDraft(
   return { state: nextState, problem, emitSchedule }
 }
 
-/** Switches the active schedule segment while preserving civil time zones and weekday caches. */
+/** Puts away the clock of the kind being left, and takes out the one of the kind shown next. */
+function keepOwnClocks(state: ScheduleEditorState, segment: ScheduleSegment): ScheduleEditorState {
+  const leavesOnce = state.segment === 'once' && segment !== 'once'
+  if (leavesOnce) {
+    const time = state.periodicTime ?? state.time
+    return { ...state, onceAt: `${state.date}T${state.time}`, time, periodicTime: undefined }
+  }
+  if (segment !== 'once' || state.segment === 'once') return state
+  const at = state.onceAt
+  const once = at ? { date: at.slice(0, 10), time: at.slice(11, 16) } : {}
+  return { ...state, periodicTime: state.time, ...once }
+}
+
+/**
+ * A new routine's suggested Once time, moved on to the next whole hour once less than a minute of
+ * it is left, so it never turns into a past time while the owner fills in the rest. Null when there
+ * is nothing to move: another kind shows, the owner picked the time, or the routine is saved.
+ */
+export function refreshSuggestedOnce(
+  state: ScheduleEditorState,
+  context: ScheduleEditorContext,
+): ScheduleEditorTransition | null {
+  if (state.segment !== 'once' || context.saved !== null || state.onceManual) return null
+  if (!state.onceSuggested || state.draft.kind !== 'once') return null
+  if (state.clockText !== null || state.clockInvalid) return null
+  const actionNow = resolveActionNow(state, context.liveNow)
+  const zone = editorEditTimeZone(state, null, context.hostTimeZone, context.systemZone)
+  const runs = resolveOnceAt(state.draft, zone)
+  if (runs !== null && runs >= actionNow + MINUTE) return null
+  const at = nextHourOnceAt(actionNow, zone)
+  const nextDraft: Schedule = { kind: 'once', at, timeZone: zone }
+  const patch = { date: at.slice(0, 10), time: at.slice(11, 16) }
+  return commitDraft(state, nextDraft, patch, { ...context, liveNow: actionNow })
+}
+
+/**
+ * Switches the active schedule segment while preserving civil time zones and weekday caches. With
+ * `suggest`, as the form's own switch does, Once keeps its date and time apart from Daily's and
+ * Weekly's clock, and in a new routine whose Once time the owner has not picked, Once shows the
+ * next whole hour at least a few minutes ahead.
+ */
 export function chooseScheduleSegment(
   state: ScheduleEditorState,
   segment: ScheduleSegment,
   context: ScheduleEditorContext,
+  suggest = false,
 ): ScheduleEditorTransition {
   const actionNow = resolveActionNow(state, context.liveNow)
   const resolved = { ...context, liveNow: actionNow }
@@ -552,13 +607,25 @@ export function chooseScheduleSegment(
     context.systemZone,
   )
   const clearClock = { clockText: null, clockInvalid: false, fromBeforeTyping: null } as const
+  if (suggest) state = keepOwnClocks(state, segment)
   if (segment === 'once') {
-    const nextDraft: Schedule = {
-      kind: 'once',
-      at: `${state.date}T${state.time}`,
-      timeZone: editZone,
+    let at = `${state.date}T${state.time}`
+    if (suggest && context.saved === null && !state.onceManual) {
+      // Each time Once shows in a new routine, the time it suggested still has a minute ahead.
+      const runs = resolveOnceAt({ kind: 'once', at, timeZone: editZone })
+      if (!state.onceSuggested || runs === null || runs < actionNow + MINUTE) {
+        at = nextHourOnceAt(actionNow, editZone)
+      }
     }
-    return commitDraft(state, nextDraft, { segment: 'once', ...clearClock }, resolved)
+    const nextDraft: Schedule = { kind: 'once', at, timeZone: editZone }
+    const patch = {
+      segment: 'once',
+      date: at.slice(0, 10),
+      time: at.slice(11, 16),
+      onceSuggested: suggest && context.saved === null && !state.onceManual,
+      ...clearClock,
+    } as const
+    return commitDraft(state, nextDraft, patch, resolved)
   }
   if (segment === 'every') {
     const start = state.from ?? nextWholeHour(actionNow)
@@ -608,7 +675,8 @@ export function setScheduleDate(
     at: `${nextDate}T${state.time}`,
     timeZone: editZone,
   }
-  return commitDraft(state, nextDraft, { segment: 'once', date: nextDate }, context)
+  const patch = { segment: 'once', date: nextDate, onceManual: true } as const
+  return commitDraft(state, nextDraft, patch, context)
 }
 
 /** Updates the clock time ('HH:mm') for Once, Daily, or Weekly schedules. */
@@ -630,7 +698,12 @@ export function setScheduleTime(
       at: `${state.date}T${nextTime}`,
       timeZone: editZone,
     }
-    return commitDraft(state, nextDraft, { time: nextTime, ...clearClock }, context)
+    return commitDraft(
+      state,
+      nextDraft,
+      { time: nextTime, onceManual: true, ...clearClock },
+      context,
+    )
   }
   const days = state.segment === 'daily' ? [...EVERY_DAY] : [...state.days]
   const nextDraft: Schedule = {

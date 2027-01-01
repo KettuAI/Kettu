@@ -58,6 +58,7 @@ import { hasSettledAnswersPayload } from '../carried-context'
 import type { SessionRecord } from '../storage'
 import { tellsBotOfAsks } from './external-sessions'
 import type { MapperOutput } from '../session-updates'
+import * as rt from './routine-target'
 import type { Live, OriginRequest, AppRequest, PendingRequest } from './live'
 import type { SessionEntryMap } from './entry-map'
 import type { SessionManagerDeps, BotWorkPermissionSnapshot } from './deps'
@@ -872,6 +873,7 @@ export class Permissions {
       }
       this.host.touch(live.id)
       this.host.updateBadge()
+      rt.noteRoutineWait(this.host.deps.routine?.current, live, true)
       if (live.record.origin === 'routine' && !live.routineTurnEnded) {
         this.host.deps.routine?.current?.waiting(
           live.id,
@@ -933,6 +935,8 @@ export class Permissions {
     if (asked) this.host.emit(live, [settled])
     else if (live.replaying) this.host.replays.note(live, [settled])
     this.stopWaiting(live)
+    if (live.permissions.size === 0)
+      rt.noteRoutineWait(this.host.deps.routine?.current, live, false)
     if (live.permissions.size === 0 && live.record.origin === 'routine') {
       this.host.deps.routine?.current?.waiting(live.id, false)
     }

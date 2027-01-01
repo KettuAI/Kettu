@@ -164,6 +164,7 @@ export class SessionRemoval {
     this.host.lastSyncedUpstreamTitles.delete(sessionId)
     this.host.sends.forget(sessionId)
     if (record?.origin === 'routine') this.host.deps.routine?.current?.sessionGone(sessionId)
+    else this.host.deps.routine?.current?.targetGone?.(sessionId, 'deleted')
     if (record?.origin === 'task') this.host.deps.task?.current?.sessionGone(sessionId)
     this.host.autoFixTurns.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })
     let rev: number | undefined

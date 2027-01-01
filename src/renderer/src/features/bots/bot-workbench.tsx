@@ -60,6 +60,7 @@ import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/er
 import { toast, useToastArea } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { DropOverlay } from '@renderer/features/session/attachments/drop-overlay'
+import { BotChatRoutinesChip } from '@renderer/features/session/bound-routines-chip'
 import { useFileDrop } from '@renderer/features/session/attachments/use-file-drop'
 import { useAddMenu } from '@renderer/features/session/composer/add-menu'
 import { attachmentsBlock } from '@renderer/features/session/composer/attachments'
@@ -1131,6 +1132,7 @@ export function BotTopBar({
               />
             )}
             {own && chatSessionId && <BotTopBarFamilyMenu sessionId={chatSessionId} />}
+            {own && chatSessionId && <BotChatRoutinesChip sessionId={chatSessionId} />}
             {own && chatSessionId && botTerminalPanel && (
               <BotTopBarTerminalButton
                 panel={botTerminalPanel}

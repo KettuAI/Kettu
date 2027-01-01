@@ -31,6 +31,7 @@ export type SessionMenuItem =
   | 'unpin'
   | 'unread'
   | 'remindMenu'
+  | 'routineHere'
   | 'rename'
   | 'regenerateTitle'
   | 'fork'
@@ -166,6 +167,8 @@ export interface SessionMenuContext {
   scripts?: boolean
   /** Its computer keeps reminders. */
   remind?: boolean
+  /** It takes a Routine's runs, which its computer can send into it. */
+  routine?: boolean
   /** A window of its own: it can move to one, has one, or this is it. Left out where none is. */
   ownWindow?: 'none' | 'open' | 'this'
 }
@@ -205,12 +208,15 @@ export function sessionMenuGroups(
     restart = false,
     scripts = false,
     remind = false,
+    routine = false,
     ownWindow,
   }: SessionMenuContext,
 ): SessionMenuItem[][] {
   const running = isRunning(summary)
   const restartItem: SessionMenuItem[] = restart ? ['restart'] : []
   const remindItem: SessionMenuItem[] = remind ? ['remindMenu'] : []
+  // Only the top bar's menu starts a Routine here; the sidebar's row menu stays short.
+  const routineItem: SessionMenuItem[] = routine && place === 'more' ? ['routineHere'] : []
   const windowItems: SessionMenuItem[] =
     ownWindow === 'none'
       ? ['openInWindow']
@@ -292,6 +298,7 @@ export function sessionMenuGroups(
     const groups: SessionMenuItem[][] = [
       recovery,
       ['unread', ...(place === 'row' && rename ? (['regenerateTitle'] as const) : [])],
+      routineItem,
       ['copyMenu', ...restartItem],
       running ? ['stop'] : [],
     ]
@@ -360,6 +367,7 @@ export function sessionMenuGroups(
           recovery,
           [
             ...remindItem,
+            ...routineItem,
             'rename',
             'regenerateTitle',
             ...pinEntry,

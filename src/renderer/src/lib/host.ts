@@ -1440,6 +1440,15 @@ function qualifyFromSession(
     hostId?: unknown
     handoff?: unknown
     bot?: unknown
+    routine?: unknown
+  }
+  // A Routine's mark names no session: its Routine is the session host's own.
+  if (typeof from.routine === 'object' && from.routine !== null) {
+    const routine = from.routine as { id?: unknown }
+    if (typeof routine.id === 'string' && routine.id.length > 0 && sessionHostId !== null) {
+      routine.id = routineKey(sessionHostId, routine.id)
+    }
+    return
   }
   if (sessionHostId !== null && from.handoff !== undefined) {
     qualifyHandoff(sessionHostId, from.handoff)

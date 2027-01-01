@@ -1,0 +1,45 @@
+/* The board's Routines card: a row's edit and run-now buttons sit beside its switch, and keep
+   their size however narrow the board gets, while the schedule line gives way first. */
+
+.kb-routine .kb-st-trailing {
+  gap: calc(2px * var(--spacing-scale));
+}
+
+.kb-routine__btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  border-radius: var(--radius);
+  color: var(--text-tertiary);
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-routine__btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-routine__btn:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-routine__btn:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.kb-routine__btn[aria-busy='true'] {
+  color: var(--text-secondary);
+}
+
+.kb-routine__switch {
+  flex: none;
+  margin-left: calc(2px * var(--spacing-scale));
+}

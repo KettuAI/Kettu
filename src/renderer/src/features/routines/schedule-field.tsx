@@ -16,6 +16,7 @@ import {
   SCHEDULE_SEGMENTS,
   cancelScheduleClockText,
   chooseScheduleSegment,
+  refreshSuggestedOnce,
   commitScheduleClockText,
   committedScheduleClock,
   createScheduleEditorState,
@@ -145,6 +146,8 @@ export function ScheduleField({
   const [prevValidatedAt, setPrevValidatedAt] = useState<number | undefined>(validatedAt)
   const [caretField, setCaretField] = useState<number | null>(null)
   const [picking, setPicking] = useState(false)
+  const [moved, setMoved] = useState<Schedule | null>(null)
+  const sentMove = useRef<Schedule | null>(null)
   const report = useRef(onProblem)
   const lastReported = useRef<string | null>(null)
 
@@ -162,7 +165,21 @@ export function ScheduleField({
     ...(timeZone ? { hostTimeZone: timeZone } : {}),
   })
   if (afterExternal !== current) current = afterExternal
+  // A suggested Once time about to pass moves on; the form hears of it once this render commits.
+  const refreshed = refreshSuggestedOnce(current, {
+    saved,
+    ...(timeZone ? { hostTimeZone: timeZone } : {}),
+  })
+  if (refreshed) {
+    current = refreshed.state
+    if (refreshed.emitSchedule) setMoved(refreshed.emitSchedule)
+  }
   if (current !== editor) setEditor(current)
+  useEffect(() => {
+    if (!moved || sentMove.current === moved) return
+    sentMove.current = moved
+    onSchedule(moved)
+  }, [moved, onSchedule])
 
   const effectiveNow = editorNow(current)
   const effectiveTimeZone = editorEffectiveTimeZone(current, saved, timeZone)
@@ -246,7 +263,9 @@ export function ScheduleField({
           variant="tray"
           aria-label={t('routine.schedule')}
           value={segment}
-          onChange={(next) => apply((context) => chooseScheduleSegment(current, next, context))}
+          onChange={(next) =>
+            apply((context) => chooseScheduleSegment(current, next, context, true))
+          }
           options={SCHEDULE_SEGMENTS.map((value) => ({
             value,
             label: t(`schedule.kind.${value}`),

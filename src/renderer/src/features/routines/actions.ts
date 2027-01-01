@@ -10,15 +10,22 @@ import { clearNewRoutineDraft, useRoutinesStore } from '@renderer/stores/routine
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openRoutine, openSession } from '@renderer/stores/view'
 import { windowHost } from '@renderer/stores/window-host'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import type { RoutineExampleId } from './examples'
 import { duplicateRoutineDraft, type RoutineDuplicateDraft } from './model'
 
 /** Opens the session of one of the routine's runs, from the session list or the routine's runs. */
 export async function openRoutineRun(
   routine: RoutineView,
-  run: Pick<RoutineRun, 'id' | 'sessionId'>,
+  run: Pick<RoutineRun, 'id' | 'sessionId' | 'targetSessionId'>,
 ): Promise<void> {
-  if (!run.sessionId) return
+  if (!run.sessionId) {
+    // A run of a routine bound to a session went into the user's own session, which is listed.
+    const target = run.targetSessionId && useSessionsStore.getState().byId[run.targetSessionId]
+    if (run.targetSessionId && !target) throw new Error(i18n.t('routines:target.openFailed'))
+    if (target) openSessionHome(target)
+    return
+  }
   const fromRuns = () =>
     useRoutinesStore.getState().runs[routine.id]?.items.find((item) => item.id === run.id)
       ?.session ?? null

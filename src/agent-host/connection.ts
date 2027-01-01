@@ -1211,6 +1211,12 @@ export interface AgentConnection {
    * where this agent's version takes none, and the host sends them with the prompt instead.
    */
   injectHistory?(sessionId: string, messages: readonly HistoryMessage[]): Promise<boolean>
+  /**
+   * Holds the session's turns to Kettu's own scope, or lets them go: every tool call is asked of
+   * Kettu, and no grant the user gave in the session answers for one. For agents that answer some
+   * calls themselves.
+   */
+  holdTurnScope?(sessionId: string, held: boolean): void
   setMode(sessionId: string, modeId: string): Promise<void>
   setConfigOption(
     sessionId: string,

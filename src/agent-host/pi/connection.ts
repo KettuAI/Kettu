@@ -116,6 +116,7 @@ import {
 } from './permissions'
 import {
   evaluatePiPermission,
+  piGateOf,
   optionsWithPiSessionGrant,
   PI_SESSION_ALLOW_OPTION_ID,
   PiSessionGrants,
@@ -346,6 +347,7 @@ interface Session {
   prePlanMode: 'default' | 'accept-edits' | 'auto'
   /** Fine-grained session-scoped grants approved by the user on permission cards. */
   grants: PiSessionGrants
+  heldTurn?: boolean
   /** Active permission gate requests awaiting user input, keyed by Pi request id. */
   pendingGates: Map<string, PendingGate>
   /** Tool calls the user approved when a plugin had them asked, until the gate lets them pass. */
@@ -1475,6 +1477,7 @@ export class PiConnection implements AgentConnection {
     if (target && this.targets.get(sessionId) !== target) return
     this.targets.delete(sessionId)
     this.stopSubagentWatcher(sessionId)
+    this.holdTurnScope(sessionId, false)
     if (options?.unload) return
     this.unregistered.add(sessionId)
   }
@@ -2332,9 +2335,7 @@ export class PiConnection implements AgentConnection {
   private exited(session: Session, proc: Proc): void {
     this.cleanupSkillRootsFile(proc)
     const isOwner = session.proc === proc || (session.proc === null && session.ownerProc === proc)
-    if (session.proc === proc) {
-      session.proc = null
-    }
+    if (session.proc === proc) session.proc = null
     proc.treeNavReady = false
     proc.befores.clear()
     this.endNavigations(session, 'Pi stopped', proc)
@@ -2670,6 +2671,10 @@ export class PiConnection implements AgentConnection {
       this.hooks.log('warn', `Pi did not stop its run: ${(error as Error).message}`)
       await this.stop(session, proc)
     }
+  }
+
+  holdTurnScope(sessionId: string, held: boolean): void {
+    Object.assign(this.sessions.get(sessionId) ?? {}, { heldTurn: held })
   }
 
   async setMode(sessionId: string, modeId: string): Promise<void> {
@@ -3920,21 +3925,15 @@ export class PiConnection implements AgentConnection {
 
   private policyContext(session: Session, mode: PiMode, homeDir?: string): PiPolicyContext {
     const merged = { ...this.context.env, ...this.context.spec.env }
-    const effectiveHome = homeDir ?? os.homedir()
-    const enforced = session.options.enforcePermissions === true
-    const outerScope = enforced && session.options.enforcedPermissionMode === undefined
-    const allowSessionGrants = !enforced || session.options.enforcedSessionGrants === true
     return {
       mode,
       cwd: session.cwd,
-      enforced,
-      outerScope,
-      allowSessionGrants,
+      ...piGateOf(session.options, session.heldTurn === true),
       grants: session.grants,
       additionalDirectories: session.options.additionalDirectories,
       skillRoots: session.options.skillRoots,
       localPlugins: session.options.localPlugins,
-      piAgentDir: piAgentDir(merged, effectiveHome, this.platform),
+      piAgentDir: piAgentDir(merged, homeDir ?? os.homedir(), this.platform),
       autoAllow: new Set(piAutoAllowTools(session.options.mcpServers ?? [])),
       platform: this.platform,
       homeDir,

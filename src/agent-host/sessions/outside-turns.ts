@@ -59,7 +59,8 @@ export function levelOfPrompt(record: LevelRecord, prompt: LevelPrompt): BotGran
     // The first prompt of a run is the Routine's; the owner's own come after it.
     return (record.turnLevel === undefined && record.routine?.outside) || null
   }
-  const sender = from?.bot?.level
+  // A Routine's run in a session of the owner's own goes no further than the Routine may.
+  const sender = from?.bot?.level ?? from?.routine?.level
   const call =
     from?.outside === true && record.origin === 'bot_work' && record.bot?.sourceKind === 'webhook'
   if (call && sender !== undefined) return sender
@@ -415,8 +416,10 @@ export class OutsideTurns {
     const restore = live.record.botTurnRestore
     if (!restore) return null
     const option = live.thread.session.config.find((item) => item.id === restore.optionId)
+    // Its modes unknown yet, or a lower one still being set: kept for when they are known.
+    if (!option || live.lowering) return null
     try {
-      if (option?.value === restore.applied) {
+      if (option.value === restore.applied) {
         await this.host.setMode(live.id, restore.optionId, restore.value)
       }
     } catch (error) {

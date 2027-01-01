@@ -54,6 +54,8 @@ import { useSubagentDigest } from './subagent/progress'
 import { TurnDots } from './turn-dots'
 import { useSessionViewers } from './use-session-viewers'
 import { ViewersChip } from './viewers-chip'
+import { useBoundRoutines } from './bound-routines'
+import { BoundRoutinesChip } from './bound-routines-chip'
 import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
@@ -296,6 +298,7 @@ export const SessionHeader = memo(function SessionHeader({
   const planEligible = Boolean(session && !archived && summary.origin !== 'subagent' && !botWork)
   const planState = useSessionPlanState(summary.id, session?.status, planEligible)
   const viewersState = useSessionViewers(summary.id, summary.projectPath)
+  const boundRoutines = useBoundRoutines(summary.id)
   const swarm = useSwarmContext(summary.id)
   const { approvals: swarmApprovals } = useSwarmApprovals(
     swarm.coordinatorSessionId,
@@ -421,6 +424,14 @@ export const SessionHeader = memo(function SessionHeader({
         compactWidth: 40,
       })
     }
+    if (boundRoutines.length > 0) {
+      list.push({
+        id: 'routines',
+        priority: HEADER_CHIP_PRIORITY.routines,
+        fullWidth: 150,
+        compactWidth: 44,
+      })
+    }
     if (viewersState) {
       list.push({
         id: 'viewers',
@@ -467,6 +478,7 @@ export const SessionHeader = memo(function SessionHeader({
     pr,
     planState,
     viewersState,
+    boundRoutines.length,
     summary.goal,
     showWorkflowStop,
   ])
@@ -625,6 +637,9 @@ export const SessionHeader = memo(function SessionHeader({
                   state={branchState}
                 />
               )}
+              {visibleChipSet.has('routines') && (
+                <BoundRoutinesChip sessionId={summary.id} routines={boundRoutines} />
+              )}
               {visibleChipSet.has('viewers') && (
                 <ViewersChip
                   sessionId={summary.id}
@@ -658,6 +673,7 @@ export const SessionHeader = memo(function SessionHeader({
                   planState={planState}
                   goal={summary.goal ?? null}
                   viewersState={viewersState}
+                  routines={boundRoutines}
                   swarmState={swarmOverflowState}
                   workflowStop={
                     showWorkflowStop

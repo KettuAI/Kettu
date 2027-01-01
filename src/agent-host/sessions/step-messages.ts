@@ -18,6 +18,8 @@ export interface StepMessagesHost {
   syncRunningSnapshot(): void
   /** Shows, saves and delivers what waits between sessions once it can go. */
   waitsAgain(live: Live): void
+  /** The agent read the messages it took for its turn, or they went back to wait. */
+  readSettled?(turn: Turn, items: HeldItem[], wasRead: boolean): void
 }
 
 /** Whether a call the user allowed still runs in the turn; one that went to the background ended. */
@@ -128,9 +130,9 @@ export class StepMessages {
     void read.then((wasRead) => {
       turn.unread = turn.unread?.filter((held) => !items.includes(held))
       // The end of the app puts them back from the snapshot, and a stopped session drops them.
-      if (!wasRead && !this.host.stopped() && !live.removing && !turn.suppressReport) {
-        this.putBack(live, turn, items)
-      }
+      const back = !wasRead && !this.host.stopped() && !live.removing && !turn.suppressReport
+      if (back) this.putBack(live, turn, items)
+      this.host.readSettled?.(turn, items, !back)
       if (!this.host.stopped()) this.host.syncRunningSnapshot()
     })
   }

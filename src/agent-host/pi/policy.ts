@@ -48,6 +48,28 @@ export type PiPolicyDecision =
       sessionGrant: AgySessionGrantScope | null
     }
 
+/**
+ * How the gate stands for a session: enforced, under Kettu's outer scope, and whether the grants
+ * the user gave in it answer. A turn `held` to Kettu's own scope, such as a Bot's or a Routine's in
+ * the user's session, goes to that scope for every call, and no grant of the user's answers for it.
+ */
+export function piGateOf(
+  options: {
+    enforcePermissions?: boolean
+    enforcedPermissionMode?: string
+    enforcedSessionGrants?: boolean
+  },
+  held: boolean,
+): Pick<PiPolicyContext, 'enforced' | 'outerScope' | 'allowSessionGrants' | 'held'> {
+  const enforced = options.enforcePermissions === true
+  return {
+    enforced,
+    outerScope: held || (enforced && options.enforcedPermissionMode === undefined),
+    allowSessionGrants: !held && (!enforced || options.enforcedSessionGrants === true),
+    ...(held ? { held: true } : {}),
+  }
+}
+
 /** Context required to evaluate a Pi tool call. */
 export interface PiPolicyContext {
   readonly mode: PiMode
@@ -65,6 +87,12 @@ export interface PiPolicyContext {
    * synthesized and applied. Defaults to `!enforced` when omitted.
    */
   readonly allowSessionGrants?: boolean
+  /**
+   * The turn is held to Kettu's own scope (a Bot's or a Routine's in the user's session): the
+   * outer scope decides every call in whatever mode the session keeps, Plan still refusing all
+   * but reads and searches.
+   */
+  readonly held?: boolean
   readonly grants?: AgySessionGrants
   readonly additionalDirectories?: readonly string[]
   /**
@@ -88,6 +116,9 @@ export interface PiPolicyContext {
   readonly homeDir?: string
   readonly tempDirs?: readonly string[]
 }
+
+const PLAN_READ_ONLY =
+  'Plan mode is read-only. Use read-only tools and call exit_plan_mode with your Markdown plan when ready for approval.'
 
 const KETTU_MCP_PREFIX = `mcp__${SERVICE_NAME.replace(/[^A-Za-z0-9_]/g, '_')}__`
 const KETTU_DELETE_ARTIFACT = `${KETTU_MCP_PREFIX}delete_artifact`
@@ -359,8 +390,12 @@ export function evaluatePiPermission(
   }
 
   // 2. Scope-gated enforced sessions pinned to `default` (e.g. `routineScope`, `STEP_SCOPE`, or
-  // `autoFix` without an explicit tier) always defer to Kettu's outer scope pipeline.
-  if (outerScope && ctx.mode === 'default') {
+  // `autoFix` without an explicit tier), and a held turn in any mode, always defer to Kettu's
+  // outer scope pipeline. Plan mode still refuses a held turn all but reads and searches.
+  if (outerScope && (ctx.mode === 'default' || ctx.held === true)) {
+    if (ctx.mode === 'plan' && details.toolKind !== 'read' && details.toolKind !== 'search') {
+      return { action: 'deny', reason: PLAN_READ_ONLY }
+    }
     const risk = computeBaseRisk(payload, details, ctx)
     return {
       action: 'ask',
@@ -427,11 +462,7 @@ export function evaluatePiPermission(
 
   // 3b. Plan mode is strictly read-only: hard-block all edits, shell commands, and other tools.
   if (ctx.mode === 'plan') {
-    return {
-      action: 'deny',
-      reason:
-        'Plan mode is read-only. Use read-only tools and call exit_plan_mode with your Markdown plan when ready for approval.',
-    }
+    return { action: 'deny', reason: PLAN_READ_ONLY }
   }
 
   // 4. File edit and write tools (`write`, `edit`).

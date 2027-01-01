@@ -18,7 +18,8 @@
     "agents": "Agents",
     "terminals": "Terminals",
     "status": "Status",
-    "artifacts": "Artifacts"
+    "artifacts": "Artifacts",
+    "routines": "Routines"
   },
   "section": {
     "reorder": "Drag to reorder section",
@@ -49,7 +50,9 @@
     "rollupSettled_one": "{{count}} settled",
     "rollupSettled_other": "{{count}} settled",
     "rollupArtifacts_one": "{{count}} artifact",
-    "rollupArtifacts_other": "{{count}} artifacts"
+    "rollupArtifacts_other": "{{count}} artifacts",
+    "rollupRoutines_one": "{{count}} routine",
+    "rollupRoutines_other": "{{count}} routines"
   },
   "project": {
     "local": "Local",
@@ -345,5 +348,20 @@
     "refreshedAllBehind_other": "Refreshed all {{total}} repositories · {{count}} have new commits",
     "refreshedAllFailed_one": "Refreshed {{total}} repositories ({{count}} failed)",
     "refreshedAllFailed_other": "Refreshed {{total}} repositories ({{count}} failed)"
+  },
+  "routines": {
+    "add": "New routine in this session",
+    "edit": "Edit {{name}}",
+    "run": "Run {{name}} now",
+    "runningTitle": "{{name}} is running",
+    "running": "Running",
+    "waiting": "Needs approval",
+    "queued": "Queued",
+    "done": "Done",
+    "paused": "Paused",
+    "off": "Off",
+    "lost": "Session gone",
+    "switchOn": "Turn on {{name}}",
+    "switchOff": "Turn off {{name}}"
   }
 }

@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  Add01Icon,
   ArrowExpand01Icon,
   CloudUploadIcon,
   DashboardSquare02Icon,
@@ -26,12 +27,15 @@ import {
   type BoardSectionId,
 } from '@shared/board'
 import { changedFileCount } from '@shared/git'
+import { hostRunsRoutinesInSessions, takesRoutineRuns } from '@shared/routine-target'
 import { isScheduledTask } from '@shared/scheduled-tasks'
 import { arrange } from '@shared/theme-components/layout'
 import type { BackgroundTaskView, ThreadEntry, ToolEntry } from '@shared/thread'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { toast } from '@renderer/components/ui/toast'
+import { useBoundRoutines } from '@renderer/features/session/bound-routines'
 import { subagentRunning, useSubagentDigests } from '@renderer/features/session/subagent/progress'
+import { useProjectHostVersion } from '@renderer/features/sidebar/project-menu-model'
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { SortableList } from '@renderer/features/sidebar/sortable-list'
@@ -77,7 +81,7 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { showRepositories } from '@renderer/stores/turn-repositories'
-import { newSessionPanelPath } from '@renderer/stores/view'
+import { newSessionPanelPath, openRoutine } from '@renderer/stores/view'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { branchName } from '@renderer/features/git/popover-keys'
 import { runStep } from '@renderer/features/git/steps'
@@ -105,6 +109,7 @@ import { computeOverlaySectionMaxHeights } from './floating-board-glide'
 import { BoardGitAllCleanRow, BoardGitMultiRepoList, BoardGitSectionContent } from './git-section'
 import { AgentLive, TaskLive } from './live-rows'
 import { ProjectCard } from './project-card'
+import { BoundRoutineRow } from './routine-rows'
 import { drawnCardHeights } from './drawn-card'
 import { BoardSection } from './section-shell'
 import { collectBoardStatus } from './status-model'
@@ -295,6 +300,8 @@ export function BoardContent({
     ? sessionFolder(summary)
     : (projectPath ?? newSessionPanelPath(sessionId))
   const hostId = summary ? hostOfSession(summary) : workFolder ? hostOfPath(workFolder) : null
+  const boundRoutines = useBoundRoutines(sessionId)
+  const routinesHere = hostRunsRoutinesInSessions(useProjectHostVersion(hostId))
   const projects = useProjectsStore((s) => s.projects)
   const gitRepositories = useGitStore((s) => s.repositories)
   const gitStatusMap = useGitStore((s) => s.status)
@@ -558,6 +565,7 @@ export function BoardContent({
     terminals: orderedTasks.length > 0 || plainCommandRuns.length > 0,
     status: statusPartition.all.length > 0 || plugged.lines.length > 0,
     artifacts: artifacts.length > 0,
+    routines: boundRoutines.length > 0,
   }
 
   const visibleSections = sectionOrder.filter(
@@ -1060,6 +1068,43 @@ export function BoardContent({
       )
     }
 
+    if (id === 'routines') {
+      const addLabel = t('routines.add')
+      return (
+        <BoardSection
+          key={id}
+          id={id}
+          index={index}
+          title={t('sections.routines')}
+          open={open}
+          onToggleOpen={() => toggleBoardSection(id)}
+          rollup={t('section.rollupRoutines', { count: boundRoutines.length })}
+          headerAction={
+            routinesHere && summary && takesRoutineRuns(summary) ? (
+              <button
+                type="button"
+                className="kb-sec-header-action"
+                aria-label={addLabel}
+                title={addLabel}
+                onClick={() => openRoutine(null, { targetSessionId: sessionId })}
+              >
+                <PaneIcon icon={Add01Icon} size={12} />
+              </button>
+            ) : undefined
+          }
+          sectionRef={setSectionRef}
+          overlayMaxHeight={overlayMaxHeight}
+          bodyContentRef={setBodyContentRef}
+          sortableDisabled={visibleSections.length <= 1}
+          place={place}
+        >
+          {boundRoutines.map((routine) => (
+            <BoundRoutineRow key={routine.id} routine={routine} />
+          ))}
+        </BoardSection>
+      )
+    }
+
     const singleArtifacts = visibleArtifacts.length === 0 && foldedArtifacts.length > 0
     const drawerOpen = isDrawerOpen('artifacts')
     const foldedArtifactList =
@@ -1143,7 +1188,7 @@ export function BoardContent({
     .map(
       (id) =>
         `${id}:${sectionOpen[id] ? 1 : 0}:${historyMap?.[id] === true ? 1 : 0}:${
-          id !== 'git' && peekOpen[id] === true ? 1 : 0
+          id !== 'git' && id !== 'routines' && peekOpen[id] === true ? 1 : 0
         }`,
     )
     .concat(cardsDrawn ? 'drawn' : 'own')

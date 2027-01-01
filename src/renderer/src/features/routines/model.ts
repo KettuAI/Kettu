@@ -257,7 +257,8 @@ export function runStatus(run: RunDigest): string {
     case 'waiting':
       return i18n.t('routines:run.waiting')
     case 'queued':
-      return i18n.t('routines:run.queued')
+      // A bound run waits for its session's turn to end, not for a free slot.
+      return i18n.t(run.targetSessionId ? 'routines:target.queued' : 'routines:run.queued')
     case 'succeeded':
       return i18n.t('routines:run.succeeded')
     case 'failed':

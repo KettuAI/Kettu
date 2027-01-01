@@ -1832,6 +1832,8 @@ export class AgentHost {
         if (!botId) return null
         return this.sessions.isExternalBotSession(sessionId) ? null : botId
       },
+      sessionTitle: (sessionId) =>
+        this.sessions.has(sessionId) ? (this.sessions.summary(sessionId).title ?? '') : null,
       listBots: async () =>
         (await this.bots.list()).bots.map((bot) => ({
           id: bot.id,

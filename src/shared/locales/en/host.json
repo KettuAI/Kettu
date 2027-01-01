@@ -634,7 +634,21 @@
     "schedulePast": "Choose a time in the future for this one-time schedule",
     "scheduleNever": "This schedule has no upcoming run in the next five years",
     "scheduleFrequent": "Scheduled runs must be at least 5 minutes apart",
-    "scheduleInvalid": "Invalid schedule ({{detail}})"
+    "scheduleInvalid": "Invalid schedule ({{detail}})",
+    "target": {
+      "deleted": "The session this routine runs in was deleted. Choose another session, or run in a new session each time.",
+      "archived": "The session this routine runs in is archived. Restore it or choose another session.",
+      "refused": "This session cannot take a routine’s runs. Choose one of your own sessions or a Bot’s private chat.",
+      "outside": "A routine made or changed from someone else’s message cannot run in a session.",
+      "withBot": "A routine runs in a session or works for a Bot, not both.",
+      "tooWide": "This routine's permissions are narrower than the session's, and the session's agent cannot narrow its permissions for one turn. Set the routine's session permission mode to Full access, then try again.",
+      "notLowered": "The session's agent could not switch to this routine's permissions, so nothing ran. Try again; if it keeps failing, check the session's permission mode.",
+      "notAttached": "The session's agent could not be reached to check its permission modes, so nothing ran. Open the session to see what went wrong, then try again.",
+      "turnFailed": "The turn failed",
+      "lostTitle": "{{name}} is off",
+      "notRunTitle": "{{name}} did not run",
+      "notRun": "This routine's permissions are narrower than this session's, and {{agent}} cannot narrow its permissions for one turn. Set the routine's session permission mode to Full access, then try again."
+    }
   },
   "planLimitNotice": {
     "near": "{{limit}} limit {{percent}}% used",

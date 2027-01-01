@@ -5,6 +5,7 @@
 import { keptRunsOf, type KeptRuns } from '@shared/kept-runs'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { RoutineDelivery } from '@shared/routine-delivery'
+import type { RoutineSendMode } from '@shared/routine-target'
 import {
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_SCHEDULE,
@@ -34,6 +35,8 @@ export interface NewRoutineDraftKeyInput {
   duplicateSourceId?: string | null
   botId?: string | null
   projectPath?: string | null
+  /** The session a "Routine here" entry binds the new Routine to. */
+  targetSessionId?: string | null
 }
 
 /** Editable form state of New routine together with its resolved target host id. */
@@ -57,6 +60,9 @@ export interface NewRoutineFormState {
   /** The picked chat of that Bot, set by a call of its own once the Routine is made. */
   deliverTo?: RoutineDelivery | null
   schedule: Schedule
+  /** The session its runs go into; null or omitted for a session of their own each time. */
+  targetSessionId?: string | null
+  sendMode?: RoutineSendMode
 }
 
 /** Unsaved New routine form draft stored in memory, isolated per host scope and entry variant. */
@@ -115,6 +121,11 @@ export interface NewRoutineResolveContext {
   isHostKnown?: (hostId: string) => boolean
   /** Extracts the host id from a project path (defaults to `hostOfRoutinePath`). */
   hostOfPath?: (path: string) => string | null
+  /**
+   * The host of a session a Routine may be bound to (`null` for this computer); `undefined` when
+   * the window does not list it or it takes no Routine's runs. A draft's binding needs it.
+   */
+  targetHostOf?: (sessionId: string) => string | null | undefined
 }
 
 export interface NewRoutineResolvedForm {
@@ -248,6 +259,7 @@ export function newRoutineDraftKey({
   duplicateSourceId = null,
   botId = null,
   projectPath = null,
+  targetSessionId = null,
 }: NewRoutineDraftKeyInput): string {
   const scopeSegment =
     fixedHost === undefined
@@ -262,7 +274,8 @@ export function newRoutineDraftKey({
     encodeURIComponent(duplicateSourceId ?? ''),
     encodeURIComponent(botId ?? ''),
   ].join(':')
-  return projectPath ? `${base}:${encodeURIComponent(projectPath)}` : base
+  const keyed = projectPath ? `${base}:${encodeURIComponent(projectPath)}` : base
+  return targetSessionId ? `${keyed}:to:${encodeURIComponent(targetSessionId)}` : keyed
 }
 
 /**
@@ -341,6 +354,20 @@ function sanitizeReadRoots(
  * `savedDraft` when it belongs to the current host scope, or initializing cleanly from `copy`,
  * `seed`, `bot`, and preferred projects otherwise.
  */
+/**
+ * A restored draft's binding: kept only while its session is still listed, takes runs and is on
+ * `hostId`, the host the draft resolved to (`undefined` when the draft's host no longer matches).
+ */
+function draftTarget(
+  draft: NewRoutineFormState,
+  hostId: string | null | undefined,
+  context: Pick<NewRoutineResolveContext, 'targetHostOf'>,
+): Pick<NewRoutineFormState, 'targetSessionId' | 'sendMode'> {
+  const id = draft.targetSessionId
+  if (!id || hostId === undefined || context.targetHostOf?.(id) !== hostId) return {}
+  return { targetSessionId: id, ...(draft.sendMode === 'steer' ? { sendMode: 'steer' } : {}) }
+}
+
 export function resolveInitialNewRoutineForm(
   context: NewRoutineResolveContext,
 ): NewRoutineResolvedForm {
@@ -467,6 +494,11 @@ export function resolveInitialNewRoutineForm(
         botId,
         deliverTo: botId === null ? null : (scopedDraft.deliverTo ?? null),
         schedule: cloneRoutineSchedule(scopedDraft.schedule),
+        ...draftTarget(
+          scopedDraft,
+          draftHostMatches && botId === null ? hostId : undefined,
+          context,
+        ),
       },
     }
   }

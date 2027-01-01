@@ -4,7 +4,8 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Alert02Icon, ArrowDown01Icon, Clock01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { RoutineView } from '@shared/routines'
+import { runSessionOf, type RoutineView } from '@shared/routines'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { pageGlide } from '@renderer/lib/row-glide'
@@ -188,7 +189,10 @@ function RunRow({
 }) {
   const { t } = useTranslation('routines')
   const { run, skipped } = entry
-  const live = useSessionsStore((s) => (run.sessionId ? s.byId[run.sessionId] : undefined))
+  const live = useSessionsStore((s) => {
+    const id = runSessionOf(run)
+    return id ? s.byId[id] : undefined
+  })
   const session = run.session ?? live ?? null
   const expands = isFailedWithoutSession(run, session)
   const [expanded, setExpanded] = useState(false)
@@ -257,6 +261,8 @@ function RunRow({
     )
 
   const open = () => {
+    // A bound run's session is the user's own, which may be a Bot's chat.
+    if (!run.sessionId) return openSessionHome(session)
     useSessionsStore.getState().upsert(session)
     openSession(session.id, session.projectPath)
   }

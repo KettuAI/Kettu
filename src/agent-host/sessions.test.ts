@@ -29,6 +29,7 @@ import {
   harnessOf,
   type AgentId,
   type ConfigOption,
+  type FromSession,
   type PatchBatch,
   type SessionUsage,
   type StopReason,
@@ -54235,5 +54236,219 @@ describe('creating new top-level sessions on an existing worktree (#5763)', () =
       sessions.create({ agentId: 'claude-code', projectPath: repo, worktree: { path: wtPath } }),
     ).rejects.toMatchObject({ code: 'restricted' })
     await sessions.flush()
+  })
+})
+
+describe('a bound Routine run in a session whose agent was let go (#11742)', () => {
+  it.each([
+    ['holds no modes', null],
+    ['holds an old mode', 'default'],
+  ])('attaches a session whose stored values %s before it plans the turn', async (_, old) => {
+    const storedById = new Map<string, StoredThread>()
+    let mode = 'bypassPermissions'
+    const config = (): ConfigOption[] => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: mode,
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'bypassPermissions', name: 'Bypass permissions' },
+        ],
+      },
+    ]
+    const modesAtPrompt: string[] = []
+    const capabilities = {
+      loadSession: true,
+      resumeSession: true,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      ownInstructions: false,
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      holdTurnScope: vi.fn(),
+      newSession: vi.fn(async () => ({ sessionId: 'acp-cold-1', config: config() })),
+      resumeSession: vi.fn(async () => ({ config: config() })),
+      loadSession: vi.fn(async () => ({ config: config() })),
+      setConfigOption: vi.fn(async (_sid: string, id: string, value: string | boolean) => {
+        if (id === 'mode') mode = String(value)
+        return config()
+      }),
+      prompt: vi.fn(async () => {
+        modesAtPrompt.push(mode)
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      }),
+    }
+    const runtime = { init: { capabilities }, connection }
+    const dropped: string[] = []
+    const started: string[] = []
+    const { sessions } = manager(
+      {},
+      {
+        routine: {
+          current: {
+            isBoundRunActive: () => true,
+            boundDropped: (runId: string) => dropped.push(runId),
+            boundTurnStarted: (runId: string) => started.push(runId),
+          } as never,
+        },
+        agents: {
+          name: () => 'Claude Code',
+          signedIn: () => {},
+          status: () => ({ capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+        },
+        threads: {
+          load: async (id) => storedById.get(id) ?? null,
+          origins: async () => [],
+          putOrigin: async () => {},
+          write: async (id, change) => {
+            const prev = storedById.get(id)
+            const map = new Map<string, { pos: number; entry: ThreadEntry }>()
+            if (!change.replace && prev) {
+              for (const item of prev.entries) map.set(item.entry.id, item)
+            }
+            for (const item of change.entries) map.set(item.entry.id, item)
+            storedById.set(id, {
+              head: change.head,
+              session: change.session ?? prev?.session ?? EMPTY_SESSION,
+              entries: [...map.values()].sort((a, b) => a.pos - b.pos),
+              setAside: change.setAside ?? prev?.setAside ?? [],
+            })
+          },
+        },
+      },
+    )
+    await sessions.load()
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: dir,
+      prompt: [{ type: 'text', text: 'Hello' }],
+    })
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(modesAtPrompt).toEqual(['bypassPermissions'])
+
+    // Let go out of view, with stored values that hold no modes, as an agent's may not.
+    const internal = sessions as unknown as {
+      live: Map<string, unknown>
+      release(live: unknown, why: string): void
+      releasing: Map<string, Promise<void>>
+    }
+    internal.release(internal.live.get(created.id), 'out of view')
+    await internal.releasing.get(created.id)
+    expect(internal.live.has(created.id)).toBe(false)
+    const stored = storedById.get(created.id)!
+    const kept = old === null ? [] : config().map((item) => ({ ...item, value: old }))
+    storedById.set(created.id, { ...stored, session: { ...stored.session, config: kept } })
+    connection.resumeSession.mockClear()
+    connection.loadSession.mockClear()
+
+    const from: FromSession = {
+      sessionId: 'routine:r-0123456789ab',
+      title: 'Daily',
+      report: false,
+      routine: { id: 'r-0123456789ab', name: 'Daily', runId: 'run-1', level: 'read', web: false },
+    }
+    await expect(sessions.sendFromRoutine(created.id, 'Check', from, false)).resolves.toBe('sent')
+    await vi.waitFor(() => expect(modesAtPrompt).toEqual(['bypassPermissions', 'default']))
+    expect(started).toEqual(['run-1'])
+    expect(dropped).toEqual([])
+    expect(connection.holdTurnScope).toHaveBeenCalledWith('acp-cold-1', true)
+    // Its end lets the scope go and puts the user's own mode back: the one Kettu kept for it.
+    await vi.waitFor(() => expect(mode).toBe(old ?? 'bypassPermissions'))
+    expect(connection.holdTurnScope).toHaveBeenLastCalledWith('acp-cold-1', false)
+    const internalRecord = internal.live.get(created.id) as { record: { botTurnRestore?: unknown } }
+    await vi.waitFor(() => expect(internalRecord.record.botTurnRestore).toBeUndefined())
+    expect(
+      connection.resumeSession.mock.calls.length + connection.loadSession.mock.calls.length,
+    ).toBeGreaterThan(0)
+    const thread = await sessions.open(created.id)
+    expect(thread.entries.some((entry) => entry.kind === 'notice')).toBe(false)
+  })
+})
+
+describe('a bound Routine run in a session already in its asking mode (#11742)', () => {
+  it("still holds the turn to the Routine's scope, so no grant of the owner's answers", async () => {
+    const config = (): ConfigOption[] => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'bypassPermissions', name: 'Bypass permissions' },
+        ],
+      },
+    ]
+    const capabilities = {
+      loadSession: true,
+      resumeSession: true,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const held: boolean[] = []
+    const connection = {
+      ownInstructions: false,
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      holdTurnScope: (_sid: string, on: boolean) => held.push(on),
+      newSession: async () => ({ sessionId: 'acp-asking-1', config: config() }),
+      resumeSession: async () => ({ config: config() }),
+      loadSession: async () => ({ config: config() }),
+      setConfigOption: vi.fn(async () => config()),
+      prompt: vi.fn(async () => ({
+        stopReason: 'end_turn' as StopReason,
+        tokens: null,
+        models: [],
+      })),
+    }
+    const runtime = { init: { capabilities }, connection }
+    const started: string[] = []
+    const { sessions } = manager(
+      {},
+      {
+        routine: {
+          current: {
+            isBoundRunActive: () => true,
+            boundTurnStarted: (runId: string) => started.push(runId),
+          } as never,
+        },
+        agents: {
+          name: () => 'Claude Code',
+          signedIn: () => {},
+          status: () => ({ capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+        },
+      },
+    )
+    await sessions.load()
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: dir,
+      prompt: [{ type: 'text', text: 'Hello' }],
+    })
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    const from: FromSession = {
+      sessionId: 'routine:r-0123456789ab',
+      title: 'Daily',
+      report: false,
+      routine: { id: 'r-0123456789ab', name: 'Daily', runId: 'run-1', level: 'read', web: false },
+    }
+    await expect(sessions.sendFromRoutine(created.id, 'Check', from, false)).resolves.toBe('sent')
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(2))
+    expect(started).toEqual(['run-1'])
+    await vi.waitFor(() => expect(held).toEqual([true, false]))
+    // Nothing to lower: the owner's mode was never changed.
+    expect(connection.setConfigOption).not.toHaveBeenCalled()
   })
 })

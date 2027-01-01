@@ -5,6 +5,7 @@ import { HARNESS_IDS, harnessOf } from './agents'
 import type { BotGrantLevel } from './bots'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { RoutineDelivery, RunDelivery } from './routine-delivery'
+import type { RoutineSendMode, RoutineTargetLost, RoutineTargetView } from './routine-target'
 import type { RoutineWait } from './routine-wait'
 import type { AgentId, HarnessId, StopReason, TokenTotals } from './thread'
 import { cutText } from './whole-text'
@@ -147,6 +148,21 @@ export interface Routine {
   hold?: RoutineHold
   /** The chat its results go to, which only the owner picks: no draft or change carries it. */
   deliverTo?: RoutineDelivery
+  /**
+   * The user's own session (or a Bot's private chat) each run's prompt goes into, instead of a new
+   * session per run; it runs there with that session's agent, model and folder. Null in changes
+   * unbinds it.
+   */
+  targetSessionId?: string | null
+  /**
+   * The Bot whose private chat that session is, kept so the Routine stays hidden where the Bot is
+   * once the session is gone; only the host sets it.
+   */
+  targetBotId?: string
+  /** What a run does while that session works on another turn; `'queue'` when omitted. */
+  sendMode?: RoutineSendMode
+  /** That session is gone or took no more runs, which turned the Routine off; only the host sets it. */
+  targetLost?: RoutineTargetLost
   createdAt: number
   updatedAt: number
   checkedThrough: number // every scheduled time up to here has run, been skipped or caught up
@@ -190,12 +206,14 @@ export type RoutineDraft = Omit<
   | 'hold'
   | 'deliverTo'
   | 'waiting'
+  | 'targetLost'
+  | 'targetBotId'
 > & {
   /** Optional initial enabled state (defaults to true; external migrations pass false). */
   enabled?: boolean
 }
 
-/** What `routines.update` changes: any field of the draft, and the switch. */
+/** What `routines.update` changes: any field of the draft, and the switch; null unbinds a session. */
 export type RoutineChanges = Partial<RoutineDraft> & { enabled?: boolean }
 
 export type RunStatus =
@@ -230,6 +248,9 @@ export const FAILED_RUN_STATUSES: readonly RunStatus[] = ['failed', 'timed_out']
 export const isActiveRun = (status: RunStatus): boolean => ACTIVE_RUN_STATUSES.includes(status)
 export const isEndedRun = (status: RunStatus): boolean => ENDED_RUN_STATUSES.includes(status)
 
+export type RunSkipReason =
+  'overlap' | 'plan_limit' | 'bot_limit' | 'bot_unavailable' | 'session_unavailable'
+
 export interface RoutineRun {
   id: string
   routineId: string
@@ -237,8 +258,15 @@ export interface RoutineRun {
   scheduledFor: number | null
   count: number // scheduled times it stands for: more than 1 for a catch-up or merged skips
   status: RunStatus
-  reason: 'overlap' | 'plan_limit' | 'bot_limit' | 'bot_unavailable' | null // why it was skipped
+  reason: RunSkipReason | null // why it was skipped
   sessionId: string | null // null for a skip, and once the session is deleted or removed
+  /**
+   * The existing session a run of a Routine bound to one went into. It is not the run's own
+   * `sessionId`, so nothing that removes the sessions of old runs ever touches it.
+   */
+  targetSessionId?: string
+  /** It joined a turn the session already ran, so the turn's answer is not the run's. */
+  joined?: true
   startedAt: number | null
   endedAt: number | null
   workingMs: number // time working, without the time waiting for approval
@@ -281,6 +309,7 @@ export function runDigest(run: RoutineRun): RunDigest {
     status: run.status,
     reason: run.reason,
     sessionId: run.sessionId,
+    ...(run.targetSessionId ? { targetSessionId: run.targetSessionId } : {}),
     startedAt: run.startedAt,
     endedAt: run.endedAt,
     workingMs: run.workingMs,
@@ -314,6 +343,8 @@ export interface RoutineView extends Routine {
   sessions: number // runs that still have a session, for the delete confirmation
   /** The latest `RECENT_RUNS` runs, newest first; hosts before it send none. */
   recent?: RunDigest[]
+  /** The session its runs go into, as far as this host knows it; absent for a new one per run. */
+  target?: RoutineTargetView
 }
 
 export interface RunView extends RoutineRun {
@@ -479,8 +510,11 @@ export function isRoutineRun(value: unknown): value is RoutineRun {
       run.reason === 'overlap' ||
       run.reason === 'plan_limit' ||
       run.reason === 'bot_limit' ||
-      run.reason === 'bot_unavailable') &&
+      run.reason === 'bot_unavailable' ||
+      run.reason === 'session_unavailable') &&
     (run.sessionId === null || typeof run.sessionId === 'string') &&
+    (run.targetSessionId === undefined || typeof run.targetSessionId === 'string') &&
+    (run.joined === undefined || run.joined === true) &&
     time(run.startedAt) &&
     time(run.endedAt) &&
     typeof run.workingMs === 'number' &&
@@ -509,6 +543,13 @@ export function isOutdatedRoutine(
   incoming: Pick<Routine, 'updatedAt'>,
 ): boolean {
   return held !== undefined && incoming.updatedAt < held.updatedAt
+}
+
+/** The session a run's conversation is in: its own, or the one its Routine is bound to. */
+export function runSessionOf(
+  run: Pick<RoutineRun, 'sessionId' | 'targetSessionId'> | null | undefined,
+): string | null {
+  return run?.sessionId ?? run?.targetSessionId ?? null
 }
 
 /** Ownership filter on the global Routines overview page. */

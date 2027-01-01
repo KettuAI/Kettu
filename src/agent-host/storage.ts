@@ -108,6 +108,7 @@ import {
   type Routine,
   type RoutineRef,
 } from '@shared/routines'
+import { storedRoutineTarget } from '@shared/routine-target'
 import { repairCutText } from '@shared/whole-text'
 import {
   inWriteTurn,
@@ -1208,6 +1209,7 @@ function routineOf(value: unknown): Routine | null {
     ...(value.startedOutside === true ? { startedOutside: true as const } : {}),
     ...(isRoutineHold(value.hold) ? { hold: value.hold } : {}),
     ...storedDelivery(value.deliverTo),
+    ...storedRoutineTarget(value),
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
     checkedThrough: value.checkedThrough,

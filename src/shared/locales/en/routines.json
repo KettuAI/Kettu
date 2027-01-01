@@ -576,5 +576,35 @@
     "runNow": "Run now",
     "runAnyway": "Run now anyway",
     "offHint": "Runs on its schedule once turned on."
+  },
+  "target": {
+    "cantNarrow": "{{agent}} cannot narrow its permissions for one turn, so runs at this routine’s permissions will not start in this session. Set Session permission mode to Full access, or choose a session of an agent that can.",
+    "cantNarrowPi": "Pi’s permission modes are off, so Kettu cannot narrow its permissions for one turn and runs at this routine’s permissions will not start in this session. Turn on Permission modes in Settings › Agents › Pi, set Session permission mode to Full access, or choose another session.",
+    "title": "Runs in",
+    "description": "A new session for each run, or one of your sessions, where each run becomes its next turn.",
+    "eachRun": "A new session each run",
+    "missing": "Session not found",
+    "untitled": "Untitled session",
+    "botChat": "Chat with {{name}}",
+    "noProject": "No project",
+    "search": "Search sessions",
+    "none": "No sessions match",
+    "whileBusy": "While the session is busy",
+    "sendMode": {
+      "queue": "Wait for its turn",
+      "steer": "Join the running turn",
+      "queueNote": "The run starts once the session's current turn ends.",
+      "steerNote": "The prompt joins the running turn when the agent can take it between steps; otherwise the run waits."
+    },
+    "lost": {
+      "deleted": "Its session was deleted, so the routine was turned off.",
+      "archived": "Its session was archived, so the routine was turned off.",
+      "refused": "Its session can no longer take runs, so the routine was turned off."
+    },
+    "lostTitle": "The routine's session is gone",
+    "useNewSessions": "Run in new sessions",
+    "openFailed": "That session is no longer in the list.",
+    "queued": "Waiting for the session's turn to end",
+    "cardWhere": "In {{title}}"
   }
 }

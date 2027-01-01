@@ -1596,6 +1596,12 @@ describe('the host files', () => {
       'routine 0 is malformed',
     )
 
+    // The Bot of the session a routine is bound to stays with it; without a session it is dropped.
+    const boundToBot = { ...routine, targetSessionId: 's-chat', targetBotId: 'b-ops' }
+    expect(
+      parseRoutinesFile({ routines: [boundToBot, { ...routine, targetBotId: 'b-ops' }] }),
+    ).toEqual({ version: 1, routines: [boundToBot, routine] })
+
     // Optional botId persists when non-empty and is omitted when null or empty.
     const withBot = { ...routine, botId: 'bot-1' }
     store.save({ version: 1, routines: [withBot] })

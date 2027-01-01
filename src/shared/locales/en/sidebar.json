@@ -1520,7 +1520,8 @@
     "hostSettings": "Computer settings…",
     "clearFilter": "Clear filter",
     "showMore": "Show {{count}} more",
-    "showLess": "Collapse"
+    "showLess": "Collapse",
+    "routineHere": "New routine in this session"
   },
   "restart": {
     "menu": "Restart session",

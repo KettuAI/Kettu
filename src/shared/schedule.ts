@@ -93,6 +93,24 @@ export function resolveOnceAt(
   return resolveCivil(zone, civil).at
 }
 
+/**
+ * The first whole hour at least `gap` after `after` that a one-off schedule in `timeZone` runs at,
+ * as its 'YYYY-MM-DDTHH:mm'. An hour a clock turned back shows twice runs at its first showing, so
+ * its second one is skipped.
+ */
+export function nextHourOnceAt(after: number, timeZone: string, gap = 5 * MINUTE): string {
+  const zone = isTimeZone(timeZone) ? timeZone : systemTimeZone()
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  let at = Math.ceil((after + gap) / MINUTE) * MINUTE
+  for (let tries = 0; ; tries += 1, at += MINUTE) {
+    const local = localTimeOf(zone, at)
+    const civil = `${localDateString(at, zone)}T${pad(local.hour)}:${pad(local.minute)}`
+    if (tries > 3 * 24 * 60) return civil
+    if (local.minute !== 0) continue
+    if (resolveOnceAt({ kind: 'once', at: civil, timeZone: zone }) === at) return civil
+  }
+}
+
 interface Civil {
   year: number
   month: number

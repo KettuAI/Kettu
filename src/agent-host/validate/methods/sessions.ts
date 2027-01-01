@@ -265,7 +265,8 @@ export function sessionsValidators(
       let from: FromSession | undefined
       if (o.from !== undefined) {
         const parsed = parseFromSession(o.from)
-        if (!parsed) throw invalidParams('from must be a valid session origin')
+        // Only the host's own Routine runs name a Routine, which would settle the run it names.
+        if (!parsed || parsed.routine) throw invalidParams('from must be a valid session origin')
         from = parsed
       }
       let remoteStartedBy: RemoteStarterRef | undefined
@@ -1145,7 +1146,8 @@ export function sessionsValidators(
       let from: FromSession | undefined
       if (o.from !== undefined) {
         const parsed = parseFromSession(o.from)
-        if (!parsed) throw invalidParams('from must be a valid session origin')
+        // Only the host's own Routine runs name a Routine, which would settle the run it names.
+        if (!parsed || parsed.routine) throw invalidParams('from must be a valid session origin')
         from = parsed
       }
       if (o.now !== undefined && typeof o.now !== 'boolean') {
@@ -1162,7 +1164,9 @@ export function sessionsValidators(
     'sessions.botSend': (params) => {
       const o = fields(params)
       const from = parseFromSession(o.from)
-      if (!from?.bot) throw invalidParams('from must be a valid session origin naming its Bot')
+      if (!from?.bot || from.routine) {
+        throw invalidParams('from must be a valid session origin naming its Bot')
+      }
       if (o.now !== undefined && typeof o.now !== 'boolean') {
         throw invalidParams('now must be a boolean')
       }
@@ -1270,7 +1274,8 @@ export function sessionsValidators(
       let from: FromSession | undefined
       if (o.from !== undefined) {
         const parsed = parseFromSession(o.from)
-        if (!parsed) throw invalidParams('from must be a valid session origin')
+        // Only the host's own Routine runs name a Routine, which would settle the run it names.
+        if (!parsed || parsed.routine) throw invalidParams('from must be a valid session origin')
         from = parsed
       }
       if (o.botUserSession !== undefined && typeof o.botUserSession !== 'boolean') {
