@@ -727,6 +727,19 @@
       "created_at": "2027-01-01T10:43:22.669Z",
       "commentId": 8279175455,
       "commentUrl": "https://github.com/KettuAI/Kettu/pull/14655#issuecomment-8279175455"
+    },
+    {
+      "name": "YOIMIYA66",
+      "id": 129352855,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 14979,
+      "prHeadSha": "761b7e915ba47dd0714f6a1a92e454a3db69476b",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2027-01-01T16:28:15.813Z",
+      "commentId": 8285564819,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/14979#issuecomment-8285564819"
     }
   ]
 }
