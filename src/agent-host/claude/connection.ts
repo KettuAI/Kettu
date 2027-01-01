@@ -381,7 +381,7 @@ function replyMatchesResultText(reply: TurnAssistantReply, resultText: string): 
 /**
  * Detects a false-positive `result.is_error` on a normally completed Claude Code turn where
  * `result.result` repeats the already-completed non-synthetic assistant reply instead of
- * carrying a genuine error.
+ * carrying a genuine error. Only pass `skipped` for denials verified by takeUncheckedRetry.
  */
 export function isFalseErrorClaudeResult(
   result: ResultMessage,
@@ -2914,8 +2914,9 @@ export class ClaudeConnection implements AgentConnection {
       !turn.cancelled && turn.pendingSteers.size > 0 && (aborted || resultUuids.length > 0)
     const { lastReply, failure } = turn
     const tools = takeUncheckedRetry(turn, result)
-    const hidden = session.options.hidden || turn.byAgent || turn.texts || turn.onText
-    const skipped = hidden || waitingForSteer ? null : tools
+    // Only recover a user's reply. Autonomous wakeups and internal callers keep their errors.
+    const skipped =
+      session.options.hidden || turn.byAgent || turn.texts || turn.onText ? null : tools
     turn.error = null
     if (turn.cancelled || aborted) {
       turn.stopReason = 'cancelled'
@@ -2933,7 +2934,7 @@ export class ClaudeConnection implements AgentConnection {
       if (turn.error.code === RESOURCE_NOT_FOUND) session.stale = true
     } else {
       if (skipped) this.deliver(session.mapper.uncheckedRetry(skipped))
-      else if (result.is_error) {
+      if (result.is_error) {
         this.context.hooks.log(
           'warn',
           `Ignoring false is_error on completed Claude Code result for session ${session.id} (stop_reason=${String(result.stop_reason)}, terminal_reason=${String(result.terminal_reason ?? '')})`,

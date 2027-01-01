@@ -4345,6 +4345,118 @@ describe('a turn', () => {
     const answer = (query: FakeQuery) =>
       assistant(query, 'answer', [{ type: 'text', text: unchecked.result }])
 
+    it.each([false, true])(
+      'keeps earlier failures across retries (another failure: %s)',
+      async (again) => {
+        s.sdk.script = (query) => {
+          query.running()
+          const denials = [denial]
+          query.emit(toolResult(query, 't1', 'No check', true), ...retry(query))
+          if (again) {
+            query.emit(
+              toolResult(query, 't2', 'No check', true),
+              toolResult(query, 't3', 'No check', true),
+            )
+            denials.push(
+              { ...denial, tool_use_id: 't2', tool_name: 'Edit' },
+              { ...denial, tool_use_id: 't3' },
+            )
+          }
+          query.emit(...retry(query), answer(query))
+          query.finish({ ...unchecked, permission_denials: denials })
+        }
+        await expect(ask()).resolves.toMatchObject({ stopReason: 'end_turn' })
+        expect(notices().filter((n) => n.severity === 'warning')).toMatchObject([
+          { title: expect.stringContaining(again ? 'Read, Edit' : 'Read') },
+        ])
+        expect(notices().at(-1)?.title?.match(/Read/g)).toHaveLength(1)
+      },
+    )
+
+    it.each(['idle', 'success', 'error'])(
+      'reports skipped tools before a pending steer (%s)',
+      async (next) => {
+        const client = await setup({}, {}, {}, { steerIdleGraceMs: next === 'idle' ? 50 : 5_000 })
+        const view = new Target()
+        const { sessionId: id } = await client.connection.newSession('/repo')
+        client.connection.register(id, view)
+        try {
+          let query!: FakeQuery
+          client.sdk.script = (q) => {
+            query = q
+            if (q.inputs.length === 1) q.running()
+          }
+          const turn = client.connection.prompt(id, [{ type: 'text', text: 'Original task' }])
+          await settle()
+          const first = query.inputs[0]!.uuid
+          expect(await client.connection.steer(id, [{ type: 'text', text: 'Redirect' }])).toBe(
+            'injected',
+          )
+          await settle()
+          const second = query.inputs[1]!.uuid
+          query.emit(toolResult(query, 't1', 'No check', true), ...retry(query), answer(query))
+          query.finish({ ...unchecked, user_message_uuid: first, user_message_uuids: [first] })
+          await settle()
+          if (next !== 'idle') {
+            query.running()
+            const text = next === 'success' ? 'Done' : unchecked.result
+            query.emit(assistant(query, 'next', [{ type: 'text', text }]))
+            query.finish({
+              ...(next === 'error' ? unchecked : { result: text }),
+              user_message_uuid: second,
+              user_message_uuids: [second],
+            })
+          }
+          if (next === 'error') await expect(turn).rejects.toMatchObject({ kind: 'agent_error' })
+          else await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+          expect(
+            view.entries().filter((e) => e.kind === 'notice' && e.severity === 'warning'),
+          ).toMatchObject([{ title: expect.stringContaining('Read') }])
+        } finally {
+          client.connection.close()
+        }
+      },
+    )
+
+    it.each(['hidden', 'collect', 'answer'])(
+      'keeps unchecked errors on a %s request',
+      async (kind) => {
+        s.sdk.script = (query) => {
+          query.running()
+          query.emit(toolResult(query, 't1', 'No check', true), ...retry(query), answer(query))
+          query.finish(unchecked)
+        }
+        const prompt = [{ type: 'text' as const, text: 'Hi' }]
+        if (kind === 'hidden') {
+          const hidden = await s.connection.newSession('/repo', { hidden: 'sample' })
+          await expect(s.connection.prompt(hidden.sessionId, prompt)).rejects.toMatchObject({
+            kind: 'agent_error',
+          })
+        } else if (kind === 'answer') {
+          await expect(
+            s.connection.answerQuestion!('/repo', prompt, () => {}, new AbortController().signal),
+          ).rejects.toMatchObject({ kind: 'agent_error' })
+        } else {
+          await expect(s.connection.collect(sessionId, 'Collect')).rejects.toMatchObject({
+            kind: 'agent_error',
+          })
+        }
+      },
+    )
+
+    it.each([{ isReplay: true }, { agent_id: 'child' }, { parent_tool_use_id: 'parent' }, {}])(
+      'does not count a replay, nested call or successful result as a failed call (%j)',
+      async (fields) => {
+        s.sdk.script = (query) => {
+          query.running()
+          const call = toolResult(query, 't1', 'Result', Object.keys(fields).length > 0)
+          query.emit({ ...call, ...fields } as SdkMessage, ...retry(query), answer(query))
+          query.finish(unchecked)
+        }
+        await expect(ask()).rejects.toMatchObject({ kind: 'agent_error' })
+      },
+    )
+
     it.each(['no_verdict', 'no_check_in_session'])(
       'keeps the reply after a retry and warns about the skipped tool (%s)',
       async (reason) => {
@@ -4383,6 +4495,7 @@ describe('a turn', () => {
       ['an incomplete turn', { terminal_reason: 'api_error' }],
       ['different text', { result: 'A real error' }],
       ['an explicit denial', { permission_denials: [{ tool_name: 'Read', tool_use_id: 't1' }] }],
+      ['an invalid tool name', { permission_denials: [{ ...denial, tool_name: 'Read\nEdit' }] }],
       ['an unrelated call', { permission_denials: [{ ...denial, tool_use_id: 't2' }] }],
       [
         'a mixed denial',

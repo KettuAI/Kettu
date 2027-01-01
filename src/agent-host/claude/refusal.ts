@@ -12,7 +12,11 @@ export function noteRetry(turn: RetryState & { lastReply: unknown }, user: UserM
   if (user.parent_tool_use_id || user.agent_id) return
   if (user.refusal_retry === true && !user.isReplay) {
     turn.lastReply = null
-    turn.beforeRetry = turn.failedCalls
+    // The final result can include denials from every attempt in this segment.
+    if (turn.failedCalls) {
+      const previous = (turn.beforeRetry ??= new Set())
+      for (const id of turn.failedCalls) previous.add(id)
+    }
     turn.failedCalls = undefined
   }
   if (!Array.isArray(user.message.content)) return
