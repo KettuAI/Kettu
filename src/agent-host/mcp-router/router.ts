@@ -1158,11 +1158,11 @@ function sharingOf(server: MarketServer): Sharing {
 
 const HTTP_TCHAR_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const PRIMITIVE_HEADER_TYPES = new Set(['string', 'integer', 'boolean'])
+const MAX_HEADER_SUFFIX = 128
 
 /** Anything beyond plain printable ASCII (or matching the sentinel prefix) goes as base64. */
-function encodeMcpHeader(value: string, trimSafe = false): string {
-  const plain =
-    /^[\x20-\x7e]*$/.test(value) && !value.startsWith('=?') && (!trimSafe || value === value.trim())
+function encodeMcpHeader(value: string): string {
+  const plain = /^[\x20-\x7e]*$/.test(value) && !value.startsWith('=?') && value === value.trim()
   return plain ? value : `=?base64?${Buffer.from(value).toString('base64')}?=`
 }
 
@@ -1175,35 +1175,53 @@ function paramHeaders(
 ): void {
   if (!tools || !isRecord(args)) return
   const tool = tools.find((entry) => isRecord(entry) && entry.name === toolName)
-  if (!isRecord(tool) || !isRecord(tool.inputSchema) || !isRecord(tool.inputSchema.properties))
-    return
-  // Track case-insensitive uniqueness so ambiguous duplicate suffixes are skipped.
-  const bindings = new Map<string, { suffix: string; prop: string; types: Set<string> } | null>()
-  for (const [prop, schema] of Object.entries(tool.inputSchema.properties)) {
-    if (!isRecord(schema)) continue
-    const suffix = schema['x-mcp-header']
-    if (typeof suffix !== 'string' || !HTTP_TCHAR_RE.test(suffix)) continue
-    const rawTypes = Array.isArray(schema.type) ? schema.type : [schema.type]
-    if (
-      !rawTypes.every(
-        (t) => t === 'null' || (typeof t === 'string' && PRIMITIVE_HEADER_TYPES.has(t)),
-      )
-    )
-      continue
-    const types = new Set(rawTypes.filter((t): t is string => t !== 'null'))
-    if (types.size === 0) continue
-    const key = suffix.toLowerCase()
-    bindings.set(key, bindings.has(key) ? null : { suffix, prop, types })
+  if (!isRecord(tool) || !isRecord(tool.inputSchema)) return
+  const isOkType = (t: unknown) =>
+    t === 'null' || (typeof t === 'string' && PRIMITIVE_HEADER_TYPES.has(t))
+  // Track case-insensitive uniqueness across statically reachable `properties` chains only.
+  const bindings = new Map<string, { suffix: string; path: string[]; type: string } | null>()
+  const active = new WeakSet<object>()
+  const collect = (schema: Record<string, unknown>, path: string[]): void => {
+    const props = schema.properties
+    if (!isRecord(props) || path.length >= 32 || active.has(props)) return
+    active.add(props)
+    try {
+      for (const [prop, child] of Object.entries(props)) {
+        if (!isRecord(child)) continue
+        const next = [...path, prop]
+        collect(child, next)
+        const suffix = child['x-mcp-header']
+        if (typeof suffix !== 'string' || suffix.length > MAX_HEADER_SUFFIX) continue
+        if (!HTTP_TCHAR_RE.test(suffix)) continue
+        const rawTypes = Array.isArray(child.type) ? child.type : [child.type]
+        if (!rawTypes.every(isOkType)) continue
+        const types = new Set(rawTypes.filter((t): t is string => t !== 'null'))
+        if (types.size !== 1) continue
+        const key = suffix.toLowerCase()
+        const type = [...types][0]!
+        bindings.set(key, bindings.has(key) ? null : { suffix, path: next, type })
+      }
+    } finally {
+      active.delete(props)
+    }
   }
+  collect(tool.inputSchema, [])
   for (const binding of bindings.values()) {
-    if (!binding || !Object.hasOwn(args, binding.prop)) continue
-    const raw = args[binding.prop]
+    if (!binding) continue
+    let raw: unknown = args
+    for (const key of binding.path) {
+      if (!isRecord(raw) || !Object.hasOwn(raw, key)) {
+        raw = undefined
+        break
+      }
+      raw = raw[key]
+    }
     let value: string | null = null
-    if (typeof raw === 'string' && binding.types.has('string')) value = raw
-    else if (typeof raw === 'number' && Number.isSafeInteger(raw) && binding.types.has('integer'))
+    if (typeof raw === 'string' && binding.type === 'string') value = raw
+    else if (typeof raw === 'number' && Number.isSafeInteger(raw) && binding.type === 'integer')
       value = String(raw)
-    else if (typeof raw === 'boolean' && binding.types.has('boolean')) value = String(raw)
-    if (value !== null) headers.set(`Mcp-Param-${binding.suffix}`, encodeMcpHeader(value, true))
+    else if (typeof raw === 'boolean' && binding.type === 'boolean') value = String(raw)
+    if (value !== null) headers.set(`Mcp-Param-${binding.suffix}`, encodeMcpHeader(value))
   }
 }
 
@@ -1235,8 +1253,8 @@ export function routingHeaders(
     ['tools/call', 'prompts/get', 'resources/read'].includes(message.method)
   ) {
     headers.set('Mcp-Name', encodeMcpHeader(name))
-    if (message.method === 'tools/call') {
-      paramHeaders(headers, name, message.params?.arguments, tools)
-    }
+  }
+  if (message.method === 'tools/call' && typeof message.params?.name === 'string') {
+    paramHeaders(headers, message.params.name, message.params.arguments, tools)
   }
 }
