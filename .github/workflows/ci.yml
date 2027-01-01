@@ -254,6 +254,8 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - name: Check the list of its licenses
+        run: node native/core/licenses.mjs --check
       - run: pnpm install --frozen-lockfile --ignore-scripts --prefer-offline
       - name: Run the usage tests with it
         run: pnpm test:core

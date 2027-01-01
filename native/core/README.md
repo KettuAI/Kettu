@@ -1,6 +1,6 @@
 # kettu-core
 
-A small Go program that does background work of Kettu's hosts in a process of its own. For now it reads the agents' usage logs and keeps the usage database, in place of the usage worker in `src/agent-host/usage`. It is off unless the app starts with `KETTU_CORE=1`, and no build ships it yet.
+A small Go program that does background work of Kettu's hosts in a process of its own. For now it reads the agents' usage logs and keeps the usage database, in place of the usage worker in `src/agent-host/usage`. It ships with the app and the daemon, switched off: only `KETTU_CORE=1` in their environment turns it on.
 
 ```sh
 pnpm build:core            # out/helpers/kettu-core; needs Go

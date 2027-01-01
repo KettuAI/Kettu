@@ -8,6 +8,9 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strings"
+	"time"
+	_ "time/tzdata" // Some systems, such as small containers, have no time zones of their own.
 
 	"github.com/kettuai/kettu/native/core/internal/pipe"
 	"github.com/kettuai/kettu/native/core/internal/usage/logs"
@@ -31,6 +34,7 @@ func main() {
 		return
 	}
 	limitUse()
+	followZone()
 	out := pipe.NewWriter(os.Stdout)
 	out.Send(map[string]any{"service": "core", "type": "hello", "protocol": protocol, "version": version})
 	var usage *service.Service
@@ -81,4 +85,16 @@ func limitUse() {
 	debug.SetGCPercent(50)
 	debug.SetMemoryLimit(memoryLimit)
 	lowerPriority()
+}
+
+// followZone reads times without a zone in the one TZ names, as the app does. Go looks for it only
+// among the system's own zones, and on Windows not at all.
+func followZone() {
+	name := strings.TrimPrefix(os.Getenv("TZ"), ":")
+	if name == "" {
+		return
+	}
+	if zone, err := time.LoadLocation(name); err == nil {
+		time.Local = zone
+	}
 }
