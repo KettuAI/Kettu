@@ -125,7 +125,8 @@ export function ActivityView() {
   const sidebarVisible = useViewStore((s) => sidebarInView(s, narrow))
   const [visitedIds, setVisitedIds] = useState<ReadonlySet<string>>(EMPTY_VISITED_IDS)
   if (!sidebarVisible && visitedIds.size > 0) setVisitedIds(EMPTY_VISITED_IDS)
-  const { items, showHost, activeIds, activeTaskIds } = useActivitySessions(visitedIds)
+  const activeVisited = sidebarVisible ? visitedIds : EMPTY_VISITED_IDS
+  const { items, showHost, activeIds, activeTaskIds } = useActivitySessions(activeVisited)
   const [archivingCompleted, setArchivingCompleted] = useState(false)
   const activeIdsRef = useRef(activeIds)
   useLayoutEffect(() => {
@@ -291,9 +292,7 @@ export function ActivityView() {
 
   const handleOpenCompletedSession = useCallback(
     (item: ActivitySession, opened: SessionSummary, rolledUp: boolean) => {
-      setVisitedIds((prev) =>
-        prev.has(item.id) && prev.has(opened.id) ? prev : new Set([...prev, item.id, opened.id]),
-      )
+      setVisitedIds((prev) => (prev.has(opened.id) ? prev : new Set([...prev, opened.id])))
       const ids = unreadIdsForOpen(item, opened, rolledUp, activeIdsRef.current)
       if (ids.length === 0) return
       void markSessionsRead(ids)

@@ -35,6 +35,8 @@ import {
   childSummaries,
   hostOfSession,
   isPersistentCompletedSummary,
+  keepSameNodes,
+  listedOrigin,
   sessionSubagents,
   sideChatsOf,
   type SessionNode,
@@ -373,12 +375,9 @@ function hasUnreadSide(
 }
 
 const isVisited = (s: SessionSummary, visited?: ReadonlySet<string>): boolean =>
-  Boolean(visited?.has(s.id)) &&
+  Boolean(visited?.has(s.id) && !s.archivedAt && !showsFailure(s)) &&
   s.origin !== 'bot_work' &&
-  s.origin !== 'subagent' &&
-  !(s.origin === 'bot_main' && s.empty === true) &&
-  s.archivedAt == null &&
-  !showsFailure(s)
+  s.origin !== 'subagent'
 
 function isCompletedNode(
   node: SessionNode,
@@ -390,16 +389,9 @@ function isCompletedNode(
   if (node.children.some((child) => isPersistentCompletedSummary(child.summary))) return true
   if (isUnreadCompletedSummary(node.summary, node.subagents, activeIds)) return true
   if (hasUnreadSide(node.sides, activeIds)) return true
-  if (
-    visitedIds?.size &&
-    (isVisited(node.summary, visitedIds) ||
-      node.sides?.some((s) => isVisited(s, visitedIds)) ||
-      node.children.some(
-        (c) => isVisited(c.summary, visitedIds) || c.sides?.some((s) => isVisited(s, visitedIds)),
-      ))
-  ) {
-    return true
-  }
+  const rowVisited = (n: Pick<SessionNode, 'summary' | 'sides'>) =>
+    isVisited(n.summary, visitedIds) || Boolean(n.sides?.some((s) => isVisited(s, visitedIds)))
+  if (visitedIds?.size && (rowVisited(node) || node.children.some(rowVisited))) return true
   return node.children.some(
     (child) =>
       isUnreadCompletedSummary(child.summary, child.subagents, activeIds) ||
@@ -557,30 +549,9 @@ function resolveEscalatedBotWork(
 }
 
 const isRootOrigin = (s: SessionSummary) =>
-  s.origin === 'user' || s.origin === 'bot_main' || s.origin === 'bot_work'
-
-function buildVisitedNode(byId: Record<string, SessionSummary>, s: SessionSummary): SessionNode {
-  const subagents = sessionSubagents((id) => childSummaries(byId, id), s.id)
-  const children = childSummaries(byId, s.id)
-    .filter((c) => !c.archivedAt && isRootOrigin(c))
-    .map((c) => buildVisitedNode(byId, c))
-  const sides = sideChatsOf(byId, s.id).filter((c) => !c.archivedAt)
-  const live = (c: SessionSummary) => isActivelyRunning(c) || c.status === 'awaiting_permission'
-  const own = {
-    permissionCount: s.permissionCount + subagents.reduce((n, a) => n + a.permissionCount, 0),
-    running: live(s) || subagents.some(live),
-  }
-  return {
-    summary: s,
-    children,
-    subagents,
-    ...(sides.length > 0 ? { sides } : {}),
-    permissionCount: own.permissionCount + children.reduce((n, c) => n + c.permissionCount, 0),
-    running: own.running || children.some((c) => c.running),
-    own,
-    latestAt: Math.max(s.updatedAt, ...children.map((c) => c.latestAt)),
-  }
-}
+  listedOrigin(s) || s.origin === 'bot_main' || s.origin === 'bot_work'
+const byCreated = (a: SessionSummary, b: SessionSummary) => a.createdAt - b.createdAt
+let prevVisitedNodes: readonly SessionNode[] = []
 
 function forEachClassifiedActivitySession(
   byId: Record<string, SessionSummary>,
@@ -607,9 +578,36 @@ function forEachClassifiedActivitySession(
     options.escalatedWorkIds,
   )
 
-  const roots = [...activeActivityTree(byId)]
+  let roots = activeActivityTree(byId)
   if (options.visitedIds?.size) {
+    const buildVisitedNode = (s: SessionSummary, seen = new Set<string>()): SessionNode => {
+      seen.add(s.id)
+      const subSeen = new Set([s.id])
+      const subagents = sessionSubagents((id) => {
+        const kids = childSummaries(byId, id).filter((c) => !subSeen.has(c.id))
+        for (const k of kids) subSeen.add(k.id)
+        return kids.sort(byCreated)
+      }, s.id)
+      const children = childSummaries(byId, s.id)
+        .filter((c) => !c.archivedAt && isRootOrigin(c) && !seen.has(c.id))
+        .sort(byCreated)
+        .map((c) => buildVisitedNode(c, seen))
+      const sides = sideChatsOf(byId, s.id).filter((c) => !c.archivedAt)
+      const ownCount = s.permissionCount + subagents.reduce((n, a) => n + a.permissionCount, 0)
+      const own = { permissionCount: ownCount, running: isActivelyRunning(s) }
+      return {
+        summary: s,
+        children,
+        subagents,
+        ...(sides.length > 0 ? { sides } : {}),
+        permissionCount: ownCount + children.reduce((n, c) => n + c.permissionCount, 0),
+        running: own.running || children.some((c) => c.running),
+        own,
+        latestAt: Math.max(s.updatedAt, ...children.map((c) => c.latestAt)),
+      }
+    }
     const seen = new Set(roots.map((n) => n.summary.id))
+    const built: SessionNode[] = []
     for (const id of options.visitedIds) {
       let r = byId[id]
       for (const chain = new Set<string>(); r?.parentId && byId[r.parentId] && !chain.has(r.id);) {
@@ -618,8 +616,12 @@ function forEachClassifiedActivitySession(
       }
       if (r && !seen.has(r.id) && !r.archivedAt && !r.side && isRootOrigin(r)) {
         seen.add(r.id)
-        roots.push(buildVisitedNode(byId, r))
+        built.push(buildVisitedNode(r))
       }
+    }
+    if (built.length > 0) {
+      prevVisitedNodes = keepSameNodes(prevVisitedNodes, built)
+      roots = [...roots, ...prevVisitedNodes]
     }
   }
   const candidates: Array<{ node: SessionNode; hostId: string | null }> = []
@@ -641,13 +643,14 @@ function forEachClassifiedActivitySession(
   const waitingBotIds = new Set<string>()
   const botWorkCandidates: Array<{ node: SessionNode; hostId: string | null }> = []
 
+  const phase1Opts = options.visitedIds ? { visitedIds: options.visitedIds } : undefined
   // Phase 1: classify ordinary sessions and bot_main first so bot_work dedup sees waiting main chats.
   for (const entry of candidates) {
     if (entry.node.summary.origin === 'bot_work') {
       botWorkCandidates.push(entry)
       continue
     }
-    const classified = classifyActivityNode(entry.node, activeIds, options)
+    const classified = classifyActivityNode(entry.node, activeIds, phase1Opts)
     if (!classified) continue
     if (entry.node.summary.origin === 'bot_main' && classified.bucket === 'waiting') {
       waitingBotMainIds.add(entry.node.summary.id)
