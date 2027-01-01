@@ -134,6 +134,7 @@ import {
 } from './config'
 import {
   codexCalibratedUsageUpdate,
+  configuredHistoryWindow,
   extractConfiguredPermissionConfig,
   extractConfiguredServiceTier,
   readCodexSessionDefaults,
@@ -449,8 +450,8 @@ interface ThreadRecord {
   configuredReasoningSummary: boolean
   /** Effective `features.default_mode_request_user_input` applied when opening/resuming this thread. */
   defaultModeRequestUserInput: boolean
-  /** Configured `model_auto_compact_token_limit` for this thread, or null when unset. */
   autoCompactLimit: number | null
+  configuredWindow: number | null
 }
 
 /** Wire response of Codex 0.164+ `thread/sample`. */
@@ -508,6 +509,7 @@ function threadRecord(
     configuredReasoningSummary: false,
     defaultModeRequestUserInput: true,
     autoCompactLimit: null,
+    configuredWindow: null,
   }
 }
 
@@ -1486,6 +1488,7 @@ export class CodexConnection implements AgentConnection {
     record.configuredReasoningSummary = built.configuredReasoningSummary === true
     record.defaultModeRequestUserInput = built.defaultModeRequestUserInput !== false
     record.autoCompactLimit = built.autoCompactLimit ?? null
+    record.configuredWindow = configuredHistoryWindow(built, options)
     record.mapper.setAutoCompactLimit(record.autoCompactLimit)
     this.windows.opened(record.id, built.window)
     if (built.skills) this.skillLists.opened(record.id, cwd, options, built.skills, saved)
@@ -4733,6 +4736,12 @@ export class CodexConnection implements AgentConnection {
       durationMs,
       coldStartMs: null,
     }
+  }
+
+  historyWindow(sessionId: string): number | null {
+    const record = this.threads.get(sessionId)
+    const window = record?.usage?.modelContextWindow || record?.configuredWindow
+    return window ? Math.min(window, record?.autoCompactLimit ?? window) : null
   }
 
   /** `thread/inject_items`, as Responses API messages; false on a Codex that lacks it. */

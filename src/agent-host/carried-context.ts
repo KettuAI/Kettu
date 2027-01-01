@@ -10,6 +10,8 @@ import type { HistoryMessage } from './connection'
 
 /** About 16k tokens of history; the user's own message never counts against it. */
 export const HISTORY_BUDGET = 16_000
+/** Account for turn headers and message framing when sizing the carried record. */
+const HISTORY_FRAMING_BYTES = 1_024
 /** The share of a window kept free for instructions, tools and the work that follows. */
 const RESERVE_MIN = 16_000
 const RESERVE_SHARE = 0.25
@@ -125,11 +127,12 @@ export interface CarryOptions {
   after?: string
 }
 
-/** The bytes the history may take: the budget, less what the window must keep free. */
-export function historyBudget(window: number | undefined, budget = HISTORY_BUDGET): number {
-  const size = window && window > 0 ? window : WINDOW_UNKNOWN
+/** The bytes the history may take after reserving room in the receiving window. */
+export function historyBudget(window: number | undefined, budget?: number): number {
+  const known = window !== undefined && window > 0
+  const size = known ? window : WINDOW_UNKNOWN
   const reserve = Math.max(RESERVE_MIN, Math.floor(size * RESERVE_SHARE))
-  return Math.max(0, Math.min(budget, size - reserve))
+  return Math.max(0, Math.min(budget ?? (known ? size : HISTORY_BUDGET), size - reserve))
 }
 
 const bytes = (text: string): number => Buffer.byteLength(text, 'utf8')
@@ -1127,10 +1130,12 @@ export function carriedContext(
   const first = turns[0]!
   const picked: RenderedTurn[] = []
   // The first request always goes, so its room is kept before the latest turns are picked.
-  let used = bytes(planText) + (turns.length > 1 ? bytes(cutStart(first.user, messageBytes)) : 0)
+  const firstRequestBytes = turns.length > 1 ? bytes(cutStart(first.user, messageBytes)) : 0
+  let used = bytes(planText) + HISTORY_FRAMING_BYTES + firstRequestBytes
   for (let i = turns.length - 1; i >= 0; i--) {
     const turn = turns[i]!
-    const size = sizeOf(turnMessages(turn, name, bytesOf(turn)))
+    const size =
+      sizeOf(turnMessages(turn, name, bytesOf(turn))) - (turn === first ? firstRequestBytes : 0)
     if (used + size > budget && picked.length > 0) break
     picked.unshift(turn)
     used += size

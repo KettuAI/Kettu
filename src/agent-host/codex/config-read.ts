@@ -2,9 +2,11 @@
 // untrusted project layers cannot override user-configured values.
 
 import type { SessionUsage } from '@shared/thread'
+import type { SessionOptions } from '../connection'
 import { isRecord } from './configured-mcp'
 import { readCodexReasoningConfig } from './originator'
 import type { ConfigReadResponse } from './protocol'
+import type { BuiltSessionConfig } from './resume-mcp'
 
 function activeProfileLayer(value: Record<string, unknown>): Record<string, unknown> {
   const profileName =
@@ -125,6 +127,28 @@ function extractLayeredPositiveNumber(
     if (resolved !== null || ignoredProject) return resolved
   }
   return readPositiveNumberKey(response.config, snake, camel)
+}
+
+// A configured window can exceed the model's actual limit; don't use it at face value
+// until Codex reports what it resolved.
+const MAX_UNVERIFIED_HISTORY_WINDOW = 128_000
+
+/** A conservative estimate from the receiving thread's configuration. */
+export function configuredHistoryWindow(
+  built: BuiltSessionConfig,
+  options: SessionOptions,
+): number | null {
+  const configured = options.providerLaunch?.codexThreadConfig
+    ? (built.window?.expected?.usable ?? null)
+    : built.configResponse
+      ? extractLayeredPositiveNumber(
+          built.configResponse,
+          options.projectTrusted === true,
+          'model_context_window',
+          'modelContextWindow',
+        )
+      : null
+  return configured === null ? null : Math.min(configured, MAX_UNVERIFIED_HISTORY_WINDOW)
 }
 
 /**

@@ -53440,6 +53440,125 @@ describe('remote Bot work session create deduplication (#7705)', () => {
   })
 })
 
+describe('Codex handoff history', () => {
+  it('widens history for a new provider thread but not when resuming it later', async () => {
+    const server = new FakeAppServer()
+    server.on('config/read', () => ({
+      config: { model_context_window: 1_000_000, model_auto_compact_token_limit: 600_000 },
+      layers: [],
+    }))
+    server.on('thread/inject_items', () => ({}))
+    const connection = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'codex' as const, init, connection }
+    const other = { ...runtime, agentId: 'codex~other' as const }
+    const provider = { providerId: 'relay', protocol: 'responses' as const, model: 'gpt-5.5' }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          ids: () => [runtime.agentId, other.agentId],
+          has: (id: AgentId) => id === runtime.agentId || id === other.agentId,
+          name: () => 'Codex',
+          signedIn: () => {},
+          status: () => ({ capabilities: init.capabilities, limits: [] }),
+          runtime: (id: AgentId) => (id === other.agentId ? other : runtime),
+          ensureReady: async (id: AgentId) => (id === other.agentId ? other : runtime),
+        },
+        agentProviders: {
+          inspectCodexManagedProvider: () => null,
+          library: {},
+          getConfig: (id: AgentId) => ({
+            bindings:
+              id === runtime.agentId
+                ? [{ providerId: provider.providerId, mainModel: provider.model }]
+                : [],
+          }),
+          getProvider: async () => ({ id: provider.providerId, name: 'Relay', models: [] }),
+          prepareSessionLaunch: async () => ({
+            ...provider,
+            launch: {
+              env: {},
+              codexThreadConfig: {
+                modelProvider: 'kettu_relay',
+                model: provider.model,
+                config: { model_provider: 'kettu_relay' },
+              },
+            },
+          }),
+        } as never,
+      },
+    )
+    async function complete(sessionId: string, threadId: string, index: number, reply: string) {
+      await vi.waitFor(() =>
+        expect(server.sent('turn/start')[index - 1]).toMatchObject({ threadId }),
+      )
+      const turnId = `turn-${index}`
+      server.notify('turn/started', { threadId, turn: codexTurn(turnId) })
+      server.notify('item/completed', {
+        threadId,
+        turnId,
+        item: { type: 'agentMessage', id: `msg-${index}`, text: reply, phase: null },
+      })
+      server.notify('turn/completed', { threadId, turn: codexTurn(turnId, 'completed') })
+      await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+    }
+    try {
+      await sessions.load()
+      const { id } = await sessions.create({ agentId: 'codex', projectPath: '/repo', provider })
+      for (const [index, reply] of [
+        'Use the existing review branch.',
+        ...Array(3).fill('界'.repeat(2_000)),
+      ].entries()) {
+        await sessions.prompt(id, [{ type: 'text', text: `Request ${index + 1}` }])
+        await complete(id, 'thread-1', index + 1, reply)
+      }
+
+      await sessions.switchAgent({
+        sessionId: id,
+        agentId: 'codex',
+        provider: null,
+        content: [{ type: 'text', text: 'Continue with the agreed branch.' }],
+      })
+      await complete(id, 'thread-2', 5, 'Confirmed.')
+      const [injected] = server.sent('thread/inject_items')
+      expect(injected).toMatchObject({ threadId: 'thread-2' })
+      expect(JSON.stringify(injected)).toContain('Use the existing review branch.')
+      expect(JSON.stringify(injected)).not.toContain('Continue with the agreed branch.')
+      expect((await sessions.open(id)).entries).toContainEqual(
+        expect.objectContaining({ kind: 'takeover', turns: 4, omitted: 0 }),
+      )
+      await sessions.switchAgent({
+        sessionId: id,
+        agentId: other.agentId,
+        content: [{ type: 'text', text: 'First intervening request' }],
+      })
+      await complete(id, 'thread-3', 6, '界'.repeat(2_000))
+      for (let index = 7; index <= 9; index++) {
+        await sessions.prompt(id, [{ type: 'text', text: `Intervening request ${index}` }])
+        await complete(id, 'thread-3', index, '界'.repeat(2_000))
+      }
+      await sessions.switchAgent({
+        sessionId: id,
+        agentId: runtime.agentId,
+        content: [{ type: 'text', text: 'Resume the review.' }],
+      })
+      await complete(id, 'thread-2', 10, 'Review resumed.')
+      expect(server.sent('thread/resume').at(-1)).toMatchObject({ threadId: 'thread-2' })
+      const takeovers = (await sessions.open(id)).entries.filter((item) => item.kind === 'takeover')
+      expect(takeovers.at(-1)).toMatchObject({ turns: 2, omitted: 2 })
+    } finally {
+      await sessions.shutdown()
+      connection.close()
+    }
+  })
+})
+
 describe('Codex compaction failure model switch recovery (#7200)', () => {
   it('renews the Codex thread with carried history when switching models after a stopped or failed compaction', async () => {
     const server = new FakeAppServer()
