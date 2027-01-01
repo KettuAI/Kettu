@@ -1,5 +1,11 @@
 /* The window of one tab: its tools stand in the title row, in one line with the window's own. */
 
+/* No sidebar is ever beside the sheet, which keeps up with the window as it is resized. */
+.kettu-frame.k-tw-frame.ui-as-app {
+  grid-template-columns: var(--frame-gap) minmax(0, 1fr) 0;
+  transition: none;
+}
+
 /* What ends the tab's tools; More and Put back after it are the same on every tab's window. */
 .k-tw-line {
   flex: none;
@@ -126,4 +132,117 @@
   align-items: center;
   gap: 7px;
   max-width: calc(280px * var(--ui-scale));
+}
+
+/* What a pane shows, sized to it, so that the row drags the window beside it; and its tools. */
+.k-tw-place {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 100%;
+}
+.k-tw-place:empty {
+  display: none;
+}
+.k-tw-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+}
+
+/* A change's own window keeps the file's name longest: first the folder goes, then the numbers. */
+@media (width < 620px) {
+  .k-tw-place .kp-diff-name > span {
+    display: none;
+  }
+  .k-tw-tools .kp-doc__hunks > span:first-child {
+    display: none;
+  }
+}
+@media (width < 440px) {
+  .k-tw-place .kp-doc__path ~ *,
+  .k-tw-tools .kp-diff-sep {
+    display: none;
+  }
+}
+
+/* Git's lists stay as they are under a change that is shown in their place. */
+.k-tw-under {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.k-tw-under[data-covered] {
+  visibility: hidden;
+}
+.k-tw-over {
+  position: absolute;
+  inset: 0;
+}
+
+/* A side chat's name is a button, in line with the names of the other kinds. */
+.k-tw-side {
+  gap: 2px;
+}
+.k-tw-side .ks-side__name {
+  max-width: 100%;
+  padding: 0 6px;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+}
+.k-tw-side .k-tw-field[data-renaming] {
+  margin-left: 6px;
+}
+.k-tw-field[data-renaming] > .ks-side__name {
+  visibility: hidden;
+}
+.k-tw-pane .ks-side-pane {
+  --thread-column: calc(760px * var(--ui-scale));
+}
+.k-tw-pane .ks-side-pane .ks-thread .ks-thread__column {
+  max-width: var(--thread-column);
+}
+
+/* A device fills its window, with its hardware buttons in a row of their own under it. */
+.k-tw-system {
+  flex: none;
+  font-size: var(--text-small);
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+[data-tab-window='devices'] .kp-stage {
+  --hw-row: calc(48px * var(--ui-scale));
+  padding: 0;
+}
+[data-tab-window='devices'] .kp-device-screen {
+  padding: 12px;
+}
+[data-tab-window='devices'] .kp-device-screen__room {
+  max-height: none;
+}
+[data-tab-window='devices'] .kp-stage__pill {
+  --ctl-dock-rest: 8px;
+  bottom: calc(var(--hw-row) + 12px);
+}
+[data-tab-window='devices'] .kp-hw {
+  position: static;
+  flex: none;
+  justify-content: center;
+  gap: calc(6px * var(--spacing-scale));
+  height: var(--hw-row);
+  padding: 0;
+  border-top: var(--border-width) solid var(--border-default);
+  border-radius: 0;
+  background: none;
+  translate: none;
+}
+[data-tab-window='devices'] .kp-hw__gap {
+  display: none;
+}
+[data-tab-window='devices'] .kp-hw[data-held] .kp-tool {
+  color: var(--text-disabled);
 }

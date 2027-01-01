@@ -3,6 +3,7 @@
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import type { ContextBreakdown } from '@shared/agent-host'
 import { contextKey } from '@shared/context'
+import { harnessOf } from '@shared/thread'
 import type { ConfigOption, SessionView, TokenTotals } from '@shared/thread'
 import type { ModelTokens } from '../connection'
 import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
@@ -17,6 +18,10 @@ import {
 import { normalizeModel } from '../usage/model'
 import type { Live, Turn } from './live'
 import { CACHE_TTL_MS } from './constants'
+
+/** Whether what a request names are counts: anything else would stay in the session's tokens. */
+const hasCounts = ({ input, output, cacheRead, cacheWrite }: SessionLastRequest): boolean =>
+  [input, output, cacheRead, cacheWrite].every((n) => n === null || (Number.isFinite(n) && n >= 0))
 
 /** When the session's prompt cache expires, from its main thread's latest request, if any. */
 export function cacheExpiresAt(live: Live): number | null {
@@ -55,6 +60,59 @@ export function sumModelTokens(models: ModelTokens[], usage: TokenTotals | null)
   let sum: TokenTotals | null = null
   for (const { tokens } of models) sum = addTokenTotals(sum, { ...tokens, thought: null })
   return { ...sum!, thought: usage?.thought ?? null }
+}
+
+/**
+ * Keeps the session's tokens up with the turn that runs. An agent counts a turn only as it ends, so
+ * in a long one the session would show fewer tokens than its latest request alone. Each request is
+ * added as it ends, and a new count of the same one replaces it.
+ */
+export function countRequest<P extends { changes: Partial<SessionView> }>(live: Live, patch: P): P {
+  const { turn } = live
+  const { lastRequest: request, usage: given } = patch.changes
+  // Tokens that are cleared take what was counted into them along.
+  if (given === null) delete live.untold
+  if (given === null && turn) delete turn.counted
+  // The host itself keeps up the tokens of a subagent.
+  const counts = turn && !turn.ended && !live.replaying && live.record.origin !== 'subagent'
+  if (!counts || given === null) return patch
+  const { usage, lastRequest: last } = live.thread.session
+  const tokens = usage?.tokens ?? null
+  const { counted } = turn
+  // One of a turn before is counted already, whether it comes late or once more.
+  const known = request?.id !== undefined && request.id === last?.id ? last : request
+  const old = known && known.at < turn.startedAt
+  if (typeof request?.output === 'number' && !old && hasCounts(request)) {
+    const { id, output, cacheRead, cacheWrite } = request
+    const input = request.input ?? 0
+    const total = input + output + (cacheRead ?? 0) + (cacheWrite ?? 0)
+    const latest = { total, input, output, thought: null, cacheRead, cacheWrite }
+    const base = id !== undefined && id === counted?.id ? counted.base : tokens
+    turn.counted = { before: tokens, ...counted, id, base, all: addTokenTotals(base, latest) }
+  } else if (!given || !turn.counted) return patch
+  // While a turn runs, a connection gives the tokens it read, maybe from before this count.
+  const next = { ...(given ?? usage ?? { used: 0, size: 0, cost: null }), tokens: turn.counted.all }
+  return { ...patch, changes: { ...patch.changes, usage: next } }
+}
+
+/**
+ * The session's tokens after a turn: the agent's own count, in place of the requests counted. That
+ * of Claude Code also holds stopped turns before it, unless they were lost with their process. So
+ * it goes on top of the first start with which it holds all that is shown. When it holds less, the
+ * rest of this turn is still to be told.
+ */
+export function tokensAfterTurn(live: Live, turn: Turn, own: TokenTotals | null) {
+  const shown = live.thread.session.usage?.tokens ?? null
+  const starts = [...(live.untold ?? []), turn.counted ? turn.counted.before : shown]
+  // An agent that was stopped or failed may report zeros, though its requests went out.
+  const sums = own?.total ? starts.map((before) => addTokenTotals(before, own)) : []
+  const late = harnessOf(live.record.agentId) === 'claude-code'
+  const least = late && (turn.cancelRequested || starts.length > 1) ? (shown?.total ?? 0) : 0
+  const less = sums.filter((sum) => sum.total < least)
+  // One that was stopped may be told in part, which a later start must not be taken for.
+  const all = turn.cancelRequested && less.length > 0 ? undefined : sums[less.length]
+  live.untold = all || !late ? undefined : sums.length > 0 ? less : starts
+  return all ?? shown ?? own
 }
 
 /** The session's model option, for an agent that names no model per turn. */

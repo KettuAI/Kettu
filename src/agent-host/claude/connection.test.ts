@@ -1878,6 +1878,7 @@ describe('a turn', () => {
       })
       // The latest request, from when it went out to its end.
       expect(target.thread.session.lastRequest).toEqual({
+        id: expect.any(Number),
         at: 9_000,
         input: null,
         cacheRead: null,
@@ -6128,6 +6129,35 @@ describe('permissions', () => {
       toolUseID: 'toolu_7',
     })
     expect(target.entry('t:toolu_7')).toMatchObject({ status: 'in_progress' })
+  })
+
+  it('leaves every call auto mode could not check to the user (#13979)', async () => {
+    const kettu = { type: 'http' as const, name: 'kettu', url: 'http://127.0.0.1:9/mcp' }
+    const mcpServers = [{ ...kettu, headers: [], autoAllow: ['set_plan'] }]
+    const { sessionId } = await s.connection.newSession('/repo', { mcpServers, fullAccess: true })
+    const { askWhenAutoModeCannotCheck, canUseTool, permissionMode } = s.sdk.last.options
+    expect(askWhenAutoModeCannotCheck).toBe(true)
+    expect(permissionMode).toBe(process.getuid?.() === 0 ? 'default' : 'bypassPermissions')
+    const child = new Target()
+    s.connection.register(sessionId, target)
+    s.connection.register('child', child)
+    Reflect.get(s.connection, 'children').set('child', sessionId)
+    Reflect.get(s.connection, 'sessions').get(sessionId).stepApprovedTools.add('t1')
+    const suggestions = [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' } as const]
+    const unchecked = { signal: new AbortController().signal, autoModeUnchecked: true, suggestions }
+    const call = (toolUseID: string, name = 'Bash', agentID?: string) =>
+      canUseTool!(name, {}, { ...unchecked, toolUseID, agentID })
+    const calls = [call('t1'), call('t2', 'mcp__kettu__set_plan'), call('t3', 'Bash', 'child')]
+    await settle()
+    expect([target.asked.length, child.asked.length]).toEqual([2, 1])
+    for (const [i, { request, answer }] of [...target.asked, ...child.asked].entries()) {
+      expect(request).toMatchObject({ toolCallId: `t${i + 1}`, mustAsk: true })
+      expect(request.options.map(({ kind }) => kind)).toEqual(['allow_once', 'reject_once'])
+      answer({ optionId: i === 1 ? 'reject' : 'allow-once' })
+    }
+    expect((await Promise.all(calls)).map((r) => r.behavior)).toEqual(['allow', 'deny', 'allow'])
+    await s.connection.newSession('/repo', { hidden: 'side' })
+    expect(s.sdk.last.options.askWhenAutoModeCannotCheck).toBeUndefined()
   })
 
   it('adds the suggested rules for always allow, and denies a rejection or a cancel', async () => {

@@ -44,15 +44,8 @@ import { holdFlushes } from '@renderer/stores/frame-batch'
 import { loadProjectRepositories, showProjects, useGitStore } from '@renderer/stores/git'
 import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
 import { useLaunchLists } from '@renderer/stores/launch-lists'
-import {
-  findProjectForRepoPath,
-  isPathWithinRepo,
-  isProjectRepository,
-  isSingleRootRepoProject,
-  needsRepositorySummaries,
-  resolveActiveRepository,
-  sameRepoPath,
-} from '@renderer/stores/project-repos'
+import { needsRepositorySummaries } from '@renderer/stores/project-repos'
+import { folderRepository, worktreeRepository } from '@renderer/stores/shown-repositories'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
 import { botOfChatSession, openBotChat } from '@renderer/features/bots/open-bot-chat'
 import {
@@ -241,21 +234,7 @@ const MainAreaContent = memo(function MainAreaContent({
   const worktrees = useSessionsStore((s) =>
     shownSessions
       .split('\n')
-      .flatMap((id) => {
-        const wt = s.byId[id]?.worktree
-        if (!wt?.path) return []
-        if (wt.repositories && wt.repositories.length > 0) {
-          const picked = selectedRepos[wt.path]
-          const matched = picked
-            ? wt.repositories.find((entry) => sameRepoPath(entry.path, picked))
-            : undefined
-          if (matched) return [matched.path]
-          const cwd = wt.cwd ?? wt.path
-          const cwdRepo = wt.repositories.find((entry) => isPathWithinRepo(cwd, entry.path))
-          return [cwdRepo?.path ?? wt.repositories[0]!.path]
-        }
-        return [wt.path]
-      })
+      .flatMap((id) => worktreeRepository(s.byId[id]?.worktree, selectedRepos) ?? [])
       .join('\n'),
   )
   // The worktree the latest workflow of each session in view left its files in, once it ended: its
@@ -384,21 +363,15 @@ const MainAreaContent = memo(function MainAreaContent({
       const owners = new Set(places.flatMap(([at, owner]) => (at === folder && owner) || []))
       return owners.size > 0 ? [...owners].map((owner) => [folder, owner]) : [[folder, undefined]]
     })
-    const resolved: string[] = []
-    for (const [folder, owner] of worked) {
-      const project = findProjectForRepoPath(projects, folder, owner)
-      if (!project || isSingleRootRepoProject(project) || !isProjectRepository(project)) {
-        resolved.push(folder)
-        continue
-      }
-      const active = resolveActiveRepository({
-        project,
-        summaries: repositories[project.path],
-        sessionFolder: sameRepoPath(folder, project.path) ? focusedFolder : folder,
-        selectedRepo: selectedRepos[project.path],
-      })
-      if (active) resolved.push(active)
-    }
+    const resolved = worked.flatMap(
+      ([folder, owner]) =>
+        folderRepository(
+          { folder, owner, sessionFolder: focusedFolder },
+          projects,
+          repositories,
+          selectedRepos,
+        ) ?? [],
+    )
     if (leftIn) resolved.push(...leftIn.split('\n'))
     showProjects([...new Set(resolved)])
   }, [paths, worktrees, leftIn, startedFrom, projects, repositories, selectedRepos, focusedFolder])

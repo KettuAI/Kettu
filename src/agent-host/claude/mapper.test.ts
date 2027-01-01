@@ -1,7 +1,8 @@
 // What the Claude Code mapper makes of the SDK's messages, against the same thread model ACP fills.
 
 import os from 'node:os'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { LastRequest } from '@shared/model-requests'
 import {
   applyPatches,
   threadEntries,
@@ -886,6 +887,23 @@ describe('hook lifecycle events (#7029)', () => {
     expect(rows('PreToolUse:LS', 'PreToolUse:mcp__kettu__remember', 'UserPromptSubmit')).toEqual([])
     expect(rows('PreToolUse:TaskCreate', 'PreToolUse:mcp__kettu__set_plan')).toHaveLength(2)
     expect(rows('Stop', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest')).toHaveLength(4)
+    expect(rows('PreToolUse:Task', 'PreToolUse:Write', 'PreToolUse:mcp__kettu__')).toHaveLength(3)
+    const hook = (hook_name: string) => ({ ...failed, hook_event: 'PreToolUse', hook_name })
+    const send = (...content: object[]) => ({ type: 'assistant', message: { content } })
+    const bash = { type: 'tool_use', id: 'b', name: 'Bash' }
+    const web = { type: 'server_tool_use', id: 'w', name: 'web_search' }
+    const done = send({ type: 'web_search_tool_result', tool_use_id: 'w' })
+    const star = { ...hook('PreToolUse:*'), stderr: 'denied' }
+    expect(run([send({ ...bash, name: 'TaskCreate' }), star]).entries).toMatchObject([
+      { status: 'failed', content: [{ markdown: expect.stringContaining(star.stderr) }] },
+    ])
+    expect(run([send(web, bash), star, hook('PreToolUse:web_search')]).entries).toHaveLength(4)
+    expect(run([send(web, bash), done, star]).entries).toHaveLength(2)
+    const inline = hook(`PreToolUse: ${fullPsCommand}`)
+    expect(run([send(bash), inline, hook(fullPsCommand)]).entries).toHaveLength(3)
+    const agent = { ...bash, id: 'a', name: 'Agent' }
+    const task = { type: 'system', subtype: 'task_started', task_id: 's', task_type: 'local_agent' }
+    expect(run([send(agent, bash), { ...task, tool_use_id: 'a' }, star]).entries).toHaveLength(1)
   })
 
   it('preserves full PowerShell command, exit code, stderr, and stdout on failed hook_response', () => {
@@ -1830,6 +1848,54 @@ describe('streaming context usage', () => {
     expect(result.thread.session.usage?.used).toBe(432)
     expect(result.thread.session.lastRequest).toMatchObject({ input: 120, cacheRead: 300 })
     expect(result.effects.filter((effect) => effect.kind === 'request')).toHaveLength(1)
+  })
+
+  afterEach(() => vi.useRealTimers())
+
+  it('numbers each request, and a later count of one keeps its number', () => {
+    vi.useFakeTimers({ now: 7_000 })
+    const event = (fields: object) => ({ type: 'stream_event', uuid: 'event', event: fields })
+    const start = (usage?: object) =>
+      event({ type: 'message_start', message: { id: 'msg', ...(usage ? { usage } : {}) } })
+    const end = (output: number) => [
+      event({ type: 'message_delta', delta: {}, usage: { output_tokens: output } }),
+      event({ type: 'message_stop' }),
+    ]
+    const whole = (input: number) => ({
+      type: 'assistant',
+      uuid: `whole-${input}`,
+      message: {
+        id: 'msg',
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'Done.' }],
+        usage: { input_tokens: input, output_tokens: 12 },
+      },
+    })
+    // Every state of the latest request, with its number counted from the first one's.
+    const states = (...messages: Record<string, unknown>[]) => {
+      const all = run(messages).patches.flatMap((patch) => {
+        const { changes } = patch as { changes?: { lastRequest?: LastRequest } }
+        return changes?.lastRequest ? [changes.lastRequest] : []
+      })
+      return { ids: all.map((state) => state.id! - all[0]!.id!), last: all.at(-1)! }
+    }
+    const first = [start({ input_tokens: 5_000, output_tokens: 1 }), ...end(200)]
+    expect(states(...first).last).toMatchObject({ at: 1_000, output: 200 })
+    const counted = [...first, whole(5_100)]
+    expect(states(...counted).last).toMatchObject({ input: 5_100, output: 200 })
+    const second = [start({ input_tokens: 5_300, output_tokens: 1 }), ...end(30), whole(5_400)]
+    const both = states(...counted, ...second)
+    expect(both.last).toMatchObject({ input: 5_400, output: 30 })
+    expect(both.ids).toEqual([0, 0, 0, 1, 1, 1])
+    // One whose start names no counts has them from its whole message, and a time and output of its own.
+    const unnamed = [...first, start(), ...end(30)]
+    expect(states(...unnamed).last).toMatchObject({ at: 7_000, input: null, output: 30 })
+    const late = states(...unnamed, whole(5_400))
+    expect(late.last).toMatchObject({ at: 7_000, input: 5_400, output: 30 })
+    expect(late.ids).toEqual([0, 0, 1, 1, 1])
+    // The next connection goes on from there, whatever the clock says.
+    vi.setSystemTime(0)
+    expect(states(...first).last.id).toBe(late.last.id! + 1)
   })
 
   it.each([

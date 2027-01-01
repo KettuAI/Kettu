@@ -292,10 +292,13 @@
     "endPage": "Close page",
     "endTerminal": "End terminal…",
     "endTerminals": "End terminals…",
+    "endDevice": "Disconnect device",
+    "deleteSide": "Delete side chat",
     "composed": "Added to the message box of “{{title}}”",
     "drop": "Release to open a window here",
     "terminalLost": "The terminal could not be opened",
-    "pageGone": "This page is closed"
+    "pageGone": "This page is closed",
+    "back": "Back"
   },
   "turnNotice": {
     "open": "Open",

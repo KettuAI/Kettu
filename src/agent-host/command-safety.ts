@@ -834,6 +834,8 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
   const head = commandName(words[0]!)
   const args = words.slice(1)
   if (head === '' || /^[-=]/.test(head) || /^(?:mkfs|newfs)[._]/.test(head)) return true
+  if (head === 'sc' && /\.exe$/i.test(words[0]!)) return !/^(query(ex)?|qc)$/i.test(args[0] ?? '')
+  if (/^(set-content|sc|out-file)$/.test(head)) return true
   if (DESTRUCTIVE.has(head) || OPAQUE.has(head)) return true
   if (SHELLS.has(head) || SCRIPTS.has(head) || PYTHON.test(head)) {
     return unsafeInterpreter(args, open, PYTHON.test(head))
@@ -847,6 +849,7 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
   }
   const manager = PACKAGE_MANAGERS.get(head)
   if (manager) return unsafePackageManager(manager, args, open)
+  if (/^(docker|docker-compose|kubectl|terraform)$/.test(head)) return unsafeInfra(head, args, open)
   switch (head) {
     case 'git':
       return unsafeGit(args, open)
@@ -1048,6 +1051,34 @@ function unsafeDeno(args: readonly string[], open: boolean): boolean {
   if (sub === 'x') return unsafeRunner(args.slice(1), open)
   if (sub === 'run') return unsafeInterpreter(args.slice(1), open, false)
   return false
+}
+
+const INFRA_OPT =
+  /^(docker:(-[cl]|--context|--log-level)|(docker-)?compose:(-[fp]|--(file|project-name|project-directory|env-file|profile|ansi|progress))|buildx:--builder|kubectl:(-[nv]|--(namespace|context|cluster|user|v)))$/
+const KUBE_BAD =
+  /^--(as([-_](group|uid|user[-_]extra))?|cache[-_]dir|certificate[-_]authority|client[-_](certificate|key)|insecure[-_]skip[-_]tls[-_]verify|kubeconfig|kuberc|password|profile([-_]output)?|server|tls[-_]server[-_]name|token|username)(=|$)|^-[^-onlLcv=]*s/
+const DOCKER_SUB = /^(compose|buildx|builder|system|container|image|volume|network|context|stack)$/
+const INFRA_OK =
+  /^(kubectl:(get|describe|logs|explain|top|version|api-resources|api-versions|diff)|docker:(ps|logs|inspect|top|port|history|info|version|images|stats)|(docker-)?compose:(ps|ls|logs|top|port|images|version)|buildx:(ls|du|version)|history:(ls|logs|inspect)|system:(df|info)|container:(ls|list|ps|logs|inspect|top|port|stats)|image:(ls|list|inspect|history)|(network|volume|context):(ls|list|inspect)|context:show|stack:(ls|ps))$/
+function unsafeInfra(group: string, args: readonly string[], open: boolean): boolean {
+  const option = (name: string): boolean => INFRA_OPT.test(`${group}:${name}`)
+  const risky = (flag: RegExp): boolean => open || args.some((a) => flag.test(a))
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (option(arg)) i++
+    else if (option(arg.slice(0, 2)) || option(arg.split('=', 1)[0]!)) continue
+    else if (VERSION_FLAGS.has(arg) || (group === 'docker' && /^(-D|--debug)$/.test(arg))) continue
+    else if (group === 'docker' && DOCKER_SUB.test(arg)) group = arg === 'builder' ? 'buildx' : arg
+    else if (group === 'buildx' && arg === 'history') group = arg
+    else if (group === 'buildx' && arg === 'inspect') return risky(/^--bootstrap(=|$)/)
+    else if (group === 'kubectl' && risky(KUBE_BAD)) return true
+    else if (group !== 'terraform') return !INFRA_OK.test(`${group}:${arg}`)
+    else if (arg.startsWith('-chdir=')) continue
+    else if (arg === 'plan') return risky(/^--?(out|generate-config-out|state-out|backup)(=|$)/)
+    else if (/^(state|workspace)$/.test(arg)) return !/^(list|show)$/.test(args[i + 1] ?? '')
+    else return !/^(version|validate|show|output|graph)$/.test(arg)
+  }
+  return open
 }
 
 const GIT_OPTIONS = new Set([

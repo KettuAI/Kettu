@@ -20,6 +20,44 @@ export function SessionHeading(): ReactNode {
   )
 }
 
+/** What the tab is, where it has no name of its own or says it no better. */
+export function TabName({
+  icon,
+  name,
+  children,
+}: {
+  icon: ReactNode
+  name: string
+  children?: ReactNode
+}) {
+  return (
+    <span className="k-tw-name">
+      <span className="k-tw-mark">{icon}</span>
+      <h1 className="truncate" title={name}>
+        {name}
+      </h1>
+      {children}
+    </span>
+  )
+}
+
+/** The session the window's tab is from, which a click on it shows. */
+export function SessionLink() {
+  const { t } = useTranslation('shell')
+  const session = useTabSession()
+  if (!session) return null
+  return (
+    <button
+      type="button"
+      className="k-tw-session"
+      title={t('tabWindow.showSession')}
+      onClick={() => window.kettu.tabWindows?.showSession()}
+    >
+      {sessionTitle(session)}
+    </button>
+  )
+}
+
 /** The button at the title row's right end, on every tab's window. */
 export function PutBackButton({ className }: { className: string }) {
   const { t } = useTranslation('shell')
@@ -31,7 +69,7 @@ export function PutBackButton({ className }: { className: string }) {
             type="button"
             aria-label={t('tabWindow.putBack')}
             data-tab-put-back=""
-            onClick={putBack}
+            onClick={() => void putBack()}
             className={className}
           />
         }

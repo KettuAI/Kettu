@@ -369,6 +369,69 @@ async function createBot(h: Awaited<ReturnType<typeof startHost>>, repo: string)
 }
 
 describe('Bot work plan-limit automatic continuation (#11759)', () => {
+  it('accepts a child report while the parent waits for a limit reset (#14508)', async () => {
+    const { dir, repo } = await makeRepo()
+    let clock = Date.now()
+    const resetsAt = clock + 3_600_000
+    const h = await startHost(dir, repo, {
+      now: () => clock,
+      limits: [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 100,
+          resetsAt,
+          state: 'reached',
+          observedAt: clock,
+        },
+      ],
+    })
+    const bot = await createBot(h, repo)
+    const parent = await h.bots.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: repo,
+      title: 'Coordinate',
+      prompt: 'Coordinate a revision',
+    })
+    const id = parent.sessionId!
+    await vi.waitFor(() => expect(h.pendingTurns).toHaveLength(1))
+    h.pendingTurns
+      .shift()!
+      .reject(new AgentRequestError('agent_error', 'Rate limit reached for 5-hour window.'))
+    await vi.waitFor(async () => {
+      expect(isBotRequestWaitingLimit(await h.requestOf(bot.id, parent.id))).toBe(true)
+    })
+    expect(h.bots.hasActiveRequestForWorkSession(id)).toBe(false)
+    expect(h.bots.hasUnfinishedRequestForWorkSession(id)).toBe(true)
+    const from = {
+      sessionId: 'prior-work',
+      title: 'Revision',
+      ended: { agent: 'Codex', stopReason: 'end_turn' as const, completedAt: clock },
+    }
+    expect(await h.sessions.deliverBotReport(id, 'Revision done', from)).toBe(true)
+    const { live } = h.sessions as unknown as { live: Map<string, { interSessionTimer: unknown }> }
+    await vi.waitFor(() => expect(live.get(id)?.interSessionTimer).toBeNull())
+    expect(h.pendingTurns).toHaveLength(0)
+    expect(h.sessions.pendingInterSessionOf(id)).toMatchObject([{ from }])
+    expect(await h.requestOf(bot.id, parent.id)).toMatchObject({
+      status: 'running',
+      continuesAt: resetsAt,
+      endedAt: null,
+    })
+    clock = resetsAt + 60_000
+    h.setLimits([])
+    await h.triggerContinue(id)
+    await vi.waitFor(() => expect(h.pendingTurns).toHaveLength(1))
+    h.pendingTurns.shift()!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(() => expect(h.pendingTurns).toHaveLength(1))
+    expect(h.sessions.pendingInterSessionOf(id)).toEqual([])
+    h.pendingTurns.shift()!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(async () =>
+      expect((await h.requestOf(bot.id, parent.id)).status).toBe('delivered'),
+    )
+  })
+
   it('keeps clean worktree, branch, and after-waiter while waiting for limit reset, continues after reset, and cleans up after completion', async () => {
     const { dir, repo } = await makeRepo()
     let clock = 1_800_000_000_000

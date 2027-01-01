@@ -5156,20 +5156,22 @@ export class AgentManager {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
-    slot.unhealthyIdleFlush = (async () => {
+    slot.unhealthyIdleFlush = Promise.resolve().then(async () => {
       try {
         if (this.stopped || !slot.unhealthyRestartPending) return
         if (liveSessionCount(slot, this.hooks) > 0) return
         if (busySessionCount(slot, this.hooks) > 0) return
-        slot.unhealthyRestartPending = false
         if (slot.runtime) {
           this.deps.diagnostics.event(slot.id, 'unhealthy recycle', 'idle after poisoned state')
           await this.stopProcess(slot)
         }
+        slot.unhealthyRestartPending = false
+      } catch (err) {
+        this.deps.diagnostics.log('warn', `${slot.name}: pending flush failed: ${String(err)}`)
       } finally {
         slot.unhealthyIdleFlush = null
       }
-    })()
+    })
   }
 
   /**

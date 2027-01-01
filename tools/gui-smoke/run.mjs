@@ -53,6 +53,9 @@ const onWindows = process.platform === 'win32'
 const settleMs = Number(values['settle-ms'])
 const deadline = Date.now() + Number(values['timeout-ms'])
 
+/** The button of a tab's window that closes it and returns the tab. */
+const PUT_BACK = /^(put back|放回原处)$/i
+
 // Where each layout of the sidebar keeps what the walk clicks.
 const READY = '[data-onboarding-step], [data-kettu-region="sidebar"]'
 const SETTINGS_BUTTON = '[data-ab-item="settings"], [data-kettu-slot="user-action"]'
@@ -640,7 +643,7 @@ async function walkSessionWindow(sessionId) {
 }
 
 /**
- * A terminal and a page each show in a window of their own, and go back to their panel.
+ * Each kind of tab shows in a window of its own, and goes back to its panel.
  * @param {string} sessionId the session the main window shows
  */
 async function walkTabWindows(sessionId) {
@@ -672,6 +675,61 @@ async function walkTabWindows(sessionId) {
   })
   await walkTabWindow('browser', '.k-tw-slot:not([hidden])')
   site.close()
+  for (const kind of ['files', 'git', 'artifacts', 'requests', 'side']) {
+    await step(`tab window: ${kind} in the panel`, async () => {
+      await page
+        .getByRole('button', { name: /^(new tab|新标签页)$/i })
+        .filter({ visible: true })
+        .click()
+      await page.locator(`[data-surface-list] [data-opens="pane:${kind}"]:visible`).click()
+      await page
+        .locator(`${paneOf(kind)}:visible`)
+        .first()
+        .waitFor()
+    })
+    await walkTabWindow(kind, `${paneOf(kind)} > *`)
+  }
+  // The board floats beside the thread here, where it is no tab of the panel.
+  /** @type {import('playwright-core').Page | undefined} */
+  let board
+  await step('tab window: board › open', async () => {
+    await page.evaluate(
+      ([id, projectPath]) =>
+        /** @type {any} */ (window).kettu.tabWindows.open({
+          kind: 'board',
+          id,
+          sessionId: id,
+          projectPath,
+        }),
+      [sessionId, join(root, 'project')],
+    )
+    board = await openedWindow()
+    await showsTab(board, 'board', `${paneOf('board')} > *`)
+  })
+  await step('tab window: board › put back', async () => {
+    if (!board) throw new Error('the board has no window to come back from')
+    const closed = board.waitForEvent('close')
+    await board.getByRole('button', { name: PUT_BACK }).click()
+    await closed
+  })
+}
+
+/**
+ * @param {import('playwright-core').Page} own the window of a tab
+ * @param {string} kind
+ * @param {string} shows what the window has once the tab shows there
+ */
+async function showsTab(own, kind, shows) {
+  await own.locator(`[data-tab-window="${kind}"]`).waitFor({ timeout: 15_000 })
+  await own.locator(shows).first().waitFor()
+  if ((await own.locator('[data-error-boundary]').count()) > 0) {
+    throw new Error(`the window of the ${kind} shows an error`)
+  }
+}
+
+/** @param {string} kind */
+function paneOf(kind) {
+  return `[data-kettu-pane="${kind === 'side' ? 'side-chat' : kind}"]`
 }
 
 /**
@@ -691,20 +749,19 @@ async function walkTabWindow(kind, shows) {
       .getByRole('menuitem', { name: /^(open in its own window|在独立窗口中打开)$/i })
       .click()
     own = await openedWindow()
-    await own.locator(`[data-tab-window="${kind}"]`).waitFor({ timeout: 15_000 })
-    await own.locator(shows).first().waitFor()
+    await showsTab(own, kind, shows)
     // The tab stays in its row, and the panel folds when it has no other tab to show.
     if (alone) await tabs.waitFor({ state: 'detached' })
     else await away.waitFor()
-    if ((await own.locator('[data-error-boundary]').count()) > 0) {
-      throw new Error(`the window of the ${kind} shows an error`)
-    }
   })
   await step(`tab window: ${kind} › put back`, async () => {
     if (!own) throw new Error(`the ${kind} has no window to come back from`)
-    await own.getByRole('button', { name: /^(put back|放回原处)$/i }).click()
+    await own.getByRole('button', { name: PUT_BACK }).click()
     await away.waitFor({ state: 'detached' })
-    await page.locator(`[data-kettu-pane="${kind}"]:visible`).first().waitFor()
+    await page
+      .locator(`${paneOf(kind)}:visible`)
+      .first()
+      .waitFor()
     if (appPages().length !== 1) throw new Error(`the window of the ${kind} stayed open`)
   })
 }

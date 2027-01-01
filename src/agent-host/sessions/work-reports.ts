@@ -22,6 +22,7 @@ export interface WorkReportsHost {
   readonly deps: SessionManagerDeps
   readonly idleReports: IdleReportController
   readonly reportsOwed: Map<string, number>
+  acceptsReports(id: string): boolean
   readonly live: Map<string, Live>
   readonly releasing: Map<string, Promise<void>>
   readonly closing: Map<string, Promise<void>>
@@ -70,7 +71,9 @@ export class WorkReports {
     if (
       live.record.origin === 'bot_work' &&
       (this.host.deps.botWorkReportsTo?.(live.id, starterId) ||
-        (live.record.bot?.botId !== undefined && entry.from.bot?.id === live.record.bot.botId))
+        (live.record.bot?.botId !== undefined &&
+          entry.from.bot?.id === live.record.bot.botId &&
+          !(this.host.has(starterId) && this.host.recordOf(starterId).origin === 'bot_work')))
     ) {
       return null
     }
@@ -271,6 +274,8 @@ export class WorkReports {
       releaseOwed?.()
       this.notifyDroppedRoutineReport(sessionId)
     }
+    const valid = isStillValid
+    isStillValid = () => this.host.acceptsReports(sessionId) && (!valid || valid())
     if (isStillValid && !isStillValid()) {
       notifyDropped()
       return false
@@ -319,6 +324,7 @@ export class WorkReports {
           from,
           interSessionKind: 'notification',
         })
+        if (live.record.lastTurn?.continuesAt != null) return true
         this.host.scheduleInterSessionDelivery(live)
         const { status } = live.thread.session
         if (status === 'failed' || status === 'auth_required') {

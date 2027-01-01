@@ -285,10 +285,13 @@
     "endPage": "关掉网页",
     "endTerminal": "结束终端…",
     "endTerminals": "结束这两个终端…",
+    "endDevice": "断开设备",
+    "deleteSide": "删除侧聊",
     "composed": "已放进「{{title}}」的输入框",
     "drop": "松手，在这里打开窗口",
     "terminalLost": "没能打开终端",
-    "pageGone": "这个网页已经关掉了"
+    "pageGone": "这个网页已经关掉了",
+    "back": "返回"
   },
   "turnNotice": {
     "open": "打开",

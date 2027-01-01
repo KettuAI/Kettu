@@ -3,14 +3,18 @@ import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import type { BrowserState, BrowserTab } from '@shared/browser'
 import {
+  SINGLE_TAB_WINDOWS,
   TAB_WINDOW_KINDS,
+  tabWindowId,
   tabWindowKey,
   type ScreenPoint,
+  type TabWindowFile,
   type TabWindowKind,
   type TabWindowPage,
   type TabWindowState,
   type TabWindowTarget,
 } from '@shared/tab-window'
+import type { OpenGitPane } from '@renderer/features/git/pane/open-pane'
 import { ownTab } from '@renderer/lib/window-role'
 import { panelSession } from './view-panel-keys'
 import type { DocTarget, SidePane } from './view'
@@ -20,7 +24,7 @@ import type { DocTarget, SidePane } from './view'
 
 interface TabWindowsStore {
   windows: readonly TabWindowState[]
-  /** The tab this window shows. A terminal's changes with the terminal that takes its place. */
+  /** The tab this window shows, which for a terminal or a side chat may become another one. */
   own: TabWindowTarget | null
 }
 
@@ -53,32 +57,45 @@ export function tabWindowOf(kind: TabWindowKind, id: string): string | null {
 }
 
 /** `tabWindowOf` for a tab of a panel's row, by its key there. */
-export function windowOfTab(key: string): string | null {
+export function windowOfTab(panel: string, key: string): string | null {
   const at = key.indexOf(':')
   const kind = TAB_WINDOW_KINDS.find((other) => other === key.slice(0, at))
-  return kind === undefined ? null : tabWindowOf(kind, key.slice(at + 1))
+  if (kind === undefined) return null
+  const id = key.slice(at + 1)
+  const sessionId = panelSession(panel)
+  if (sessionId !== null) return tabWindowOf(kind, tabWindowId(kind, sessionId, id))
+  return SINGLE_TAB_WINDOWS.has(kind) || kind === 'diff' ? null : tabWindowOf(kind, id)
 }
 
 /** Whether a tab of a panel's row, by its key there, is in a window of its own instead of here. */
-export function isAwayTab(key: string): boolean {
-  return windowOfTab(key) !== null
+export function isAwayTab(panel: string, key: string): boolean {
+  return windowOfTab(panel, key) !== null
 }
 
-/** Follows which tabs of any row, by their keys there, are in windows of their own. */
-export function useAwayKeys(): ReadonlySet<string> {
+/** Follows which tabs of the panel's row, by their keys there, are in windows of their own. */
+export function useAwayKeys(panel: string): ReadonlySet<string> {
   const keys = useTabWindows(
     useShallow((state) =>
-      TAB_WINDOW_KINDS.flatMap((kind) => awayIn(state, kind).map((id) => `${kind}:${id}`)),
+      TAB_WINDOW_KINDS.flatMap((kind) =>
+        awayIn(state, kind).flatMap((id) => rowKey(panel, kind, id) ?? []),
+      ),
     ),
   )
   return useMemo(() => new Set(keys), [keys])
 }
 
+/** The key that the panel's row has for a window's tab, or null for a tab of another panel. */
+function rowKey(panel: string, kind: TabWindowKind, id: string): string | null {
+  if (SINGLE_TAB_WINDOWS.has(kind)) return id === panel ? `${kind}:` : null
+  if (kind !== 'diff') return `${kind}:${id}`
+  return id.startsWith(`${panel}\n`) ? `${kind}:${id.slice(panel.length + 1)}` : null
+}
+
 /** Brings the window of a row's tab forward; false when it has none. */
-export function showAwayTab(key: string): boolean {
-  const own = windowOfTab(key)
+export function showAwayTab(panel: string, key: string, page?: TabWindowPage): boolean {
+  const own = windowOfTab(panel, key)
   if (own === null) return false
-  window.kettu.tabWindows?.show(own)
+  window.kettu.tabWindows?.show(own, page)
   return true
 }
 
@@ -112,7 +129,7 @@ export function dockedPages(browser: BrowserState | undefined): readonly Browser
   return away.length === 0 ? pages : pages.filter((page) => !away.includes(page.id))
 }
 
-/** Brings the tab's own window forward, an artifact's at `page`; false when it has none. */
+/** Brings the tab's own window forward, at `page` of it; false when it has none. */
 export function showTabWindow(kind: TabWindowKind, id: string, page?: TabWindowPage): boolean {
   const key = tabWindowOf(kind, id)
   if (key === null) return false
@@ -142,9 +159,16 @@ export function pinOwnTabWindow(): void {
 
 /** What a tab's window asks a session's side panel for. */
 export type PanelOpen =
-  | { kind: 'file'; projectPath: string; path: string; line: number | null; root?: string }
+  | ({ kind: 'file' } & TabWindowFile)
   | { kind: 'doc'; doc: DocTarget }
   | { kind: 'pane'; pane: SidePane }
+  /** Git at a page of it, or with its commit box in use. */
+  | { kind: 'git'; projectPath: string; request: OpenGitPane }
+  | { kind: 'terminal' }
+  /** A message of the session's thread. */
+  | { kind: 'message'; entryId: string }
+  /** Deletes a side chat, which can be undone there after the window it was in has closed. */
+  | { kind: 'deleted-side'; id: string }
 
 /**
  * From a tab's window: opens something in the side panel of `panel`'s session, by default the
@@ -153,7 +177,7 @@ export type PanelOpen =
 export function openInSessionPanel(open: PanelOpen, panel?: string): boolean {
   const own = ownTab()
   const sessionId = panel === undefined ? own?.sessionId : panelSession(panel)
-  if (!own || !sessionId) return false
+  if (!own || !sessionId || (own.kind === 'files' && open.kind === 'file')) return false
   window.kettu.sessionWindows?.showInMain({
     main: null,
     projectPath: own.projectPath,

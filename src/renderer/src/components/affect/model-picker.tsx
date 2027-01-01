@@ -1987,6 +1987,7 @@ export function ModelPicker({
       ref={triggerRef}
       type="button"
       className="ui-mdpc__trigger"
+      data-model-picker-trigger=""
       aria-haspopup="dialog"
       aria-expanded={isOpen}
       aria-controls={`${uid}-menu`}

@@ -39,6 +39,7 @@ import { endArtifactPick, useArtifactPickStore } from '@renderer/stores/artifact
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { isAway, useHostsStore, useOtherHosts } from '@renderer/stores/hosts'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { composeInSession } from '@renderer/stores/tab-session'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   isNewSessionNoProjectPanel,
@@ -211,6 +212,7 @@ export default function ArtifactsListPane({
       hostId,
     })
   const reference = (artifact: ArtifactSummary): void => {
+    if (composeInSession({ kind: 'artifact', id: artifact.id })) return
     attachArtifactToDraft(draft, toAttachedArtifact(artifact))
   }
 

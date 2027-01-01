@@ -57,7 +57,7 @@ vi.mock('./window', () => ({
   },
 }))
 
-const { besideWindow, parseTabWindows, TabWindows } = await import('./tab-windows')
+const { besideWindow, parseTabWindows, shapedContent, TabWindows } = await import('./tab-windows')
 
 const page: TabWindowTarget = { kind: 'browser', id: 't1', sessionId: 's', projectPath: '/p' }
 const shell: TabWindowTarget = { kind: 'terminal', id: 'x1', sessionId: 's', projectPath: '/p' }
@@ -169,10 +169,39 @@ describe('after a restart', () => {
     expect(
       parseTabWindows({
         version: 1,
-        windows: [entry, entry, { ...entry, kind: 'files' }, { ...entry, sessionId: null }, null],
+        windows: [
+          entry,
+          entry,
+          { ...entry, kind: 'computer' },
+          { ...entry, sessionId: null },
+          null,
+        ],
       }),
     ).toEqual([entry])
     expect(parseTabWindows({ version: 2, windows: [entry] })).toEqual([])
+  })
+
+  it('opens what a session has one of again, and no device, which no session holds by then', () => {
+    const entry = { ...shell, kind: 'files', id: 's', pinned: false, state: null, url: null }
+    const device = { ...entry, kind: 'devices', id: 'ios:1' }
+    expect(parseTabWindows({ version: 1, windows: [device, entry] })).toEqual([entry])
+  })
+})
+
+describe('a window of a device', () => {
+  const upright = { width: 400, height: 800, around: { width: 20, height: 100 } }
+
+  it('fits the screen into the room it had', () => {
+    expect(shapedContent({ width: 420, height: 900 }, upright)).toEqual({ width: 420, height: 900 })
+    expect(shapedContent({ width: 620, height: 900 }, upright)).toEqual({ width: 420, height: 900 })
+  })
+
+  it('lies down with the device, whose screen stays as large', () => {
+    const lying = { ...upright, width: 800, height: 400 }
+    expect(shapedContent({ width: 420, height: 900 }, lying, upright)).toEqual({
+      width: 820,
+      height: 500,
+    })
   })
 })
 

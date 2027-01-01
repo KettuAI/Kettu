@@ -240,9 +240,14 @@ export class ContextCompaction {
       this.host.idleCompacts.disarm(sessionId)
       // What the next request reads is the summary, which says nothing about the resume.
       live.resumeRead = null
+      const { untold } = live
       this.startBackgroundCompact(live, 'idle', `Idle /compact (${usage.used}/${usage.size})`, {
         settled: (outcome, result) => {
           if (result) this.recordIdleCompactUsage(live, result)
+          // What was still to be told came with its count, or is lost with it.
+          const counts = result && [result.tokens, ...result.models.map((model) => model.tokens)]
+          const told = counts ? counts.some((count) => count?.total) : outcome === 'failed'
+          if (told && live.untold === untold) live.untold = undefined
           if (outcome === 'succeeded') this.host.contextUsage.refreshContext(live, 0, true)
         },
       })
@@ -346,7 +351,7 @@ export class ContextCompaction {
         const failed =
           [...run.entryIds].some((id) => {
             const entry = live.thread.byId[id]
-            return entry?.kind === 'compaction' && entry.status === 'failed'
+            return entry?.kind === 'compaction' && ['failed', 'cancelled'].includes(entry.status)
           }) || failedCompactions().some((id) => !failedBefore.has(id))
         if (result.stopReason === 'end_turn' && !failed) {
           outcome = 'succeeded'
@@ -396,7 +401,7 @@ export class ContextCompaction {
   }
 
   /** Ends only the dividers belonging to `run` that did not finish, which no turn's end does. */
-  private endBackgroundCompactions(
+  endBackgroundCompactions(
     live: Live,
     run: ProactiveCompactRun,
     outcome: 'failed' | 'aborted',

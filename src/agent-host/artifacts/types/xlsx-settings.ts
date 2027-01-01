@@ -12,6 +12,7 @@ import {
 } from '@shared/sheet-protection'
 import { hiddenSpans } from '@shared/sheet-lines'
 import { sheetParts } from '@shared/xlsx-read'
+import { sheetMetadata } from './xlsx-cells'
 
 export interface SheetSettings {
   /** Rows the file does not list are hidden, as when every row past the content is. */
@@ -56,9 +57,7 @@ export async function readXlsxSettings(bytes: Uint8Array): Promise<XlsxSettings>
   const sheets = new Map<string, SheetSettings>()
   for (const { name, part } of await sheetParts(zip)) {
     const xml = (await readText(zip, part)) ?? ''
-    // The cells, most of the file, hold neither.
-    const head = xml.slice(0, Math.max(0, xml.indexOf('sheetData')))
-    const rest = xml.slice(Math.max(0, xml.lastIndexOf('sheetData')))
+    const { head, rest } = sheetMetadata(xml)
     const { protection, unread } = protectionIn(rest, 'sheetProtection', SHEET_PROTECTION)
     sheets.set(name, {
       flat: new Set([...xml.matchAll(FLAT_ROW)].map((row) => Number(row[1]))),

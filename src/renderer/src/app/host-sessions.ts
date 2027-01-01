@@ -8,6 +8,7 @@
 
 import type { HostEvent, Project, ProjectGroup, SessionSummary } from '@shared/agent-host'
 import { rawSessionId, sessionKey } from '@shared/session-keys'
+import { toPortRequestError } from '@shared/port-rpc'
 import type { HostSettingsPart } from '@shared/remote/host-admin'
 import type { HostStatus } from '@shared/remote/hosts'
 import type { TerminalEvent } from '@shared/terminal-host'
@@ -206,8 +207,11 @@ async function readHostAgentOrder(
   options?: { shouldApply?: () => boolean },
 ): Promise<void> {
   if (!window.kettu.hosts?.request) return
-  const part = (await window.kettu.hosts.request(hostId, 'settings.get', undefined)) as
-    HostSettingsPart | undefined
+  const part = (await window.kettu.hosts
+    .request(hostId, 'settings.get', undefined)
+    .catch((error: unknown) => {
+      throw toPortRequestError(error)
+    })) as HostSettingsPart | undefined
   if (options?.shouldApply && !options.shouldApply()) return
   if (part && Array.isArray(part.agentOrder)) {
     setHostAgentOrder(hostId, part.agentOrder)

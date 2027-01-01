@@ -1,6 +1,7 @@
 // Whether a turn is moving, read from its thread and patches.
 
 import type { Patch, SessionView, ThreadEntry, ThreadState, TurnWaitState } from '@shared/thread'
+import { harnessOf } from '@shared/thread'
 import type { MapperEffect } from '../session-updates'
 
 /** Thread entry kinds that are external records or passive notices rather than output of a running turn. */
@@ -304,12 +305,15 @@ export function hasTurnStreamActivity(
 
 /** Whether a patch applied during a turn adds visible output, work, or steered input to it. */
 export function isTurnOutputPatch(thread: ThreadState, patch: Patch): boolean {
+  // agy's compactions show from their start, but are output only once they are done.
+  const agy = harnessOf(thread.session.agentId) === 'antigravity'
   if (patch.op === 'entry.add') {
     if (NON_TURN_OUTPUT_KINDS.has(patch.entry.kind)) return false
     if (patch.entry.kind === 'agent') {
       return patch.entry.markdown !== '' || patch.entry.attachments.length > 0
     }
     if (patch.entry.kind === 'thought') return patch.entry.markdown !== ''
+    if (agy && patch.entry.kind === 'compaction') return patch.entry.status === 'completed'
     return true
   }
   if (patch.op === 'entry.appendText' && patch.text !== '') {
@@ -323,6 +327,8 @@ export function isTurnOutputPatch(thread: ThreadState, patch: Patch): boolean {
     const entry = thread.byId[patch.id]
     if (!entry) return false
     if (entry.kind === 'plan') return true
+    if (agy && entry.kind === 'compaction')
+      return (patch.changes as { status?: string }).status === 'completed'
     if (entry.kind === 'agent') {
       const changes = patch.changes as Partial<Extract<ThreadEntry, { kind: 'agent' }>>
       return (
