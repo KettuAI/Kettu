@@ -191,10 +191,11 @@ const TOKEN_PREFIX_RE =
   /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9]{8,}\b/g
 const SECRET_KV_RE =
   /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token)\s*[:=]\s*\S+/gi
-const QUOTED = /"[^"\p{Cc}]*"|(?:(?<!\w)|(?='(?:file:|[a-z]:|[~\\/])))'[^'\p{Cc}]*'/giu
+const QUOTED =
+  /"[^"\p{Cc}]*"|`[^`\p{Cc}]*`|(?:(?<!\w)|(?='(?:file:\/|[a-z]:[\\/]|~[\\/]|\\\\[^\\]+\\|\/+[^/]+\/)))'[^'\p{Cc}]*'/giu
 const QUOTED_PATH = /^(?:file:\/|[a-z]:[\\/]|~[\\/]|\\\\[^\\]+\\|\/+[^/]+\/)/i
 const FILE_OR_DRIVE = /(?:[a-z]:\\|(?<![a-z])(?:file:\/+|[a-z]:\/(?!\/)))[^\s"'<>|]+(?<![),;\]])/
-const UNC_PATH_RE = /\\\\[^\s"'\\]+\\[^\s"']+/g
+const UNC_PATH_RE = /\\\\[^\s"'\\<>|]+\\[^\s"'<>|]+(?<![),;\]])/
 const HOME_PATH = /(?<![\w./-])~[\\/][^\s"'<>|]+(?<![),;\]])/
 const UNIX_PATH = /(?:(?<![\w.:/~%#?&@+-])|(?<=:)(?!\/\/))\/+[^/\s"'<>|]+\/[^\s"'<>|]+(?<![),;\]])/
 const PATHS = [/(https?:\/\/[^\s"'<>|]+)/, UNC_PATH_RE, FILE_OR_DRIVE, HOME_PATH, UNIX_PATH]
@@ -212,7 +213,7 @@ function sanitizeText(raw: string, maxChars: number): string {
     .replace(TOKEN_PREFIX_RE, '')
     .replace(SECRET_KV_RE, '')
     .replace(EMAIL_RE, '')
-    .replace(PATH_RE, (m, url, i, s) => url ?? (/[),;\]]/.test(s[i + m.length]) ? '' : ' '))
+    .replace(PATH_RE, (m, url, i, s) => url ?? (/[),;\]]/.test(s[i + m.length] ?? '') ? '' : ' '))
     .replace(/\s+/g, ' ')
     .trim()
   if (text.length > maxChars) {
@@ -421,8 +422,8 @@ function finiteTimestamp(value: number | null | undefined): number | null {
 /** Builds a strictly sanitized, read-only multi-host snapshot from the current main-process feeds. */
 export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnapshot {
   const hosts: IslandSnapshotHost[] = []
-  const hostsById = new Map(input.hosts.filter((h) => h.id !== 'local').map((h) => [h.id, h]))
-  const cleanName = (n: unknown) => typeof n === 'string' && sanitizeText(n, MAX_PROJECT_NAME_CHARS)
+  const byId = new Map(input.hosts.filter((h) => h.id !== 'local').map((h) => [h.id, h]))
+  const clean = (n: unknown) => typeof n === 'string' && sanitizeText(n, MAX_PROJECT_NAME_CHARS)
   const candidates: {
     session: IslandSnapshotSession
     updatedAt: number
@@ -511,8 +512,7 @@ export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnap
               : safeRunningActivity(summary, summary.activity ?? null)
 
       const model = summary.model ? sanitizeText(summary.model, MAX_MODEL_CHARS) || null : null
-      const name = liveBotName(host, summary, hostsById)
-      const botName = cleanName(name) || cleanName(summary.bot?.botName) || null
+      const botName = clean(liveBotName(host, summary, byId)) || clean(summary.bot?.botName) || null
       const title = input.includeSessionTitles && summary.title
       const plan =
         summary.plan && summary.plan.total > 0
