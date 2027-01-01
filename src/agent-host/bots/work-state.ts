@@ -2,6 +2,7 @@
 // and for a look at the session later.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { isQuotaLimitLastTurn } from '@shared/at-limit'
 import { lastTurnError, type BotRequest } from '@shared/bots'
 import type { StopReason } from '@shared/thread'
 
@@ -35,7 +36,7 @@ export function markRequestWaitingLimit(
 
 export function workStateOf(summary: SessionSummary) {
   const continuesAt =
-    summary.lastTurn?.reason === 'limit' &&
+    isQuotaLimitLastTurn(summary.lastTurn) &&
     typeof summary.lastTurn.continuesAt === 'number' &&
     Number.isFinite(summary.lastTurn.continuesAt)
       ? summary.lastTurn.continuesAt
@@ -45,8 +46,9 @@ export function workStateOf(summary: SessionSummary) {
     permissionCount: summary.permissionCount,
     error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
-    lastTurnReason: summary.lastTurn?.reason ?? null,
+    lastTurnReason: continuesAt !== null ? ('limit' as const) : (summary.lastTurn?.reason ?? null),
     ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
+    ...(summary.lastTurn?.limit && { limitWindow: summary.lastTurn.limit.label }),
     workPending: summary.workPending === true,
     outsideTurns: true as const,
     ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),

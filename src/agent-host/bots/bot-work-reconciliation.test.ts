@@ -56,6 +56,7 @@ function fakeAgent(id: AgentId, name: string): ReturnType<BotManagerDeps['agents
     state: 'ready',
     installed: true,
     authenticated: true,
+    limits: [],
     kettuServer: { runs: true, ready: true },
     capabilities: { mcp: true, mcpHttp: true, resumeSession: true, forkSession: false },
     version: '1.0.0',
@@ -467,6 +468,175 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       await runWork(manager, botId, 'cancelled')
       expect(await marks(manager, botId)).toEqual({ workFailed: false, unread: false })
     })
+  })
+
+  describe('quota wait notices (#13417)', () => {
+    async function start() {
+      const manager = makeManager()
+      await manager.load()
+      const bot = await manager.create({
+        name: 'Ops Bot',
+        handle: 'ops',
+        agentId: 'antigravity',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      })
+      const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Run work' })
+      const job = {
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Check release',
+        prompt: 'Run tests',
+      }
+      const wait: BotWorkSessionState = {
+        status: 'ready',
+        permissionCount: 0,
+        error: '5-hour limit reached. Bearer private-value',
+        lastTurnReason: 'limit',
+        lastTurnEndedAt: clock + 100,
+        lastTurnContinuesAt: clock + 3_600_000,
+        workPending: false,
+      }
+      return { manager, mainId, job, wait }
+    }
+
+    it('wakes the chat once across reconciliation and restart, then again for a new agent', async () => {
+      const { manager, mainId, job, wait } = await start()
+      const request = await manager.dispatch(job)
+      const sessionId = request.sessionId!
+      const notices = () => fake.sent.filter((m) => m.from?.sessionId === sessionId)
+      fake.workStates.set(sessionId, wait)
+      await Promise.all([
+        manager.workOf(job.botId),
+        manager.onLocalSessionUpdate({ sessionId, ...wait }),
+      ])
+      expect(notices()).toHaveLength(1)
+      expect(notices()[0]).toMatchObject({
+        sessionId: mainId,
+        kettu: true,
+        from: { report: false },
+      })
+      const text = notices()[0]!.text
+      expect(text).toContain(`[${request.id}]`)
+      expect(text).toContain(`sessionId=${sessionId}`)
+      expect(text).toContain('5-hour')
+      expect(text).toContain('antigravity')
+      expect(text).toContain(new Date(wait.lastTurnContinuesAt!).toISOString())
+      expect(text).toContain('switch_session_agent')
+      expect(text).toContain('stop_session')
+      expect(text).not.toContain('private-value')
+      expect(fake.stopped).toEqual([])
+      await manager.dispose()
+
+      const restored = makeManager()
+      await restored.load()
+      expect(await restored.workOf(job.botId)).toMatchObject([
+        { status: 'running', continuesAt: wait.lastTurnContinuesAt, endedAt: null, error: null },
+      ])
+      expect(notices()).toHaveLength(1)
+      const switched = {
+        sessionId,
+        ...wait,
+        worker: { agentId: 'claude-code' as const },
+        lastTurnEndedAt: clock + 200,
+      }
+      // A switch closes the session with the previous agent's last turn until the next turn opens.
+      await restored.onLocalSessionUpdate({ ...switched, ...wait, status: 'closed' })
+      expect(notices()).toHaveLength(1)
+      await restored.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+      await restored.onLocalSessionUpdate(switched)
+      await restored.onLocalSessionUpdate(switched)
+      expect(notices()).toHaveLength(2)
+      expect(notices()[1]!.text).toContain('claude-code')
+    })
+
+    it('routes to the parent work session and suppresses a second wait while it stops', async () => {
+      const { manager, mainId, job, wait } = await start()
+      const parent = await manager.dispatch({ ...job, projectPath: '', workspace: true })
+      const child = await manager.dispatch({ ...job, parentSessionId: parent.sessionId! })
+      const update = { ...wait, sessionId: child.sessionId!, status: 'failed' }
+      await manager.onLocalSessionUpdate(update)
+      expect(fake.reports).toMatchObject([
+        { sessionId: parent.sessionId, from: { sessionId: child.sessionId, report: false } },
+      ])
+      expect(fake.reports[0]!.from.ended).toBeUndefined()
+      const stop = {
+        callerSessionId: mainId,
+        targetHostId: null,
+        sessionId: parent.sessionId!,
+        cascade: false,
+      }
+      const stopId = manager.beginSessionStop(stop)
+      await manager.onLocalSessionUpdate({ ...update, lastTurnContinuesAt: clock + 7_200_000 })
+      await manager.finishSessionStop({ ...stop, stopId, sessionIds: [stop.sessionId] })
+      expect(fake.reports).toHaveLength(1)
+      expect(fake.sent.some((m) => m.from?.sessionId === child.sessionId)).toBe(false)
+    })
+
+    it.each([false, true])('suppresses a wait racing stop (cascade=%s)', async (cascade) => {
+      const { manager, mainId, job, wait } = await start()
+      const { sessionId } = await manager.dispatch(job)
+      const update = { ...wait, sessionId: sessionId!, status: 'failed' }
+      const saving = manager.onLocalSessionUpdate(update)
+      const stop = {
+        callerSessionId: mainId,
+        targetHostId: null,
+        sessionId: sessionId!,
+        cascade,
+      }
+      const stopId = manager.beginSessionStop(stop)
+      await saving
+      await manager.finishSessionStop({ ...stop, stopId, sessionIds: [sessionId!] })
+      await manager.onLocalSessionUpdate({ ...update, lastTurnContinuesAt: clock + 7_200_000 })
+      expect(fake.sent.some((m) => m.from?.sessionId === sessionId)).toBe(false)
+      expect((await manager.workOf(job.botId))[0]!.status).toBe(cascade ? 'cancelled' : 'paused')
+    })
+
+    it('respects a silent routine, an archived request and a paused Bot', async () => {
+      const { manager, job, wait } = await start()
+      const silent = await manager.dispatch({
+        ...job,
+        source: { kind: 'routine', routineId: 'quiet', reportPolicy: 'never' },
+      })
+      await manager.onLocalSessionUpdate({ ...wait, sessionId: silent.sessionId! })
+      const archived = await manager.dispatch(job)
+      await manager.onLocalSessionUpdate({
+        ...wait,
+        sessionId: archived.sessionId!,
+        archivedAt: clock,
+      })
+      const paused = await manager.dispatch(job)
+      await manager.setPaused(job.botId, true)
+      await manager.onLocalSessionUpdate({ ...wait, sessionId: paused.sessionId! })
+      expect(fake.sent.filter((m) => m.text.includes('[Bot work limit notice'))).toEqual([])
+    })
+
+    it.each([true, false])(
+      'redirects the notice after archiving the source chat (nonempty=%s)',
+      async (startTurn) => {
+        const { manager, mainId, job, wait } = await start()
+        const chat = await manager.openSiblingChat({
+          callerSessionId: mainId,
+          title: 'Release review',
+          brief: 'Check tests',
+          startTurn,
+        })
+        const request = await manager.dispatch({
+          ...job,
+          source: { kind: 'main', sessionId: chat.sessionId },
+        })
+        await manager.archiveChat(job.botId, chat.chatId)
+        await manager.onLocalSessionUpdate({ ...wait, sessionId: request.sessionId! })
+        const messages = fake.sent.filter((m) => m.from?.sessionId === request.sessionId)
+        expect(messages).toMatchObject([{ sessionId: mainId }])
+        expect(messages[0]!.text).toContain(
+          startTurn ? '"Release review" was archived' : 'was removed',
+        )
+        expect(messages[0]!.text).not.toContain('completion report')
+        expect(messages[0]!.text).toContain('redirected')
+        expect(messages[0]!.from?.ended).toBeUndefined()
+      },
+    )
   })
 
   it('does not leak bot work hold or concurrency slots for superseded non-terminal attempts', async () => {

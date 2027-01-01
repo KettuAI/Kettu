@@ -12,6 +12,7 @@ import {
   type SessionSummary,
   type SessionSummaryResult,
 } from '@shared/agent-host'
+import { isQuotaLimitLastTurn } from '@shared/at-limit'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import {
   botProjectBasename,
@@ -828,7 +829,7 @@ export async function stopRemoteBotSession(params: {
 }
 
 function summaryContinuesAt(summary: SessionSummary): number | null {
-  if (summary.lastTurn?.reason !== 'limit') return null
+  if (!isQuotaLimitLastTurn(summary.lastTurn)) return null
   const at = summary.lastTurn.continuesAt
   return typeof at === 'number' && Number.isFinite(at) ? at : null
 }
@@ -840,8 +841,9 @@ function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
     permissionCount: summary.permissionCount,
     error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
-    lastTurnReason: summary.lastTurn?.reason ?? null,
+    lastTurnReason: continuesAt !== null ? 'limit' : (summary.lastTurn?.reason ?? null),
     ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
+    ...(summary.lastTurn?.limit && { limitWindow: summary.lastTurn.limit.label }),
     workPending: summary.workPending === true,
     ...workerOfSummary(summary),
     ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
@@ -1120,8 +1122,9 @@ export function botRemoteSessionUpdateEvent(
     archivedAt: summary.archivedAt,
     workPending: summary.workPending === true,
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
-    lastTurnReason: summary.lastTurn?.reason ?? null,
+    lastTurnReason: continuesAt !== null ? 'limit' : (summary.lastTurn?.reason ?? null),
     ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
+    ...(summary.lastTurn?.limit && { limitWindow: summary.lastTurn.limit.label }),
     ...workerOfSummary(summary),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
     ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),

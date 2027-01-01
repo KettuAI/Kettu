@@ -3,6 +3,7 @@ import {
   isBotRequestWaitingLimit,
   type Bot,
   type BotRequest,
+  type BotWorkSessionState,
 } from '@shared/bots'
 import type { RoutineReportPolicy } from '@shared/routines'
 import type { FromSession } from '@shared/thread'
@@ -367,18 +368,36 @@ export class WorkStall {
     )
   }
 
+  limitNotice(bot: Bot, request: BotRequest, state: Partial<BotWorkSessionState>) {
+    const { agentId: agent, continuesAt: at } = request
+    if (!at || request.status !== 'running' || !Number.isFinite(new Date(at).getTime())) return
+    if (state.lastTurnContinuesAt !== at) return
+    // A switch can still show the previous worker's last turn until the next one starts.
+    const key = `${state.lastTurnEndedAt ?? agent}:${at}`
+    if (request.limitNoticeKey === key || request.archivedAt != null || request.supersededBy) return
+    request.limitNoticeKey = key
+    const hint = state.limitWindow ?? state.error
+    return () => void this.deliverWorkStallNotice(bot, request, { at, hint, agent })
+  }
+
   /** Delivers a non-destructive stall notice for a still-running Bot work sub-session to its parent. */
   private async deliverWorkStallNotice(
     bot: Bot,
     request: BotRequest,
-    details: {
-      silentMs: number
-      signal: 'reply' | 'delivery' | 'reply_and_delivery'
-      replyPreview: string | null
-      lingeringTasks: readonly string[]
-    },
+    details: Parameters<typeof workStallNoticeText>[1],
   ): Promise<boolean> {
-    if (this.host.disposed()) return false
+    const stale = () =>
+      this.host.disposed() ||
+      this.host.bots.get(bot.id)?.paused !== false ||
+      this.host.requests.get(request.id) !== request ||
+      !request.sessionId ||
+      request.status !== 'running' ||
+      request.archivedAt !== null ||
+      request.supersededBy ||
+      this.host.isStoppingSession(request.targetHostId, request.sessionId) ||
+      ('at' in details && (request.agentId !== details.agent || request.continuesAt !== details.at))
+    if (stale()) return false
+    const minutes = 'silentMs' in details ? Math.max(1, Math.round(details.silentMs / 60_000)) : 0
     const from: FromSession = {
       sessionId: request.sessionId ?? request.id,
       title: request.title,
@@ -386,7 +405,7 @@ export class WorkStall {
         ? { hostId: request.targetHostId, hostName: request.targetHostName }
         : {}),
       report: false,
-      event: { kind: 'work_stall', minutes: Math.max(1, Math.round(details.silentMs / 60_000)) },
+      ...(minutes && { event: { kind: 'work_stall' as const, minutes } }),
       ...this.host.outsideMark(request),
     }
 
@@ -396,7 +415,10 @@ export class WorkStall {
       if (
         !parent ||
         BOT_TERMINAL_STATUSES.has(parent.status) ||
+        parent.status === 'paused' ||
+        parent.supersededBy ||
         !parent.sessionId ||
+        this.host.isStoppingSession(parent.targetHostId, parent.sessionId) ||
         parent.archivedAt !== null ||
         !deliver
       ) {
@@ -421,7 +443,9 @@ export class WorkStall {
     const currentBot = this.host.bots.get(bot.id)
     if (!currentBot || currentBot.paused) return false
 
-    const requestedChat = this.host.chatSessionOfRequest(currentBot, request)
+    const requestedChat =
+      (request.source.kind === 'main' && request.source.sessionId) ||
+      this.host.chatSessionOfRequest(currentBot, request)
     if (!requestedChat) return false
 
     const isSibling = requestedChat !== currentBot.mainSessionId
@@ -441,6 +465,7 @@ export class WorkStall {
       targetSessionId = fallback
     }
 
+    if (this.host.isStoppingSession(null, targetSessionId)) return false
     const rounds = this.host.unattendedRounds.get(currentBot.id) ?? 0
     if (
       currentBot.limits.maxUnattendedRounds !== null &&
@@ -486,7 +511,7 @@ export class WorkStall {
       await sendToTarget(targetSessionId, redirected)
       return true
     } catch (error: unknown) {
-      if (this.host.disposed()) {
+      if (stale()) {
         this.host.rollbackUnattendedRound(currentBot.id, resetGen)
         return false
       }
@@ -497,6 +522,7 @@ export class WorkStall {
         latestBot !== undefined &&
         !latestBot.paused &&
         latestBot.mainSessionId !== null &&
+        !this.host.isStoppingSession(null, latestBot.mainSessionId) &&
         latestBot.mainSessionId !== targetSessionId &&
         this.host.isChatSessionActive(latestBot, latestBot.mainSessionId) &&
         (!this.host.isChatSessionActive(latestBot, targetSessionId) ||
