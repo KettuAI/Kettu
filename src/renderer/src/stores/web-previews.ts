@@ -1,9 +1,10 @@
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect } from 'react'
 import { create } from 'zustand'
 import type { PluginLinkCard } from '@shared/plugin-refs'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 import { countCache } from '@renderer/lib/cache-sizes'
 import { hostAt } from '@renderer/lib/host'
+import { limitLinkCards } from './link-card-limit'
 import { useSettingsStore } from './settings-store'
 
 export type WebPreviewState =
@@ -18,6 +19,12 @@ export const useWebPreviewsStore = create<WebPreviewsStore>()(() => ({ cards: {}
 countCache('webCards', () => Object.keys(useWebPreviewsStore.getState().cards).length)
 
 const MAX_CACHED = 250
+const limit = limitLinkCards<WebPreviewState>(
+  () => useWebPreviewsStore.getState().cards,
+  (cards) => useWebPreviewsStore.setState({ cards }),
+  MAX_CACHED,
+)
+countCache('webCardsKb', limit.sizeKb)
 const keyOf = (hostId: string | null): string => hostId ?? ''
 const previewKey = (hostId: string | null, url: string): string => {
   const parsed = URL.parse(url)
@@ -30,14 +37,8 @@ const previewKey = (hostId: string | null, url: string): string => {
 const inFlight = new Set<string>()
 
 function setPreview(key: string, next: WebPreviewState): void {
-  useWebPreviewsStore.setState((state) => {
-    const cards = { ...state.cards, [key]: next }
-    const keys = Object.keys(cards)
-    if (keys.length > MAX_CACHED) {
-      for (const oldest of keys.slice(0, keys.length - MAX_CACHED)) delete cards[oldest]
-    }
-    return { cards }
-  })
+  useWebPreviewsStore.setState((state) => ({ cards: { ...state.cards, [key]: next } }))
+  limit.check()
 }
 
 function webLinkPreviewsEnabled(
@@ -78,6 +79,8 @@ export function useWebPreviewCard(
   const key = active ? previewKey(hostId, url) : ''
   const state = useWebPreviewsStore((s) => (key ? s.cards[key] : undefined))
   const missing = state === undefined
+  // With the commit that shows it, so that no check comes between the two.
+  useLayoutEffect(() => (key ? limit.hold(key) : undefined), [key])
   useEffect(() => {
     if (active && missing) lookUp(hostId, url)
   }, [active, missing, hostId, url])
