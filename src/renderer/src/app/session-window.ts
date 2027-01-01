@@ -135,7 +135,7 @@ function unsavedInPanel(sessionId: string): ReturnType<typeof unsavedFiles> {
 }
 
 /** Saves the files edited in the session's side panel with `save`; false when one could not be. */
-async function savePanel(sessionId: string, save: typeof saveFile): Promise<boolean> {
+export async function savePanel(sessionId: string, save: typeof saveFile): Promise<boolean> {
   const saved = await Promise.all(
     unsavedInPanel(sessionId).map((file) => save(file.projectPath, file.path)),
   )

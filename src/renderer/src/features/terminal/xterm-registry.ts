@@ -895,7 +895,7 @@ export function askAboutSelection(instance: Instance): boolean {
   if (!text) return false
   const fence = text.includes('```') ? '````' : '```'
   const quote = `${fence}\n${text}\n${fence}\n`
-  if (!composeInSession(quote)) {
+  if (!composeInSession({ kind: 'text', text: quote })) {
     emitAppEvent({ kind: 'insert-into-composer', sessionId: null, text: quote })
   }
   instance.term.clearSelection()

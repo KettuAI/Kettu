@@ -1,4 +1,4 @@
-import { createContext, useSyncExternalStore } from 'react'
+import { createContext, useCallback, useSyncExternalStore } from 'react'
 
 // What the title row of a tab's window lends the tab it shows: its tools stand there, so the
 // window has one row over its content.
@@ -27,4 +27,30 @@ function subscribe(onChange: () => void): () => void {
 
 export function useTitleRoom(): TitleRoom {
   return useSyncExternalStore(subscribe, read)
+}
+
+/** Below this, the title row of a session's files has the current one alone, and fewer tools. */
+export const FILES_NARROW = 620
+/** And below this none but those that change what shows. */
+export const FILES_TIGHT = 440
+/** Below this, Git's window has its lists alone, as the side panel does. */
+export const GIT_NARROW = 720
+/** Below this, the title row of a device's window has one tool. */
+export const DEVICE_NARROW = 480
+/** Below this, a swarm's timeline shows no more time than in the side panel. */
+export const SWARM_NARROW = 720
+/** Below this, the board's window has one column of cards. */
+export const BOARD_NARROW = 640
+
+export function useNarrowerThan(width: number): boolean {
+  const query = `(width < ${width}px)`
+  const follow = useCallback(
+    (onChange: () => void) => {
+      const list = window.matchMedia(query)
+      list.addEventListener('change', onChange)
+      return () => list.removeEventListener('change', onChange)
+    },
+    [query],
+  )
+  return useSyncExternalStore(follow, () => window.matchMedia(query).matches)
 }

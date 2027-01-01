@@ -25,6 +25,19 @@ const MARKS: Record<TabWindowKind, string> = {
   terminal: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/>',
   artifact:
     '<circle cx="7.5" cy="16.5" r="4"/><rect x="13.5" y="13" width="7" height="7" rx="1.5"/><path d="m12 3.5 4 6.5H8Z"/>',
+  files:
+    '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.6l2.4 2.6h7A2.5 2.5 0 0 1 21 10v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17Z"/>',
+  diff: '<path d="M6 3h8l4 4v14H6Z"/><path d="M12 9v6M9 12h6M9 18h6"/>',
+  git: '<circle cx="6.5" cy="5.5" r="2.5"/><circle cx="6.5" cy="18.5" r="2.5"/><circle cx="17.5" cy="8.5" r="2.5"/><path d="M6.5 8v8M17.5 11c0 3.5-5 3-8.6 5.8"/>',
+  board:
+    '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 8.5v7M12 8.5v4M16 8.5v5.5"/>',
+  side: '<path d="M21 11.5c0 4-4 7.2-9 7.2-1 0-2-.1-2.9-.4L4 20.5l1.3-3.8C3.9 15.3 3 13.5 3 11.5 3 7.5 7 4.3 12 4.3s9 3.2 9 7.2Z"/>',
+  devices: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>',
+  requests: '<path d="M7 20V5M7 5 3.5 8.5M7 5l3.5 3.5M17 4v15M17 19l-3.5-3.5M17 19l3.5-3.5"/>',
+  swarm:
+    '<circle cx="12" cy="5.5" r="2.5"/><circle cx="5.5" cy="17.5" r="2.5"/><circle cx="18.5" cy="17.5" r="2.5"/><path d="m10.8 7.8-4 7.4M13.2 7.8l4 7.4M8 17.5h8"/>',
+  artifacts:
+    '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
 }
 
 function escaped(text: string): string {

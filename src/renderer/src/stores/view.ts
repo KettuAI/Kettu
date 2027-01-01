@@ -113,6 +113,7 @@ import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features
 import { isAutomaticNavigation } from '@renderer/app/navigation-context'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { isAwayTab, openInSessionPanel, showAwayTab, showTabWindow } from './tab-windows'
 import { triggerOnDemandHostWake } from './host-wake'
 import { normalizeOpenSessionId } from '@renderer/lib/host-session-routing'
 import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
@@ -123,7 +124,6 @@ import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/art
 import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
 import { readSavedView, viewStorageKey } from '@renderer/stores/session-window-view'
 import { showOwnWindow } from '@renderer/stores/session-windows'
-import { isAwayTab, showTabWindow } from '@renderer/stores/tab-windows'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import {
   botOfPanel,
@@ -4245,6 +4245,7 @@ export function toggleSidePane(
   open?: boolean,
   options?: { keepNewTab?: boolean },
 ): void {
+  if (open !== false && showAwayTab(panel, `${pane}:`)) return
   let consumedNewTab = false
   useViewStore.setState((s) => {
     const shown = s.sidePane[panel] === pane
@@ -4310,6 +4311,7 @@ export function openSingleTab(
   tab: SingleTab,
   { fromPanel = false }: { fromPanel?: boolean } = {},
 ): void {
+  if (showAwayTab(panel, `${tab}:`)) return
   let consumedNewTab = false
   useViewStore.setState((s) => {
     const alreadyOpen = !!s.sideTabs[panel]?.includes(tab)
@@ -4364,6 +4366,7 @@ export function toggleBoard(
   open?: boolean,
   options?: { allowFloating?: boolean },
 ): void {
+  if (open !== false && showAwayTab(sessionId, 'board:')) return
   const phone = isPhoneViewport()
   if (
     options?.allowFloating !== false &&
@@ -4504,7 +4507,7 @@ export function openDoc(
   { preview = false, fromPanel = false }: OpenDocOptions = {},
 ): DocTab | null {
   const key = docKey(target)
-  if (target.kind === 'artifact' && showTabWindow('artifact', target.id)) return null
+  if (showAwayTab(panel, key)) return null
   let replaced: DocTab | null = null
   let consumedNewTab = false
   useViewStore.setState((s) => {
@@ -4761,11 +4764,11 @@ export function closeDoc(panel: string, key: string): void {
     const order = (s.sideOrder[panel] ?? []).filter(
       (other) =>
         other === key ||
-        (!isAwayTab(other) &&
+        (!isAwayTab(panel, other) &&
           (!isDocKind(other.slice(0, other.indexOf(':')) as SidePane) || open.has(other))),
     )
     const index = order.indexOf(key)
-    const near = left.find((other) => !isAwayTab(docKey(other)))
+    const near = left.find((other) => !isAwayTab(panel, docKey(other)))
     const fallback =
       (near ? docKey(near) : undefined) ??
       (s.sideTabs[panel]?.[0] ? `${s.sideTabs[panel][0]}:` : undefined)
@@ -5526,6 +5529,7 @@ export function toggleTerminal(
   open?: boolean,
   options?: { explicit?: boolean },
 ): void {
+  if (open !== false && openInSessionPanel({ kind: 'terminal' }, panel)) return
   if (options?.explicit !== false) agentOpenedPanels.delete(panel)
   const state = useViewStore.getState()
   const botPanelActive = state.main.kind === 'bot' || isBotBoardPanel(state, panel)

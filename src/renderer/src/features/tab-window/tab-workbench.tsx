@@ -8,7 +8,14 @@ import { WindowBottom } from '@renderer/features/theme-components/window-bottom'
 import { ownTab } from '@renderer/lib/window-role'
 import { cn } from '@renderer/lib/utils'
 import { ArtifactTabWindow } from './artifact-window'
+import { BoardTabWindow } from './board-window'
 import { BrowserTabWindow } from './browser-window'
+import { DeviceTabWindow } from './device-window'
+import { DiffTabWindow } from './diff-window'
+import { FilesTabWindow } from './files-window'
+import { GitTabWindow } from './git-window'
+import { PlainTabWindow } from './plain-window'
+import { SideTabWindow } from './side-window'
 import { TerminalTabWindow } from './terminal-window'
 import './tab-window.css'
 
@@ -25,7 +32,7 @@ export function TabWorkbench() {
     <div className="flex h-full flex-col">
       <div ref={frame} data-kettu-region="workbench" className="relative min-h-0 flex-1">
         <AppShell
-          className="kettu-frame"
+          className="kettu-frame k-tw-frame"
           chrome="mac"
           lights={false}
           workspacePlacement="none"
@@ -59,9 +66,26 @@ function TabShown(tab: TabWindowTarget) {
   const { kind, sessionId } = tab
   if (kind === 'artifact') return <ArtifactTabWindow {...tab} />
   if (sessionId === null) return null
-  return kind === 'browser' ? (
-    <BrowserTabWindow {...tab} sessionId={sessionId} />
-  ) : (
-    <TerminalTabWindow {...tab} sessionId={sessionId} />
-  )
+  switch (kind) {
+    case 'browser':
+      return <BrowserTabWindow {...tab} sessionId={sessionId} />
+    case 'terminal':
+      return <TerminalTabWindow {...tab} sessionId={sessionId} />
+    case 'files':
+      return <FilesTabWindow {...tab} sessionId={sessionId} />
+    case 'diff':
+      return <DiffTabWindow {...tab} sessionId={sessionId} />
+    case 'git':
+      return <GitTabWindow {...tab} sessionId={sessionId} />
+    case 'board':
+      return <BoardTabWindow {...tab} sessionId={sessionId} />
+    case 'side':
+      return <SideTabWindow {...tab} sessionId={sessionId} />
+    case 'devices':
+      return <DeviceTabWindow {...tab} sessionId={sessionId} />
+    case 'requests':
+    case 'swarm':
+    case 'artifacts':
+      return <PlainTabWindow {...tab} kind={kind} sessionId={sessionId} />
+  }
 }

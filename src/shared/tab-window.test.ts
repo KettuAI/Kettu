@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
-  parseComposerText,
   parseScreenPoint,
   parseTabOutline,
   parseTabWindowKey,
   parseTabWindowPage,
+  parseTabWindowShape,
   parseTabWindowTarget,
   readTabWindowArg,
   tabWindowArg,
+  tabWindowId,
   tabWindowKey,
 } from './tab-window'
 
@@ -32,7 +33,7 @@ describe('what a page asks of the windows of tabs', () => {
     for (const value of [
       null,
       't1',
-      { ...PAGE, kind: 'files' },
+      { ...PAGE, kind: 'computer' },
       { ...PAGE, id: '' },
       { ...PAGE, id: 't'.repeat(513) },
       { ...PAGE, sessionId: null },
@@ -44,9 +45,45 @@ describe('what a page asks of the windows of tabs', () => {
     }
   })
 
+  it('takes what a session has one of by the session, and keeps where a side chat floated', () => {
+    const files = { ...PAGE, kind: 'files', id: 's1' } as const
+    expect(parseTabWindowTarget(files)).toEqual(files)
+    expect(parseTabWindowTarget({ ...files, id: 'other' })).toBeNull()
+    const side = { ...PAGE, kind: 'side' } as const
+    expect(parseTabWindowTarget({ ...side, floated: true })).toEqual({ ...side, floated: true })
+    expect(parseTabWindowTarget({ ...PAGE, floated: true })).toEqual(PAGE)
+  })
+
+  it('takes a diff only with its change and under its own session', () => {
+    const change = { path: 'a.ts', oldPath: null, ref: null, projectFile: 'a.ts' }
+    const id = tabWindowId('diff', 's1', 'a.ts@')
+    const diff = { ...PAGE, kind: 'diff', id, diff: change } as const
+    expect(parseTabWindowTarget({ ...diff, diff: { ...change, more: 1, prUrl: 'u' } })).toEqual({
+      ...diff,
+      diff: { ...change, prUrl: 'u' },
+    })
+    expect(parseTabWindowKey(tabWindowKey(diff))).toBe(`diff:${id}`)
+    for (const value of [
+      { ...diff, diff: undefined },
+      { ...diff, diff: { ...change, path: '' } },
+      { ...diff, diff: { ...change, repoPath: 4 } },
+      { ...diff, id: 'a.ts@' },
+      { ...diff, sessionId: 's2' },
+    ]) {
+      expect(parseTabWindowTarget(value)).toBeNull()
+    }
+  })
+
   it('names a window by the kind of its tab and the id', () => {
     expect(parseTabWindowKey(tabWindowKey({ kind: 'terminal', id: 'a:b' }))).toBe('terminal:a:b')
-    for (const value of [null, 't1', 'files:a', 'browser:', ':a', `browser:${'t'.repeat(600)}`]) {
+    for (const value of [
+      null,
+      't1',
+      'computer:a',
+      'browser:',
+      ':a',
+      `browser:${'t'.repeat(600)}`,
+    ]) {
       expect(parseTabWindowKey(value)).toBeNull()
     }
   })
@@ -54,12 +91,23 @@ describe('what a page asks of the windows of tabs', () => {
   it('reads pages, points and text only as what they are', () => {
     expect(['page-1', 3].map(parseTabWindowPage)).toEqual(['page-1', 3])
     expect([0, -1, 1.5, '', null, {}].map(parseTabWindowPage)).toEqual(Array(6).fill(null))
+    const file = { projectPath: '/p', path: 'src/a.ts', line: 4 }
+    expect(parseTabWindowPage({ ...file, root: '/q', preview: true, folder: 'yes' })).toEqual({
+      ...file,
+      root: '/q',
+      preview: true,
+    })
+    expect(parseTabWindowPage({ ...file, line: -1 })).toEqual({ ...file, line: null })
+    expect(parseTabWindowPage({ ...file, path: 'x'.repeat(8193) })).toBeNull()
     expect(parseScreenPoint({ x: 10.4, y: -20 })).toEqual({ x: 10, y: -20 })
     for (const value of [null, {}, { x: 1 }, { x: NaN, y: 0 }, { x: 1e9, y: 0 }]) {
       expect(parseScreenPoint(value)).toBeNull()
     }
-    expect(parseComposerText('x'.repeat(1_000_001))).toHaveLength(1_000_000)
-    expect(['', 4, null].map(parseComposerText)).toEqual([null, null, null])
+    const shape = { width: 402, height: 874, around: { width: 24, height: 90 } }
+    expect(parseTabWindowShape({ ...shape, more: 1 })).toEqual(shape)
+    for (const value of [null, {}, { ...shape, width: 0 }, { ...shape, around: null }]) {
+      expect(parseTabWindowShape(value)).toBeNull()
+    }
   })
 
   it('draws an outline in plain colors only', () => {

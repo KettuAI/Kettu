@@ -16,7 +16,6 @@ import { EndTerminal } from '@renderer/features/terminal/end-terminal'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
-import { sessionTitle } from '@renderer/stores/sessions'
 import {
   isRunningTerminal,
   killTerminal,
@@ -28,13 +27,13 @@ import {
 } from '@renderer/stores/terminals'
 import { followOwnTerminals, openOwnTerminals, type SessionTab } from './terminal-tab'
 import { TabTitleRow } from './title-row'
-import { useTabSession, useWindowName } from './window-items'
+import { useWindowName } from './window-items'
+import { SessionLink } from './window-menu'
 
 /** A terminal in a window of its own, with the one it is split with. */
 export function TerminalTabWindow(tab: SessionTab) {
   const { sessionId: panel, projectPath } = tab
   const { t } = useTranslation(['terminal', 'shell', 'common'])
-  const session = useTabSession()
   const readOnly = useSessionBotWorkReadOnly(panel)
   const shown = useDockedTerminals(panel)
   const split = useTerminalsStore((s) => !!s.split[panel])
@@ -109,16 +108,7 @@ export function TerminalTabWindow(tab: SessionTab) {
             )}
           </span>
         </span>
-        {session && (
-          <button
-            type="button"
-            className="k-tw-session"
-            title={t('shell:tabWindow.showSession')}
-            onClick={() => window.kettu.tabWindows?.showSession()}
-          >
-            {sessionTitle(session)}
-          </button>
-        )}
+        <SessionLink />
         <span className="flex-1 self-stretch" />
       </TabTitleRow>
       <div ref={sheet} className="kp-pane k-tw-pane" data-kettu-pane="terminal">

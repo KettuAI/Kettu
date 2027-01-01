@@ -439,7 +439,7 @@ export function useAppCommands(): void {
           break
         }
         case 'compose-tab':
-          composeTab(command.tab, command.text)
+          composeTab(command.tab, command.content)
           break
         case 'show-screen':
           coordinator.cancel()

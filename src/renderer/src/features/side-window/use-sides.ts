@@ -13,6 +13,7 @@ import {
   useSideWindow,
   visibleSideIdsOf,
 } from '@renderer/stores/sides'
+import { useAwayTabs } from '@renderer/stores/tab-windows'
 import { useViewStore } from '@renderer/stores/view'
 import { loadSides, sideName } from './side-actions'
 
@@ -47,6 +48,7 @@ export function useSideTool(sessionId: string | null) {
     () => (sessionId ? panelSideIdsOf(sessionId, viewState) : []),
     [sessionId, viewState],
   )
+  const away = useAwayTabs('side')
   const visible = useMemo(() => {
     void narrow
     void floats
@@ -55,7 +57,12 @@ export function useSideTool(sessionId: string | null) {
 
   if (!has || !sessionId) return null
 
-  const unseenSides = sides.filter((one) => !visible.has(one.id))
+  const inWindow = sides.filter((one) => away.has(one.id))
+  // What a side chat in a window of its own says shows there, unless it waits for the user.
+  const unseenSides = sides.filter(
+    (one) =>
+      !visible.has(one.id) && (one.status === 'awaiting_permission' || !inWindow.includes(one)),
+  )
   const news = sideNews(unseenSides)
   const rawFloatCount = floats.length + pendingCount
   const floatCount = narrow ? Math.min(1, rawFloatCount) : rawFloatCount
@@ -75,6 +82,7 @@ export function useSideTool(sessionId: string | null) {
   return {
     label: [t('side.title'), said].filter(Boolean).join(' \u00b7 '),
     open: openFloat,
+    away: !openFloat && inWindow.length > 0,
     floatCount,
     hasAny,
     canTidy: floatCount > 1 || freeCount > 0,

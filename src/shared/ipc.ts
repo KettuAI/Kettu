@@ -160,6 +160,7 @@ import type {
 import type * as gitMenu from './git-menu'
 import type * as screens from './screen-window'
 import type * as sessionWindows from './session-window'
+import type { ComposerContent } from './composer-content'
 import type * as tabWindows from './tab-window'
 import type * as unread from './unread-files'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
@@ -350,8 +351,8 @@ export type AppCommand =
   | { kind: 'show-view'; view: sessionWindows.SessionWindowView }
   /** A tab whose own window closed, which shows where it came from. */
   | { kind: 'show-tab'; tab: tabWindows.TabWindowTarget }
-  /** A tab in a window of its own, or a text from it, for its session's composer. */
-  | { kind: 'compose-tab'; tab: tabWindows.TabWindowTarget; text: string | null }
+  /** A tab in a window of its own, or a part of it, for its session's composer. */
+  | { kind: 'compose-tab'; tab: tabWindows.TabWindowTarget; content: ComposerContent | null }
   /** An area capture finished, which `area-capture:take` hands over. */
   | { kind: 'area-captured' }
   /** 主窗口因关闭隐藏、隐藏、最小化、失焦超时或 macOS 应用隐藏而不可见，当前页会话不计为前台已读。 */

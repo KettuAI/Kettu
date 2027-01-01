@@ -167,11 +167,16 @@ export function foldSurface(panel: string, kind: SurfaceKind): void {
   showNearest(panel, (key) => kindOfKey(key) === kind)
 }
 
-/** The artifact the panel shows went to a window of its own: the panel goes on with the nearest. */
-export function leaveAwayDoc(panel: string): void {
+/**
+ * The tab the panel shows went to a window of its own: the panel goes on with the nearest. The
+ * kinds a session has several of fold once their last tab is gone, with `foldSurface`.
+ */
+export function leaveAwayTab(panel: string): void {
   const { sidePane, sideDoc } = useViewStore.getState()
-  const shown = sideDoc[panel]
-  if (!shown || !isDocKind(sidePane[panel]) || !isAwayTab(shown)) return
+  const pane = sidePane[panel]
+  if (!pane || isSurfaceKind(pane)) return
+  const shown = pane === 'file' ? 'files:' : isDocKind(pane) ? sideDoc[panel] : `${pane}:`
+  if (!shown || !isAwayTab(panel, shown)) return
   showNearest(panel, (key) => key === shown)
 }
 
@@ -180,12 +185,13 @@ function showNearest(panel: string, left: (key: string) => boolean): void {
   const view = useViewStore.getState()
   const order = view.sideOrder[panel] ?? []
   const last = order.findLastIndex(left)
-  const singleTabs = new Set<string>(view.sideTabs[panel] ?? [])
-  const docKeys = (view.sideDocs[panel] ?? []).map(docKey).filter((key) => !isAwayTab(key))
+  const singles = (view.sideTabs[panel] ?? []).filter((tab) => !isAwayTab(panel, `${tab}:`))
+  const singleTabs = new Set<string>(singles)
+  const docKeys = (view.sideDocs[panel] ?? []).map(docKey).filter((key) => !isAwayTab(panel, key))
   const others = order
     .map((key, index) => ({ key, kind: kindOfKey(key), index }))
     .filter((other) => {
-      if (left(other.key) || other.kind === 'surfaces' || isAwayTab(other.key)) return false
+      if (left(other.key) || other.kind === 'surfaces' || isAwayTab(panel, other.key)) return false
       if (isDocKind(other.kind)) return docKeys.includes(other.key)
       if (isSurfaceKind(other.kind)) return true
       return singleTabs.has(other.kind)
@@ -194,6 +200,6 @@ function showNearest(panel: string, left: (key: string) => boolean): void {
   if (next && isDocKind(next.kind)) selectDoc(panel, next.key)
   else if (next) toggleSidePane(panel, next.kind, true)
   else if (docKeys[0]) selectDoc(panel, docKeys[0])
-  else if (view.sideTabs[panel]?.[0]) toggleSidePane(panel, view.sideTabs[panel][0], true)
+  else if (singles[0]) toggleSidePane(panel, singles[0], true)
   else leaveEmptySidePanel(panel)
 }

@@ -16,6 +16,7 @@ import { appendComposerText } from '@renderer/features/session/composer/use-prom
 import { useSteadySummary } from '@renderer/features/session/session-head'
 import { closeBotSwarm, openBotSwarm } from '@renderer/stores/bot-panel'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { askAwayPane } from '@renderer/stores/pane-asks'
 import { observeSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
 import { openSession, toggleSidePane, useViewStore } from '@renderer/stores/view'
 import {
@@ -147,7 +148,9 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
     (approval: Pick<SwarmPendingApproval, 'sessionId' | 'entryId'>) => {
       if (!sessionId || !coordinatorSessionId) return
       const swarmId = snapshot?.swarmId ?? coordinatorSessionId
-      requestSwarmApprovalOpen(swarmId, approval.sessionId, approval.entryId)
+      const { sessionId: memberSessionId, entryId } = approval
+      if (askAwayPane(sessionId, { kind: 'swarm', swarmId, memberSessionId, entryId })) return
+      requestSwarmApprovalOpen(swarmId, memberSessionId, entryId)
       openSwarmPane()
     },
     [sessionId, coordinatorSessionId, snapshot?.swarmId, openSwarmPane],

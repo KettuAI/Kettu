@@ -18,6 +18,7 @@ import {
   useSidesStore,
   type SidePlace,
 } from '@renderer/stores/sides'
+import { openInSessionPanel, showTabWindow } from '@renderer/stores/tab-windows'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
 import {
@@ -125,7 +126,7 @@ export function dismissPendingFloat(sessionId: string, token: string): void {
  * `fromKey` in place (preserving column/free geometry).
  */
 export function switchFloatSide(sessionId: string, fromKey: string, toSideId: string): void {
-  if (fromKey === toSideId) return
+  if (fromKey === toSideId || showTabWindow('side', toSideId)) return
   const win = sideWindowOf(sessionId)
   if (win.floats.includes(toSideId)) {
     openInFloat(sessionId, toSideId)
@@ -204,6 +205,7 @@ export async function openApart(sessionId: string): Promise<void> {
 
 /** Deletes a side chat once it can no longer be brought back, remembering its home for Undo. */
 export function deleteSide(sessionId: string, sideId: string): void {
+  if (openInSessionPanel({ kind: 'deleted-side', id: sideId })) return window.close()
   const { byId } = useSessionsStore.getState()
   const wasInPanel = panelSideIdsOf(sessionId).includes(sideId)
   const wasInFloat = sideWindowOf(sessionId).floats.includes(sideId)
@@ -273,7 +275,7 @@ export async function sumUpSide(
     const activeNow = useSidesStore.getState().active
     const winNow = sideWindowOf(sessionId)
     const stillHere =
-      place === 'panel'
+      place !== 'float'
         ? activeNow === null || activeNow === sideId
         : winNow.floats.includes(sideId) && (activeNow === null || activeNow === sideId)
     putIntoMain(
