@@ -27,6 +27,7 @@ import { frameDocument } from '@renderer/lib/plugin-frame/document'
 import { keepFocus } from '@renderer/lib/plugin-frame/keep-focus'
 import { onFrameTold } from '@renderer/lib/plugin-frame/told'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { languageText, surfaceTitle } from './plugin-text'
 import { PluginTile } from './plugin-tile'
 import type { ViewEntry } from './use-plugin-view'
@@ -170,12 +171,16 @@ function OpenFrame({
     [id],
   )
 
+  const modelLine = useSettingsStore((s) => s.settings.appearance.modelLine)
+  const indicators = useSettingsStore((s) => s.settings.usage.indicators)
+  const tokenUnit = useSettingsStore((s) => s.settings.usage.tokenUnit)
   const [theme] = useState(frameTheme)
   const [html] = useState(() =>
     frameDocument(page, {
       view: entry.view,
       params: entry.params,
       locale: language,
+      composer: { modelLine, indicators, tokenUnit },
       theme,
       fit,
     }),
@@ -278,6 +283,16 @@ function OpenFrame({
       stopTheme()
     }
   }, [bridge, src, html, theme, id, open])
+
+  const sent = useRef(JSON.stringify({ modelLine, indicators, tokenUnit }))
+  useEffect(() => {
+    if (!live) return
+    const composer = { modelLine, indicators, tokenUnit }
+    const next = JSON.stringify(composer)
+    if (sent.current === next) return
+    sent.current = next
+    link.current?.tell({ t: 'composer', composer })
+  }, [live, modelLine, indicators, tokenUnit])
 
   const told = useRef(language)
   useEffect(() => {

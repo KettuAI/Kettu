@@ -43,6 +43,7 @@ const SCRIPT = `
     tell('sessions.list', { sessions })
     const id = sessions[0].id
     await ask('sessions.get', id)
+    await ask('sessions.usage', id)
     await ask('sessions.read', { id, tools: true })
     await ask('sessions.search', { id, text: 'secret word' })
     await ask('usage.buckets.list', { from: 0, to: Date.now() + 3600000 })
@@ -212,7 +213,12 @@ describe('plugin-session-data', () => {
 
     // The one that may not read sessions was sent nothing that was written, run or printed.
     expect(of(seenLittle, 'session.output')).toEqual([])
-    for (const name of ['sessions.read', 'sessions.search', 'usage.buckets.list']) {
+    for (const name of [
+      'sessions.read',
+      'sessions.search',
+      'sessions.usage',
+      'usage.buckets.list',
+    ]) {
       expect(of(seenLittle, name)[0]!.refused, name).toMatch(/permission/)
     }
     const activities = of(seenLittle, 'session.activityChanged').flatMap((value) =>
@@ -258,6 +264,12 @@ describe('plugin-session-data', () => {
       more: false,
     })
     expect(of(seenAll, 'sessions.get')[0]).toMatchObject({ projectPath: host.project })
+    expect(Object.keys(of(seenAll, 'sessions.usage')[0]!).sort()).toEqual([
+      'context',
+      'lastRequest',
+      'speed',
+      'tokens',
+    ])
     expect(of(seenAll, 'usage.buckets.list')[0]).toMatchObject({ buckets: expect.any(Array) })
     expect(of(seenAll, 'session.turnEnded')[0]).toHaveProperty('usage')
   })

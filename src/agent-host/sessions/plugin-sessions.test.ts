@@ -108,6 +108,46 @@ describe('the sessions plugins may know of', () => {
     }
   })
 
+  it('keeps usage private for hidden sessions and reads only numeric fields of a visible one', async () => {
+    const { sessions, run, host } = setup()
+    const head = vi.fn(async () => ({ session: { usage: { used: 7, size: 12 } } }))
+    Object.assign(host.deps, { threads: { head } })
+    for (const id of [...HIDDEN, 'missing']) {
+      await expect(sessions.usage(id)).rejects.toThrow(`No session ${id}`)
+    }
+    const extra = { secret: 'private' }
+    const live = run('mine', {
+      thread: {
+        session: {
+          title: 'private',
+          usage: { used: 0, size: 20, tokens: { total: 19, input: 15, output: 4, ...extra } },
+          lastRequest: { input: 10, output: null, cacheRead: 9, cacheWrite: 1, ...extra },
+          speed: {
+            basis: 'overall',
+            last: { tokens: 55, ms: 500, firstTokenMs: null, ...extra },
+            turn: { requests: 2, tokens: 200, ms: 2000 },
+            firstToken: { ms: 90, requests: 1, ...extra },
+            recent: Array.from({ length: 13 }, (_, rate) => ({ rate, ...extra })),
+          },
+        },
+      },
+    })
+    const usage = await sessions.usage('mine')
+    expect(usage).toMatchObject({
+      context: { used: 0, size: 20 },
+      tokens: { total: 19, input: 15, cacheRead: null },
+      lastRequest: { output: null, cacheRead: 9 },
+      speed: { rate: 100, scope: 'turn', last: { ms: 500 }, firstToken: { requests: 1 } },
+    })
+    expect(usage.speed?.recent).toHaveLength(12)
+    expect(JSON.stringify(usage)).not.toContain('private')
+    live.thread.session.usage!.pending = true
+    expect((await sessions.usage('mine')).context).toBeNull()
+    expect(head).not.toHaveBeenCalled()
+    expect((await sessions.usage('mine-old')).context).toEqual({ used: 7, size: 12 })
+    expect(head).toHaveBeenCalledWith('mine-old')
+  })
+
   it('are filtered before any is worked out', () => {
     const { sessions, summary } = setup()
     const ids = (filter: Partial<PluginSessionFilter>) => {

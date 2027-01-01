@@ -10,7 +10,7 @@ What the user's agents are doing, and what was said and done in a session: a lis
 | `sessions.content` | high    | Read everything said in your sessions, and what agents write and run as it happens.                                      |
 | `projects.paths`   | caution | See where your projects are on this computer.                                                                            |
 
-[`usage.read`](./usage.md) beside `sessions.summary` adds what a turn took to `session.turnEnded`.
+[`usage.read`](./usage.md) beside `sessions.summary` also lets a plugin read `sessions.usage(id)` and adds what a turn took to `session.turnEnded`.
 
 Ask for `sessions.content` only when the plugin has to read. Most of what a dashboard, a notifier or a time tracker needs is in `sessions.summary`: which tool runs is there by its kind, and how far the plan is by its count. The title of a tool call, its command, its output and the text of a plan's step are content, and are left out without `sessions.content`; nothing says that they were, so look for the field itself (`activity.title === undefined`).
 

@@ -2,7 +2,15 @@
 // What the page says is never trusted: the window reads it with `readFrameSaid`.
 
 import type { ForwardedKey } from '../ipc'
+import type { ModelLine } from '../model-line'
+import type { TokenUnit, UsageIndicator } from '../settings'
 import { PLUGIN_FRAME_LIMITS } from './policy'
+
+export interface FrameComposer {
+  modelLine: ModelLine
+  indicators: UsageIndicator[]
+  tokenUnit: TokenUnit
+}
 
 export interface FrameTheme {
   mode: 'light' | 'dark'
@@ -16,6 +24,8 @@ export interface PluginFrameConfig {
   params: Record<string, string>
   locale: string
   theme: FrameTheme
+  /** Only plugin pages, never reply cards. */
+  composer?: FrameComposer
   /** The page says how high it is, for a place that is as high as its content. */
   fit: boolean
   /** A card of a reply, which has an API of its own and no plugin to talk to. */
@@ -41,6 +51,7 @@ export type FrameSaid =
 export type FrameTold =
   | { t: 'message'; json: string }
   | { t: 'theme'; theme: FrameTheme }
+  | { t: 'composer'; composer: FrameComposer }
   | { t: 'locale'; locale: string }
   /** The shortcuts the window wants while the page has the keyboard; none until it says so. */
   | { t: 'keys'; platform: string; keys: string[] }

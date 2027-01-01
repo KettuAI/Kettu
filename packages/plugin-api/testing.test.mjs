@@ -534,6 +534,7 @@ test('options Kettu refuses are refused with its words', async () => {
       { id: 's1', toolOutput: 1 },
       'toolOutput cuts the output of tool calls; ask for them with tools: true',
     ],
+    ['sessions.usage', { id: 's1' }, `id ${text} 200 characters`],
     ['sessions.stop', {}, `id ${text} 200 characters`],
     ['workspace.tasks', { cursor: 1 }, `cursor ${text} 200 characters`],
     ['workspace.agents', { limit: 1 }, 'The options has no option limit'],
@@ -546,7 +547,7 @@ test('options Kettu refuses are refused with its words', async () => {
   const checked = Object.keys(calls).filter(
     (call) =>
       /^(?:files|process|git|sessions|workspace)\./.test(call) &&
-      !['process.list', 'sessions.get', 'sessions.limits'].includes(call),
+      !['process.list', 'sessions.get', 'sessions.limits', 'sessions.usage'].includes(call),
   )
   for (const call of [...checked, 'usage.buckets.list']) {
     await assert.rejects(plugin.call(call, { misspelled: 1 }), /has no option misspelled/, call)
@@ -654,6 +655,9 @@ test('shows sessions, use and what Kettu holds only as the permissions allow', a
         { number: 2, agent: 'codex', user: 'Thanks', assistant: 'The clock runs' },
       ],
     },
+    sessionUsage: {
+      s1: { context: { used: 18, size: 40 }, tokens: null, speed: null, lastRequest: null },
+    },
     usageBuckets: [{ quarterMs: 900_000 }, { quarterMs: 900_000 }, { quarterMs: 1_800_000 }],
     workspace: {
       tasks: /** @type {any} */ ([
@@ -684,6 +688,15 @@ test('shows sessions, use and what Kettu holds only as the permissions allow', a
       [1, 'user'],
     ],
   )
+  for (const permission of ['usage.read', 'sessions.summary']) {
+    const one = loadPluginFromSource({
+      manifest: { name: 'one', extensions: { 'sh.kettu': { permissions: [permission] } } },
+      source: '',
+    })
+    await assert.rejects(() => one.call('sessions.usage', 's1'), /needs the permission/)
+  }
+  assert.deepEqual(await plugin.call('sessions.usage', 's1'), options.sessionUsage.s1)
+  await assert.rejects(() => plugin.call('sessions.usage', 'unknown'), /No session/)
   const range = { from: 0, to: 10_000_000, limit: 1 }
   const page = /** @type {any} */ (await plugin.call('usage.buckets.list', range))
   assert.equal(page.buckets.length, 2)

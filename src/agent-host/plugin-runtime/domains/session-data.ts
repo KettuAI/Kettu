@@ -18,6 +18,16 @@ export function sessionDataDomain(parts: () => PluginHostParts): PluginDomain {
           return parts().sessionInfos.one(summary, permissions)
         },
       },
+      'sessions.usage': {
+        permission: 'usage.read',
+        run: ({ permissions }, [given]) => {
+          if (!permissions.includes('sessions.summary')) {
+            throw new Error('sessions.usage also needs the permission "sessions.summary"')
+          }
+          const { id } = checks['sessions.get'](given)
+          return parts().sessions.pluginSessions.usage(id)
+        },
+      },
       'sessions.search': {
         permission: 'sessions.content',
         run: (_, [input]) => {
