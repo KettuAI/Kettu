@@ -1514,7 +1514,7 @@ function DraftComposer({
           kept[rawMode.id] = rawMode.value
         }
         if (!providerArg && !prepared?.summary?.provider) {
-          kept = withPreparedWorkflowEffort(kept, preparedList)
+          kept = withPreparedWorkflowEffort(kept, preparedList, picks)
         }
         const planned = aiDraftReady ? aiDraft : null
         const steps = planned?.workflow ?? workflow?.workflow

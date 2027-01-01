@@ -637,11 +637,19 @@ export function startValues(
 export function withPreparedWorkflowEffort(
   kept: OptionValues,
   prepared: readonly ConfigOption[] | undefined,
+  picks?: OptionValues,
 ): OptionValues {
   if (!prepared) return kept
   const liveModel = prepared.find((o) => o.category === 'model' && o.type === 'select')
-  if (!liveModel || substitutedModels.has(liveModel)) return kept
-  if (kept[liveModel.id] !== undefined && kept[liveModel.id] !== liveModel.value) return kept
+  if (
+    !liveModel ||
+    substitutedModels.has(liveModel) ||
+    (liveModel.choices?.length && liveModel.choices.every(isKettuManagedModelChoice))
+  ) {
+    return kept
+  }
+  const selectedModel = kept[liveModel.id] ?? picks?.[liveModel.id]
+  if (selectedModel !== undefined && selectedModel !== liveModel.value) return kept
   const liveEffort = prepared.find((o) => o.category === 'thought_level')
   if (!liveEffort || liveEffort.id in kept) return kept
   return { ...kept, [liveEffort.id]: liveEffort.value }

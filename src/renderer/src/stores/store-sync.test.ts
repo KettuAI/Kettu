@@ -5068,8 +5068,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.thought_level,
         ).toBeUndefined()
         // Re-pick after rejection and advance past 3s: rejection cleanup must not schedule a stale settle.
-        mod.setOption(null, 'codebuddy', 'mode', 'auto')
         mod.setOption(null, 'codebuddy', 'thought_level', 'high', { sendToPrepared: false })
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.thought_level).toBe(
+          'high',
+        )
+        // Queue mode right before a replacement provider prepared session arrives so flushPicks carries it over.
+        mod.setOption(null, 'codebuddy', 'mode', 'auto')
         const replacement = {
           ...makePreparedSummary('p2', 'codebuddy', [mode, model, effort]),
           bot: null,
@@ -5090,6 +5095,206 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.thought_level).toBe(
           'high',
         )
+        mod.claimPreparedForCreate(null, 'codebuddy', 'p2')
+      })
+
+      it('does not leak draftOnlyOptions across sessions into same-model reselection guards', async () => {
+        const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        useAgentOptionsStore.setState({ byId: { codebuddy: entry }, picks: {}, prepared: null })
+        hostMock.mockResolvedValueOnce(makePreparedSummary('live-leak', 'codebuddy', entry.config))
+        await mod.prepare(target)
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high', { sendToPrepared: false })
+        mod.claimPreparedForCreate(null, 'codebuddy', 'live-leak')
+
+        useAgentOptionsStore.setState({ byId: { codebuddy: entry }, picks: {}, prepared: null })
+        hostMock.mockResolvedValueOnce(makePreparedSummary('live-next', 'codebuddy', entry.config))
+        await mod.prepare(target)
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high')
+        await mod.settleOptions(null, 'codebuddy')
+        hostMock.mockClear()
+
+        mod.dropEffortPicksForSelection({
+          hostId: null,
+          agentId: 'codebuddy',
+          selectingProvider: false,
+          sameProviderModel: false,
+          modelId: 'hy4std',
+        })
+        mod.setOption(null, 'codebuddy', 'model', 'hy4std')
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.thought_level).toBe(
+          'high',
+        )
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('thought_level')).toBe(true)
+        expect(hostMock).not.toHaveBeenCalledWith('sessions.setConfigOption', expect.anything())
+        mod.claimPreparedForCreate(null, 'codebuddy', 'live-next')
+      })
+
+      it('skips workflow effort injection when switching back to default model or on raw Kettu-managed choices', async () => {
+        const { withPreparedWorkflowEffort } =
+          await import('@renderer/features/session/new-session/start-options')
+        const preparedOnMinimax = [
+          { ...model, value: 'minimax-m4' },
+          { ...effort, value: 'high' },
+        ]
+        expect(withPreparedWorkflowEffort({}, preparedOnMinimax, { model: 'hy4std' })).toEqual({})
+        const rawManagedPrepared: ConfigOption[] = [
+          {
+            ...model,
+            value: 'kettu-managed-m1',
+            choices: [{ value: 'kettu-managed-m1', name: 'Managed', group: 'Kettu' }],
+          },
+          { ...effort, value: 'high' },
+        ]
+        expect(withPreparedWorkflowEffort({}, rawManagedPrepared, {})).toEqual({})
+      })
+
+      it('promotes a pending remember:false model pick on manual confirmation without dropping sibling writes', async () => {
+        const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        useAgentOptionsStore.setState({ byId: { codebuddy: entry }, picks: {}, prepared: null })
+        hostMock.mockResolvedValueOnce(makePreparedSummary('role-p1', 'codebuddy', entry.config))
+        await mod.prepare(target)
+        hostMock.mockClear()
+
+        let releaseFirst!: () => void
+        const firstGate = new Promise<void>((resolve) => {
+          releaseFirst = resolve
+        })
+        hostMock.mockImplementation(async (method: string) => {
+          if (method === 'sessions.setConfigOption') await firstGate
+          return undefined
+        })
+
+        mod.setOption(null, 'codebuddy', 'model', 'minimax-m4', { remember: false })
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high', { remember: false })
+        // Manual confirmation while the role's remember:false pick is still pending.
+        mod.setOption(null, 'codebuddy', 'model', 'minimax-m4')
+        // Repeated manual confirmation with identical remembering semantics is a no-op.
+        mod.setOption(null, 'codebuddy', 'model', 'minimax-m4')
+
+        releaseFirst()
+        await mod.settleOptions(null, 'codebuddy')
+        const modelCalls = hostMock.mock.calls.filter(
+          ([method, params]) =>
+            method === 'sessions.setConfigOption' && params?.optionId === 'model',
+        )
+        expect(modelCalls).toHaveLength(2)
+        expect(modelCalls[0]?.[1]).toEqual({
+          sessionId: 'role-p1',
+          optionId: 'model',
+          value: 'minimax-m4',
+          remember: false,
+        })
+        expect(modelCalls[1]?.[1]).toEqual({
+          sessionId: 'role-p1',
+          optionId: 'model',
+          value: 'minimax-m4',
+        })
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.thought_level).toBe(
+          'high',
+        )
+        const effortCalls = hostMock.mock.calls.filter(
+          ([method, params]) =>
+            method === 'sessions.setConfigOption' && params?.optionId === 'thought_level',
+        )
+        expect(effortCalls).toHaveLength(1)
+        expect(effortCalls[0]?.[1]).toEqual({
+          sessionId: 'role-p1',
+          optionId: 'thought_level',
+          value: 'high',
+          remember: false,
+        })
+        mod.claimPreparedForCreate(null, 'codebuddy', 'role-p1')
+      })
+
+      it('clears stale touched effort on replacement model switch, clears refused effort on model switch, and guards 3s settle while opening', async () => {
+        const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        const { startValues } = await import('@renderer/features/session/new-session/start-options')
+        useAgentOptionsStore.setState({ byId: { codebuddy: entry }, picks: {}, prepared: null })
+        const p1 = makePreparedSummary('rp1', 'codebuddy', entry.config)
+        hostMock.mockResolvedValueOnce(p1)
+        await mod.prepare(target)
+
+        // Touch & settle thought_level on hy4std.
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high')
+        await mod.settleOptions(null, 'codebuddy')
+        mod.receivePrepared(
+          {
+            ...makePreparedSummary('rp1', 'codebuddy', [model, { ...effort, value: 'high' }]),
+            bot: null,
+          },
+          null,
+        )
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('thought_level')).toBe(true)
+
+        // Same-model replacement preserves touched effort.
+        const p2 = {
+          ...makePreparedSummary('rp2', 'codebuddy', [model, { ...effort, value: 'high' }]),
+          bot: null,
+        }
+        p2.prepared!.openedAt = (p1.prepared?.openedAt ?? 0) + 100
+        mod.receivePrepared(p2, null)
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('thought_level')).toBe(true)
+
+        // Different-model replacement clears stale touched effort.
+        const p3Config = [
+          { ...model, value: 'minimax-m4' },
+          { ...effort, value: 'high' },
+        ]
+        const p3 = { ...makePreparedSummary('rp3', 'codebuddy', p3Config), bot: null }
+        p3.prepared!.openedAt = (p1.prepared?.openedAt ?? 0) + 200
+        mod.receivePrepared(p3, null)
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('thought_level') ?? false).toBe(false)
+        expect(
+          startValues(
+            entry,
+            {},
+            { prepared: p3Config, touched: mod.touchedOptionsOf(null, 'codebuddy') },
+          ),
+        ).toEqual({ model: 'minimax-m4' })
+
+        // Model switch clears prior effort refusal under rememberedEfforts.
+        hostMock.mockRejectedValueOnce(new Error('effort refused'))
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high')
+        await vi.advanceTimersByTimeAsync(0)
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.setOption(null, 'codebuddy', 'model', 'hy4std')
+        await expect(mod.settleOptions(null, 'codebuddy')).resolves.toBeUndefined()
+
+        // Pending 3s settle timer must not fire while replace:true prepare is opening.
+        mod.receivePrepared(
+          {
+            ...makePreparedSummary('rp3', 'codebuddy', [
+              { ...model, value: 'hy4std' },
+              { ...effort, value: 'enabled' },
+            ]),
+            bot: null,
+          },
+          null,
+        )
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.thought_level).toBe(
+          'high',
+        )
+        let resolveReplace!: (value: unknown) => void
+        hostMock.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveReplace = resolve
+            }),
+        )
+        const replacing = mod.prepare(target, true)
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.thought_level).toBe(
+          'high',
+        )
+        resolveReplace(makePreparedSummary('rp4', 'codebuddy', entry.config))
+        await replacing
+        mod.claimPreparedForCreate(null, 'codebuddy', 'rp4')
       })
     })
 

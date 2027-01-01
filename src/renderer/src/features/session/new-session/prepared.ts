@@ -132,6 +132,15 @@ function clearTouchedOptions(hostId: string | null, agentId: AgentId): void {
   touchedDraftOptions.delete(agentKey(hostId, agentId))
 }
 
+function clearDraftOptionFlags(hostId: string | null, agentId: AgentId): void {
+  const prefix = `${agentKey(hostId, agentId)}\0`
+  for (const map of [draftOnlyOptions, nonRememberedOptions]) {
+    for (const key of map.keys()) {
+      if (key.startsWith(prefix)) map.delete(key)
+    }
+  }
+}
+
 /** Option ids explicitly touched by the user on the current draft for `(hostId, agentId)`. */
 export function touchedOptionsOf(
   hostId: string | null,
@@ -512,6 +521,7 @@ export function claimPreparedForCreate(
   preparedId: string | null,
 ): void {
   clearTouchedOptions(hostId, agentId)
+  clearDraftOptionFlags(hostId, agentId)
   const current = preparedFor(useAgentOptionsStore.getState(), hostId, agentId)
   if (!current) return
   if (preparedId !== null ? current.summary?.id !== preparedId : !current.opening) return
@@ -532,6 +542,7 @@ export function sessionStarted(
   expectedPreparedId?: string | null,
 ): void {
   clearTouchedOptions(hostId, agentId)
+  clearDraftOptionFlags(hostId, agentId)
   const current = preparedFor(useAgentOptionsStore.getState(), hostId, agentId)
   if (!current) return
   if (expectedPreparedId !== undefined) {
@@ -572,6 +583,20 @@ export function receivePrepared(summary: SessionSummary, hostId: string | null):
   setPrepared({ ...current, summary, opening, error: null })
   // 若预热会话的最新配置已不再包含先前被拒绝的选项（如切换至不支持思考等级的模型），清理残留拒绝记录。
   const liveConfig = summary.prepared?.config
+  const heldConfig = held?.prepared?.config
+  const heldModel = heldConfig?.find((o) => o.category === 'model')?.value
+  const nextModel = liveConfig?.find((o) => o.category === 'model')?.value
+  if (held && held.id !== summary.id && heldModel !== nextModel) {
+    const state = useAgentOptionsStore.getState()
+    const picks = picksOf(state, hostId, summary.agentId)
+    const effortIds = effortOptionIdsOf(state, hostId, summary.agentId)
+    for (const option of heldConfig ?? []) {
+      if (option.category === 'thought_level') effortIds.add(option.id)
+    }
+    for (const id of effortIds) {
+      if (picks?.[id] === undefined) unmarkTouchedOption(hostId, summary.agentId, id)
+    }
+  }
   if (liveConfig) {
     const prefix = `${agentKey(hostId, summary.agentId)}\0`
     const liveIds = new Set(liveConfig.map((o) => o.id))
@@ -679,9 +704,12 @@ function effortOptionIdsOf(
 }
 
 function hasDraftOnlyEffort(hostId: string | null, agentId: AgentId): boolean {
-  const ids = effortOptionIdsOf(useAgentOptionsStore.getState(), hostId, agentId)
-  for (const id of ids) {
-    if (draftOnlyOptions.has(setKey(hostId, agentId, id))) return true
+  const state = useAgentOptionsStore.getState()
+  const picks = picksOf(state, hostId, agentId)
+  if (!picks) return false
+  for (const id of effortOptionIdsOf(state, hostId, agentId)) {
+    const picked = picks[id]
+    if (picked !== undefined && isDraftOnlyPick(hostId, agentId, id, picked)) return true
   }
   return false
 }
@@ -781,6 +809,13 @@ export function setOption(
   const isModel = config?.some((o) => o.id === optionId && o.category === 'model')
   if (isModel && activeModel(hostId, agentId) === value && !hasDraftOnlyEffort(hostId, agentId)) {
     refused.delete(optKey)
+    if (options?.remember !== false && nonRememberedOptions.get(optKey) === value) {
+      nonRememberedOptions.delete(optKey)
+      markTouchedOption(hostId, agentId, optionId)
+      pickOption(hostId, agentId, optionId, value)
+      sendOption(hostId, agentId, optionId, value, options?.remember)
+      return
+    }
     if (!preparedFor(state, hostId, agentId)?.summary) pickOption(hostId, agentId, optionId, value)
     return
   }
@@ -800,6 +835,7 @@ export function setOption(
             unmarkTouchedOption(hostId, agentId, id)
             draftOnlyOptions.delete(setKey(hostId, agentId, id))
             nonRememberedOptions.delete(setKey(hostId, agentId, id))
+            cancelQueuedOption(hostId, agentId, id)
             delete next[id]
           }
           return next
@@ -856,6 +892,7 @@ function sendOption(
   }
   const sessionId = summary.id
   const gen = preparedGen
+  const token = prepareToken
   const key = setKey(hostId, agentId, optionId)
   const seq = ++nextSet
   latestSet.set(key, seq)
@@ -912,10 +949,13 @@ function sendOption(
       return
     }
     const settle = (): void => {
+      const latest = useAgentOptionsStore.getState().prepared
       if (
         gen === preparedGen &&
+        token === prepareToken &&
         latestSet.get(key) === seq &&
-        useAgentOptionsStore.getState().prepared?.summary?.id === sessionId
+        !latest?.opening &&
+        latest?.summary?.id === sessionId
       ) {
         settlePick(hostId, agentId, optionId, value)
       }
