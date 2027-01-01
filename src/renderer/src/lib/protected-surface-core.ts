@@ -597,6 +597,7 @@ export function reconcileElevatedSlotGeometry({
 }
 
 // Controlled Top Layer tiers enforce: Protected Modal > Modal > Popover/Menu > ElevatedInlineSurface > Toaster.
+// The quit-hint shares the toast tier or follows an ordinary modal below its trust surfaces.
 // The toaster leaves the bottom only while a dialog is open, for one of the two tiers above dialogs
 // (resolveToastTier). A themed toast never ranks above a protected modal.
 export type TopLayerTier =

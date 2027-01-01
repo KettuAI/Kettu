@@ -1242,29 +1242,31 @@ describe('hasActiveModalTopLayer', () => {
       deactivateTopLayer('test-elevated')
     }
   })
+})
 
-  function trackedPopovers() {
-    const stack: string[] = []
-    function createTrackedPopover(name: string) {
-      return {
-        isConnected: true,
-        matches(selector: string) {
-          return selector === ':popover-open' && stack.includes(name)
-        },
-        showPopover() {
-          if (!stack.includes(name)) stack.push(name)
-        },
-        hidePopover() {
-          const idx = stack.indexOf(name)
-          if (idx >= 0) stack.splice(idx, 1)
-        },
-      }
+function trackedPopovers() {
+  const stack: string[] = []
+  function createTrackedPopover(name: string) {
+    return {
+      isConnected: true,
+      matches(selector: string) {
+        return selector === ':popover-open' && stack.includes(name)
+      },
+      showPopover() {
+        if (!stack.includes(name)) stack.push(name)
+      },
+      hidePopover() {
+        const idx = stack.indexOf(name)
+        if (idx >= 0) stack.splice(idx, 1)
+      },
     }
-
-    const element = (name: string) => createTrackedPopover(name) as unknown as HTMLElement
-    return { stack, createTrackedPopover, element }
   }
 
+  const element = (name: string) => createTrackedPopover(name) as unknown as HTMLElement
+  return { stack, createTrackedPopover, element }
+}
+
+describe('activateQuitHintLayer', () => {
   it.each(['settings', 'hint'])(
     'keeps the quit hint above Settings and below trust surfaces when %s opens first (#14512)',
     async (first) => {
@@ -1393,7 +1395,9 @@ describe('hasActiveModalTopLayer', () => {
       deactivateTopLayer('settings')
     }
   })
+})
 
+describe('activateTopLayer', () => {
   it('bypasses the no-op activation cache and re-promotes a protected modal on bringToFront (#7520)', async () => {
     const { stack, createTrackedPopover } = trackedPopovers()
     const settings = createTrackedPopover('settings')
