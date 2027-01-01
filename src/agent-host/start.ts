@@ -23,6 +23,7 @@ import type { ProtocolBridgeAnswer } from './bridge'
 import { createGitService } from './git'
 import { AgentHost } from './host'
 import type { HostOptions } from './host/options'
+import { noteCodeRead } from './host/startup'
 import { because } from './spawn-counts'
 import { nodeThreadWorker } from './threads/store'
 import { coreUsageWorkers } from './usage/core-worker'
@@ -82,6 +83,7 @@ function fakeExternalOf(env: NodeJS.ProcessEnv): HostOptions['fakeExternal'] {
 }
 
 export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>): StartedAgentHost {
+  noteCodeRead()
   const send = (message: HostToMain): void => control.send(message)
   let host: Promise<AgentHost> | null = null
   let createdHost: AgentHost | null = null

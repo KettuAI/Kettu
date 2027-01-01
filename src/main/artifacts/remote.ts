@@ -43,7 +43,7 @@ const log = createLogger('artifacts')
 const PARALLEL = 6
 /** What the files kept from other hosts may take; the versions used longest ago go past it. */
 export const REMOTE_CACHE_BYTES = 256 * 1024 * 1024
-/** How long after a fetch the kept files are checked against their size. */
+/** How long after a start or a fetch the kept files are checked against their size. */
 const PRUNE_DELAY_MS = 10_000
 /** A version's folder is marked used at most this often. */
 const TOUCH_MS = 60_000
@@ -159,6 +159,7 @@ export class RemoteArtifacts {
    * stays true for it.
    */
   async prune(): Promise<void> {
+    const listedAt = Date.now()
     const folders = await readdir(this.deps.dir).catch((): string[] => [])
     const kept: { folder: string; bytes: number; usedAt: number }[] = []
     for (const name of folders) {
@@ -186,6 +187,8 @@ export class RemoteArtifacts {
       total += version.bytes
       if (total <= max) continue
       if ([...this.fetching.keys()].some((file) => path.dirname(file) === version.folder)) continue
+      // Opened since it was listed, so it is no longer among those used longest ago.
+      if ((this.touched.get(version.folder) ?? 0) >= listedAt) continue
       await rm(version.folder, { recursive: true, force: true })
       this.touched.delete(version.folder)
     }
@@ -478,7 +481,8 @@ export class RemoteArtifacts {
     await utimes(folder, at, at).catch(() => {})
   }
 
-  private schedulePrune(): void {
+  /** Prunes in a while, once for all that ask until then, so it never holds up what they do. */
+  schedulePrune(): void {
     if (this.pruneTimer) return
     this.pruneTimer = setTimeout(() => {
       this.pruneTimer = null
