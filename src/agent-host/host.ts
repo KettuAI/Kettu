@@ -710,6 +710,7 @@ import { sessionOwnMcp } from './host/session-own-mcp'
 import { SessionSkills } from './host/session-skills'
 import { projectOwnSkills } from './project-skills'
 import { startEnvironment } from './host/environment'
+import { FirstRequests } from './host/first-requests'
 import { type HostOptions, harnessesFolder } from './host/options'
 import {
   createProviderRunsGate,
@@ -1428,6 +1429,10 @@ export class AgentHost {
   private liveActivityEnabled: boolean
   /** True while startup stores (projects, sessions, bots, tasks) are still loading. */
   private startupLoading = true
+  private readonly firstRequests = new FirstRequests({
+    projects: () => this.projects,
+    sessions: () => this.sessions,
+  })
   /** Settles once initial workflow task loading has completed (immediately unless bounded past ready). */
   private tasksReady: Promise<void> = Promise.resolve()
   private waitForProviderRuns: () => Promise<void> = () => Promise.resolve()
@@ -4028,6 +4033,7 @@ export class AgentHost {
           transcriptCache: claudeTranscriptCache,
           log,
         }),
+      starting: () => this.firstRequests.waiting(),
       idleRelease: this.idleRelease,
       diagnostics: this.diagnostics,
       git: () => this.git,
@@ -5390,6 +5396,11 @@ export class AgentHost {
     if (interruptedIds.length > 0) {
       writeLog('info', 'host', `Flagged ${interruptedIds.length} interrupted session(s) on startup`)
     }
+    // What a window asks for first is loaded.
+    if (options.isDesktopApp) {
+      host.firstRequests.open()
+      options.send({ type: 'host:early' })
+    }
     const pendingFileAccessReopen = await readPendingFileAccessReopen(
       startup,
       options.userDataPath,
@@ -5558,6 +5569,7 @@ export class AgentHost {
           }
         : {}),
     })
+    host.firstRequests.started(Promise.all([botsStep.settled, tasksStep.settled]))
     return host
   }
 
@@ -11438,7 +11450,7 @@ export class AgentHost {
         sessions.listImportable(agentId, projectPath, cursor ?? null, allFolders === true),
       'projects.list': () => {
         void projects.refreshMissing()
-        return projects.listScanned()
+        return this.firstRequests.projects()
       },
       'projects.refreshMissing': (params) => projects.recheckMissing(params?.path),
       'projects.add': ({ path, asNew }) =>
@@ -11533,7 +11545,7 @@ export class AgentHost {
         const listOptions = excludeArchived === true ? { excludeArchived: true } : undefined
         return since !== undefined
           ? sessions.listDelta(since, projectPath, listOptions)
-          : sessions.list(projectPath, listOptions)
+          : this.firstRequests.listed(sessions.list(projectPath, listOptions))
       },
       'sessions.listArchived': (params) => sessions.listArchived(params),
       'sessions.archivedStats': () => sessions.archivedStats(),
@@ -11618,9 +11630,9 @@ export class AgentHost {
       'sessions.open': async ({ sessionId }, { device }) => {
         const wantsDigest = !device || device.toolDigests
         const images = imagesFor(device)
-        const snapshot =
-          (await sessions.openStored(sessionId, images, wantsDigest)) ??
-          (await sessions.open(sessionId, images, wantsDigest))
+        const stored = await sessions.openStored(sessionId, images, wantsDigest)
+        if (!stored) await this.firstRequests.waiting()
+        const snapshot = stored ?? (await sessions.open(sessionId, images, wantsDigest))
         return { ...digestsFor(device, snapshot), epoch: this.epoch }
       },
       'sessions.snapshot': async ({ sessionId, from }, { device }) => {

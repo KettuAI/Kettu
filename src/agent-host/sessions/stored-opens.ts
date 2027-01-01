@@ -1,7 +1,8 @@
 // A session that opens as it is stored, without its agent. Whether a program outside Kettu has it
-// or wrote to it cannot be told while the login shell is still read, since that says where the
-// agent keeps its files. The stored page is shown all the same, and the session is opened again
-// as ever once it can be told. Until then it is not live, so all that writes to it waits as well.
+// or wrote to it cannot be told while the host still starts, nor while the login shell is read,
+// which says where the agent keeps its files. The stored page is shown all the same, and the
+// session is opened again as ever once it can be told. Until then it is not live, so all that
+// writes to it waits as well.
 
 import type { SessionSnapshot } from '@shared/thread'
 import type { SessionRecord } from '../storage'

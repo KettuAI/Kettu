@@ -3705,7 +3705,10 @@ export class SessionManager {
       recordOf: (sessionId) => this.recordOf(sessionId),
       staysStored: (record) => this.staysStored(record),
       outsideWaiting: (record) =>
-        this.sharedOutside(record) ? (this.deps.outside?.waiting?.(record.agentId) ?? null) : null,
+        this.deps.starting?.() ??
+        (this.sharedOutside(record)
+          ? (this.deps.outside?.waiting?.(record.agentId) ?? null)
+          : null),
       outsideState: (record) => this.outsideState(record),
       open: (sessionId) => this.open(sessionId),
     })
@@ -21386,6 +21389,14 @@ export class SessionManager {
   /** A session's workflow suggestions changed, which its count of what waits includes. */
   cardsChanged(sessionId: string): void {
     this.touch(sessionId)
+  }
+
+  /** Sends the summaries that are no longer as they were `told` to a client. */
+  summariesTold(told: readonly SessionSummary[]): void {
+    for (const before of told) {
+      if (!this.has(before.id) || sameSummaryValue(before, this.summary(before.id))) continue
+      this.touch(before.id)
+    }
   }
 
   private endTurn(

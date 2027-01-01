@@ -212,7 +212,9 @@ export type MainToHost =
     }
   // The port travels in the transfer list. `events` names the only events the port takes, as the
   // menu bar panel's takes its agents and routines alone; without it the port takes every event.
-  | { type: 'host:connect'; windowId: number; events?: readonly string[] }
+  // With `early`, the host still starts: it answers the first requests of a launch, keeps the others
+  // until it has started, and says so on the port.
+  | { type: 'host:connect'; windowId: number; events?: readonly string[]; early?: true }
   // A paired device's session, which may do less than a window. In the desktop app the port
   // travels in the transfer list; under Node.js this is the first message on the socket's port.
   | { type: 'host:connect'; device: PortDevice }
@@ -780,6 +782,8 @@ export type HostToMain =
   // Makes the key store's backup key if it has none; main pushes host:market-keys with it, then answers.
   | { type: 'host:mcp-backup-key'; callId: number }
   | { type: 'host:ready' }
+  // It still starts, but has read what a launch asks for first, so the app's windows may connect.
+  | { type: 'host:early' }
   /** The answer to main's own `host:alive`, with what the process holds. */
   | ({ type: 'host:alive' } & HostMemory)
   // The harnesses whose user program the host's first start found, in the order to add them: the

@@ -697,14 +697,15 @@ export class AgentHost {
           })),
         ]
       },
-      connectMessage: (windowId, webContents) => {
+      connectMessage: (windowId, webContents, early) => {
         const events = deps.portEvents?.(webContents)
-        return events
-          ? { type: 'host:connect', windowId, events }
-          : { type: 'host:connect', windowId }
+        // What the menu bar panel shows is none of what a host that still starts can answer.
+        if (events) return early ? null : { type: 'host:connect', windowId, events }
+        return { type: 'host:connect', windowId, ...(early ? { early } : {}) }
       },
       shutdownMessage: { type: 'host:shutdown' },
       readyType: 'host:ready',
+      earlyType: 'host:early',
       stoppedType: 'host:stopped',
       alive: {
         ask: { type: 'host:alive' },
