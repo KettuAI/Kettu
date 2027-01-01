@@ -226,7 +226,7 @@
   gap: var(--space-2);
   min-width: 0;
 }
-.k-al-pickbar > span:first-child svg {
+.k-al-pickbar > span:first-child > svg {
   color: var(--control-on);
 }
 .k-al-pickbar__acts {
