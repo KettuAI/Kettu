@@ -177,6 +177,7 @@ jobs:
           node tools/lint/css-colors.mjs
           node tools/lint/css-vars.mjs
           node tools/lint/css-portal-vars.mjs
+          node tools/lint/css-wide.mjs
           node tools/lint/contrast.mjs
           node tools/lint/primary-ink.mjs
           node tools/lint/test-hygiene.mjs
