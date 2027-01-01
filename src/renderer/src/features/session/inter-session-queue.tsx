@@ -6,11 +6,7 @@ import {
   LinkSquare02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import {
-  summarizePendingInterSessionContent,
-  type PendingInterSessionTask,
-  type SessionView,
-} from '@shared/thread'
+import { summarizePendingInterSessionContent, type PendingInterSessionTask } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useClock } from '@renderer/lib/use-now'
@@ -18,6 +14,7 @@ import { useUiScale } from '@renderer/lib/ui-scale'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { reportTime, useSender } from './entries/session-report'
+import type { SessionHead } from './session-head'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { TurnDots } from './turn-dots'
 
@@ -64,7 +61,7 @@ export function InterSessionQueueStack({
   onOpenChange,
   maxListHeight = null,
 }: {
-  session: SessionView
+  session: SessionHead
   /** Whether the tray shows this read-only queue expanded. */
   open: boolean
   onOpenChange: (open: boolean) => void
