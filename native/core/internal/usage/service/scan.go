@@ -12,6 +12,8 @@ const largeRead = 32 << 20
 
 const settleFailed = "Working out what the logs leave out failed: "
 
+// scanRequest leaves out the host's `changed`, which says where to look instead of walking all log
+// folders: a scan here walks them, which stores the same.
 type scanRequest struct {
 	Agents []string `json:"agents"`
 	// Envs holds each agent's own environment, with the configuration folder picked for it.

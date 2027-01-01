@@ -8,6 +8,7 @@ import type { ScanProgress } from '@shared/usage'
 import { startWalFolding, type WalFoldingOptions } from '../wal'
 import { UsageDb } from './db'
 import { FailedReads } from './failed-reads'
+import { LogFolders, withLogFolders } from './log-folders'
 import { releasePeerLogs } from './log-owners'
 import type { LogReader, ScanContext } from './model'
 import type { ScanRequest, ScanResult, UsageReply, UsageRequest } from './protocol'
@@ -104,6 +105,7 @@ export function startUsageService(
   // Scans run one after another; a request during one waits for it.
   let queue: Promise<unknown> = Promise.resolve()
   const readerCache = new Map<AgentId, LogReader>(readers.map((reader) => [reader.agentId, reader]))
+  const logFolders = new Map<AgentId, LogFolders>()
 
   const reclaimStartDelayMs = reclaimOptions?.startDelayMs ?? DEFAULT_RECLAIM_START_DELAY_MS
   const reclaimSliceRestMs = reclaimOptions?.sliceRestMs ?? DEFAULT_RECLAIM_SLICE_REST_MS
@@ -185,6 +187,12 @@ export function startUsageService(
     progressed.call()
     const results: ScanResult[] = []
     let cancelled = false
+    // All of them first, since a scan that is cancelled does not get to every agent.
+    for (const agentId of request.agents) {
+      let folders = logFolders.get(agentId)
+      if (!folders) logFolders.set(agentId, (folders = new LogFolders(request.platform)))
+      folders.refresh(request.changed?.[agentId])
+    }
     try {
       try {
         const released = await releasePeerLogs(
@@ -196,6 +204,7 @@ export function startUsageService(
             log: logOnce,
           },
           failedPeerLogs,
+          logFolders,
         )
         if (released > 0) changed.call()
       } catch (error) {
@@ -235,7 +244,8 @@ export function startUsageService(
           log: (level, message) => logOnce(level, `${agentId}: ${message}`),
         }
         try {
-          results.push({ agentId, found: await reader.scan(context), error: null })
+          const found = await withLogFolders(logFolders.get(agentId), () => reader.scan(context))
+          results.push({ agentId, found, error: null })
         } catch (error) {
           if (controller.signal.aborted) {
             cancelled = true

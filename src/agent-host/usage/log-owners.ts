@@ -2,13 +2,14 @@
 // same folders. Changing the folders can pass a file from one to the other; the rows the earlier
 // owner stored from it are removed here, or its usage would count twice.
 
-import { realpath, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { harnessOf } from '@shared/agents'
 import type { AgentId } from '@shared/thread'
 import type { UsageDb } from './db'
 import type { FailedReads } from './failed-reads'
 import { canonicalLocationKey } from './locations'
+import { realpath, withLogFolders, type LogFolders } from './log-folders'
 import type { LogReader, ScanContext } from './model'
 import type { ScanRequest } from './protocol'
 import { listsLog, logPathKey, opensWithOmpTitleSlot } from './readers/omp'
@@ -21,12 +22,13 @@ type Owner = 'pi' | 'omp'
  */
 export async function releasePeerLogs(
   store: UsageDb,
-  request: Pick<ScanRequest, 'peerFolders' | 'home' | 'platform'>,
+  request: Pick<ScanRequest, 'agents' | 'peerFolders' | 'home' | 'platform'>,
   readerFor: (agentId: AgentId) => LogReader | null,
   context: Pick<ScanContext, 'signal' | 'log'>,
   failed: FailedReads,
+  logFolders: ReadonlyMap<AgentId, LogFolders>,
 ): Promise<number> {
-  const { peerFolders, home, platform } = request
+  const { agents, peerFolders, home, platform } = request
   if (!peerFolders) return 0
   const rootsOf = async (folders: readonly string[]): Promise<string[]> => {
     const canonical = await Promise.all(
@@ -37,15 +39,15 @@ export async function releasePeerLogs(
   const roots = { pi: await rootsOf(peerFolders.pi), omp: await rootsOf(peerFolders.omp) }
 
   const ownerOf = async (file: string, reader: Owner): Promise<Owner | null> => {
-    let paths: string[]
+    let paths: Set<string>
     try {
       const folder = await realpath(path.dirname(file))
-      paths = [file, path.join(folder, path.basename(file)), await realpath(file)]
+      paths = new Set([file, path.join(folder, path.basename(file)), await realpath(file)])
     } catch {
       return null
     }
     const listed = (owner: Owner): boolean =>
-      paths.some((name) => listsLog(roots[owner], logPathKey(name, platform), platform))
+      [...paths].some((name) => listsLog(roots[owner], logPathKey(name, platform), platform))
     const peer = reader === 'pi' ? 'omp' : 'pi'
     if (!listed(peer)) return null
     if (!listed(reader)) return peer
@@ -56,7 +58,9 @@ export async function releasePeerLogs(
   for (const harness of ['pi', 'omp'] as const) {
     for (const { id, agentId } of store.cursorsOf(harness)) {
       context.signal.throwIfAborted()
-      const owner = await ownerOf(id, harness)
+      // What is known of an agent's folders is current only for a scan that reads its logs.
+      const folders = agents.includes(agentId) ? logFolders.get(agentId) : undefined
+      const owner = await withLogFolders(folders, () => ownerOf(id, harness))
       if (owner === null || owner === harness) continue
       const files = passed.get(agentId)
       if (files) files.push(id)
