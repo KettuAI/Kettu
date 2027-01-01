@@ -24,8 +24,6 @@ extraResources:
     filter:
       - '**/*'
       - '!kettu-protocol-bridge*'
-      # Not shipped while it is tried out: `pnpm build:core` puts one here for development.
-      - '!kettu-core*'
   # Cua Driver's program, which computer use runs, as tools/install/cua-driver.mjs fetched it for
   # the target; a build without it has no computer use.
   - from: resources/cua-driver

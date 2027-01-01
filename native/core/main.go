@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"time"
+	_ "time/tzdata" // Some systems, such as small containers, have no time zones of their own.
 
 	"github.com/kettuai/kettu/native/core/internal/pipe"
 	"github.com/kettuai/kettu/native/core/internal/usage/logs"
@@ -31,6 +33,7 @@ func main() {
 		return
 	}
 	limitUse()
+	followZone()
 	out := pipe.NewWriter(os.Stdout)
 	out.Send(map[string]any{"service": "core", "type": "hello", "protocol": protocol, "version": version})
 	var usage *service.Service
@@ -81,4 +84,16 @@ func limitUse() {
 	debug.SetGCPercent(50)
 	debug.SetMemoryLimit(memoryLimit)
 	lowerPriority()
+}
+
+// followZone reads times without a zone in the one the host gives as TZ, a name or an offset such as
+// +08:00. Go would look for a name only among the system's own zones, and on Windows not at all.
+func followZone() {
+	name := os.Getenv("TZ")
+	if at, err := time.Parse("-07:00", name); err == nil {
+		_, offset := at.Zone()
+		time.Local = time.FixedZone(name, offset)
+	} else if zone, err := time.LoadLocation(name); err == nil && name != "" {
+		time.Local = zone
+	}
 }
