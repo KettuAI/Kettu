@@ -113,6 +113,8 @@ interface Scan {
   readonly ctx: ScanContext
   readonly index: ReadonlyMap<string, readonly Rollout[]>
   readonly open: typeof openLog
+  /** True when a subfolder could not be listed during this scan, so missing parent pages cannot be ruled out. */
+  readonly incomplete: boolean
   timeline(file: Rollout): Promise<Timeline>
 }
 
@@ -227,16 +229,17 @@ export function createCodexReader(agentId: AgentId = 'codex', open = openLog): L
         ctx.excludePaths,
       )
       const allFiles: Rollout[] = []
+      const incomplete = { value: false }
       let foundAny = false
       for (const h of homes) {
-        const listed = await listRollouts(h, ctx)
+        const listed = await listRollouts(h, ctx, incomplete)
         if (listed) {
           foundAny = true
           append(allFiles, listed)
         }
       }
       for (const dir of directDirs) {
-        const listed = await listRolloutsInDir(dir, ctx)
+        const listed = await listRolloutsInDir(dir, ctx, incomplete)
         if (listed) {
           foundAny = true
           append(allFiles, listed)
@@ -288,6 +291,7 @@ export function createCodexReader(agentId: AgentId = 'codex', open = openLog): L
         ctx,
         index,
         open,
+        incomplete: incomplete.value,
         timeline(file) {
           let timeline = timelines.get(file.path)
           if (!timeline) {
@@ -345,11 +349,15 @@ export function codexHome(
 const SESSION_LEVELS = 3
 
 /** Every rollout under one direct sessions folder; null when the folder does not exist. */
-async function listRolloutsInDir(dir: string, ctx: ScanContext): Promise<Rollout[] | null> {
+async function listRolloutsInDir(
+  dir: string,
+  ctx: ScanContext,
+  incomplete: { value: boolean },
+): Promise<Rollout[] | null> {
   const root = await rootEntries(dir)
   if (!root) return null
   const paths: string[] = []
-  await addEntries(root, SESSION_LEVELS, paths, ctx)
+  await addEntries(root, SESSION_LEVELS, paths, ctx, incomplete)
   paths.sort()
   const all = new Set(paths)
   const kept = paths.filter((file) => !file.endsWith('.zst') || !all.has(file.slice(0, -4)))
@@ -382,13 +390,17 @@ async function listRolloutsInDir(dir: string, ctx: ScanContext): Promise<Rollout
 }
 
 /** Every rollout under `sessions` and `archived_sessions`; null when neither folder exists. */
-async function listRollouts(root: string, ctx: ScanContext): Promise<Rollout[] | null> {
+async function listRollouts(
+  root: string,
+  ctx: ScanContext,
+  incomplete: { value: boolean },
+): Promise<Rollout[] | null> {
   const paths: string[] = []
   const sessions = await rootEntries(path.join(root, 'sessions'))
   const archived = await rootEntries(path.join(root, 'archived_sessions'))
   if (!sessions && !archived) return null
-  if (sessions) await addEntries(sessions, SESSION_LEVELS, paths, ctx)
-  if (archived) await addEntries(archived, 0, paths, ctx)
+  if (sessions) await addEntries(sessions, SESSION_LEVELS, paths, ctx, incomplete)
+  if (archived) await addEntries(archived, 0, paths, ctx, incomplete)
   paths.sort()
   // While Codex compresses or inflates a rollout both forms exist; the plain one is the newer.
   const all = new Set(paths)
@@ -435,6 +447,7 @@ async function addEntries(
   levels: number,
   paths: string[],
   ctx: ScanContext,
+  incomplete: { value: boolean },
 ): Promise<void> {
   await Promise.all(
     entries.map(async (entry) => {
@@ -452,9 +465,12 @@ async function addEntries(
       if (levels <= 0) return
       try {
         const children = await readdir(full, { withFileTypes: true })
-        await addEntries({ dir: full, entries: children }, levels - 1, paths, ctx)
+        await addEntries({ dir: full, entries: children }, levels - 1, paths, ctx, incomplete)
       } catch (error) {
-        if (!isMissing(error)) ctx.log('warn', `Cannot list ${full}: ${message(error)}`)
+        if (!isMissing(error)) {
+          incomplete.value = true
+          ctx.log('warn', `Cannot list ${full}: ${message(error)}`)
+        }
       }
     }),
   )
@@ -947,9 +963,15 @@ async function parentSignatures(parentId: string, cutoff: bigint, scan: Scan): P
   // finished thread is forked; cc-switch waits on such a fork forever.
   // A compressed `.jsonl.zst` parent is already archived, and compression updates its mtime
   // past the fork cutoff even though its last recorded event predates the fork.
-  const settled = ordered.every((file) => file.compressed || file.mtimeNs < cutoff)
+  const settled =
+    !scan.incomplete && ordered.every((file) => file.compressed || file.mtimeNs < cutoff)
   if (!settled && (reached === null || reached < cutoff)) {
-    throw new Deferral(`its parent ${parentId} has not been written up to the fork yet`, deps)
+    throw new Deferral(
+      scan.incomplete
+        ? `its parent ${parentId} cannot be confirmed while a session folder could not be listed`
+        : `its parent ${parentId} has not been written up to the fork yet`,
+      scan.incomplete ? null : deps,
+    )
   }
   return segments.flatMap((segment) => before(segment.timeline, cutoff))
 }

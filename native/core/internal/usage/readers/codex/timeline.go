@@ -173,7 +173,7 @@ func (s *scan) parentMarks(parent string, cutoff int64) ([]string, error) {
 		last *int64
 	}
 	var pages []*page
-	untimed, settled := false, true
+	untimed, settled := false, !s.incomplete
 	for _, file := range files {
 		// A parent last written before the fork holds all it ever will up to it, as when a finished
 		// thread is forked. A compressed `.jsonl.zst` parent is already archived, and compression
@@ -210,6 +210,12 @@ func (s *scan) parentMarks(parent string, cutoff int64) ([]string, error) {
 		marks = append(marks, page.line.before(cutoff)...)
 	}
 	if !settled && !reached {
+		if s.incomplete {
+			return nil, &deferral{
+				reason: "its parent " + parent + " cannot be confirmed while a session folder could not be listed",
+				later:  true,
+			}
+		}
 		return nil, wait("its parent " + parent + " has not been written up to the fork yet")
 	}
 	return marks, nil

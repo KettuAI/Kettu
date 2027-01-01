@@ -1,4 +1,12 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
@@ -227,4 +235,38 @@ describe('forked rollouts with compressed parents', () => {
     )
     expect(second.rows.map((row) => row.sessionId)).toEqual([PARENT])
   })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'defers settling a compressed parent while a sibling session folder cannot be listed',
+    async () => {
+      const parentFile = rollout(PARENT, start(PARENT) + count(1, 10), true)
+      utimesSync(parentFile, afterFork, afterFork)
+      rollout(
+        FORKS[0],
+        forkedStart(FORKS[0], 60, { forked_from_id: PARENT }) + count(1, 10) + count(65, 25, 15),
+        true,
+      )
+      const unreadableDir = path.join(home, '.codex', 'sessions', '2026', '12', '19')
+      mkdirSync(unreadableDir, { recursive: true })
+      const { rows, logs, scan } = scanner(createCodexReader())
+
+      chmodSync(unreadableDir, 0o000)
+      try {
+        await scan()
+        expect(
+          logs.some((m) =>
+            m.includes('cannot be confirmed while a session folder could not be listed'),
+          ),
+        ).toBe(true)
+        expect(rows.map((row) => row.sessionId)).toEqual([PARENT])
+      } finally {
+        chmodSync(unreadableDir, 0o755)
+      }
+
+      await scan()
+      expect(rows).toHaveLength(2)
+      expect(rows.find((row) => row.sessionId === PARENT)?.input).toBe(10)
+      expect(rows.find((row) => row.sessionId === FORKS[0])?.input).toBe(15)
+    },
+  )
 })
