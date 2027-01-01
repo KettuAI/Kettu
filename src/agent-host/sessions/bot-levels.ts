@@ -12,7 +12,8 @@ import type { PermissionScope } from '@shared/routines'
 import type { ConfigOption } from '@shared/thread'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import { isRanked, isUnrankedWidestMode } from '../started-mode'
+import { levelForMode } from '../bots/request-worker'
+import { isRanked, safeUnrankedModeFrom } from '../started-mode'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
@@ -71,6 +72,13 @@ function knownModeOf(live: Live): string | null {
   return ownModeOf(live) ?? storedModeOfRecord(live.record, null) ?? null
 }
 
+/** Whether an unranked agent goes further in `mode` than `level`, as far as Kettu can tell. */
+function isUnrankedModeAbove(mode: string | null, agentId: AgentId, level: BotGrantLevel): boolean {
+  if (mode === null || isRanked(harnessOf(agentId))) return false
+  const reached = levelForMode(agentId, mode)
+  return reached !== null && grantLevelRank(reached) > grantLevelRank(level)
+}
+
 function ownScopeOf(live: Live): PermissionScope | null {
   return live.outsideTurn ? live.outsideTurn.before : live.routineScope
 }
@@ -80,8 +88,8 @@ export class BotLevels {
   private readonly steps = new Map<string, Promise<unknown>>()
   /** The raises under way, by session, from before the switch to their end: turns wait for them. */
   private readonly holds = new Map<string, Promise<unknown>>()
-  /** The sessions readied for a raise that nothing has put back since. */
-  private readonly readied = new Set<string>()
+  /** The sessions put back since they were last readied for a raise, which then may not go on. */
+  private readonly putBack = new Set<string>()
 
   constructor(private readonly host: BotLevelsHost) {}
 
@@ -212,13 +220,13 @@ export class BotLevels {
     // One that an earlier raise left too wide is not taken for what it was before that.
     const before = record.botWorkRaise ?? { agentId: record.agentId, mode: knownModeOf(live) }
     record.botWorkRaise = { ...before, level }
-    this.readied.add(sessionId)
+    this.putBack.delete(sessionId)
     return this.keep(live)
   }
 
   /** Raises the session with its order, unless another switch that failed has put it back. */
   private finishRaise(sessionId: string, level: BotGrantLevel): Promise<boolean> {
-    if (!this.readied.delete(sessionId)) return Promise.resolve(false)
+    if (this.putBack.has(sessionId)) return Promise.resolve(false)
     return this.raiseWork(sessionId, level)
   }
 
@@ -244,7 +252,7 @@ export class BotLevels {
       const same = known && before?.agentId === agentId && before.mode === mode
       const note = { ...(before ?? { agentId, mode: null }), level }
       if (!same) {
-        this.readied.delete(sessionId)
+        this.putBack.add(sessionId)
         live.record.botWorkRaise = note
         if (!(await this.narrowTo(live, level, beforePrompt))) {
           await this.keep(live)
@@ -267,12 +275,23 @@ export class BotLevels {
 
   private async narrowTo(live: Live, level: BotGrantLevel, beforePrompt?: true): Promise<boolean> {
     const { agentId } = live.record
-    // Such an agent has no mode between asking and full access, so it asks, within the level.
-    const asks = isUnrankedWidestMode(ownModeOf(live) ?? '', agentId)
+    // Kettu cannot name such an agent a mode for the level, so it asks, within the level.
+    const asks = isUnrankedModeAbove(ownModeOf(live), agentId, level)
+    const option = modeOptionOf(live)
+    // For one Kettu knows no asking mode of, such as Kimi, what it offers tells.
+    if (asks && option && this.host.botChatLevelPlan(agentId, 'read').mode === null) {
+      const asking = safeUnrankedModeFrom((option.choices ?? []).map(({ value }) => value))
+      if (asking === null) return false
+      await this.host.setConfigOptionInternal(live.id, option.id, asking, {
+        remember: false,
+        fromBotLevel: true,
+        ...(beforePrompt ? { beforePrompt } : {}),
+      })
+    }
     if (!(await this.lowerWork(live.id, asks ? 'read' : level, beforePrompt))) return false
     // The agent may have kept its mode all the same.
     const mode = ownModeOf(live)
-    if (mode === null || isUnrankedWidestMode(mode, agentId)) return false
+    if (mode === null || isUnrankedModeAbove(mode, agentId, level)) return false
     if (!botModeAllowedByCeiling(agentId, mode, level)) return false
     return !asks || level === 'read' || this.raiseWork(live.id, level)
   }

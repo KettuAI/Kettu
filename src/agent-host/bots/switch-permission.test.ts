@@ -640,6 +640,20 @@ it.each([
   },
 )
 
+it('puts an unranked agent back from a mode that runs commands', async () => {
+  const h = await startHost()
+  const work = await h.deliver('full', 'accept-edits')
+  h.hooks.beforeRaise = () => h.bots.update(work.bot.id, { grants: [] })
+  const out = await work.change({ agent: 'kimi', mode: 'yolo', text: 'Go on' })
+  expect(out.isError).toBe(true)
+  expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'default' })
+  expect(await work.level()).toBe('write')
+  const { record } = h.liveOf(work.id)
+  expect(record).toMatchObject({ botWorkPermission: { level: 'write' } })
+  expect(record).not.toHaveProperty('botWorkRaise')
+  expect(h.seen.some((item) => item.text.includes('Go on'))).toBe(false)
+})
+
 it('holds a message back while the agent is still taking the mode of a raise', async () => {
   const h = await startHost()
   const work = await h.deliver('full', 'plan')
