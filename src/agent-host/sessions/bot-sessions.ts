@@ -35,6 +35,8 @@ export function clearCopiedBotWorkKeys(
     'pinnedAt',
     'pinScope',
     'archivedAt',
+    'settledAt',
+    'organizationRevision',
     'unarchivedAt',
     'draftedOn',
     'leftSubSessions',

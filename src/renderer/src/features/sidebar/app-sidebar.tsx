@@ -179,6 +179,8 @@ import { usePinDragStore } from './pin-drag-drop'
 import { GroupRow } from './group-row'
 import { HostEmpty, HostHeading, NoMatches } from './host-groups'
 import { HostHover } from './host-hover'
+import { useSidebarGrouping } from './status/status-prefs'
+import { StatusSidebar } from './status/status-sidebar'
 import { HostHoverContext } from './host-hover-context'
 import { useFlatCollapsibleScope } from './flat-scope'
 import { useHeadingSortScope } from './heading-sort-scope'
@@ -344,6 +346,7 @@ export function SidebarList() {
   const loadError = useProjectsStore((s) => s.error)
   const sessionsError = useSessionsStore((s) => s.error)
   const sidebarView = useViewStore((s) => s.sidebarView)
+  const grouping = useSidebarGrouping()
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const prevHostFilterRef = useRef(hostFilter)
@@ -522,7 +525,7 @@ export function SidebarList() {
   return (
     <div ref={listRef} className="kettu-side-list" role="presentation" onKeyDown={moveRowFocus}>
       <AutoFollowActiveSession />
-      {loaded && sidebarView !== 'activity' && (
+      {loaded && sidebarView !== 'activity' && grouping !== 'status' && (
         <SidebarTabStopSync
           projects={projects}
           hosts={flatHosts ?? hosts}
@@ -564,6 +567,14 @@ export function SidebarList() {
           </div>
         ) : sidebarView === 'activity' ? (
           <ActivityView />
+        ) : grouping === 'status' ? (
+          <StatusSidebar
+            hosts={statusHostScope}
+            away={away}
+            projects={visibleProjects}
+            allProjects={projects}
+            renderProject={renderPinnedProject}
+          />
         ) : flatHosts ? (
           <HostHover flat hosts={flatHosts}>
             <PinnedSection

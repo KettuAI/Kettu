@@ -1543,6 +1543,24 @@ export function sessionsValidators(
         ...(scope === undefined ? {} : { scope }),
       }
     },
+    'sessions.settle': (params) => {
+      const o = fields(params)
+      const expectedRevision =
+        o.expectedRevision === undefined ? undefined : nonNegInt(o, 'expectedRevision')
+      return {
+        sessionId: sessionId(o),
+        settled: flag(o, 'settled'),
+        ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      }
+    },
+    'sessions.undoOrganization': (params) => {
+      const o = fields(params)
+      return {
+        sessionId: sessionId(o),
+        operationId: string(o, 'operationId', ID_CHARS),
+        expectedRevision: nonNegInt(o, 'expectedRevision'),
+      }
+    },
     'sessions.archive': (params) => {
       const o = fields(params)
       const subSessions = optionalFlag(o, 'subSessions')

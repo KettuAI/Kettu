@@ -633,6 +633,9 @@ export const HOST_METHODS_CLOSED = {
     'providers.clearKey',
   ],
   window: [
+    // The sidebar's status arrangement and its toast's Undo are the window's own.
+    'sessions.settle',
+    'sessions.undoOrganization',
     'agents.installOffer',
     'agents.draftReport',
     'market.dismissMcpNotice',

@@ -92,6 +92,7 @@ import {
   resolveShortcut,
   type CustomizableShortcutId,
 } from './shortcuts'
+import { SIDEBAR_GROUPINGS } from './sidebar-grouping'
 import { STARTED_LIMIT_MAX, STARTED_LIMIT_MIN, type StartedLimitKey } from './started-sessions'
 import type { AgentId, HarnessId } from './thread'
 import { WORKING_STEP_LIMITS, type WorkingStepLimit } from './workflow'
@@ -255,6 +256,9 @@ function choices(
 ): SettingOption[] {
   return values.map((value) => ({ value, label: { key: key(String(value)) } }))
 }
+
+// The sidebar's groupings, by project or by status.
+const GROUPINGS = choices(SIDEBAR_GROUPINGS, (mode) => `appearance.sidebarGrouping.${mode}.name`)
 
 const isAgent = (ctx: CatalogContext, item: string | null): boolean =>
   ctx.agents.some((agent) => agent.id === item)
@@ -1395,6 +1399,17 @@ const ENTRIES = {
       (file) => file.appearance.sidebarArrangement,
       choices(SIDEBAR_ARRANGEMENTS, (mode) => `appearance.sidebarArrangement.${mode}.name`),
     ),
+  },
+  'appearance.sidebar-grouping': {
+    section: 'layout',
+    row: 'sidebar-grouping',
+    group: 'appearance.groups.sidebar',
+    name: 'appearance.sidebarGrouping.name',
+    description: 'appearance.sidebarGrouping.description',
+    keywords: 'appearance.sidebarGrouping.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick('appearance', 'sidebarGrouping', (file) => file.appearance.sidebarGrouping, GROUPINGS),
   },
   'appearance.sidebar-overview': sidebarPage('overview'),
   'appearance.sidebar-artifacts': sidebarPage('artifacts'),

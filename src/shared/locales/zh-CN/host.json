@@ -80,6 +80,16 @@
     "attachmentDenied": "Kettu 没有读取 {{name}} 的权限。",
     "otherConfigFolder": "这个会话是在配置目录 {{path}} 下开始的，它的智能体已不再使用这个目录，所以无法在这里继续。",
     "agyLoadFallbackFailed": "{{agent}} 无法恢复这个会话，自动通过 session/load 重新加载也失败了：{{reason}}",
+    "settle": {
+      "notEligible": "只有你发起的顶层会话可以收尾",
+      "archived": "已归档的会话无法收尾",
+      "waiting": "这个会话正在等你处理，暂时无法收尾",
+      "running": "这个会话仍在运行，暂时无法收尾",
+      "undoExpired": "已超过可撤销的时间",
+      "undoStale": "会话在此之后已有变化，无法撤销",
+      "unsaved": "未能保存，所以没有改动",
+      "notUser": "只有你本人能在应用窗口或已配对的设备上收尾会话"
+    },
     "topLevelOnly": "只有顶层会话可以置顶",
     "cannotArchive": "这个会话不能单独归档",
     "archived": "这个会话已归档",

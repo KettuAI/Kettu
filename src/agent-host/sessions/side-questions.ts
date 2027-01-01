@@ -122,6 +122,8 @@ export interface SideQuestionsHost {
       ignoreBranchSwitch?: boolean
     },
   ): boolean
+  /** The user wrote to the session: it is active again if it was settled. */
+  userWrote(record: SessionRecord): void
   firstAgentOf(record: SessionRecord): AgentId
   storedBlob(sessionId: string, hash: string): Promise<StoredBlob | null>
   abortProactiveCompact(live: Live): Promise<void>
@@ -422,6 +424,21 @@ export class SideQuestions {
     quote: string | null,
     agentId: AgentId | null,
     mode: 'queue' | 'steer' = 'queue',
+    images?: readonly SideChatImageInput[],
+    overrides?: SideQuestionOverrides,
+  ): Promise<SideChatAskResult> {
+    const result = await this.askSide(sessionId, question, quote, agentId, mode, images, overrides)
+    // Only a question that was asked, queued or steered is the user writing to the session.
+    this.host.userWrote(this.host.recordOf(sessionId))
+    return result
+  }
+
+  private async askSide(
+    sessionId: string,
+    question: string,
+    quote: string | null,
+    agentId: AgentId | null,
+    mode: 'queue' | 'steer',
     images?: readonly SideChatImageInput[],
     overrides?: SideQuestionOverrides,
   ): Promise<SideChatAskResult> {

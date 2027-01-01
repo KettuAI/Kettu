@@ -153,6 +153,12 @@ export const SESSION_AUTHORIZED_ROOT_FEATURE = 'session-authorized-root'
 export const SESSION_EXISTING_WORKTREE_FEATURE = 'session-existing-worktree'
 
 /**
+ * The welcome's feature of a host whose sessions can be settled: `settledAt` and
+ * `organizationRevision` on its summaries, `sessions.settle` and `sessions.undoOrganization`.
+ */
+export const SESSION_ORGANIZATION_FEATURE = 'session-organization'
+
+/**
  * The welcome's feature of a host that keeps a session or task the user marked unread that way
  * until they open it again, so one in view can be marked too.
  */

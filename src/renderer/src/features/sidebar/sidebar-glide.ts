@@ -44,7 +44,11 @@ export const SHORT_WINDOW = '(max-height: 560px)'
  */
 export function sidebarScroller(inside: Element | null): HTMLElement | null {
   const classic = window.matchMedia(SHORT_WINDOW).matches ? '.ui-as-side__nav' : '.ui-as-side__list'
-  return inside?.closest<HTMLElement>(`.kettu-ab-view__body, ${classic}`) ?? null
+  // The Settled shelf scrolls on its own, under the list.
+  return (
+    inside?.closest<HTMLElement>(`.kettu-status-shelf__body, .kettu-ab-view__body, ${classic}`) ??
+    null
+  )
 }
 
 let savedSidebarScrollTop = 0
@@ -73,5 +77,13 @@ export function useSidebarGlide(list: RefObject<HTMLElement | null>): void {
     )
     const detach = [rows, menu].map((el) => el && attachGlideFill(el, SIDEBAR_GLIDE))
     return () => detach.forEach((stop) => stop?.())
+  }, [list])
+}
+
+/** The same hover fill on a list of sidebar rows that scrolls on its own, as the Settled shelf. */
+export function useOwnSidebarGlide(list: HTMLElement | null): void {
+  useEffect(() => {
+    if (!list || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return
+    return attachGlideFill(list, SIDEBAR_GLIDE)
   }, [list])
 }

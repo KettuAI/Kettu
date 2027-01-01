@@ -1427,5 +1427,32 @@
       "mine": "你刚才填的：{{time}}",
       "useMine": "用我填的"
     }
+  },
+  "grouping": {
+    "label": "会话排列",
+    "project": "按项目",
+    "status": "按状态"
+  },
+  "status": {
+    "label": "会话",
+    "needsYou": "等你处理",
+    "running": "运行中",
+    "active": "活跃",
+    "settled": "已收尾",
+    "settle": "收尾",
+    "moveToActive": "恢复活跃",
+    "settledTitle": "已收尾「{{title}}」",
+    "settledCount_other": "已收尾 {{count}} 个会话",
+    "activeTitle": "已将「{{title}}」恢复活跃",
+    "activeCount_other": "已将 {{count}} 个会话恢复活跃",
+    "emptyTitle": "还没有会话",
+    "emptyBody": "新会话会按需要你做什么显示在这里，不分项目。",
+    "allSettled": "全部已收尾。",
+    "openShelf": "显示已收尾的会话",
+    "closeShelf": "隐藏已收尾的会话",
+    "shelfEmpty": "把做完的会话收尾，就会放到这里。",
+    "dropToSettle": "松开即收尾",
+    "dropToActive": "松开即恢复活跃",
+    "tag": "已收尾"
   }
 }

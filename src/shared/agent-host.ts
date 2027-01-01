@@ -117,6 +117,7 @@ import type { DiagramEmbedContract, DiagramExportPictures } from './diagram-embe
 import type { DshHarnessDiagnostics } from './dsh-diagnostics'
 export type * from './dsh-diagnostics'
 import type { SessionChangeOutcome } from './session-change'
+import * as organization from './session-organization'
 import type { SessionFailureReason } from './session-failure'
 import type {
   DiscoverImportableParams,
@@ -1796,7 +1797,7 @@ import type {
   SessionSendParams,
 } from './session-auto-archive'
 export type { SessionAutoArchived } from './session-auto-archive'
-export interface SessionSummary {
+export interface SessionSummary extends organization.SessionOrganizationSummary {
   id: string
   agentId: AgentId
   /** The agent, model and level the user chose, while another agent has the session after a limit. */
@@ -2372,7 +2373,8 @@ export interface HostContract
     AvatarPackContract,
     CardContract,
     TemplateContract,
-    BotRemoteHandoffContract {
+    BotRemoteHandoffContract,
+    organization.SessionOrganizationContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -4273,10 +4275,6 @@ export interface HostContract
     result: { title: string; agent?: string; fallbackFrom?: string }
   }
   'sessions.close': { params: { sessionId: string }; result: void }
-  'sessions.pin': {
-    params: { sessionId: string; pinned: boolean; scope?: SessionPinScope }
-    result: void
-  }
   /**
    * `subSessions: false` archives the session alone, its sub-sessions staying in the list on their
    * own until it is restored; without it, its whole tree is archived.
@@ -5609,7 +5607,7 @@ export const HOST_METHODS = [
   'sessions.setBotWorkVisibility',
   'sessions.regenerateTitle',
   'sessions.close',
-  'sessions.pin',
+  ...organization.SESSION_ORGANIZATION_METHODS,
   'sessions.archive',
   'sessions.archiveCompletedSubsessions',
   'sessions.unarchive',

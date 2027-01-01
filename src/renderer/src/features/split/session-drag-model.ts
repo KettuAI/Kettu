@@ -49,6 +49,11 @@ import {
   startSessionOrTaskPinDrag,
   updatePinDragPointer,
 } from '@renderer/features/sidebar/pin-drag-drop'
+import {
+  finishStatusDrag,
+  startStatusDrag,
+  updateStatusDragPointer,
+} from '@renderer/features/sidebar/status/status-drag-drop'
 
 // Dragging a session into the split or reordering a row within its sidebar group:
 // sidebar rows carry both a session (for split view) and a group/row identity (for in-group
@@ -443,7 +448,10 @@ let activeComposerElement: HTMLElement | null = null
 function updateDragPointer(data: SessionDragData, point: { x: number; y: number }): void {
   lastPointer = point
   reportSidebarDragPointerY(point.y)
-  if (!data.paneId) updatePinDragPointer(point)
+  if (!data.paneId) {
+    updatePinDragPointer(point)
+    updateStatusDragPointer(point)
+  }
   const draggableId = data.draggableId ?? ''
 
   // Sidebar session drags check mounted composers first: over a composer, the composer always
@@ -574,7 +582,10 @@ export function dragStarted(
   sourceElement?: HTMLElement | null,
 ): void {
   cancelSidebarSettle()
-  if (!data.paneId) startSessionOrTaskPinDrag(data.sessionId, data.rowId)
+  if (!data.paneId) {
+    startSessionOrTaskPinDrag(data.sessionId, data.rowId)
+    startStatusDrag(data.sessionId)
+  }
   activeSidebarSnapshot =
     !data.paneId && data.draggableId
       ? captureSidebarLiftedRow({
@@ -616,6 +627,8 @@ export function dragEnded(canceled: boolean): { data: SessionDragData; place: Pl
   }
 
   if (!canceled && dragging && composerDrop) {
+    finishPinDrag(true)
+    finishStatusDrag(true)
     const beforeChips = new Set<Element>(
       composerEl ? composerEl.querySelectorAll('[data-chip]') : [],
     )
@@ -666,11 +679,15 @@ export function dragEnded(canceled: boolean): { data: SessionDragData; place: Pl
 
   if (!canceled && dragging && composerBlocked) {
     finishPinDrag(true)
+    finishStatusDrag(true)
     clearSidebarReorderState()
     return null
   }
 
-  if (dragging && !dragging.paneId && finishPinDrag(canceled)) {
+  const sidebarDrop = dragging !== null && !dragging.paneId
+  const pinDropped = sidebarDrop && finishPinDrag(canceled)
+  const statusDropped = finishStatusDrag(canceled || !sidebarDrop || pinDropped)
+  if (pinDropped || statusDropped) {
     clearSidebarReorderState()
     return null
   }

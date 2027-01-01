@@ -29,6 +29,7 @@ import { MANUAL_UNREAD_FEATURE } from '@shared/remote/protocol'
 import type { HostRelay } from '@shared/remote/relay'
 import { resolveLocalHostNameCommit } from '@shared/settings-draft-input'
 import { hostAdvertisesExistingWorktree } from '@shared/existing-worktree'
+import { hostAdvertisesSessionOrganization } from '@shared/session-organization'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb, multiHost } from '@renderer/lib/platform'
@@ -650,6 +651,48 @@ export function useHostSupportsExistingWorktree(hostId: string | null): boolean 
   })
   if (hostId === null) return isWeb ? webSupports : true
   return remoteSupports
+}
+
+/** Whether `hostId` settles sessions now: this computer's host, or one online that says so. */
+export function hostSupportsSessionOrganization(hostId: string | null): boolean {
+  const webConn = isWeb ? useWebHostStore.getState().host?.connection : undefined
+  return hostAdvertisesSessionOrganization({
+    isWeb,
+    hostId,
+    webOnline: webConn?.state === 'online',
+    webFeatures: webConn?.state === 'online' ? webConn.features : undefined,
+    remoteHosts: remoteFeatureRows(useHostsStore.getState().status),
+  })
+}
+
+/** The same as `hostSupportsSessionOrganization`, followed. */
+export function useHostSupportsSessionOrganization(hostId: string | null): boolean {
+  const web = useWebHostStore((state) => (hostId === null ? state.host?.connection : undefined))
+  // Only the answer, so a remote row renders again when it changes, not with every host status.
+  const remote = useHostsStore(
+    (state) =>
+      hostId !== null &&
+      hostAdvertisesSessionOrganization({
+        isWeb,
+        hostId,
+        remoteHosts: remoteFeatureRows(state.status),
+      }),
+  )
+  if (hostId !== null) return remote
+  return hostAdvertisesSessionOrganization({
+    isWeb,
+    hostId,
+    webOnline: web?.state === 'online',
+    webFeatures: web?.state === 'online' ? web.features : undefined,
+  })
+}
+
+function remoteFeatureRows(status: HostsStatus | null) {
+  return status?.hosts?.map((host) => ({
+    id: host.id,
+    online: host.connection.state === 'online',
+    features: host.connection.state === 'online' ? host.connection.features : undefined,
+  }))
 }
 
 /** A session or task whose unread mark is to change. */

@@ -99,6 +99,11 @@ import {
 } from './app-sidebar'
 import { PinnedDropSlot, PinnedSectionBody, PinnedSectionMenuItems } from './pinned-section'
 import { usePinnedSectionModel } from './use-pinned-section-model'
+import { SettledShelf } from './status/settled-shelf'
+import { useStatusGrouping } from './status/status-prefs'
+import { statusMenu } from './status/status-heading'
+import { NO_FOLDERS } from './status/use-status-model'
+import { StatusHeadingTools, StatusSessionsBody, StatusViewCount } from './status/status-sessions'
 import { CompletedSelectionBar } from './completed-pick'
 import { useFlatCollapsibleScope } from './flat-scope'
 import { useHasPinnedRows, useHeadingSortScope } from './heading-sort-scope'
@@ -200,6 +205,7 @@ function ExplorerViewSection({
   name,
   headless = false,
   count,
+  countSlot,
   open,
   closing,
   sizing,
@@ -226,6 +232,8 @@ function ExplorerViewSection({
   /** A view with no heading of its own, such as the computers By computer, each with its own. */
   headless?: boolean
   count?: number | null
+  /** Drawn in place of `count`, for a count only a mounted part follows. */
+  countSlot?: ReactNode
   open: boolean
   /** Folded, with its list still gliding shut. */
   closing: boolean
@@ -280,7 +288,7 @@ function ExplorerViewSection({
           <Glyph icon={ArrowDown01Icon} size={13} />
         </span>
         <span className="kettu-ab-view__name">{name}</span>
-        {count != null && <span className="kettu-ab-view__count">{count}</span>}
+        {countSlot ?? (count != null && <span className="kettu-ab-view__count">{count}</span>)}
       </button>
       {chip}
       <AnimatePresence initial={false}>{!open && foldedSummary}</AnimatePresence>
@@ -465,7 +473,9 @@ export function ActivityPanel() {
   )
   const arrangement = useSettingsStore((s) => s.settings.appearance.sidebarArrangement)
   const isAllComputers = hosts !== null && hosts.length > 1
-  const flat = isAllComputers && arrangement === 'flat'
+  // By status, the list runs across the computers, as Flat lists them.
+  const byStatus = useStatusGrouping()
+  const flat = isAllComputers && (arrangement === 'flat' || byStatus)
   const byHost = isAllComputers && !flat
   const flatHosts = useMemo(
     () => (flat && hosts ? flatHostOrder(hosts, others) : null),
@@ -520,7 +530,7 @@ export function ActivityPanel() {
     away,
     projects: visibleProjects,
     allProjects: projects,
-    statusMatches,
+    statusMatches: byStatus ? NO_FOLDERS : statusMatches,
     hasHostLayer: byHost,
   })
   const showPinnedView = pinnedModel.count > 0 || pinnedModel.showDropSlot
@@ -864,7 +874,7 @@ export function ActivityPanel() {
       onKeyDown={moveRowFocus}
     >
       <AutoFollowActiveSession />
-      {loaded && sidebarView !== 'activity' && (
+      {loaded && sidebarView !== 'activity' && !byStatus && (
         <SidebarTabStopSync
           projects={projects}
           hosts={flatHosts ?? hosts}
@@ -1045,9 +1055,10 @@ export function ActivityPanel() {
                 <ExplorerViewSection
                   key="projects"
                   id="projects"
-                  name={t('nav.projects')}
+                  name={byStatus ? t('status.label') : t('nav.projects')}
                   headless={byHost}
-                  count={shownProjects.length > 0 ? shownProjects.length : null}
+                  count={!byStatus && shownProjects.length > 0 ? shownProjects.length : null}
+                  countSlot={byStatus ? <StatusViewCount /> : undefined}
                   open={projectsOpen}
                   closing={!projectsOpen && listed.has('projects')}
                   sizing={layout.mode}
@@ -1063,9 +1074,16 @@ export function ActivityPanel() {
                       hasRunning={projectsFoldedSignals.hasRunning}
                     />
                   }
-                  headerContextMenu={byHost ? undefined : projectsHeadingMenu()}
+                  headerContextMenu={
+                    byStatus ? statusMenu() : byHost ? undefined : projectsHeadingMenu()
+                  }
                   tools={
-                    showSingleHostState ? undefined : (
+                    byStatus ? (
+                      <StatusHeadingTools
+                        onOpenChange={setProjectsViewOpen}
+                        toolClassName="kettu-ab-tool"
+                      />
+                    ) : showSingleHostState ? undefined : (
                       <ProjectsHeadingTools
                         hosts={projectsOpenHosts}
                         menu={projectsHeadingMenu}
@@ -1082,7 +1100,11 @@ export function ActivityPanel() {
                   onSashDoubleClick={resetSashHeights}
                   onSashKeyDown={(e) => handleSashKeyDown(viewIndex, e)}
                 >
-                  {byHost && hosts ? (
+                  {byStatus ? (
+                    <div className="ui-as-side__group">
+                      <StatusSessionsBody />
+                    </div>
+                  ) : byHost && hosts ? (
                     <div className="ui-as-side__group">
                       <SidebarFilterBar className="kettu-filter-bar--multi" />
                       {!hasProjectsViewMatches && <NoMatches />}
@@ -1169,6 +1191,7 @@ export function ActivityPanel() {
       )}
 
       <div className="kettu-ab-panel__foot">
+        <SettledShelf variant="activity" />
         <RequestBar variant="activity" />
         <CompletedSelectionBar />
         <SidebarNotices />

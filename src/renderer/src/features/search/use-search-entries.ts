@@ -79,6 +79,8 @@ import { SETTINGS_SECTIONS } from '@shared/settings-catalog'
 import type { GitMenuAction, GitMenuState } from '@shared/git-menu'
 import { runGitMenuAction, useFrontGitMenuSnapshot } from '@renderer/features/git/git-menu'
 import { haystackOf, SEARCH_ACTIONS, type SearchAction, type SearchEntry } from './search-model'
+import { isSettled } from '@shared/session-organization'
+import { useStatusGrouping } from '@renderer/features/sidebar/status/status-prefs'
 
 const ACTION_SHORTCUT: Partial<Record<SearchAction, ShortcutAction>> = {
   newSession: 'newSession',
@@ -450,11 +452,13 @@ function useSessionEntries(
   const lineOf = useSessionLine()
   const ruleOf = useSessionRule()
   const parentTitleOf = useParentTitle()
+  const byStatus = useStatusGrouping()
 
   return useMemo(() => {
     if (which === 'none') return NO_ENTRIES
     const includeArchived = which !== 'active'
     const archivedTag = t('search.archivedTag')
+    const settledTag = t('status.tag')
     const out: SearchEntry[] = []
     const seen = new Set<string>()
     const hostParents = new Map(lazyArchived.map((item) => [item.summary.id, item.parentTitle]))
@@ -469,7 +473,8 @@ function useSessionEntries(
         ? parentTitleOf(summary, hostParents.get(summary.id) ?? null)
         : null
       const age = shortAgo(summary.updatedAt)
-      const trailing = archived ? `${archivedTag} \u00b7 ${age}` : age
+      const tag = archived ? archivedTag : byStatus && isSettled(summary) ? settledTag : null
+      const trailing = tag ? `${tag} \u00b7 ${age}` : age
       const cached = sessionEntryCache.get(summary)
       if (
         cached &&
@@ -517,7 +522,7 @@ function useSessionEntries(
       for (const { summary } of lazyArchived) pushSummary(summary, true)
     }
     return out
-  }, [which, byId, lazyArchived, lineOf, ruleOf, parentTitleOf, t])
+  }, [which, byId, lazyArchived, lineOf, ruleOf, parentTitleOf, t, byStatus])
 }
 
 /**

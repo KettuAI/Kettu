@@ -8032,6 +8032,40 @@ describe('static model provider requests', () => {
     rejects(() => posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 1 }))
   })
 
+  it('validates sessions.settle and sessions.undoOrganization params', () => {
+    expect(posix['sessions.settle']({ sessionId: 's1', settled: true, extra: 1 })).toEqual({
+      sessionId: 's1',
+      settled: true,
+    })
+    expect(posix['sessions.settle']({ sessionId: 's1', settled: false })).toEqual({
+      sessionId: 's1',
+      settled: false,
+    })
+    rejects(() => posix['sessions.settle']({ sessionId: 's1' }))
+    rejects(() => posix['sessions.settle']({ sessionId: 's1', settled: 'yes' }))
+    rejects(() => posix['sessions.settle']({ settled: true }))
+    expect(
+      posix['sessions.settle']({ sessionId: 's1', settled: true, expectedRevision: 4 }),
+    ).toEqual({ sessionId: 's1', settled: true, expectedRevision: 4 })
+    rejects(() =>
+      posix['sessions.settle']({ sessionId: 's1', settled: true, expectedRevision: -1 }),
+    )
+    rejects(() =>
+      posix['sessions.settle']({ sessionId: 's1', settled: true, expectedRevision: '4' }),
+    )
+    const undo = { sessionId: 's1', operationId: 'op-1', expectedRevision: 3 }
+    expect(posix['sessions.undoOrganization']({ ...undo, extra: 1 })).toEqual(undo)
+    expect(posix['sessions.undoOrganization']({ ...undo, expectedRevision: 0 })).toEqual({
+      ...undo,
+      expectedRevision: 0,
+    })
+    rejects(() => posix['sessions.undoOrganization']({ ...undo, operationId: '' }))
+    rejects(() => posix['sessions.undoOrganization']({ ...undo, operationId: 'a'.repeat(4096) }))
+    rejects(() => posix['sessions.undoOrganization']({ ...undo, expectedRevision: -1 }))
+    rejects(() => posix['sessions.undoOrganization']({ ...undo, expectedRevision: 1.5 }))
+    rejects(() => posix['sessions.undoOrganization']({ sessionId: 's1', operationId: 'op-1' }))
+  })
+
   it('validates bots.deleteRequests requestIds array (#4936)', () => {
     expect(posix['bots.deleteRequests']({ requestIds: [' req-1 ', 'req-2'] })).toEqual({
       requestIds: ['req-1', 'req-2'],

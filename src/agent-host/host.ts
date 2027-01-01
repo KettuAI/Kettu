@@ -636,6 +636,7 @@ import {
 import { sendsFile } from './sends'
 import { imageHandlers } from './host/image-handlers'
 import { sideHandlers } from './host/side-handlers'
+import { sessionOrganizationHandlers } from './host/session-organization'
 import { fromThere, startTaskOnce } from './host/sent-once'
 import { taskStepHandlers } from './host/task-step-handlers'
 import { workflowTaskTools } from './host/workflow-task-tools'
@@ -4290,6 +4291,10 @@ export class AgentHost {
         },
         attention: (sessionId, kind, title, body, request, facts, meta) => {
           if (kind === 'error') this.sessionFailed(sessionId)
+          // What asks for the user or failed is never left put away in Settled.
+          if (kind === 'permission' || kind === 'error') {
+            this.sessions.organization.needsUser(sessionId)
+          }
           const agentId = this.sessions.has(sessionId)
             ? this.sessions.summary(sessionId).agentId
             : undefined
@@ -12098,6 +12103,7 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.pin(sessionId, pinned, scope)
       },
+      ...sessionOrganizationHandlers(sessions, (portId) => this.hub.isUserPort(portId)),
       ...sessionChangeRequests({
         sessions,
         bots: this.bots,

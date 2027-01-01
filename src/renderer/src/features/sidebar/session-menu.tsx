@@ -216,6 +216,7 @@ import {
   offerWorktreeRemoval,
 } from '@renderer/features/worktrees/remove-worktree-model'
 import { terminalsOf, useTerminalsStore } from '@renderer/stores/terminals'
+import { OrganizeMenuItem } from './status/organize-menu-item'
 
 /** An accelerator as the menu shows it: macOS's symbols, or the key names elsewhere. */
 function shortcutLabel(shortcut: string): string {
@@ -645,6 +646,7 @@ export function SessionMenuItems({
               hostName={hostLabel}
               onChoose={(nextPlace) => void runPinSession(summary, nextPlace, hasHostLayer)}
             />
+            <OrganizeMenuItem summaries={[summary]} />
             {/* The pin keys work from the top level as well, through these inert stand-ins. */}
             {pinPlan.mode === 'submenu' &&
               pinPlan.options.map(
@@ -1383,6 +1385,7 @@ export function MultiSessionMenuItems({
                         void runPinSessions(summaries, nextPlace, hasHostLayer)
                       }}
                     />
+                    <OrganizeMenuItem summaries={summaries} onDone={clearSelection} />
                     {multiPinPlan.mode === 'submenu' &&
                       multiPinPlan.options.map(
                         (opt) =>

@@ -31,6 +31,7 @@ import {
   ReduceMotion,
   SidebarActivityTime,
   SidebarAutoFollow,
+  SidebarGroupingControl,
   SidebarHover,
 } from './appearance-controls'
 import { CodeBlockExpand, CodeBlockWrap, ConversationWidth } from './conversation-controls'
@@ -336,6 +337,12 @@ export function useAppearanceSection(): SectionDef {
         setting: 'appearance.sidebar-arrangement',
         group: sidebar,
         render: () => null,
+      },
+      {
+        id: 'sidebar-grouping',
+        setting: 'appearance.sidebar-grouping',
+        group: sidebar,
+        render: () => <SidebarGroupingControl />,
       },
       {
         id: 'sidebar-hover',

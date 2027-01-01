@@ -80,6 +80,16 @@
     "attachmentDenied": "Kettu isn't allowed to read {{name}}.",
     "otherConfigFolder": "This session was started with the configuration folder {{path}}, which its agent no longer uses, so it cannot continue here.",
     "agyLoadFallbackFailed": "{{agent}} could not resume this session, and reloading it with session/load also failed: {{reason}}",
+    "settle": {
+      "notEligible": "Only a top-level session you started can be settled",
+      "archived": "An archived session cannot be settled",
+      "waiting": "This session is waiting for you, so it cannot be settled yet",
+      "running": "This session is still working, so it cannot be settled yet",
+      "undoExpired": "It is too late to undo this",
+      "undoStale": "The session changed since then, so this cannot be undone",
+      "unsaved": "Kettu could not save this, so nothing changed",
+      "notUser": "Only you can settle a session, from a window of the app or a paired device"
+    },
     "topLevelOnly": "Only a top-level session can be pinned",
     "cannotArchive": "This session cannot be archived on its own",
     "archived": "This session is archived",

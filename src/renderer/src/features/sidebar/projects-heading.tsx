@@ -34,6 +34,7 @@ import { useHostLabel } from './host-label'
 import { locateCurrentSession, useActiveSessionLocateState } from './reveal-session'
 import { setAllGroupsCollapsed } from './sidebar-group-actions'
 import { HeadingShowOnlySubMenu, HeadingSortSubMenu, type SortScope } from './sidebar-menu-parts'
+import { GroupingSubMenu } from './status/status-menu'
 
 const HostFolderDialog = lazySoon(() =>
   import('@renderer/features/session/new-session/host-folder-dialog').then((module) => ({
@@ -81,6 +82,7 @@ export function HeadingViewMenuItems({
     <>
       <LocateItem />
       <DropdownMenuSeparator />
+      <GroupingSubMenu />
       <HeadingSortSubMenu scope={sort} />
       <HeadingShowOnlySubMenu />
       {separateCollapse && <DropdownMenuSeparator />}
