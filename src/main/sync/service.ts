@@ -386,6 +386,7 @@ export class ConfigSyncService {
   private loaded = false
   private loadPromise: Promise<void> | null = null
   private stopped = false
+  private stopPromise: Promise<void> | null = null
   private manager: ConfigSyncManager | null = null
   private managerKey: string | null = null
   private activeHandoff: ConfigSyncKeyHandoffRequest | null = null
@@ -512,13 +513,14 @@ export class ConfigSyncService {
   }
 
   /** 退出应用时停止监听、拒绝未决密钥转交并清理定时器。 */
-  stop(): void {
+  stop(): Promise<void> {
+    if (this.stopPromise) return this.stopPromise
     this.stopped = true
     this.auto?.stop()
     const prev = this.manager
     this.manager = null
     this.managerKey = null
-    void prev?.dispose()
+    const prevDisposed = prev?.dispose()
     if (this.pendingIncoming) {
       clearTimeout(this.pendingIncoming.timer)
       this.deps.answerRemoteKeyHandoffConfirm?.(this.pendingIncoming.confirmId, false)
@@ -526,6 +528,12 @@ export class ConfigSyncService {
     }
     this.listeners.clear()
     this.peerListeners.clear()
+    this.stopPromise = (async () => {
+      await Promise.allSettled([prevDisposed, this.automaticSync, this.loadPromise])
+      await this.disposeActiveManager().catch(() => {})
+      await this.saveQueue
+    })()
+    return this.stopPromise
   }
 
   /** 订阅云同步完整状态变化，返回取消订阅函数。 */

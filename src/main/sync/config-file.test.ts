@@ -140,7 +140,7 @@ describe('sync/config.json corrupt and incompatible version handling (#12854)', 
     await setup.setAutoTrustKeyHandoff(false)
     await setup.setRequireExecutableGate(true)
     await setup.setDomainEnabled('secrets', false)
-    setup.stop()
+    await setup.stop()
 
     const corruptPayload = '{"version": 1, "enabled": true, BROKEN_JSON'
     await writeFile(configPath, corruptPayload, { mode: 0o600 })
@@ -228,7 +228,7 @@ describe('sync/config.json corrupt and incompatible version handling (#12854)', 
       expect((await restarted.getState()).handoff?.status).toBe('pending')
       expect(await exists(configPath)).toBe(false)
     } finally {
-      restarted.stop()
+      await restarted.stop()
     }
 
     // 3. A second restart before reconfiguration must STILL remain fail-closed (not fresh defaults).
@@ -275,7 +275,7 @@ describe('sync/config.json corrupt and incompatible version handling (#12854)', 
       expect(backupsAfter).toHaveLength(1)
       expect(await readFile(join(syncDir, backupsAfter[0]!), 'utf8')).toBe(corruptPayload)
     } finally {
-      secondRestart.stop()
+      await secondRestart.stop()
     }
   })
 
@@ -341,7 +341,7 @@ describe('sync/config.json corrupt and incompatible version handling (#12854)', 
       await service.syncNow()
       expect(await exists(configPath)).toBe(false)
     } finally {
-      service.stop()
+      await service.stop()
     }
   })
 
@@ -414,9 +414,76 @@ describe('sync/config.json corrupt and incompatible version handling (#12854)', 
         )
         expect(await readFile(roConfigPath, 'utf8')).toBe('{broken-ro')
       } finally {
-        roService.stop()
+        await roService.stop()
         await chmod(roSyncDir, 0o700)
       }
     }
+  })
+
+  it('waits for in-flight manager writes to settle in stop() before removing the folder', async () => {
+    const dir = await makeTempDir()
+    const keyStore = new InMemorySyncKeyStore()
+    let releaseList!: () => void
+    let listStarted!: () => void
+    const listStartedPromise = new Promise<void>((resolve) => {
+      listStarted = resolve
+    })
+    const listGate = new Promise<void>((resolve) => {
+      releaseList = resolve
+    })
+    let blockList = false
+    const baseBackend = makeStubBackend()
+    const backend: SyncStorageBackend = {
+      ...baseBackend,
+      list: async (params) => {
+        if (blockList) {
+          blockList = false
+          listStarted()
+          await listGate
+        }
+        return baseBackend.list(params)
+      },
+    }
+
+    const service = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-stop-drain',
+      getDeviceName: () => 'Stop Drain Host',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore,
+      adapter: makeStubAdapter(),
+      createBackend: () => backend,
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+    })
+
+    await service.start()
+    await service.enableFresh()
+
+    blockList = true
+    const syncing = service.syncNow()
+    await listStartedPromise
+
+    let stoppedSettled = false
+    const stopping = service.stop().then(() => {
+      stoppedSettled = true
+    })
+    let secondStopSettled = false
+    const secondStopping = service.stop().then(() => {
+      secondStopSettled = true
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(stoppedSettled).toBe(false)
+    expect(secondStopSettled).toBe(false)
+
+    releaseList()
+    await Promise.all([syncing, stopping, secondStopping])
+    expect(stoppedSettled).toBe(true)
+    expect(secondStopSettled).toBe(true)
+
+    // Removing the sync folder immediately after stop() must not race with an in-flight write.
+    await rm(dir, { recursive: true, force: true })
   })
 })
