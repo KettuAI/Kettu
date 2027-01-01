@@ -171,7 +171,7 @@ export function restoreRewoundBrowserRegionNotes(
       continue
     }
     const returnedAttachment = next.ref.attachment
-    const match = sources.find(
+    const matchIndex = sources.findIndex(
       ([id, originalAttachment, note]) =>
         part.text === browserRegionNoteText(id, note) &&
         returnedAttachment.name === originalAttachment.name &&
@@ -181,10 +181,11 @@ export function restoreRewoundBrowserRegionNotes(
           !returnedAttachment.blob ||
           returnedAttachment.blob === originalAttachment.blob),
     )
-    if (!match) {
+    if (matchIndex < 0) {
       restored?.push(part)
       continue
     }
+    const match = sources.splice(matchIndex, 1)[0]!
     restored ??= content.slice(0, index)
     restored.push({
       type: 'ref',
@@ -207,18 +208,24 @@ export function attachmentPromptParts(
   attachment: Attachment,
   supportsBrowserNotes: boolean,
 ): UserContent[] {
-  const { browserNote } = attachment
+  const note = attachment.browserNote?.trim() ? attachment.browserNote : undefined
   const legacyAttachment = { ...attachment }
   delete legacyAttachment.browserNote
   delete legacyAttachment.browserCapture
   if (supportsBrowserNotes) {
-    return [{ type: 'ref', ref: { kind: 'attachment', attachment } }]
+    if (note === attachment.browserNote) {
+      return [{ type: 'ref', ref: { kind: 'attachment', attachment } }]
+    }
+    const cleanAttachment = { ...attachment }
+    if (note === undefined) delete cleanAttachment.browserNote
+    else cleanAttachment.browserNote = note
+    return [{ type: 'ref', ref: { kind: 'attachment', attachment: cleanAttachment } }]
   }
-  if (!browserNote) {
+  if (!note) {
     return [{ type: 'ref', ref: { kind: 'attachment', attachment: legacyAttachment } }]
   }
   return [
-    { type: 'text', text: browserRegionNoteText(attachment.id, browserNote) },
+    { type: 'text', text: browserRegionNoteText(attachment.id, note) },
     { type: 'ref', ref: { kind: 'attachment', attachment: legacyAttachment } },
   ]
 }
@@ -236,11 +243,12 @@ export function embedsText(attachment: Sendable): boolean {
 /** 单个附件计入 `PROMPT_BYTES` 的体积：图片按 base64 计，仅不超过内联阈值的文本计入，走文件链接的附件记为 0。 */
 export function promptShare(attachment: Sendable, legacyBrowserNote = false): number {
   if (attachment.type === 'image') {
-    const caption = attachment.browserNote
+    const note = attachment.browserNote?.trim() ? attachment.browserNote : undefined
+    const caption = note
       ? utf8ByteLength(
           legacyBrowserNote && attachment.id
-            ? browserRegionNoteText(attachment.id, attachment.browserNote)
-            : browserRegionCaption(attachment.browserNote),
+            ? browserRegionNoteText(attachment.id, note)
+            : browserRegionCaption(note),
         )
       : 0
     return (attachment.animated ? 0 : sentBytes(attachment.size ?? 0)) + caption

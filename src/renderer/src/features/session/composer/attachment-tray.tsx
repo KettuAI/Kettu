@@ -99,7 +99,8 @@ export function AttachmentTray({
   const shown = items.length > 0
   const noteItems = items.filter(
     (item) =>
-      item.browserCapture === true || item.browserNote !== undefined || item.key === editingNote,
+      item.status !== 'failed' &&
+      (item.browserCapture === true || item.browserNote !== undefined || item.key === editingNote),
   )
 
   // Says what was added, for a screen reader. A removal is said where the user removes one, so

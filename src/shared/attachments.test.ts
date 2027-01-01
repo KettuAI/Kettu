@@ -136,6 +136,72 @@ it('keeps a legacy region note when a rewind gives its image a fresh ID', () => 
   expect(restoreRewoundBrowserRegionNotes(changed, original)).toEqual(changed)
 })
 
+it('does not send a whitespace-only region note as a caption', () => {
+  const image: Attachment = {
+    id: 'blank-note',
+    type: 'image',
+    name: 'region.png',
+    mimeType: 'image/png',
+    size: 42,
+    uri: null,
+    sent: null,
+    thumb: null,
+    blob: null,
+  }
+  const blank = { ...image, browserNote: '   ' }
+  expect(attachmentPromptParts(blank, false)).toEqual([
+    { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+  ])
+  expect(attachmentPromptParts({ ...blank, browserCapture: true }, true)).toEqual([
+    {
+      type: 'ref',
+      ref: { kind: 'attachment', attachment: { ...image, browserCapture: true } },
+    },
+  ])
+})
+
+it('uses a legacy region note for only one returned image after rewind', () => {
+  const image: Attachment = {
+    id: 'old-id',
+    type: 'image',
+    name: 'region.png',
+    mimeType: 'image/png',
+    size: 42,
+    uri: null,
+    sent: 'image',
+    thumb: null,
+    blob: null,
+  }
+  const marker: UserContent = { type: 'text', text: browserRegionNoteText(image.id, 'Left') }
+  const original: UserContent[] = [
+    marker,
+    { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+  ]
+  const first = { ...image, id: 'new-1' }
+  const second = { ...image, id: 'new-2' }
+  expect(
+    restoreRewoundBrowserRegionNotes(
+      [
+        marker,
+        { type: 'ref', ref: { kind: 'attachment', attachment: first } },
+        marker,
+        { type: 'ref', ref: { kind: 'attachment', attachment: second } },
+      ],
+      original,
+    ),
+  ).toEqual([
+    {
+      type: 'ref',
+      ref: {
+        kind: 'attachment',
+        attachment: { ...first, browserNote: 'Left', browserCapture: true },
+      },
+    },
+    marker,
+    { type: 'ref', ref: { kind: 'attachment', attachment: second } },
+  ])
+})
+
 it('counts the legacy transport marker in the prompt byte budget', () => {
   const attachment = {
     id: 'legacy-id',

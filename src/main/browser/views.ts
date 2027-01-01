@@ -4670,7 +4670,7 @@ export class BrowserViews {
       this.deps.dialogOpened?.(tabId, type, accepted)
       return
     }
-    if (tab.annotating || tab.annotateToken !== null) void this.disableAnnotate(tab)
+    const wasAnnotating = tab.annotating || tab.annotateToken !== null
     tab.dialog = {
       id: this.nextDialogId++,
       tabId,
@@ -4682,7 +4682,8 @@ export class BrowserViews {
           : '',
       url: normalizeDialogUrl(params.url, this.urlOf(tab)),
     }
-    this.emitTab(tab)
+    if (wasAnnotating) void this.disableAnnotate(tab)
+    else this.emitTab(tab)
     this.scheduleIdleRelease()
     // Move keyboard focus from the paused page back to the host window so the dialog bar can
     // receive Enter/Escape or prompt typing immediately without stealing OS focus from other apps.
@@ -4836,6 +4837,7 @@ export class BrowserViews {
       const url = contents.getURL()
       const op = tab.annotateOp
       let cancelled = false
+      this.regionCaptures.get(tabId)?.cancel()
       const capture = {
         request: message.request,
         cancel: () => {

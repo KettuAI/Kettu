@@ -19499,6 +19499,54 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toBe('> ORIGINAL PASSAGE')
     })
 
+    it('restores a region screenshot note and capture flag when putting back after editing it', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const tiles = await import('@renderer/stores/attachments')
+
+      let stashedDraft: UserContent[] = []
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.rewind') {
+          stashedDraft = (params?.draft as UserContent[]) ?? []
+          return Promise.resolve({ content: [{ type: 'text', text: 'Previous user message' }] })
+        }
+        if (method === 'sessions.putBack') return Promise.resolve({ draft: stashedDraft })
+        if (method === 'attachments.held') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+
+      const sessionId = 'sess-browser-region-putback'
+      const image: Attachment = {
+        ...makeAttachment('img-region-putback', 'region.png'),
+        browserNote: 'Original note',
+        browserCapture: true,
+      }
+      draftsMod.writeDraft(sessionId, 'Check this region')
+      attachmentsMod.restoreAttachments(sessionId, [
+        { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+      ])
+      draftsMod.flushDraft(sessionId)
+
+      await actionsMod.editFromMessage(sessionId, 'u-1')
+      const key = tiles.draftAttachments(sessionId)[0]!.key
+      attachmentsMod.setDraftRegionNote(sessionId, key, 'Changed while editing')
+      expect(tiles.draftAttachments(sessionId)[0]!.browserNote).toBe('Changed while editing')
+
+      await actionsMod.putBackRewound(sessionId)
+      expect(tiles.draftAttachments(sessionId)).toEqual([
+        expect.objectContaining({
+          browserNote: 'Original note',
+          browserCapture: true,
+          attachment: expect.objectContaining({
+            id: image.id,
+            browserNote: 'Original note',
+            browserCapture: true,
+          }),
+        }),
+      ])
+    })
+
     it('never takes an unknown granted host for this computer when a remote Bot references a local session', async () => {
       const { onHost } = await import('@renderer/lib/host-paths')
       const { useBotsStore } = await import('./bots')

@@ -984,11 +984,12 @@ function attachmentForDraft(item: DraftAttachment): Attachment | null {
     capture === (attachment.browserCapture === true)
   )
     return attachment
-  return {
-    ...attachment,
-    browserNote: item.browserNote,
-    browserCapture: capture ? true : undefined,
-  }
+  const next: Attachment = { ...attachment }
+  if (item.browserNote === undefined) delete next.browserNote
+  else next.browserNote = item.browserNote
+  if (capture) next.browserCapture = true
+  else delete next.browserCapture
+  return next
 }
 
 /** An attachment the host holds, as a ready tile. */
@@ -1036,13 +1037,19 @@ export function hydrateDraftAttachments(draft: string): void {
   }
 }
 
+const idsOf = (saved: readonly SavedAttachment[]) =>
+  saved
+    .map(({ attachment, hostId, browserCapture }) =>
+      JSON.stringify([hostId, attachment.id, attachment.browserNote, browserCapture === true]),
+    )
+    .join('\n')
+
 /** Reads a draft's attachments again as another window left them. */
 export function rereadDraftAttachments(draft: string): void {
-  const now = draftAttachments(draft)
   const saved = readDraftAttachments(draft)
-  const ids = (of: readonly { attachment: { id: string } | null }[]): string =>
-    of.map((each) => each.attachment?.id ?? '').join('\n')
-  if (ids(now) !== ids(saved)) setDraftAttachments(draft, saved.map(readyTile))
+  if (idsOf(savedAttachmentsOf(draftAttachments(draft))) !== idsOf(saved)) {
+    setDraftAttachments(draft, saved.map(readyTile))
+  }
 }
 
 /** Counts draft attachments across in-memory composer tiles and persisted draft storage. */
@@ -1110,15 +1117,32 @@ export function resetAttachments(
   setDraftMentions(draft, contentMentions(content))
   const targetHostId = hostId || null
   const wanted = contentAttachments(content)
-  const ids = new Set(wanted.map((attachment) => attachment.id))
+  const wantedById = new Map(wanted.map((attachment) => [attachment.id, attachment]))
   const items = draftAttachments(draft)
-  const kept = items.filter((item) => item.attachment && ids.has(item.attachment.id))
+  const kept = items.flatMap((item) => {
+    const attachment = item.attachment && wantedById.get(item.attachment.id)
+    if (!attachment) return []
+    const capture =
+      attachment.browserCapture === true ||
+      attachment.browserNote !== undefined ||
+      item.browserCapture === true
+    const nextAttachment: Attachment = { ...attachment }
+    if (capture) nextAttachment.browserCapture = true
+    else delete nextAttachment.browserCapture
+    const next: DraftAttachment = { ...item, attachment: nextAttachment }
+    if (attachment.browserNote === undefined) delete next.browserNote
+    else next.browserNote = attachment.browserNote
+    if (capture) next.browserCapture = true
+    else delete next.browserCapture
+    return [next]
+  })
   if (targetHostId !== null) {
     for (const item of kept) {
       if (item.attachment) learnAttachmentHost(item.attachment.id, targetHostId)
     }
   }
-  for (const item of items) if (!kept.includes(item)) removeRecord(item, targetHostId)
+  const keptKeys = new Set(kept.map((item) => item.key))
+  for (const item of items) if (!keptKeys.has(item.key)) removeRecord(item, targetHostId)
   const shown = new Set(kept.map((item) => item.attachment!.id))
   const back = wanted
     .filter((attachment) => !shown.has(attachment.id))
@@ -1210,22 +1234,19 @@ async function cloneSentAttachment(
   const wrapFresh = (fresh: Attachment, nextHint?: AttachmentSourceHint): SavedAttachment => {
     if (nextHint) rememberAttachmentSourceHint(fresh.id, nextHint)
     const capture =
-      item.browserCapture === true ||
-      attachment.browserCapture === true ||
-      attachment.browserNote !== undefined
+      fresh.type === 'image' &&
+      (item.browserCapture === true ||
+        attachment.browserCapture === true ||
+        attachment.browserNote !== undefined)
     return {
       attachment: {
         ...fresh,
-        ...(attachment.browserNote ? { browserNote: attachment.browserNote } : {}),
+        ...(capture && attachment.browserNote ? { browserNote: attachment.browserNote } : {}),
         ...(capture ? { browserCapture: true as const } : {}),
       },
       pixels: item.pixels,
       scaled: item.scaled,
-      ...(item.browserCapture === true ||
-      attachment.browserCapture === true ||
-      attachment.browserNote !== undefined
-        ? { browserCapture: true as const }
-        : {}),
+      ...(capture ? { browserCapture: true as const } : {}),
       ...(targetHostId !== null ? { hostId: targetHostId } : {}),
     }
   }
@@ -1496,7 +1517,12 @@ export function attachClonedRestoreToDraft(
         continue
       }
       const replacement = replacementByKey.get(item.key)
-      if (replacement) next.push(replacement)
+      if (!replacement) continue
+      const merged: DraftAttachment = { ...replacement }
+      if (item.browserNote === undefined) delete merged.browserNote
+      else merged.browserNote = item.browserNote
+      if (item.browserCapture === true) merged.browserCapture = true
+      next.push(merged)
     }
 
     setDraftAttachments(draft, next)
@@ -1531,13 +1557,6 @@ export function releaseUnusedSavedAttachments(saved: readonly SavedAttachment[])
     )
   }
 }
-
-const idsOf = (saved: readonly SavedAttachment[]) =>
-  saved
-    .map(({ attachment, hostId, browserCapture }) =>
-      JSON.stringify([hostId, attachment.id, attachment.browserNote, browserCapture === true]),
-    )
-    .join('\n')
 
 let keeping = false
 

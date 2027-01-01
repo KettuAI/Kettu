@@ -757,9 +757,11 @@ function buildRegionInstallScript(token: string): string {
     event.preventDefault();
     event.stopImmediatePropagation();
   };
-  const send = (message) => globalThis[${JSON.stringify(ANNOTATE_BINDING)}](
-    JSON.stringify({ ...message, token })
-  );
+  const send = (message) => {
+    const fn = globalThis[${JSON.stringify(ANNOTATE_BINDING)}];
+    if (typeof fn !== 'function') return;
+    try { fn(JSON.stringify({ ...message, token })); } catch {}
+  };
   const viewport = () => {
     const v = visualViewport;
     return { x: v.offsetLeft, y: v.offsetTop, width: v.width, height: v.height, scale: v.scale };
@@ -829,7 +831,14 @@ function buildRegionInstallScript(token: string): string {
     const { v, left, top, right, bottom } = selection(event);
     reset();
     if (right - left < 2 || bottom - top < 2) return;
-    pending = window.setTimeout(() => { pending = 0; sent = 0; }, ${ANNOTATION_CAPTURE_TIMEOUT_MS + 1000});
+    pending = window.setTimeout(() => {
+      const request = pending;
+      pending = 0;
+      if (sent === request) {
+        sent = 0;
+        send({ type: 'cancel-region', request });
+      }
+    }, ${ANNOTATION_CAPTURE_TIMEOUT_MS + 1000});
     const request = pending;
     // Wait until the frame without a drag rectangle has been painted.
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -856,7 +865,7 @@ function buildRegionInstallScript(token: string): string {
   window.addEventListener('keydown', onEscape, capture);
   visualViewport.addEventListener('resize', invalidate, { signal: listeners.signal });
   visualViewport.addEventListener('scroll', invalidate, { signal: listeners.signal });
-  window.addEventListener('scroll', invalidate, { passive: true, signal: listeners.signal });
+  window.addEventListener('scroll', invalidate, { capture: true, passive: true, signal: listeners.signal });
   window.addEventListener('blur', reset, { signal: listeners.signal });
   globalThis.__kettuRegionReady = (owner, request) => {
     if (owner !== token || request !== pending) return;
