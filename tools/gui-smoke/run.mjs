@@ -680,10 +680,12 @@ async function walkTabWindows(sessionId) {
  * @param {string} shows what its window has once the tab shows there
  */
 async function walkTabWindow(kind, shows) {
+  const tabs = page.locator('.kp-stab:visible')
   const away = page.locator('[data-tab-away]:visible')
   /** @type {import('playwright-core').Page | undefined} */
   let own
   await step(`tab window: ${kind} › open`, async () => {
+    const alone = (await tabs.count()) === 1
     await page.locator('.kp-stab[data-selected]:visible').click({ button: 'right' })
     await page
       .getByRole('menuitem', { name: /^(open in its own window|在独立窗口中打开)$/i })
@@ -691,7 +693,9 @@ async function walkTabWindow(kind, shows) {
     own = await openedWindow()
     await own.locator(`[data-tab-window="${kind}"]`).waitFor({ timeout: 15_000 })
     await own.locator(shows).first().waitFor()
-    await away.waitFor()
+    // The tab stays in its row, and the panel folds when it has no other tab to show.
+    if (alone) await tabs.waitFor({ state: 'detached' })
+    else await away.waitFor()
     if ((await own.locator('[data-error-boundary]').count()) > 0) {
       throw new Error(`the window of the ${kind} shows an error`)
     }
