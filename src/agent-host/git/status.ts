@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { lstat, stat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { GIT_STATUS_COMMIT_LIMIT, type CommitSummary, type GitStatus } from '@shared/git'
 import {
   CommandError,
@@ -68,6 +68,8 @@ interface UntrackedOverflow {
 /** What survives between refreshes of one project. */
 export interface RepoCache {
   repo: RepoInfo | null
+  /** Git found no repository here. That holds until a `.git` appears in the folder or above it. */
+  outside: boolean
   config: { signature: string; entries: [string, string][] } | null
   refs: CachedRefsState | null
   untrackedLines: Map<string, UntrackedLineCacheEntry>
@@ -78,6 +80,7 @@ export interface RepoCache {
 export function createRepoCache(): RepoCache {
   return {
     repo: null,
+    outside: false,
     config: null,
     refs: null,
     untrackedLines: new Map(),
@@ -610,10 +613,21 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+/** Whether `folder` or one above it holds a `.git`, as every folder of a repository does. */
+async function hasGitAbove(folder: string): Promise<boolean> {
+  for (let at = resolve(folder); ; at = dirname(at)) {
+    if (await exists(join(at, '.git'))) return true
+    if (dirname(at) === at) return false
+  }
+}
+
 async function resolveRepo(ctx: StatusContext): Promise<RepoInfo | null> {
   const cached = ctx.cache.repo
   if (cached && (await exists(join(cached.gitDir, 'HEAD')))) return cached
   ctx.cache.repo = null
+  // Every command of an agent asks again, and starting Git costs far more than a look.
+  if (ctx.cache.outside && !(await hasGitAbove(ctx.projectPath))) return null
+  ctx.cache.outside = false
 
   const result = await git(ctx, [
     'rev-parse',
@@ -623,6 +637,7 @@ async function resolveRepo(ctx: StatusContext): Promise<RepoInfo | null> {
   ])
   if (result.failure === 'cwd-missing') return null
   if (result.failure === null && result.code !== 0 && NOT_A_REPOSITORY.test(result.stderr)) {
+    ctx.cache.outside = true
     return null
   }
   expectOk('git rev-parse', result)
