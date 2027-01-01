@@ -132,6 +132,14 @@ function clearTouchedOptions(hostId: string | null, agentId: AgentId): void {
   touchedDraftOptions.delete(agentKey(hostId, agentId))
 }
 
+/** Option ids explicitly touched by the user on the current draft for `(hostId, agentId)`. */
+export function touchedOptionsOf(
+  hostId: string | null,
+  agentId: AgentId,
+): ReadonlySet<string> | undefined {
+  return touchedDraftOptions.get(agentKey(hostId, agentId))
+}
+
 function clearTouchedModeOptions(
   hostId: string | null,
   agentId: AgentId,
@@ -575,18 +583,23 @@ export function receivePrepared(summary: SessionSummary, hostId: string | null):
   if (!held && current.error !== null) {
     flushPicks(hostId, summary.agentId, summary.prepared?.config)
   }
-  if (!liveConfig || summary.provider) return
-  const model = liveConfig.find((o) => o.category === 'model')
-  const efforts = liveConfig.filter((o) => o.category === 'thought_level')
-  for (const option of [model, ...efforts]) {
-    if (!option) continue
-    const key = setKey(hostId, summary.agentId, option.id)
-    const queued = queuedValues.get(key)
-    if (draftOnlyOptions.has(key)) continue
-    if (queued?.sessionId === summary.id && queued.gen === preparedGen) continue
-    const picks = picksOf(useAgentOptionsStore.getState(), hostId, summary.agentId)
-    if (option !== model && model && picks?.[model.id] !== undefined) continue
-    settlePick(hostId, summary.agentId, option.id, option.value)
+  if (!liveConfig) return
+  if (!summary.provider) {
+    const model = liveConfig.find((o) => o.category === 'model')
+    const efforts = liveConfig.filter((o) => o.category === 'thought_level')
+    for (const option of [model, ...efforts]) {
+      if (!option) continue
+      const key = setKey(hostId, summary.agentId, option.id)
+      const queued = queuedValues.get(key)
+      const picks = picksOf(useAgentOptionsStore.getState(), hostId, summary.agentId)
+      const picked = picks?.[option.id]
+      if (picked !== undefined && isDraftOnlyPick(hostId, summary.agentId, option.id, picked)) {
+        continue
+      }
+      if (queued?.sessionId === summary.id && queued.gen === preparedGen) continue
+      if (option !== model && model && picks?.[model.id] !== undefined) continue
+      settlePick(hostId, summary.agentId, option.id, option.value)
+    }
   }
   // A replaced session's queued writes and confirmation timers no longer own the draft.
   if (held && held.id !== summary.id) flushPicks(hostId, summary.agentId, liveConfig)
@@ -645,16 +658,11 @@ export function dropPick(hostId: string | null, agentId: AgentId, optionId: stri
   settlePick(hostId, agentId, optionId, value)
 }
 
-/**
- * Drops stale draft `thought_level` picks for `(hostId, agentId)` when switching to another model
- * or provider so an earlier model's effort does not override the next model's preference or default.
- */
-export function dropEffortPicks(
+function effortOptionIdsOf(
+  state: ReturnType<typeof useAgentOptionsStore.getState>,
   hostId: string | null,
   agentId: AgentId,
-  keepIds?: ReadonlySet<string>,
-): void {
-  const state = useAgentOptionsStore.getState()
+): Set<string> {
   const entry = optionsOn(state, hostId)[agentId]
   const preparedConfigList = preparedFor(state, hostId, agentId)?.summary?.prepared?.config
   const ids = new Set<string>()
@@ -667,8 +675,32 @@ export function dropEffortPicks(
   ]) {
     if (option.category === 'thought_level') ids.add(option.id)
   }
+  return ids
+}
+
+function hasDraftOnlyEffort(hostId: string | null, agentId: AgentId): boolean {
+  const ids = effortOptionIdsOf(useAgentOptionsStore.getState(), hostId, agentId)
+  for (const id of ids) {
+    if (draftOnlyOptions.has(setKey(hostId, agentId, id))) return true
+  }
+  return false
+}
+
+/**
+ * Drops stale draft `thought_level` picks for `(hostId, agentId)` when switching to another model
+ * or provider so an earlier model's effort does not override the next model's preference or default.
+ */
+export function dropEffortPicks(
+  hostId: string | null,
+  agentId: AgentId,
+  keepIds?: ReadonlySet<string>,
+): void {
+  const ids = effortOptionIdsOf(useAgentOptionsStore.getState(), hostId, agentId)
   for (const id of ids) {
     if (keepIds?.has(id)) continue
+    unmarkTouchedOption(hostId, agentId, id)
+    draftOnlyOptions.delete(setKey(hostId, agentId, id))
+    nonRememberedOptions.delete(setKey(hostId, agentId, id))
     dropPick(hostId, agentId, id)
     clearOptionRefused(hostId, agentId, id)
   }
@@ -710,7 +742,13 @@ export function dropEffortPicksForSelection(params: {
   }
   const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[agentId]
   if (entry?.rememberedEfforts === undefined) return
-  if (params.modelId && params.modelId === activeModel(hostId, agentId)) return
+  if (
+    params.modelId &&
+    params.modelId === activeModel(hostId, agentId) &&
+    !hasDraftOnlyEffort(hostId, agentId)
+  ) {
+    return
+  }
   dropEffortPicks(hostId, agentId, keepIds)
 }
 
@@ -727,40 +765,43 @@ export function setOption(
   options?: SetOptionOptions,
 ): void {
   const optKey = setKey(hostId, agentId, optionId)
-  if (options?.remember === false) nonRememberedOptions.set(optKey, value)
-  else nonRememberedOptions.delete(optKey)
   if (options?.sendToPrepared === false) {
+    if (options?.remember === false) nonRememberedOptions.set(optKey, value)
+    else nonRememberedOptions.delete(optKey)
     draftOnlyOptions.set(optKey, value)
     markTouchedOption(hostId, agentId, optionId)
     cancelQueuedOption(hostId, agentId, optionId)
     pickOption(hostId, agentId, optionId, value)
     return
   }
-  draftOnlyOptions.delete(optKey)
-  markTouchedOption(hostId, agentId, optionId)
   const state = useAgentOptionsStore.getState()
   const before = picksOf(state, hostId, agentId) ?? {}
   const entry = optionsOn(state, hostId)[agentId]
   const config = preparedFor(state, hostId, agentId)?.summary?.prepared?.config ?? entry?.config
   const isModel = config?.some((o) => o.id === optionId && o.category === 'model')
-  if (isModel && activeModel(hostId, agentId) === value) {
+  if (isModel && activeModel(hostId, agentId) === value && !hasDraftOnlyEffort(hostId, agentId)) {
     refused.delete(optKey)
     if (!preparedFor(state, hostId, agentId)?.summary) pickOption(hostId, agentId, optionId, value)
     return
   }
+  if (options?.remember === false) nonRememberedOptions.set(optKey, value)
+  else nonRememberedOptions.delete(optKey)
+  draftOnlyOptions.delete(optKey)
+  markTouchedOption(hostId, agentId, optionId)
   pickOption(hostId, agentId, optionId, value)
   sendOption(hostId, agentId, optionId, value, options?.remember)
   if (!config || !isModel || typeof value !== 'string') return
   const effortAdjusted =
     entry?.rememberedEfforts !== undefined
       ? (() => {
-          const thoughtIds = new Set(
-            [...config, ...Object.values(entry.levels ?? {})]
-              .filter((o) => o.category === 'thought_level')
-              .map((o) => o.id),
-          )
+          const thoughtIds = effortOptionIdsOf(state, hostId, agentId)
           const next = { ...before }
-          for (const id of thoughtIds) delete next[id]
+          for (const id of thoughtIds) {
+            unmarkTouchedOption(hostId, agentId, id)
+            draftOnlyOptions.delete(setKey(hostId, agentId, id))
+            nonRememberedOptions.delete(setKey(hostId, agentId, id))
+            delete next[id]
+          }
           return next
         })()
       : carryEffortPicks(config, entry?.levels ?? {}, before, value, entry?.noLevels)
@@ -861,6 +902,15 @@ function sendOption(
     sets.delete(setting)
     if (optionQueues.get(sessionId) === setting) optionQueues.delete(sessionId)
     if (queuedValues.get(key)?.seq === seq) queuedValues.delete(key)
+    const state = useAgentOptionsStore.getState()
+    if (
+      gen !== preparedGen ||
+      latestSet.get(key) !== seq ||
+      state.prepared?.summary?.id !== sessionId ||
+      picksOf(state, hostId, agentId)?.[optionId] !== value
+    ) {
+      return
+    }
     const settle = (): void => {
       if (
         gen === preparedGen &&
@@ -871,7 +921,6 @@ function sendOption(
       }
     }
     // The RPC returns void. Bound the wait for a summary if the agent silently clamps a pick.
-    const state = useAgentOptionsStore.getState()
     const config = state.prepared?.summary?.prepared?.config
     const model = config?.find((o) => o.category === 'model')
     const live = config?.find((o) => o.id === optionId)

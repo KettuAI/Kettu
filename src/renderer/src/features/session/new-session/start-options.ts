@@ -182,6 +182,8 @@ export interface StartFlags {
   startMode?: boolean
   inheritedMode?: { optionId: string; value: string } | null
   prepared?: readonly ConfigOption[]
+  /** Option ids explicitly touched by the user on the current draft (even if already settled). */
+  touched?: ReadonlySet<string>
   /** Lowest-precedence fallback values (e.g. same-harness account switch), below remembered/startMode. */
   fallback?: OptionValues
 }
@@ -344,15 +346,24 @@ export function withOwnModels(
 ): readonly ConfigOption[] {
   const own = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
   if (!own?.choices?.some((choice) => !isKettuManagedModelChoice(choice))) return config
-  const menu = { ...own }
-  substitutedModels.add(menu)
-  return config.map((option) =>
-    option.category === 'model' &&
-    option.choices?.length &&
-    option.choices.every(isKettuManagedModelChoice)
-      ? menu
-      : option,
-  )
+  let menu: ConfigOption | null = null
+  let changed = false
+  const next = config.map((option) => {
+    if (
+      option.category === 'model' &&
+      option.choices?.length &&
+      option.choices.every(isKettuManagedModelChoice)
+    ) {
+      if (!menu) {
+        menu = { ...own }
+        substitutedModels.add(menu)
+      }
+      changed = true
+      return menu
+    }
+    return option
+  })
+  return changed ? next : config
 }
 
 /**
@@ -523,9 +534,10 @@ export function startValues(
   )
   const start = entry && flags.startMode ? startModeOf(entry) : null
   const inherited = flags.startMode ? (flags.inheritedMode ?? null) : null
-  const config = flags.prepared
+  const rawPrepared = flags.prepared ? withOwnModels(flags.prepared, entry) : undefined
+  const config = rawPrepared
     ? preparedConfig(
-        withOwnModels(flags.prepared, entry),
+        rawPrepared,
         entry?.levels ?? {},
         picks,
         entry?.noLevels,
@@ -573,11 +585,19 @@ export function startValues(
       const explicitPick = picks[option.id] !== undefined
       const saved = rememberedEffortForModel(entry?.rememberedEfforts, selectedModel, model)
       const restored = supportedRememberedEffort(option, saved)
-      // A workflow or worktree may receive only these values, without the prepared session.
-      const liveModel = flags.prepared?.find((o) => o.category === 'model')
-      const sendEffort = flags.prepared
-        ? liveModel?.value === selectedModel || restored !== null
-        : option.value !== (restored ?? defaultValueOf(option))
+      const liveModel = rawPrepared?.find((o) => o.category === 'model' && o.type === 'select')
+      const livePreparedOnSelected =
+        rawPrepared !== undefined &&
+        liveModel !== undefined &&
+        !substitutedModels.has(liveModel) &&
+        liveModel.value === selectedModel
+      const touchedSettled = livePreparedOnSelected && flags.touched?.has(option.id) === true
+      // Emit effort when explicitly picked (pending or settled on prepared), or when restoring a
+      // remembered effort, so untouched upstream defaults are never persisted into rememberedEfforts.
+      const sendEffort =
+        rawPrepared !== undefined
+          ? touchedSettled || (restored !== null && option.value === restored)
+          : option.value !== (restored ?? defaultValueOf(option))
       if (explicitPick || sendEffort) {
         values[option.id] = option.value
       }
@@ -608,6 +628,23 @@ export function startValues(
     }
   }
   return values
+}
+
+/**
+ * Supplies the live prepared session's `thought_level` for workflow starts (`remember: false`)
+ * when `startValues()` omitted an untouched default, keeping `pickOfOptions()` off stale caches.
+ */
+export function withPreparedWorkflowEffort(
+  kept: OptionValues,
+  prepared: readonly ConfigOption[] | undefined,
+): OptionValues {
+  if (!prepared) return kept
+  const liveModel = prepared.find((o) => o.category === 'model' && o.type === 'select')
+  if (!liveModel || substitutedModels.has(liveModel)) return kept
+  if (kept[liveModel.id] !== undefined && kept[liveModel.id] !== liveModel.value) return kept
+  const liveEffort = prepared.find((o) => o.category === 'thought_level')
+  if (!liveEffort || liveEffort.id in kept) return kept
+  return { ...kept, [liveEffort.id]: liveEffort.value }
 }
 
 /**
