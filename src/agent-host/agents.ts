@@ -5097,7 +5097,7 @@ export class AgentManager {
         }
         slot.unhealthyRestartPending = false
       } catch (err) {
-        this.deps.diagnostics.log('warn', `${slot.name}: ${String(err)}`)
+        this.deps.diagnostics.log('warn', `${slot.name}: pending flush failed: ${String(err)}`)
       } finally {
         slot.unhealthyIdleFlush = null
       }
