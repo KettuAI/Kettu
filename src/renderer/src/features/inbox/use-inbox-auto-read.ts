@@ -41,7 +41,7 @@ export function useInboxAutoRead(sender: InboxSenderRow | null | undefined): boo
       for (const i of fn ? Object.values(s.byId) : []) {
         const h = s.hosts[i.id] ?? null
         if (i.updatedAt > t0 || !fn!(h) || (kind !== 'a' && !m.has(i.id))) continue
-        if (kind === 'a') m = new Map(m).set(i.id, rev(i))
+        if (kind === 'a') m = (m === a.m ? new Map(m) : m).set(i.id, rev(i))
         const b = i.botId || (i.sender?.kind === 'bot' ? i.sender.id : '')
         const sk = kind !== 'b' && i.sessionId ? `s:${sKey(i.sessionId, h)}` : ''
         for (const k of [sk, kind !== 's' && b ? `b:${botKey(h, b)}` : ''])
