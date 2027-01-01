@@ -294,6 +294,64 @@ describe("a paired device's requests", () => {
     ])
   })
 
+  it('let Antigravity check the shared account even when the normal queue is full', async () => {
+    const { hub: h, calls } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    const total = DEVICE_RUNNING + DEVICE_WAITING + 1
+    for (let id = 1; id <= total; id++) {
+      port.request(id, 'files.list', { projectPath: `/p/${id}` })
+    }
+    const params = { agentId: 'antigravity' }
+    port.request(total + 1, 'agents.checkSharedAccount', params)
+    await settle()
+    expect(port.answer(total)?.error?.code).toBe('busy')
+    expect(calls.slice(DEVICE_RUNNING)).toEqual([{ method: 'agents.checkSharedAccount', params }])
+  })
+
+  it('start a shared account check when a slow session open frees an interactive slot', async () => {
+    const { hub: h, calls, release } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_INTERACTIVE_RUNNING; id++) {
+      port.request(id, 'sessions.open', { sessionId: `s${id}` })
+    }
+    const params = { agentId: 'antigravity' }
+    const check = DEVICE_INTERACTIVE_RUNNING + 1
+    port.request(check, 'agents.checkSharedAccount', params)
+    await settle()
+    expect(calls).toHaveLength(DEVICE_INTERACTIVE_RUNNING)
+    expect(port.answer(check)).toBeUndefined()
+    release()
+    await settle()
+    expect(calls.slice(DEVICE_INTERACTIVE_RUNNING)).toEqual([
+      { method: 'agents.checkSharedAccount', params },
+    ])
+  })
+
+  it('keep live actions available even when shared account checks fill the interactive queue', async () => {
+    const { hub: h, calls } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    const total = DEVICE_INTERACTIVE_RUNNING + DEVICE_WAITING + 1
+    for (let id = 1; id <= total; id++) {
+      port.request(id, 'agents.checkSharedAccount', { agentId: 'antigravity' })
+    }
+    port.request(total + 1, 'sessions.cancel', { sessionId: 's1' })
+    port.request(total + 2, 'permissions.respond', {
+      sessionId: 's1',
+      requestId: 'r',
+      optionId: 'o',
+    })
+    await settle()
+    expect(port.sent.map((message) => message.id)).toEqual([total])
+    expect(port.answer(total)?.error?.code).toBe('busy')
+    expect(calls.slice(DEVICE_INTERACTIVE_RUNNING).map((call) => call.method)).toEqual([
+      'sessions.cancel',
+      'permissions.respond',
+    ])
+  })
+
   it('keep slow interactive session opens from blocking live cancellations or approvals', async () => {
     const { hub: h, calls } = hub()
     const port = new FakePort()
@@ -303,6 +361,7 @@ describe("a paired device's requests", () => {
     }
     await settle()
     expect(calls).toHaveLength(DEVICE_INTERACTIVE_RUNNING)
+    port.request(199, 'agents.checkSharedAccount', { agentId: 'antigravity' })
     port.request(200, 'sessions.cancel', { sessionId: 's1' })
     port.request(201, 'permissions.respond', { sessionId: 's1', requestId: 'r', optionId: 'o' })
     await settle()
