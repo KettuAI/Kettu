@@ -756,8 +756,7 @@ html[data-window-translucent] .ui-as-side {
   width: 70%;
   height: 70%;
   border-radius: 9999px;
-  background: currentColor;
-  opacity: 0.22;
+  background: color-mix(in srgb, currentColor 22%, transparent);
 }
 
 /* Isolate spinner paint boundaries and cap sidebar/update rings to 20fps without holding a permanent layer when hidden or paused. */
