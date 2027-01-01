@@ -1996,15 +1996,22 @@ describe('Inbox review fixes (items 2–13)', () => {
     useAgentInboxStore.setState({
       byId: {},
       hosts: {},
-      supportsV2ByHost: { local: true },
-      loadedHosts: { local: true },
+      supportsV2ByHost: { local: true, 'remote-1': true },
+      loadedHosts: { local: true, 'remote-1': true },
       loaded: true,
     })
     useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     const markReadSpy = vi
       .spyOn(useAgentInboxStore.getState(), 'markRead')
-      .mockResolvedValue(undefined)
+      .mockImplementation(async (id, unread = false) => {
+        useAgentInboxStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [id]: { ...s.byId[id]!, unread, updatedAt: s.byId[id]!.updatedAt + 10 },
+          },
+        }))
+      })
 
     const { container } = render(
       <TooltipProvider>
@@ -2047,21 +2054,52 @@ describe('Inbox review fixes (items 2–13)', () => {
     expect(useSessionsStore.getState().byId[mainId]?.attention).toBe('unread')
     expect(useViewStore.getState().inboxBotId).toBeNull()
 
-    // Clicking inside the sidebar Activity panel must ALSO not trigger Inbox auto-read.
+    // Clicking inside the sidebar Activity panel, pressing Shift/unrelated keys on body,
+    // or disconnecting an unrelated remote host must NOT trigger Inbox auto-read.
     const fakeActivity = document.createElement('div')
     fakeActivity.setAttribute('data-sidebar-activity-view', '')
     document.body.appendChild(fakeActivity)
     fireEvent.pointerDown(fakeActivity)
+    fireEvent.keyDown(document.body, { key: 'Shift' })
+    fireEvent.keyDown(document.body, { key: 'x' })
+    act(() => useAgentInboxStore.getState().hostClosed('remote-1'))
     await settle()
     expect(markReadSpy).not.toHaveBeenCalled()
     expect(useViewStore.getState().inboxBotId).toBeNull()
     fakeActivity.remove()
 
-    // Clicking inside the Inbox sheet acknowledges the item and marks it + the session read.
+    // Clicking inside the Inbox sheet acknowledges the item and marks it + the session read
+    // (and markRead's own updatedAt bump keeps inboxBotId stable).
     const sheet = container.querySelector('.k-ib-sheet')!
     fireEvent.pointerDown(sheet)
     await settle()
     expect(useViewStore.getState().inboxBotId).toBe(bot.id)
     expect(markReadSpy).toHaveBeenCalledWith('bot-bg-report-1', false)
+
+    // Reposting new unread content under the same item ID in the background stays unread
+    // until another explicit Inbox interaction (such as ArrowDown navigation).
+    markReadSpy.mockClear()
+    act(() => {
+      useAgentInboxStore.setState((s) => ({
+        ...s,
+        byId: {
+          ...s.byId,
+          [arrived.id]: {
+            ...arrived,
+            title: 'Deployment verification updated',
+            unread: true,
+            updatedAt: arrived.updatedAt + 5_000,
+          },
+        },
+      }))
+    })
+    await settle()
+    expect(markReadSpy).not.toHaveBeenCalled()
+    expect(useViewStore.getState().inboxBotId).toBeNull()
+
+    fireEvent.keyDown(document.body, { key: 'ArrowDown' })
+    await settle()
+    expect(markReadSpy).toHaveBeenCalledWith('bot-bg-report-1', false)
+    expect(useViewStore.getState().inboxBotId).toBe(bot.id)
   })
 })
