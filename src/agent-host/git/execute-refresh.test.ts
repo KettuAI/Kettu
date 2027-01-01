@@ -602,6 +602,30 @@ describe('GitService.status probe failure vs confirmed non-Git / unborn distinct
     await unbornService.dispose()
   })
 
+  it('asks Git about a folder without a repository again only once a .git is there', async () => {
+    const root = await tempFolder('kettu-no-repo-')
+    const folder = join(root, 'project', 'src')
+    await mkdir(folder, { recursive: true })
+    const gitDir = join(root, 'project', '.git')
+    let asked = 0
+    const exec: Exec = async (_file, args) => {
+      if (args[0] === 'status') return ok('# branch.oid (initial)\0# branch.head main\0')
+      if (args[0] !== 'rev-parse') return ok('')
+      asked++
+      return asked === 1
+        ? { ...ok(), code: 128, stderr: 'fatal: not a git repository: .git\n' }
+        : ok(`${join(root, 'project')}\n${gitDir}\n${gitDir}\n`)
+    }
+    const cache = createRepoCache()
+    const read = () => readStatus({ projectPath: folder, exec, cache, now: () => 1 })
+    expect((await read()).status.repo).toBeNull()
+    expect((await read()).status.repo).toBeNull()
+    expect(asked).toBe(1)
+    await mkdir(gitDir)
+    expect((await read()).status.repo?.root).toBe(join(root, 'project'))
+    expect(asked).toBe(2)
+  })
+
   it.each<{ label: string; failResult: ExecResult }>([
     {
       label: 'timeout',

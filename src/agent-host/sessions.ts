@@ -26414,7 +26414,6 @@ export class SessionManager {
   private isProjectArchived(
     record: Pick<SessionRecord, 'projectPath' | 'projectOwner' | 'scratch'>,
   ): boolean {
-    if (this.isScratchRecord(record)) return false
     return this.owningProjectOf(record)?.archivedAt != null
   }
 
