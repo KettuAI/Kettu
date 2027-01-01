@@ -180,6 +180,37 @@ describe('findActivePort and detectDesktopBrowsers', () => {
     })
   })
 
+  it('selects the ego lite macOS user data directory that holds DevToolsActivePort', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'kettu-autoconnect-ego-mac-'))
+    dirs.push(home)
+    const egoSupport = join(home, 'Library', 'Application Support', 'Citro Labs', 'ego lite')
+    const userDataDir = join(egoSupport, 'User Data')
+    await mkdir(userDataDir, { recursive: true })
+    await writeFile(join(userDataDir, 'DevToolsActivePort'), '9223\n/devtools/browser/ego-mac\n')
+
+    const env = {
+      platform: 'darwin' as const,
+      home,
+      localAppData: null,
+      configHome: null,
+      programFiles: [],
+    }
+
+    const detected = await detectDesktopBrowsers(env)
+    expect(detected.find((entry) => entry.id === 'ego-lite')).toMatchObject({
+      id: 'ego-lite',
+      installed: true,
+      userDataDir,
+      devToolsActivePortFound: true,
+      supportsAutoConnect: true,
+    })
+    expect(await findActivePort(env, 'ego-lite')).toMatchObject({
+      browserId: 'ego-lite',
+      port: 9223,
+      portPath: join(userDataDir, 'DevToolsActivePort'),
+    })
+  })
+
   it('discovers Vivaldi DevToolsActivePort on Windows and Linux', async () => {
     const winHome = await mkdtemp(join(tmpdir(), 'kettu-autoconnect-win-'))
     const linuxHome = await mkdtemp(join(tmpdir(), 'kettu-autoconnect-linux-'))

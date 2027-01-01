@@ -277,6 +277,13 @@ async function firstExisting(paths: readonly string[]): Promise<string | null> {
   return null
 }
 
+async function firstWithDevToolsPort(paths: readonly string[]): Promise<string | null> {
+  for (const candidate of paths) {
+    if (await pathExists(join(candidate, 'DevToolsActivePort'))) return candidate
+  }
+  return null
+}
+
 /** Scans installed Chromium browsers and checks whether each exposes `DevToolsActivePort`. */
 export async function detectDesktopBrowsers(
   env: AutoConnectEnv,
@@ -284,13 +291,13 @@ export async function detectDesktopBrowsers(
   const specs = chromiumBrowserSpecs(env)
   const results = await Promise.all(
     specs.map(async (spec): Promise<DetectedDesktopBrowser> => {
-      const [appPath, userDataDir] = await Promise.all([
+      const [appPath, existingDir, portDir] = await Promise.all([
         firstExisting(spec.apps),
         firstExisting(spec.userDataDirs),
+        firstWithDevToolsPort(spec.userDataDirs),
       ])
-      const portFound = userDataDir
-        ? await pathExists(join(userDataDir, 'DevToolsActivePort'))
-        : false
+      const userDataDir = portDir ?? existingDir
+      const portFound = portDir !== null
       return {
         id: spec.id,
         name: spec.name,
