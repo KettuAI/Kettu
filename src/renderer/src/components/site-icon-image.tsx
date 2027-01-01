@@ -16,6 +16,10 @@ const MIN_POOR = 0.85
 /** CIE lightness (0 to 100) under which a pixel is dark, and over which it is light. */
 const DARK_BELOW = 35
 const LIGHT_ABOVE = 85
+// CIE L*(Y) is strictly monotonic in linear luminance Y (for L* > 8, Y = ((L* + 16) / 116)^3),
+// so comparing linear Y directly preserves the exact lightness cutoffs without per-pixel Math.cbrt.
+const DARK_Y_BELOW = ((DARK_BELOW + 16) / 116) ** 3
+const LIGHT_Y_ABOVE = ((LIGHT_ABOVE + 16) / 116) ** 3
 // Lightness is judged on linear light, so a saturated red or blue is not taken for a dark pixel.
 const LINEAR = Array.from({ length: 256 }, (_, value) => {
   const channel = value / 255
@@ -57,8 +61,7 @@ function poorOnTheme(pixels: Uint8ClampedArray, dark: boolean): boolean {
       0.2126 * LINEAR[pixels[i]!]! +
       0.7152 * LINEAR[pixels[i + 1]!]! +
       0.0722 * LINEAR[pixels[i + 2]!]!
-    const lightness = y > 0.008856 ? 116 * Math.cbrt(y) - 16 : 903.3 * y
-    if (dark ? lightness < DARK_BELOW : lightness > LIGHT_ABOVE) poor++
+    if (dark ? y < DARK_Y_BELOW : y > LIGHT_Y_ABOVE) poor++
   }
   return solid > 0 && clear / (pixels.length / 4) >= MIN_CLEAR && poor / solid >= MIN_POOR
 }

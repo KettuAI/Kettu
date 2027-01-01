@@ -2200,7 +2200,8 @@
     "done": "{{title}} is done",
     "dropped": "{{title}} ended without being done",
     "cancelled": "{{title}} was cancelled",
-    "endedBody": "{{workflow}} · {{steps}} steps",
+    "endedBody_one": "{{workflow}} · {{count}} step",
+    "endedBody_other": "{{workflow}} · {{count}} steps",
     "liveReviewing": "Waiting for review",
     "livePerson": "Waiting for your answer",
     "liveAwaitingUser": "Waiting for your reply",
@@ -2217,7 +2218,17 @@
     "crossReviewSwitched": "Cross-review switched to {{agent}} to avoid reviewing with the same model",
     "crossReviewSwitchedModel": "Cross-review switched to {{agent}} ({{model}}) to avoid reviewing with the same model",
     "crossReviewNoOtherInPool": "No other usable model is available in the Auto candidate pool; reviewing with the same model",
-    "crossReviewNoOtherInAuto": "No other usable model is available in the allowed Auto agents; reviewing with the same model"
+    "crossReviewNoOtherInAuto": "No other usable model is available in the allowed Auto agents; reviewing with the same model",
+    "cannotSkip": "“{{step}}” cannot be left out",
+    "skipAlreadyDone": "“{{step}}” is already done, so it cannot be left out",
+    "skipUncommitted_one": "{{count}} file in this step's folder is not committed, so the next step would not get it. Commit it first, or keep this step.",
+    "skipUncommitted_other": "{{count}} files in this step's folder are not committed, so the next step would not get them. Commit them first, or keep this step.",
+    "finishEarlyNoDone": "No step has finished yet. Stop the task instead.",
+    "changeOutcomeNotDone": "Only a step whose latest round is done can change its outcome",
+    "changeOutcomeSame": "The outcome is already “{{outcome}}”. Choose another one.",
+    "changeOutcomeUncommitted_one": "{{count}} file in this step's folder is not committed, so the steps after it would not get it. Commit it first, or keep the outcome.",
+    "changeOutcomeUncommitted_other": "{{count}} files in this step's folder are not committed, so the steps after it would not get them. Commit them first, or keep the outcome.",
+    "changeOutcomeCancelled": "A cancelled task cannot change step outcomes"
   },
   "marketPublish": {
     "writeNoAgent": "No agent is available to write the listing text. Enable an agent or check Settings › General › Model for lightweight tasks.",
@@ -3177,6 +3188,7 @@
       "targetNeedsUpdate": "Update Kettu on {{name}} to {{version}} or later before moving this Bot there. Nothing was changed.",
       "unverifiedKept": "“{{name}}” is now on {{host}}, but file verification was not returned. Its original folder was kept at {{path}}.",
       "verifyFailedKept": "“{{name}}” is now on {{host}}, but file verification failed ({{detail}}). Its original folder was kept at {{path}}.",
+      "fileChanged": "“{{path}}” changed while being read. Please try again.",
       "unsupportedEntry": "Cannot move unsupported file “{{path}}”. The original folder on this computer was kept.",
       "symlinkWindowsPermission": "Could not create symbolic link “{{path}}” on Windows: permission denied. Turn on Windows Developer Mode or run as administrator, then try again.",
       "symlinkFailed": "Could not create symbolic link “{{path}}”: {{reason}}."

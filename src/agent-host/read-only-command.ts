@@ -2,7 +2,7 @@
 // This is an allow list, unlike `command-safety.ts`, which names what is unsafe: a program or an
 // option that is not known here counts as writing, and so does a line this cannot read whole.
 
-import { commandSteps, type Shell } from './command-safety'
+import type { Shell } from './command-safety'
 
 interface Word {
   text: string
@@ -415,27 +415,133 @@ function hasPowerShellSplat(command: string): boolean {
   return false
 }
 
+/** Characters that expand, group, redirect or glob in PowerShell and could hide what runs. */
+const POWERSHELL_SYNTAX = new Set([...'$`(){}<>!*?[]'])
+
+/**
+ * Splits a plain PowerShell command into steps on `&&`, `||`, `;`, `|` and line breaks while
+ * staying fail-closed on script blocks, subexpressions, expansions, redirections, globs,
+ * comments, splats and incomplete trailing operators.
+ */
+function readPowerShellSteps(command: string): string[][] | null {
+  if (hasPowerShellSplat(command)) return null
+  const steps: string[][] = []
+  let words: string[] = []
+  let word: string | null = null
+  let expectStep = false
+  const endWord = (): void => {
+    if (word !== null) words.push(word)
+    word = null
+  }
+  const endStep = (): boolean => {
+    endWord()
+    if (words.length === 0) return false
+    steps.push(words)
+    words = []
+    expectStep = false
+    return true
+  }
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]!
+    const next = command[i + 1]
+    if (c === ' ' || c === '\t') {
+      endWord()
+    } else if (c === '\n' || (c === '\r' && next === '\n')) {
+      if (c === '\r') i++
+      // A blank line or line break after an operator continues without adding an empty step.
+      if (word !== null || words.length > 0) endStep()
+    } else if (c === "'") {
+      let text = ''
+      let j = i + 1
+      let closed = false
+      for (; j < command.length; j++) {
+        const d = command[j]!
+        if (d === "'") {
+          if (command[j + 1] === "'") {
+            text += "'"
+            j++
+            continue
+          }
+          closed = true
+          break
+        }
+        if ((d < ' ' && d !== '\t') || d === '\x7f') return null
+        text += d
+      }
+      if (!closed) return null
+      word = (word ?? '') + text
+      i = j
+    } else if (c === '"') {
+      let text = ''
+      let j = i + 1
+      for (; j < command.length && command[j] !== '"'; j++) {
+        const d = command[j]!
+        if (d === '$' || d === '`' || d === '!' || d < ' ' || d === '\x7f') return null
+        text += d
+      }
+      if (j >= command.length) return null
+      word = (word ?? '') + text
+      i = j
+    } else if (c === '&' || c === '|' || c === ';') {
+      if (c === '&') {
+        if (next !== '&') return null
+        i++
+      } else if (c === '|') {
+        if (next === '&') return null
+        if (next === '|') i++
+      } else if (next === ';') {
+        return null
+      }
+      if (!endStep()) return null
+      if (c !== ';') expectStep = true
+    } else if (
+      c < ' ' ||
+      c === '\x7f' ||
+      POWERSHELL_SYNTAX.has(c) ||
+      (c === '#' && word === null)
+    ) {
+      return null
+    } else {
+      word = (word ?? '') + c
+    }
+  }
+  if (word !== null || words.length > 0) endStep()
+  return !expectStep && steps.length > 0 ? steps : null
+}
+
+/** Pure read-only PowerShell cmdlets that never take a script block parameter or write state. */
 const POWERSHELL_READS = new Set(
   (
     'get-childitem gci ls dir get-content gc cat type select-string sls get-location pwd gl ' +
     'test-path measure-object measure select-object select sort-object sort get-item gi ' +
-    'get-command gcm get-process gps ps resolve-path rvpa format-table ft format-list fl ' +
-    'out-string get-date set-location cd sl write-output echo'
+    'get-itemproperty gp get-itempropertyvalue gpv get-filehash get-acl get-host get-culture ' +
+    'get-timezone get-uptime get-module gmo get-command gcm get-process gps ps resolve-path rvpa ' +
+    'join-path split-path format-table ft format-list fl out-string get-date set-location cd sl ' +
+    'write-output echo convertto-json convertfrom-json convertto-csv convertfrom-csv ' +
+    'group-object group compare-object compare diff'
   ).split(' '),
 )
+
+/** Local-only inspection cmdlets that may query remote machines when given host/session flags. */
+const POWERSHELL_LOCAL_QUERIES = new Set(['get-ciminstance', 'gcim', 'get-service', 'gsv'])
+const POWERSHELL_REMOTE_FLAG =
+  /^-(?:cn|comp(?:u(?:t(?:e(?:r(?:n(?:a(?:m(?:e)?)?)?)?)?)?)?)?|cim(?:s(?:e(?:s(?:s(?:i(?:o(?:n)?)?)?)?)?)?)?)(?::|$)/i
+
+function powerShellStepReads(program: string, args: readonly string[]): boolean {
+  if (args.includes('--%')) return false
+  const name = program.toLowerCase()
+  if (POWERSHELL_READS.has(name)) return true
+  if (POWERSHELL_LOCAL_QUERIES.has(name)) {
+    return !args.some((arg) => POWERSHELL_REMOTE_FLAG.test(arg))
+  }
+  return programReads(name, args, false)
+}
 
 /** Whether running `command` as written changes nothing: it only reads files, git or the web. */
 export function readOnlyCommand(command: string, shell: Shell = 'posix'): boolean {
   if (shell === 'powershell') {
-    if (hasPowerShellSplat(command)) return false
-    const steps = commandSteps(command, shell)
-    return (
-      steps?.every(([program = '', ...args]) => {
-        if (args.includes('--%')) return false
-        const name = program.toLowerCase()
-        return POWERSHELL_READS.has(name) || programReads(name, args, false)
-      }) ?? false
-    )
+    const steps = readPowerShellSteps(command)
+    return steps?.every(([program = '', ...args]) => powerShellStepReads(program, args)) ?? false
   }
   return readSteps(command)?.every(stepReads) ?? false
 }

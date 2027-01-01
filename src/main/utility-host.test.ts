@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import type { MessagePortMain, UtilityProcess, WebContents } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { HostAhead } from './host-ahead'
 import {
   ALIVE_BEAT_MS,
   SILENT_AFTER_MS,
@@ -13,7 +14,7 @@ import {
 type ToChild =
   | { type: 'init'; replacesSilent?: boolean }
   | { type: 'connect'; windowId: number }
-  | { type: 'shutdown' | 'alive' }
+  | { type: 'shutdown' | 'alive' | 'log' | 'keys' }
 type FromChild =
   | { type: 'ready' | 'stopped' | 'renewing' | 'slow' | 'stuck' | 'alive' }
   | { type: 'progress'; step: string }
@@ -667,6 +668,86 @@ describe('UtilityHost bounded output forwarding (#11798)', () => {
     } finally {
       logSpy.mockRestore()
     }
+  })
+})
+
+describe('UtilityHost with a process forked ahead', () => {
+  function setup() {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    const inspectors: (string | null)[] = []
+    runtime.onInspector = (_label, url) => inspectors.push(url)
+    const ahead = new HostAhead('test-host', () =>
+      runtime.fork('/fake/host.js', [], { serviceName: 'Test Host', stdio: 'pipe', env: {} }),
+    )
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        ahead,
+        aheadMessages: () => [{ type: 'log' }],
+        initMessage: () => ({ type: 'init' }),
+        startMessages: () => [{ type: 'keys' }],
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+        now: () => Date.now(),
+      },
+      runtime,
+    )
+    const told = (at: number) =>
+      children[at]!.posted.map(({ message }) => (message as ToChild).type)
+    return { host, children, inspectors, told }
+  }
+
+  it('tells it nothing before the start, and then what any process is told', async () => {
+    const { host, children, inspectors, told } = setup()
+    expect(children).toHaveLength(1)
+    expect(host.post({ type: 'keys' })).toBe(false)
+    children[0]!.emit('message', { type: 'debug:inspector', url: 'ws://127.0.0.1:1' })
+    expect(told(0)).toEqual([])
+
+    host.start()
+    expect(children).toHaveLength(1)
+    expect(told(0)).toEqual(['log', 'init', 'keys'])
+    expect(inspectors).toEqual(['ws://127.0.0.1:1'])
+    children[0]!.emitReady()
+    expect(host.state).toBe('ready')
+
+    children[0]!.emit('exit', 1)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(told(1)).toEqual(['init', 'keys'])
+  })
+
+  it('gives it the whole time to be ready, however long it waited', async () => {
+    const { host, children } = setup()
+    await vi.advanceTimersByTimeAsync(60_000)
+    host.start()
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(children[0]!.killed).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(children[0]!.killed).toBe(true)
+  })
+
+  it('forks one itself when that is gone', () => {
+    const { host, children, told } = setup()
+    children[0]!.emit('error', 'FatalError', 'while loading')
+    children[0]!.emit('exit', 1)
+    host.start()
+    expect(children).toHaveLength(2)
+    expect(told(1)).toEqual(['init', 'keys'])
+    expect(host.state).toBe('starting')
+  })
+
+  it('ends it when the app quits before the start', async () => {
+    const { host, children, told } = setup()
+    await host.stop()
+    expect(children[0]!.killed).toBe(true)
+    host.start()
+    expect(children).toHaveLength(1)
+    expect(told(0)).toEqual([])
   })
 })
 

@@ -8,6 +8,7 @@ import {
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { consumePageRecoveryHash } from '@shared/page-recovery'
 import { explicitHostOfProjectPath, hostOfSessionKey } from '@shared/session-keys'
+import type { SessionWindowTarget } from '@shared/session-window'
 import {
   closeUnlistedPanes,
   followShownSession,
@@ -19,6 +20,11 @@ import {
 import { hasPendingSessions } from '@renderer/stores/pending-sessions'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { launchTarget } from '@renderer/app/restore'
+import {
+  followSessionWindows,
+  holdOwnSession,
+  leaveSessionsElsewhere,
+} from '@renderer/app/session-window'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, MAX_PANES, readLayout } from '@renderer/features/split/layout'
 import { pluginForgotMemory } from '@renderer/features/marketplace/plugin-forgot-memory'
@@ -57,8 +63,9 @@ import {
   setHostWindowHidden,
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
+import { followCauses, noteCause } from '@renderer/lib/request-cause'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
-import { initScreenWindows } from '@renderer/stores/screen-windows'
+import { initScreenWindows } from '@renderer/stores/screen-windows-init'
 import { receiveMigrationProgress } from '@renderer/stores/migration'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { loadBrandAssets } from '@renderer/components/providers/brand-icons'
@@ -82,6 +89,7 @@ import {
   clearArtifactVersionReadsCache,
 } from '@renderer/features/session/entries/artifact-changes'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
+import { sessionWorkspaceRoots } from '@renderer/features/files/multi-root'
 import { forgetSessionMedia } from '@renderer/features/session/media/grants'
 import {
   botPreparedHostRestarted,
@@ -89,6 +97,7 @@ import {
   receiveBotPrepared,
 } from '@renderer/features/bots/bot-prepared'
 import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
+import { followFirstProject } from '@renderer/features/session/new-session/draft-transfer'
 import {
   hostRestarted,
   preparedRemoved,
@@ -133,9 +142,9 @@ import {
   receiveReference,
   refreshShownProject,
   rewatchGit,
-  scheduleProjectRepositoriesRefresh,
   syncReferences,
 } from '@renderer/stores/git'
+import { projectTurnEnded } from '@renderer/stores/turn-repositories'
 import { needsRepositorySummaries } from '@renderer/stores/project-repos'
 import { notifyProjectConfigConsentsChanged } from '@renderer/stores/project-config-events'
 import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
@@ -148,6 +157,7 @@ import {
   marketPluginsChanged,
 } from '@renderer/stores/marketplace'
 import { cardsChanged } from '@renderer/stores/market-cards'
+import { botTemplatesChanged, marketRolesChanged } from '@renderer/stores/market-templates'
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { receivePluginUiEvent } from '@renderer/features/slots/ui-events'
@@ -235,6 +245,8 @@ import {
   registerRoutineNameReader,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+import { closeOwnWindow } from '@renderer/stores/session-windows'
+import { ownSession } from '@renderer/lib/window-role'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
 import {
   agentProvidersHostOpened,
@@ -372,17 +384,15 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       enqueueSessionSummary(
         event.summary,
         (summary) => {
+          if (hostId === null) noteCause('turn')
           // 回合结束时刷新非实时仓库摘要、项目文件树以及媒体缓存。
-          const owner = findProjectForSession(useProjectsStore.getState().projects, summary)
-          if (owner && needsRepositorySummaries(owner)) {
-            scheduleProjectRepositoriesRefresh(owner.path)
-          }
-          const roots = new Set<string>([sessionFolder(summary), summary.projectPath])
+          const { projects } = useProjectsStore.getState()
+          const owner = findProjectForSession(projects, summary)
+          if (owner && needsRepositorySummaries(owner)) projectTurnEnded(owner.path, summary)
+          // Every folder its view follows, which leaves their refresh to this one.
+          const roots = new Set(sessionWorkspaceRoots(sessionFolder(summary), summary, projects))
+          roots.add(summary.projectPath)
           for (const folder of summary.folders ?? []) roots.add(folder)
-          if (summary.worktree?.path) roots.add(summary.worktree.path)
-          for (const repo of summary.worktree?.repositories ?? []) {
-            if (repo.path) roots.add(repo.path)
-          }
           if (owner) {
             for (const folder of projectFolders(owner)) roots.add(folder)
           }
@@ -592,6 +602,11 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   }
   if (event.type === 'memory.changed') memoryChanged(hostId)
   if (event.type === 'cards.changed') cardsChanged(hostId)
+  if (event.type === 'botTemplates.changed') botTemplatesChanged(hostId)
+  if (event.type === 'roles.changed') {
+    marketRolesChanged(hostId)
+    void loadKettuRoles(hostId)
+  }
   if (event.type === 'memory.forgotten') pluginForgotMemory(event, hostId)
   if (event.type === 'plugins.changed') {
     refreshHostPlugins(hostId)
@@ -759,6 +774,11 @@ function loadRestWhenIdle(): void {
       load().catch((error: unknown) => console.warn('Could not read ahead', error))
     })
   }
+  whenIdle(() => {
+    import('@renderer/features/session/older-steps')
+      .then(({ shortenOlderSteps }) => shortenOlderSteps())
+      .catch((error: unknown) => console.warn('Could not start shortening older steps', error))
+  })
 }
 
 /** Loads everything the shell shows; also runs after the agent host comes back. */
@@ -808,6 +828,13 @@ const waitingSessions = new Set<string>()
 /** Hydrates local saved split/last sessions that are absent from `byId` (e.g. archived sessions). */
 async function hydrateSavedLaunchSessions(): Promise<void> {
   if (recoveredFromPageCrash) return
+  const own = ownSession()
+  if (own) {
+    const known = hostOfSessionKey(own.sessionId) !== null || hostOfPath(own.projectPath) !== null
+    if (known || useSessionsStore.getState().byId[own.sessionId]) return
+    await hydrateSessionSummary(own.sessionId, null, { includeFamily: true })
+    return
+  }
   if (!useSettingsStore.getState().settings.general.restoreLastSession) return
   if (!hostSupportsArchivedLazy(null)) return
   const { byId } = useSessionsStore.getState()
@@ -840,6 +867,8 @@ async function hydrateSavedLaunchSessions(): Promise<void> {
 function finishLaunch(): void {
   launched = true
   if (hasPendingSessions()) return
+  const own = ownSession()
+  if (own) return showOwnSession(own)
   const { main } = useViewStore.getState()
   // A viewer opened while launch was restoring would go back to the launch view, which nothing
   // leaves again: what launch shows goes beneath it, and the viewer opens over that.
@@ -885,6 +914,23 @@ function finishLaunch(): void {
     }
     if (over) openArtifact(over.id, over.history ? { history: true } : {})
   })
+}
+
+/** Shows the session this window is for, or closes the window when the session is gone. */
+function showOwnSession({ sessionId, projectPath }: SessionWindowTarget): void {
+  if (useViewStore.getState().main.kind !== 'launch') return
+  const { byId, loaded, error } = useSessionsStore.getState()
+  const hostId = hostOfSessionKey(sessionId) ?? hostOfPath(projectPath)
+  const summary = byId[sessionId]
+  if (!summary && hostId === null && loaded && error === null) {
+    closeOwnWindow()
+    return
+  }
+  if (!summary && hostId !== null) {
+    learnSessionHosts(hostId, [sessionId])
+    waitingSessions.add(sessionId)
+  }
+  withAutomaticNavigation(() => openSession(sessionId, summary?.projectPath ?? projectPath))
 }
 
 const frontSessions = new FrontSessionsTracker()
@@ -1069,9 +1115,15 @@ let wasDisconnected = false
  * failed to load.
  */
 export function bootstrap(): Promise<unknown> {
+  const own = ownSession()
+  if (own) {
+    holdOwnSession(own.sessionId)
+    document.documentElement.dataset.ownWindow = ''
+  }
   recoveredFromPageCrash = consumePageRecoveryHash(window.location, window.history)
   if (recoveredFromPageCrash) clearLayoutForPageRecovery()
   document.documentElement.dataset.platform = platform
+  if (!isWeb) followCauses()
   syncScrollbarStyles()
   installScrollbars()
   installFocusVisibleAncestors()
@@ -1183,7 +1235,7 @@ export function bootstrap(): Promise<unknown> {
     if (state.status === null) return
     const prevState = seenAccountState
     seenAccountState = state.status.state
-    if (prevState === 'signing-in' && state.status.state === 'signed-in') {
+    if (!own && prevState === 'signing-in' && state.status.state === 'signed-in') {
       const hidden = useSettingsStore.getState().settings.privacy.hideAccount
       const displayName = hidden ? '•'.repeat(8) : identityOf(state.status).name
       if (displayName) {
@@ -1211,6 +1263,7 @@ export function bootstrap(): Promise<unknown> {
   watchDrafts()
   watchViewerEdits()
   watchMissingProjects()
+  followFirstProject()
   followShownSession()
   followUsageHosts()
   // A project list that fills after launch, as after a failed first read, leaves the launch view.
@@ -1232,8 +1285,10 @@ export function bootstrap(): Promise<unknown> {
     window.kettu.app.onFullScreen?.(setWindowFullScreen)
     initScreenWindows()
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
-    initFleetUpdates()
-    initBrowserExtensionUpdates()
+    if (!own) {
+      initFleetUpdates()
+      initBrowserExtensionUpdates()
+    }
   }
   // The computers shown beside the window's own.
   if (multiHost) {
@@ -1374,12 +1429,13 @@ export function bootstrap(): Promise<unknown> {
   })
   // Before any composer shows, so each finds its draft's attachments.
   void restoreDraftAttachments()
-  void takeReturnedMessages()
+  if (!own) void takeReturnedMessages()
   // Asked first, so the host reads the threads before the ones the launch opens.
-  void removeEmptySessions()
+  if (!own) void removeEmptySessions()
   draftReportHostOpened(null)
   refreshLocalArtifacts()
   const sessionState = loadSessionState()
+  const sessionWindows = followSessionWindows()
   void loadAgents()
   void loadGitTools()
   void loadAutoFixSnapshot(null)
@@ -1387,9 +1443,14 @@ export function bootstrap(): Promise<unknown> {
   void loadPendingPluginProjectAdds(null)
   // Leaving the launch view waits for the session list, not for the agents or git tools, whose
   // detection and `gh auth status` can take seconds.
-  void Promise.allSettled([settingsReady, sessionState]).then(() =>
+  void Promise.allSettled([settingsReady, sessionState, sessionWindows]).then(() =>
     hydrateSavedLaunchSessions().finally(() => {
       finishLaunch()
+      if (own) {
+        loadRestWhenIdle()
+        return
+      }
+      leaveSessionsElsewhere()
       void showUnreadableNotices(null)
       void watchUnreadFiles()
       scheduleMarketplaceWarmup()

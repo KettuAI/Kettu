@@ -185,6 +185,17 @@
   display: none;
 }
 
+/* Running step's Stop workflow button collapses to icon-only in narrow/xs top bars so tools stay put. */
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-workflow-stop-chip {
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-workflow-stop-chip__label {
+  display: none;
+}
+
 /* Breadcrumbs and round badges fold into compact marks in narrow/xs bars so the title breathes;
    a parent session's crumb becomes a way back. */
 .ks-round-badge__short,

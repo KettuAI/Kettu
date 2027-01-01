@@ -1,8 +1,8 @@
-// The Marketplace's home page: the five kinds, each shown by what is in it, then what people get
-// most and what changed last.
+// The Marketplace's home page: six symmetrical kinds (3×2), each shown by what is in it,
+// then what people get most and what changed last.
 
 import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
+import { ArrowRight01Icon, BotIcon, UserSquareIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { CommunityItem } from '@shared/market-community'
 import type { SortableMarketCategory } from '@shared/marketplace-discover'
@@ -19,7 +19,15 @@ import {
   type DiscoverSources,
 } from './discover-model'
 import { useHereKeys, type HereKeys } from './here-keys'
-import { buildHomeModel, PACKS_SCOPE, RECENT_SCOPE, type HomeModel } from './kind-model'
+import {
+  BOT_TEMPLATES_SCOPE,
+  buildHomeModel,
+  CARDS_SCOPE,
+  PACKS_SCOPE,
+  RECENT_SCOPE,
+  ROLES_SCOPE,
+  type HomeModel,
+} from './kind-model'
 import { CatalogOffCard } from './catalog-off-card'
 import { CardBones, CardGrid } from './market-cards'
 import { EntryCard } from './market-entries'
@@ -27,17 +35,19 @@ import { StepsRow, ThemeWindow } from './market-pictures'
 import { useReaderSteps } from './listing-flow'
 import { Shelf } from './market-ui'
 import { MarketSponsors } from './market-sponsors'
+import { ListingTile } from './market-tiles'
 import { opens } from './market-rows'
 import { NativePluginIcon } from './native-plugin-icon'
 import { CommunitySampleThumb } from './pack-faces'
 import { usePeople } from './people-data'
 import { ItemTile } from './tiles'
 
-/** The kinds with a card of their own up here, and the mark each is styled by. */
+/** The six symmetrical kinds on the Discover home page (3×2), and the style mark of each. */
 const SHOWN = [
   ['mcp', 'mcp'],
   ['skills', 'skill'],
   ['workflow', 'flow'],
+  ['templates', 'template'],
   ['plugins', 'plugin'],
   ['themes', 'look'],
 ] as const
@@ -60,6 +70,9 @@ export function HomePage({ src, trouble }: { src: DiscoverSources; trouble?: Rea
     store.ensureCommunity(RECENT_SCOPE)
     store.ensureCommunity({ kind: 'theme' })
     store.ensureCommunity(PACKS_SCOPE)
+    store.ensureCommunity(CARDS_SCOPE)
+    store.ensureCommunity(BOT_TEMPLATES_SCOPE)
+    store.ensureCommunity(ROLES_SCOPE)
   }, [off, useMarketplaceStore])
 
   const model = useMemo(
@@ -147,19 +160,10 @@ function KindArt({
   here: HereKeys
 }) {
   if (kind === 'mcp' || kind === 'skills' || kind === 'plugins') {
-    // Of two rows, the upper one says what it is above itself, off the row under it.
-    const half = kind === 'plugins' ? 0 : 4
     return (
       <Art>
         {art[kind].map((entry, index) => (
-          <ArtItem
-            key={entry.key}
-            entry={entry}
-            here={here}
-            tab={kind}
-            index={index}
-            above={index < half}
-          >
+          <ArtItem key={entry.key} entry={entry} here={here} tab={kind} index={index}>
             {entry.kind === 'native' ? (
               <NativePluginIcon id={entry.plugin.id} size="row" />
             ) : (
@@ -170,6 +174,7 @@ function KindArt({
       </Art>
     )
   }
+  if (kind === 'templates') return <TemplatesArt entries={art.templates} here={here} />
   if (kind === 'workflow') return <FlowArt item={art.workflow} here={here} />
   const { dark, light, pack } = art.themes
   const face = pack?.avatarPack?.sample[0]
@@ -217,6 +222,37 @@ function KindArt({
         </ArtItem>
       )}
     </Art>
+  )
+}
+
+function TemplatesArt({ entries, here }: { entries: readonly DiscoverEntry[]; here: HereKeys }) {
+  const { t } = useTranslation('marketplace')
+  if (entries.length > 0) {
+    return (
+      <Art>
+        {entries.map((entry, index) => (
+          <ArtItem key={entry.key} entry={entry} here={here} tab="templates" index={index}>
+            {entry.kind === 'community' ? (
+              <ListingTile item={entry.item} />
+            ) : (
+              <ItemTile subject={entry.subject} />
+            )}
+          </ArtItem>
+        ))}
+      </Art>
+    )
+  }
+  return (
+    <div className="mkt-template-art" aria-hidden="true">
+      <span className="mkt-template-pill">
+        <Icon icon={BotIcon} size={16} />
+        <span>{t('market.uses.botTemplate')}</span>
+      </span>
+      <span className="mkt-template-pill">
+        <Icon icon={UserSquareIcon} size={16} />
+        <span>{t('market.uses.role')}</span>
+      </span>
+    </div>
   )
 }
 

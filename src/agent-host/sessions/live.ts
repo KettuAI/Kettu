@@ -43,6 +43,7 @@ import type { AgentConnection, PermissionAnswer, SessionTarget } from '../connec
 import { pathKey } from '../paths'
 import type { FolderServer, FolderSettings } from '../project-settings'
 import type { AgyAutoCompactState } from '../acp/agy-compact'
+import type { AutoCompactPolicy } from '../auto-compact/effective-window'
 import type { BackgroundCompactTrigger } from './compact-usage'
 import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
 import type { ModeRank, StartedScope } from '../started-mode'
@@ -133,6 +134,9 @@ export function resetWaitSegment(
   if (options?.spontaneous !== true) {
     turn.userAttended = false
     turn.ownerReportTurn = options?.ownerReportTurn === true
+    turn.delegatedWork = false
+    turn.resumedQuietWhileWaiting = false
+    turn.userSteered = false
   }
   turn.waitSpontaneousWake =
     options?.spontaneous === true && (turn.waitReported?.size ?? 0) > 0 ? true : undefined
@@ -234,6 +238,12 @@ export interface Turn {
   portId: string | null
   ended: boolean
   cancelRequested: boolean
+  /** True when the user explicitly stopped this turn (Stop / Esc) rather than an internal cancel. */
+  userCancelled?: boolean
+  /** True when this turn carries an immediate workflow-step stop so trailing queue items stay paused. */
+  stepStopped?: boolean
+  /** Latest own-user message text that started or joined this turn (for workflow stop intent). */
+  lastUserText?: string | null
   /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
   promptDispatched?: boolean
   /** Queued item ids that asked to steer before `promptDispatched` became true. */
@@ -288,6 +298,12 @@ export interface Turn {
   hadOutput: boolean
   /** True once the human user directly steered a message in Kettu during this turn. */
   userAttended?: boolean
+  /** True once a direct user prompt steered into this running turn (clears report-turn suppression). */
+  userSteered?: boolean
+  /** True once this turn (or wait segment) started or messaged reporting work. */
+  delegatedWork?: boolean
+  /** True when this turn resumed an interrupted turn that was quiet while waiting on open work. */
+  resumedQuietWhileWaiting?: boolean
   /** True when this turn was woken by a completion report from the owner's own work/subsession. */
   ownerReportTurn?: boolean
   /** True once this turn explicitly posted a `failed` item via `post_inbox`. */
@@ -486,6 +502,7 @@ export interface PendingRestart {
 export interface Live {
   id: string
   record: SessionRecord
+  costFromTurns?: boolean
   /** Bot chat id (`BotChat.id`) used to resolve initial `<kettu-bot-context>` before `chat.sessionId` binds. */
   botChatId?: string
   /** The library as the agent last attached with it, from `SessionMcp.libraryPrint`. */
@@ -877,6 +894,8 @@ export interface Live {
   sendNext: boolean
   /** Urgent inter-session `send_message(..., now: true)` stopped the turn and goes first next. */
   sendNextInterSession: boolean
+  /** Queued item id currently preempting a running workflow step to stop it immediately. */
+  stepStopItemId?: string | null
   /** True while `endTurn` is handing off a `sendNext` cancel directly into the queued follow-up turn. */
   handoffSendNext?: boolean
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
@@ -920,6 +939,8 @@ export interface Live {
   unreadSuggestTurnId: string | null
   /** Latest Codex model confirmed by a completed turn or resumed thread on this live session. */
   codexLastCompletedModel: string | null
+  /** Cached file-based harness auto-compact policy loaded when this session attached. */
+  autoCompactPolicy?: AutoCompactPolicy | null
 }
 
 export interface KettuQueuedMeta {

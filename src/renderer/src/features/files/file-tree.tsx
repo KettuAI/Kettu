@@ -62,6 +62,7 @@ import { chooseFiles } from '@renderer/features/session/composer/attachments'
 import { PaneIcon, PaneSpinner } from '@renderer/features/shell/panel-button'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
+import { selectFileRenameText } from '@renderer/lib/rename-selection'
 import {
   fileManagerName,
   formatShortcut,
@@ -1496,9 +1497,7 @@ function NameRow({
         onFocus={(event) => {
           if (didInitialSelect.current) return
           didInitialSelect.current = true
-          // A file's name is chosen up to its extension, as a file manager does.
-          const dot = row.folder ? -1 : initial.lastIndexOf('.')
-          event.currentTarget.setSelectionRange(0, dot > 0 ? dot : initial.length)
+          selectFileRenameText(event.currentTarget, row.folder)
         }}
         onChange={(event) => {
           const next = event.target.value

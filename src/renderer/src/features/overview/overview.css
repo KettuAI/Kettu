@@ -983,6 +983,10 @@
   font-weight: var(--weight-normal);
 }
 
+.k-ov-node[data-left-out] b {
+  text-decoration: line-through;
+}
+
 .k-ov-node[data-s='todo'] svg {
   color: var(--thread-faint);
 }

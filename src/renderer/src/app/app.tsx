@@ -80,6 +80,7 @@ import {
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { uiScale } from '@renderer/lib/ui-scale'
+import { ownSession } from '@renderer/lib/window-role'
 import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useGitStore } from '@renderer/stores/git'
@@ -294,13 +295,24 @@ function useMountedOnce(active: boolean): boolean {
   return mounted
 }
 
+/** What follows the app as a whole, which one window does for all of them. */
+function AppMonitors() {
+  useMarketInboxMonitor()
+  useReportNotices()
+  return null
+}
+
 export function App() {
+  // A session's own window shows its session alone; what the app asks or tells is the main one's.
+  const own = ownSession() !== null
   const settingsOpen = useViewStore((s) => s.settings.open)
   const workbench = useRef<HTMLDivElement>(null)
   useCoverGuard(workbench, settingsOpen)
   const launchCoverShown = useLaunchCoverShown()
   // A browser shows another computer's host, whose own app ran its onboarding.
-  const onboarding = useSettingsStore((s) => !isWeb && s.loaded && !s.settings.onboarding.done)
+  const onboarding = useSettingsStore(
+    (s) => !isWeb && !own && s.loaded && !s.settings.onboarding.done,
+  )
   const cloud = useSettingsStore((s) => s.settings.cloud.enabled)
   // Keep elevated protected surfaces suppressed through each full-window cover's fade-out.
   const [launchCoverExiting, setLaunchCoverExiting] = useState(false)
@@ -399,6 +411,7 @@ export function App() {
   // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
   // without mounting the modal or injecting Settings stylesheets ahead of time.
   useEffect(() => {
+    if (own) return
     let idleId: number | undefined
     const timer = window.setTimeout(() => {
       if (typeof window.requestIdleCallback === 'function') {
@@ -418,20 +431,19 @@ export function App() {
         window.cancelIdleCallback(idleId)
       }
     }
-  }, [])
+  }, [own])
   useKeyboardShortcuts()
   useAppCommands()
   useGitMenuSync()
   useAttentionNotices()
-  useMarketInboxMonitor()
   useActionLog()
-  useReportNotices()
   useMobileHistory()
 
   return (
     <TooltipProvider delay={500}>
       <div data-kettu-region="app" className="h-svh min-h-0 overflow-hidden">
         <ThemeRegionBackground region="window" />
+        {!own && <AppMonitors />}
         <div
           inert={shellInert}
           data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
@@ -455,9 +467,7 @@ export function App() {
             >
               {/* One drag scope for the sidebar and the main area: a session's row drags into
                   the split. */}
-              <SplitDragProvider>
-                <Workbench />
-              </SplitDragProvider>
+              <SplitDragProvider>{own ? <SessionWorkbench /> : <Workbench />}</SplitDragProvider>
             </div>
             {settingsLoaded && (
               <PartBoundary>
@@ -521,12 +531,12 @@ export function App() {
             <FolderLinkDialog />
           </PartBoundary>
         )}
-        {pluginProjectAddMounted && (
+        {!own && pluginProjectAddMounted && (
           <PartBoundary>
             <PluginProjectAddDialog />
           </PartBoundary>
         )}
-        {cloud && autoPublishMounted && (
+        {!own && cloud && autoPublishMounted && (
           <PartBoundary>
             <AutoPublishNotice />
           </PartBoundary>
@@ -598,10 +608,12 @@ export function App() {
           </PartBoundary>
         )}
         {/* Mount unconditionally so local-mode own-relay account-free discovery prompts work too. */}
-        <PartBoundary>
-          <DiscoveryRequestDialog />
-        </PartBoundary>
-        {sshSignInMounted && (
+        {!own && (
+          <PartBoundary>
+            <DiscoveryRequestDialog />
+          </PartBoundary>
+        )}
+        {!own && sshSignInMounted && (
           <PartBoundary>
             <SshSignInDialog />
           </PartBoundary>
@@ -660,7 +672,7 @@ export function App() {
           <TransferTray />
         </PartBoundary>
         {/* The web client asks nobody: offers are answered on the computer that receives them. */}
-        {!isWeb && (
+        {!isWeb && !own && (
           <div
             inert={shellInert}
             data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
@@ -670,7 +682,7 @@ export function App() {
             </PartBoundary>
           </div>
         )}
-        {themeFailureMounted && (
+        {!own && themeFailureMounted && (
           <div
             inert={shellInert}
             data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
@@ -719,6 +731,7 @@ const ACTIVITY_SIDEBAR_BODY = (
   </MenuLook>
 )
 const EMPTY_NAV: ShellNavItem[] = []
+const NOTHING = <></>
 const CORNER = <CornerControls />
 const CORNER_END = <SidebarHeadActions place="corner" />
 
@@ -734,6 +747,36 @@ function Workbench() {
     return <WorkbenchFrame sidebarStyle="activity" />
   }
   return <ClassicWorkbenchFrame />
+}
+
+/** The frame of a session's own window: no sidebar, so its head starts right after the lights. */
+function SessionWorkbench() {
+  const frame = useRef<HTMLDivElement>(null)
+  useHostNoticeShift(frame)
+  return (
+    <div className="flex h-full flex-col">
+      <div ref={frame} data-kettu-region="workbench" className="relative min-h-0 flex-1">
+        <AppShell
+          className="kettu-frame"
+          chrome="mac"
+          lights={false}
+          workspacePlacement="none"
+          header={false}
+          sideCards={false}
+          sidebarStyle="classic"
+          sidebarBody={NOTHING}
+          corner={NOTHING}
+          nav={EMPTY_NAV}
+          collapsed
+          drawer={false}
+          onSearch={() => showSearch(true)}
+        >
+          {MAIN_FRAME}
+        </AppShell>
+      </div>
+      <WindowBottom />
+    </div>
+  )
 }
 
 /** Classic sidebar workbench: subscribes to the Classic row nav and account row hooks. */

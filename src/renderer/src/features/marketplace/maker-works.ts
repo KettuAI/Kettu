@@ -7,7 +7,7 @@ import type { CommunityItem } from '@shared/market-community'
 import type { MarketAuthor } from '@shared/market-people'
 import type { SortableMarketCategory } from '@shared/marketplace-discover'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { communityScopeKey } from '@renderer/stores/marketplace'
+import { communityScopeKey, withWorkflowTexts } from '@renderer/stores/marketplace'
 import {
   communityEntry,
   entryPublisherLabel,
@@ -55,7 +55,9 @@ const KIND_OF: Record<CommunityItem['kind'], SortableMarketCategory> = {
   'agent-plugin': 'plugins',
   theme: 'themes',
   'avatar-pack': 'themes',
-  card: 'cards',
+  card: 'themes',
+  'bot-template': 'templates',
+  role: 'templates',
 }
 
 /** The kind's page something is on. */
@@ -99,7 +101,15 @@ export function useMakerWorks(who: MakerKey | null, src: DiscoverSources): Maker
   )
 
   const counts = counted?.counts ?? null
-  const items = answer.data?.listings ?? listed?.items
+  const own = answer.data?.listings
+  useEffect(() => {
+    if (own) void useMarketplaceStore.getState().readWorkflowTexts(own)
+  }, [own, useMarketplaceStore])
+  const texts = useMarketplaceStore((s) => s.workflowTexts)
+  const items = useMemo(
+    () => (own ? withWorkflowTexts(own, texts) : listed?.items),
+    [own, texts, listed?.items],
+  )
   const locale = i18n.language
   const entries = useMemo(() => {
     const found = new Map<string, DiscoverEntry>()

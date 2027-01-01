@@ -31,6 +31,7 @@ import type { ProviderUsage } from '../opencode/provider-usage'
 import { TextRing } from '../ring'
 import type { AgentsFile, AgentUpdatesFile, RememberedInit } from '../storage'
 import { compareVersions, normalizeVersion } from '../versions'
+import type { LiveAnswer } from './antigravity-live'
 import type { AgentRuntime, RunningConfig } from './deps'
 import { keptLimitsOwner, type LimitsOwner } from './limits-owner'
 import type { ModelListCheck } from './model-lists'
@@ -96,6 +97,8 @@ export class Harness {
   installedCli: string | null = null
   /** How the user's CLI was installed, told by where it lives. */
   cliMethod: ProgramMethod | null = null
+  /** The file selected with the update route, before a launcher can switch Node versions. */
+  cliInstallTarget: string | null = null
   /** The package manager's global install it lies in, and the folder its commands name. */
   cliGlobal: GlobalInstall | null = null
   /** The Homebrew cask token the user's CLI lives under in Caskroom (e.g. `claude-code@latest`). */
@@ -241,6 +244,10 @@ export class Slot {
   launchAbort: AbortController | null = null
   /** True while main/daemon is removing this agent's managed folder; blocks starts and refreshes. */
   removing = false
+  /** Last teardown, including any earlier stops that must finish before a restart. */
+  removalRun: Promise<void> | undefined
+  /** Teardowns queued through this run were cancelled by a release. */
+  releasedRemoval: Promise<void> | undefined
   /** In-flight `refreshAccount` runs for this slot, awaited before trashing its managed folder. */
   accountRefreshRuns = new Set<Promise<void>>()
   intentionalStop = false
@@ -260,6 +267,8 @@ export class Slot {
   providersNextReadAt = 0
   modelProviders: ModelProvider[] | null = null
   providerActionRun: Promise<void> | null = null
+  /** Invalidate account clients before replacing the CLI or removing this agent's folder. */
+  openCodeAccountAbort: AbortController | null = null
   /** DeepSeek Harness's balance at DeepSeek, on an API key or a DeepSeek account. */
   balance: ProviderUsage | null = null
   /** The DeepSeek Harness sign-in route the balance was read for. */
@@ -301,6 +310,8 @@ export class Slot {
   /** The account, limits and capabilities as last remembered, so only a change is written. */
   remembered = ''
   limitsRun: Promise<void> | null = null
+  /** `limitsRun` still waits for its turn to start a program. */
+  limitsQueued = false
   /** The `agy usage` read in flight; `done` settles once its token copies are gone. */
   agyUsageRead: { abort: AbortController; done: Promise<void> } | null = null
   /** Whether the in-flight `limitsRun` already probes Antigravity's plan tier. */
@@ -329,6 +340,10 @@ export class Slot {
   limitsDeferredAfterAcpUntil = 0
   /** Timestamp of the last deferred-limits diagnostic event; 0 when not currently deferred. */
   limitsDeferredLoggedAt = 0
+  /** The question to the running Antigravity connection in flight, shared by all who ask. */
+  agyLiveRun: Promise<LiveAnswer> | null = null
+  /** The connection could not tell the limits, so it is not asked again before this (epoch ms). */
+  agyLiveHeldUntil = 0
   claudeAuthStatusRun: Promise<void> | null = null
   claudeAuthStatusReadAt = 0
   /** Upgrades an in-flight `claude auth status` probe to report signed-out state when refreshAccount joins it. */
@@ -543,6 +558,9 @@ export class Slot {
   /** It refused its account as one of its `movedAccounts`, until a sign-in or session succeeds. */
   accountRefused = false
   idleTimer: ReturnType<typeof setTimeout> | null = null
+  /** The process was started to read the quota, and nothing else has asked for it since. */
+  quotaOnly = false
+  quotaOnlyTimer: ReturnType<typeof setTimeout> | null = null
   progressTimer: ReturnType<typeof setTimeout> | null = null
   lastStatus = ''
 

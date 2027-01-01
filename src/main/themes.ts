@@ -15,11 +15,9 @@ import {
   VERSION,
   type MarketCall,
   type MarketCallAnswer,
-  type MarketFailure,
   type MarketListing,
   type MarketResults,
   type MarketVersionFiles,
-  type VersionFile,
 } from '@shared/market-publish'
 import { PLUGIN_THEMES_VERSION, pluginOfTheme, type PluginThemeEntry } from '@shared/plugin-themes'
 import { PLUGIN_ID } from '@shared/plugins'
@@ -73,8 +71,6 @@ import {
 } from '@shared/theme-components/files'
 import {
   BUILTIN_THEME_ID,
-  gradientFallbackColor,
-  parseColor,
   parseStandaloneThemeFile,
   plainText,
   serializeThemeManifest,
@@ -85,12 +81,9 @@ import {
   THEME_PACKAGE_MAX_FILES,
   themeField,
   themeSlug,
-  toHex,
   type FailedPluginTheme,
   type InstalledTheme,
-  type Rgba,
   type Theme,
-  type ThemeColors,
   type ThemeFileError,
   type ThemeGithubSource,
   type ThemeInstallResult,
@@ -98,7 +91,6 @@ import {
   type ThemeMarketplaceInstallError,
   type ThemeMarketplaceInstallResult,
   type ThemeMarketplaceSource,
-  type ThemeMode,
   type ThemeSafeModeState,
   type ThemesState,
 } from '@shared/themes'
@@ -110,9 +102,12 @@ import {
 } from '../agent-host/replace-folder'
 import { readJsonFile, writeFileAtomic } from './json-file'
 import { measureThemePackageBudget, ThemeBudgetCache } from './theme-budget'
+import { fileFingerprint, FolderFingerprint, statFingerprint } from './theme-fingerprint'
+import { mapMarketFailure, validateVersionFileList } from './theme-market'
 import { createLogger, describeError } from './log'
 import { isUnread } from './unread-files'
 import { noteUnreadThemeSources } from './theme-sources-unread'
+import type { ThemesInUse } from './theme-checks'
 import { readContents, type ThemeContents } from './theme-contents'
 
 const log = createLogger('themes')
@@ -602,22 +597,26 @@ export interface ThemeRefreshStats {
   tweaksCached: number
 }
 
-interface CachedThemeEntry {
+export interface CachedThemeEntry {
   fingerprint: string
   kind: 'file' | 'package'
   installed: InstalledTheme
   packageRoot?: string
   /** Read its files again even when the fingerprint is the same; its edits still go on. */
   reread?: boolean
+  /** Checked in an earlier run, so files that changed since are no edit in this one. */
+  earlier?: boolean
 }
 
-interface CachedPluginThemeEntry {
+export interface CachedPluginThemeEntry {
   file: string
   pluginId: string
   plugin: string
   fingerprint: string
   installed: InstalledTheme
   packageRoot?: string
+  /** What its files held when an earlier run checked them. */
+  contents?: ThemeContents
 }
 
 interface PluginThemesCache {
@@ -639,30 +638,6 @@ function compareEntryNames(a: { name: string }, b: { name: string }): number {
   return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
 }
 
-function fileStatSignature(info: BigIntStats): string {
-  return `f:${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
-}
-
-async function statFileFingerprint(filePath: string): Promise<string | null> {
-  try {
-    const info = await lstat(filePath, { bigint: true })
-    if (info.isSymbolicLink() || !info.isFile()) return null
-    return fileStatSignature(info)
-  } catch {
-    return null
-  }
-}
-
-async function statIndexFingerprint(filePath: string): Promise<string | null> {
-  try {
-    const info = await lstat(filePath, { bigint: true })
-    if (info.isSymbolicLink() || !info.isFile()) return null
-    return fileStatSignature(info)
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'enoent' : null
-  }
-}
-
 async function statPackageFingerprint(root: string): Promise<string | null> {
   try {
     const rootInfo = await lstat(root, { bigint: true })
@@ -671,7 +646,7 @@ async function statPackageFingerprint(root: string): Promise<string | null> {
     return null
   }
 
-  const hash = createHash('sha256')
+  const fingerprint = new FolderFingerprint()
   let fileCount = 0
   let totalBytes = 0
 
@@ -707,7 +682,7 @@ async function statPackageFingerprint(root: string): Promise<string | null> {
 
     for (const item of ordered) {
       if (item.kind === 'dir') {
-        hash.update(`d:${item.relative}\0`)
+        fingerprint.folder(item.relative)
         if (!(await walk(item.full, item.relative, depth + 1))) return false
         continue
       }
@@ -718,7 +693,7 @@ async function statPackageFingerprint(root: string): Promise<string | null> {
         return false
       }
       totalBytes += size
-      hash.update(`f:${fileItems[item.index]!.relative}:${fileStatSignature(info)}\0`)
+      fingerprint.file(fileItems[item.index]!.relative, info)
     }
     return true
   }
@@ -728,7 +703,7 @@ async function statPackageFingerprint(root: string): Promise<string | null> {
   } catch {
     return null
   }
-  return `p:${hash.digest('hex')}`
+  return fingerprint.finish()
 }
 
 async function readThemePackageFolderDetailed(
@@ -752,7 +727,7 @@ async function readThemePackageFolderDetailed(
 
   const files: ThemePackageFile[] = []
   let totalBytes = 0
-  const hash = createHash('sha256')
+  const fingerprint = new FolderFingerprint()
   let fingerprintStable = true
 
   const walkDir = async (
@@ -776,7 +751,7 @@ async function readThemePackageFolderDetailed(
       }
       const full = join(dir, entry.name)
       if (entry.isDirectory()) {
-        hash.update(`d:${relative}\0`)
+        fingerprint.folder(relative)
         const nested = await walkDir(full, relative, depth + 1)
         if (nested) return nested
         continue
@@ -807,7 +782,7 @@ async function readThemePackageFolderDetailed(
       if (BigInt(data.byteLength) !== info.size) {
         fingerprintStable = false
       }
-      hash.update(`f:${relative}:${fileStatSignature(info)}\0`)
+      fingerprint.file(relative, info)
       totalBytes += data.byteLength
       files.push({ path: relative, data })
     }
@@ -826,7 +801,7 @@ async function readThemePackageFolderDetailed(
   if (!checked.ok) return { result: checked }
   return {
     result: readOf(checked.pkg),
-    ...(fingerprintStable ? { fingerprint: `p:${hash.digest('hex')}` } : {}),
+    ...(fingerprintStable ? { fingerprint: fingerprint.finish() } : {}),
   }
 }
 
@@ -867,7 +842,7 @@ async function readSingleJsonThemeDetailed(
   const result = checkThemeJsonBytes(data, basename(path))
   return {
     result,
-    ...(BigInt(data.byteLength) === info.size ? { fingerprint: fileStatSignature(info) } : {}),
+    ...(BigInt(data.byteLength) === info.size ? { fingerprint: fileFingerprint(info) } : {}),
   }
 }
 
@@ -922,7 +897,6 @@ export function checkThemeText(text: string, file = 'theme.json'): ThemeReadResu
   return checkThemeJsonBytes(data, file)
 }
 
-const SHA256 = /^[0-9a-f]{64}$/
 const DOWNLOAD_PARALLEL = 4
 
 /** Checks files downloaded from a Marketplace theme listing as a package, zip, or single JSON. */
@@ -948,42 +922,6 @@ async function checkMarketplaceThemeFiles(
     }
   }
   return { ok: false, error: { code: 'not-package', file: 'theme.json', line: 1 } }
-}
-
-function mapMarketFailure(failure: MarketFailure, signedIn = true): ThemeMarketplaceInstallError {
-  if (failure.code === 'taken_down') return { code: 'taken-down' }
-  if (failure.code === 'signed_out' || failure.code === 'unauthorized' || failure.status === 401) {
-    return { code: 'signed-out' }
-  }
-  if (failure.code === 'not_found' || failure.status === 404) {
-    return signedIn ? { code: 'not-found' } : { code: 'signed-out' }
-  }
-  return { code: 'unreachable' }
-}
-
-function validateVersionFileList(files: readonly VersionFile[]): ThemeFileError | null {
-  if (files.length === 0) return { code: 'not-package', file: 'theme.json', line: 1 }
-  if (files.length > THEME_PACKAGE_MAX_FILES) {
-    return { code: 'too-large', file: files[0]!.path, line: 1 }
-  }
-  let total = 0
-  const seen = new Set<string>()
-  for (const file of files) {
-    if (!safeThemePackagePath(file.path)) {
-      return { code: 'unsafe-path', file: file.path.slice(0, 200), line: 1 }
-    }
-    const key = file.path.normalize('NFC').toLowerCase()
-    if (seen.has(key)) return { code: 'unsafe-path', file: file.path, line: 1 }
-    seen.add(key)
-    if (file.size < 0 || total + file.size > THEME_PACKAGE_MAX_BYTES) {
-      return { code: 'too-large', file: file.path, line: 1 }
-    }
-    if (!SHA256.test(file.sha256.toLowerCase())) {
-      return { code: 'not-package', file: file.path, line: 1 }
-    }
-    total += file.size
-  }
-  return null
 }
 
 function describeFailure(failure: ThemeLoadFailure): string {
@@ -1034,12 +972,16 @@ export interface ThemeFolder {
   dirReadError?: boolean
 }
 
-/** Reads every `<id>.json` and `<id>/` package in the folder; a missing folder holds no themes. */
+/**
+ * Reads every `<id>.json` and `<id>/` package in the folder, or those in `only`; a missing folder
+ * holds no themes.
+ */
 export async function readThemeFolder(
   dir: string,
   cache?: ReadonlyMap<string, CachedThemeEntry>,
   stats?: { read: number; cached: number; counters?: ThemeReadCounters },
   last?: Pick<ThemeFolder, 'failed' | 'failedFingerprints'> & { reread?: boolean },
+  only?: ReadonlySet<string>,
 ): Promise<ThemeFolder> {
   const layouts = new Map<string, 'file' | 'package'>()
   const packageRoots = new Map<string, string>()
@@ -1072,6 +1014,7 @@ export async function readThemeFolder(
     if (isStaging(entry.name) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
       continue
     }
+    if (only && !only.has(entry.name.replace(/\.json$/, ''))) continue
     if (entry.isSymbolicLink()) {
       log.warn(`Skipped themes/${entry.name}: symlinks are not allowed`)
       continue
@@ -1115,7 +1058,7 @@ export async function readThemeFolder(
       const failedBefore = last?.failed.get(id)
       const failedAs = last?.failedFingerprints?.get(id)
       if (item.kind === 'file' && failedBefore && failedAs && !last?.reread) {
-        if ((await statFileFingerprint(item.fullPath)) === failedAs) {
+        if ((await statFingerprint(item.fullPath)) === failedAs) {
           return { ok: false, failure: failedBefore, fingerprint: failedAs }
         }
       }
@@ -1124,7 +1067,7 @@ export async function readThemeFolder(
         const fp =
           item.kind === 'package'
             ? await statPackageFingerprint(item.fullPath)
-            : await statFileFingerprint(item.fullPath)
+            : await statFingerprint(item.fullPath)
         if (fp !== null && fp === cached.fingerprint) {
           if (stats) stats.cached += 1
           return { ok: true, installed: cached.installed, fingerprint: fp }
@@ -1136,7 +1079,8 @@ export async function readThemeFolder(
           ? await readThemePackageFolderDetailed(item.fullPath, stats?.counters)
           : await readSingleJsonThemeDetailed(item.fullPath, stats?.counters)
       if (detailed.result.ok) {
-        const edited = cached !== undefined && cached.fingerprint !== detailed.fingerprint
+        const edited =
+          cached !== undefined && !cached.earlier && cached.fingerprint !== detailed.fingerprint
         const edits = (cached?.installed.edits ?? 0) + (edited ? 1 : 0)
         // Drop `result.payload` immediately so scanning many themes does not retain every
         // package's file buffers in memory until the whole folder finishes.
@@ -1178,10 +1122,20 @@ export async function readThemeFolder(
   return folder
 }
 
-const snapshot = (tweaks: ThemeTweaksFolder, ...folders: ThemeFolder[]) =>
+/** What the folders say of the themes, or of those in `only`. */
+const snapshot = (
+  only: ReadonlySet<string> | undefined,
+  tweaks: ThemeTweaksFolder,
+  ...folders: ThemeFolder[]
+) =>
   JSON.stringify([
-    folders.map((folder) => [folder.installed, [...folder.failed], folder.failedPlugins ?? []]),
+    folders.map((folder) => [
+      folder.installed.filter(({ id }) => !only || only.has(id)),
+      [...folder.failed].filter(([id]) => !only || only.has(id)),
+      (folder.failedPlugins ?? []).filter(({ id }) => !only || only.has(id)),
+    ]),
     [...tweaks.entries()]
+      .filter(([id]) => !only || only.has(id))
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([id, entry]) => [
         id,
@@ -1256,7 +1210,7 @@ async function readThemeTweakEntry(
 
   let totalBytes = 0
   let fileCount = 0
-  const hash = createHash('sha256')
+  const fingerprint = new FolderFingerprint()
   let fingerprintStable = true
   const textFiles: { tweakJson: string | null; css: string | null } = {
     tweakJson: null,
@@ -1275,7 +1229,7 @@ async function readThemeTweakEntry(
       if (entry.isSymbolicLink() || !safeThemePackagePath(relative)) return false
       const full = join(currentDir, entry.name)
       if (entry.isDirectory()) {
-        hash.update(`d:${relative}\0`)
+        fingerprint.folder(relative)
         if (!(await walk(full, relative, depth + 1))) return false
         continue
       }
@@ -1297,7 +1251,7 @@ async function readThemeTweakEntry(
         const bytes = await readCapped(full, THEME_MAX_BYTES)
         if (!bytes) return false
         if (BigInt(bytes.byteLength) !== stat.size) fingerprintStable = false
-        hash.update(`f:${relative}:${fileStatSignature(stat)}\0`)
+        fingerprint.file(relative, stat)
         totalBytes += bytes.byteLength
         fileCount += 1
         try {
@@ -1312,7 +1266,7 @@ async function readThemeTweakEntry(
         const bytes = await readCapped(full, THEME_ASSET_MAX_BYTES.css)
         if (!bytes) return false
         if (BigInt(bytes.byteLength) !== stat.size) fingerprintStable = false
-        hash.update(`f:${relative}:${fileStatSignature(stat)}\0`)
+        fingerprint.file(relative, stat)
         totalBytes += bytes.byteLength
         fileCount += 1
         try {
@@ -1327,7 +1281,7 @@ async function readThemeTweakEntry(
         const bytes = await readCapped(full, THEME_PACKAGE_MAX_BYTES - totalBytes)
         if (!bytes) return false
         if (BigInt(bytes.byteLength) !== stat.size) fingerprintStable = false
-        hash.update(`f:${relative}:${fileStatSignature(stat)}\0`)
+        fingerprint.file(relative, stat)
         const checked = validateThemeAssetBytes(relative, bytes)
         if (!checked.ok) return false
         totalBytes += bytes.byteLength
@@ -1397,7 +1351,7 @@ async function readThemeTweakEntry(
       assets,
       totalBytes,
       fileCount,
-      ...(fingerprintStable ? { fingerprint: `p:${hash.digest('hex')}` } : {}),
+      ...(fingerprintStable ? { fingerprint: fingerprint.finish() } : {}),
     }
   }
 
@@ -1421,7 +1375,10 @@ async function readThemeTweakEntry(
   return null
 }
 
-/** Reads every validated per-theme tweak directory under `tweaksDir` (including built-in `kettu`). */
+/**
+ * Reads every validated per-theme tweak directory under `tweaksDir` (including built-in `kettu`),
+ * or those of the themes in `only`.
+ */
 export async function readThemeTweaksFolder(
   tweaksDir: string,
   baseLookup?: (id: string) => InstalledTheme | null,
@@ -1429,6 +1386,7 @@ export async function readThemeTweaksFolder(
   cache?: ReadonlyMap<string, CachedTweakEntry>,
   baseFingerprintLookup?: (id: string) => string | null,
   stats?: { read: number; cached: number; counters?: ThemeReadCounters },
+  only?: ReadonlySet<string>,
 ): Promise<ThemeTweaksFolder> {
   const map: ThemeTweaksFolder = new Map()
   let entries
@@ -1448,7 +1406,7 @@ export async function readThemeTweaksFolder(
       continue
     }
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue
-    if (!THEME_ID.test(entry.name)) continue
+    if (!THEME_ID.test(entry.name) || (only && !only.has(entry.name))) continue
     dirs.push({ id: entry.name, fullPath: join(tweaksDir, entry.name) })
   }
 
@@ -1524,19 +1482,21 @@ function pluginThemeEntries(
  * Reads the themes the plugins that are on bring, from the index the agent host keeps. Folder
  * themes (`.../theme.json`) and single-file themes go through the exact same checks as user
  * installs, and broken ones are kept in `failedPlugins` so UI surfaces them instead of only logging.
+ * With `only`, just those themes are read.
  */
 export async function readPluginThemes(
   indexFile: string,
   platform: NodeJS.Platform = process.platform,
   cache?: PluginThemesCache,
   stats?: { read: number; cached: number; counters?: ThemeReadCounters },
+  only?: ReadonlySet<string>,
 ): Promise<ThemeFolder> {
   const failedPlugins: FailedPluginTheme[] = []
   const packageRoots = new Map<string, string>()
   const fingerprints = new Map<string, string>()
   const pluginEntries = new Map<string, PluginThemeEntry>()
   const contents = new Map(cache?.contents)
-  const indexFp = await statIndexFingerprint(indexFile)
+  const indexFp = await statFingerprint(indexFile, 'enoent')
   const folder: ThemeFolder = {
     installed: [],
     failed: new Map(),
@@ -1574,6 +1534,7 @@ export async function readPluginThemes(
     }
     entries = pluginThemeEntries(read.value, platform)
   }
+  if (only) entries = entries.filter(({ id }) => only.has(id))
 
   const isPackageEntry = (file: string): boolean =>
     basename(file) === 'theme.json' && basename(dirname(file)) !== 'themes'
@@ -1597,9 +1558,10 @@ export async function readPluginThemes(
       ) {
         const fp = isPkg
           ? await statPackageFingerprint(dirname(entry.file))
-          : await statFileFingerprint(entry.file)
+          : await statFingerprint(entry.file)
         if (fp !== null && fp === cached.fingerprint) {
           if (stats) stats.cached += 1
+          if (cached.contents) contents.set(entry.id, cached.contents)
           return { ok: true, installed: cached.installed, fingerprint: fp }
         }
       }
@@ -1811,6 +1773,10 @@ export interface ThemeStoreDeps {
   tweaksDir?: string
   /** Preloaded per-theme tweaks for first-frame startup. */
   initialTweaks?: ThemeTweaksFolder
+  /** Set when only the themes in use were read, as by a start; the first refresh reads the rest. */
+  inUse?: ThemesInUse
+  /** Told what each theme was found to be, whenever all of them were read. */
+  checked?(folder: ThemeFolder, plugin: ThemeFolder): void
   /** `theme-sources.json` in the data folder, beside `themes/`. */
   sourcesFile: string
   /** `plugin-themes.json` in the data folder, the index of the themes plugins bring. */
@@ -1875,6 +1841,10 @@ export class ThemeStore {
   private pendingRefresh: { promise: Promise<ThemesState>; force: boolean } | null = null
   // Monotonic counter bumped before and after disk mutations so concurrent refreshes never commit torn scans.
   private mutationVersion = 0
+  // Set while only the themes in use are known, which no list and no change may be made from.
+  private partial: ThemesInUse | null
+  // Set until the first refresh has read the rest: what changes before is announced then.
+  private held: { changed: boolean } | null
 
   constructor(
     private folder: ThemeFolder,
@@ -1886,6 +1856,8 @@ export class ThemeStore {
   ) {
     this.tweaksDir = deps.tweaksDir ?? join(dirname(deps.dir), 'theme-tweaks')
     this.tweaks = deps.initialTweaks ?? new Map()
+    this.partial = deps.inUse ?? null
+    this.held = deps.inUse ? { changed: !deps.inUse.ids.has(chosen) } : null
     this.syncTweakBaseFingerprints(this.tweaks, (id) => this.baseFingerprintOf(id))
     this.logFailure()
   }
@@ -1942,6 +1914,20 @@ export class ThemeStore {
       ...(safeModeState ? { safeMode: safeModeState } : {}),
       ...(tweaks ? { tweaks } : {}),
     }
+  }
+
+  /**
+   * Resolves once every theme was read, which a start has done only after its window. Whatever goes
+   * by the whole list, or by a theme that may not be in use, waits for it.
+   */
+  async whole(): Promise<void> {
+    if (this.partial) await this.refresh()
+  }
+
+  /** As `whole`, and throws where a theme missing from the list would pass for a removed one. */
+  private async every(): Promise<void> {
+    await this.whole()
+    if (this.partial) throw new Error('Could not read the themes folder')
   }
 
   /** Enables or clears theme safe mode; while active, the built-in theme shows instead. */
@@ -2029,6 +2015,7 @@ export class ThemeStore {
   /** Resolves a validated package or tweak asset inside `id` to its real on-disk file path. */
   async resolvePackageAssetPath(id: string, assetPath: string): Promise<string | null> {
     return this.withStableDiskRead(
+      id,
       () => this.resolvePackageAssetPathUnlocked(id, assetPath),
       (value) => value === null,
     )
@@ -2102,6 +2089,7 @@ export class ThemeStore {
   async readTweakCss(id: string): Promise<string> {
     if (!THEME_ID.test(id)) return ''
     return this.withStableDiskRead(
+      id,
       () => this.readTweakCssUnlocked(id),
       (value) => value === '',
     )
@@ -2111,6 +2099,7 @@ export class ThemeStore {
   async readComponents(id: string): Promise<ThemeComponentSource[]> {
     if (!THEME_ID.test(id)) return []
     return this.withStableDiskRead(
+      id,
       async () => {
         const root = this.packageRootOf(id)
         const own = this.shown(id)?.components ?? []
@@ -2149,6 +2138,7 @@ export class ThemeStore {
   async readPackageCss(id: string): Promise<string | null> {
     if (!THEME_ID.test(id)) return null
     return this.withStableDiskRead(
+      id,
       async () => {
         const [baseCss, tweakCss] = await Promise.all([
           this.readBasePackageCssUnlocked(id),
@@ -2175,6 +2165,7 @@ export class ThemeStore {
     const mimeType = themeAssetMimeType(normalized, { allowCode: true })
     if (!mimeType) return null
     return this.withStableDiskRead(
+      id,
       async () => {
         const resolved = await this.resolvePackageAssetPathUnlocked(id, normalized)
         if (!resolved) return null
@@ -2280,13 +2271,14 @@ export class ThemeStore {
     reread?: string | undefined
     all?: boolean
   }): Map<string, CachedThemeEntry> {
-    const cache = new Map<string, CachedThemeEntry>()
+    const { partial } = this
+    const cache = new Map<string, CachedThemeEntry>(options.all ? [] : partial?.checks.themes)
     const { fingerprints, layouts, packageRoots } = this.folder
     if (!fingerprints || !layouts) return cache
     for (const installed of this.folder.installed) {
       const fp = fingerprints.get(installed.id)
       const kind = layouts.get(installed.id)
-      if (!kind) continue
+      if (!kind || partial?.unchecked.has(installed.id)) continue
       const packageRoot = kind === 'package' ? packageRoots?.get(installed.id) : undefined
       cache.set(installed.id, {
         fingerprint: fp ?? '',
@@ -2300,14 +2292,17 @@ export class ThemeStore {
   }
 
   private pluginThemesCache(reread: boolean): PluginThemesCache | undefined {
-    const { fingerprints, indexFingerprint, pluginEntries, packageRoots, contents } = this.plugin
+    const { partial } = this
+    const { fingerprints, pluginEntries, packageRoots, contents } = this.plugin
+    // Without the other themes in it, what was read says nothing of the whole index.
+    const indexFingerprint = partial ? null : this.plugin.indexFingerprint
     if (indexFingerprint === undefined) return undefined
-    const entries = new Map<string, CachedPluginThemeEntry>()
+    const entries = new Map<string, CachedPluginThemeEntry>(partial?.checks.plugins)
     if (fingerprints && pluginEntries) {
       for (const installed of this.plugin.installed) {
         const fp = fingerprints.get(installed.id)
         const meta = pluginEntries.get(installed.id)
-        if (!fp || !meta) continue
+        if (!fp || !meta || partial?.unchecked.has(installed.id)) continue
         const packageRoot = packageRoots?.get(installed.id)
         entries.set(installed.id, {
           file: meta.file,
@@ -2328,6 +2323,7 @@ export class ThemeStore {
     for (const [id, loaded] of this.tweaks) {
       const baseFingerprint = this.tweakBaseFingerprints.get(id)
       if (!loaded.fingerprint || baseFingerprint === undefined) continue
+      if (this.partial?.unchecked.has(id)) continue
       cache.set(id, { tweakFingerprint: loaded.fingerprint, baseFingerprint, loaded })
     }
     return cache
@@ -2402,7 +2398,7 @@ export class ThemeStore {
         await this.waitForMutations()
       }
       const startVersion = this.mutationVersion
-      const before = snapshot(this.tweaks, this.folder, this.plugin)
+      const before = snapshot(undefined, this.tweaks, this.folder, this.plugin)
       const chosenId = this.chosen
       const chosenWasValid = chosenId !== BUILTIN_THEME_ID && Boolean(this.shown(chosenId))
       await this.deps.onRefreshScan?.({ phase: 'start', forced: force })
@@ -2419,7 +2415,9 @@ export class ThemeStore {
         readThemeFolder(this.deps.dir, folderCache, userStats, { ...this.folder, reread: force }),
         readPluginThemes(this.deps.pluginFile, process.platform, pluginCache, pluginStats),
       ])
-      const folder = scannedFolder.dirReadError ? this.folder : scannedFolder
+      // A theme only another build has checked is no better than one that cannot be read.
+      const keepsKnown = scannedFolder.dirReadError && !this.partial?.unchecked.size
+      const folder = keepsKnown ? this.folder : scannedFolder
       const baseLookup = (id: string): InstalledTheme | null =>
         folder.installed.find((item) => item.id === id) ??
         plugin.installed.find((item) => item.id === id) ??
@@ -2474,11 +2472,20 @@ export class ThemeStore {
         }
         continue
       }
+      const { held, partial } = this
       this.folder = folder
       this.plugin = plugin
       this.tweaks = tweaks
       this.syncTweakBaseFingerprints(tweaks, baseFingerprintLookup)
-      if (snapshot(this.tweaks, this.folder, this.plugin) !== before) this.publish()
+      this.held = null
+      if (!scannedFolder.dirReadError) {
+        this.partial = null
+        this.deps.checked?.(folder, plugin)
+      }
+      if (held?.changed) this.logFailure()
+      // The themes a start left out are no news: nobody was given a list without them.
+      const after = snapshot(held ? partial?.ids : undefined, tweaks, folder, plugin)
+      if (held?.changed || after !== before) this.publish()
       return this.state()
     }
     return this.state()
@@ -2818,6 +2825,7 @@ export class ThemeStore {
 
   /** `themes:remove`: deletes the file/package; removing the chosen theme brings back Kettu. */
   async remove(id: unknown): Promise<void> {
+    if (this.partial) await this.every()
     if (typeof id !== 'string' || !(this.find(id) || this.folder.failed.has(id))) {
       throw new Error('Not an installed theme')
     }
@@ -2844,6 +2852,7 @@ export class ThemeStore {
    * coalesces rapid back-to-back writes for the same theme into a single disk flush and publish.
    */
   async setTweak(id: unknown, input: ThemeTweakSaveInput): Promise<ThemeTweakSaveResult> {
+    if (this.partial) await this.every()
     if (typeof id !== 'string' || !THEME_ID.test(id)) {
       return {
         ok: false,
@@ -3005,6 +3014,7 @@ export class ThemeStore {
     fileName: string,
     data: Uint8Array,
   ): Promise<ThemeTweakAssetResult> {
+    if (this.partial) await this.every()
     if (typeof id !== 'string' || !THEME_ID.test(id)) {
       return {
         status: 'failed',
@@ -3125,6 +3135,7 @@ export class ThemeStore {
     id: unknown,
     metadata: ThemePackageExportMetadata,
   ): Promise<ThemePackageResult> {
+    if (this.partial) await this.every()
     if (typeof id !== 'string' || !THEME_ID.test(id)) {
       return {
         ok: false,
@@ -3188,6 +3199,7 @@ export class ThemeStore {
 
   /** Reads every validated per-theme tweak bundle for config sync. */
   async syncTweakInputs(): Promise<SyncThemeTweakExport[]> {
+    if (this.partial) await this.every()
     const out: SyncThemeTweakExport[] = []
     const entries = [...this.tweaks.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     for (const [themeId, entry] of entries) {
@@ -3216,6 +3228,7 @@ export class ThemeStore {
   async applySyncedThemeTweak(
     item: SyncThemeTweakApplyItem,
   ): Promise<{ applied: boolean; reason?: string }> {
+    if (this.partial) await this.every()
     if (!THEME_ID.test(item.themeId)) return { applied: false, reason: 'invalid-id' }
     const rawAssets = item.assets ?? []
     if (rawAssets.length > THEME_PACKAGE_MAX_FILES - 2) {
@@ -3328,6 +3341,7 @@ export class ThemeStore {
 
   /** Removes a synced per-theme tweak bundle through the store's serial queue. */
   async removeSyncedThemeTweak(themeId: string): Promise<void> {
+    if (this.partial) await this.every()
     if (!THEME_ID.test(themeId)) return
     if (!this.tweaks.has(themeId)) return
     await this.clearTweak(themeId)
@@ -3338,6 +3352,7 @@ export class ThemeStore {
    * package files intact.
    */
   async syncInputs(): Promise<SyncThemeExport[]> {
+    if (this.partial) await this.every()
     if (this.pendingMutations > 0) await this.waitForMutations()
     const out: SyncThemeExport[] = []
     const entries = [...this.folder.installed]
@@ -3347,6 +3362,7 @@ export class ThemeStore {
       const layout = this.folder.layouts?.get(entry.id)
       if (layout === 'package' && (entry.hasCss || (entry.assets && entry.assets.length > 0))) {
         const read = await this.withStableDiskRead(
+          entry.id,
           () => readThemePackageFolder(join(this.deps.dir, entry.id)),
           (value) => !value.ok || value.payload.kind !== 'package',
         )
@@ -3440,6 +3456,7 @@ export class ThemeStore {
    * falling back to the built-in Kettu theme when the removed theme was chosen.
    */
   async removeSyncedTheme(id: string): Promise<void> {
+    if (this.partial) await this.every()
     if (!THEME_ID.test(id) || id === BUILTIN_THEME_ID || pluginOfTheme(id) !== null) return
     if (
       !this.find(id) &&
@@ -3621,9 +3638,11 @@ export class ThemeStore {
   }
 
   private async withStableDiskRead<T>(
+    id: string,
     read: () => Promise<T>,
     isEmpty: (value: T) => boolean,
   ): Promise<T> {
+    if (this.partial && !this.partial.ids.has(id)) await this.whole()
     if (this.pendingMutations > 0) await this.waitForMutations()
     for (let attempt = 0; attempt < 3; attempt++) {
       const startVersion = this.mutationVersion
@@ -3653,45 +3672,21 @@ export class ThemeStore {
   private serial<T>(task: () => Promise<T>): Promise<T> {
     // Non-coalesced operations act as a FIFO barrier so later tweaks never merge ahead of them.
     this.pendingTweakBatches.clear()
+    // Before it queues, as reading the rest waits for the queue.
+    if (this.partial) return this.every().then(() => this.enqueueSerial(task))
     return this.enqueueSerial(task)
   }
 
   private publish(): void {
-    this.deps.changed(this.state(), this.chosenTheme())
+    if (this.held) this.held.changed = true
+    else this.deps.changed(this.state(), this.chosenTheme())
   }
 
   private logFailure(): void {
     const { failed } = this.state()
-    if (failed) {
+    // Not of one that is only yet to be read.
+    if (failed && (!this.partial || this.partial.ids.has(failed.id))) {
       log.warn(`The theme ${failed.id} could not load (${describeFailure(failed.failure)})`)
     }
   }
-}
-
-export interface WindowColors {
-  background: string
-  symbol: string
-}
-
-const WHITE: Rgba = { r: 1, g: 1, b: 1, a: 1 }
-const BLACK: Rgba = { r: 0, g: 0, b: 0, a: 1 }
-
-/**
- * A variant's window colors in hex, which Electron takes: its desk, `bg-sidebar`, laid over white
- * in light and black in dark, and its `text-primary` over that; `fallback` for what it leaves out.
- */
-export function windowColors(
-  colors: ThemeColors,
-  mode: ThemeMode,
-  fallback: WindowColors,
-): WindowColors {
-  const color = (token: 'bg-sidebar' | 'text-primary') => {
-    const value = colors[token]
-    if (value === undefined) return null
-    return parseColor(value) ?? (token === 'bg-sidebar' ? gradientFallbackColor(value) : null)
-  }
-  const bg = color('bg-sidebar')
-  const background = bg ? toHex(bg, mode === 'light' ? WHITE : BLACK) : fallback.background
-  const fg = color('text-primary')
-  return { background, symbol: fg ? toHex(fg, parseColor(background)!) : fallback.symbol }
 }

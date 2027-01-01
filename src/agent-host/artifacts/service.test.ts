@@ -117,6 +117,7 @@ describe('the servers a session attaches with', () => {
       'get_workflow',
       'list_tasks',
       'get_task',
+      'manage_task',
       'create_workflow',
       'report_step',
       'pick_step_agents',

@@ -15,6 +15,14 @@ import {
 import { AVATAR_PACK_METHODS, type AvatarPackContract } from './avatar-pack-calls'
 import type { PackAvatarBundle } from './avatar-packs'
 import { CARD_METHODS, type CardContract } from './market-card-calls'
+import {
+  TEMPLATE_METHODS,
+  type EditableKettuRole,
+  type KettuRole,
+  type RoleNeeds,
+  type SaveKettuRoleParams,
+  type TemplateContract,
+} from './market-template-calls'
 import type {
   GitAmendCommitParams,
   GitCommitChangesParams,
@@ -345,6 +353,7 @@ import type {
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
+import type { WorkCause } from './perf'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { AgentProtocol } from './agent-protocol'
 export type { AgentProtocol } from './agent-protocol'
@@ -437,6 +446,7 @@ import type {
   MarketDirectorySort,
   MarketIcon,
   MarketIconType,
+  MarketLocaleText,
   MarketProblem,
   MarketPublished,
   MarketPublisher,
@@ -532,6 +542,7 @@ import type {
 } from './git'
 import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion, PathPlaces } from './remote/host-admin'
+import type { RemoteImageAsk, RemoteImageResult } from './remote-images'
 import type { ReportOrigin } from './report'
 import type { RoutineChat, RoutineChats } from './routine-delivery'
 import type {
@@ -652,6 +663,8 @@ export interface AttachmentBytes {
 export interface AgentAccount {
   kind: 'account' | 'api_key' | 'external' | 'gateway' | 'none'
   label: string // "Claude Max", "ChatGPT Plus", "Anthropic API key"
+  /** CodeBuddy sign-in supplied the label, rather than billing. */
+  nicknameLabel?: true
   email: string | null
   /** The subscription's multiple of the base plan, such as "5x" of Claude Max; absent when unknown. */
   tier?: string
@@ -1994,55 +2007,15 @@ export function isActivelyRunning(summary: Pick<SessionSummary, 'status' | 'phas
   )
 }
 
-/** Allowlisted reasons why automatic continuation after a plan limit reset was paused. */
-export const CONTINUE_PAUSED_REASONS = ['cold_cache'] as const
-
-export type ContinuePausedReason = (typeof CONTINUE_PAUSED_REASONS)[number]
-
-/** Structured metadata explaining why Kettu paused automatic continuation on a limit-stopped turn. */
-export interface ContinuePausedInfo {
-  reason: ContinuePausedReason
-  /** Context size in tokens that triggered the pause, when known. */
-  contextTokens?: number
-}
-
-const CONTINUE_PAUSED_REASON_SET: ReadonlySet<unknown> = new Set(CONTINUE_PAUSED_REASONS)
-
-export function isContinuePausedReason(value: unknown): value is ContinuePausedReason {
-  return CONTINUE_PAUSED_REASON_SET.has(value)
-}
-
-/** Strict validator for persisted or wire `ContinuePausedInfo` objects. */
-export function isContinuePausedInfo(value: unknown): value is ContinuePausedInfo {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const record = value as Record<string, unknown>
-  if (!isContinuePausedReason(record.reason)) return false
-  if (record.contextTokens !== undefined) {
-    if (
-      typeof record.contextTokens !== 'number' ||
-      !Number.isInteger(record.contextTokens) ||
-      record.contextTokens <= 0
-    ) {
-      return false
-    }
-  }
-  return true
-}
-
-/** Sanitizes persisted `ContinuePausedInfo`, dropping invalid token counts or unknown reasons. */
-export function sanitizeContinuePaused(value: unknown): ContinuePausedInfo | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const record = value as Record<string, unknown>
-  if (!isContinuePausedReason(record.reason)) return undefined
-  const rawTokens = record.contextTokens
-  const contextTokens =
-    typeof rawTokens === 'number' && Number.isInteger(rawTokens) && rawTokens > 0
-      ? rawTokens
-      : undefined
-  return contextTokens !== undefined
-    ? { reason: record.reason, contextTokens }
-    : { reason: record.reason }
-}
+import type { ContinuePausedInfo } from './continue-paused'
+export {
+  CONTINUE_PAUSED_REASONS,
+  isContinuePausedInfo,
+  isContinuePausedReason,
+  sanitizeContinuePaused,
+  type ContinuePausedInfo,
+  type ContinuePausedReason,
+} from './continue-paused'
 
 /**
  * How a session's last turn ended. `failed` and `limit` are turns that ended with an error, the
@@ -2050,6 +2023,8 @@ export function sanitizeContinuePaused(value: unknown): ContinuePausedInfo | und
  */
 export interface LastTurn {
   reason: StopReason | 'failed' | 'limit'
+  /** True when the user explicitly stopped this turn (Stop / Esc) rather than a system abort. */
+  cancelledByUser?: true
   /** When it ended, in ms since the epoch. */
   endedAt: number
   /** How long the turn worked, in ms, when known. */
@@ -2251,49 +2226,7 @@ export interface RoleSuggests {
 }
 
 /** One of Kettu's roles that a file holds, a plugin's or the user's own. */
-export interface KettuRole {
-  /** What names it where a session starts as it: its own name, qualified when two share it. */
-  ref: string
-  title: string
-  description: string
-  suggests: RoleSuggests
-  origin: CommandOrigin
-}
-
-/** Skill and MCP server names a role declares in its front matter. */
-export interface RoleNeeds {
-  skills: string[]
-  mcp: string[]
-}
-
-/** Full editable/inspectable representation of a role on a host. */
-export interface EditableKettuRole {
-  /** Role reference (`<slug>` or `<qualifier>:<slug>` when duplicated). */
-  ref: string
-  /** File slug (`<slug>` from `<slug>.md` or plugin resource name). */
-  slug: string
-  title: string
-  description: string
-  suggests: RoleSuggests
-  needs: RoleNeeds
-  /** Instructions Markdown body injected into sessions using this role. */
-  body: string
-  origin: CommandOrigin
-  /** Absolute file path on the host. */
-  file: string
-}
-
-/** Input to create or update a user-owned role under `marketplace/roles/<slug>.md`. */
-export interface SaveKettuRoleParams {
-  slug: string
-  /** Existing slug being updated (equal to `slug` for in-place edits, different for renames); omitted when creating a new role. */
-  previousSlug?: string
-  title: string
-  description?: string
-  suggests?: RoleSuggests
-  needs?: RoleNeeds
-  body: string
-}
+export type { EditableKettuRole, KettuRole, RoleNeeds, SaveKettuRoleParams }
 
 /**
  * What only a prepared session carries: New session shows its options and slash commands before
@@ -2438,6 +2371,7 @@ export interface HostContract
     SideContract,
     AvatarPackContract,
     CardContract,
+    TemplateContract,
     BotRemoteHandoffContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
@@ -2770,6 +2704,9 @@ export interface HostContract
   }
   // The Kettu Marketplace's public listings and the account's own Only me ones, matching `q` and
   // of `kind` when given, read again after a few minutes or on `refresh`. Reads no file of any.
+  // With `textOnly`, as in the calls below, the answer never waits for a picture: it only names
+  // them, and the client asks for each one it shows with `market.screenshot` or
+  // `avatarPacks.previewAsset`.
   'market.community': {
     params: {
       q?: string
@@ -2780,21 +2717,36 @@ export interface HostContract
       runtimeTier?: MarketRuntimeTier
       cursor?: string
       refresh?: boolean
+      textOnly?: boolean
     }
     result: CommunityDirectory
   }
-  'market.communityListing': { params: { id: string }; result: CommunityListing }
+  'market.communityListing': {
+    params: { id: string; textOnly?: boolean }
+    result: CommunityListing
+  }
+  /** The names and lines workflow listings have in their own files, by listing id. */
+  'market.communityTexts': {
+    params: { items: { id: string; version: string }[] }
+    result: Record<string, Record<string, MarketLocaleText>>
+  }
   /**
    * The people side of the Marketplace: publishers, feedback, counts and tips. A failure is an
    * answer, so a client tells a service without a part from one that could not be reached.
    */
-  'market.people': { params: { call: MarketPeopleCall }; result: MarketPeopleAnswer }
+  'market.people': {
+    params: { call: MarketPeopleCall; textOnly?: boolean }
+    result: MarketPeopleAnswer
+  }
   /** The listing a `kettu://marketplace/...` link names; nothing is installed or counted. */
   'market.sharedListing': { params: { address: string }; result: MarketSharedListing }
   /** Whether the host's Kettu is too old to install a listing's current version. */
   'market.communityNeeds': { params: { id: string }; result: CommunityNeeds }
   // What a person at Kettu picked for Discover's Featured, in order; empty when nobody did.
-  'market.communityFeatured': { params: { refresh?: boolean }; result: CommunityItem[] }
+  'market.communityFeatured': {
+    params: { refresh?: boolean; textOnly?: boolean }
+    result: CommunityItem[]
+  }
   // A workflow listing's flow for its page, before it is added: only the current version's
   // `workflow.yaml` is read, checked and parsed; nothing is kept on the host or run.
   'market.communityWorkflow': { params: { id: string }; result: CommunityWorkflow }
@@ -2848,7 +2800,10 @@ export interface HostContract
     params: { id: string; type: MarketIconType; data: string }
     result: MineListing
   }
-  /** A listing's screenshot as a checked data URL; null when it did not come or did not pass. */
+  /**
+   * A listing's screenshot, icon or preview image as a checked data URL; null when it did not come
+   * or did not pass.
+   */
   'market.screenshot': { params: { shot: MarketIcon }; result: string | null }
   'market.withdrawVersion': { params: { id: string; version: string }; result: MineListing }
   'market.deleteListing': { params: { id: string }; result: void }
@@ -3256,6 +3211,7 @@ export interface HostContract
       botId: string
       chatId: string
       text: string
+      language?: string
       content?: UserContent[]
       start?: BotChatStart
       preparedId?: string
@@ -3511,6 +3467,13 @@ export interface HostContract
     params: { url: string }
     result: WebLinkPreviewResult
   }
+  // A picture of a reply that lies on the web, kept with the session once it was loaded; its bytes
+  // are read with `sessions.blob`.
+  'links.image': {
+    params: { sessionId: string; url: string; ask: RemoteImageAsk }
+    result: RemoteImageResult
+  }
+  'links.cancelImage': { params: { sessionId: string; url: string }; result: void }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   'commands.list': { params: void; result: { commands: KettuCommand[] } }
   // Kettu's roles that the plugins that are on and the user's own folder hold, for New session and sessions.
@@ -3607,6 +3570,8 @@ export interface HostContract
       maxDurationMinutes?: number | null
       // Optional workspace selection for `start`: `false` runs in the project folder, or worktree options.
       worktree?: TaskWorktreeChoice
+      // Steps the user left out on the card, by id, for `start`.
+      skip?: string[]
       // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
       language?: string
     }
@@ -3678,7 +3643,20 @@ export interface HostContract
     }
     result: TaskView
   }
-  // Lets a step that waits for the user go on.
+  // Leaves a step out, or takes it in again with `skip: false`. A step at work stops and the task
+  // goes on after it with every change kept; taking in a step already passed stops what came after.
+  'tasks.skipStep': {
+    params: { taskId: string; stepId: string; skip: boolean }
+    result: TaskView
+  }
+  // Ends the task as done where it is: what runs stops, the steps after it are not done.
+  'tasks.finishEarly': { params: { taskId: string }; result: TaskView }
+  // Gives a finished step another of its outcomes and goes on from there, stopping what came after.
+  'tasks.changeOutcome': {
+    params: { taskId: string; stepId: string; outcome: string; note?: string }
+    result: TaskView
+  }
+  // Lets a step that waits for the user, or is held by them, go on.
   'tasks.retry': { params: { taskId: string; stepId: string; note?: string }; result: TaskView }
   // 清除失效或卡死的异步待答标志并唤醒当前步骤续报（兜底 KR-P4SZS2）。
   'tasks.clearAsking': { params: { taskId: string; roundId: string }; result: TaskView }
@@ -4352,8 +4330,12 @@ export interface HostContract
   // `git.unwatch` names, so one screen leaving leaves the others watching.
   'git.status': { params: { projectPath: string; watcher?: string }; result: GitStatus }
   // One summary per git repository of the project, read once and cached briefly; it keeps none
-  // of them live, which `git.status` on its `root` does.
-  'git.repositories': { params: { projectPath: string }; result: RepositorySummary[] }
+  // of them live, which `git.status` on its `root` does. With `repositories`, only of those named,
+  // by their paths; hosts from before it answer with all of them.
+  'git.repositories': {
+    params: { projectPath: string; repositories?: string[] }
+    result: RepositorySummary[]
+  }
   'git.unwatch': { params: { projectPath: string; watcher?: string }; result: void }
   'git.fetch': { params: { projectPath: string }; result: GitOperation }
   'git.pull': { params: { projectPath: string }; result: GitOperation }
@@ -4478,8 +4460,12 @@ export interface HostContract
   // The ids of these the host still holds, for the drafts that name them; each is kept from now.
   'attachments.held': { params: { ids: string[] }; result: string[] }
   // `known` is the digest of the list the caller holds: while it is still right the answer says so
-  // and leaves the list out, which is megabytes in a large project.
-  'files.list': { params: { projectPath: string; known?: string }; result: FileList }
+  // and leaves the list out, which is megabytes in a large project. Nobody waits for a `background`
+  // one: its reads let the host's other work go first.
+  'files.list': {
+    params: { projectPath: string; known?: string; background?: boolean }
+    result: FileList
+  }
   // Keeps the connection told, with `files.changed`, when the project's folder changes on disk,
   // until `files.unwatch`.
   'files.watch': { params: { projectPath: string }; result: void }
@@ -5438,6 +5424,7 @@ export const HOST_METHODS = [
   'market.saveDraftEdits',
   'market.community',
   'market.communityListing',
+  'market.communityTexts',
   'market.people',
   'market.sharedListing',
   'market.communityNeeds',
@@ -5714,6 +5701,7 @@ export const HOST_METHODS = [
   'bots.readAvatar',
   ...AVATAR_PACK_METHODS,
   ...CARD_METHODS,
+  ...TEMPLATE_METHODS,
   ...BOT_REMOTE_HANDOFF_METHODS,
   'bots.detachSession',
   'bots.copyAsMySession',
@@ -5743,6 +5731,8 @@ export const HOST_METHODS = [
   'bots.answerMemoryProposal',
   ...PLUGIN_METHODS,
   'links.preview',
+  'links.image',
+  'links.cancelImage',
   'commands.list',
   'roles.list',
   'roles.listEditable',
@@ -5776,6 +5766,9 @@ export const HOST_METHODS = [
   'tasks.triggerInput',
   'tasks.completeStep',
   'tasks.retriggerStep',
+  'tasks.skipStep',
+  'tasks.finishEarly',
+  'tasks.changeOutcome',
   'tasks.retry',
   'tasks.clearAsking',
   'tasks.reopenRound',
@@ -6159,6 +6152,8 @@ export type HostEvent =
   | PluginViewChangedEvent // a plugin has new data for its views; a window showing one reads it again
   | { type: 'memory.changed' } // Kettu's memory or its switch changed; a page showing it reads again
   | { type: 'cards.changed' } // The cards for replies changed; a view of them reads them again
+  | { type: 'botTemplates.changed' } // The downloaded Bot templates changed
+  | { type: 'roles.changed' } // The host's roles (user or Marketplace) changed
   // A server's sign-in changed; `loginId` and `error` close a Connect the window started.
   | {
       type: 'market.connectionChanged'
@@ -6283,7 +6278,11 @@ export interface TaskLogResult {
 }
 
 export interface AgentsApi {
-  request<M extends HostMethod>(method: M, params: HostParams<M>): Promise<HostResult<M>>
+  request<M extends HostMethod>(
+    method: M,
+    params: HostParams<M>,
+    cause?: WorkCause,
+  ): Promise<HostResult<M>>
   onEvent(listener: (event: HostEvent) => void): () => void
   /** Calls the listener with the current state, if there is one yet, and then on every change. */
   onConnection(listener: (state: PortConnectionState) => void): () => void

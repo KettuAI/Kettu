@@ -14,7 +14,7 @@ export const KIMI: AgentDefinition = {
     installedAt: ['.kimi-code/bin/kimi'],
   },
   protocol: 'acp-providers',
-  requiresNode: '>=22.19.0',
+  requiresNode: '>=24.15.0',
   install: {
     hint: 'detect.hint.kimi',
     url: 'https://github.com/MoonshotAI/kimi-code',

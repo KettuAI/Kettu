@@ -1,5 +1,6 @@
 import { cjk, type CjkPlugin } from '@streamdown/cjk'
 import { defaultRemarkPlugins, type StreamdownProps } from 'streamdown'
+import { bindPluginTuple } from './bind-plugin'
 import { remarkCjkAutolinkBoundary } from './cjk-autolink'
 
 type RemarkPlugins = NonNullable<StreamdownProps['remarkPlugins']>
@@ -120,7 +121,7 @@ export function createSingleTildeSafeCjkPlugin(base: CjkPlugin = cjk): CjkPlugin
   const wrap = (plugin: Pluggable): Pluggable => {
     const result = withSingleTildeDisabled(plugin)
     if (result.matched) matchedStrikethrough = true
-    return result.plugin
+    return bindPluginTuple(result.plugin)
   }
 
   const remarkPluginsBefore = base.remarkPluginsBefore.map(wrap)
@@ -152,5 +153,9 @@ export const cjkPlugin: CjkPlugin = createSingleTildeSafeCjkPlugin()
 export const defaultRemarkPluginsNoSingleTilde: RemarkPlugins = Object.entries(
   defaultRemarkPlugins,
 ).map(([name, plugin]): RemarkPlugins[number] =>
-  name === 'gfm' && Array.isArray(plugin) ? [plugin[0], STRIKETHROUGH_OPTIONS] : plugin,
+  bindPluginTuple(
+    name === 'gfm' && Array.isArray(plugin)
+      ? ([plugin[0], STRIKETHROUGH_OPTIONS] as RemarkPlugins[number])
+      : plugin,
+  ),
 )

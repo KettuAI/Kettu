@@ -22,6 +22,7 @@ import type {
   HostSyncProjectMetaItem,
   HostSyncRoutineItem,
 } from '@shared/config-sync-bridge'
+import { MEMORY_ENTRIES_PER_LAYER } from '@shared/memory'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
@@ -527,7 +528,7 @@ async function createMemoryBridgeHarness(projects: Project[]) {
     log,
   })
 
-  return { memory, projects, appliedProjectMetas, bridge }
+  return { memory, projects, appliedProjectMetas, bridge, userDataPath }
 }
 
 describe('AgentHostSyncBridge', () => {
@@ -2284,6 +2285,38 @@ describe('AgentHostSyncBridge', () => {
       (await recvParent.memory.list({ layer: 'project', project: '/bob/client-b/app' }))[0]?.body,
     ).toBe('Parent B body')
   }, 15_000)
+
+  it('reports rejected memory upserts and still updates existing entries at capacity', async () => {
+    const { bridge, memory, userDataPath } = await createMemoryBridgeHarness([])
+    const dir = path.join(userDataPath, 'memory', 'global')
+    await mkdir(dir, { recursive: true })
+    await Promise.all(
+      Array.from({ length: MEMORY_ENTRIES_PER_LAYER }, (_, i) =>
+        writeFile(path.join(dir, `note-${i}.md`), `---\ntitle: Note ${i}\n---\nOld\n`),
+      ),
+    )
+    const entry: HostSyncMemoryEntry = {
+      kind: 'memory',
+      layer: 'global',
+      id: 'note-0',
+      title: 'Updated',
+      description: 'Synced note',
+      body: 'New body',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1_700_000_000_000,
+    }
+    const result = await bridge.applyChanges({
+      memoryUpserts: [{ ...entry, id: 'memory' }, { ...entry, id: 'extra' }, entry],
+    })
+    expect(result.outcomes?.memoryUpserts).toMatchObject([
+      { status: 'failed', reason: expect.stringMatching(/invalid/i) },
+      { status: 'failed', reason: expect.stringMatching(/limit/i) },
+      { status: 'applied' },
+    ])
+    expect(result.warnings).toHaveLength(2)
+    expect(await memory.get({ layer: 'global' }, 'extra')).toBeNull()
+    expect((await memory.get({ layer: 'global' }, 'note-0'))?.body).toBe(entry.body)
+  })
 
   it('reports deferred outcomes for unmapped project memories and metadata until the project is registered', async () => {
     const sender = await createMemoryBridgeHarness([

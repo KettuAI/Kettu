@@ -1,7 +1,7 @@
 // Kettu's own roles: the files of the plugins that are on and of the user's folder, read for the
 // list and for the instructions a session starts with, whichever agent runs it.
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   link,
   lstat,
@@ -9,6 +9,7 @@ import {
   readdir,
   readFile,
   rename,
+  rm,
   stat,
   unlink,
   writeFile,
@@ -23,12 +24,24 @@ import type {
 import type { MarketRoleItem } from '@shared/marketplace'
 import { PLUGIN_ITEM_NAME, type PluginResource } from '@shared/plugins'
 import { countRoleChars, normalizeRoleOneLine, roleMarkdownBytes } from '@shared/role-editor-draft'
+import {
+  ROLE_TEMPLATE_LIMITS,
+  ROLE_TEMPLATE_MANIFEST,
+  sanitizeRoleForPublish,
+  validateRoleTemplateFiles,
+  type InstalledMarketRole,
+  type MarketRoleSource,
+  type RoleTemplateFileEntry,
+  type RoleTemplateProblem,
+} from '@shared/role-templates'
 import { commandQualifier, type CommandOrigin } from '@shared/thread'
 import { names, type CommandNeeds } from '../commands/format'
 import { unmetNeeds, type KeptTool } from '../commands/service'
 import { HostError, invalidParams, notFound } from '../errors'
 import { listOf, t } from '../i18n'
-import type { LogFn } from '../storage'
+import type { PublishStaging } from '../marketplace/publish-staging'
+import { recoverFolders, removeFolder, replaceFolder } from '../replace-folder'
+import { writeFileAtomic, type LogFn } from '../storage'
 import {
   parseRole,
   ROLE_DESCRIPTION_CHARS,
@@ -67,8 +80,60 @@ interface Entry {
   name: string
   origin: CommandOrigin
   definition: RoleDefinition
+  /** A Marketplace role's title and description by language. */
+  locales?: InstalledMarketRole['locales']
   /** 角色定义所在的绝对文件路径。 */
   file: string
+  /** Enabled state for Marketplace-installed roles (always true for user/plugin roles). */
+  enabled?: boolean
+}
+
+const MARKET_ROLES_SUBDIR = '.market'
+const MARKET_SOURCE_FILE = '.kettu-source.json'
+const MARKET_STATE_FILE = 'state.json'
+const MARKET_STAGING = '.staging-'
+const MARKET_JUNK = new Set(['.git', '.ds_store', 'thumbs.db', MARKET_SOURCE_FILE])
+const SAFE_MARKET_ROLE_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/i
+
+interface MarketRoleSourceNote {
+  source: MarketRoleSource
+  installedAt: number
+}
+
+interface MarketRolesState {
+  disabled: string[]
+}
+
+export type RoleTemplateInstallOutcome =
+  { ok: true; role: InstalledMarketRole } | { ok: false; problems: RoleTemplateProblem[] }
+
+async function readRoleFolderFiles(root: string): Promise<RoleTemplateFileEntry[]> {
+  const files: RoleTemplateFileEntry[] = []
+  let total = 0
+  const walk = async (folder: string, prefix: string, depth: number): Promise<void> => {
+    if (depth > 6) throw new Error('Role template folders are nested too deep.')
+    for (const name of await readdir(folder)) {
+      if (MARKET_JUNK.has(name.toLowerCase())) continue
+      const at = path.join(folder, name)
+      const info = await lstat(at)
+      if (info.isSymbolicLink()) {
+        throw new Error(`Symbolic links are not allowed in role templates (${name}).`)
+      }
+      if (info.isDirectory()) {
+        await walk(at, `${prefix}${name}/`, depth + 1)
+      } else if (info.isFile()) {
+        total += info.size
+        if (files.length >= ROLE_TEMPLATE_LIMITS.files || total > ROLE_TEMPLATE_LIMITS.bytes) {
+          throw new Error(
+            `A role template is at most ${ROLE_TEMPLATE_LIMITS.bytes / 1024} KiB in ${ROLE_TEMPLATE_LIMITS.files} files.`,
+          )
+        }
+        files.push({ path: `${prefix}${name}`, bytes: new Uint8Array(await readFile(at)) })
+      }
+    }
+  }
+  await walk(root, '', 0)
+  return files
 }
 
 /** The role a reference names, the first when two share a name; the user's roles are listed first. */
@@ -95,17 +160,294 @@ export function findListedRole(ref: string, roles: readonly KettuRole[]): KettuR
 }
 
 export class RolesService {
-  constructor(private readonly deps: RolesDeps) {}
+  private cachedMarketListingIds: string[] = []
+  private marketWriting: Promise<unknown> = Promise.resolve()
+
+  constructor(private readonly deps: RolesDeps) {
+    // Prime cached Marketplace listing IDs asynchronously for standings checks.
+    void this.listMarket().catch(() => {})
+  }
 
   /** Where the user's own roles are kept, one `.md` file each. */
   get userDir(): string {
     return path.join(this.deps.userDataPath, USER_ROLES_DIR)
   }
 
-  /** Every role the files hold, the user's first, so a name they share goes to the user's. */
-  private async entries(): Promise<Entry[]> {
-    const [user, plugins] = await Promise.all([this.userEntries(), this.pluginEntries()])
-    return [...user, ...plugins]
+  /** Where Marketplace-installed role templates are stored (hidden from user `.md` scans). */
+  get marketDir(): string {
+    return path.join(this.userDir, MARKET_ROLES_SUBDIR)
+  }
+
+  /** Marketplace listing IDs of installed role templates (for version standings checks). */
+  listingIds(): string[] {
+    return [...this.cachedMarketListingIds]
+  }
+
+  private marketFolder(id: string): string {
+    if (!SAFE_MARKET_ROLE_ID.test(id)) throw invalidParams(`Invalid role template id: ${id}`)
+    return path.join(this.marketDir, id)
+  }
+
+  private async readMarketState(): Promise<MarketRolesState> {
+    try {
+      const raw = JSON.parse(
+        await readFile(path.join(this.marketDir, MARKET_STATE_FILE), 'utf8'),
+      ) as Partial<MarketRolesState> | null
+      return {
+        disabled: Array.isArray(raw?.disabled)
+          ? raw.disabled.filter(
+              (id): id is string => typeof id === 'string' && SAFE_MARKET_ROLE_ID.test(id),
+            )
+          : [],
+      }
+    } catch {
+      return { disabled: [] }
+    }
+  }
+
+  private async writeMarketState(state: MarketRolesState): Promise<void> {
+    const written = this.marketWriting.then(async () => {
+      await mkdir(this.marketDir, { recursive: true })
+      await writeFileAtomic(
+        path.join(this.marketDir, MARKET_STATE_FILE),
+        `${JSON.stringify(state, null, 2)}\n`,
+      )
+    })
+    this.marketWriting = written.catch(() => {})
+    await written
+  }
+
+  /** Lists all Marketplace/imported role templates (both enabled and disabled). */
+  async listMarket(): Promise<InstalledMarketRole[]> {
+    await recoverFolders(this.marketDir)
+    const state = await this.readMarketState()
+    const disabled = new Set(state.disabled)
+    let names: string[]
+    try {
+      names = await readdir(this.marketDir)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.cachedMarketListingIds = []
+        return []
+      }
+      throw error
+    }
+    const out: InstalledMarketRole[] = []
+    for (const id of names.sort()) {
+      if (id.startsWith('.') || !SAFE_MARKET_ROLE_ID.test(id)) continue
+      const folder = path.join(this.marketDir, id)
+      const info = await lstat(folder).catch(() => null)
+      if (!info?.isDirectory()) continue
+      const role = await this.readMarketRole(folder, id, !disabled.has(id)).catch(() => null)
+      if (role) out.push(role)
+    }
+    out.sort((a, b) => b.installedAt - a.installedAt || a.title.localeCompare(b.title))
+    this.cachedMarketListingIds = out.flatMap((role) =>
+      role.source.kind === 'marketplace' ? [role.source.listingId] : [],
+    )
+    return out
+  }
+
+  private async readMarketRole(
+    folder: string,
+    id: string,
+    enabled: boolean,
+  ): Promise<InstalledMarketRole | null> {
+    const files = await readRoleFolderFiles(folder)
+    const checked = validateRoleTemplateFiles(files, { allowPrivateSuggestions: true })
+    if (!checked.ok) return null
+    const note = await readFile(path.join(folder, MARKET_SOURCE_FILE), 'utf8')
+      .then((text) => JSON.parse(text) as Partial<MarketRoleSourceNote> | null)
+      .catch(() => null)
+    const source: MarketRoleSource = note?.source ?? { kind: 'local', path: folder }
+    const { manifest } = checked
+    const slug =
+      source.kind === 'marketplace'
+        ? source.slug
+        : manifest.name
+            ?.toLowerCase()
+            .replace(/[^a-z0-9-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 48) || id
+    const version = source.kind === 'marketplace' ? source.version : (manifest.version ?? '1.0.0')
+    return {
+      id,
+      slug,
+      title: manifest.name ?? slug,
+      description: manifest.description,
+      version,
+      ...(manifest.category ? { category: manifest.category } : {}),
+      ...(manifest.locales ? { locales: manifest.locales } : {}),
+      suggests: manifest.suggests,
+      needs: { skills: [...manifest.skills], mcp: [...manifest.mcp] },
+      body: manifest.body,
+      source,
+      enabled,
+      installedAt: typeof note?.installedAt === 'number' ? note.installedAt : 0,
+      file: path.join(folder, ROLE_TEMPLATE_MANIFEST),
+    }
+  }
+
+  /** Installs a Marketplace or local role template bundle atomically. */
+  async installMarket(
+    files: readonly RoleTemplateFileEntry[],
+    source: MarketRoleSource,
+    options: { version?: string; sha256?: Readonly<Record<string, string>> } = {},
+  ): Promise<RoleTemplateInstallOutcome> {
+    const changed = files.filter(({ path: at, bytes }) => {
+      const expected = options.sha256?.[at]
+      return expected && createHash('sha256').update(bytes).digest('hex') !== expected
+    })
+    if (changed.length > 0) {
+      const message = 'The downloaded file does not match its published checksum.'
+      return { ok: false, problems: changed.map((file) => ({ path: file.path, message })) }
+    }
+    const checked = validateRoleTemplateFiles(files, { expectedVersion: options.version })
+    if (!checked.ok) return checked
+    const id =
+      source.kind === 'marketplace'
+        ? source.listingId
+        : checked.manifest.name
+            ?.toLowerCase()
+            .replace(/[^a-z0-9-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 48) || `local-${randomUUID().slice(0, 8)}`
+    if (!SAFE_MARKET_ROLE_ID.test(id)) {
+      return {
+        ok: false,
+        problems: [{ path: ROLE_TEMPLATE_MANIFEST, message: 'Role template has an invalid id.' }],
+      }
+    }
+    const target = this.marketFolder(id)
+    const staging = path.join(this.marketDir, `${MARKET_STAGING}${randomUUID()}`)
+    try {
+      for (const file of files) {
+        const at = path.join(staging, ...file.path.split('/'))
+        await mkdir(path.dirname(at), { recursive: true })
+        await writeFile(at, file.bytes)
+      }
+      await writeFile(
+        path.join(staging, MARKET_SOURCE_FILE),
+        `${JSON.stringify({ source, installedAt: Date.now() }, null, 2)}\n`,
+      )
+      await replaceFolder(staging, target)
+    } catch (error) {
+      await rm(staging, { recursive: true, force: true }).catch(() => {})
+      throw error
+    }
+    const all = await this.listMarket()
+    const installed = all.find((entry) => entry.id === id)
+    if (!installed) throw new Error('The role template could not be read after it was installed.')
+    this.deps.changed?.()
+    return { ok: true, role: installed }
+  }
+
+  /** Installs a standalone role template from a local folder containing `ROLE.md`. */
+  async installFolder(folderPath: string): Promise<RoleTemplateInstallOutcome> {
+    let files: RoleTemplateFileEntry[]
+    try {
+      files = await readRoleFolderFiles(folderPath)
+    } catch (error) {
+      return {
+        ok: false,
+        problems: [{ path: ROLE_TEMPLATE_MANIFEST, message: (error as Error).message }],
+      }
+    }
+    return this.installMarket(files, { kind: 'local', path: folderPath })
+  }
+
+  /** Enables or disables a Marketplace-installed role template without uninstalling it. */
+  async setMarketEnabled(id: string, enabled: boolean): Promise<void> {
+    const all = await this.listMarket()
+    if (!all.some((entry) => entry.id === id)) {
+      throw notFound(t('roles.unknown', { role: id }))
+    }
+    const state = await this.readMarketState()
+    const disabled = state.disabled.filter((other) => other !== id)
+    if (!enabled) disabled.push(id)
+    await this.writeMarketState({ disabled })
+    this.deps.changed?.()
+  }
+
+  /** Uninstalls a Marketplace-installed role template cleanly. */
+  async uninstallMarket(id: string): Promise<void> {
+    await removeFolder(this.marketFolder(id))
+    const state = await this.readMarketState()
+    if (state.disabled.includes(id)) {
+      await this.writeMarketState({ disabled: state.disabled.filter((other) => other !== id) })
+    }
+    await this.listMarket()
+    this.deps.changed?.()
+  }
+
+  /** Stages a sanitized user-authored role into managed staging for the unified Publish flow. */
+  async preparePublish(
+    slug: string,
+    staging: PublishStaging,
+  ): Promise<{ folder: string; stripped: string[]; warnings: string[] }> {
+    const userRoles = await this.userEntries()
+    const found = userRoles.find((entry) => entry.name === slug)
+    if (!found) throw notFound(t('roles.unknown', { role: slug }))
+    const sanitized = sanitizeRoleForPublish({
+      title: found.definition.title ?? found.name,
+      description: found.definition.description,
+      suggests: found.definition.suggests,
+      needs: found.definition.needs,
+      body: found.definition.body,
+    })
+    const folder = await staging.stageFiles([
+      { path: ROLE_TEMPLATE_MANIFEST, data: Buffer.from(sanitized.markdown, 'utf8') },
+    ])
+    return { folder, stripped: sanitized.stripped, warnings: sanitized.warnings }
+  }
+
+  private async marketEntries(includeDisabled = false): Promise<Entry[]> {
+    const market = await this.listMarket()
+    const out: Entry[] = []
+    for (const role of market) {
+      if (!includeDisabled && !role.enabled) continue
+      const origin: CommandOrigin =
+        role.source.kind === 'marketplace'
+          ? {
+              kind: 'marketplace',
+              listingId: role.source.listingId,
+              handle: role.source.handle,
+              slug: role.source.slug,
+              version: role.source.version,
+            }
+          : {
+              kind: 'marketplace',
+              listingId: role.id,
+              handle: 'local',
+              slug: role.slug,
+              version: role.version,
+            }
+      out.push({
+        name: role.slug,
+        origin,
+        definition: {
+          title: role.title,
+          description: role.description,
+          suggests: role.suggests,
+          needs: { skills: [...role.needs.skills], mcp: [...role.needs.mcp] },
+          body: role.body,
+        },
+        ...(role.locales ? { locales: role.locales } : {}),
+        file: role.file,
+        enabled: role.enabled,
+      })
+    }
+    return out
+  }
+
+  /** Every role the files hold: user > marketplace > plugin precedence. */
+  private async entries(options?: { includeDisabledMarket?: boolean }): Promise<Entry[]> {
+    const [user, market, plugins] = await Promise.all([
+      this.userEntries(),
+      this.marketEntries(options?.includeDisabledMarket === true),
+      this.pluginEntries(),
+    ])
+    return [...user, ...market, ...plugins]
   }
 
   private read(text: string, at: string): RoleDefinition | null {
@@ -188,6 +530,7 @@ export class RolesService {
       ref: this.refOf(entry, all),
       title: entry.definition.title ?? entry.name,
       description: entry.definition.description,
+      ...(entry.locales ? { locales: entry.locales } : {}),
       suggests: entry.definition.suggests,
       origin: entry.origin,
     }
@@ -215,16 +558,22 @@ export class RolesService {
         title: entry.definition.title ?? entry.name,
         description: entry.definition.description,
         ...(suggestsText ? { suggests: suggestsText } : {}),
-        origin: entry.origin.kind === 'plugin' ? 'plugin' : 'user',
+        origin:
+          entry.origin.kind === 'plugin'
+            ? 'plugin'
+            : entry.origin.kind === 'marketplace'
+              ? 'marketplace'
+              : 'user',
         ...(entry.origin.kind === 'plugin' ? { pluginId: entry.origin.id } : {}),
+        ...(entry.origin.kind === 'marketplace' ? { listingId: entry.origin.listingId } : {}),
         file: entry.file,
       }
     })
   }
 
-  /** Returns full editable/inspectable role definitions for Settings > Roles. */
+  /** Returns full editable/inspectable role definitions for Settings > Roles (including disabled Marketplace roles). */
   async listEditable(): Promise<EditableKettuRole[]> {
-    const all = await this.entries()
+    const all = await this.entries({ includeDisabledMarket: true })
     return all.map((entry) => this.describeEditable(entry, all))
   }
 
@@ -408,6 +757,7 @@ export class RolesService {
       slug: entry.name,
       title: entry.definition.title ?? entry.name,
       description: entry.definition.description,
+      ...(entry.locales ? { locales: entry.locales } : {}),
       suggests: entry.definition.suggests,
       needs: {
         skills: [...entry.definition.needs.skills],
@@ -415,6 +765,7 @@ export class RolesService {
       },
       body: entry.definition.body,
       origin: entry.origin,
+      ...(entry.origin.kind === 'marketplace' ? { enabled: entry.enabled !== false } : {}),
       file: entry.file,
     }
   }

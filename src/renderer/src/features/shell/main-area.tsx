@@ -1,6 +1,14 @@
-import { memo, useDeferredValue, useEffect, useMemo, type ReactNode } from 'react'
+import {
+  memo,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { lazyPart } from '@renderer/components/lazy-part'
+import { lazyPart, useReadyValue, type LazyPartHandle } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import { LaunchState } from '@renderer/features/shell/launch-state'
@@ -8,11 +16,14 @@ import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow
 import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { TopBar } from '@renderer/features/shell/top-bar'
-import { SplitView } from '@renderer/features/split/split-view'
 import { allPanes, focusedPane, type Layout } from '@renderer/features/split/layout'
+import { SplitRestingContext } from '@renderer/features/split/pane-context'
+import { asideBox } from '@renderer/features/split/resting-box'
+import { SplitView } from '@renderer/features/split/split-view'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { newBotDraftKey } from '@renderer/stores/form-drafts'
+import { holdFlushes } from '@renderer/stores/frame-batch'
 import { loadProjectRepositories, showProjects, useGitStore } from '@renderer/stores/git'
 import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
 import {
@@ -25,7 +36,7 @@ import {
   sameRepoPath,
 } from '@renderer/stores/project-repos'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
-import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { botOfChatSession, openBotChat } from '@renderer/features/bots/open-bot-chat'
 import {
   openNewSession,
   paneProjectPath,
@@ -38,7 +49,7 @@ import {
   useViewStore,
   type MainView,
 } from '@renderer/stores/view'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSessionFolder } from '@renderer/lib/session-folder'
 
@@ -94,6 +105,42 @@ function mainResetKey(main: MainView): string {
   }
 }
 
+function mainLazyPart(main: MainView, redirectedBotId: string | null): LazyPartHandle | null {
+  if (redirectedBotId !== null) return BotWorkbench
+  switch (main.kind) {
+    case 'overview':
+      return OverviewPage
+    case 'usage':
+      return UsagePage
+    case 'routines':
+      return RoutinesPage
+    case 'routine':
+      return RoutinePage
+    case 'bot':
+      return BotWorkbench
+    case 'bot-edit':
+      return main.botId !== null ? BotWorkbench : NewBotPage
+    case 'artifacts':
+      return ArtifactsPage
+    case 'artifact':
+      return ArtifactViewer
+    case 'marketplace':
+      return MarketplacePage
+    case 'task':
+      return TaskPage
+    case 'workflow-editor':
+      return WorkflowEditorPage
+    case 'remote-desktop-hub':
+      return RemoteDesktopHub
+    case 'remote-desktop':
+      return RemoteDesktopPage
+    case 'plugin-page':
+      return PluginPage
+    default:
+      return null
+  }
+}
+
 /**
  * What the main area shows: the split of sessions and New session, Inbox, the usage page, the routines
  * pages, the Artifacts page, an artifact, the Marketplace or a task. A page shows alone, and the
@@ -110,13 +157,30 @@ export function MainArea() {
       visiblePanes: s.visiblePanes,
       retainedSidePanel: s.retainedSidePanel,
       settingsOpen: s.settings.open,
+      createdHandoffSeq: s.createdHandoffSeq,
     })),
   )
   const deferred = useDeferredValue(live)
+  // Created-session handoff moves panels, floating board state, and pending bindings atomically;
+  // commit it immediately instead of rendering a stale New session frame while layout catches up.
+  const active = live.createdHandoffSeq !== deferred.createdHandoffSeq ? live : deferred
+  // What other sessions write meanwhile waits until the view just chosen is drawn.
+  const drawing = active !== live
+  useLayoutEffect(() => (drawing ? holdFlushes() : undefined), [drawing])
+  const activeSessionId = active.main.kind === 'session' ? active.main.sessionId : null
+  const activeBotOfShown = useSessionsStore((s) => {
+    if (!activeSessionId) return null
+    const summary = s.byId[activeSessionId]
+    return summary ? botOfChatSession(summary) : null
+  })
+  // Hold the previous page while a lazy target page chunk loads so cold switches never flash blank.
+  const shown = useReadyValue(active, mainLazyPart(active.main, activeBotOfShown), {
+    canHold: (previous) => previous.main.kind !== 'launch',
+  })
   return (
     <ErrorBoundary
       label="main-area"
-      resetKey={mainResetKey(deferred.main)}
+      resetKey={mainResetKey(shown.main)}
       fallback={({ error, reset }) => (
         <PageSheet>
           <div className="flex h-full min-h-0 flex-col">
@@ -132,12 +196,12 @@ export function MainArea() {
       )}
     >
       <MainAreaContent
-        main={deferred.main}
-        layout={deferred.layout}
-        selected={deferred.projectPath}
-        visiblePanes={deferred.visiblePanes}
-        retainedSidePanel={deferred.retainedSidePanel}
-        settingsOpen={deferred.settingsOpen}
+        main={shown.main}
+        layout={shown.layout}
+        selected={shown.projectPath}
+        visiblePanes={shown.visiblePanes}
+        retainedSidePanel={shown.retainedSidePanel}
+        settingsOpen={shown.settingsOpen}
       />
     </ErrorBoundary>
   )
@@ -192,6 +256,17 @@ const MainAreaContent = memo(function MainAreaContent({
           return [cwdRepo?.path ?? wt.repositories[0]!.path]
         }
         return [wt.path]
+      })
+      .join('\n'),
+  )
+  // The worktree the latest workflow of each session in view left its files in, once it ended: its
+  // card counts what is not committed there. Older cards are history and read nothing.
+  const leftIn = useTasksStore((s) =>
+    shownSessions
+      .split('\n')
+      .flatMap((id) => {
+        const task = id ? taskFrom(s.summaries, id) : undefined
+        return task?.worktreePath && task.status !== 'running' ? [task.worktreePath] : []
       })
       .join('\n'),
   )
@@ -257,14 +332,13 @@ const MainAreaContent = memo(function MainAreaContent({
   const panelView = resolvedPanel.pane.view
   const panelFolder = useSessionFolder(panelView.kind === 'session' ? panelView.sessionId : null)
   const repositories = useGitStore((s) => s.repositories)
-  // Bot 的未归档主对话常驻于 Bot 独立页面：无论从何处打开都同步切换到对应对话。
+  // Unarchived Bot main chats live in BotWorkbench: render it immediately and replace the route
+  // in place so opening a bot_main session never flashes a standalone SessionView frame.
   const shownSessionId = main.kind === 'session' ? main.sessionId : null
   const botOfShown = useSessionsStore((s) => {
     if (!shownSessionId) return null
     const summary = s.byId[shownSessionId]
-    return summary?.origin === 'bot_main' && !summary.archivedAt
-      ? (summary.bot?.botId ?? null)
-      : null
+    return summary ? botOfChatSession(summary) : null
   })
   useEffect(() => {
     if (botOfShown && shownSessionId) {
@@ -326,9 +400,50 @@ const MainAreaContent = memo(function MainAreaContent({
       })
       if (active) resolved.push(active)
     }
+    if (leftIn) resolved.push(...leftIn.split('\n'))
     showProjects([...new Set(resolved)])
-  }, [paths, worktrees, startedFrom, projects, repositories, selectedRepos, focusedFolder])
+  }, [paths, worktrees, leftIn, startedFrom, projects, repositories, selectedRepos, focusedFolder])
 
+  const page = useMemo(() => pageOf(main, botOfShown, taskFolder), [main, botOfShown, taskFolder])
+  // Once sessions have shown, their split stays behind a page, so that the way back to one is as
+  // short as from another session.
+  const resting = page !== null
+  const [opened, setOpened] = useState(!resting)
+  if (!resting && !opened) setOpened(true)
+  if (resting && !opened) return page
+
+  // The side panel follows the focused pane, except in split view where an already-open side panel
+  // stays open when focus moves to a pane without one. The area stays around the split even when
+  // New session has No project or no added projects, so the side panel remains available and panes
+  // do not remount as focus moves. Behind a page it has no panel, which ends what it showed.
+  const panel = resting ? null : resolvedPanel.panel
+  const focusedPanel = resting ? null : panelOf(focused, selected, projects)
+  // A session's panel is its working folder's: its worktree's when it has one; null when New session has no project.
+  const panelPath = resting ? null : panelFolder || paneProjectPath(panelView, selected, projects)
+  const focusedPanelPath = resting
+    ? null
+    : focusedFolder || paneProjectPath(focused, selected, projects)
+  return (
+    <div className="relative h-full min-h-0">
+      {page}
+      <div {...asideBox(resting)} aria-hidden={resting || undefined}>
+        <SplitRestingContext value={resting}>
+          <SidePanelArea
+            projectPath={panelPath}
+            panel={panel}
+            focusedProjectPath={focusedPanelPath}
+            focusedPanel={focusedPanel}
+          >
+            <SplitView layout={layout} visiblePanes={visiblePanes} selected={selected} />
+          </SidePanelArea>
+        </SplitRestingContext>
+      </div>
+    </div>
+  )
+})
+
+/** The page that shows instead of the split; null while sessions show. */
+function pageOf(main: MainView, botOfShown: string | null, taskFolder: string | null): ReactNode {
   if (main.kind === 'overview') {
     return (
       <PageSheet>
@@ -487,19 +602,27 @@ const MainAreaContent = memo(function MainAreaContent({
     )
   }
   if (main.kind === 'task') {
-    const page = (
-      <PartBoundary fallback={<EmptySheet />}>
-        {/* view.ts 通过省略 flow 字段表示时间线视图，因此仅在显式 flow === true 时进入流程图。 */}
-        <TaskPage key={main.taskId} taskId={main.taskId} flow={main.flow === true} />
-      </PartBoundary>
-    )
-    // The documents its steps hand in open beside it, in a side panel of its own.
-    return taskFolder ? (
-      <SidePanelArea projectPath={taskFolder} panel={taskPanel(main.taskId)}>
-        {page}
+    // Keep SidePanelArea mounted around TaskPage even before taskFolder resolves so cold restores
+    // and deep links never remount TaskPage when task summaries arrive.
+    return (
+      <SidePanelArea projectPath={taskFolder} panel={taskFolder ? taskPanel(main.taskId) : null}>
+        <PartBoundary fallback={<EmptySheet />}>
+          {/* view.ts omits `flow` for the timeline view, so only explicit `flow === true` shows the flowchart. */}
+          <TaskPage
+            key={main.taskId}
+            taskId={main.taskId}
+            flow={main.flow === true}
+            opened={main}
+          />
+        </PartBoundary>
       </SidePanelArea>
-    ) : (
-      page
+    )
+  }
+  if (botOfShown) {
+    return (
+      <PartBoundary fallback={<EmptySheet />}>
+        <BotWorkbench key={botOfShown} botId={botOfShown} />
+      </PartBoundary>
     )
   }
   if (main.kind === 'launch') {
@@ -509,27 +632,8 @@ const MainAreaContent = memo(function MainAreaContent({
       </PageSheet>
     )
   }
-
-  // The side panel follows the focused pane, except in split view where an already-open side panel
-  // stays open when focus moves to a pane without one. The area stays around the split even when
-  // New session has No project or no added projects, so the side panel remains available and panes
-  // do not remount as focus moves.
-  const panel = resolvedPanel.panel
-  const focusedPanel = panelOf(focused, selected, projects)
-  // A session's panel is its working folder's: its worktree's when it has one; null when New session has no project.
-  const panelPath = panelFolder || paneProjectPath(panelView, selected, projects)
-  const focusedPanelPath = focusedFolder || paneProjectPath(focused, selected, projects)
-  return (
-    <SidePanelArea
-      projectPath={panelPath}
-      panel={panel}
-      focusedProjectPath={focusedPanelPath}
-      focusedPanel={focusedPanel}
-    >
-      <SplitView layout={layout} visiblePanes={visiblePanes} />
-    </SidePanelArea>
-  )
-})
+  return null
+}
 
 /** A page alone on the main area's sheet; SidePanelArea lays out the sheets beside its pane. */
 function PageSheet({ children }: { children: ReactNode }) {

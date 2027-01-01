@@ -146,6 +146,10 @@
   margin: 0 -4px;
   padding: 0 4px;
 }
+/* The list clips at its edges, so row focus rings sit inside, as in the main sidebar. */
+.kettu-settings .kettu-settings__list :is(button, [href], [tabindex]):focus-visible {
+  outline-offset: -2px;
+}
 .kettu-settings .kettu-settings__group {
   display: flex;
   flex-direction: column;

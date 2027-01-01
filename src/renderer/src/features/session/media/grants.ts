@@ -30,8 +30,8 @@ export interface MediaUpdateMeta {
 export type MediaListener = (result: MediaOpenResult, meta: MediaUpdateMeta) => void
 
 export type MediaCacheInvalidation =
-  | { kind: 'all'; cleared?: boolean }
-  | { kind: 'session'; sessionId: string; forgotten?: boolean }
+  | { kind: 'all' }
+  | { kind: 'session'; sessionId: string }
   | { kind: 'project'; projectPath: string }
 
 export interface InvalidateAllMediaOptions {
@@ -518,7 +518,7 @@ export function forgetSessionMedia(sessionId: string): void {
     clearTimeout(revalidateTimer)
     revalidateTimer = null
   }
-  notifyInvalidation({ kind: 'session', sessionId, forgotten: true })
+  notifyInvalidation({ kind: 'session', sessionId })
 }
 
 /**
@@ -750,5 +750,5 @@ export function clearMediaGrantCache(): void {
   versionCounter = 0
   globalVersion = 0
   nextRequestId = 0
-  notifyInvalidation({ kind: 'all', cleared: true })
+  notifyInvalidation({ kind: 'all' })
 }

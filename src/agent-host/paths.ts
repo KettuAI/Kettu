@@ -150,12 +150,36 @@ export async function canonicalPath(folderPath: string): Promise<string> {
   }
 }
 
+/** Far more folders than are open at once; a full memory starts over. */
+const REMEMBERED_KEYS = 4096
+
+/**
+ * Remembers what `keyOf` made of a path. Every update of every running session compares the same
+ * few folders, and the answer depends on nothing but the path and the platform's rules.
+ */
+function remembered(
+  keyOf: (value: string, platform: Platform) => string,
+): (value: string, platform: Platform) => string {
+  const windows = new Map<string, string>()
+  const posix = new Map<string, string>()
+  return (value, platform) => {
+    const keys = platform === 'win32' ? windows : posix
+    let key = keys.get(value)
+    if (key === undefined) {
+      key = keyOf(value, platform)
+      if (keys.size >= REMEMBERED_KEYS) keys.clear()
+      keys.set(value, key)
+    }
+    return key
+  }
+}
+
 /**
  * A key that is equal for two canonical paths naming the same folder. Windows compares
  * case-insensitively, including drive letters and UNC hosts; macOS and Linux compare
  * exactly, because `realpath` already returned the on-disk case.
  */
-export function pathKey(value: string, platform: Platform): string {
+export const pathKey = remembered((value, platform) => {
   const local = normalizeLocalPath(value, platform)
   const p = api(platform)
   if (platform === 'win32') {
@@ -163,7 +187,10 @@ export function pathKey(value: string, platform: Platform): string {
     return trimTrailingSeparators(normalized, platform).toLowerCase()
   }
   return trimTrailingSeparators(p.normalize(local), platform)
-}
+})
+
+/** The key of an absolute path, which no current folder changes. */
+const absoluteKey = remembered((value, platform) => pathKey(api(platform).resolve(value), platform))
 
 export function samePath(a: string, b: string, platform: Platform): boolean {
   return pathKey(a, platform) === pathKey(b, platform)
@@ -173,7 +200,7 @@ export function samePath(a: string, b: string, platform: Platform): boolean {
 export function isInside(value: string, root: string, platform: Platform): boolean {
   if (!isAbsolutePath(value, platform)) return false
   const sep = platform === 'win32' ? '\\' : '/'
-  const key = pathKey(api(platform).resolve(value), platform)
+  const key = absoluteKey(value, platform)
   const base = pathKey(root, platform)
   return key !== base && key.startsWith(base.endsWith(sep) ? base : `${base}${sep}`)
 }

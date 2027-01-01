@@ -93,7 +93,37 @@ import {
   removeStepAttachment,
   type StepAttachmentDraft,
 } from './step-attachments'
+import { CancelTaskDialog } from './task-menu'
 import { DocumentChip } from './timeline'
+
+/** Secondary exit button on the left of a workflow need card; confirms once before stopping. */
+export function StopWorkflowButton({
+  view,
+  disabled = false,
+  className,
+}: {
+  view: TaskView
+  disabled?: boolean
+  className?: string
+}) {
+  const { t } = useTranslation('tasks')
+  const [stopping, setStopping] = useState(false)
+  if (view.status !== 'running') return null
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={disabled}
+        className={className}
+        onClick={() => setStopping(true)}
+      >
+        {t('stepTray.stopWorkflow')}
+      </Button>
+      <CancelTaskDialog task={view} open={stopping} onOpenChange={setStopping} />
+    </>
+  )
+}
 
 /** What an answer from the card around is noted under. */
 const AnswerKeyContext = createContext('')
@@ -513,6 +543,7 @@ function ReviewCard({
           hideHeader={compactReviewHeader}
           shortcuts
           status="pending"
+          note={<StopWorkflowButton view={view} disabled={busy} />}
           onApprove={async () => {
             if (busy || !(await answer(true))) throw new Error('not sent')
           }}
@@ -805,28 +836,29 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
         <>
           {missingInput && <CardError text={t('workbench.inputRequiredHint')} />}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            {allowAttachments ? (
-              <>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={(event) => void handleFiles(event)}
-                />
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  disabled={busyOrUploading || attachments.length >= MAX_STEP_INPUT_ATTACHMENTS}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <Glyph icon={Attachment01Icon} size={13} />
-                  <span>{t('workbench.inputAttach')}</span>
-                </Button>
-              </>
-            ) : (
-              <span />
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <StopWorkflowButton view={view} disabled={busyOrUploading} />
+              {allowAttachments && (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(event) => void handleFiles(event)}
+                  />
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={busyOrUploading || attachments.length >= MAX_STEP_INPUT_ATTACHMENTS}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <Glyph icon={Attachment01Icon} size={13} />
+                    <span>{t('workbench.inputAttach')}</span>
+                  </Button>
+                </>
+              )}
+            </div>
 
             <div className="flex flex-wrap justify-end gap-2">
               {multiOutcome ? (
@@ -981,7 +1013,8 @@ function AskingCard({
       body={need.question ? <MarkdownNote text={need.question} /> : t('asking.body')}
       error={error}
       footer={
-        <div className="flex flex-wrap justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <StopWorkflowButton view={view} disabled={busy} className="mr-auto" />
           {!need.question && (
             <Button
               size="sm"
@@ -1137,6 +1170,7 @@ function BlockedCard({
           </div>
         ) : (
           <div className={BUTTONS}>
+            <StopWorkflowButton view={view} disabled={retry.disabled} className="mr-auto" />
             {moreAlts.length > 0 && (
               <DropdownMenu>
                 <DropdownMenuTrigger
@@ -1250,6 +1284,7 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
       footer={
         pinning ? null : (
           <div className={BUTTONS}>
+            <StopWorkflowButton view={view} disabled={busy || retry.disabled} className="mr-auto" />
             {moreAlts.length > 0 && (
               <DropdownMenu>
                 <DropdownMenuTrigger
@@ -1334,7 +1369,12 @@ function MergeCard({
         </>
       }
       error={retry.error}
-      footer={<div className={BUTTONS}>{retry.button}</div>}
+      footer={
+        <div className={BUTTONS}>
+          <StopWorkflowButton view={view} disabled={retry.disabled} className="mr-auto" />
+          {retry.button}
+        </div>
+      }
     >
       {retry.field}
     </Card>
@@ -1385,14 +1425,7 @@ function CircuitBreakerCard({
       error={error}
       footer={
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() => void run(() => host('tasks.cancel', { taskId: view.id }))}
-          >
-            {t('circuitBreaker.cancelTask')}
-          </Button>
+          <StopWorkflowButton view={view} disabled={busy} className="mr-auto" />
           <Button
             size="sm"
             variant="outline"

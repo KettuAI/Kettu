@@ -1,11 +1,12 @@
 // Reading, writing and verifying a Bot's workspace and memory entries during a move or export.
 
+import { constants } from 'node:fs'
 import {
   chmod,
   lstat,
   mkdir,
+  open,
   readdir,
-  readFile,
   readlink,
   rename,
   symlink,
@@ -158,6 +159,49 @@ export function validateMoveFiles(
   }
 }
 
+export class MoveFileChangedError extends HostError {
+  constructor(relPath: string) {
+    super('conflict', t('bot.move.fileChanged', { path: relPath }))
+  }
+}
+
+export class MoveFileLimitError extends HostError {
+  constructor(limit: number) {
+    super('conflict', `The Bot's files are larger than ${Math.round(limit / 1024 / 1024)} MB.`)
+  }
+}
+
+function onRace(rel: string, codes = ['ENOENT', 'ENOTDIR']) {
+  return (error: NodeJS.ErrnoException): never => {
+    throw codes.includes(error.code ?? '') ? new MoveFileChangedError(rel) : error
+  }
+}
+
+export async function readMoveFile(file: string, rel: string, remaining: number, limit: number) {
+  const info = await lstat(file, { bigint: true })
+  if (!info.isFile()) throw new MoveFileChangedError(rel)
+  if (info.size > BigInt(remaining)) throw new MoveFileLimitError(limit)
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+  const codes = ['ENOENT', 'ELOOP', 'ENOTDIR', 'EISDIR', 'ENXIO', 'EOPNOTSUPP']
+  const handle = await open(file, flags).catch(onRace(rel, codes))
+  try {
+    const current = await handle.stat({ bigint: true })
+    const same = current.dev === info.dev && current.ino === info.ino && current.size === info.size
+    if (!current.isFile() || !same) throw new MoveFileChangedError(rel)
+    const bytes = Buffer.allocUnsafe(Number(info.size) + 1)
+    let offset = 0
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
+      if (!bytesRead) break
+      offset += bytesRead
+    }
+    if (BigInt(offset) !== info.size) throw new MoveFileChangedError(rel)
+    return { bytes: bytes.subarray(0, offset), mode: Number(current.mode & 0o777n) }
+  } finally {
+    await handle.close()
+  }
+}
+
 /**
  * Reads every file (with mode), symlink (as a raw link target, never following targets outside
  * `root`) and empty folder under `root` for a move or export; refuses unsupported entry types
@@ -186,25 +230,22 @@ export async function collectMoveFiles(
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name
       const full = path.join(dir, entry.name)
       if (entry.isSymbolicLink()) {
-        const linkTarget = await readlink(full)
+        const linkTarget = await readlink(full).catch(onRace(rel))
         budget.left -= Buffer.byteLength(linkTarget, 'utf8')
         if (budget.left < 0) {
-          throw new Error(`The Bot's files are larger than ${Math.round(limit / 1024 / 1024)} MB.`)
+          throw new MoveFileLimitError(limit)
         }
         files.push({ path: rel, kind: 'symlink', data: '', linkTarget })
       } else if (entry.isDirectory()) {
         await walk(full, rel)
       } else if (entry.isFile()) {
-        const [bytes, info] = await Promise.all([readFile(full), lstat(full)])
+        const { bytes, mode } = await readMoveFile(full, rel, budget.left, limit).catch(onRace(rel))
         budget.left -= bytes.byteLength
-        if (budget.left < 0) {
-          throw new Error(`The Bot's files are larger than ${Math.round(limit / 1024 / 1024)} MB.`)
-        }
         files.push({
           path: rel,
           kind: 'file',
           data: bytes.toString('base64'),
-          mode: info.mode & 0o777,
+          mode,
         })
       } else {
         throw new UnsupportedMoveEntryError(rel)

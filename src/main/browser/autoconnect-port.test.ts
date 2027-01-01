@@ -1,8 +1,20 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { detectDesktopBrowsers, findActivePort, parseDevToolsActivePort } from './autoconnect-port'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { runTool } from '../../agent-host/process-tree'
+import {
+  createChromeSocketVerifier,
+  detectDesktopBrowsers,
+  findActivePort,
+  parseDevToolsActivePort,
+} from './autoconnect-port'
+
+vi.mock('../../agent-host/process-tree', () => ({ runTool: vi.fn() }))
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return { ...fs, readFile: vi.fn(fs.readFile) }
+})
 
 describe('parseDevToolsActivePort', () => {
   it('parses a valid Chrome DevToolsActivePort file into a loopback WebSocket URL', () => {
@@ -174,5 +186,126 @@ describe('findActivePort and detectDesktopBrowsers', () => {
       browserName: 'Vivaldi',
       port: 53333,
     })
+  })
+})
+
+describe('Chrome approval endpoint', () => {
+  const host = { platform: 'darwin' as const, getuid: () => 501 }
+  const env = {
+    platform: host.platform,
+    home: '/fake',
+    localAppData: null,
+    configHome: null,
+    programFiles: [],
+  }
+  const run = vi.mocked(runTool)
+  const file = vi.mocked(readFile)
+  const listener = 'p42\nf8\nn127.0.0.1:9222\n'
+  const socket = 'p42\nf9\nn127.0.0.1:9222->127.0.0.1:51000\n'
+  const verify = createChromeSocketVerifier(host, run)
+
+  afterEach(() => {
+    vi.resetAllMocks()
+  })
+
+  it.each(['EPERM', 'EACCES'])(
+    'checks the signed listener after %s on the Chrome file',
+    async (code) => {
+      file.mockRejectedValueOnce({ code }).mockRejectedValue({ code: 'ENOENT' })
+      run.mockResolvedValueOnce(listener).mockResolvedValueOnce('')
+      expect(await findActivePort({ ...env, verifyChromeListener: verify })).toMatchObject({
+        browserId: 'chrome',
+        port: 9222,
+        portPath: null,
+        wsUrl: 'ws://127.0.0.1:9222/devtools/browser',
+      })
+      const [[tool, args], [signer, requirement]] = run.mock.calls
+      expect(tool).toBe('/usr/sbin/lsof')
+      expect(args).toEqual(
+        expect.arrayContaining(['-a', '-u', '501', '-i4TCP:9222', '-sTCP:LISTEN']),
+      )
+      expect(signer).toBe('/usr/bin/codesign')
+      expect(requirement).toEqual([
+        '--verify',
+        expect.stringMatching(/anchor apple generic.*identifier "com\.google\.Chrome".*EQHXZ8M8AV/),
+        '42',
+      ])
+    },
+  )
+
+  it('does not probe the real machine in an isolated environment', async () => {
+    file.mockRejectedValue({ code: 'EPERM' })
+    expect(await findActivePort(env)).toBeNull()
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('only probes after denied access to stable Chrome with no other readable port', async () => {
+    const verifyChromeListener = vi.fn(async () => true)
+    const local = { ...env, verifyChromeListener }
+    file.mockRejectedValue({ code: 'ENOENT' })
+    expect(await findActivePort(local)).toBeNull()
+    file.mockRejectedValueOnce({ code: 'EIO' })
+    expect(await findActivePort(local)).toBeNull()
+    file.mockResolvedValueOnce('9222\n/devtools/browser').mockRejectedValueOnce({ code: 'EPERM' })
+    expect(await findActivePort(local)).toBeNull()
+    file
+      .mockRejectedValueOnce({ code: 'EPERM' })
+      .mockResolvedValueOnce('54321\n/devtools/browser/valid')
+    expect(await findActivePort(local)).toMatchObject({ browserId: 'chrome-beta', port: 54321 })
+    file.mockRejectedValue({ code: 'EACCES' })
+    expect(await findActivePort({ ...local, platform: 'linux' })).toBeNull()
+    expect(verifyChromeListener).not.toHaveBeenCalled()
+  })
+
+  it('rejects an owner that fails signature verification', async () => {
+    file.mockRejectedValue({ code: 'EPERM' })
+    run.mockResolvedValueOnce(listener).mockRejectedValueOnce(new Error('codesign failed'))
+    expect(await findActivePort({ ...env, verifyChromeListener: verify })).toBeNull()
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    '',
+    socket,
+    'n127.0.0.1:9222\n',
+    listener.replace('42', 'oops'),
+    listener.replace('42', '0'),
+    listener + listener.replace('42', '43'),
+    listener.replace('127.0.0.1', '*'),
+  ])('rejects missing, invalid or ambiguous listener records (%j)', async (output) => {
+    run.mockResolvedValue(output)
+    expect(await verify()).toBe(false)
+    expect(run).toHaveBeenCalledOnce()
+  })
+
+  it('rejects unsupported hosts, missing UIDs and invalid peers before running tools', async () => {
+    for (const platform of ['linux', 'win32'] as const) {
+      expect(await createChromeSocketVerifier({ ...host, platform }, run)()).toBe(false)
+    }
+    expect(await createChromeSocketVerifier({ platform: 'darwin' }, run)()).toBe(false)
+    expect(await createChromeSocketVerifier({ ...host, getuid: () => -1 }, run)()).toBe(false)
+    for (const port of [0, -1, 1.5, 65_536, Number.NaN]) expect(await verify(port)).toBe(false)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('waits for Chrome to accept the exact peer before checking the signature', async () => {
+    run
+      .mockRejectedValueOnce({ code: 1 })
+      .mockResolvedValueOnce(socket.replace('51000', '51001'))
+      .mockResolvedValueOnce(socket)
+      .mockResolvedValueOnce('')
+    expect(await verify(51000)).toBe(true)
+    expect(run).toHaveBeenCalledTimes(4)
+    expect(run.mock.calls[0][1]).toContain('-sTCP:ESTABLISHED')
+    expect(run.mock.calls[3][0]).toBe('/usr/bin/codesign')
+  })
+
+  it('bounds retries and stops probing when the caller closes', async () => {
+    run.mockResolvedValue(listener)
+    expect(await verify(51000)).toBe(false)
+    expect(run).toHaveBeenCalledTimes(3)
+    run.mockClear()
+    expect(await verify(51000, () => run.mock.calls.length > 0)).toBe(false)
+    expect(run).toHaveBeenCalledOnce()
   })
 })

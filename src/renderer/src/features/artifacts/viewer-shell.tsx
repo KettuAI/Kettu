@@ -30,7 +30,6 @@ import {
   stepTocWidth,
 } from '@shared/markdown-toc'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { viewerCard } from '@renderer/lib/motion'
 import { cn } from '@renderer/lib/utils'
 import { useBackLayer } from '@renderer/stores/back-layers'
@@ -192,16 +191,11 @@ export function ArtifactShell({
       if (measured > 0) setWidth(measured)
     }
     syncWidth()
-    const resizeDefer = createShellResizeDeferrer(el, syncWidth)
     const observer = new ResizeObserver(([entry]) => {
-      if (resizeDefer.defer()) return
       if (entry) setWidth(Math.round(entry.contentRect.width))
     })
     observer.observe(el)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [])
 
   // Below wide the cards take turns: the right one folds the left, which comes back after it.

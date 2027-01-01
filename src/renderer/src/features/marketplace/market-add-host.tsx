@@ -10,12 +10,14 @@ import {
   type SmartAddKind,
   type SmartAddTab,
 } from '@shared/marketplace-discover'
+import { roleText, templateText } from '@shared/template-view'
 import type { ThemeInstallResult } from '@shared/themes'
 import { toast } from '@renderer/components/ui/toast'
 import type { Conflict } from '@renderer/features/settings/theme-replace-dialog'
 import { useReason } from '@renderer/features/settings/theme-reason'
 import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { useAvatarPacksStore } from '@renderer/stores/avatar-packs'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -26,6 +28,10 @@ import { MarketAddDialogs } from './market-add-dialogs'
 import { itemKey } from './model'
 import { usePluginInstall } from './plugin-hooks'
 import { installCardFolder } from '@renderer/stores/market-cards'
+import {
+  installBotTemplateFolder,
+  installMarketRoleFolder,
+} from '@renderer/stores/market-templates'
 import { avatarPackReady, readyToast } from './ready'
 import { retryWorkflows } from './workflow-actions'
 
@@ -243,7 +249,53 @@ export function useMarketAddController(): MarketAddController {
                 })
               } else {
                 readyToast(t('get.ready.installed', { name: item.name }), t('cards.where'))
-                if (single) setMarketplaceTab('installed', 'cards')
+                if (single) setMarketplaceTab('installed', 'themes')
+              }
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          } else if (item.kind === 'bot-template') {
+            try {
+              const added = await installBotTemplateFolder(scope.hostId, target)
+              if (!added.ok) {
+                toast(added.problems[0]?.message ?? t('templates.installFailed'), undefined, {
+                  tone: 'warning',
+                })
+              } else {
+                readyToast(
+                  t('get.ready.installed', {
+                    name: templateText(added.template, currentLocale()).name,
+                  }),
+                  t('templates.botWhere'),
+                )
+                if (single) setMarketplaceTab('installed', 'templates')
+              }
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          } else if (item.kind === 'role') {
+            try {
+              const added = await installMarketRoleFolder(scope.hostId, target)
+              if (!added.ok) {
+                toast(added.problems[0]?.message ?? t('templates.installFailed'), undefined, {
+                  tone: 'warning',
+                })
+              } else {
+                readyToast(
+                  t('get.ready.installed', {
+                    name: roleText(added.role, currentLocale()).name,
+                  }),
+                  t('templates.roleWhere'),
+                )
+                if (single) setMarketplaceTab('installed', 'templates')
               }
             } catch (error) {
               toast(

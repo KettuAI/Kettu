@@ -1,9 +1,10 @@
-// The tile of something the user publishes: a theme by its colors, a pack by its first face, and
-// everything else by its own icon or its kind's, as the Marketplace shows it to everyone.
+// The tile of something the user publishes: a theme by its colors, a pack by its first face, a Bot
+// template by its avatar, and everything else by its own icon or its kind's, as the Marketplace
+// shows it to everyone.
 
 import type { MineListing, PublishKind } from '@shared/market-publish'
 import type { MarketPublishAsk } from '@shared/thread'
-import { PackTile, SwatchTile } from './market-tiles'
+import { BotTemplateTile, PackTile, SwatchTile } from './market-tiles'
 import { usePublishedIcon } from './published-hooks'
 import { listingSubject } from './published-model'
 import type { TileSize } from './tile-art'
@@ -17,6 +18,9 @@ export function MineTile({ listing, size = 'row' }: { listing: MineListing; size
   }
   if (listing.kind === 'avatar-pack' && listing.avatarPack?.sample.length) {
     return <PackTile item={{ id: listing.id, avatarPack: listing.avatarPack }} size={size} />
+  }
+  if (listing.kind === 'bot-template' && listing.botTemplate?.avatar && !icon) {
+    return <BotTemplateTile name={listing.name} avatar={listing.botTemplate.avatar} size={size} />
   }
   return <ItemTile subject={listingSubject(listing, icon)} size={size} />
 }

@@ -451,6 +451,7 @@ describe('UTF-8 BOM JSON reading (#13436)', () => {
       agentRegistrationVersion: 1,
       remoteDirectVersion: 1,
       usageLogsVersion: 1,
+      closeSidePanelWithLastTabVersion: 1,
       startedSessionsLimitsVersion: 1,
       initialSetup: { done: true },
       onboarding: { done: true, step: 'welcome' },

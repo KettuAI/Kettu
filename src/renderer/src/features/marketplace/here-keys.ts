@@ -4,6 +4,7 @@ import { useMemo } from 'react'
 import { avatarPackHostKey, useAvatarPacksStore } from '@renderer/stores/avatar-packs'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useCards } from '@renderer/stores/market-cards'
+import { useBotTemplates, useMarketRoles } from '@renderer/stores/market-templates'
 import { useComputerThings } from './computer-things'
 import { presenceKeyOf, type DiscoverEntry } from './discover-model'
 import { useInstalledThemesForHost } from './theme-hooks'
@@ -18,16 +19,24 @@ export function useHereKeys(): HereKeys {
   const themes = useInstalledThemesForHost(hostId)
   const packs = useAvatarPacksStore((s) => s.packsByHost[avatarPackHostKey(hostId)])
   const cards = useCards(hostId)
+  const botTemplates = useBotTemplates(hostId)
+  const marketRoles = useMarketRoles(hostId)
   const mine = things.get(hostId)
   return useMemo(() => {
     const keys = new Set((mine ?? []).map((thing) => thing.key))
-    // Themes, avatar packs and cards are kept apart from the rest, by the listing each came from.
+    // Themes, avatar packs, cards, and templates are tracked by the listing each came from.
     const listings = new Set<string>()
     for (const theme of themes) if (theme.marketplace) listings.add(theme.marketplace.listingId)
     for (const { source } of packs ?? []) {
       if (source.kind === 'marketplace') listings.add(source.listingId)
     }
     for (const { source } of cards ?? []) {
+      if (source.kind === 'marketplace') listings.add(source.listingId)
+    }
+    for (const { source } of botTemplates ?? []) {
+      if (source.kind === 'marketplace') listings.add(source.listingId)
+    }
+    for (const { source } of marketRoles ?? []) {
       if (source.kind === 'marketplace') listings.add(source.listingId)
     }
     return {
@@ -37,5 +46,5 @@ export function useHereKeys(): HereKeys {
         return entry.kind === 'community' && listings.has(entry.item.id)
       },
     }
-  }, [mine, themes, packs, cards])
+  }, [mine, themes, packs, cards, botTemplates, marketRoles])
 }

@@ -20,7 +20,6 @@ import { itemKey } from '@renderer/features/marketplace/model'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '../turn-dots'
 import { errorMessage, hostAt } from '@renderer/lib/host'
-import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { cn } from '@renderer/lib/utils'
 import { openMarketplace, openWorkflowEditor } from '@renderer/stores/view'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
@@ -144,6 +143,7 @@ export function WorkflowLaunchCard({
     if (!aiDraft || openingEditor) return
     setOpeningEditor(true)
     try {
+      const { prepareWorkflowForHostSave } = await import('@renderer/lib/workflow-host-save')
       const prepared = prepareWorkflowForHostSave(aiDraft.yaml, hostId)
       const saved = await hostAt(hostId, 'workflows.save', {
         text: prepared.text,

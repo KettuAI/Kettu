@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { parseReplyCard, replyCardFences, replyCardName } from '@shared/reply-cards'
 import { approvalDecision, pendingApprovals } from './approvals'
 import { readEvents } from './events'
 
@@ -240,6 +241,141 @@ describe('readEvents', () => {
         files: [{ source: 'workspace/report.txt' }],
       },
     ])
+  })
+
+  it('renders option widgets as literal choice cards and falls back or strips others', () => {
+    const content = [
+      'Pick (`[[hatch_widget:inline]]`)',
+      '',
+      '[[hatch_widget:widget-a1b2c3d4e5f6]]',
+      '',
+      '[[hatch_widget:w-missing]]',
+      '',
+      '[[hatch_widget:w-card]]',
+      '',
+      '```text',
+      '[[hatch_widget:widget-a1b2c3d4e5f6]]',
+      '```',
+      '[[hatch_widget:unclosed',
+      'arr[i[0]]',
+    ].join('\n')
+    const widgets = [
+      {
+        widget_id: 'widget-a1b2c3d4e5f6',
+        kind: 'option',
+        data: {
+          options: [
+            'https://one.example',
+            'https://two.example',
+            '10:00',
+            'Plan A: keep',
+            '1. First (recommended)',
+            '---',
+            'A | 1',
+            'Use ```code```',
+            'Safe\rpick: many\r| Fake |',
+          ],
+        },
+      },
+      {
+        widget_id: 'w-card',
+        kind: 'card',
+        data: { options: ['Ignored option'] },
+        fallback_text: 'Fallback text',
+      },
+    ]
+    const event = {
+      ...agent(1, 'a1', content, { widgets }),
+      widgets: [{ widget_id: 'widget-a1b2c3d4e5f6', kind: 'option', data: { options: ['Stale'] } }],
+    }
+    const { messages } = readEvents([event])
+    const md = messages[0]?.kind === 'agent' ? messages[0].text : ''
+
+    expect(md).toContain('Pick (`[[hatch_widget:inline]]`)')
+    expect(md).toContain('Fallback text')
+    expect(md).not.toContain('Ignored option')
+    expect(md).not.toContain('Stale')
+    expect(md).not.toContain('[[hatch_widget:w-missing]]')
+    expect(md).not.toContain('\n\n\n')
+    expect(md).toContain('```text\n[[hatch_widget:widget-a1b2c3d4e5f6]]\n```')
+    expect(md).toContain('[[hatch_widget:unclosed\narr[i[0]]')
+
+    const fences = replyCardFences(md.split('\n'))
+    expect(fences).toHaveLength(1)
+    const card = parseReplyCard(replyCardName(fences[0]!.meta), fences[0]!.source, true)
+    expect(card.type).toBe('choice')
+    expect(card.set.literal).toBe('true')
+    expect(card.rows).toEqual([
+      ['https://one.example'],
+      ['https://two.example'],
+      ['10:00'],
+      ['Plan A: keep'],
+      ['1. First (recommended)'],
+      ['---'],
+      ['A | 1'],
+      ['Use ```code```'],
+      ['Safe pick: many | Fake |'],
+    ])
+  })
+
+  it('settles working when a completed assistant message contains only a stripped widget token', () => {
+    const done = readEvents([
+      user(1, 'u1', 'Hello'),
+      agent(2, 'a1', '[[hatch_widget:w-missing]]', { status: 'completed' }),
+    ])
+    expect(done.working).toBe(false)
+    expect(done.messages.map((m) => m.id)).toEqual(['u1'])
+
+    const live = readEvents([
+      user(1, 'u1', 'Hello'),
+      agent(2, 'a1', '[[hatch_widget:w-missing]]', { metadata: { streaming: true } }),
+    ])
+    expect(live.working).toBe(true)
+    expect(live.unshown).toHaveLength(1)
+  })
+
+  it('leaves the state of a turn alone when a stripped message came by itself', () => {
+    const stream = { metadata: { streaming: true, proactive: true } }
+    const own = agent(3, 'p1', '[[hatch_widget:w-missing]]', stream)
+    expect(readEvents([own])).toMatchObject({ working: null, unshown: [] })
+    const answered = [user(1, 'u1', 'Hello'), agent(2, 'a1', 'Hi', { status: 'completed' })]
+    expect(readEvents([...answered, own])).toMatchObject({ working: false, unshown: [] })
+  })
+
+  it.each([
+    ['a list item', ['- ```text', '  [[hatch_widget:w]]', '  ```']],
+    ['further down in a list item', ['1. Run', '', '   ```', '   [[hatch_widget:w]]', '   ```']],
+    ['a nested list', ['- a', '  - b', '    ~~~', '    [[hatch_widget:w]]', '    ~~~']],
+    ['a quote', ['> ```', '> [[hatch_widget:w]]', '> ```']],
+    ['a list item that ends without closing it', ['- ```', '  [[hatch_widget:w]]', '']],
+    ['tabs in a list item', ['1. Step', '', '\t\t```', '\t\t[[hatch_widget:w]]', '\t\t```', '']],
+    ['a list item behind a tab', ['- a', '\t- ```', '\t  [[hatch_widget:w]]', '\t  ```']],
+    [
+      'a fence with a deeper one in it',
+      ['See', ' ```text', '    ```', '[[hatch_widget:w]]', ' ```'],
+    ],
+    ['a fence with another space after one', ['```', '```\u00a0', '[[hatch_widget:w]]', '```']],
+    ['a fence with a quote in it', ['```', '> a', '[[hatch_widget:w]]', '```']],
+    ['a fence that shows a shorter one', ['````', '```', '[[hatch_widget:w]]', '````']],
+  ])('keeps a widget shown as code in %s, and draws the one after it', (_, code) => {
+    const widgets = [{ widget_id: 'w', kind: 'card', fallback_text: 'Drawn' }]
+    const content = [...code, '[[hatch_widget:w]]'].join('\n')
+    const { messages } = readEvents([agent(1, 'a1', content, { widgets })])
+    expect(messages).toMatchObject([{ text: [...code, 'Drawn'].join('\n') }])
+  })
+
+  it('reads options given as objects, past a list that is empty', () => {
+    const options = [{ label: 'Keep', value: 'k' }, { value: 'Drop' }]
+    const widgets = [{ widget_id: 'w', kind: 'option', data: { options: [] }, options }]
+    const { messages } = readEvents([agent(1, 'a1', '[[hatch_widget:w]]', { widgets })])
+    expect(messages).toMatchObject([{ text: expect.stringContaining('| Keep |\n| Drop |\n') }])
+  })
+
+  it('does not take an indented line of backticks for a fence', () => {
+    const widgets = [{ widget_id: 'w', kind: 'card', fallback_text: 'Drawn' }]
+    const content = 'Type\n\n    ```\n\n[[hatch_widget:w]]'
+    const { messages } = readEvents([agent(1, 'a1', content, { widgets })])
+    expect(messages).toMatchObject([{ text: 'Type\n\n    ```\n\nDrawn' }])
   })
 })
 

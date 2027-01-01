@@ -102,10 +102,11 @@ import {
 } from '@renderer/features/session/composer/drafts'
 import { draftAttachments } from '@renderer/stores/attachments'
 import { isFolderMissing, useProjectsStore } from '@renderer/stores/projects'
+import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desktop-session-store'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desktop-sessions'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
+import type { EncodedSquareAvatar } from '@shared/bot-avatar-image'
 import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from '@shared/bots'
 import type { ExternalProvider } from '@shared/external-bots'
 import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
@@ -115,10 +116,13 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { triggerOnDemandHostWake } from './host-wake'
 import { normalizeOpenSessionId } from '@renderer/lib/host-session-routing'
 import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
-import { readJson, writeRaw } from '@renderer/lib/storage'
+import { writeRaw } from '@renderer/lib/storage'
+import { ownSession } from '@renderer/lib/window-role'
 import { dropFormDrafts, newBotDraftKey } from '@renderer/stores/form-drafts'
 import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
 import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
+import { readSavedView, viewStorageKey } from '@renderer/stores/session-window-view'
+import { showOwnWindow } from '@renderer/stores/session-windows'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import {
   botOfPanel,
@@ -164,6 +168,8 @@ export interface BotPrefillDraft {
   name: string
   handle: string
   avatar: BotAvatar
+  /** The picture of an `image` avatar, which the Bot gets once it is made. */
+  upload?: EncodedSquareAvatar
   agentId: AgentId
   model: string | null
   effort: string | null
@@ -172,6 +178,8 @@ export interface BotPrefillDraft {
   description?: string
   roleMarkdown: string
   createdBy?: BotCreatedBy
+  fromTemplate?: BotFromTemplate
+  templateMeta?: BotTemplatePrefillMeta
   /** Originating proposal card so Create on New Bot settles it and resumes the proposing turn. */
   proposal?: { sessionId: string; entryId: string; hostId: string | null }
 }
@@ -233,17 +241,10 @@ type PageView =
   // of the server with that id, a step of the history of its own. `hostId`, when set, pins the
   // page to that host (null being this computer) instead of following the window's host. `from` is
   // the session whose side panel opened the listing, which its Back returns to.
-  | {
-      kind: 'marketplace'
-      item?: string
-      tab?: MarketplaceTab
-      /** The kind tab of Installed; set whenever `tab` is `installed`. */
-      subtab?: MarketplaceInstalledTab
-      hostId?: string | null
-      from?: SessionView
-    }
+  | MarketplaceRouteView
   // A task's page, opened from its row in the sidebar: its flowchart (default) or timeline.
-  | { kind: 'task'; taskId: string; flow?: true }
+  // `stepId` is the step it was opened for, at what waits for the user there.
+  | { kind: 'task'; taskId: string; flow?: true; stepId?: string }
   // Hybrid dual-mode workflow editor (visual canvas <-> YAML <-> AI rewrite), opened on demand.
   | { kind: 'workflow-editor'; workflowId: string | null; hostId?: string | null }
   // Unified Remote Desktop hub listing active/paused connections, paired desktop hosts, and local status.
@@ -278,70 +279,32 @@ export type ArtifactsSectionView =
 /** 例程板块可记忆的视图状态（列表页、单个例程详情页或新建例程页）。 */
 export type RoutinesSectionView = Extract<PageView, { kind: 'routines' | 'routine' }>
 
-/** The Marketplace section rail routes. */
-export type MarketplaceTab =
-  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'cards' | 'themes' | 'installed' | 'published'
+import type { BotFromTemplate } from '@shared/bot-templates'
+import {
+  makeMarketplaceView,
+  MARKETPLACE_INSTALLED_TABS,
+  MARKETPLACE_KETTU_TOOLS_ITEM,
+  persistableMarketplaceView,
+  readLastMarketplaceView,
+  readMarketplaceInstalledTab,
+  resolveMarketplaceRoute,
+  type BotTemplatePrefillMeta,
+  type MarketplaceInstalledTab,
+  type MarketplaceInstalledTabLink,
+  type MarketplaceRouteView,
+  type MarketplaceTab,
+  type MarketplaceTabLink,
+} from './view-marketplace'
 
-/** Routes of earlier versions that links may still name; each opens its new home. */
-export type MarketplaceTabLink = MarketplaceTab | 'updates' | 'builtin'
-
-/** What Installed can show: everything, or one kind of its filter row, in the order they stand. */
-export const MARKETPLACE_INSTALLED_TABS = [
-  'all',
-  'mcp',
-  'skills',
-  'workflows',
-  'plugins',
-  'themes',
-  'cards',
-  'builtin',
-] as const
-
-/** Everything that is installed, or one kind of it. */
-export type MarketplaceInstalledTab = (typeof MARKETPLACE_INSTALLED_TABS)[number]
-
-/** Installed tabs of earlier versions that links may still name. */
-export type MarketplaceInstalledTabLink =
-  MarketplaceInstalledTab | 'overview' | 'commands' | 'avatars'
-
-/** The `item` of the page Kettu's own tools had in earlier versions. */
-const MARKETPLACE_KETTU_TOOLS_ITEM = 'builtin:kettu'
-
-function isInstalledTab(value: unknown): value is MarketplaceInstalledTab {
-  return (MARKETPLACE_INSTALLED_TABS as readonly unknown[]).includes(value)
-}
-
-/** Reads a stored Installed tab, falling back to everything. */
-export function readMarketplaceInstalledTab(value: unknown): MarketplaceInstalledTab {
-  return isInstalledTab(value) ? value : 'all'
-}
-
-/** The tab of Installed a link names now; null for one that no longer exists. */
-function installedTabOf(
-  link: MarketplaceInstalledTabLink | undefined,
-): MarketplaceInstalledTab | null {
-  // Avatar packs stand with the themes, and the overview is Installed with no filter lit.
-  if (link === 'avatars') return 'themes'
-  if (link === 'overview') return 'all'
-  return isInstalledTab(link) ? link : null
-}
-
-/**
- * Maps a Marketplace route, old ones included, to the page it opens now: Updates opens Installed,
- * Built into Kettu opens its tab of Installed, and an Installed tab that no longer exists opens the
- * last tab the user looked at.
- */
-export function resolveMarketplaceRoute(
-  tab: MarketplaceTabLink | undefined,
-  subtab: MarketplaceInstalledTabLink | undefined,
-  lastInstalledTab: MarketplaceInstalledTab,
-): { tab: MarketplaceTab | undefined; subtab?: MarketplaceInstalledTab } {
-  if (tab === 'builtin' || subtab === 'builtin') {
-    return { tab: 'installed', subtab: 'builtin' }
-  }
-  const next: MarketplaceTab | undefined = tab === 'updates' ? 'installed' : tab
-  if (next !== 'installed') return { tab: next }
-  return { tab: next, subtab: installedTabOf(subtab) ?? lastInstalledTab }
+export {
+  MARKETPLACE_INSTALLED_TABS,
+  readLastMarketplaceView,
+  readMarketplaceInstalledTab,
+  resolveMarketplaceRoute,
+  type MarketplaceInstalledTab,
+  type MarketplaceInstalledTabLink,
+  type MarketplaceTab,
+  type MarketplaceTabLink,
 }
 
 // An artifact in the viewer, which Back leaves for what the main area showed before; `history`
@@ -492,8 +455,10 @@ export {
 interface ViewStore {
   /** The regular New session draft's choices, kept while another view replaces its pane. */
   newSessionDraft: Extract<PaneView, { kind: 'new' }> | null
-  /** 最近一次停留的市场视图状态；从其他页面或会话切回市场时用于恢复原位（非持久化）。 */
+  /** 最近一次停留的市场视图状态；从其他页面或会话切回市场时用于恢复原位，并持久化跨重启恢复。 */
   lastMarketplaceView: MarketplaceView | null
+  /** 本次应用会话内是否已进入过市场（非持久化，用于区分首次打开与切回原位）。 */
+  marketplaceVisited: boolean
   /** The Installed tab the user looked at last, which Installed opens on. */
   marketplaceInstalledTab: MarketplaceInstalledTab
   /** 最近一次停留的产出品板块视图状态；从其他页面或会话切回产出品时用于恢复原位（非持久化）。 */
@@ -515,6 +480,8 @@ interface ViewStore {
   lastViewedSession: LastViewedSessionTarget | null
   /** Columns of panes, and the pane in focus; the pane's view mirrors `main`. */
   layout: Layout
+  /** Monotonic sequence incremented on atomic created-session handoffs so MainArea commits without a stale New session frame. */
+  createdHandoffSeq: number
   /** The panes the split has room to show, as it measures its box. */
   visiblePanes: string[]
   /**
@@ -703,11 +670,13 @@ interface Persisted {
   artifactsDisplay?: { arrange?: string; group?: string; sort?: string }
   /** Under a new name since every kind shows together: earlier runs always saved one kind. */
   marketplaceInstalledShows?: MarketplaceInstalledTab
+  /** Last visited Marketplace route snapshot restored across restarts. */
+  lastMarketplaceView?: MarketplaceView | null
 }
 
-const KEY = 'view:v1'
 ensureSessionStorageMigrated()
-const saved = readJson<Partial<Persisted>>(KEY, {})
+const KEY = viewStorageKey()
+const saved = readSavedView() as Partial<Persisted>
 
 /** 从持久化存储读取 `hostFilter`，向后兼容旧版 `null`、`THIS_COMPUTER`、远端 ID 与新版 `ONLINE_HOSTS`。 */
 export function readHostFilter(value: unknown): string | null {
@@ -724,10 +693,16 @@ export function updateMigratedLastSessionId(from: string, to: string): void {
   if (lastSessionId === from) lastSessionId = to
 }
 
+const initialMarketplaceInstalledTab = readMarketplaceInstalledTab(saved.marketplaceInstalledShows)
+
 export const useViewStore = create<ViewStore>()(() => ({
   newSessionDraft: null,
-  lastMarketplaceView: null,
-  marketplaceInstalledTab: readMarketplaceInstalledTab(saved.marketplaceInstalledShows),
+  lastMarketplaceView: readLastMarketplaceView(
+    saved.lastMarketplaceView,
+    initialMarketplaceInstalledTab,
+  ),
+  marketplaceVisited: false,
+  marketplaceInstalledTab: initialMarketplaceInstalledTab,
   lastArtifactsView: null,
   lastRoutinesView: null,
   sidebarResetSeq: { overview: 0, usage: 0, routines: 0, artifacts: 0 },
@@ -783,6 +758,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   sideArtifactPage: {},
   sidePaneMaximized: false,
   retainedSidePanel: null,
+  createdHandoffSeq: 0,
   artifactsView: { arrange: savedArrange(saved.artifactsDisplay) },
 }))
 
@@ -951,6 +927,23 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   }
 }
 
+/** Takes over the panel its session's own window left, as this window docks its panes. */
+export function adoptPanel(panel: string, left: Record<string, unknown>): void {
+  useViewStore.setState((s) => {
+    const { terminalPlacement, boardPlacement } = s
+    const from = savedPanels({ ...left, terminalPlacement, boardPlacement })
+    const changes: Partial<ViewStore> = {}
+    for (const map of PANEL_MAPS) {
+      const entries: Record<string, unknown> = { ...s[map] }
+      const kept = from[map][panel]
+      if (kept === undefined) delete entries[panel]
+      else entries[panel] = kept
+      Object.assign(changes, { [map]: entries })
+    }
+    return changes
+  })
+}
+
 /** The entries of a saved map whose value is a string. */
 function savedStrings(value: unknown): Record<string, string> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
@@ -1116,6 +1109,7 @@ function serializePersistedView(state: ViewStore): string {
     layout: saveLayout(state.layout),
     artifactsDisplay: state.artifactsView,
     marketplaceInstalledShows: state.marketplaceInstalledTab,
+    lastMarketplaceView: persistableMarketplaceView(state.lastMarketplaceView),
   }
   return JSON.stringify(persisted)
 }
@@ -1178,7 +1172,8 @@ useViewStore.subscribe((state, previous) => {
     state.floatingBoardOpen === previous.floatingBoardOpen &&
     state.layout === previous.layout &&
     state.artifactsView === previous.artifactsView &&
-    state.marketplaceInstalledTab === previous.marketplaceInstalledTab
+    state.marketplaceInstalledTab === previous.marketplaceInstalledTab &&
+    state.lastMarketplaceView === previous.lastMarketplaceView
   ) {
     return
   }
@@ -1857,6 +1852,11 @@ export function guardViewChange(
   proceed: () => void,
   options?: { leavesSettings?: boolean; leavesMain?: boolean },
 ): boolean {
+  // Another view of a session's window opens in the main window, so nothing is left here.
+  if (ownSession()) {
+    proceed()
+    return true
+  }
   const s = useViewStore.getState()
   const scopes: UnsavedGuardScope[] = []
   if ((options?.leavesSettings ?? true) && s.settings.open) scopes.push('settings')
@@ -1874,6 +1874,7 @@ export function openSession(
   options?: { created?: boolean },
 ): void {
   const sessionId = normalizeOpenSessionId(rawId, projectPath)
+  if (showOwnWindow(sessionId)) return
   const before = useViewStore.getState()
   const leavesMain = before.main.kind !== 'session' || before.main.sessionId !== sessionId
   guardViewChange(
@@ -2204,6 +2205,7 @@ export function showCreatedSession(
         ...(clearDraft ? { newSessionDraft: null } : {}),
         ...(handedPanels ?? {}),
         retainedSidePanel,
+        createdHandoffSeq: s.createdHandoffSeq + 1,
       }
     }),
   )
@@ -3006,7 +3008,7 @@ export function openBotEditor(
  * - 无参调用（如点击侧边栏「市场」或命令面板入口）时：
  *   - 若当前在其他会话/页面，恢复离开前最后停留的市场视图（并标记恢复滚动位置）；
  *   - 若当前仅被设置浮层遮挡，关闭设置并保持底层市场页面原样；
- *   - 若当前已停留在市场页内，再次点击则回到市场首页（保留当前显式选中的主机，已在首页则不变）。
+ *   - 若当前已停留在市场页内，保持原地不动（回发现首页使用市场顶栏的「发现」）。
  */
 export function openMarketplace(options?: {
   item?: string
@@ -3032,18 +3034,10 @@ export function openMarketplace(options?: {
 
       useViewStore.setState((s) => {
         if (!hasExplicitTarget) {
-          // 当前已经在市场页且未被设置浮层遮挡时，再次点击市场入口回到市场首页。
+          // 当前已经在市场页且未被设置浮层遮挡时，保持原地不动。
           if (s.main.kind === 'marketplace' && !s.settings.open) {
-            const alreadyHome =
-              !s.main.item &&
-              (!s.main.tab || s.main.tab === 'all') &&
-              !s.main.subtab &&
-              !s.main.from
-            if (alreadyHome) {
-              return s.lastMarketplaceView === s.main ? s : { lastMarketplaceView: s.main }
-            }
-            const home = marketplaceView(undefined, undefined, undefined, undefined)
-            return { main: home, lastMarketplaceView: home }
+            if (s.lastMarketplaceView === s.main && s.marketplaceVisited) return s
+            return { lastMarketplaceView: s.main, marketplaceVisited: true }
           }
 
           // 从设置浮层切回底层市场页，或从其他会话/页面切回上次停留的市场位置。
@@ -3058,6 +3052,7 @@ export function openMarketplace(options?: {
           return {
             main: target,
             lastMarketplaceView: target,
+            marketplaceVisited: true,
             settings: { ...s.settings, open: false },
           }
         }
@@ -3093,6 +3088,7 @@ export function openMarketplace(options?: {
         return {
           main: next,
           lastMarketplaceView: next,
+          marketplaceVisited: true,
           settings: { ...s.settings, open: false },
           ...(route.subtab ? { marketplaceInstalledTab: route.subtab } : {}),
         }
@@ -3119,6 +3115,7 @@ export function setMarketplaceTab(tab: MarketplaceTabLink, subtab?: MarketplaceI
       return {
         main: next,
         lastMarketplaceView: next,
+        marketplaceVisited: true,
         ...(route.subtab ? { marketplaceInstalledTab: route.subtab } : {}),
       }
     })
@@ -3134,7 +3131,12 @@ export function setMarketplaceSubtab(subtab: MarketplaceInstalledTab): void {
     useViewStore.setState((s) => {
       if (s.main.kind !== 'marketplace' || s.main.item) return s
       const next = marketplaceView(undefined, 'installed', s.main.hostId, subtab)
-      return { main: next, lastMarketplaceView: next, marketplaceInstalledTab: subtab }
+      return {
+        main: next,
+        lastMarketplaceView: next,
+        marketplaceVisited: true,
+        marketplaceInstalledTab: subtab,
+      }
     }),
   )
 }
@@ -3186,29 +3188,24 @@ export function replaceMarketplaceItem(item: string, next: string): void {
   )
 }
 
-function marketplaceView(
-  item: string | undefined,
-  tab: MarketplaceTab | undefined,
-  hostId?: string | null,
-  subtab?: MarketplaceInstalledTab,
-): MarketplaceView {
-  return {
-    kind: 'marketplace',
-    ...(item ? { item } : {}),
-    ...(tab && tab !== 'all' ? { tab } : {}),
-    ...(tab === 'installed' && subtab ? { subtab } : {}),
-    ...(hostId !== undefined ? { hostId } : {}),
-  }
-}
+const marketplaceView = makeMarketplaceView
 
 /** A task's page, on its flowchart by default unless `flow: false` asks for its timeline. */
-export function openTask(taskId: string, { flow = true }: { flow?: boolean } = {}): void {
+export function openTask(
+  taskId: string,
+  { flow = true, stepId }: { flow?: boolean; stepId?: string } = {},
+): void {
   const before = useViewStore.getState()
   guardViewChange(
     () => {
       if (shownTaskId(useViewStore.getState()) === taskId) openAgainListener?.({ taskId })
       useViewStore.setState((s) => ({
-        main: flow ? { kind: 'task', taskId, flow: true } : { kind: 'task', taskId },
+        main: {
+          kind: 'task',
+          taskId,
+          ...(flow ? { flow: true as const } : {}),
+          ...(stepId ? { stepId } : {}),
+        },
         settings: { ...s.settings, open: false },
       }))
     },
@@ -4868,6 +4865,7 @@ export function artifactPageShown(panel: string, seq: number): void {
 
 /** The session, with the artifact beside its thread. */
 export function openSessionWithArtifact(sessionId: string, projectPath: string, id: string): void {
+  if (showOwnWindow(sessionId, { artifactId: id })) return
   guardViewChange(() => {
     openSession(sessionId, projectPath)
     openArtifactTab(sessionId, id)
@@ -5592,6 +5590,24 @@ export function restoreLayout(layout: Layout): void {
   }))
 }
 
+/** Shows a page or New session as it is given, over what the main area showed. */
+export function showMainView(view: Exclude<HistoryView, { kind: 'launch' | 'session' }>): void {
+  useViewStore.setState((s) => {
+    const settings = { ...s.settings, open: false }
+    if (view.kind === 'new' && 'agentId' in view) {
+      return { ...withLayout(s, showViewInLayout(s.layout, view as PaneView), true), settings }
+    }
+    return {
+      main: view as Page,
+      settings,
+      ...(view.kind === 'marketplace'
+        ? { lastMarketplaceView: view, marketplaceVisited: true }
+        : {}),
+      ...(view.kind === 'routines' || view.kind === 'routine' ? { lastRoutinesView: view } : {}),
+    }
+  })
+}
+
 const HISTORY_LIMIT = 50
 
 /** Whether a view of the history can still show, or went with what it showed. */
@@ -5827,7 +5843,9 @@ function applyStep(s: ViewStore, step: Step): Partial<ViewStore> {
         layout,
         main: step.page,
         retainedSidePanel: nextRetainedSidePanel(s, layout, s.projectPath),
-        ...(step.page.kind === 'marketplace' ? { lastMarketplaceView: step.page } : {}),
+        ...(step.page.kind === 'marketplace'
+          ? { lastMarketplaceView: step.page, marketplaceVisited: true }
+          : {}),
         ...(isArtifactsSection(step.page) ? { lastArtifactsView: step.page } : {}),
         ...(step.page.kind === 'routines' || step.page.kind === 'routine'
           ? { lastRoutinesView: step.page }

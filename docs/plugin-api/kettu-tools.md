@@ -35,6 +35,7 @@ Gives `{ tools }`, the tools this plugin may call right now: those under its per
 | Option    | What it does                                                                                                                 |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `project` | The project the tool works in: the folder of a project in Kettu, or its `projectKey`                                         |
+| `asChild` | With `start_session`, `true` nests under an unarchived top-level user `session` (calling, started, or `sessions.control`)    |
 | `session` | The session whose agent called your plugin's tool, while that call runs; see [Working for a session](#working-for-a-session) |
 
 | Answer   | What it holds                                                         |
@@ -138,7 +139,7 @@ exports.check = async ({ url }, { session }) => {
 }
 ```
 
-The session can be named until the function returns, not from a timer or an event later, and no other session can.
+The session can be named until the function returns, not from a timer or an event later, and no other session can. With `start_session` and `asChild: true`, `session` may also name a session your plugin started, or (with `sessions.control`) one in the sidebar; in all three cases it must be an unarchived top-level user session on the same host and in the same project.
 
 What your plugin does for such a call goes no further than the session that made it. When that session may do less than the user lets your plugin do, as the chat of a group whose members may only read, then the sessions, messages, Routines and Bot work that come of the call are held to its level, and what goes past it is refused. This covers what your function does after it returned, from its own timers and answers, also when the session is gone by then: it stays at the level the session had.
 
@@ -311,6 +312,7 @@ Tabs, terminals, simulators, control of the desktop and SSH connections the scri
 | `escalate_work_request`      | it only does something for the agent of a session, in its own turn or conversation |
 | `list_bot_channel_targets`   | it only does something for the agent of a session, in its own turn or conversation |
 | `list_skills`                | it only does something for the agent of a session, in its own turn or conversation |
+| `manage_task`                | it only does something for the agent of a session, in its own turn or conversation |
 | `marketplace_check`          | it publishes or reports something under the user’s own name                        |
 | `marketplace_convert`        | it publishes or reports something under the user’s own name                        |
 | `marketplace_delete`         | it publishes or reports something under the user’s own name                        |

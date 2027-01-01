@@ -2,11 +2,16 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { subagentRunning } from '@shared/session-groups'
-import type { StopReason, SubagentInfo, ThreadEntry, ToolEntry } from '@shared/thread'
+import type { StopReason, SubagentInfo, ThreadEntry, ThreadState, ToolEntry } from '@shared/thread'
 import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { errorMessage, host } from '@renderer/lib/host'
 import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
-import { observeSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
+import {
+  observeSession,
+  registerLiveViewer,
+  useThreadsStore,
+  type Replica,
+} from '@renderer/stores/threads'
 import { subagentRan, type SubagentRan } from './model'
 
 export { subagentRunning }
@@ -152,26 +157,38 @@ export function readSubagent(
   return run
 }
 
+const digestsOfState = new WeakMap<ThreadState, SubagentDigest>()
+
+/** The digest of a loaded thread, worked out once for all that show it. */
+function loadedDigest(
+  state: ThreadState,
+  { older, gap }: Pick<Replica, 'older' | 'gap'>,
+): SubagentDigest {
+  const complete = older === null && gap === null
+  const known = digestsOfState.get(state)
+  // An earlier page can turn out to be the first without a change to the thread itself.
+  if (known && (known.tools !== null) === complete) return known
+  const digest = digestOf(
+    state.order.map((id) => state.byId[id]),
+    complete,
+    state.session.subagent,
+  )
+  digestsOfState.set(state, digest)
+  return digest
+}
+
 /** The digest of a sub-agent's thread: its replica's when one is loaded, else the read kept. */
 export function useSubagentDigest(childId: string | undefined): SubagentDigest | null {
-  const replica = useThreadsStore((s) => (childId ? s.replicas[childId] : undefined))
+  // Not the thread itself, which a card would still hold after the store has let it go.
+  const loaded = useThreadsStore((s) => {
+    const replica = childId ? s.replicas[childId] : undefined
+    return replica?.state ? loadedDigest(replica.state, replica) : null
+  })
   const read = useSyncExternalStore(subscribeReads, () =>
     childId ? reads.get(childId) : undefined,
   )
-  return useMemo(() => {
-    const state = replica?.state
-    if (state) {
-      return digestOf(
-        state.order.map((id) => state.byId[id]),
-        replica.older === null && replica.gap === null,
-        state.session.subagent,
-      )
-    }
-    return read?.digest ?? null
-  }, [replica, read])
+  return loaded ?? read?.digest ?? null
 }
-
-const digestsOfState = new WeakMap<object, SubagentDigest>()
 
 /** A sub-agent's digest and its token total, as `useSubagentDigests` gives them. */
 export interface SubagentDigestOf {
@@ -193,15 +210,7 @@ export function useSubagentDigests(ids: readonly string[]): Record<string, Subag
         out[id] = { digest: reads.get(id)?.digest ?? null, tokens: null }
         return
       }
-      let digest = digestsOfState.get(state)
-      if (!digest) {
-        digest = digestOf(
-          state.order.map((entryId) => state.byId[entryId]),
-          replica.older === null && replica.gap === null,
-          state.session.subagent,
-        )
-        digestsOfState.set(state, digest)
-      }
+      const digest = loadedDigest(state, replica)
       out[id] = { digest, tokens: state.session.usage?.tokens?.total ?? null }
     })
     return out

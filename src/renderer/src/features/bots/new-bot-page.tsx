@@ -67,24 +67,24 @@ import { useOtherHosts } from '@renderer/stores/hosts'
 import {
   openBot,
   openBotEditor,
+  openMarketplace,
   openNewSession,
   useViewStore,
   type BotPrefillDraft,
 } from '@renderer/stores/view'
 import { fileNewBot } from '@renderer/features/sidebar/bot-group-actions'
 import { AgentModelPicker, type AgentChoice } from './agent-model-picker'
-import {
-  AvatarPicker,
-  type PendingAvatarUpload,
-  type PendingPackAvatarSelection,
-} from './avatar-picker'
+import type { PendingAvatarUpload } from './avatar-image'
+import { AvatarPicker, type PendingPackAvatarSelection } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
 import { BotDescriptionField } from './bot-description-field'
 import { BotSettingsStyles } from './bot-settings-styles'
 import { mergeGrants, useBotAgentChoices, useBotTargets, useSshServers } from './bot-page-model'
 import { ExternalConnectPage, NewBotKind } from './external/connect-page'
 import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
+import { addTemplateRoutines } from './template-extras'
 import './bot-pages.css'
+import './bot-template.css'
 
 const DEFAULT_AVATAR: BotAvatarSpec = DEFAULT_BOT_AVATAR
 
@@ -232,7 +232,7 @@ function NewBotForm({
       handleTouched: Boolean(prefill),
       avatar: prefill?.avatar ?? start?.avatar ?? DEFAULT_AVATAR,
       avatarTouched: Boolean(prefill?.avatar),
-      upload: null,
+      upload: prefill?.upload ?? null,
       pendingPack: null,
       role: prefill ? prefill.roleMarkdown : start ? t(`examples.${start.id}.role`) : '',
       ownDescription: prefill?.description || null,
@@ -458,6 +458,7 @@ function NewBotForm({
               roleMarkdown: role,
               ...(syncMode === 'replica' ? { syncMode } : {}),
               ...(proposal && prefill?.createdBy ? { createdBy: prefill.createdBy } : {}),
+              ...(prefill?.fromTemplate ? { fromTemplate: prefill.fromTemplate } : {}),
             },
             home,
           ),
@@ -487,6 +488,13 @@ function NewBotForm({
         ).catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
       }
       if (groupName) fileNewBot(home, outcome.bot, groupName)
+      if (prefill?.templateMeta) {
+        void addTemplateRoutines(
+          { id: outcome.bot.id, agentId: choice.agentId, timeLimit: limits.timeLimitMinutes },
+          home,
+          prefill.templateMeta.routines,
+        )
+      }
       const completion = resolveCreateCompletion({
         mounted: mountedRef.current,
         submitted: submittedDraft,
@@ -530,7 +538,66 @@ function NewBotForm({
             void create()
           }}
         >
-          <div className="kbn__eyebrow">{t('create.eyebrow')}</div>
+          <div className="kbn__eyebrow">
+            <span>{t('create.eyebrow')}</span>
+            <button
+              type="button"
+              className="kbn__market-link"
+              onClick={() => openMarketplace({ tab: 'templates' })}
+            >
+              {t('create.browseTemplates')}
+            </button>
+          </div>
+          {prefill?.templateMeta && (
+            <div className="kbn-tpl-card">
+              <div className="kbn-tpl-card__head">
+                <strong>
+                  {t('create.fromTemplateTitle', { name: prefill.templateMeta.templateName })}
+                </strong>
+                {prefill.templateMeta.templateVersion && (
+                  <code>v{prefill.templateMeta.templateVersion}</code>
+                )}
+              </div>
+              {prefill.templateMeta.packRef && (
+                <p className="kbn-tpl-card__line">
+                  {t('create.templatePackHint', { pack: prefill.templateMeta.packRef })}
+                </p>
+              )}
+              {prefill.templateMeta.grants.length > 0 && (
+                <p className="kbn-tpl-card__line">
+                  {t('create.templateGrantsHint', {
+                    items: prefill.templateMeta.grants
+                      .map((g) => `${g.label ?? g.kind} (${g.level})`)
+                      .join(', '),
+                  })}
+                </p>
+              )}
+              {(prefill.templateMeta.skills.length > 0 || prefill.templateMeta.mcp.length > 0) && (
+                <p className="kbn-tpl-card__line">
+                  {t('create.templateToolsHint', {
+                    items: [
+                      ...prefill.templateMeta.skills.map((s) => s.ref),
+                      ...prefill.templateMeta.mcp.map((m) => m.ref),
+                    ].join(', '),
+                  })}
+                </p>
+              )}
+              {prefill.templateMeta.routines.length > 0 && (
+                <p className="kbn-tpl-card__line">
+                  {t('create.templateRoutinesHint', {
+                    count: prefill.templateMeta.routines.length,
+                  })}
+                </p>
+              )}
+              {prefill.templateMeta.incompleteRoutines.length > 0 && (
+                <p className="kbn-tpl-card__line">
+                  {t('create.templateRoutinesIncomplete', {
+                    names: prefill.templateMeta.incompleteRoutines,
+                  })}
+                </p>
+              )}
+            </div>
+          )}
           {!prefill && (
             <NewBotKind
               value="own"

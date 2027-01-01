@@ -9,6 +9,7 @@ import {
   type Workbook,
   type WorkbookSheet,
 } from '@shared/artifact-sheet'
+import { sheetCsv } from '@shared/sheet-csv'
 import { hiddenLines } from '@shared/sheet-lines'
 import { officeFileLost } from '../office-summary'
 import { workbookXlsx, xlsxWorkbook } from './xlsx'
@@ -175,6 +176,35 @@ describe('what an .xlsx file hides', () => {
     expect(Array.from({ length: 10 }, (_, r) => lines.row(r))).toEqual([
       ...[false, false, true, true, true, true, false, false, true, false],
     ])
+  })
+
+  it.each([
+    ['<customFilter val="*foo*"/>', 'seafood'],
+    ['<customFilter val="a?b"/>', 'axb'],
+    ['<customFilter operator="notEqual" val="a?b"/>', 'foo'],
+  ])('drops only the column containing %s', async (rule, text) => {
+    const fill = (sheet: ExcelJS.Worksheet) => {
+      sheet.getColumn(1).values = ['ID', 'a~~b', '~*?', '~*x']
+      sheet.getColumn(2).values = ['Text', text, 'axb', 'afoo']
+      sheet.getColumn(3).values = ['Key', 'a', 'a*', 'a']
+      for (const row of [3, 4]) sheet.getRow(row).hidden = true
+    }
+    const column = (id: number, rules: string) =>
+      `<filterColumn colId="${id}"><customFilters>${rules}</customFilters></filterColumn>`
+    const filter =
+      '<autoFilter ref="A1:C4">' +
+      column(0, '<customFilter val="a~~~~b"/><customFilter val="~~~*~?"/>') +
+      column(1, `<customFilter val="other"/>${rule}`) +
+      column(2, '<customFilter operator="lessThanOrEqual" val="a*"/>') +
+      '</autoFilter>'
+    const insert = (xml: string) => xml.replace('</sheetData>', `$&${filter}`)
+    const { book, lost, again } = await savedBack(await made(fill, { [SHEET]: insert }))
+    const sheet = book.sheets[0]!
+    expect(lost).toEqual([{ kind: 'filters', count: 1 }])
+    expect(Object.keys(sheet.filter?.columns ?? {})).toEqual(['A', 'C'])
+    expect(sheet.hiddenRows).toEqual(['3'])
+    expect(sheetCsv(book, sheet)).toBe(`ID,Text,Key\r\na~~b,${text},a\r\n`)
+    expect(again.sheets[0]!.filter).toEqual(sheet.filter)
   })
 
   it('opens on a sheet that shows, and refuses a workbook that shows none', async () => {

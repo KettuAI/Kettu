@@ -8,6 +8,7 @@ import {
   ArrowDataTransferHorizontalIcon,
   Book02Icon,
   BookOpen01Icon,
+  BotIcon,
   BrowserIcon,
   Briefcase01Icon,
   Calculator01Icon,
@@ -39,6 +40,7 @@ import {
   SmartPhone01Icon,
   SparklesIcon,
   TestTube01Icon,
+  UserStar01Icon,
   Wrench01Icon,
   Xls01Icon,
 } from '@hugeicons/core-free-icons'
@@ -47,9 +49,13 @@ import type { McpSpec, PluginHarness } from '@shared/marketplace'
 import { inferSkillScenario, type SkillScenario } from '@shared/marketplace-discover'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import { kettuId, type CommunityItem } from '@shared/market-community'
+import type { MarketIcon } from '@shared/market-publish'
 import klingUrl from '@lobehub/icons-static-svg/icons/kling-color.svg'
 import { brandMark, type Mark } from './brand-marks'
 import { pluginName } from './model'
+import { tileColorFor } from './tile-color'
+
+export { tileColorFor }
 
 /** What a tile stands for. `name` is a skill's or a server's name as its source gives it. */
 export type TileSubject =
@@ -76,6 +82,8 @@ export type TileSubject =
   | { kind: 'workflow'; id: string; source: WireWorkflowEntry['source'] }
   | { kind: 'theme'; name: string }
   | { kind: 'card'; name: string }
+  | { kind: 'bot-template'; name: string }
+  | { kind: 'role'; name: string }
   | {
       // A Kettu plugin: the icon its package carries, else a glyph on a color its name picks.
       kind: 'kettu-plugin'
@@ -84,6 +92,8 @@ export type TileSubject =
       marks: boolean
       /** The package's own icon, as a data URL. */
       icon: string | null
+      /** Where a listing's icon is read from while `icon` is not here. */
+      image?: MarketIcon | null
     }
 
 export type TileSize = 'small' | 'compact' | 'row' | 'big'
@@ -126,11 +136,13 @@ export const kettuPluginSubject = (plugin: {
   name: string
   official?: boolean
   icon?: string | null
+  image?: MarketIcon | null
 }): TileSubject => ({
   kind: 'kettu-plugin',
   name: plugin.name,
   marks: plugin.official === true,
   icon: plugin.icon ?? null,
+  ...(plugin.image ? { image: plugin.image } : {}),
 })
 
 export const workflowSubject = (workflow: {
@@ -147,12 +159,16 @@ export const themeSubject = (name: string): TileSubject => ({ kind: 'theme', nam
 /** `name` is the card's id, by which it gets its glyph and color. */
 export const cardSubject = (name: string): TileSubject => ({ kind: 'card', name })
 
+export const botTemplateSubject = (name: string): TileSubject => ({ kind: 'bot-template', name })
+
+export const roleSubject = (name: string): TileSubject => ({ kind: 'role', name })
+
 /**
  * A listing's tile: a plugin's own icon, else its kind's glyph, and a maker's mark only for Kettu's
  * own publisher, since anyone else may take a name.
  */
 export function communitySubject(
-  item: Pick<CommunityItem, 'id' | 'kind' | 'harness' | 'slug' | 'icon'> & {
+  item: Pick<CommunityItem, 'id' | 'kind' | 'harness' | 'slug' | 'icon' | 'iconImage'> & {
     official?: boolean
     description?: string
     category?: string | null
@@ -161,6 +177,8 @@ export function communitySubject(
 ): TileSubject {
   // A card has a picture of what it draws, not of who made it.
   if (item.kind === 'card') return cardSubject(item.slug)
+  if (item.kind === 'bot-template') return botTemplateSubject(item.slug)
+  if (item.kind === 'role') return roleSubject(item.slug)
   const official = item.official === true
   if (item.kind === 'skill') {
     return skillSubject(
@@ -176,7 +194,12 @@ export function communitySubject(
   if (item.kind === 'workflow') return workflowSubject({ id: item.slug, source: 'community' })
   if (item.kind === 'theme' || item.kind === 'avatar-pack') return themeSubject(item.slug)
   if (item.kind === 'agent-plugin') {
-    return kettuPluginSubject({ name: item.slug, official, icon: item.icon })
+    return kettuPluginSubject({
+      name: item.slug,
+      official,
+      icon: item.icon,
+      image: item.iconImage,
+    })
   }
   if (item.kind === 'plugin') {
     return pluginSubject({
@@ -307,26 +330,8 @@ function categoryGlyph(category: string | null): IconSvgElement {
 }
 
 // The colors a Kettu plugin's tile picks from by its name, the draft's mix of warm and cool.
-const KETTU_PLUGIN_COLORS = [
-  'var(--tile-violet)',
-  'var(--tile-sky)',
-  'var(--tile-teal)',
-  'var(--tile-emerald)',
-  'var(--tile-pink)',
-  'var(--tile-cyan)',
-  'var(--tile-amber)',
-  'var(--tile-slate)',
-]
-
 function nameColor(name: string): string {
-  let hash = 0
-  for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0
-  return KETTU_PLUGIN_COLORS[hash % KETTU_PLUGIN_COLORS.length]!
-}
-
-/** The tile color a name or account always gets. */
-export function tileColorFor(key: string): string {
-  return nameColor(key)
+  return tileColorFor(name)
 }
 
 // Known aliases and hostnames that map imported or local MCP servers to a bundled brand mark.
@@ -456,6 +461,12 @@ export function tileArt(subject: TileSubject): Art {
   if (subject.kind === 'card') {
     const icon = CARD_GLYPHS.find(([word]) => word.test(subject.name))?.[1] ?? ChartColumnIcon
     return { type: 'glyph', icon, color: nameColor(subject.name) }
+  }
+  if (subject.kind === 'bot-template') {
+    return { type: 'glyph', icon: BotIcon, color: nameColor(subject.name) }
+  }
+  if (subject.kind === 'role') {
+    return { type: 'glyph', icon: UserStar01Icon, color: nameColor(subject.name) }
   }
   if (subject.kind === 'skill') {
     const glyph = SKILLS[subject.name]

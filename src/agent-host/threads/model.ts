@@ -384,6 +384,7 @@ export interface StoredOutputs {
 }
 
 export interface StoredThread {
+  costCleared?: boolean
   head: ThreadHead
   session: StoredSession
   entries: PositionedEntry[]

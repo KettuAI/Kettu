@@ -519,4 +519,77 @@ describe('workflow flowchart step transition null-safety and remote qualificatio
     await settle()
     guard.expectNoCrash('Flowchart with transiently missing step summary')
   })
+
+  it('hides the retrigger composer on stopped TaskPage, shows Stopped chip on stopped round, and keeps composer for running tasks (#14446, #13818)', async () => {
+    await applyLanguage('zh-CN')
+    const stoppedView = makeTaskView({
+      id: 't-stopped-page',
+      status: 'cancelled',
+      needsYou: false,
+      running: false,
+      needs: [],
+      steps: [
+        makeSummary({ id: 'audit', name: 'Audit disk', state: 'done', rounds: 1, startedAt: 1 }),
+        makeSummary({
+          id: 'confirm',
+          name: 'Confirm cleanup',
+          state: 'not_reached',
+          rounds: 1,
+          startedAt: 2,
+          endedAt: 3,
+        }),
+        makeSummary({ id: 'clean', name: 'Clean confirmed items', state: 'not_reached' }),
+        makeSummary({ id: 'verify', name: 'Verify', state: 'not_reached' }),
+      ],
+      rounds: [
+        makeRound({ id: 'r-audit', stepId: 'audit', state: 'done' }),
+        makeRound({ id: 'r-confirm', stepId: 'confirm', state: 'stopped', outcome: null }),
+      ],
+    })
+    useTasksStore.setState({
+      summaries: { [stoppedView.id]: stoppedView },
+      views: { [stoppedView.id]: stoppedView },
+      hosts: { [stoppedView.id]: null },
+      loaded: true,
+    })
+
+    const { container, rerender } = render(
+      <TooltipProvider>
+        <div style={{ width: 1200, height: 800 }}>
+          <TaskPage taskId={stoppedView.id} flow />
+        </div>
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    guard.expectNoCrash('Stopped TaskPage render')
+
+    // Cancelled TaskPage does not mount the bottom retrigger composer.
+    expect(container.querySelector('[data-kettu-region="composer"]')).toBeNull()
+    expect(container.textContent).toContain('已停止')
+
+    // Running TaskPage still keeps its bottom step composer.
+    const runningView = makeTaskView({
+      id: 't-running-page',
+      status: 'running',
+      needsYou: false,
+      running: true,
+      needs: [],
+    })
+    useTasksStore.setState({
+      summaries: { [runningView.id]: runningView },
+      views: { [runningView.id]: runningView },
+      hosts: { [runningView.id]: null },
+      loaded: true,
+    })
+    rerender(
+      <TooltipProvider>
+        <div style={{ width: 1200, height: 800 }}>
+          <TaskPage taskId={runningView.id} flow />
+        </div>
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(container.querySelector('[data-kettu-region="composer"]')).not.toBeNull()
+  })
 })

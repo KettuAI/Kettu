@@ -3,7 +3,7 @@
 import { stepModeOf, type StepPick, type StuckReason } from '@shared/workflow'
 import { HostError, SESSION_CLOSING } from '../errors'
 import { stepOf } from './graph'
-import type { RoundRecord, TaskRecord } from './model'
+import type { RoundRecord, TaskRecord, WaitingRecord } from './model'
 
 export function samePick(a: StepPick | null, b: StepPick): boolean {
   return (
@@ -20,14 +20,66 @@ export function samePick(a: StepPick | null, b: StepPick): boolean {
 
 /**
  * Why a round is left for Retry when the host starts with its tasks paused, or null when starting
- * does nothing with it: it waits for the user or a limit, or another computer works on it.
+ * does nothing with it (it already waits for the user or a plan limit).
  */
 export function heldAtStart(round: RoundRecord): StuckReason | null {
   if (round.state === 'queued' || round.state === 'starting') return 'start_failed'
-  if (round.limited || round.question || round.awaitingUser || round.hostId) return null
-  // Both go on in the session the round has.
-  if (round.state === 'picking') return 'no_pick'
-  return round.state === 'working' ? 'no_report' : null
+  if (round.limited || round.question || round.awaitingUser || round.heldByUser) {
+    return null
+  }
+  if (round.state === 'picking' || round.state === 'working') {
+    if (!round.sessionId) return 'start_failed'
+    return round.state === 'picking' ? 'no_pick' : 'no_report'
+  }
+  return null
+}
+
+/** Freezes actionable `task.waiting` entries on `load({ hold: true })` until explicitly retried. */
+export function holdWaitingEntriesAtStart(
+  task: TaskRecord,
+  isJoinReady: (stepId: string) => boolean,
+): boolean {
+  if (task.circuitBreaker?.tripped) return false
+  let changed = false
+  for (const waiting of task.waiting) {
+    if (waiting.heldAtStart || waiting.blocked?.kind === 'picking') continue
+    if (waiting.blocked !== null || isJoinReady(waiting.stepId)) {
+      waiting.heldAtStart = true
+      changed = true
+    }
+  }
+  return changed
+}
+
+/** Clears a waiting step's block reason and any startup hold so it may advance again. */
+export function unblockWaiting(waiting: WaitingRecord): void {
+  waiting.blocked = null
+  delete waiting.heldAtStart
+}
+
+/** Whether a stuck round with a resumable reason still has a reachable session to continue in. */
+export function canResumeStuckRoundInSession(
+  round: Pick<RoundRecord, 'sessionId' | 'hostId'>,
+  hasLocalSession: (sessionId: string) => boolean,
+): boolean {
+  return Boolean(round.sessionId) && (Boolean(round.hostId) || hasLocalSession(round.sessionId!))
+}
+
+/** Returns local and qualified remote session id keys for a single round's AgentInbox cleanup. */
+export function roundInboxSessionIds(round: Pick<RoundRecord, 'sessionId' | 'hostId'>): string[] {
+  if (!round.sessionId) return []
+  return round.hostId
+    ? [`kettu-host:${round.hostId}:${round.sessionId}`, round.sessionId]
+    : [round.sessionId]
+}
+
+/** Collects all local and remote step session id keys across `task`'s rounds for AgentInbox cleanup. */
+export function inboxSessionIdsOf(task: TaskRecord): string[] {
+  const ids = new Set<string>()
+  for (const round of task.rounds) {
+    for (const id of roundInboxSessionIds(round)) ids.add(id)
+  }
+  return [...ids]
 }
 
 /** A round here that was queued and given up before it started, so it did nothing. */
@@ -96,6 +148,23 @@ export function isPickStuck(round: RoundRecord): boolean {
     round.state === 'stuck' &&
     round.picks !== null &&
     (round.stuck?.reason === 'no_pick' || round.stuck?.reason === 'picks_refused')
+  )
+}
+
+/** Whether a round handed in its work and its agent has yet to pick who does the next steps. */
+export function owesPicks(round: RoundRecord): boolean {
+  return round.state === 'picking' || isPickStuck(round)
+}
+
+/**
+ * Whether a round handed in its work and only something after it is open still: the user's review,
+ * its picks of who does the next steps, or a send back that was taken as often as it may be.
+ */
+export function hasHandedIn(round: RoundRecord): boolean {
+  return (
+    round.state === 'reviewing' ||
+    owesPicks(round) ||
+    (round.state === 'stuck' && round.stuck?.reason === 'send_back_limit')
   )
 }
 

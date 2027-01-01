@@ -443,11 +443,14 @@ import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
 import { PluginActivityStore } from './plugin-runtime/activity'
 import { botSshDeps, givenTools } from './host/bot-ssh'
 import { pluginCatalog } from './host/plugin-catalog'
-import { avatarHandlers } from './host/avatar-handlers'
-import { botGroupHandlers } from './host/bot-group-handlers'
-import { cardHandlers } from './host/card-handlers'
-import { CardDrafts } from './reply-cards/drafts'
-import { ReplyCardStore } from './reply-cards/store'
+import {
+  collectKeptMarketListingIds,
+  marketArtifactHandlers,
+  openMarketArtifactStores,
+  openRoleAndCommandServices,
+  templateExtensionDeps,
+  type MarketArtifactStores,
+} from './host/template-handlers'
 import { CardTools } from './reply-cards/tools'
 import { HostExternalBots } from './host/external-bots'
 import { pluginChoiceHandlers } from './host/plugin-choices'
@@ -552,6 +555,7 @@ import { approveForAgent, saveForAgent } from './workflow/agent-approval'
 import { WorkflowLibrary, workflowsFile } from './workflow/library'
 import { WorkflowSuggestions, suggestionsFile } from './workflow/suggestions'
 import { needsYouBody } from './workflow/ask-user'
+import { endedBody } from './workflow/brought-about'
 import { publishWorkflowPrompt } from './workflow/prompts'
 import {
   finalStepDisplayName,
@@ -570,7 +574,6 @@ import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionToolSets, toolProject } from './sessions/session-tool-sets'
-import { atLimitSettingsChanged } from './sessions/at-limit'
 import { SessionManager } from './sessions'
 import type { SessionMcp } from './sessions/deps'
 import {
@@ -631,8 +634,11 @@ import {
   type LogFn,
 } from './storage'
 import { sendsFile } from './sends'
+import { imageHandlers } from './host/image-handlers'
 import { sideHandlers } from './host/side-handlers'
 import { fromThere, startTaskOnce } from './host/sent-once'
+import { taskStepHandlers } from './host/task-step-handlers'
+import { workflowTaskTools } from './host/workflow-task-tools'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { ThreadStore } from './threads/store'
 import { UsageManager } from './usage/manager'
@@ -891,8 +897,7 @@ export class AgentHost {
   /** Where each of the owner's devices last left each artifact. */
   private readonly artifactPositions: ArtifactPositionStore
   private readonly fileEncodings: FileEncodingStore
-  private readonly replyCards: ReplyCardStore
-  private readonly cardDrafts: CardDrafts
+  private readonly marketStores: MarketArtifactStores
   private readonly artifactProjectFiles: ArtifactProjectFiles
   /** Browser calls sent to the desktop apps that sent their turns. */
   private readonly deviceBrowser: DeviceBrowserCalls
@@ -1584,10 +1589,9 @@ export class AgentHost {
     this.deviceAccess = new DeviceAccessStore(options.userDataPath, log)
     this.artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
     this.fileEncodings = new FileEncodingStore(options.userDataPath, log)
-    this.replyCards = ReplyCardStore.open(options.userDataPath, log)
-    const cardsChanged = () => this.hub.broadcast({ type: 'cards.changed' })
-    this.replyCards.onChange = cardsChanged
-    this.cardDrafts = new CardDrafts(this.replyCards, cardsChanged)
+    this.marketStores = openMarketArtifactStores(options.userDataPath, log, (e) =>
+      this.hub.broadcast(e),
+    )
     this.publishDrafts = new PublishDrafts(options.userDataPath, log)
     this.publishStaging = new PublishStaging()
     this.githubPublish = new GithubPublish({
@@ -1911,8 +1915,8 @@ export class AgentHost {
         const own = this.sessions.sessionFolder(sessionId)
         return own !== null && isInside(folder, own, this.options.platform ?? process.platform)
       },
-      searchCommunity: (query) => this.marketCommunity.directory(query),
-      getListing: (id) => this.marketCommunity.listing(id),
+      searchCommunity: (query) => this.marketCommunity.directory(query, false, true),
+      getListing: (id) => this.marketCommunity.listing(id, true),
       skillCatalog: async () => {
         const res = await this.marketSkills.skills(false, true)
         return { catalog: res.catalog, error: res.error }
@@ -2008,6 +2012,12 @@ export class AgentHost {
           patch: { appearance: { colorTheme: id } },
         })
       },
+      ...templateExtensionDeps(() => ({
+        botTemplates: this.marketStores.botTemplates,
+        bots: this.bots,
+        roles: this.roles,
+        market: this.marketCommunity,
+      })),
       agents: () => this.agents.statuses(),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
@@ -2035,7 +2045,7 @@ export class AgentHost {
       list: () => this.bots.list(),
       get: (botId) => this.bots.get(botId),
       findByHandle: async (handle) => {
-        const found = this.bots.findByHandle(handle)
+        const found = this.bots.findByHandle(handle, true)
         return found ? this.bots.get(found.id) : null
       },
       create: (draft) => this.bots.create(draft),
@@ -2357,13 +2367,13 @@ export class AgentHost {
       account: () => this.marketAccount,
       catalogEnabled: () => this.settings.marketplaceCatalog !== false,
       call: (call) => this.marketCall(call),
-      kept: () => [
-        ...[...this.settings.marketplace.skills, ...this.settings.marketplace.mcp].flatMap(
-          (item) => listingIdOf(item.id) ?? [],
+      kept: () =>
+        collectKeptMarketListingIds(
+          this.settings.marketplace,
+          this.workflowLibrary,
+          this.marketStores,
+          this.roles,
         ),
-        ...this.workflowLibrary.listingIds(),
-        ...this.replyCards.listingIds(),
-      ],
       installWorkflow: (text, origin) => this.workflowLibrary.installListing(text, origin),
       approveWorkflow: (id, hash) => this.workflowLibrary.approve(id, hash),
       icon: (icon) => marketIcons.waited(icon),
@@ -2377,7 +2387,7 @@ export class AgentHost {
       platform,
       home,
       nodeVersion: process.versions.node,
-      listing: (id) => this.marketCommunity.listing(id),
+      listing: (id) => this.marketCommunity.listing(id, true),
       download: (id, kind) => this.marketCommunity.download(id, kind),
       find: (command) =>
         findCommand(command, {
@@ -2406,7 +2416,7 @@ export class AgentHost {
       },
       kettu: (id) => this.marketCommunity.download(id, 'skill'),
       kettuLatestVersion: async (listingId) => {
-        const result = await this.marketCommunity.listing(listingId)
+        const result = await this.marketCommunity.listing(listingId, true)
         return result.state === 'listed' ? result.listing.version : null
       },
       ownSkills: () => this.artifactService.guideFlags,
@@ -2485,7 +2495,7 @@ export class AgentHost {
       comments: (portIds, id) => this.hub.send(portIds, { type: 'artifacts.comments', id }),
       commentBatch: (id, batch) =>
         this.hub.broadcast({ type: 'artifacts.commentBatch', id, batch }),
-      cancelSession: (sessionId) => this.sessions.cancel(sessionId),
+      cancelSession: (sessionId) => this.sessions.cancel(sessionId, { byUser: false }),
       removeQueuedCommentBatch: (sessionId, batchId) =>
         this.sessions.removeQueuedCommentBatch(sessionId, batchId),
       isSessionRunning: (sessionId) => this.sessions.runningTurn(sessionId) !== null,
@@ -2658,9 +2668,9 @@ export class AgentHost {
         changed: () => this.workflowLibrary.pluginChanged(),
       },
       kettu: (id) => this.marketCommunity.downloadPlugin(id, (e) => this.hub.broadcast(e)),
-      listing: (id) => this.marketCommunity.listing(id),
+      listing: (id) => this.marketCommunity.listing(id, true),
       listingNamed: (publisher, name) =>
-        findListing((query) => this.marketCommunity.directory(query), publisher, name),
+        findListing((query) => this.marketCommunity.directory(query, false, true), publisher, name),
       settingTargets: {
         homeDir: options.homeDir ?? os.homedir(),
         platform,
@@ -2703,25 +2713,21 @@ export class AgentHost {
       },
       log,
     })
-    this.roles = new RolesService({
+    const roleServices = openRoleAndCommandServices({
       userDataPath: options.userDataPath,
-      plugins: () => this.plugins.resources('roles'),
+      pluginResources: (kind) => this.plugins.resources(kind),
       kept: () => ({
         skills: this.settings.marketplace.skills,
         mcp: this.settings.marketplace.mcp,
       }),
-      changed: () => this.pluginWorkspace.note('roles'),
+      onRolesChanged: () => {
+        this.pluginWorkspace.note('roles')
+        this.hub.broadcast({ type: 'roles.changed' })
+      },
       log,
     })
-    this.commands = new CommandsService({
-      userDataPath: options.userDataPath,
-      plugins: () => this.plugins.resources('commands'),
-      kept: () => ({
-        skills: this.settings.marketplace.skills,
-        mcp: this.settings.marketplace.mcp,
-      }),
-      log,
-    })
+    this.roles = roleServices.roles
+    this.commands = roleServices.commands
     this.dispatcher = new SessionDispatcher({
       userDataPath: options.userDataPath,
       platform,
@@ -2741,6 +2747,7 @@ export class AgentHost {
       },
       sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Session',
       turnFromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
+      onWorkDelegated: (sessionId) => this.sessions.noteTurnDelegatedWork(sessionId),
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
       createLocalSession: (params) => this.sessions.create(params),
@@ -2771,7 +2778,7 @@ export class AgentHost {
     })
     this.artifactService = new ArtifactService({
       platform,
-      replyCards: () => this.replyCards.told(this.settings.replyCards),
+      replyCards: () => this.marketStores.replyCards.told(this.settings.replyCards),
       workflow: {
         library: this.workflowLibrary,
         marketplace: this.marketCommunity,
@@ -2788,39 +2795,12 @@ export class AgentHost {
           inspectDraft: (sessionId, draftId, options) =>
             this.workflowSuggestions.inspectDraft(sessionId, draftId, options),
         },
-        tasks: {
-          list: () => this.tasks.list(),
-          get: (taskId) => this.tasks.get(taskId),
-          syncBreakers: () => this.tasks.syncCircuitBreakers(),
-          canAccess: (caller, task) => {
-            if (caller.external) return false
-            const callerBotId =
-              this.bots.botIdOfMainSession(caller.sessionId) ??
-              this.sessions.botIdOfSession(caller.sessionId)
-            if (callerBotId) {
-              if (task.from?.sessionId) {
-                const taskBotId =
-                  this.bots.botIdOfMainSession(task.from.sessionId) ??
-                  this.sessions.botIdOfSession(task.from.sessionId)
-                if (taskBotId === callerBotId) return true
-                if (taskBotId !== null) return false
-              }
-              if (caller.project !== '' && samePath(task.projectPath, caller.project, platform)) {
-                return true
-              }
-              return (
-                this.bots.userSessionLevel(
-                  callerBotId,
-                  caller.sessionId,
-                  this.sessions.botRefOf(caller.sessionId),
-                  { hostId: null, projectPath: task.projectPath, platform },
-                ) !== null
-              )
-            }
-            if (task.from?.sessionId === caller.sessionId) return true
-            return caller.project !== '' && samePath(task.projectPath, caller.project, platform)
-          },
-        },
+        tasks: workflowTaskTools({
+          tasks: () => this.tasks,
+          sessions: () => this.sessions,
+          bots: () => this.bots,
+          platform,
+        }),
         isStep: (sessionId) =>
           (this.tasks?.refOf(sessionId) ?? null) !== null ||
           this.sessions.isTaskStepSession(sessionId),
@@ -3009,7 +2989,7 @@ export class AgentHost {
       mcp: this.mcpTools,
       bots: this.botTools,
       genui: this.genuiTools,
-      cards: new CardTools(this.cardDrafts, () => this.settings.replyCards !== 'off'),
+      cards: new CardTools(this.marketStores.cardDrafts, () => this.settings.replyCards !== 'off'),
       decision: this.decisionTools,
       inbox: this.inboxTools,
       fileAccess: this.fileAccessTools,
@@ -3139,6 +3119,7 @@ export class AgentHost {
           this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
         isOwnerDirectBot: (sessionId) => this.sessions.isOwnerDirectBotMain(sessionId),
         isDirectUserTurn: (sessionId) => this.sessions.isDirectUserSessionTurn(sessionId),
+        stepAsksUser: (sessionId, hostId) => this.tasks.asksUser(sessionId, hostId),
         setBotWorkVisibility: (sessionId, visibility) => {
           this.sessions.setBotWorkVisibility(sessionId, visibility)
         },
@@ -3181,6 +3162,7 @@ export class AgentHost {
           this.bots.reportsWorkSessionTo(targetHostId, sessionId, callerSessionId),
         botFollowUpReport: (targetHostId, sessionId, options) =>
           this.bots.keepFollowUpReport(targetHostId, sessionId, options),
+        noteWorkDelegated: (sessionId) => this.sessions.noteTurnDelegatedWork(sessionId),
         canHandOff: (sessionId) =>
           this.settings.bots?.allowAgentHandoff !== false &&
           this.artifactService.offersTool(sessionId, HANDOFF_TO_BOT),
@@ -4158,6 +4140,10 @@ export class AgentHost {
         this.tasks.hasOpenTaskOf(sessionId) ||
         this.bots.hasOpenWorkFrom(sessionId) ||
         this.reminders.hasOpenFor(sessionId),
+      hasOpenReportingDispatchFrom: (sessionId) =>
+        this.dispatcher.hasOpenDispatchFrom(sessionId, { reportingOnly: true }),
+      hasOpenReportingBotWorkFrom: (sessionId) =>
+        this.bots?.hasOpenWorkFrom(sessionId, { reportingOnly: true }) ?? false,
       terminalsOpen: (sessionId) => this.terminalsOpen(sessionId),
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
@@ -4391,7 +4377,7 @@ export class AgentHost {
         },
         busy: (counts) => {
           options.send({ type: 'host:busy-changed', ...counts })
-          this.housekeeping?.noteBusyCounts(counts.running)
+          this.housekeeping?.noteTurns()
         },
         subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.star.turnCompleted(),
@@ -4539,6 +4525,7 @@ export class AgentHost {
         },
         workAsked: (requestId, sessionId) =>
           this.sessions.followedBrowser.workStarted(requestId, { sessionId }),
+        noteWorkDelegated: (sessionId) => this.sessions.noteTurnDelegatedWork(sessionId),
         sendMessage: async (sessionId, content, options) => {
           const { portId, device, ...queueOptions } = options ?? {}
           await this.sessions.queue(
@@ -4601,7 +4588,7 @@ export class AgentHost {
           await this.sessions.delete(sessionId)
           this.options.send({ type: 'host:media-revoke', sessionId })
         },
-        cancelSession: (sessionId) => this.sessions.cancel(sessionId),
+        cancelSession: (sessionId) => this.sessions.cancel(sessionId, { byUser: false }),
         cancelContinue: async (sessionId) => {
           if (this.sessions.has(sessionId)) await this.sessions.cancelContinue(sessionId)
         },
@@ -4940,7 +4927,7 @@ export class AgentHost {
           this.sessions.sendFromKettu(sessionId, text, due, options),
         cancel: async (sessionId) => {
           await this.sessions.cancelContinue(sessionId).catch(() => {})
-          await this.sessions.cancel(sessionId)
+          await this.sessions.cancel(sessionId, { byUser: false })
         },
         withdrawPending: (sessionId) => this.sessions.withdrawPending(sessionId),
         hasPending: (sessionId) => this.sessions.hasPending(sessionId),
@@ -5044,9 +5031,9 @@ export class AgentHost {
             .taskEvent({ id, title, workflow, project }, project)
             .then(({ task, extra }) => this.pluginHooks.emit(name, null, { task, step }, {}, extra))
         },
-        ended: (view, written) => {
+        ended: (view, written, answered) => {
           this.scheduleActivity()
-          void this.taskEnded(view, written)
+          void this.taskEnded(view, written, answered)
         },
         sessionBound: (sessionId) => {
           this.scheduleActivity()
@@ -5226,17 +5213,19 @@ export class AgentHost {
       handlers: this.handlers(),
       validators: createValidators(platform),
       closed: (portId) => this.portClosed(portId),
+      hidden: (portId, hidden) => this.git?.setHidden(portId, hidden),
       broadcasted: (event) => {
         this.syncedChanges.saw(event)
         this.pluginWorkspace.saw(event)
       },
-      onRequestActivity: (active) => this.housekeeping.noteRequestActivity(active),
+      onRequestEnd: (method) => this.housekeeping.noteRequest(method),
       log,
     })
     this.housekeeping = createHostHousekeeping({
       isStartupLoading: () => this.startupLoading,
       hub: this.hub,
       sessions: this.sessions,
+      diagnostics: this.diagnostics,
       threads: this.threads,
       usage: this.usage,
       reminders: this.reminders,
@@ -5298,6 +5287,7 @@ export class AgentHost {
         ? options.git({
             env: this.env.agentEnv() as NodeJS.ProcessEnv,
             ready,
+            followsPullRequests: () => this.pluginHooks.wants('session.pullRequestChanged'),
             log: (level, message) => log(level, `git: ${message}`),
           })
         : (options.git ?? null)
@@ -5363,7 +5353,7 @@ export class AgentHost {
       writeLog(level, 'host', message),
     )
     const { options, moves, last } = pre
-    const host = new AgentHost(options, moves, last)
+    const host = startup.measureSync('construct', () => new AgentHost(options, moves, last))
     options.onCreated?.(host)
     const { remembered, updates, listing, manifest, pendingUpdateResume, loadedAgentProviders } =
       await loadStartupStores(startup, {
@@ -5791,9 +5781,7 @@ export class AgentHost {
             ? t('tasks.done', { title: task.title })
             : t('tasks.dropped', { title: task.title })
     const body =
-      kind === 'needs-you'
-        ? needsYouBody(task, step)
-        : t('tasks.endedBody', { workflow: task.workflowName, steps: task.steps.length })
+      kind === 'needs-you' ? needsYouBody(task, step) : endedBody(task.workflowName, task.steps)
     this.attend({
       type: 'host:attention',
       kind: kind === 'needs-you' ? 'task-needs-you' : 'task-ended',
@@ -5901,8 +5889,11 @@ export class AgentHost {
     })
   }
 
-  /** A task that ended tells the conversation it started from what it delivered. */
-  private async taskEnded(view: TaskView, written: boolean): Promise<void> {
+  /**
+   * A task that ended tells the conversation it started from what it delivered, and its agent, but
+   * for one that ended the task itself and was answered with how it stands.
+   */
+  private async taskEnded(view: TaskView, written: boolean, answered: boolean): Promise<void> {
     const from = view.from
     if (!from) return
     const writtenBy = written
@@ -5914,7 +5905,7 @@ export class AgentHost {
     } catch (error) {
       this.diagnostics.log('warn', `Could not deliver task ${view.id}: ${(error as Error).message}`)
     }
-    if (view.status !== 'done' && view.status !== 'dropped') return
+    if (answered || (view.status !== 'done' && view.status !== 'dropped')) return
     try {
       const finalRounds = selectFinalTaskRounds(view)
       const finalSteps: FinalStepOutcome[] = await Promise.all(
@@ -6242,9 +6233,7 @@ export class AgentHost {
     ) {
       this.tasks.recheck()
     }
-    if (atLimitSettingsChanged(previous, next)) {
-      this.sessions.atLimitSettingChanged()
-    }
+    this.sessions.settingsChanged(previous, next)
     if (previous.autoResumeAfterUpdate !== next.autoResumeAfterUpdate) {
       this.sessions.autoResumeAfterUpdateSettingChanged(
         next.autoResumeAfterUpdate ?? DEFAULT_SETTINGS.general.autoResumeAfterUpdate,
@@ -6310,7 +6299,7 @@ export class AgentHost {
       void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
     }
     const turnedOff = next.disabledAgents.filter((id) => !previous.disabledAgents.includes(id))
-    const gone = [...removed, ...turnedOff]
+    const gone = [...removed, ...turnedOff.filter((a) => this.settings.disabledAgents.includes(a))]
     if (gone.length > 0) await this.sessions.agentsRemoved(gone)
   }
 
@@ -6394,7 +6383,7 @@ export class AgentHost {
     if (kind === 'mcp') {
       let server: CatalogServer | null
       if (listing) {
-        const found = await this.marketCommunity.listing(listing)
+        const found = await this.marketCommunity.listing(listing, true)
         server =
           found.state === 'listed' && found.listing.kind === 'mcp-server' ? found.server : null
       } else {
@@ -6418,7 +6407,7 @@ export class AgentHost {
       }
     }
     if (listing) {
-      const found = await this.marketCommunity.listing(listing)
+      const found = await this.marketCommunity.listing(listing, true)
       if (found.state !== 'listed' || found.listing.kind !== 'skill') return null
       return {
         kind,
@@ -11282,7 +11271,7 @@ export class AgentHost {
         this.marketTools.writeListingText(id, locale, text),
       'market.uploadScreenshot': ({ id, type, data }) =>
         this.marketTools.uploadScreenshot(id, type, data),
-      'market.screenshot': ({ shot }) => this.marketIcons.waited(shot, 'preview'),
+      'market.screenshot': ({ shot }) => this.marketIcons.dataUrl(shot, 'preview'),
       'market.withdrawVersion': ({ id, version }) => this.marketTools.withdrawVersion(id, version),
       'market.deleteListing': ({ id }) => this.marketTools.deleteListing(id),
       'market.versionFiles': ({ id, version }) => this.marketTools.versionFiles(id, version),
@@ -11439,13 +11428,16 @@ export class AgentHost {
         if (staged) await this.publishStaging.discard(folder)
         return result
       },
-      'market.community': ({ refresh, ...query }) =>
-        this.marketCommunity.directory(query, refresh === true),
-      'market.communityListing': ({ id }) => this.marketCommunity.listing(id),
-      'market.people': ({ call }) => this.marketCommunity.people(call),
+      'market.community': ({ refresh, textOnly, ...query }) =>
+        this.marketCommunity.directory(query, refresh === true, textOnly === true),
+      'market.communityListing': ({ id, textOnly }) =>
+        this.marketCommunity.listing(id, textOnly === true),
+      'market.communityTexts': ({ items }) => this.marketCommunity.texts(items),
+      'market.people': ({ call, textOnly }) => this.marketCommunity.people(call, textOnly === true),
       'market.sharedListing': ({ address }) => this.marketCommunity.shared(address),
       'market.communityNeeds': ({ id }) => this.marketCommunity.needs(id),
-      'market.communityFeatured': ({ refresh }) => this.marketCommunity.featured(refresh === true),
+      'market.communityFeatured': ({ refresh, textOnly }) =>
+        this.marketCommunity.featured(refresh === true, textOnly === true),
       'market.communityWorkflow': ({ id }) => this.marketCommunity.workflow(id),
       'market.communityInstalled': ({ refresh }) =>
         this.marketCommunity.installed(refresh === true),
@@ -12068,7 +12060,7 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return this.userSends.run(sessionId, () => sessions.resumeQueue(sessionId))
       },
-      'sessions.blob': ({ sessionId, hash }) => sessions.blob(sessionId, hash),
+      ...imageHandlers(this.pluginNet.binary, this.options.userDataPath, sessions),
       'sessions.setConfigOption': ({ sessionId, optionId, value, remember }) => {
         sessions.assertUserWritable(sessionId)
         if (remember !== false) sessions.pluginRouting.userPicked(sessionId)
@@ -12193,8 +12185,13 @@ export class AgentHost {
           ...(agentId !== undefined ? { agentId } : {}),
           ...(model !== undefined ? { model } : {}),
         }),
-      'bots.sendChat': ({ requestId, ...params }, { portId, device }) => {
-        const send = () => this.bots.sendChat(params, { portId, device: fromDevice(device) })
+      'bots.sendChat': ({ requestId, language, ...params }, { portId, device }) => {
+        const send = () =>
+          this.bots.sendChat(params, {
+            portId,
+            device: fromDevice(device),
+            ...(language !== undefined ? { language } : {}),
+          })
         const again = async (sessionId: string | null) => ({
           sessionId: sessionId!,
           bot: await this.bots.get(params.botId),
@@ -12249,9 +12246,15 @@ export class AgentHost {
           createdBotId,
         ),
       'bots.dismissIdle': ({ botIds }) => this.bots.dismissIdle(botIds),
-      ...botGroupHandlers(this.bots.groups),
-      ...avatarHandlers(this.bots, this.marketCommunity, this.marketIcons),
-      ...cardHandlers(this.replyCards, this.cardDrafts, this.marketCommunity),
+      ...marketArtifactHandlers(
+        this.bots,
+        this.marketStores,
+        this.roles,
+        this.commands,
+        this.marketCommunity,
+        this.marketIcons,
+        this.publishStaging,
+      ),
       ...this.externalBots.handlers(this.bots.external),
       ...botRemoteHandoffRpcHandlers(this.bots, sessions.sends),
       'bots.detachSession': ({ sessionId }) => this.bots.detachSession(sessionId),
@@ -12401,21 +12404,6 @@ export class AgentHost {
       'plugins.pendingProjectAdds': () => ({ asks: this.pluginProjectAdds.pendingAsks() }),
       'plugins.answerProjectAdd': ({ requestId, allow }, { portId }) =>
         this.pluginProjectAdds.answer(requestId, allow, portId),
-      'commands.list': async () => ({ commands: await this.commands.list() }),
-      'roles.list': async () => ({ roles: await this.roles.list() }),
-      'roles.listEditable': async () => {
-        const [roles, occupiedSlugs] = await Promise.all([
-          this.roles.listEditable(),
-          this.roles.listOccupiedUserSlugs(),
-        ])
-        return {
-          roles,
-          rolesDir: this.roles.userDir,
-          occupiedSlugs,
-        }
-      },
-      'roles.save': async (params) => ({ role: await this.roles.save(params) }),
-      'roles.delete': ({ slug }) => this.roles.delete(slug),
       'workflows.list': () => this.workflowLibrary.list(),
       'workflows.read': ({ workflowId }) => this.workflowLibrary.read(workflowId),
       'workflows.add': (source) => this.workflowLibrary.add(source),
@@ -12521,14 +12509,8 @@ export class AgentHost {
         this.tasks.answer(taskId, roundId, outcome, note ?? null),
       'tasks.triggerInput': ({ taskId, ...rest }) => this.tasks.triggerInput(taskId, rest),
       'tasks.completeStep': ({ taskId, ...rest }) => this.tasks.completeStep(taskId, rest),
-      'tasks.retriggerStep': ({ taskId, requestId, ...rest }) => {
-        const send = () => this.tasks.retriggerStep(taskId, rest)
-        return sessions.sends.onceFor(taskId, requestId, send, () => this.tasks.get(taskId))
-      },
-      'tasks.retry': ({ taskId, stepId, note }) => this.tasks.retry(taskId, stepId, note ?? null),
+      ...taskStepHandlers(this.tasks, sessions),
       'tasks.clearAsking': ({ taskId, roundId }) => this.tasks.clearAsking(taskId, roundId),
-      'tasks.reopenRound': ({ taskId, roundId, note }) =>
-        this.tasks.reopenRound(taskId, roundId, note ?? null),
       'tasks.runLocal': ({ taskId, stepId }) => this.tasks.runLocal(taskId, stepId),
       'tasks.extendSendBackLimit': ({ taskId, stepId }) =>
         this.tasks.extendSendBackLimit(taskId, stepId),
@@ -12688,9 +12670,9 @@ export class AgentHost {
       'attachments.update': ({ id, thumb, scaled }) => this.attachments.update(id, thumb, scaled),
       'attachments.remove': ({ id }) => this.attachments.remove(id),
       'attachments.held': ({ ids }) => this.attachments.held(ids),
-      'files.list': ({ projectPath, known }) =>
+      'files.list': ({ projectPath, known, background }) =>
         this.filesCall(projectPath, async (root) => {
-          const list = await this.files.list(root)
+          const list = await this.files.list(root, background)
           this.fileWatches.listed(root, list)
           return answerFileList(list, known)
         }),

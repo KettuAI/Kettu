@@ -182,6 +182,7 @@ import { runWithCursorWorkspaceTrust } from '../cursor-trust'
 import { resolveCrowMcpSessionError } from '../crow-mcp'
 import { nameDevinModels } from '../devin-models'
 import { forkPointMeta, forksAtMessage } from '../fork-point'
+import { removeUnpromptedOmpSession } from '../../omp/hidden-session'
 import { initModelConfig } from '../init-models'
 import {
   describeHiddenDeniedTool,
@@ -190,6 +191,7 @@ import {
 } from '../hidden-permission'
 import {
   CODEBUDDY_NO_PERSIST_FLAG,
+  closesHidden,
   DELETE_AGAIN_MS,
   hiddenRemoval,
   offersSessionFlag,
@@ -232,6 +234,7 @@ import {
   mapV2Config,
   mapV2PermissionOptions,
   mapV2PermissionRequest,
+  toV2PermissionRequest,
   mapV2SessionUpdate,
   mapV2TokenTotals,
 } from './mapper'
@@ -828,13 +831,7 @@ export class AcpV2Connection implements AgentConnection {
                 echoedUserMessages: run.echoedUserMessages,
               })
               const denied = await target.checkPermissionPlugin(
-                {
-                  toolCallId: mapped.toolCallId,
-                  toolEntryId: mapped.entryId,
-                  output: mapped.output,
-                  options: mapped.options,
-                  ...(mapped.reason ? { reason: mapped.reason } : {}),
-                },
+                toV2PermissionRequest(mapped, { platform: context.platform, env: this.hooks.env }),
                 ctx.signal,
               )
               if (denied !== null) {
@@ -855,14 +852,11 @@ export class AcpV2Connection implements AgentConnection {
         let answer: PermissionAnswer
         try {
           answer = await target.requestPermission(
-            {
-              toolCallId: mapped.toolCallId,
-              toolEntryId: mapped.entryId,
-              output: mapped.output,
-              options: mapped.options,
-              ...(mcpTool !== undefined ? { mcpTool } : {}),
-              ...(mapped.reason ? { reason: mapped.reason } : {}),
-            },
+            toV2PermissionRequest(mapped, {
+              mcpTool,
+              platform: context.platform,
+              env: this.hooks.env,
+            }),
             ctx.signal,
           )
         } catch {
@@ -4122,8 +4116,11 @@ export class AcpV2Connection implements AgentConnection {
       }
       return
     }
-    if (removal === 'close' || removal === 'close-unprompted' || removal === 'close-and-clean') {
+    if (closesHidden(removal)) {
       await this.closeSession(sessionId).catch(failed)
+      if (removal === 'close-unprompted-file') {
+        await removeUnpromptedOmpSession(sessionId, this.hooks).catch(failed)
+      }
       return
     }
     await this.deleteSession(sessionId).catch(failed)

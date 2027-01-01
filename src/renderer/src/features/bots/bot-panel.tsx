@@ -77,6 +77,7 @@ import {
   type BotWorkspaceEntry,
 } from '@shared/bots'
 import { hostReachable } from '@shared/host-reach'
+import { taskStepPlace } from '@shared/task-steps'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Badge } from '@renderer/components/ui/badge'
@@ -3105,13 +3106,14 @@ function WorkflowDetail({
   }
   const running = task.status === 'running'
   const current = task.at !== null ? task.steps[task.at - 1] : undefined
+  const place = taskStepPlace(task)
   const fromRequest = fromId ? requests.find((item) => item.sessionId === fromId) : undefined
   const from = chat ? chatName(chat, t) : (fromRequest?.title ?? t('chats.main'))
 
   const state = running ? (
     <Badge variant={task.needsYou ? 'warning' : 'info'}>
-      {current
-        ? t('workflow.step', { at: task.at, total: task.steps.length, name: current.name })
+      {current && place
+        ? t('workflow.step', { ...place, name: current.name })
         : t('tasks.groups.queued')}
     </Badge>
   ) : task.status === 'done' ? (
@@ -3218,7 +3220,7 @@ function WorkflowDetail({
         <div className="kbp-td-bar">
           <Button
             type="button"
-            variant="destructive-tint"
+            variant="default"
             size="dialog"
             className="min-w-0 flex-1"
             onClick={() => setStopping(true)}

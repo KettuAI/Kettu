@@ -4,7 +4,9 @@
 // listing and version.
 
 import type { AvatarPackState, MarketAvatarPackSummary } from './avatar-packs'
+import type { MarketBotTemplateSummary } from './bot-templates'
 import type { MarketCardSummary } from './market-cards'
+import type { MarketRoleSummary } from './role-templates'
 import { listingField, localeField, pickLocalized, textInLanguage } from './listing-locale'
 import type { CatalogServer } from './marketplace'
 import type { MarketAuthor, MarketPublisherCard, MarketTipSum } from './market-people'
@@ -14,6 +16,7 @@ import {
   LISTING_ID,
   type ListingVisibility,
   type MarketListing,
+  type MarketIcon,
   type MarketLocaleText,
   type MarketRuntimeTier,
   type MarketThemeSummary,
@@ -345,6 +348,8 @@ export interface CommunityItem {
   native?: ListedNative
   /** A plugin's icon as a data URL, the host's checked copy of the one its version stores. */
   icon?: string | null
+  /** Where a plugin's icon is, for `market.screenshot`; absent from older hosts. */
+  iconImage?: MarketIcon | null
   /** Summary for theme listings so cards draw without downloading the package. */
   theme?: MarketThemeSummary
   /** A theme's preview image as a data URL, checked by the host. */
@@ -355,7 +360,16 @@ export interface CommunityItem {
   avatarPackPreviews?: Record<string, Partial<Record<AvatarPackState, string>>>
   /** When an agent uses a card, and what its columns hold. */
   card?: MarketCardSummary
+  /** Summary for Bot template listings. */
+  botTemplate?: MarketBotTemplateSummary
+  /** Checked preview data URL for a Bot template's bundled static avatar, if any. */
+  botTemplateAvatar?: string | null
+  /** Summary for Role template listings. */
+  role?: MarketRoleSummary
 }
+
+/** The most listings `market.communityTexts` reads at once: a page of the directory. */
+export const COMMUNITY_TEXTS_MAX = 50
 
 export interface CommunityDirectory {
   /** False while the host is not signed in to a Kettu account with Kettu's services on. */
@@ -389,6 +403,8 @@ export type CommunityListing =
       themeImage?: string | null
       /** Checked preview data URLs for `avatarPack.sample` avatars, keyed by avatar id then state. */
       avatarPackPreviews?: Record<string, Partial<Record<AvatarPackState, string>>>
+      /** Checked preview data URL for a Bot template's bundled static avatar, if any. */
+      botTemplateAvatar?: string | null
       /** The listing's screenshots as data URLs, checked by the host, in order. */
       screenshots?: string[]
     }

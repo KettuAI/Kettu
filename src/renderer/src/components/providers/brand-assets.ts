@@ -130,9 +130,11 @@ import apophiscodeUrl from '@renderer/assets/providers/apophiscode.svg'
 import packycodeUrl from '@renderer/assets/providers/packycode.svg'
 import codecatUrl from '@renderer/assets/providers/codecat.svg'
 import hrouterUrl from '@renderer/assets/providers/hrouter.svg'
+import hualongUrl from '@renderer/assets/providers/hualong.svg'
 import infistarUrl from '@renderer/assets/providers/infistar.svg'
 import modelgoUrl from '@renderer/assets/providers/modelgo.svg'
 import nexaUrl from '@renderer/assets/providers/nexa.svg'
+import qunaapiUrl from '@renderer/assets/providers/qunaapi.svg'
 import yuyuUrl from '@renderer/assets/providers/yuyu.svg'
 import type { BrandIconKey } from './brand-icons'
 
@@ -183,6 +185,7 @@ export const BRAND_ASSETS: Readonly<Record<BrandIconKey, BrandAsset>> = {
   groq: { kind: 'inline', svg: groqSvg },
   hailuo: { kind: 'img', src: hailuoUrl },
   hrouter: { kind: 'img', src: hrouterUrl, tile: true },
+  hualong: { kind: 'img', src: hualongUrl, tile: true },
   huawei: { kind: 'img', src: huaweiUrl },
   huggingface: { kind: 'img', src: huggingfaceUrl },
   hunyuan: { kind: 'img', src: hunyuanUrl },
@@ -240,6 +243,7 @@ export const BRAND_ASSETS: Readonly<Record<BrandIconKey, BrandAsset>> = {
   ppio: { kind: 'img', src: ppioUrl },
   qianfan: { kind: 'img', src: qianfanUrl },
   qiniu: { kind: 'img', src: qiniuUrl },
+  qunaapi: { kind: 'img', src: qunaapiUrl, tile: true },
   qwen: { kind: 'img', src: qwenUrl },
   recraft: { kind: 'inline', svg: recraftSvg },
   reka: { kind: 'inline', svg: rekaSvg },

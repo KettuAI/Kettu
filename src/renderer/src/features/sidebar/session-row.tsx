@@ -16,12 +16,14 @@ import {
   Archive03Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
+  LinkSquare02Icon,
   MoreHorizontalIcon,
   PinIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion, useIsPresent, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import type { TaskSummary } from '@shared/workflow'
 import { botSessionTitle, isActiveBotRequest } from '@shared/bots'
 import { canArchiveSession } from '@shared/session-archive'
 import { subagentRunning } from '@shared/session-groups'
@@ -71,6 +73,7 @@ import {
   toggleSelected,
   useSessionSelection,
 } from '@renderer/stores/session-selection'
+import { useInOwnWindow } from '@renderer/stores/session-windows'
 import {
   hostOfSession,
   sessionTitle,
@@ -119,17 +122,15 @@ import { statusFields } from './themed-rows'
 import { cacheGone, useGoneLabel, useSessionCache } from './session-cache'
 import { SessionCard } from './session-card'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
-import {
-  DeleteSessionDialog,
-  MultiSessionMenuItems,
-  SessionMenuItems,
-  SessionTitleField,
-} from './session-menu'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import { DeleteSessionDialog, MultiSessionMenuItems, SessionMenuItems } from './session-menu-lazy'
+import { SessionTitleField } from './session-title-field'
 import { runSessionMenuAccelerator } from './session-menu-model'
 import { sessionPullRequests } from './session-prs'
 import { WorktreeRowMark } from '@renderer/features/session/worktree/worktree-tag'
 import { StepTitleDisplay } from '@renderer/features/tasks/step-title'
 import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
+import { StoppedWorkflowRow } from './task-row'
 import { PrBadge } from './pr-badge'
 import { SubagentBadge } from './subagent-badge'
 import { shownSessionOrder } from './shown-rows'
@@ -175,6 +176,22 @@ export const SessionRowTime = memo(function SessionRowTime({ updatedAt }: { upda
   )
 })
 
+/** The session shows in a window of its own, which a click on its row brings forward. */
+function OwnWindowMark() {
+  const { t } = useTranslation('sidebar')
+  return (
+    <span
+      data-own-window-mark=""
+      role="img"
+      aria-label={t('row.inOwnWindow')}
+      title={t('row.inOwnWindow')}
+      className="kettu-project-pin-mark grid size-3.5 shrink-0 place-items-center"
+    >
+      <Glyph icon={LinkSquare02Icon} size={12} />
+    </span>
+  )
+}
+
 export const SessionRow = memo(function SessionRow({
   node,
   tabStopDisabled = false,
@@ -191,6 +208,7 @@ export const SessionRow = memo(function SessionRow({
   sortGroupKey,
   pastLimit = false,
   pickKey,
+  stoppedTasks,
 }: {
   node: SessionNode
   /** Prevents this duplicate row (e.g. Needs you) from claiming the list's single Tab stop. */
@@ -222,6 +240,8 @@ export const SessionRow = memo(function SessionRow({
   pastLimit?: boolean
   /** The row's key in Completed's selection, where a click picks it while selecting. */
   pickKey?: CompletedPickKey
+  /** Stopped workflows that started from this conversation, folded underneath it. */
+  stoppedTasks?: readonly TaskSummary[]
 }) {
   const { t } = useTranslation('sidebar')
   const { summary, children } = node
@@ -310,6 +330,7 @@ export const SessionRow = memo(function SessionRow({
           pane.view.sessionId === summary.id,
       ),
   )
+  const inWindow = useInOwnWindow(summary.id)
   const tabStop = useIsSessionTabStop(summary.id, !tabStopDisabled)
   const picked = useSessionSelection((s) => selectionFor(summary.id, s.ids))
   // A row picked alone shows it, though its menu still acts on it alone.
@@ -668,6 +689,7 @@ export const SessionRow = memo(function SessionRow({
     Boolean(dirTag) ||
     Boolean(remoteHostPill) ||
     showProjectPinMark ||
+    inWindow ||
     archivePending ||
     hasIndicator ||
     showActivityTime
@@ -913,6 +935,7 @@ export const SessionRow = memo(function SessionRow({
             <Glyph icon={PinIcon} size={11.5} />
           </span>
         )}
+        {inWindow && <OwnWindowMark />}
         {archivePending ? (
           <span
             data-archive-pending=""
@@ -958,7 +981,6 @@ export const SessionRow = memo(function SessionRow({
       {mark}
       <SessionTitleField
         summary={summary}
-        caretAt={rename.caretAt}
         onDone={rename.finish}
         className="min-w-0 flex-1 bg-transparent outline-none selection:bg-edit-selection aria-invalid:text-danger"
       />
@@ -1140,29 +1162,31 @@ export const SessionRow = memo(function SessionRow({
 
   const menuItems =
     menuMounted || moreMounted ? (
-      picked ? (
-        <MultiSessionMenuItems
-          ids={picked}
-          onClose={() => {
-            setMenuOpen(false)
-            setMoreOpen(false)
-          }}
-          onDelete={() => setDeleting(true)}
-        />
-      ) : (
-        <SessionMenuItems
-          summary={summary}
-          what
-          onClose={() => {
-            setMenuOpen(false)
-            setMoreOpen(false)
-          }}
-          onRename={rename.menu.onRename}
-          onNewSubSession={rename.menu.onLeave}
-          onDelete={() => setDeleting(true)}
-          subagents={away ? undefined : node.subagents}
-        />
-      )
+      <PartBoundary>
+        {picked ? (
+          <MultiSessionMenuItems
+            ids={picked}
+            onClose={() => {
+              setMenuOpen(false)
+              setMoreOpen(false)
+            }}
+            onDelete={() => setDeleting(true)}
+          />
+        ) : (
+          <SessionMenuItems
+            summary={summary}
+            what
+            onClose={() => {
+              setMenuOpen(false)
+              setMoreOpen(false)
+            }}
+            onRename={rename.menu.onRename}
+            onNewSubSession={rename.menu.onLeave}
+            onDelete={() => setDeleting(true)}
+            subagents={away ? undefined : node.subagents}
+          />
+        )}
+      </PartBoundary>
     ) : null
 
   // A row on a computer that is away keeps only More.
@@ -1315,9 +1339,11 @@ export const SessionRow = memo(function SessionRow({
     Boolean(reorderGroup) &&
     (sortState.groupSorting || sortState.groupSettling) &&
     !sortState.settlingSelf
+  const hasStoppedTasks = Boolean(stoppedTasks && stoppedTasks.length > 0 && !selecting)
   const deferPaint =
     !branch &&
     !expanded &&
+    !hasStoppedTasks &&
     !footer &&
     !menuOpen &&
     !menuMounted &&
@@ -1591,7 +1617,7 @@ export const SessionRow = memo(function SessionRow({
                 members={swarmMembers}
                 pad={pad + NESTED_STEP}
                 treeLeft={nestedChildTreeLeft(pad)}
-                hasFollowingSiblings={children.length > 0}
+                hasFollowingSiblings={children.length > 0 || hasStoppedTasks}
                 onOpen={onOpen}
               />
             )}
@@ -1604,21 +1630,42 @@ export const SessionRow = memo(function SessionRow({
                   onOpen={onOpen}
                   indent={indent}
                   depth={level + 1}
-                  branch={i === children.length - 1 ? 'last' : 'middle'}
+                  branch={i === children.length - 1 && !hasStoppedTasks ? 'last' : 'middle'}
                 />
               ))}
             </AnimatePresence>
           </ul>
         </SidebarFold>
       )}
+      {hasStoppedTasks && stoppedTasks && (
+        <ul className="flex flex-col">
+          <AnimatePresence initial={false}>
+            {stoppedTasks.map((stoppedTask, i) => (
+              <StoppedWorkflowRow
+                key={stoppedTask.id}
+                task={stoppedTask}
+                parentPad={pad}
+                indent={indent}
+                last={i === stoppedTasks.length - 1}
+                tabStopDisabled={tabStopDisabled}
+                selecting={selecting}
+              />
+            ))}
+          </AnimatePresence>
+        </ul>
+      )}
       {treeLeft !== null && <TreeLine last={branch === 'last'} left={treeLeft} />}
-      <DeleteSessionDialog
-        sessionId={summary.id}
-        title={title}
-        ids={picked ?? undefined}
-        open={deleting}
-        onOpenChange={setDeleting}
-      />
+      {deleting && (
+        <PartBoundary>
+          <DeleteSessionDialog
+            sessionId={summary.id}
+            title={title}
+            ids={picked ?? undefined}
+            open={deleting}
+            onOpenChange={setDeleting}
+          />
+        </PartBoundary>
+      )}
     </motion.li>
   )
 })

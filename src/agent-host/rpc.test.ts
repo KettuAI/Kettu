@@ -4,6 +4,7 @@ import type { PortChannel } from '@shared/port-channel'
 import type { PortDevice } from '@shared/remote/device'
 import type { DiffContent, ToolEntry } from '@shared/thread'
 import {
+  DEVICE_INTERACTIVE_RUNNING,
   DEVICE_LIVE_RUNNING,
   DEVICE_RUNNING,
   DEVICE_WAITING,
@@ -32,8 +33,11 @@ class FakePort implements PortChannel<unknown> {
   }
   onClose(): void {}
   close(): void {}
+  receive(message: unknown): void {
+    this.listener?.(message)
+  }
   request(id: number, method: string, params: unknown): void {
-    this.listener?.({ type: 'request', id, method, params })
+    this.receive({ type: 'request', id, method, params })
   }
   answer(id: number): Answer | undefined {
     return this.sent.find((message) => message.id === id)
@@ -264,6 +268,48 @@ describe("a paired device's requests", () => {
     const busy = port.sent.filter((message) => message.error?.code === 'busy')
     expect(busy.map((message) => message.id)).toEqual([total - 1, total])
   })
+
+  it('run session reads and interactive prompts while slow normal reads hold every place', async () => {
+    const { hub: h, calls } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_RUNNING + 2; id++) {
+      port.request(id, 'files.list', { projectPath: `/p/${id}` })
+    }
+    await settle()
+    expect(calls).toHaveLength(DEVICE_RUNNING)
+    port.request(100, 'sessions.snapshot', { sessionId: 's1' })
+    port.request(101, 'sessions.page', { sessionId: 's1' })
+    port.request(102, 'sessions.list', {})
+    port.request(103, 'sessions.open', { sessionId: 's1' })
+    port.request(104, 'sessions.prompt', { sessionId: 's1', content: [] })
+    await settle()
+    expect(calls.slice(DEVICE_RUNNING).map((call) => call.method)).toEqual([
+      'sessions.snapshot',
+      'sessions.page',
+      'sessions.list',
+      'sessions.open',
+      'sessions.prompt',
+    ])
+  })
+
+  it('keep slow interactive session opens from blocking live cancellations or approvals', async () => {
+    const { hub: h, calls } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_INTERACTIVE_RUNNING + 2; id++) {
+      port.request(id, 'sessions.open', { sessionId: `s${id}` })
+    }
+    await settle()
+    expect(calls).toHaveLength(DEVICE_INTERACTIVE_RUNNING)
+    port.request(200, 'sessions.cancel', { sessionId: 's1' })
+    port.request(201, 'permissions.respond', { sessionId: 's1', requestId: 'r', optionId: 'o' })
+    await settle()
+    expect(calls.slice(DEVICE_INTERACTIVE_RUNNING).map((call) => call.method)).toEqual([
+      'sessions.cancel',
+      'permissions.respond',
+    ])
+  })
 })
 
 describe('a port that takes only some events', () => {
@@ -297,6 +343,39 @@ describe('a port that takes only some events', () => {
     release()
     await settle()
     expect(panel.answer(1)).toMatchObject({ type: 'response' })
+  })
+})
+
+describe('whether somebody can see a port', () => {
+  it('is told for windows and devices, as they open and whenever it changes', () => {
+    const told: [string, boolean][] = []
+    const h = new PortHub({
+      handlers: {} as Handlers,
+      validators: {} as Validators,
+      closed: () => {},
+      hidden: (portId, hidden) => told.push([portId, hidden]),
+      log: () => {},
+    })
+    const window = new FakePort()
+    const phone = new FakePort()
+    h.setWindowPace(7, 2_000)
+    const windowId = h.add(window, null, null, 7)
+    const phoneId = h.add(phone, DEVICE)
+    h.add(new FakePort(), null, ['agent.status'], 8)
+    expect(told.splice(0)).toEqual([
+      [windowId, true],
+      [phoneId, false],
+    ])
+    h.setWindowPace(7, 0)
+    phone.receive({ type: 'pace', ms: 250 })
+    phone.receive({ type: 'pace', ms: 0 })
+    // Only main says it of a window.
+    window.receive({ type: 'pace', ms: 250 })
+    expect(told).toEqual([
+      [windowId, false],
+      [phoneId, true],
+      [phoneId, false],
+    ])
   })
 })
 

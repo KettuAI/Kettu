@@ -7,6 +7,13 @@ import { isPageHidden, subscribePageVisibility } from './page-visibility'
 
 /** About 16.7 frames a second, and a divisor of the turn dots' loops. */
 export const BEAT_MS = 60
+/** The pace of what has to move faster, such as text that appears: every other step is a beat. */
+export const HALF_BEAT_MS = BEAT_MS / 2
+
+/** How long to wait at `now` for the first half beat from `at` on. */
+export function untilHalfBeat(now: number, at = now): number {
+  return Math.ceil(at / HALF_BEAT_MS) * HALF_BEAT_MS - now
+}
 
 interface Entry {
   fn: () => void

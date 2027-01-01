@@ -1,4 +1,3 @@
-import { lazySoon } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   Fragment,
@@ -68,14 +67,14 @@ import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { TextDialog, type TextDialogTarget } from '../attachments/text-dialog'
-import { ArtifactPickerPopover, AttachedArtifactChips } from './artifact-picker'
+import { AttachedArtifactChips } from './artifact-picker'
 import { attachArtifactToDraft, toAttachedArtifact } from './artifact-attachments'
 import { useArtifactDrop } from './artifact-drop'
 import { ArtifactsNote } from './artifacts-note'
 import { AttachmentTray } from './attachment-tray'
-import { attachHostFiles, attachHostFolder, attachMention } from './attachments'
+import { attachMention } from './attachments'
 import { BrowserAnnotationChips } from './browser-annotation-chips'
-import { DelegateAgentPickerPopover, DelegateRecipientChip } from './delegate-picker'
+import { DelegateRecipientChip } from './delegate-picker'
 import { setDraftDelegateTarget, type DelegateTarget } from './delegation'
 import { readDraft } from './drafts'
 import { ComposerEditor } from './editor'
@@ -86,17 +85,28 @@ import {
   replaceHashRef,
   type GitHubRefRow,
 } from './github-picker'
-import { GitHubRefFooter, GitHubRefHeading, GitHubRefItem } from './github-ref-popover'
 import { addDraftHostMention, useMentionableHosts } from './host-mentions'
-import { BrowseHostsMentionItem, HostBrowseHeader, HostMentionItem } from './mention-hosts'
+import {
+  ArtifactPickerPopover,
+  DelegateAgentPickerPopover,
+  HostAttachmentDialogs,
+  ModelAssignPopover,
+  ModelChipModePopover,
+} from './composer-picker-popovers'
 import {
   ArtifactBrowseHeader,
   ArtifactMentionItem,
   AssignModelEntryItem,
   BrowseArtifactsMentionItem,
   BrowseFilesMentionItem,
+  BrowseHostsMentionItem,
   BrowseSessionsMentionItem,
   BrowserTabMentionItem,
+  GitHubRefFooter,
+  GitHubRefHeading,
+  GitHubRefItem,
+  HostBrowseHeader,
+  HostMentionItem,
   MentionDivider,
   MentionFooter,
   MentionHeading,
@@ -107,12 +117,8 @@ import {
   PluginItem,
   ProjectSessionMentionItem,
   SessionBrowseHeader,
-} from './mention-popover'
-import {
-  ModelAssignPopover,
-  ModelChipModePopover,
-  type ModelAssignInitialValue,
-} from './model-assign-picker'
+} from './composer-popovers-lazy'
+import type { ModelAssignInitialValue } from './model-assign-picker'
 import {
   addDraftModelMention,
   resolveModelMentionMetadata,
@@ -213,16 +219,6 @@ import { usePluginMentions, type PluginRow } from './use-plugin-mentions'
 import { useBoxText, type PromptBoxState } from './use-prompt-box'
 import { useSelectableArtifacts } from './use-selectable-artifacts'
 import { usePanelProjectOwner } from '@renderer/stores/panel-owner'
-
-const HostFilePickerDialog = lazySoon(() =>
-  import('./host-file-picker-dialog').then((module) => ({ default: module.HostFilePickerDialog })),
-)
-
-const HostFolderDialog = lazySoon(() =>
-  import('@renderer/features/session/new-session/host-folder-dialog').then((module) => ({
-    default: module.HostFolderDialog,
-  })),
-)
 
 // The box both composers share, the session's and New session's: the text with its slash, `@`,
 // and `#` popovers and the attachments, kept in a draft, inside the Chat Composer's writing area.
@@ -2163,229 +2159,408 @@ export const PromptBox = memo(function PromptBox({
                       : 'w-max min-w-[calc(280px*var(--ui-scale))] max-w-[min(540px*var(--ui-scale),var(--available-width))]',
                 )}
               >
-                {hashListing ? (
-                  <GitHubRefHeading id={`${listId}-label`} picker={hashListing} />
-                ) : listing && listing.hostBrowseMode ? (
-                  <HostBrowseHeader
-                    id={`${listId}-label`}
-                    query={listing.query}
-                    onBack={navigateBackFromHosts}
-                  />
-                ) : listing && listing.sessionBrowseMode ? (
-                  <SessionBrowseHeader
-                    id={`${listId}-label`}
-                    query={listing.query}
-                    inBotChat={listing.inBotChat}
-                    hasProject={listing.hasProject}
-                    scope={listing.sessionBrowseScope}
-                    projectCount={listing.projectSessionsCount}
-                    allCount={listing.totalSessionsCount}
-                    showArchived={listing.showArchivedSessions}
-                    onBack={navigateBackFromSessions}
-                    onScopeChange={(nextScope) =>
-                      setSessionBrowse((prev) =>
-                        prev
-                          ? { ...prev, scope: nextScope, visibleLimit: SESSION_BROWSE_PAGE_SIZE }
-                          : prev,
-                      )
-                    }
-                    onShowArchivedChange={(nextArchived) =>
-                      setSessionBrowse((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              showArchived: nextArchived,
-                              visibleLimit: SESSION_BROWSE_PAGE_SIZE,
-                            }
-                          : prev,
-                      )
-                    }
-                  />
-                ) : listing && listing.artifactBrowseMode ? (
-                  <ArtifactBrowseHeader
-                    id={`${listId}-label`}
-                    query={listing.query}
-                    onBack={navigateBackFromArtifacts}
-                  />
-                ) : listing && listing.fileBrowseMode ? (
-                  <MentionHeading
-                    id={`${listId}-label`}
-                    list={listing}
-                    hasDuplicates={hasDuplicateMentions}
-                    browseMode
-                    browseFolder={listing.browseFolder}
-                    onBack={navigateUp}
-                    onNavigateFolder={navigateToFolder}
-                  />
-                ) : (
-                  showing === 'slash' &&
-                  rows.length > 0 && (
-                    <div
-                      id={`${listId}-label`}
-                      className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary"
-                    >
-                      {slashGroup(0)}
-                    </div>
-                  )
-                )}
-                <div
-                  {...wheelHighlight}
-                  role="listbox"
-                  id={listId}
-                  aria-labelledby={
-                    showing === 'slash' ||
-                    hashListing ||
-                    Boolean(listing?.fileBrowseMode) ||
-                    Boolean(listing?.hostBrowseMode) ||
-                    Boolean(listing?.sessionBrowseMode) ||
-                    Boolean(listing?.artifactBrowseMode)
-                      ? `${listId}-label`
-                      : undefined
-                  }
-                  aria-label={
-                    showing !== 'slash' &&
-                    !hashListing &&
-                    !listing?.fileBrowseMode &&
-                    !listing?.hostBrowseMode &&
-                    !listing?.sessionBrowseMode &&
-                    !listing?.artifactBrowseMode
-                      ? label
-                      : undefined
-                  }
-                  onScroll={(event) => {
-                    const el = event.currentTarget
-                    if (el.scrollTop + el.clientHeight < el.scrollHeight - 48) return
-                    if (listing?.artifactBrowseMode && listing.hasMoreArtifacts) {
-                      setArtifactBrowse((prev) =>
-                        prev
-                          ? { ...prev, visibleLimit: prev.visibleLimit + ARTIFACT_BROWSE_PAGE_SIZE }
-                          : prev,
-                      )
-                    }
-                    if (listing?.sessionBrowseMode && listing.hasMoreBrowseSessions) {
-                      setSessionBrowse((prev) =>
-                        prev
-                          ? { ...prev, visibleLimit: prev.visibleLimit + SESSION_BROWSE_PAGE_SIZE }
-                          : prev,
-                      )
-                    }
-                  }}
-                  className={cn(
-                    'relative isolate min-h-0 flex-1 scroll-fade-y scrollbar-gutter-stable overflow-y-auto overscroll-contain pointer-fine:-mr-1.25',
-                    // The names share a column, so every description starts on one line.
-                    showing === 'slash' &&
-                      'grid auto-rows-max grid-cols-[fit-content(42%)_minmax(0,1fr)_auto] content-start',
-                    rows.length === 0 &&
-                      !listing?.showEmptySessionsNote &&
-                      !listing?.hostBrowseMode &&
-                      !listing?.sessionBrowseMode &&
-                      !listing?.artifactBrowseMode &&
-                      !listing?.plugins.groups.some(shownNote) &&
-                      'hidden',
-                  )}
-                >
-                  <GlideHighlight className="-z-1 rounded-md" />
-                  {listing && mentionLayout && listing.hostBrowseMode && (
-                    <div role="group">
-                      {listing.browseHosts.map((row, i) => (
-                        <HostMentionItem
-                          key={row.host.key}
-                          id={optionId(i)}
-                          row={row.host}
-                          query={listing.query}
-                          highlighted={i === active}
-                          onHighlight={() => highlightRow(i)}
-                          onChoose={() => chooseHost(row)}
-                        />
-                      ))}
-                    </div>
-                  )}
-                  {listing && mentionLayout && listing.sessionBrowseMode && (
-                    <>
-                      {listing.browseProjectSessions.length === 0 &&
-                      listing.browseOtherSessions.length === 0 ? (
-                        <p className="px-2 py-2 text-small text-tertiary">
-                          {listing.searchingArchived ? (
-                            <span className="flex items-center gap-2">
-                              <Spinner className="size-3.5" />
-                              {t('mentions.sessionsSearchingArchived')}
-                            </span>
-                          ) : !listing.inBotChat &&
-                            listing.sessionBrowseScope === 'project' &&
-                            listing.query.trim() !== '' ? (
-                            <>
-                              {t('mentions.sessionsEmptySearchInProject', {
-                                query: listing.query.trim(),
-                              })}
-                              <button
-                                type="button"
-                                tabIndex={-1}
-                                onMouseDown={(event) => event.preventDefault()}
-                                onClick={() =>
-                                  setSessionBrowse((prev) =>
-                                    prev
-                                      ? {
-                                          ...prev,
-                                          scope: 'all',
-                                          visibleLimit: SESSION_BROWSE_PAGE_SIZE,
-                                        }
-                                      : prev,
-                                  )
+                {open && (
+                  <PartBoundary>
+                    {hashListing ? (
+                      <GitHubRefHeading id={`${listId}-label`} picker={hashListing} />
+                    ) : listing && listing.hostBrowseMode ? (
+                      <HostBrowseHeader
+                        id={`${listId}-label`}
+                        query={listing.query}
+                        onBack={navigateBackFromHosts}
+                      />
+                    ) : listing && listing.sessionBrowseMode ? (
+                      <SessionBrowseHeader
+                        id={`${listId}-label`}
+                        query={listing.query}
+                        inBotChat={listing.inBotChat}
+                        hasProject={listing.hasProject}
+                        scope={listing.sessionBrowseScope}
+                        projectCount={listing.projectSessionsCount}
+                        allCount={listing.totalSessionsCount}
+                        showArchived={listing.showArchivedSessions}
+                        onBack={navigateBackFromSessions}
+                        onScopeChange={(nextScope) =>
+                          setSessionBrowse((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  scope: nextScope,
+                                  visibleLimit: SESSION_BROWSE_PAGE_SIZE,
                                 }
-                                className="cursor-pointer font-medium text-primary hover:underline"
-                              >
-                                {t('mentions.sessionsScopeAll')}
-                              </button>
-                            </>
-                          ) : !listing.inBotChat &&
-                            listing.sessionBrowseScope === 'project' &&
-                            listing.query.trim() === '' ? (
-                            t('mentions.sessionsEmptyProject')
-                          ) : (
-                            t('mentions.sessionsEmptyAll')
-                          )}
-                        </p>
-                      ) : (
+                              : prev,
+                          )
+                        }
+                        onShowArchivedChange={(nextArchived) =>
+                          setSessionBrowse((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  showArchived: nextArchived,
+                                  visibleLimit: SESSION_BROWSE_PAGE_SIZE,
+                                }
+                              : prev,
+                          )
+                        }
+                      />
+                    ) : listing && listing.artifactBrowseMode ? (
+                      <ArtifactBrowseHeader
+                        id={`${listId}-label`}
+                        query={listing.query}
+                        onBack={navigateBackFromArtifacts}
+                      />
+                    ) : listing && listing.fileBrowseMode ? (
+                      <MentionHeading
+                        id={`${listId}-label`}
+                        list={listing}
+                        hasDuplicates={hasDuplicateMentions}
+                        browseMode
+                        browseFolder={listing.browseFolder}
+                        onBack={navigateUp}
+                        onNavigateFolder={navigateToFolder}
+                      />
+                    ) : (
+                      showing === 'slash' &&
+                      rows.length > 0 && (
+                        <div
+                          id={`${listId}-label`}
+                          className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary"
+                        >
+                          {slashGroup(0)}
+                        </div>
+                      )
+                    )}
+                    <div
+                      {...wheelHighlight}
+                      role="listbox"
+                      id={listId}
+                      aria-labelledby={
+                        showing === 'slash' ||
+                        hashListing ||
+                        Boolean(listing?.fileBrowseMode) ||
+                        Boolean(listing?.hostBrowseMode) ||
+                        Boolean(listing?.sessionBrowseMode) ||
+                        Boolean(listing?.artifactBrowseMode)
+                          ? `${listId}-label`
+                          : undefined
+                      }
+                      aria-label={
+                        showing !== 'slash' &&
+                        !hashListing &&
+                        !listing?.fileBrowseMode &&
+                        !listing?.hostBrowseMode &&
+                        !listing?.sessionBrowseMode &&
+                        !listing?.artifactBrowseMode
+                          ? label
+                          : undefined
+                      }
+                      onScroll={(event) => {
+                        const el = event.currentTarget
+                        if (el.scrollTop + el.clientHeight < el.scrollHeight - 48) return
+                        if (listing?.artifactBrowseMode && listing.hasMoreArtifacts) {
+                          setArtifactBrowse((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  visibleLimit: prev.visibleLimit + ARTIFACT_BROWSE_PAGE_SIZE,
+                                }
+                              : prev,
+                          )
+                        }
+                        if (listing?.sessionBrowseMode && listing.hasMoreBrowseSessions) {
+                          setSessionBrowse((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  visibleLimit: prev.visibleLimit + SESSION_BROWSE_PAGE_SIZE,
+                                }
+                              : prev,
+                          )
+                        }
+                      }}
+                      className={cn(
+                        'relative isolate min-h-0 flex-1 scroll-fade-y scrollbar-gutter-stable overflow-y-auto overscroll-contain pointer-fine:-mr-1.25',
+                        // The names share a column, so every description starts on one line.
+                        showing === 'slash' &&
+                          'grid auto-rows-max grid-cols-[fit-content(42%)_minmax(0,1fr)_auto] content-start',
+                        rows.length === 0 &&
+                          !listing?.showEmptySessionsNote &&
+                          !listing?.hostBrowseMode &&
+                          !listing?.sessionBrowseMode &&
+                          !listing?.artifactBrowseMode &&
+                          !listing?.plugins.groups.some(shownNote) &&
+                          'hidden',
+                      )}
+                    >
+                      <GlideHighlight className="-z-1 rounded-md" />
+                      {listing && mentionLayout && listing.hostBrowseMode && (
+                        <div role="group">
+                          {listing.browseHosts.map((row, i) => (
+                            <HostMentionItem
+                              key={row.host.key}
+                              id={optionId(i)}
+                              row={row.host}
+                              query={listing.query}
+                              highlighted={i === active}
+                              onHighlight={() => highlightRow(i)}
+                              onChoose={() => chooseHost(row)}
+                            />
+                          ))}
+                        </div>
+                      )}
+                      {listing && mentionLayout && listing.sessionBrowseMode && (
                         <>
-                          {listing.browseProjectSessions.length > 0 && (
-                            <div role="group">
-                              {!listing.inBotChat && listing.sessionBrowseScope === 'all' && (
-                                <div className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary">
-                                  {listing.currentProjectName
-                                    ? `${t('mentions.sessionsScopeProject')} · ${listing.currentProjectName}`
-                                    : t('mentions.sessionsScopeProject')}
+                          {listing.browseProjectSessions.length === 0 &&
+                          listing.browseOtherSessions.length === 0 ? (
+                            <p className="px-2 py-2 text-small text-tertiary">
+                              {listing.searchingArchived ? (
+                                <span className="flex items-center gap-2">
+                                  <Spinner className="size-3.5" />
+                                  {t('mentions.sessionsSearchingArchived')}
+                                </span>
+                              ) : !listing.inBotChat &&
+                                listing.sessionBrowseScope === 'project' &&
+                                listing.query.trim() !== '' ? (
+                                <>
+                                  {t('mentions.sessionsEmptySearchInProject', {
+                                    query: listing.query.trim(),
+                                  })}
+                                  <button
+                                    type="button"
+                                    tabIndex={-1}
+                                    onMouseDown={(event) => event.preventDefault()}
+                                    onClick={() =>
+                                      setSessionBrowse((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              scope: 'all',
+                                              visibleLimit: SESSION_BROWSE_PAGE_SIZE,
+                                            }
+                                          : prev,
+                                      )
+                                    }
+                                    className="cursor-pointer font-medium text-primary hover:underline"
+                                  >
+                                    {t('mentions.sessionsScopeAll')}
+                                  </button>
+                                </>
+                              ) : !listing.inBotChat &&
+                                listing.sessionBrowseScope === 'project' &&
+                                listing.query.trim() === '' ? (
+                                t('mentions.sessionsEmptyProject')
+                              ) : (
+                                t('mentions.sessionsEmptyAll')
+                              )}
+                            </p>
+                          ) : (
+                            <>
+                              {listing.browseProjectSessions.length > 0 && (
+                                <div role="group">
+                                  {!listing.inBotChat && listing.sessionBrowseScope === 'all' && (
+                                    <div className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary">
+                                      {listing.currentProjectName
+                                        ? `${t('mentions.sessionsScopeProject')} · ${listing.currentProjectName}`
+                                        : t('mentions.sessionsScopeProject')}
+                                    </div>
+                                  )}
+                                  {listing.browseProjectSessions.map((row, i) => (
+                                    <ProjectSessionMentionItem
+                                      key={row.session.sessionId}
+                                      id={optionId(i)}
+                                      row={row.session}
+                                      showProject={listing.inBotChat}
+                                      query={listing.query}
+                                      highlighted={i === active}
+                                      onHighlight={() => highlightRow(i)}
+                                      onChoose={() => chooseProjectSession(row)}
+                                    />
+                                  ))}
                                 </div>
                               )}
-                              {listing.browseProjectSessions.map((row, i) => (
-                                <ProjectSessionMentionItem
-                                  key={row.session.sessionId}
-                                  id={optionId(i)}
-                                  row={row.session}
-                                  showProject={listing.inBotChat}
-                                  query={listing.query}
-                                  highlighted={i === active}
-                                  onHighlight={() => highlightRow(i)}
-                                  onChoose={() => chooseProjectSession(row)}
-                                />
-                              ))}
-                            </div>
+                              {listing.browseOtherSessions.length > 0 && (
+                                <div
+                                  role="group"
+                                  className={cn(listing.browseProjectSessions.length > 0 && 'mt-1')}
+                                >
+                                  <div className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary">
+                                    {t('mentions.sessionsOtherGroup')}
+                                  </div>
+                                  {listing.browseOtherSessions.map((row, i) => {
+                                    const index = listing.browseProjectSessions.length + i
+                                    return (
+                                      <ProjectSessionMentionItem
+                                        key={row.session.sessionId}
+                                        id={optionId(index)}
+                                        row={row.session}
+                                        showProject
+                                        query={listing.query}
+                                        highlighted={index === active}
+                                        onHighlight={() => highlightRow(index)}
+                                        onChoose={() => chooseProjectSession(row)}
+                                      />
+                                    )
+                                  })}
+                                </div>
+                              )}
+                            </>
                           )}
-                          {listing.browseOtherSessions.length > 0 && (
+                        </>
+                      )}
+                      {listing?.artifactBrowseMode && (
+                        <>
+                          {listing.artifactsNote && (
+                            <ArtifactsNote note={listing.artifactsNote} className="px-2 py-2" />
+                          )}
+                          {artifactItems(0)}
+                        </>
+                      )}
+                      {listing && mentionLayout && !flatBrowse && (
+                        <>
+                          {mentionLayout.showModelAssignGroup && (
                             <div
                               role="group"
-                              className={cn(listing.browseProjectSessions.length > 0 && 'mt-1')}
+                              aria-labelledby={`${listId}-model-assign`}
+                              className={cn(
+                                (mentionLayout.showHostsGroup ||
+                                  mentionLayout.showSessionsGroup ||
+                                  mentionLayout.showBotsGroup) &&
+                                  'mb-1',
+                              )}
                             >
-                              <div className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary">
-                                {t('mentions.sessionsOtherGroup')}
+                              {listing.modelCandidates.length > 0 && (
+                                <div
+                                  id={`${listId}-model-assign`}
+                                  className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
+                                >
+                                  <span className="shrink-0">{t('mentions.assignModelGroup')}</span>
+                                  <span className="min-w-0 truncate text-caption font-normal text-tertiary">
+                                    {t('mentions.assignModelGroupHint')}
+                                  </span>
+                                </div>
+                              )}
+                              {listing.hasModelAssignEntry && (
+                                <AssignModelEntryItem
+                                  id={optionId(mentionModelAssignStart)}
+                                  highlighted={mentionModelAssignStart === active}
+                                  onHighlight={() => highlightRow(mentionModelAssignStart)}
+                                  onChoose={() => openModelAssignPickerFromMention(null)}
+                                />
+                              )}
+                              {listing.modelCandidates.map((row, i) => {
+                                const index =
+                                  mentionModelAssignStart +
+                                  (listing.hasModelAssignEntry ? 1 : 0) +
+                                  i
+                                return (
+                                  <ModelCandidateMentionItem
+                                    key={`${row.candidate.agentId}:${row.candidate.modelId}`}
+                                    id={optionId(index)}
+                                    candidate={row.candidate}
+                                    hostId={hostId}
+                                    highlighted={index === active}
+                                    onHighlight={() => highlightRow(index)}
+                                    onChoose={() => chooseModelCandidate(row)}
+                                    onOpenPicker={() =>
+                                      openModelAssignPickerFromMention({
+                                        agentId: row.candidate.agentId,
+                                        modelId: row.candidate.modelId,
+                                        effort: row.candidate.defaultEffort ?? null,
+                                      })
+                                    }
+                                  />
+                                )
+                              })}
+                            </div>
+                          )}
+                          {mentionLayout.showHostsGroup && (
+                            <div
+                              role="group"
+                              aria-labelledby={`${listId}-hosts`}
+                              className={cn(
+                                (mentionLayout.showSessionsGroup || mentionLayout.showBotsGroup) &&
+                                  'mb-1',
+                              )}
+                            >
+                              <div
+                                id={`${listId}-hosts`}
+                                className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
+                              >
+                                <span className="shrink-0">{t('mentions.computers')}</span>
+                                <span className="min-w-0 truncate text-caption font-normal text-tertiary">
+                                  {t('mentions.computersHint')}
+                                </span>
                               </div>
-                              {listing.browseOtherSessions.map((row, i) => {
-                                const index = listing.browseProjectSessions.length + i
+                              {listing.hosts.map((row, i) => {
+                                const index = mentionHostsStart + i
+                                return (
+                                  <HostMentionItem
+                                    key={row.host.key}
+                                    id={optionId(index)}
+                                    row={row.host}
+                                    query={listing.query}
+                                    highlighted={index === active}
+                                    onHighlight={() => highlightRow(index)}
+                                    onChoose={() => chooseHost(row)}
+                                  />
+                                )
+                              })}
+                              {listing.browseHostsOverflow && (
+                                <BrowseHostsMentionItem
+                                  id={optionId(mentionHostsOverflowIndex)}
+                                  totalCount={listing.browseHostsOverflow.totalCount}
+                                  moreCount={listing.browseHostsOverflow.moreCount}
+                                  highlighted={mentionHostsOverflowIndex === active}
+                                  onHighlight={() => highlightRow(mentionHostsOverflowIndex)}
+                                  onChoose={chooseBrowseHosts}
+                                />
+                              )}
+                            </div>
+                          )}
+                          {mentionLayout.showSessionsGroup && (
+                            <div
+                              role="group"
+                              aria-labelledby={`${listId}-sessions`}
+                              className={cn(mentionLayout.showBotsGroup && 'mb-1')}
+                            >
+                              <div
+                                id={`${listId}-sessions`}
+                                className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
+                              >
+                                <span className="shrink-0">
+                                  {listing.inBotChat
+                                    ? t('mentions.projectSessions')
+                                    : t('mentions.sessions')}
+                                </span>
+                                <span className="min-w-0 truncate text-caption font-normal text-tertiary">
+                                  {listing.inBotChat
+                                    ? t('mentions.projectSessionsHint')
+                                    : listing.hasProject && listing.query.trim() === ''
+                                      ? t('mentions.sessionsHint')
+                                      : null}
+                                </span>
+                              </div>
+                              {listing.browseSessionsEntry && (
+                                <BrowseSessionsMentionItem
+                                  id={optionId(mentionSessionsStart)}
+                                  totalCount={listing.browseSessionsEntry.totalCount}
+                                  highlighted={mentionSessionsStart === active}
+                                  onHighlight={() => highlightRow(mentionSessionsStart)}
+                                  onChoose={chooseBrowseSessions}
+                                />
+                              )}
+                              {listing.projectSessions.map((row, i) => {
+                                const index = mentionSessionsRowsStart + i
+                                const isThisProject =
+                                  !listing.inBotChat &&
+                                  'isThisProject' in row.session &&
+                                  row.session.isThisProject
                                 return (
                                   <ProjectSessionMentionItem
                                     key={row.session.sessionId}
                                     id={optionId(index)}
                                     row={row.session}
-                                    showProject
+                                    showProject={!isThisProject}
                                     query={listing.query}
                                     highlighted={index === active}
                                     onHighlight={() => highlightRow(index)}
@@ -2393,465 +2568,302 @@ export const PromptBox = memo(function PromptBox({
                                   />
                                 )
                               })}
-                            </div>
-                          )}
-                        </>
-                      )}
-                    </>
-                  )}
-                  {listing?.artifactBrowseMode && (
-                    <>
-                      {listing.artifactsNote && (
-                        <ArtifactsNote note={listing.artifactsNote} className="px-2 py-2" />
-                      )}
-                      {artifactItems(0)}
-                    </>
-                  )}
-                  {listing && mentionLayout && !flatBrowse && (
-                    <>
-                      {mentionLayout.showModelAssignGroup && (
-                        <div
-                          role="group"
-                          aria-labelledby={`${listId}-model-assign`}
-                          className={cn(
-                            (mentionLayout.showHostsGroup ||
-                              mentionLayout.showSessionsGroup ||
-                              mentionLayout.showBotsGroup) &&
-                              'mb-1',
-                          )}
-                        >
-                          {listing.modelCandidates.length > 0 && (
-                            <div
-                              id={`${listId}-model-assign`}
-                              className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
-                            >
-                              <span className="shrink-0">{t('mentions.assignModelGroup')}</span>
-                              <span className="min-w-0 truncate text-caption font-normal text-tertiary">
-                                {t('mentions.assignModelGroupHint')}
-                              </span>
-                            </div>
-                          )}
-                          {listing.hasModelAssignEntry && (
-                            <AssignModelEntryItem
-                              id={optionId(mentionModelAssignStart)}
-                              highlighted={mentionModelAssignStart === active}
-                              onHighlight={() => highlightRow(mentionModelAssignStart)}
-                              onChoose={() => openModelAssignPickerFromMention(null)}
-                            />
-                          )}
-                          {listing.modelCandidates.map((row, i) => {
-                            const index =
-                              mentionModelAssignStart + (listing.hasModelAssignEntry ? 1 : 0) + i
-                            return (
-                              <ModelCandidateMentionItem
-                                key={`${row.candidate.agentId}:${row.candidate.modelId}`}
-                                id={optionId(index)}
-                                candidate={row.candidate}
-                                hostId={hostId}
-                                highlighted={index === active}
-                                onHighlight={() => highlightRow(index)}
-                                onChoose={() => chooseModelCandidate(row)}
-                                onOpenPicker={() =>
-                                  openModelAssignPickerFromMention({
-                                    agentId: row.candidate.agentId,
-                                    modelId: row.candidate.modelId,
-                                    effort: row.candidate.defaultEffort ?? null,
-                                  })
-                                }
-                              />
-                            )
-                          })}
-                        </div>
-                      )}
-                      {mentionLayout.showHostsGroup && (
-                        <div
-                          role="group"
-                          aria-labelledby={`${listId}-hosts`}
-                          className={cn(
-                            (mentionLayout.showSessionsGroup || mentionLayout.showBotsGroup) &&
-                              'mb-1',
-                          )}
-                        >
-                          <div
-                            id={`${listId}-hosts`}
-                            className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
-                          >
-                            <span className="shrink-0">{t('mentions.computers')}</span>
-                            <span className="min-w-0 truncate text-caption font-normal text-tertiary">
-                              {t('mentions.computersHint')}
-                            </span>
-                          </div>
-                          {listing.hosts.map((row, i) => {
-                            const index = mentionHostsStart + i
-                            return (
-                              <HostMentionItem
-                                key={row.host.key}
-                                id={optionId(index)}
-                                row={row.host}
-                                query={listing.query}
-                                highlighted={index === active}
-                                onHighlight={() => highlightRow(index)}
-                                onChoose={() => chooseHost(row)}
-                              />
-                            )
-                          })}
-                          {listing.browseHostsOverflow && (
-                            <BrowseHostsMentionItem
-                              id={optionId(mentionHostsOverflowIndex)}
-                              totalCount={listing.browseHostsOverflow.totalCount}
-                              moreCount={listing.browseHostsOverflow.moreCount}
-                              highlighted={mentionHostsOverflowIndex === active}
-                              onHighlight={() => highlightRow(mentionHostsOverflowIndex)}
-                              onChoose={chooseBrowseHosts}
-                            />
-                          )}
-                        </div>
-                      )}
-                      {mentionLayout.showSessionsGroup && (
-                        <div
-                          role="group"
-                          aria-labelledby={`${listId}-sessions`}
-                          className={cn(mentionLayout.showBotsGroup && 'mb-1')}
-                        >
-                          <div
-                            id={`${listId}-sessions`}
-                            className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
-                          >
-                            <span className="shrink-0">
-                              {listing.inBotChat
-                                ? t('mentions.projectSessions')
-                                : t('mentions.sessions')}
-                            </span>
-                            <span className="min-w-0 truncate text-caption font-normal text-tertiary">
-                              {listing.inBotChat
-                                ? t('mentions.projectSessionsHint')
-                                : listing.hasProject && listing.query.trim() === ''
-                                  ? t('mentions.sessionsHint')
-                                  : null}
-                            </span>
-                          </div>
-                          {listing.browseSessionsEntry && (
-                            <BrowseSessionsMentionItem
-                              id={optionId(mentionSessionsStart)}
-                              totalCount={listing.browseSessionsEntry.totalCount}
-                              highlighted={mentionSessionsStart === active}
-                              onHighlight={() => highlightRow(mentionSessionsStart)}
-                              onChoose={chooseBrowseSessions}
-                            />
-                          )}
-                          {listing.projectSessions.map((row, i) => {
-                            const index = mentionSessionsRowsStart + i
-                            const isThisProject =
-                              !listing.inBotChat &&
-                              'isThisProject' in row.session &&
-                              row.session.isThisProject
-                            return (
-                              <ProjectSessionMentionItem
-                                key={row.session.sessionId}
-                                id={optionId(index)}
-                                row={row.session}
-                                showProject={!isThisProject}
-                                query={listing.query}
-                                highlighted={index === active}
-                                onHighlight={() => highlightRow(index)}
-                                onChoose={() => chooseProjectSession(row)}
-                              />
-                            )
-                          })}
-                          {listing.browseSessionsOverflow && (
-                            <BrowseSessionsMentionItem
-                              id={optionId(mentionSessionsOverflowIndex)}
-                              totalCount={listing.browseSessionsOverflow.totalCount}
-                              moreCount={listing.browseSessionsOverflow.moreCount}
-                              highlighted={mentionSessionsOverflowIndex === active}
-                              onHighlight={() => highlightRow(mentionSessionsOverflowIndex)}
-                              onChoose={chooseBrowseSessions}
-                            />
-                          )}
-                          {listing.showEmptySessionsNote && (
-                            <p className="px-2 py-1 text-small text-tertiary">
-                              {listing.inBotChat
-                                ? listing.hasBotGrants
-                                  ? t('mentions.projectSessionsEmpty')
-                                  : t('mentions.projectSessionsNoGrants')
-                                : t('mentions.sessionsEmptyProject')}
-                            </p>
-                          )}
-                        </div>
-                      )}
-                      {mentionLayout.showBotsGroup && (
-                        <div role="group" aria-labelledby={`${listId}-bots`}>
-                          <div
-                            id={`${listId}-bots`}
-                            className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
-                          >
-                            <span className="shrink-0">{t('mentions.bots')}</span>
-                            {showBotDirectHint && (
-                              <span className="min-w-0 truncate text-caption font-normal text-tertiary">
-                                {t('mentions.botsDirectHint')}
-                              </span>
-                            )}
-                          </div>
-                          {listing.bots.map((row, i) => {
-                            const index = mentionBotsStart + i
-                            return (
-                              <div
-                                key={row.bot.id}
-                                role="option"
-                                id={optionId(index)}
-                                aria-selected={index === active}
-                                data-highlighted={index === active ? '' : undefined}
-                                onMouseDown={(event) => event.preventDefault()}
-                                onMouseMove={() => highlightRow(index)}
-                                onClick={() => chooseBot(row)}
-                                className="flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none"
-                              >
-                                <BotAvatar
-                                  avatar={row.bot.avatar}
-                                  name={row.bot.name}
-                                  botId={row.bot.id}
-                                  size={20}
-                                  status={row.bot.status}
+                              {listing.browseSessionsOverflow && (
+                                <BrowseSessionsMentionItem
+                                  id={optionId(mentionSessionsOverflowIndex)}
+                                  totalCount={listing.browseSessionsOverflow.totalCount}
+                                  moreCount={listing.browseSessionsOverflow.moreCount}
+                                  highlighted={mentionSessionsOverflowIndex === active}
+                                  onHighlight={() => highlightRow(mentionSessionsOverflowIndex)}
+                                  onChoose={chooseBrowseSessions}
                                 />
-                                <span className="truncate font-medium text-primary">
-                                  {row.bot.name}
-                                </span>
-                                <span className="shrink-0 font-mono text-hint text-tertiary">
-                                  @{row.bot.handle}
-                                </span>
+                              )}
+                              {listing.showEmptySessionsNote && (
+                                <p className="px-2 py-1 text-small text-tertiary">
+                                  {listing.inBotChat
+                                    ? listing.hasBotGrants
+                                      ? t('mentions.projectSessionsEmpty')
+                                      : t('mentions.projectSessionsNoGrants')
+                                    : t('mentions.sessionsEmptyProject')}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                          {mentionLayout.showBotsGroup && (
+                            <div role="group" aria-labelledby={`${listId}-bots`}>
+                              <div
+                                id={`${listId}-bots`}
+                                className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
+                              >
+                                <span className="shrink-0">{t('mentions.bots')}</span>
+                                {showBotDirectHint && (
+                                  <span className="min-w-0 truncate text-caption font-normal text-tertiary">
+                                    {t('mentions.botsDirectHint')}
+                                  </span>
+                                )}
                               </div>
-                            )
-                          })}
-                        </div>
-                      )}
-                      {mentionLayout.showDivider && <MentionDivider />}
-                      {mentionLayout.showReferenceFilesHeading && (
-                        <div
-                          role="group"
-                          aria-labelledby={
-                            listing.fileBrowseMode ? `${listId}-label` : `${listId}-files`
-                          }
-                        >
-                          {!listing.fileBrowseMode && (
-                            <MentionHeading
-                              id={`${listId}-files`}
-                              list={listing}
-                              hasDuplicates={hasDuplicateMentions}
-                            />
+                              {listing.bots.map((row, i) => {
+                                const index = mentionBotsStart + i
+                                return (
+                                  <div
+                                    key={row.bot.id}
+                                    role="option"
+                                    id={optionId(index)}
+                                    aria-selected={index === active}
+                                    data-highlighted={index === active ? '' : undefined}
+                                    onMouseDown={(event) => event.preventDefault()}
+                                    onMouseMove={() => highlightRow(index)}
+                                    onClick={() => chooseBot(row)}
+                                    className="flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none"
+                                  >
+                                    <BotAvatar
+                                      avatar={row.bot.avatar}
+                                      name={row.bot.name}
+                                      botId={row.bot.id}
+                                      size={20}
+                                      status={row.bot.status}
+                                    />
+                                    <span className="truncate font-medium text-primary">
+                                      {row.bot.name}
+                                    </span>
+                                    <span className="shrink-0 font-mono text-hint text-tertiary">
+                                      @{row.bot.handle}
+                                    </span>
+                                  </div>
+                                )
+                              })}
+                            </div>
                           )}
-                          {listing.browseFiles && (
-                            <BrowseFilesMentionItem
-                              id={optionId(mentionBrowseIndex)}
-                              list={listing}
-                              highlighted={mentionBrowseIndex === active}
-                              onHighlight={() => highlightRow(mentionBrowseIndex)}
-                              onChoose={chooseBrowseFiles}
-                            />
-                          )}
-                          {artifactsFirst && artifactsEntryItem}
-                          {listing.rows.map((row, i) => {
-                            const index = mentionFilesStart + i
-                            return (
-                              <MentionItem
-                                key={`${row.folder ? 'd' : 'f'}:${row.rootPath ?? ''}\0${row.path}`}
-                                id={optionId(index)}
-                                row={row}
-                                highlighted={index === active}
-                                disambiguation={mentionDisambiguations?.get(row)}
-                                browseBasePath={listing.browseFolder?.path ?? null}
-                                hideRootLabel={Boolean(listing.browseFolder?.rootPath)}
-                                onHighlight={() => highlightRow(index)}
-                                onChoose={choose}
-                                onOpenFolder={openFolder}
-                              />
-                            )
-                          })}
-                        </div>
-                      )}
-                      {artifactsFirst &&
-                        !mentionLayout.showReferenceFilesHeading &&
-                        artifactsEntryItem}
-                      {listing.artifacts.length > 0 && (
-                        <div
-                          role="group"
-                          aria-labelledby={`${listId}-artifacts`}
-                          className={cn(
-                            listing.rows.length > 0 && 'mt-1 border-t border-subtle pt-1',
-                          )}
-                        >
-                          <div
-                            id={`${listId}-artifacts`}
-                            className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary"
-                          >
-                            {t('mentions.artifacts')}
-                          </div>
-                          {artifactItems(mentionArtifactsStart)}
-                          {!artifactsFirst && artifactsEntryItem}
-                        </div>
-                      )}
-                      {!listing.fileBrowseMode && listing.browserTabs.length > 0 && (
-                        <div
-                          role="group"
-                          aria-labelledby={`${listId}-browser-tabs`}
-                          className={cn(
-                            mentionBrowserTabsStart > mentionTopCount &&
-                              'mt-1 border-t border-subtle pt-1',
-                          )}
-                        >
-                          <div
-                            id={`${listId}-browser-tabs`}
-                            className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary"
-                          >
-                            {t('mentions.browserTabs')}
-                          </div>
-                          {listing.browserTabs.map((row, i) => {
-                            const index = mentionBrowserTabsStart + i
-                            return (
-                              <BrowserTabMentionItem
-                                key={row.id}
-                                id={optionId(index)}
-                                row={row}
-                                highlighted={index === active}
-                                onHighlight={() => highlightRow(index)}
-                                onChoose={chooseBrowserTab}
-                              />
-                            )
-                          })}
-                        </div>
-                      )}
-                      {!listing.fileBrowseMode &&
-                        listing.plugins.groups.map((group, g) => {
-                          const start = mentionPluginsBaseStart + listing.plugins.starts[g]!
-                          if (group.items.length === 0 && !shownNote(group)) return null
-                          return (
+                          {mentionLayout.showDivider && <MentionDivider />}
+                          {mentionLayout.showReferenceFilesHeading && (
                             <div
-                              key={`${group.source.pluginId}:${group.decl.id}`}
                               role="group"
-                              aria-labelledby={`${listId}-group-${g}`}
+                              aria-labelledby={
+                                listing.fileBrowseMode ? `${listId}-label` : `${listId}-files`
+                              }
+                            >
+                              {!listing.fileBrowseMode && (
+                                <MentionHeading
+                                  id={`${listId}-files`}
+                                  list={listing}
+                                  hasDuplicates={hasDuplicateMentions}
+                                />
+                              )}
+                              {listing.browseFiles && (
+                                <BrowseFilesMentionItem
+                                  id={optionId(mentionBrowseIndex)}
+                                  list={listing}
+                                  highlighted={mentionBrowseIndex === active}
+                                  onHighlight={() => highlightRow(mentionBrowseIndex)}
+                                  onChoose={chooseBrowseFiles}
+                                />
+                              )}
+                              {artifactsFirst && artifactsEntryItem}
+                              {listing.rows.map((row, i) => {
+                                const index = mentionFilesStart + i
+                                return (
+                                  <MentionItem
+                                    key={`${row.folder ? 'd' : 'f'}:${row.rootPath ?? ''}\0${row.path}`}
+                                    id={optionId(index)}
+                                    row={row}
+                                    highlighted={index === active}
+                                    disambiguation={mentionDisambiguations?.get(row)}
+                                    browseBasePath={listing.browseFolder?.path ?? null}
+                                    hideRootLabel={Boolean(listing.browseFolder?.rootPath)}
+                                    onHighlight={() => highlightRow(index)}
+                                    onChoose={choose}
+                                    onOpenFolder={openFolder}
+                                  />
+                                )
+                              })}
+                            </div>
+                          )}
+                          {artifactsFirst &&
+                            !mentionLayout.showReferenceFilesHeading &&
+                            artifactsEntryItem}
+                          {listing.artifacts.length > 0 && (
+                            <div
+                              role="group"
+                              aria-labelledby={`${listId}-artifacts`}
                               className={cn(
-                                (mentionBrowserTabsStart > mentionTopCount ||
-                                  listing.browserTabs.length > 0 ||
-                                  g > 0) &&
+                                listing.rows.length > 0 && 'mt-1 border-t border-subtle pt-1',
+                              )}
+                            >
+                              <div
+                                id={`${listId}-artifacts`}
+                                className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary"
+                              >
+                                {t('mentions.artifacts')}
+                              </div>
+                              {artifactItems(mentionArtifactsStart)}
+                              {!artifactsFirst && artifactsEntryItem}
+                            </div>
+                          )}
+                          {!listing.fileBrowseMode && listing.browserTabs.length > 0 && (
+                            <div
+                              role="group"
+                              aria-labelledby={`${listId}-browser-tabs`}
+                              className={cn(
+                                mentionBrowserTabsStart > mentionTopCount &&
                                   'mt-1 border-t border-subtle pt-1',
                               )}
                             >
-                              <PluginGroupHeading id={`${listId}-group-${g}`} group={group} />
-                              {group.items.length === 0 && <PluginGroupNote group={group} />}
-                              {listing.plugins.rows
-                                .slice(
-                                  listing.plugins.starts[g],
-                                  listing.plugins.starts[g]! + group.items.length,
-                                )
-                                .map((row, i) => (
-                                  <PluginItem
-                                    key={row.item.id}
-                                    id={optionId(start + i)}
+                              <div
+                                id={`${listId}-browser-tabs`}
+                                className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary"
+                              >
+                                {t('mentions.browserTabs')}
+                              </div>
+                              {listing.browserTabs.map((row, i) => {
+                                const index = mentionBrowserTabsStart + i
+                                return (
+                                  <BrowserTabMentionItem
+                                    key={row.id}
+                                    id={optionId(index)}
                                     row={row}
-                                    group={group}
-                                    highlighted={start + i === active}
-                                    onHighlight={() => highlightRow(start + i)}
-                                    onChoose={choosePlugin}
+                                    highlighted={index === active}
+                                    onHighlight={() => highlightRow(index)}
+                                    onChoose={chooseBrowserTab}
                                   />
-                                ))}
-                            </div>
-                          )
-                        })}
-                    </>
-                  )}
-                  {!listing &&
-                    rows.map((item, index) =>
-                      isGitHubRefRow(item) ? (
-                        <GitHubRefItem
-                          key={`${item.item.owner}/${item.item.repo}:${item.item.kind}:${item.item.number}`}
-                          id={optionId(index)}
-                          row={item}
-                          highlighted={index === active}
-                          repos={hashListing?.repos}
-                          currentRepo={hashListing?.currentRepo}
-                          onHighlight={() => highlightRow(index)}
-                          onChoose={chooseGitHubRef}
-                        />
-                      ) : !isBotRow(item) &&
-                        !isAssignModelEntryRow(item) &&
-                        !isModelCandidateRow(item) &&
-                        !isHostRow(item) &&
-                        !isBrowseHostsRow(item) &&
-                        !isBrowseSessionsRow(item) &&
-                        !isProjectSessionRow(item) &&
-                        !isBrowseFilesRow(item) &&
-                        !isBrowseArtifactsRow(item) &&
-                        !isArtifactRow(item) &&
-                        !isMentionRow(item) &&
-                        !isBrowserTabRow(item) &&
-                        !isPluginRow(item) ? (
-                        <Fragment key={commandKeys.get(item)!}>
-                          {index > 0 && slashGroup(index) !== slashGroup(index - 1) && (
-                            <div
-                              role="presentation"
-                              className="col-span-3 mt-1 flex h-6.5 items-center border-t border-subtle px-2 pt-1 text-small font-medium text-tertiary"
-                            >
-                              {slashGroup(index)}
+                                )
+                              })}
                             </div>
                           )}
-                          <SlashItem
-                            id={optionId(index)}
-                            command={item}
-                            displayName={slash ? slashMatchName(item, slash.query) : item.name}
-                            agentId={agentId}
-                            hostId={hostId}
-                            highlighted={index === active}
-                            onHighlight={() => highlightRow(index)}
-                            onChoose={() => chooseItem(item)}
-                          />
-                        </Fragment>
-                      ) : null,
+                          {!listing.fileBrowseMode &&
+                            listing.plugins.groups.map((group, g) => {
+                              const start = mentionPluginsBaseStart + listing.plugins.starts[g]!
+                              if (group.items.length === 0 && !shownNote(group)) return null
+                              return (
+                                <div
+                                  key={`${group.source.pluginId}:${group.decl.id}`}
+                                  role="group"
+                                  aria-labelledby={`${listId}-group-${g}`}
+                                  className={cn(
+                                    (mentionBrowserTabsStart > mentionTopCount ||
+                                      listing.browserTabs.length > 0 ||
+                                      g > 0) &&
+                                      'mt-1 border-t border-subtle pt-1',
+                                  )}
+                                >
+                                  <PluginGroupHeading id={`${listId}-group-${g}`} group={group} />
+                                  {group.items.length === 0 && <PluginGroupNote group={group} />}
+                                  {listing.plugins.rows
+                                    .slice(
+                                      listing.plugins.starts[g],
+                                      listing.plugins.starts[g]! + group.items.length,
+                                    )
+                                    .map((row, i) => (
+                                      <PluginItem
+                                        key={row.item.id}
+                                        id={optionId(start + i)}
+                                        row={row}
+                                        group={group}
+                                        highlighted={start + i === active}
+                                        onHighlight={() => highlightRow(start + i)}
+                                        onChoose={choosePlugin}
+                                      />
+                                    ))}
+                                </div>
+                              )
+                            })}
+                        </>
+                      )}
+                      {!listing &&
+                        rows.map((item, index) =>
+                          isGitHubRefRow(item) ? (
+                            <GitHubRefItem
+                              key={`${item.item.owner}/${item.item.repo}:${item.item.kind}:${item.item.number}`}
+                              id={optionId(index)}
+                              row={item}
+                              highlighted={index === active}
+                              repos={hashListing?.repos}
+                              currentRepo={hashListing?.currentRepo}
+                              onHighlight={() => highlightRow(index)}
+                              onChoose={chooseGitHubRef}
+                            />
+                          ) : !isBotRow(item) &&
+                            !isAssignModelEntryRow(item) &&
+                            !isModelCandidateRow(item) &&
+                            !isHostRow(item) &&
+                            !isBrowseHostsRow(item) &&
+                            !isBrowseSessionsRow(item) &&
+                            !isProjectSessionRow(item) &&
+                            !isBrowseFilesRow(item) &&
+                            !isBrowseArtifactsRow(item) &&
+                            !isArtifactRow(item) &&
+                            !isMentionRow(item) &&
+                            !isBrowserTabRow(item) &&
+                            !isPluginRow(item) ? (
+                            <Fragment key={commandKeys.get(item)!}>
+                              {index > 0 && slashGroup(index) !== slashGroup(index - 1) && (
+                                <div
+                                  role="presentation"
+                                  className="col-span-3 mt-1 flex h-6.5 items-center border-t border-subtle px-2 pt-1 text-small font-medium text-tertiary"
+                                >
+                                  {slashGroup(index)}
+                                </div>
+                              )}
+                              <SlashItem
+                                id={optionId(index)}
+                                command={item}
+                                displayName={slash ? slashMatchName(item, slash.query) : item.name}
+                                agentId={agentId}
+                                hostId={hostId}
+                                highlighted={index === active}
+                                onHighlight={() => highlightRow(index)}
+                                onChoose={() => chooseItem(item)}
+                              />
+                            </Fragment>
+                          ) : null,
+                        )}
+                    </div>
+                    {listing && listing.sessionLimitNotice && (
+                      <p
+                        role="alert"
+                        data-mention-session-limit=""
+                        className="shrink-0 border-t border-subtle px-2.5 pt-1.5 pb-1 text-small text-danger"
+                      >
+                        {t('mentions.sessionLimit', { count: SESSION_MENTION_LIMIT })}
+                      </p>
                     )}
-                </div>
-                {listing && listing.sessionLimitNotice && (
-                  <p
-                    role="alert"
-                    data-mention-session-limit=""
-                    className="shrink-0 border-t border-subtle px-2.5 pt-1.5 pb-1 text-small text-danger"
-                  >
-                    {t('mentions.sessionLimit', { count: SESSION_MENTION_LIMIT })}
-                  </p>
-                )}
-                {listing && !flatBrowse && (
-                  <MentionFooter
-                    list={listing}
-                    browseMode={listing.fileBrowseMode}
-                    browseFolder={listing.browseFolder}
-                    query={listing.query}
-                    more={
-                      listing.fileBrowseMode
-                        ? 0
-                        : mentionHostsTotal +
-                          mentionSessionsTotal +
-                          listing.bots.length +
-                          (listing.hasModelAssignEntry ? 1 : 0) +
-                          listing.modelCandidates.length +
-                          (listing.browseFiles ? 1 : 0) +
-                          listing.artifacts.length +
-                          listing.browserTabs.length +
-                          listing.plugins.rows.length
-                    }
-                    activeRow={activeMentionRow}
-                    suppressNoProject={listing.inBotChat}
-                    suppressKeysHint={Boolean(mentionLayout?.showReferenceFilesHeading)}
-                  />
-                )}
-                {hashListing && <GitHubRefFooter picker={hashListing} />}
-                {showing === 'slash' && rows.length === 0 && noteShown && (
-                  <p className="shrink-0 px-3 pt-1 pb-1.5 text-small text-tertiary">
-                    {noteShown === 'loading' ? (
-                      <span className="flex items-center gap-2">
-                        <Spinner className="size-3.5" />
-                        {t('slash.loading')}
-                      </span>
-                    ) : (
-                      t('slash.chooseProject')
+                    {listing && !flatBrowse && (
+                      <MentionFooter
+                        list={listing}
+                        browseMode={listing.fileBrowseMode}
+                        browseFolder={listing.browseFolder}
+                        query={listing.query}
+                        more={
+                          listing.fileBrowseMode
+                            ? 0
+                            : mentionHostsTotal +
+                              mentionSessionsTotal +
+                              listing.bots.length +
+                              (listing.hasModelAssignEntry ? 1 : 0) +
+                              listing.modelCandidates.length +
+                              (listing.browseFiles ? 1 : 0) +
+                              listing.artifacts.length +
+                              listing.browserTabs.length +
+                              listing.plugins.rows.length
+                        }
+                        activeRow={activeMentionRow}
+                        suppressNoProject={listing.inBotChat}
+                        suppressKeysHint={Boolean(mentionLayout?.showReferenceFilesHeading)}
+                      />
                     )}
-                  </p>
+                    {hashListing && <GitHubRefFooter picker={hashListing} />}
+                    {showing === 'slash' && rows.length === 0 && noteShown && (
+                      <p className="shrink-0 px-3 pt-1 pb-1.5 text-small text-tertiary">
+                        {noteShown === 'loading' ? (
+                          <span className="flex items-center gap-2">
+                            <Spinner className="size-3.5" />
+                            {t('slash.loading')}
+                          </span>
+                        ) : (
+                          t('slash.chooseProject')
+                        )}
+                      </p>
+                    )}
+                  </PartBoundary>
                 )}
               </Popover.Popup>
             </Popover.Positioner>
@@ -2868,9 +2880,9 @@ export const PromptBox = memo(function PromptBox({
         hostId={hostId}
         onPicked={() => requestAnimationFrame(() => box.focus())}
       />
-      {effectiveCanAssignModel && (
+      {effectiveCanAssignModel && modelAssignState !== null && (
         <ModelAssignPopover
-          open={modelAssignState !== null}
+          open
           onOpenChange={(nextOpen) => {
             if (!nextOpen) {
               setModelAssignState(null)
@@ -2878,7 +2890,7 @@ export const PromptBox = memo(function PromptBox({
             }
           }}
           anchorRef={() =>
-            modelAssignState?.mode === 'edit' ? modelAssignState.anchor : group.current
+            modelAssignState.mode === 'edit' ? modelAssignState.anchor : group.current
           }
           hostId={hostId}
           sessionId={box.sessionId}
@@ -2886,10 +2898,10 @@ export const PromptBox = memo(function PromptBox({
           agents={assignAgents.agents}
           delegateById={assignAgents.delegateById}
           inBotChat={inBotChat}
-          initialValue={modelAssignState?.initial ?? null}
-          editing={modelAssignState?.mode === 'edit'}
+          initialValue={modelAssignState.initial}
+          editing={modelAssignState.mode === 'edit'}
           onBackToMenu={
-            modelAssignState?.mode === 'insert'
+            modelAssignState.mode === 'insert'
               ? () => {
                   setModelAssignState(null)
                   setMentionDismissed(null)
@@ -2898,13 +2910,12 @@ export const PromptBox = memo(function PromptBox({
               : undefined
           }
           onEscapeMenu={
-            modelAssignState?.mode === 'insert'
+            modelAssignState.mode === 'insert'
               ? () => setMentionDismissed(modelAssignState.mention.start)
               : undefined
           }
-          focusOnOpen={modelAssignState?.mode === 'insert' ? modelAssignState.focus : undefined}
+          focusOnOpen={modelAssignState.mode === 'insert' ? modelAssignState.focus : undefined}
           onCommit={(resolved) => {
-            if (!modelAssignState) return
             if (modelAssignState.mode === 'edit') {
               updateDraftModelMention(draft, modelAssignState.chipId, resolved)
               requestAnimationFrame(() => box.focus())
@@ -2914,29 +2925,28 @@ export const PromptBox = memo(function PromptBox({
           }}
         />
       )}
-      {effectiveCanAssignModel && !inBotChat && (
+      {effectiveCanAssignModel && !inBotChat && chipModePopover !== null && (
         <ModelChipModePopover
-          open={chipModePopover !== null}
+          open
           onOpenChange={(nextOpen) => {
             if (!nextOpen) {
               setChipModePopover(null)
               requestAnimationFrame(() => box.focus())
             }
           }}
-          anchor={chipModePopover?.anchor ?? null}
-          hostId={chipModePopover?.targetHostId ?? hostId}
+          anchor={chipModePopover.anchor}
+          hostId={chipModePopover.targetHostId ?? hostId}
           composerHostId={hostId}
           sessionId={box.sessionId}
           currentAgentId={agentId}
-          targetAgentId={chipModePopover?.targetAgentId ?? null}
-          selectedModeId={chipModePopover?.selectedModeId ?? null}
+          targetAgentId={chipModePopover.targetAgentId}
+          selectedModeId={chipModePopover.selectedModeId}
           delegateById={
-            (chipModePopover?.targetHostId ?? hostId) === hostId
+            (chipModePopover.targetHostId ?? hostId) === hostId
               ? assignAgents.delegateById
               : undefined
           }
           onSelectMode={(choice) => {
-            if (!chipModePopover) return
             updateDraftModelMention(draft, chipModePopover.chipId, {
               mode: choice.id,
               modeLabel: choice.name,
@@ -2958,39 +2968,23 @@ export const PromptBox = memo(function PromptBox({
           onPicked={() => requestAnimationFrame(() => box.focus())}
         />
       )}
-      {!attachmentsDisabled && (hostId !== null || isWeb) && box.remoteFolderPickerMounted && (
-        <PartBoundary>
-          <HostFolderDialog
-            hostId={hostId}
-            open={box.remoteFolderPickerOpen}
-            onOpenChange={box.setRemoteFolderPickerOpen}
-            pickOnly
-            purpose="attach"
-            initialFolder={initialRemoteFolder}
-            onOpened={async (pickedPath) => {
-              await attachHostFolder(draft, pickedPath, hostId, remoteHostName)
-              box.setRemoteFolderPickerOpen(false)
-              requestAnimationFrame(() => box.focus())
-            }}
-          />
-        </PartBoundary>
-      )}
-      {!attachmentsDisabled && (hostId !== null || isWeb) && box.remoteFilePickerMounted && (
-        <PartBoundary>
-          <HostFilePickerDialog
-            hostId={hostId}
-            open={box.remoteFilePickerOpen}
-            onOpenChange={box.setRemoteFilePickerOpen}
-            initialFolder={initialRemoteFileFolder}
-            maxSelect={Math.max(0, ATTACHMENT_LIMIT - attachments.length)}
-            onAttach={(pickedFiles) => {
-              const left = attachHostFiles(draft, pickedFiles, hostId, remoteHostName)
-              box.limitError(left)
-              box.setRemoteFilePickerOpen(false)
-              requestAnimationFrame(() => box.focus())
-            }}
-          />
-        </PartBoundary>
+      {!attachmentsDisabled && (hostId !== null || isWeb) && (
+        <HostAttachmentDialogs
+          draft={draft}
+          hostId={hostId}
+          remoteHostName={remoteHostName}
+          initialRemoteFolder={initialRemoteFolder}
+          initialRemoteFileFolder={initialRemoteFileFolder}
+          maxSelect={Math.max(0, ATTACHMENT_LIMIT - attachments.length)}
+          remoteFolderPickerMounted={box.remoteFolderPickerMounted}
+          remoteFolderPickerOpen={box.remoteFolderPickerOpen}
+          setRemoteFolderPickerOpen={box.setRemoteFolderPickerOpen}
+          remoteFilePickerMounted={box.remoteFilePickerMounted}
+          remoteFilePickerOpen={box.remoteFilePickerOpen}
+          setRemoteFilePickerOpen={box.setRemoteFilePickerOpen}
+          onLimitError={box.limitError}
+          onFocus={box.focus}
+        />
       )}
       {chips.overlays}
       <TextDialog target={viewing} onClose={() => setViewing(null)} />
