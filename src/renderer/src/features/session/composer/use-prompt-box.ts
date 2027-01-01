@@ -277,8 +277,11 @@ export function usePromptBox({
   attachmentsDisabled?: boolean
   /** Warning shown when the user tries to attach via shortcut, paste, or drop while disabled. */
   attachmentsDisabledReason?: string
-  /** Typing, attaching or focusing the box, as New session's prepared session watches for. */
-  onActivity?: () => void
+  /**
+   * Typing or attaching, as New session's prepared session watches for; also focusing the box,
+   * which only looks at it.
+   */
+  onActivity?: (looksOnly?: boolean) => void
 }) {
   const { t } = useTranslation(['composer', 'common'])
   const [source] = useState(() => {
@@ -1081,8 +1084,8 @@ export function usePromptBox({
     editor.current?.focus()
   }, [])
   const setCaret = useCallback((caret: number | null) => source.set(source.text, caret), [source])
-  const stableActivity = useStableCallback(() => {
-    onActivity?.()
+  const focusActivity = useStableCallback(() => {
+    onActivity?.(true)
   })
   const resolvedArtifactProjectPath =
     artifactProjectPath !== undefined ? artifactProjectPath : projectPath
@@ -1140,7 +1143,7 @@ export function usePromptBox({
       screenshot,
       onPaste,
       pasteAsText: pasteBack,
-      onActivity: onActivity ? stableActivity : undefined,
+      onActivity: onActivity ? focusActivity : undefined,
       limitError,
     }),
     [
@@ -1189,7 +1192,7 @@ export function usePromptBox({
       onPaste,
       pasteBack,
       onActivity,
-      stableActivity,
+      focusActivity,
       limitError,
     ],
   )
