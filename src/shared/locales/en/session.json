@@ -2314,7 +2314,13 @@
     "alwaysHost": "Always open this site in {{browser}}",
     "alwaysHostSession": "Always open this site in the session browser",
     "openFailed": "Couldn’t open the link: {{error}}",
-    "pluginFailed": "{{plugin}} couldn’t show this link: {{message}}"
+    "pluginFailed": "{{plugin}} couldn’t show this link: {{message}}",
+    "heldTitle": "No preview was loaded",
+    "heldSecret": "The address seems to contain a key. Loading a preview sends the key to {{site}}",
+    "heldLong_one": "The address carries {{count}} character of text. Loading a preview sends it to {{site}}",
+    "heldLong_other": "The address carries {{count}} characters of text. Loading a preview sends them to {{site}}",
+    "showPreview": "Show preview",
+    "noPreview": "This page has no preview"
   },
   "alert": {
     "note": "Note",
@@ -2434,27 +2440,29 @@
     "video": "Video"
   },
   "webImage": {
-    "load": "Load",
-    "more": "More ways to load",
-    "loadAll_one": "Load all {{count}} in this reply",
-    "loadAll_other": "Load all {{count}} in this reply",
-    "always": "Always load images from {{site}}",
-    "stopAlways": "Stop auto-loading images from {{site}}",
+    "heldTitle": "This image is not shown yet",
+    "secret": "Its address seems to contain a key. Showing it sends the key to {{site}}",
+    "long_one": "Its address carries {{count}} character of text. Showing it sends it to {{site}}",
+    "long_other": "Its address carries {{count}} characters of text. Showing it sends them to {{site}}",
+    "many": "This reply has more than {{max}} images, so the rest wait",
+    "show": "Show this image",
+    "showRest_one": "Show the other {{count}}",
+    "showRest_other": "Show the other {{count}}",
+    "address": "View address",
     "openLink": "Open link",
     "copyAddress": "Copy image address",
     "loading": "Loading…",
-    "trusted": "Images from {{site}} now load by themselves",
-    "untrusted": "Images from {{site}} load only when you click",
+    "failedTitle": "The image did not load",
     "failed": {
-      "gone": "Couldn’t load: the image is gone ({{code}})",
-      "denied": "Couldn’t load: the site does not allow it ({{code}})",
-      "status": "Couldn’t load: the site had an error ({{code}})",
-      "timeout": "Couldn’t load: no answer after 15 seconds",
-      "too_large": "Couldn’t load: the image is too large",
-      "unsupported": "Couldn’t load: not an image Kettu can show",
-      "unreachable": "Couldn’t load: the site can’t be reached",
-      "refused": "Couldn’t load: the address is not on the public web",
-      "storage": "Couldn’t load: it could not be saved to disk"
+      "gone": "The image is gone ({{code}})",
+      "denied": "The site does not allow it ({{code}})",
+      "status": "The site had an error ({{code}})",
+      "timeout": "No answer after 15 seconds",
+      "too_large": "The image is too large",
+      "unsupported": "It is not an image Kettu can show",
+      "unreachable": "The site can’t be reached",
+      "refused": "The address is not on the public web",
+      "storage": "It could not be saved to disk"
     }
   },
   "viewer": {
@@ -4214,5 +4222,9 @@
       "gone": "The Marketplace has no card {{card}}",
       "show": "Show the card"
     }
+  },
+  "riskyLinks": {
+    "always": "Always show",
+    "allowed": "From now on everything is shown without asking"
   }
 }

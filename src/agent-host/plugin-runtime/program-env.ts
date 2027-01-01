@@ -4,7 +4,7 @@
 
 import type { Platform } from '@shared/platform'
 import { deleteEnv, type Env } from '../find-command'
-import { secretKind } from '../memory/secrets'
+import { secretKind } from '@shared/secret-shapes'
 
 /** Kettu's own variables, Electron's, and the settings Git takes a header or a helper from. */
 const OWN_NAME = /^(?:KETTU_|ELECTRON_|GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_|VALUE_))/i

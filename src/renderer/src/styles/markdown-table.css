@@ -87,6 +87,11 @@
     padding-right: var(--table-end, 0);
   }
 
+  /* The gap to the next picture would count as more to slide to. */
+  & [data-streamdown='table-cell']:last-child [data-local-image] {
+    margin-right: 0;
+  }
+
   /* A little too wide: the longest column takes what the others leave. */
   & [data-streamdown='table-header-cell'][data-gives] {
     min-width: 14em;

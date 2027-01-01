@@ -99,7 +99,7 @@ import {
   type MemoryToolAccess,
 } from './index-text'
 import { PluginMemoryDriver } from './plugin-driver'
-import { secretKind } from './secrets'
+import { secretKind } from '@shared/secret-shapes'
 
 export { projectDirName } from './builtin-driver'
 export { MemoryError, type MemoryErrorCode } from './errors'
