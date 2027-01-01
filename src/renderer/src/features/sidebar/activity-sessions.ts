@@ -32,8 +32,11 @@ import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { isProjectArchived } from '@renderer/stores/projects'
 import {
   activeActivityTree,
+  childSummaries,
   hostOfSession,
   isPersistentCompletedSummary,
+  sessionSubagents,
+  sideChatsOf,
   type SessionNode,
 } from '@renderer/stores/sessions'
 import { rowStatus, type Background, type RowStatus } from './row-status'
@@ -338,6 +341,7 @@ export interface ClassifyActivityNodeOptions {
   waitingBotIds?: ReadonlySet<string>
   /** 每个上报中的 bot_work 会话 ID 对应的目标 bot_main 会话 ID。 */
   botMainByWorkId?: ReadonlyMap<string, string>
+  visitedIds?: ReadonlySet<string>
 }
 
 function isUnreadCompletedSummary(
@@ -368,12 +372,34 @@ function hasUnreadSide(
   return Boolean(sides?.some((side) => isUnreadCompletedSummary(side, undefined, activeIds)))
 }
 
-function isCompletedNode(node: SessionNode, activeIds?: ReadonlySet<string>): boolean {
+const isVisited = (s: SessionSummary, visited?: ReadonlySet<string>): boolean =>
+  Boolean(visited?.has(s.id)) &&
+  s.origin !== 'bot_work' &&
+  s.origin !== 'subagent' &&
+  !(s.origin === 'bot_main' && s.empty === true) &&
+  s.archivedAt == null &&
+  !showsFailure(s)
+
+function isCompletedNode(
+  node: SessionNode,
+  activeIds?: ReadonlySet<string>,
+  visitedIds?: ReadonlySet<string>,
+): boolean {
   if (node.summary.origin === 'bot_work') return false
   if (isPersistentCompletedSummary(node.summary)) return true
   if (node.children.some((child) => isPersistentCompletedSummary(child.summary))) return true
   if (isUnreadCompletedSummary(node.summary, node.subagents, activeIds)) return true
   if (hasUnreadSide(node.sides, activeIds)) return true
+  if (
+    visitedIds?.size &&
+    (isVisited(node.summary, visitedIds) ||
+      node.sides?.some((s) => isVisited(s, visitedIds)) ||
+      node.children.some(
+        (c) => isVisited(c.summary, visitedIds) || c.sides?.some((s) => isVisited(s, visitedIds)),
+      ))
+  ) {
+    return true
+  }
   return node.children.some(
     (child) =>
       isUnreadCompletedSummary(child.summary, child.subagents, activeIds) ||
@@ -498,7 +524,7 @@ export function classifyActivityNode(
   if (status.background !== null || hasRunningSubagent(node) || hasWaitingBackground(node)) {
     return { bucket: 'background', status }
   }
-  if (isCompletedNode(node, activeIds)) {
+  if (isCompletedNode(node, activeIds, options?.visitedIds)) {
     return { bucket: 'completed', status }
   }
   return null
@@ -530,6 +556,32 @@ function resolveEscalatedBotWork(
   return { escalatedWorkIds, botMainByWorkId }
 }
 
+const isRootOrigin = (s: SessionSummary) =>
+  s.origin === 'user' || s.origin === 'bot_main' || s.origin === 'bot_work'
+
+function buildVisitedNode(byId: Record<string, SessionSummary>, s: SessionSummary): SessionNode {
+  const subagents = sessionSubagents((id) => childSummaries(byId, id), s.id)
+  const children = childSummaries(byId, s.id)
+    .filter((c) => !c.archivedAt && isRootOrigin(c))
+    .map((c) => buildVisitedNode(byId, c))
+  const sides = sideChatsOf(byId, s.id).filter((c) => !c.archivedAt)
+  const live = (c: SessionSummary) => isActivelyRunning(c) || c.status === 'awaiting_permission'
+  const own = {
+    permissionCount: s.permissionCount + subagents.reduce((n, a) => n + a.permissionCount, 0),
+    running: live(s) || subagents.some(live),
+  }
+  return {
+    summary: s,
+    children,
+    subagents,
+    ...(sides.length > 0 ? { sides } : {}),
+    permissionCount: own.permissionCount + children.reduce((n, c) => n + c.permissionCount, 0),
+    running: own.running || children.some((c) => c.running),
+    own,
+    latestAt: Math.max(s.updatedAt, ...children.map((c) => c.latestAt)),
+  }
+}
+
 function forEachClassifiedActivitySession(
   byId: Record<string, SessionSummary>,
   projectIndex: ProjectPathIndex,
@@ -540,6 +592,7 @@ function forEachClassifiedActivitySession(
     bots?: Record<string, BotView>
     requestsById?: Record<string, BotRequest>
     escalatedWorkIds?: ReadonlySet<string>
+    visitedIds?: ReadonlySet<string>
   },
   visit: (
     node: SessionNode,
@@ -554,8 +607,23 @@ function forEachClassifiedActivitySession(
     options.escalatedWorkIds,
   )
 
+  const roots = [...activeActivityTree(byId)]
+  if (options.visitedIds?.size) {
+    const seen = new Set(roots.map((n) => n.summary.id))
+    for (const id of options.visitedIds) {
+      let r = byId[id]
+      for (const chain = new Set<string>(); r?.parentId && byId[r.parentId] && !chain.has(r.id);) {
+        chain.add(r.id)
+        r = byId[r.parentId]
+      }
+      if (r && !seen.has(r.id) && !r.archivedAt && !r.side && isRootOrigin(r)) {
+        seen.add(r.id)
+        roots.push(buildVisitedNode(byId, r))
+      }
+    }
+  }
   const candidates: Array<{ node: SessionNode; hostId: string | null }> = []
-  for (const node of activeActivityTree(byId)) {
+  for (const node of roots) {
     const hostId = hostOfSession(node.summary)
     if (hosts ? !hosts.includes(hostId) : hostId !== null) continue
     if (hostId !== null && away.includes(hostId)) continue
@@ -579,7 +647,7 @@ function forEachClassifiedActivitySession(
       botWorkCandidates.push(entry)
       continue
     }
-    const classified = classifyActivityNode(entry.node, activeIds)
+    const classified = classifyActivityNode(entry.node, activeIds, options)
     if (!classified) continue
     if (entry.node.summary.origin === 'bot_main' && classified.bucket === 'waiting') {
       waitingBotMainIds.add(entry.node.summary.id)
@@ -614,6 +682,7 @@ function buildActivitySessionItems(
     bots?: Record<string, BotView>
     requestsById?: Record<string, BotRequest>
     escalatedWorkIds?: ReadonlySet<string>
+    visitedIds?: ReadonlySet<string>
   },
   claimedStepSessionIds?: ReadonlySet<string>,
 ): ActivitySession[] {
@@ -704,6 +773,7 @@ export interface ActivityItemsOptions {
   bots?: Record<string, BotView>
   requestsById?: Record<string, BotRequest>
   escalatedWorkIds?: ReadonlySet<string>
+  visitedIds?: ReadonlySet<string>
 }
 
 /**
@@ -887,6 +957,7 @@ export function activityItems(
       bots: options?.bots,
       requestsById: options?.requestsById,
       escalatedWorkIds: options?.escalatedWorkIds,
+      visitedIds: options?.visitedIds,
     },
     claimedStepSessionIds,
   )

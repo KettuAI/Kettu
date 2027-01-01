@@ -27,6 +27,7 @@ import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { setTaskArchived, updateTask } from '@renderer/features/tasks/actions'
 import { deepActiveElement, eventOriginTarget } from '@renderer/lib/affect-popover'
 import { isOutOfReach } from '@renderer/lib/covered'
@@ -48,7 +49,7 @@ import {
   resumeInterruptedSession,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { setSidebarView, useViewStore } from '@renderer/stores/view'
+import { setSidebarView, sidebarInView, useViewStore } from '@renderer/stores/view'
 import {
   activityContextText,
   activityRangeOrder,
@@ -77,6 +78,7 @@ const ACTIVITY_WAITING_GROUP = 'activity:waiting'
 const ACTIVITY_INTERRUPTED_GROUP = 'activity:interrupted'
 const ACTIVITY_RUNNING_GROUP = 'activity:running'
 const ACTIVITY_COMPLETED_GROUP = 'activity:completed'
+const EMPTY_VISITED_IDS: ReadonlySet<string> = new Set()
 
 const OPEN_POPUP_SELECTOR =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [aria-haspopup][aria-expanded="true"]'
@@ -119,7 +121,11 @@ function useStableSlice<T>(next: T[]): T[] {
  */
 export function ActivityView() {
   const { t } = useTranslation('sidebar')
-  const { items, showHost, activeIds, activeTaskIds } = useActivitySessions()
+  const narrow = useNarrowWindow()
+  const sidebarVisible = useViewStore((s) => sidebarInView(s, narrow))
+  const [visitedIds, setVisitedIds] = useState<ReadonlySet<string>>(EMPTY_VISITED_IDS)
+  if (!sidebarVisible && visitedIds.size > 0) setVisitedIds(EMPTY_VISITED_IDS)
+  const { items, showHost, activeIds, activeTaskIds } = useActivitySessions(visitedIds)
   const [archivingCompleted, setArchivingCompleted] = useState(false)
   const activeIdsRef = useRef(activeIds)
   useLayoutEffect(() => {
@@ -285,6 +291,9 @@ export function ActivityView() {
 
   const handleOpenCompletedSession = useCallback(
     (item: ActivitySession, opened: SessionSummary, rolledUp: boolean) => {
+      setVisitedIds((prev) =>
+        prev.has(item.id) && prev.has(opened.id) ? prev : new Set([...prev, item.id, opened.id]),
+      )
       const ids = unreadIdsForOpen(item, opened, rolledUp, activeIdsRef.current)
       if (ids.length === 0) return
       void markSessionsRead(ids)

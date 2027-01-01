@@ -166,7 +166,7 @@ function useKeptActivityItems(next: ActivityItem[]): ActivityItem[] {
  * Active and unarchived completed sessions & workflow tasks scoped to the sidebar's visible
  * hosts (this computer plus connected remote hosts), along with unified bucket counts.
  */
-export function useActivitySessions(): {
+export function useActivitySessions(visitedIds?: ReadonlySet<string>): {
   items: ActivityItem[]
   counts: ActivityCounts
   showHost: boolean
@@ -178,8 +178,8 @@ export function useActivitySessions(): {
   const taskHosts = useTasksStore((s) => s.hosts)
   const options = useActivityOptions()
   const rawItems = useMemo(
-    () => activityItems(byId, tasks, options.projects, { ...options, taskHosts }),
-    [byId, tasks, taskHosts, options],
+    () => activityItems(byId, tasks, options.projects, { ...options, taskHosts, visitedIds }),
+    [byId, tasks, taskHosts, options, visitedIds],
   )
   const items = useKeptActivityItems(rawItems)
   const counts = useMemo(

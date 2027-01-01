@@ -344,4 +344,93 @@ describe('Side-chat status propagation in sidebar, collapsed projects, and Activ
     )
     expect(countsWhileViewingSide.unreadCompleted).toBe(0)
   })
+
+  it('#14147: clicking an unread completed bot_main row clears its unread dot and count while keeping the row in Completed', async () => {
+    const spy = spyAgentRequest()
+    try {
+      const botMain = makeSummary('bot-main-done', {
+        title: 'Deploy checks completed',
+        origin: 'bot_main',
+        attention: 'unread',
+        bot: { botId: 'release-bot', botName: 'Release Bot', role: 'main' },
+      })
+      setSessions(botMain)
+      act(() =>
+        useViewStore.setState({
+          sidebarView: 'activity',
+          sidebarCollapsed: false,
+          main: { kind: 'launch' },
+        }),
+      )
+
+      const { container } = await mountView(
+        <>
+          <ToolbarItemButton item="activity" side="left" />
+          <ActivityView />
+        </>,
+      )
+
+      const row = () =>
+        container.querySelector<HTMLElement>(
+          '[data-activity-section="completed"] [data-session-id="bot-main-done"]',
+        )
+      expect(row()).not.toBeNull()
+      expect(
+        container
+          .querySelector('[data-toolbar-item="activity"]')
+          ?.getAttribute('data-activity-unread-count'),
+      ).toBe('1')
+
+      // Click the unread Bot row in Activity › Completed.
+      const rowButton = row()!.querySelector<HTMLElement>('button[data-sidebar-row]') ?? row()!
+      fireEvent.click(rowButton)
+      await settle()
+
+      // Unread state and toolbar unread count clear immediately, while the row stays in Completed!
+      expect(spy.calls).toContainEqual({
+        method: 'sessions.markUnread',
+        params: { sessionId: 'bot-main-done', unread: false },
+      })
+      expect(useSessionsStore.getState().byId['bot-main-done']?.attention).toBe('none')
+      expect(
+        container
+          .querySelector('[data-toolbar-item="activity"]')
+          ?.hasAttribute('data-activity-unread'),
+      ).toBe(false)
+      expect(row()).not.toBeNull()
+
+      // Starting a new turn moves the retained Bot row back to Running.
+      act(() => {
+        useSessionsStore.getState().upsert({
+          ...useSessionsStore.getState().byId['bot-main-done']!,
+          status: 'running',
+          phase: 'working',
+        })
+      })
+      await settle()
+      expect(row()).toBeNull()
+      expect(
+        container.querySelector(
+          '[data-activity-section="running"] [data-session-id="bot-main-done"]',
+        ),
+      ).not.toBeNull()
+
+      // Collapsing the sidebar resets visited retention after the turn finishes in front.
+      act(() => {
+        useSessionsStore.getState().upsert({
+          ...useSessionsStore.getState().byId['bot-main-done']!,
+          status: 'ready',
+          phase: undefined,
+          attention: 'none',
+        })
+        useViewStore.setState({ sidebarCollapsed: true, sidebarPeek: null, sidebarDrawer: false })
+      })
+      await settle()
+      act(() => useViewStore.setState({ sidebarCollapsed: false }))
+      await settle()
+      expect(row()).toBeNull()
+    } finally {
+      spy.restore()
+    }
+  })
 })
