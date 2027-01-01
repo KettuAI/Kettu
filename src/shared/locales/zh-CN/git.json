@@ -41,7 +41,7 @@
   },
   "pr": {
     "state": {
-      "open": "打开",
+      "open": "已打开",
       "draft": "草稿",
       "merged": "已合并",
       "closed": "已关闭"
@@ -94,7 +94,7 @@
     "issueState": {
       "open": "打开",
       "completed": "已完成",
-      "notPlanned": "未计划"
+      "notPlanned": "不计划"
     },
     "stack": "PR 栈",
     "stackIcon": "PR 栈{{state}}",

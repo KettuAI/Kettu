@@ -109,7 +109,7 @@
       "review": "Review",
       "ready": "Ready",
       "failed": "Failed",
-      "rejected": "Changes",
+      "rejected": "Denied",
       "conflict": "Conflict",
       "merged": "Merged",
       "closed": "Closed"
@@ -120,7 +120,7 @@
       "in_progress": "Active",
       "in_review": "Review",
       "completed": "Done",
-      "not_planned": "Not planned",
+      "not_planned": "Skipped",
       "duplicate": "Dupe"
     },
     "stack": {

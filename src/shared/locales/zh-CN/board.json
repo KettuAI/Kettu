@@ -89,27 +89,27 @@
     },
     "pr": {
       "draft": "草稿",
-      "checking": "检查中",
-      "review": "待审",
+      "checking": "检查",
+      "review": "审批",
       "ready": "就绪",
       "failed": "失败",
-      "rejected": "需修改",
+      "rejected": "拒绝",
       "conflict": "冲突",
-      "merged": "已合并",
-      "closed": "已关闭"
+      "merged": "合并",
+      "closed": "关闭"
     },
     "issue": {
       "open": "打开",
       "todo": "待办",
-      "in_progress": "进行中",
-      "in_review": "审阅中",
-      "completed": "已完成",
-      "not_planned": "未计划",
+      "in_progress": "进行",
+      "in_review": "审阅",
+      "completed": "完成",
+      "not_planned": "搁置",
       "duplicate": "重复"
     },
     "stack": {
       "open": "栈",
-      "closed": "已关闭"
+      "closed": "关闭"
     },
     "closedBy": "关联 #{{number}}",
     "comments_other": "{{count}} 评论",
