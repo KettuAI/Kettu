@@ -229,8 +229,16 @@ export function registrationAccess(
 ): ItemAccess & Pick<MarketServer, 'terminal' | 'toolsOff'> & { name?: string } {
   const { pendingAccess, previous } = record
   const pending = pendingAccess && pendingAccess[kind].includes(id)
-  if (!pending && !previous?.dynamic?.[kind].includes(id)) return { agents: 'all', on: true }
-  const choices = pending ? pendingAccess.choices : previous?.removed
+  const removed = previous?.dynamic?.[kind].includes(id)
+  if (!pending && !removed) {
+    // Marketplace may have saved a removal while the Git inventory still names the item.
+    const known =
+      record.source.kind === 'git' &&
+      (record.kept[kind].includes(id) ||
+        record.added?.[kind].some(({ name }) => pluginItemId(record.id, name) === id))
+    if (!known) return { agents: 'all', on: true }
+  }
+  const choices = pending ? pendingAccess.choices : removed ? previous.removed : undefined
   const server = kind === 'servers' ? choices?.servers[id] : undefined
   const choice = kind === 'skills' ? choices?.skills[id] : server
   if (!choice) return { agents: [], on: false, ...(kind === 'servers' ? { terminal: false } : {}) }

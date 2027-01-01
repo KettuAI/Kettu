@@ -491,6 +491,16 @@ it.each(['unchanged', 'edited', 'missing', 'invalid', 'second update', 'first in
   30000,
 )
 
+const dynamicServer = { type: 'streamable-http', url: 'https://dynamic.example.org/mcp' }
+const dynamicSkill = '---\nname: dynamic\ndescription: Check.\n---\nCheck.'
+
+async function registerDynamic(plugins: PluginsService, id: string) {
+  await plugins.extensions.addServer(id, 'dynamic', dynamicServer)
+  await plugins.extensions.addSkill(id, {
+    files: [{ path: 'SKILL.md', data: Buffer.from(dynamicSkill), mode: 0o644 }],
+  })
+}
+
 it.each([
   'menu',
   'restart',
@@ -505,19 +515,7 @@ it.each([
     const { h, repo, source, commit } = await gitFixture()
     await commit('1.1.0', true, ['extensions.register'])
     const { id } = await h.plugins.install((await h.plugins.inspect(source)).token)
-    const entry = { type: 'streamable-http', url: 'https://dynamic.example.org/mcp' }
-    const files = [
-      {
-        path: 'SKILL.md',
-        data: Buffer.from('---\nname: dynamic\ndescription: Check.\n---\nCheck.'),
-        mode: 0o644,
-      },
-    ]
-    const register = async (service: PluginsService) => {
-      await service.extensions.addServer(id, 'dynamic', entry)
-      await service.extensions.addSkill(id, { files })
-    }
-    await register(h.plugins)
+    await registerDynamic(h.plugins, id)
     const server = h.settings.servers.find((item) => item.name === 'dynamic')!
     const skill = h.settings.skills.find((item) => item.name === 'dynamic')!
     server.on = false
@@ -529,8 +527,11 @@ it.each([
     skill.projects = { mode: 'except', paths: [repo] }
     if (scenario === 'packaged') {
       await writeTree(repo, {
-        'kit/skills/dynamic/SKILL.md': files[0]!.data.toString(),
-        'kit/mcp.json': JSON.stringify({ $schema: MCP_SCHEMA, mcpServers: { dynamic: entry } }),
+        'kit/skills/dynamic/SKILL.md': dynamicSkill,
+        'kit/mcp.json': JSON.stringify({
+          $schema: MCP_SCHEMA,
+          mcpServers: { dynamic: dynamicServer },
+        }),
       })
     }
     await commit('1.2.0', true, [])
@@ -545,7 +546,7 @@ it.each([
     } else {
       expect(h.settings.servers.some((item) => item.id === server.id)).toBe(false)
       expect(h.settings.skills.some((item) => item.id === skill.id)).toBe(false)
-      expect(JSON.stringify(h.saved())).not.toContain(entry.url)
+      expect(JSON.stringify(h.saved())).not.toContain(dynamicServer.url)
     }
     let active = h
     if (scenario !== 'menu' && scenario !== 'another update') {
@@ -566,11 +567,11 @@ it.each([
     }
     if (scenario !== 'menu') {
       const saved = JSON.parse(JSON.stringify(active.saved()))
-      expect(JSON.stringify(saved)).not.toContain(entry.url)
+      expect(JSON.stringify(saved)).not.toContain(dynamicServer.url)
       if (scenario === 'missing after rollback') delete saved.plugins[id].pendingAccess.choices
       active = await restartPlugins(active, saved)
     }
-    await register(active.plugins)
+    await registerDynamic(active.plugins, id)
     expect(active.saved().plugins[id]!.pendingAccess).toBeUndefined()
     const restored = active.settings.servers.find((item) => item.id === server.id)!
     const restoredSkill = active.settings.skills.find((item) => item.id === skill.id)!
@@ -587,10 +588,10 @@ it.each([
       await active.plugins.extensions.remove(id, 'skill', 'dynamic')
       active = await restartPlugins(active)
     }
-    await register(active.plugins)
+    await registerDynamic(active.plugins, id)
     expect(active.settings.servers.find((item) => item.id === server.id)).toEqual(restored)
     expect(active.settings.skills.find((item) => item.id === skill.id)).toEqual(restoredSkill)
-    expect(await active.plugins.extensions.addServer(id, 'new', entry)).toMatchObject({
+    expect(await active.plugins.extensions.addServer(id, 'new', dynamicServer)).toMatchObject({
       on: true,
       agents: 'all',
     })
@@ -1170,6 +1171,41 @@ it.each(['rollback', 'second update'])(
   },
   30000,
 )
+
+it('keeps Git registrations off after only the rollback settings reached disk', async () => {
+  const { h, source, commit } = await gitFixture()
+  const install = async () => h.plugins.install((await h.plugins.inspect(source)).token)
+  const { id } = await install()
+  await commit('1.1.0', true, ['extensions.register'])
+  await install()
+  await registerDynamic(h.plugins, id)
+  const item = pluginItemId(id, 'dynamic')
+  h.settings.servers.find((server) => server.id === item)!.on = false
+  h.settings.skills.find((skill) => skill.id === item)!.agents = ['pi']
+  h.plugins.stop()
+  const disk = h.saved()
+  const rolling = await host(disk, { flushWritten: async () => false })
+  Object.assign(rolling.settings, h.settings)
+  await expect(rolling.plugins.rollBack(id)).rejects.toMatchObject({ code: 'unavailable' })
+  expect(rolling.settings.servers.some((server) => server.id === item)).toBe(false)
+  expect(rolling.settings.skills.some((skill) => skill.id === item)).toBe(false)
+  // The host restarts with B's inventory but A's Marketplace settings.
+  const reopened = await restartPlugins(rolling, disk)
+  await registerDynamic(reopened.plugins, id)
+  expect(reopened.settings.servers.find((server) => server.id === item)).toMatchObject({
+    on: false,
+    agents: [],
+    terminal: false,
+  })
+  expect(reopened.settings.skills.find((skill) => skill.id === item)).toMatchObject({
+    on: false,
+    agents: [],
+  })
+  expect(await reopened.plugins.extensions.addServer(id, 'new', dynamicServer)).toMatchObject({
+    on: true,
+    agents: 'all',
+  })
+}, 30000)
 
 it('repairs missing Git files and keeps the last working rollback and user data', async () => {
   const { h, source, commit, repo, run } = await gitFixture()
