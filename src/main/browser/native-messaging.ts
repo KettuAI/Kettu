@@ -29,6 +29,8 @@ const EXTENSION_ID_RE = /^[a-p]{32}$/
 const WIN_LOCK_ERROR_CODES: ReadonlySet<string> = new Set(['EPERM', 'EBUSY', 'EACCES'])
 const WIN_RENAME_RETRIES = 3
 const WIN_RENAME_BASE_DELAY_MS = 25
+/** When a start writes again what an earlier one wrote, in case something has taken it away. */
+export const REGISTER_AGAIN_MS = 60_000
 const syncLocks = new Map<string, Promise<void>>()
 
 export interface NativeHostFsDeps {
@@ -440,6 +442,17 @@ export async function syncNativeHostBinary(
   })
 }
 
+/** The registry keys that hold `manifestPath`, as the last registration left them. */
+async function registeredKeys(file: string, manifestPath: string): Promise<string[]> {
+  try {
+    const kept = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown> | null
+    if (kept?.manifestPath !== manifestPath || !Array.isArray(kept.keys)) return []
+    return kept.keys.filter((key): key is string => typeof key === 'string')
+  } catch {
+    return []
+  }
+}
+
 export interface NativeHostRegistrationResult {
   hostPath: string | null
   registeredBrowsers: string[]
@@ -456,6 +469,12 @@ export async function registerNativeMessagingHosts(options: {
   env?: NativeHostEnv
   /** When true, register every browser target whose profile folder exists (plus Chrome). */
   registerAllIfMissing?: boolean
+  /**
+   * On Windows each key takes a process to write, which a start is better off without: with this,
+   * the keys an earlier registration wrote stay as they are, and it is called a while later to
+   * register once more.
+   */
+  again?: (() => void) | undefined
   deps?: NativeHostRegistrationDeps
 }): Promise<NativeHostRegistrationResult> {
   const env = options.env ?? currentNativeHostEnv()
@@ -485,12 +504,15 @@ export async function registerNativeMessagingHosts(options: {
   if (env.platform === 'win32') {
     const manifestPath = targets[0]?.manifestPath
     if (manifestPath) {
+      const keysFile = join(dirname(manifestPath), 'registry-keys.json')
+      let known: string[] = []
       try {
         await mkdir(dirname(manifestPath), { recursive: true })
         const existing = await readFile(manifestPath, 'utf8').catch(() => null)
         if (existing !== content) {
           await writeFile(manifestPath, content, 'utf8')
         }
+        if (existing !== null) known = await registeredKeys(keysFile, manifestPath)
       } catch (error) {
         return {
           hostPath,
@@ -498,6 +520,8 @@ export async function registerNativeMessagingHosts(options: {
           error: `Failed to write native host manifest: ${error instanceof Error ? error.message : String(error)}`,
         }
       }
+      const left = options.again ? known : []
+      const keys: string[] = []
       for (const target of targets) {
         if (!target.registryKey) continue
         const installed =
@@ -506,21 +530,28 @@ export async function registerNativeMessagingHosts(options: {
           (await dirExists(target.probeDir))
         if (!installed) continue
         try {
-          await execFileFn('reg', [
-            'add',
-            target.registryKey,
-            '/ve',
-            '/t',
-            'REG_SZ',
-            '/d',
-            manifestPath,
-            '/f',
-          ])
+          if (!left.includes(target.registryKey)) {
+            await execFileFn('reg', [
+              'add',
+              target.registryKey,
+              '/ve',
+              '/t',
+              'REG_SZ',
+              '/d',
+              manifestPath,
+              '/f',
+            ])
+          }
+          keys.push(target.registryKey)
           registeredBrowsers.push(target.browserName)
         } catch {
           // Skip unavailable registry roots cleanly.
         }
       }
+      if (keys.join() !== known.join()) {
+        await writeFile(keysFile, JSON.stringify({ manifestPath, keys }), 'utf8').catch(() => {})
+      }
+      if (options.again && left.length > 0) setTimeout(options.again, REGISTER_AGAIN_MS).unref()
     }
     return { hostPath, registeredBrowsers, error: null }
   }
