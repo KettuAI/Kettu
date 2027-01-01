@@ -3843,6 +3843,126 @@ describe('Inbox review fixes (items 2–13)', () => {
       await settle()
       expect(useSessionsStore.getState().byId[rcMainId]?.attention).toBe('none')
       expect(useViewStore.getState().inboxBotId).toBe(rcBotId)
+
+      // 5. Empty first remote `setAll([], host)` records completed first-list hydration even when no
+      //    session rows change, so a later refresh publishing unread attention stays unread.
+      cleanup()
+      markReadSpy.mockClear()
+      const EMPTY_FIRST_HOST = '7'.repeat(32)
+      const efMainId = sessionKey(EMPTY_FIRST_HOST, 'ef-main')
+      const efAckReport = makeItem({
+        id: 'ef-ack-1',
+        sessionId: efMainId,
+        sender: { kind: 'session', id: 'ef-main' },
+        title: 'Pre-mount report on host whose initial session list is empty',
+        unread: false,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      })
+      useAgentInboxStore.setState({
+        byId: { [efAckReport.id]: efAckReport },
+        hosts: { [efAckReport.id]: EMPTY_FIRST_HOST },
+        supportsV2ByHost: { local: true, [EMPTY_FIRST_HOST]: true },
+        loadedHosts: { local: true, [EMPTY_FIRST_HOST]: true },
+        loaded: true,
+      })
+      useInboxUiStore
+        .getState()
+        .selectSender(inboxSenderHostKey(EMPTY_FIRST_HOST, { kind: 'session', id: 'ef-main' }))
+      render(
+        <TooltipProvider>
+          <InboxPage embedded />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // First `setAll` for `EMPTY_FIRST_HOST` is empty (`byId` unchanged).
+      act(() => {
+        useSessionsStore.getState().setAll([], EMPTY_FIRST_HOST)
+      })
+      await settle()
+
+      // Later refresh publishes `efMainId` with `attention: 'unread'`: must NOT be treated as initial hydration.
+      act(() => {
+        useSessionsStore.getState().setAll(
+          [
+            {
+              ...baseSession,
+              id: efMainId,
+              origin: 'user',
+              bot: undefined,
+              attention: 'unread',
+            },
+          ],
+          EMPTY_FIRST_HOST,
+        )
+      })
+      await settle()
+      expect(useSessionsStore.getState().byId[efMainId]?.attention).toBe('unread')
+
+      // 6. An unrelated live remote `upsert` before Inbox mounts (before that host's first `setAll`
+      //    completes) does NOT mark the host hydrated early, so another pre-existing unread session
+      //    supplied when the first `setAll` finishes remains eligible for acknowledgement.
+      cleanup()
+      markReadSpy.mockClear()
+      const EARLY_UPSERT_HOST = '6'.repeat(32)
+      const euUnrelatedLiveId = sessionKey(EARLY_UPSERT_HOST, 'eu-unrelated-live')
+      const euInitialUnreadId = sessionKey(EARLY_UPSERT_HOST, 'eu-initial-unread')
+      const euPreReport = makeItem({
+        id: 'eu-pre-1',
+        sessionId: euInitialUnreadId,
+        sender: { kind: 'session', id: 'eu-initial-unread' },
+        title:
+          'Pre-existing report whose session arrives in first list after unrelated live upsert',
+        unread: false,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      })
+      // Unrelated live session exists in `byId` BEFORE mount, while `setAll(..., EARLY_UPSERT_HOST)` has not run yet.
+      useSessionsStore.getState().upsert({
+        ...baseSession,
+        id: euUnrelatedLiveId,
+        origin: 'user',
+        bot: undefined,
+        attention: 'none',
+      })
+      useAgentInboxStore.setState({
+        byId: { [euPreReport.id]: euPreReport },
+        hosts: { [euPreReport.id]: EARLY_UPSERT_HOST },
+        supportsV2ByHost: { local: true, [EARLY_UPSERT_HOST]: true },
+        loadedHosts: { local: true, [EARLY_UPSERT_HOST]: true },
+        loaded: true,
+      })
+      useInboxUiStore
+        .getState()
+        .selectSender(
+          inboxSenderHostKey(EARLY_UPSERT_HOST, { kind: 'session', id: 'eu-initial-unread' }),
+        )
+      render(
+        <TooltipProvider>
+          <InboxPage embedded />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // First `sessions.list` (`setAll`) for `EARLY_UPSERT_HOST` completes with `euInitialUnreadId` unread.
+      act(() => {
+        useSessionsStore.getState().setAll(
+          [
+            useSessionsStore.getState().byId[euUnrelatedLiveId]!,
+            {
+              ...baseSession,
+              id: euInitialUnreadId,
+              origin: 'user',
+              bot: undefined,
+              attention: 'unread',
+            },
+          ],
+          EARLY_UPSERT_HOST,
+        )
+      })
+      await settle()
+      expect(useSessionsStore.getState().byId[euInitialUnreadId]?.attention).toBe('none')
     } finally {
       delete kettuTarget['hosts']
     }

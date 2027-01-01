@@ -2002,8 +2002,13 @@ function collectProtectedOpenIds(
 
 const flushingListHosts = new Set<string | null>()
 const activeListedRemoteHosts = new Set<string>()
+const listFlushListeners = new Set<(hosts: ReadonlySet<string | null>) => void>()
 export const flushingSessionListHosts = (): ReadonlySet<string | null> => flushingListHosts
 export const listedRemoteSessionHosts = (): ReadonlySet<string> => activeListedRemoteHosts
+export const subscribeSessionListFlush = (fn: (hosts: ReadonlySet<string | null>) => void) => {
+  listFlushListeners.add(fn)
+  return () => void listFlushListeners.delete(fn)
+}
 export const useSessionsStore = create<SessionsStore>()((set, get) => {
   const flushPendingSetAll = () => {
     if (pendingSetAll.size === 0) return
@@ -2119,6 +2124,9 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
           error: includesLocal ? null : state.error,
         }
       })
+      if (flushingListHosts.size > 0) {
+        for (const fn of [...listFlushListeners]) fn(flushingListHosts)
+      }
     } finally {
       flushingListHosts.clear()
     }

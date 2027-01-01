@@ -13,6 +13,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import {
   flushingSessionListHosts,
   listedRemoteSessionHosts,
+  subscribeSessionListFlush,
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { useViewStore } from '@renderer/stores/view'
@@ -72,11 +73,6 @@ function hydratedInboxHostKeys(state = useAgentInboxStore.getState()): string[] 
 function hydratedSessionHostIds(state = useSessionsStore.getState()): Set<string | null> {
   const hosts = new Set<string | null>(listedRemoteSessionHosts())
   if (state.loaded) hosts.add(null)
-  for (const id in state.byId) {
-    if (!Object.hasOwn(state.byId, id)) continue
-    const hostId = hostOfSessionKey(id)
-    if (hostId !== null) hosts.add(hostId)
-  }
   return hosts
 }
 
@@ -463,6 +459,20 @@ export function useInboxAutoRead(sender: InboxSenderRow | null | undefined): str
         reconcileBots()
       }),
       useSessionsStore.subscribe((state, prev) => reconcileSessions(state, prev)),
+      subscribeSessionListFlush((flushedHosts) => {
+        const newlyHydratedHosts = new Set<string | null>()
+        for (const hostId of flushedHosts) {
+          if (!seenSessionHosts.has(hostId)) {
+            seenSessionHosts.add(hostId)
+            newlyHydratedHosts.add(hostId)
+          }
+        }
+        if (newlyHydratedHosts.size > 0) {
+          if (seedFromEligibleReports('sessions', (hostId) => newlyHydratedHosts.has(hostId))) {
+            publish()
+          }
+        }
+      }),
       subscribePageVisibility(syncForeground),
       subscribeWindowBlurred(syncForeground),
       useViewStore.subscribe((state, prev) => {
