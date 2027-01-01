@@ -45,6 +45,7 @@ async function evaluate(
     ...(overrides.allowSessionGrants !== undefined
       ? { allowSessionGrants: overrides.allowSessionGrants }
       : {}),
+    ...(overrides.held !== undefined ? { held: overrides.held } : {}),
     grants: overrides.grants,
     autoAllow: overrides.autoAllow,
     additionalDirectories: overrides.additionalDirectories,
@@ -1195,5 +1196,30 @@ describe("a turn held to Kettu's own scope (#11742)", () => {
         false,
       ),
     ).toEqual({ enforced: true, outerScope: false, allowSessionGrants: true })
+  })
+
+  it('defers to the outer scope in Plan and Auto too, Plan still refusing all but reads', async () => {
+    const outside = { path: '/etc/hosts' }
+    for (const mode of ['plan', 'auto'] as const) {
+      expect(await evaluate('read', outside, { mode, ...piGateOf({}, false) })).toEqual({
+        action: 'allow',
+        source: 'auto',
+      })
+      expect(await evaluate('read', outside, { mode, ...piGateOf({}, true) })).toMatchObject({
+        action: 'ask',
+        sessionGrant: null,
+      })
+    }
+    expect(
+      await evaluate('bash', { command: 'ls' }, { mode: 'auto', ...piGateOf({}, true) }),
+    ).toMatchObject({ action: 'ask', sessionGrant: null })
+    for (const [tool, input] of [
+      ['bash', { command: 'ls' }],
+      ['write', { path: 'notes.md', content: 'x' }],
+    ] as const) {
+      expect(await evaluate(tool, input, { mode: 'plan', ...piGateOf({}, true) })).toMatchObject({
+        action: 'deny',
+      })
+    }
   })
 })

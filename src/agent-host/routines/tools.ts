@@ -1374,11 +1374,11 @@ export class RoutineTools {
 
   /**
    * Whether list_routines shows the caller's session the Routine: one a Bot works for, or one
-   * bound to a Bot's private chat, only where that Bot may be seen. Changing one bound to a session
-   * is that session's alone (`assertOwnBinding`).
+   * bound to a Bot's private chat, only where that Bot may be seen, also once that chat is gone.
+   * Changing one bound to a session is that session's alone (`assertOwnBinding`).
    */
   private canSee(caller: Caller, routine: RoutineView): boolean {
-    const botId = routine.botId ?? routine.target?.botId
+    const botId = routine.botId ?? routine.target?.botId ?? routine.targetBotId
     return !botId || !this.deps.canSeeBot || this.deps.canSeeBot(caller.sessionId, botId)
   }
 

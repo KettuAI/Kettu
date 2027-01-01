@@ -3811,4 +3811,47 @@ describe('RoutinesManager: a routine bound to a session', () => {
     await h.manager.delete('r-0123456789ac')
     expect(h.deletedSessions).not.toContain(CHAT)
   })
+
+  it('never deletes a run session that the bound session sits below', async () => {
+    const PARENT = 's-parent'
+    const h = bound([], {
+      initialRoutines: [BOUND, { ...ROUTINE, id: 'r-0123456789ac' }],
+      summaryOf: (id) =>
+        ({ id, parentId: id === CHAT ? PARENT : null, status: 'ready' }) as SessionSummary,
+    })
+    await h.manager.load()
+    h.live.add(CHAT)
+    h.live.add(PARENT)
+    h.store.runs.set('run-old', {
+      ...(await h.manager.runNow('r-0123456789ac')),
+      id: 'run-old',
+      sessionId: PARENT,
+      status: 'succeeded',
+    })
+    await settle()
+    await h.manager.delete('r-0123456789ac')
+    expect(h.deletedSessions).not.toContain(PARENT)
+    expect(h.deletedSessions).not.toContain(CHAT)
+  })
+
+  it("keeps the Bot of a bound Bot's chat, and lets it go with the binding", async () => {
+    const h = bound([], { target: () => ({ ...info(), botId: 'b-ops' }) })
+    await h.manager.load()
+    const made = await h.manager.create({
+      name: 'Bound',
+      prompt: ROUTINE.prompt,
+      agentId: ROUTINE.agentId,
+      projectPath: ROUTINE.projectPath,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      timeLimitMinutes: ROUTINE.timeLimitMinutes,
+      keptRunSessions: ROUTINE.keptRunSessions,
+      targetSessionId: CHAT,
+    })
+    expect(made.targetBotId).toBe('b-ops')
+    expect(h.shown.get(made.id)?.targetBotId).toBe('b-ops')
+    const unbound = await h.manager.update(made.id, { targetSessionId: null })
+    expect(unbound.targetBotId).toBeUndefined()
+  })
 })

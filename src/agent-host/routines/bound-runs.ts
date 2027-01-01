@@ -141,6 +141,7 @@ export class BoundRuns<L extends BoundLive> {
       changes.targetSessionId === undefined ? next.targetSessionId : changes.targetSessionId
     if (!sessionId) {
       delete next.targetSessionId
+      delete next.targetBotId
       delete next.sendMode
       delete next.targetLost
       return
@@ -149,8 +150,11 @@ export class BoundRuns<L extends BoundLive> {
     // Turned on again while its session was lost: the session is looked at again.
     const retried = changes.enabled === true && next.targetLost !== undefined
     if (moved || retried || changes.botId) {
-      next.agentId = this.checkTarget(sessionId, moved ? by : null, next.botId).agentId
+      const target = this.checkTarget(sessionId, moved ? by : null, next.botId)
+      next.agentId = target.agentId
       next.targetSessionId = sessionId
+      if (target.botId) next.targetBotId = target.botId
+      else delete next.targetBotId
       delete next.targetLost
     }
     const mode = changes.sendMode ?? next.sendMode

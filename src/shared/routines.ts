@@ -154,6 +154,11 @@ export interface Routine {
    * unbinds it.
    */
   targetSessionId?: string | null
+  /**
+   * The Bot whose private chat that session is, kept so the Routine stays hidden where the Bot is
+   * once the session is gone; only the host sets it.
+   */
+  targetBotId?: string
   /** What a run does while that session works on another turn; `'queue'` when omitted. */
   sendMode?: RoutineSendMode
   /** That session is gone or took no more runs, which turned the Routine off; only the host sets it. */
@@ -202,6 +207,7 @@ export type RoutineDraft = Omit<
   | 'deliverTo'
   | 'waiting'
   | 'targetLost'
+  | 'targetBotId'
 > & {
   /** Optional initial enabled state (defaults to true; external migrations pass false). */
   enabled?: boolean

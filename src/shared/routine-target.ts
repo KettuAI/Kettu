@@ -104,18 +104,23 @@ export function ownsRoutineRuns(
   )
 }
 
-/** What a stored routine keeps of its session: the id, the send mode and its loss; any that does
- * not read is left out. */
+/** What a stored routine keeps of its session: the id, its Bot, the send mode and its loss; any
+ * that does not read is left out. */
 export function storedRoutineTarget(value: Record<string, unknown>): {
   targetSessionId?: string
+  targetBotId?: string
   sendMode?: 'steer'
   targetLost?: RoutineTargetLost
 } {
   const id = value.targetSessionId
   if (typeof id !== 'string' || id === '' || id.length > ROUTINE_TARGET_ID_CHARS) return {}
   const lost = routineTargetLostOf(value.targetLost)
+  const botId = value.targetBotId
   return {
     targetSessionId: id,
+    ...(typeof botId === 'string' && botId !== '' && botId.length <= ROUTINE_TARGET_ID_CHARS
+      ? { targetBotId: botId }
+      : {}),
     ...(value.sendMode === 'steer' ? { sendMode: 'steer' as const } : {}),
     ...(lost ? { targetLost: lost } : {}),
   }

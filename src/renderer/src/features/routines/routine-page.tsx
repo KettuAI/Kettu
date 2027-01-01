@@ -1137,11 +1137,36 @@ function NewRoutineForm({
               ? t('routine.createMissingSchedule')
               : null
 
+  /** Opens the new Routine while the form still shows what was sent; a newer draft is kept. */
+  const finishCreate = (routine: RoutineView, submittedDraft: NewRoutineFormDraft) => {
+    const completion = resolveCreateCompletion({
+      mounted: mountedRef.current,
+      submitted: submittedDraft,
+      current: latestDraftRef.current,
+      storedDraft: readFormDraft<NewRoutineFormDraft>(draftKey),
+    })
+    if (completion.navigate) {
+      discardingRef.current = true
+      clearNewRoutineDraft(draftKey)
+      openRoutine(routine.id, { replace: true })
+      return
+    }
+    if (completion.clearStoredDraft) dropFormDraftIfMatching(draftKey, submittedDraft)
+    toast(
+      t('routine.createdToast', { name: routine.name.trim() || t('routine.untitled') }),
+      { label: t('menu.open'), onClick: () => openRoutine(routine.id) },
+      { tone: 'success' },
+    )
+  }
+
   const createBound = async (session: SessionSummary) => {
     if (validateSchedule(schedule, Date.now())) {
       setError(t('routine.createMissingSchedule'))
       return
     }
+    const submittedDraft = currentDraft
+    clearUndoToast()
+    creatingRef.current = true
     setCreating(true)
     setError(null)
     try {
@@ -1155,13 +1180,12 @@ function NewRoutineForm({
         ...keptRunsFields(kept),
       })
       const routine = await useRoutinesStore.getState().create(draft, sessionHost(session.id))
-      discardingRef.current = true
-      clearNewRoutineDraft(draftKey)
-      if (mountedRef.current) openRoutine(routine.id, { replace: true })
+      finishCreate(routine, submittedDraft)
     } catch (failure) {
       if (mountedRef.current) setError(errorMessage(failure))
       else toast(errorMessage(failure), undefined, { tone: 'warning' })
     } finally {
+      creatingRef.current = false
       if (mountedRef.current) setCreating(false)
     }
   }
@@ -1242,29 +1266,7 @@ function NewRoutineForm({
           .setDelivery(routine.id, deliverTo)
           .catch((failure: unknown) => toast(errorMessage(failure), undefined, { tone: 'warning' }))
       }
-      const completion = resolveCreateCompletion({
-        mounted: mountedRef.current,
-        submitted: submittedDraft,
-        current: latestDraftRef.current,
-        storedDraft: readFormDraft<NewRoutineFormDraft>(draftKey),
-      })
-      if (completion.navigate) {
-        discardingRef.current = true
-        clearNewRoutineDraft(draftKey)
-        openRoutine(routine.id, { replace: true })
-      } else {
-        if (completion.clearStoredDraft) {
-          dropFormDraftIfMatching(draftKey, submittedDraft)
-        }
-        toast(
-          t('routine.createdToast', { name: routine.name.trim() || t('routine.untitled') }),
-          {
-            label: t('menu.open'),
-            onClick: () => openRoutine(routine.id),
-          },
-          { tone: 'success' },
-        )
-      }
+      finishCreate(routine, submittedDraft)
     } catch (failure) {
       if (mountedRef.current) setError(errorMessage(failure))
       else toast(errorMessage(failure), undefined, { tone: 'warning' })

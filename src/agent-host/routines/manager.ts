@@ -647,6 +647,7 @@ export class RoutinesManager {
         ? {
             targetSessionId,
             agentId: target.agentId,
+            ...(target.botId ? { targetBotId: target.botId } : {}),
             ...(sendMode === 'steer' ? { sendMode } : {}),
           }
         : {}),
@@ -2186,10 +2187,19 @@ export class RoutinesManager {
     return this.routineOf(routineId)
   }
 
-  /** Whether a routine is bound to the session, which is the user's and never a run's to delete. */
+  /**
+   * Whether a routine is bound to the session or to one below it, which deleting it would delete
+   * too: that session is the user's and never a run's to delete.
+   */
   private isBound(sessionId: string): boolean {
     for (const routine of this.routines.values()) {
-      if (routine.targetSessionId === sessionId) return true
+      const seen = new Set<string>()
+      let id = routine.targetSessionId
+      while (id && !seen.has(id)) {
+        if (id === sessionId) return true
+        seen.add(id)
+        id = this.deps.sessions.summary(id)?.parentId
+      }
     }
     return false
   }

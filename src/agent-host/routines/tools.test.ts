@@ -1806,4 +1806,18 @@ describe('Routines bound to a session over MCP (#11742)', () => {
     expect(run.isError).toBe(true)
     expect(h.runs).toEqual([])
   })
+  it("keeps one bound to a Bot's chat hidden once that chat is gone", async () => {
+    const gone = makeRoutine({
+      targetSessionId: 'sess-bot-chat',
+      targetBotId: 'b-ops',
+      target: { title: '', missing: true },
+      targetLost: { at: 1, reason: 'deleted' },
+    })
+    const hidden = harness([gone], false, { canSeeBot: () => false })
+    const list = await hidden.tools.call(hidden.caller, LIST_ROUTINES, {})
+    expect(JSON.stringify(list.structuredContent)).not.toContain(gone.id)
+    const seen = harness([gone], false, { canSeeBot: (_sid, bid) => bid === 'b-ops' })
+    const shown = await seen.tools.call(seen.caller, LIST_ROUTINES, {})
+    expect(JSON.stringify(shown.structuredContent)).toContain(gone.id)
+  })
 })
